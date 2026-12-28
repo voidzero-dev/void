@@ -465,6 +465,13 @@ const missing = (body: string, status: number): Array<FileRoutingCase> => [
   { path: '/settings', init: asked('document'), status, body, cache: 'no-store' },
   // Link previews and curl don't say what they need.
   { path: '/settings', status, body },
+  // A header that only a platform may set. The server deletes it.
+  {
+    path: '/settings',
+    init: { headers: { 'Sec-Fetch-Dest': 'document', 'Void-Access-Email': 'ada@app.test' } },
+    status,
+    body,
+  },
   { path: '/settings', init: { headers: { Accept: 'application/json' } }, status, body },
   { path: '/settings', init: asked('iframe'), status, body },
   { path: '/settings', init: { method: 'HEAD' }, status },
@@ -690,6 +697,35 @@ export const notFoundPage: FileRoutingTable = {
     ...ownNotFound,
     ...refused,
   ],
+};
+
+/** Files whose response middleware reads, and whose headers rules change. */
+export const changed: FileRoutingApp = {
+  files: {
+    'middleware/01.read.ts': `import { defineMiddleware } from 'void';
+export const paths = ['/read/**'];
+export default defineMiddleware(async (c, next) => {
+  await next();
+  c.header('X-Length', String((await c.res.clone().text()).length));
+  c.header('X-Again', String((await c.res.clone().text()).length));
+  c.header('Set-Cookie', 'visit=1', { append: true });
+});
+`,
+    'pages/index.tsx': page('home'),
+    'public/read/a.txt': 'file read by middleware',
+    'public/a.txt': 'file read by middleware',
+    'public/assets/demo.js': `// ${'demo '.repeat(6000)}`,
+    'public/assets/varied.js': `// ${'varied '.repeat(6000)}`,
+  },
+  routing: {
+    headers: {
+      '/read/*': ['Set-Cookie: rule=1'],
+      '/a.txt': ['Set-Cookie: rule=1'],
+      '/assets/varied.js': ['Vary: Origin'],
+    },
+    rewrites: { '/latest.js': '/assets/demo.js' },
+    fallbacks: { '/any.js': '/assets/demo.js' },
+  },
 };
 
 const numbered = (folder: string, count: number): Record<string, string> =>

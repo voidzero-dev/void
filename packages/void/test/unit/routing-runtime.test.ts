@@ -42,7 +42,10 @@ import {
   markRouteHandler,
 } from '../../src/runtime/routing/pages.ts';
 import { isPrerender } from '../../src/runtime/routing/prerender-context.ts';
-import { markStaticAsset } from '../../src/runtime/routing/static-asset-marker.ts';
+import {
+  isUnchangedStaticAsset,
+  markStaticAsset,
+} from '../../src/runtime/routing/static-asset-marker.ts';
 import {
   createAssetFallback,
   createBindingFilter,
@@ -2580,11 +2583,11 @@ describe('static asset marker', () => {
   ) {
     const app = new Hono();
     const routing = createRoutingRuntime(app, { nodeTarget });
-    const seen: Array<unknown> = [];
+    const seen: Array<boolean> = [];
     app.use(routing.contextMiddleware);
     app.use(async (c, next) => {
       await next();
-      seen.push((c as Context).get('__voidStaticAsset'));
+      seen.push(isUnchangedStaticAsset(c as Context));
     });
     app.get('/new', (c) => c.text('fallback rule'));
     app.notFound(fallback(routing));
@@ -2625,18 +2628,18 @@ describe('static asset marker', () => {
         env,
       );
       expect(response.status).toBe(200);
-      expect(seen.pop()).toMatchObject({ policy: response.headers.get('cache-control') });
+      expect(seen.pop()).toBe(true);
     }
     for (const path of unmarked) {
-      await app.fetch(new Request('https://app.test' + path), env);
-      expect(seen.pop(), path).toBeUndefined();
+      await app.fetch(new Request('https://app.test' + path), env, context);
+      expect(seen.pop(), path).toBe(false);
     }
   });
 
   it('does not mark responses without an ASSETS binding', async () => {
     const { app, seen } = markerApp((routing) => createPagesFallback({ routing, errors }));
     await app.fetch(new Request('https://app.test/favicon.ico'));
-    expect(seen.pop()).toBeUndefined();
+    expect(seen.pop()).toBe(false);
   });
 });
 

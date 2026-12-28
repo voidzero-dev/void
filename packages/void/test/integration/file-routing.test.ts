@@ -22,6 +22,7 @@ import {
   mixed,
   notFoundPage,
   buildFilePolicy,
+  changed,
   page,
   prerendered,
   REVALIDATE,
@@ -395,6 +396,76 @@ describe.each(['cloudflare', 'node'] as const)('pages that the build renders on 
 describe.each(['cloudflare', 'node'] as const)('rewrites to files on %s', (target) => {
   const { servers } = serveApp(target, rewritten.app);
   checkCases(servers, rewritten.cases);
+});
+
+describe.each(['cloudflare', 'node'] as const)('files that the app changes on %s', (target) => {
+  const { servers } = serveApp(target, changed);
+
+  it.each([
+    ['whole', {}],
+    ['a part', { Range: 'bytes=5-8' }],
+  ])('keeps the headers of a file that middleware reads: %s', async (_name, headers) => {
+    const [read, other] = await Promise.all(
+      ['/read/a.txt', '/a.txt'].map(async (path) =>
+        fetch(servers.get('production')! + path, { headers }),
+      ),
+    );
+    expect([read.status, await read.text()]).toEqual([other.status, await other.text()]);
+    expect(read.headers.get('X-Length')).toBe(read.headers.get('X-Again'));
+    expect(read.headers.get('ETag')).not.toBeNull();
+    for (const name of ['Cache-Control', 'Content-Range', 'Content-Type']) {
+      expect(read.headers.get(name), name).toBe(other.headers.get(name));
+    }
+  });
+
+  it.each(['production', 'dev'] as const)('adds the cookie of a rule once in %s', async (mode) => {
+    const read = await fetch(`${servers.get(mode)}/read/a.txt`);
+    await read.text();
+    expect(read.headers.getSetCookie().sort()).toEqual(['rule=1', 'visit=1']);
+    const other = await fetch(`${servers.get(mode)}/a.txt`);
+    await other.text();
+    expect(other.headers.getSetCookie()).toEqual(['rule=1']);
+  });
+
+  // Cloudflare compresses files itself.
+  it.runIf(target === 'node').each(['/assets/demo.js', '/latest.js', '/any.js'])(
+    'describes the compressed file of %s in HEAD as in GET',
+    async (path) => {
+      const [body, head] = await Promise.all(
+        ['GET', 'HEAD'].map(async (method) => {
+          const response = await fetch(servers.get('production')! + path, {
+            method,
+            headers: { 'Accept-Encoding': 'br' },
+          });
+          await response.text();
+          return ['Content-Encoding', 'Content-Length', 'Vary', 'ETag'].map((name) =>
+            response.headers.get(name),
+          );
+        }),
+      );
+      expect(body[0]).toBe('br');
+      expect(head).toEqual(body);
+    },
+  );
+
+  it.runIf(target === 'node').each(['br', 'identity'])(
+    'names Accept-Encoding beside the Vary of a rule for %s',
+    async (encoding) => {
+      const url = `${servers.get('production')}/assets/varied.js`;
+      const headers = { 'Accept-Encoding': encoding };
+      const file = await fetch(url, { headers });
+      await file.text();
+      const etag = file.headers.get('ETag')!;
+      const known = await fetch(url, { headers: { ...headers, 'If-None-Match': etag } });
+      expect([file.status, known.status]).toEqual([200, 304]);
+      for (const response of [file, known]) {
+        expect(response.headers.get('Vary')?.split(', ').sort()).toEqual([
+          'Accept-Encoding',
+          'Origin',
+        ]);
+      }
+    },
+  );
 });
 
 describe('files at the URL of a WebSocket route on cloudflare', () => {

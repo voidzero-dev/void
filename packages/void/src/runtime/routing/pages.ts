@@ -475,9 +475,13 @@ async function fetchUnlistedFile(c: Context, routing: RoutingRuntime): Promise<R
       ? undefined
       : (c.env as RuntimeEnvironment | undefined)?.ASSETS;
   const response = assets && (await fetchRequestedFile(assets, c, routing));
-  return response && response.status !== 404
-    ? markStaticAsset(c, new Response(response.body, response))
-    : null;
+  if (!response || response.status === 404) {
+    return null;
+  }
+  const file = new Response(response.body, response);
+  // From a header rule, which the app applies after middleware.
+  file.headers.delete('Set-Cookie');
+  return markStaticAsset(c, file, response);
 }
 
 export function createPagesFallback(

@@ -27,7 +27,7 @@ import {
   searchWithoutActionKey,
   searchWithoutPreservedQuery,
 } from '../../pages/action-key.ts';
-import { replaceContextMethod } from '../../pages/context-method.ts';
+import { replaceContextMethod, watchResponse } from '../../pages/context-method.ts';
 import { logPageError } from '../../pages/page-error-log.ts';
 import { pagesRedirectResponse } from '../../pages/redirect.ts';
 import { installRequestKindDefaults } from '../../pages/request-kind.ts';
@@ -52,7 +52,8 @@ import {
   dropReplacedFileHeaders,
   isUnchangedStaticAsset,
   keepRewrittenAsset,
-  markStaticAsset,
+  keepServedFile,
+  updateStaticAsset,
 } from './static-asset-marker.ts';
 import {
   enterVoidRuntime,
@@ -109,7 +110,14 @@ export async function serveNodeRequest(
     if (appCall) {
       appCalls?.record(appCall);
     }
-    const stripped = stripUntrustedVoidResponseHeaders(await app.fetch(entry.request, env), env);
+    const response = await app.fetch(entry.request, env);
+    // The server asks about its own request, and the app may have had a copy.
+    keepServedFile(entry.request, request);
+    const missing = unanswered.get(entry.request);
+    if (missing) {
+      unanswered.set(request, missing);
+    }
+    const stripped = stripUntrustedVoidResponseHeaders(response, env);
     return appCalls?.answer(appCall, stripped, request) ?? stripped;
   });
 }
@@ -315,40 +323,30 @@ export function createRoutingRuntime(
     }
     tracksResponseCopies.add(c);
     // Carry provenance through Hono assignment and header edits.
-    const descriptor = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(c), 'res');
-    if (descriptor?.get && descriptor.set) {
-      // oxlint-disable-next-line typescript/unbound-method -- Call the original on the Hono context.
-      const set = descriptor.set;
-      Object.defineProperty(c, 'res', {
-        ...descriptor,
-        set(response: Response | undefined) {
-          const before = c.finalized ? c.res : undefined;
-          set.call(c, response);
-          if (!response) {
-            return;
-          }
-          const fromError = c.error && guardErrors.get(c) === c.error;
-          if (fromError) {
-            guardErrors.delete(c);
-          }
-          const origin = fromError && response.status === 404 ? 'guard' : originOf(c, response);
-          if (origin) {
-            markOrigin(c, c.res, origin);
-          } else if (
-            c.req.method === 'HEAD' &&
-            response.status === 404 &&
-            !response.body &&
-            before?.body &&
-            originOf(c, before) === 'guard' &&
-            !before.headers.has('Content-Encoding')
-          ) {
-            // Hono compress() assigns a bodyless copy, then sets Content-Encoding on it.
-            // An independent replacement with the same original headers stays unmarked.
-            compressedHeadCandidates.add(c.res);
-          }
-        },
-      });
-    }
+    watchResponse(c, (response, before) => {
+      if (!response) {
+        return;
+      }
+      const fromError = c.error && guardErrors.get(c) === c.error;
+      if (fromError) {
+        guardErrors.delete(c);
+      }
+      const origin = fromError && response.status === 404 ? 'guard' : originOf(c, response);
+      if (origin) {
+        markOrigin(c, c.res, origin);
+      } else if (
+        c.req.method === 'HEAD' &&
+        response.status === 404 &&
+        !response.body &&
+        before?.body &&
+        originOf(c, before) === 'guard' &&
+        !before.headers.has('Content-Encoding')
+      ) {
+        // Hono compress() assigns a bodyless copy, then sets Content-Encoding on it.
+        // An independent replacement with the same original headers stays unmarked.
+        compressedHeadCandidates.add(c.res);
+      }
+    });
     const header = c.header.bind(c);
     replaceContextMethod(c, 'header', (...args) => {
       const before = c.finalized ? c.res : undefined;
@@ -394,7 +392,7 @@ export function createRoutingRuntime(
         : app.fetch(request, c.env, c.executionCtx)),
       trace,
     );
-    keepRewrittenAsset(c, request);
+    keepRewrittenAsset(c, request, response);
     if (authDependentRequests.has(request)) {
       // The enclosing response may depend on auth even if middleware clones or replaces it.
       authDependentRequests.add(c.req.raw);
@@ -819,7 +817,7 @@ export function createRoutingRuntime(
       if (asset) {
         // A configured Cache-Control is the file's policy from here on, so auth
         // still treats the response as a static file and only makes it private.
-        markStaticAsset(c, c.res);
+        updateStaticAsset(c);
       }
     },
     applyFallback: (c, rules) =>
