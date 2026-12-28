@@ -45,10 +45,11 @@ describe('stored pages on a platform', () => {
   });
 
   it('stores a page that a fallback rule leads to where no middleware runs', async () => {
-    const [first, second] = [await deployed.ask('/any/b'), await deployed.ask('/any/b')];
-    const pages = [await first.text(), await second.text()];
+    const first = await deployed.ask('/any/b');
+    const page = await first.text();
+    const second = await deployed.ask('/any/b');
     expect(second.headers.get('X-ISR-Cache')).toBe('HIT');
-    expect(pages[1]).toBe(pages[0]);
+    expect(await second.text()).toBe(page);
   });
 
   it('says at the deploy that middleware runs for stored pages', () => {
