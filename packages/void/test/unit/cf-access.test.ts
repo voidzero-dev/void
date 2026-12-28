@@ -212,7 +212,7 @@ describe('origin-scoped self-hosted Access login', () => {
     keyring.read.mockReturnValue(token);
     await withTerminals({ stdin: false, stdout: false, stderr: false }, async () => {
       const { ensurePlatformAccessToken } = await import('../../src/cli/cf-access.ts');
-      ensurePlatformAccessToken('https://api.example.com', false, true);
+      ensurePlatformAccessToken('https://api.example.com', true);
     });
     expect(cfAccessHeaders(process.env, 'https://api.example.com')).toEqual({
       'cf-access-token': token,
@@ -268,19 +268,29 @@ describe('origin-scoped self-hosted Access login', () => {
     const rejected = jwt(Math.floor(Date.now() / 1000) + 600);
     const fresh = jwt(Math.floor(Date.now() / 1000) + 900);
     keyring.read.mockReturnValue(rejected);
-    spawnSyncMock.mockImplementation((_command, args: Array<string>) =>
-      args[1] === 'login' ? { status: 0, stdout: '' } : { status: 0, stdout: fresh },
-    );
+    // `cloudflared` has the rejected token in its cache until the sign-in.
+    let cached = rejected;
+    spawnSyncMock.mockImplementation((_command, args: Array<string>) => {
+      if (args[1] === 'login') {
+        cached = fresh;
+        return { status: 0, stdout: '' };
+      }
+      return { status: 0, stdout: cached };
+    });
+    const answer = new Response('ok');
     // With stdout piped, the sign-in writes to stderr.
     await withTerminals({ stdin: true, stdout: false, stderr: true }, async () => {
-      const { ensurePlatformAccessToken } = await import('../../src/cli/cf-access.ts');
-      ensurePlatformAccessToken('https://api.example.com', true);
+      const { retryWithAccessSignIn } = await import('../../src/cli/cf-access.ts');
+      expect(
+        await retryWithAccessSignIn('https://api.example.com', rejected, async () => answer),
+      ).toBe(answer);
     });
     expect(spawnSyncMock.mock.calls.map((call) => call[1])).toEqual([
+      ['access', 'token', '-app=https://api.example.com'],
       ['access', 'login', '--quiet', 'https://api.example.com'],
       ['access', 'token', '-app=https://api.example.com'],
     ]);
-    expect(spawnSyncMock.mock.calls[0]?.[2]).toMatchObject({ stdio: ['inherit', 2, 'inherit'] });
+    expect(spawnSyncMock.mock.calls[1]?.[2]).toMatchObject({ stdio: ['inherit', 2, 'inherit'] });
     expect(cfAccessHeaders(process.env, 'https://api.example.com')).toEqual({
       'cf-access-token': fresh,
     });
@@ -307,26 +317,36 @@ describe('origin-scoped self-hosted Access login', () => {
       },
     ];
     for (const { terminals, output } of cases) {
-      keyring.read.mockReturnValue(jwt(Math.floor(Date.now() / 1000) + 600));
-      spawnSyncMock
-        .mockReset()
-        .mockImplementation((_command, args: Array<string>) =>
-          args[1] === 'login' ? { status: 0, stdout: '' } : { status: 0, stdout: fresh },
-        );
+      const rejected = jwt(Math.floor(Date.now() / 1000) + 600);
+      keyring.read.mockReturnValue(rejected);
+      vi.stubEnv('VOID_ACCESS_CREDENTIALS', '');
+      let cached = rejected;
+      spawnSyncMock.mockReset().mockImplementation((_command, args: Array<string>) => {
+        if (args[1] === 'login') {
+          cached = fresh;
+          return { status: 0, stdout: '' };
+        }
+        return { status: 0, stdout: cached };
+      });
       vi.resetModules();
       await withTerminals(terminals, async () => {
-        const { ensurePlatformAccessToken } = await import('../../src/cli/cf-access.ts');
-        const renew = () => ensurePlatformAccessToken('https://api.example.com', true);
+        const { retryWithAccessSignIn } = await import('../../src/cli/cf-access.ts');
+        const renew = retryWithAccessSignIn(
+          'https://api.example.com',
+          rejected,
+          async () => new Response('ok'),
+        );
         if (output === undefined) {
-          expect(renew).toThrow('Run this command in a terminal to sign in again');
+          await expect(renew).rejects.toThrow('Run this command in a terminal to sign in again');
         } else {
-          renew();
+          await renew;
         }
       });
+      const login = spawnSyncMock.mock.calls.find(([, args]) => args[1] === 'login');
       if (output === undefined) {
-        expect(spawnSyncMock).not.toHaveBeenCalled();
+        expect(login).toBeUndefined();
       } else {
-        expect(spawnSyncMock.mock.calls[0]?.[2]).toMatchObject({
+        expect(login?.[2]).toMatchObject({
           stdio: ['inherit', output, 'inherit'],
         });
       }
@@ -345,6 +365,44 @@ describe('origin-scoped self-hosted Access login', () => {
     expect(spawnSyncMock.mock.calls.map((call) => call[1])).toEqual([
       ['access', 'token', '-app=https://api.example.com'],
     ]);
+  });
+
+  it('opens the browser once for a platform request when Access rejects the cached sign-in', async () => {
+    const [cached, fresh] = [600, 900].map((seconds) =>
+      jwt(Math.floor(Date.now() / 1000) + seconds),
+    );
+    let printed = cached;
+    spawnSyncMock.mockImplementation((_command, args: Array<string>) => {
+      if (args[1] === 'login') {
+        printed = fresh;
+      }
+      return { status: 0, stdout: printed };
+    });
+    const request = vi.fn<typeof fetch>(async (_url, init) =>
+      new Headers(init?.headers).get('cf-access-token') === fresh
+        ? Response.json([])
+        : new Response(null, {
+            status: 302,
+            headers: { Location: 'https://team.cloudflareaccess.com/cdn-cgi/access/login/x' },
+          }),
+    );
+    vi.stubGlobal('fetch', request);
+    try {
+      await withTerminals({ stdin: true, stdout: true, stderr: true }, async () => {
+        const { PlatformClient } = await import('../../src/cli/client.ts');
+        const client = new PlatformClient('token', {
+          apiUrl: 'https://api.example.com',
+          checkPlatformVersion: false,
+        });
+        expect(await client.listProjects()).toEqual([]);
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(
+      request.mock.calls.map(([, init]) => new Headers(init?.headers).get('cf-access-token')),
+    ).toEqual([null, cached, fresh]);
+    expect(spawnSyncMock.mock.calls.filter(([, args]) => args[1] === 'login')).toHaveLength(1);
   });
 
   it('does not treat arbitrary redirects as company authentication challenges', async () => {

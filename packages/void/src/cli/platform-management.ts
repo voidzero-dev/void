@@ -447,7 +447,7 @@ export async function runInstalledPlatformCommand(
                   );
                 }
                 if (manifest.deployment.authentication.accessProtection) {
-                  ensurePlatformAccessToken(apiUrl, false, true);
+                  ensurePlatformAccessToken(apiUrl, true);
                 }
                 await turnOffInstalledProjectZeroTrust({
                   apiUrl,

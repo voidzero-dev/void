@@ -20,7 +20,11 @@ import type {
   ProjectAnalyticsSettingsBody,
 } from './analytics-api-types.ts';
 import { getApiUrl } from './auth.ts';
-import { ensurePlatformAccessToken, isCloudflareAccessChallenge } from './cf-access.ts';
+import {
+  ensurePlatformAccessToken,
+  isCloudflareAccessChallenge,
+  retryWithAccessSignIn,
+} from './cf-access.ts';
 import { CliCommandError } from './cli-command.ts';
 import type { CliLogger } from './log-file.ts';
 import { Buffer } from './node-buffer.ts';
@@ -1207,10 +1211,13 @@ export class PlatformClient {
     }
 
     await response.body?.cancel();
-    ensurePlatformAccessToken(this.baseUrl, true, false, first.accessHeaders['cf-access-token']);
-    // One retry only, at the exact original endpoint. `redirect: 'manual'`
-    // above means credentials are never forwarded to the challenge Location.
-    return send().response;
+    // Only at the exact original endpoint. `redirect: 'manual'` above means
+    // credentials are never forwarded to the challenge Location.
+    return retryWithAccessSignIn(
+      this.baseUrl,
+      first.accessHeaders['cf-access-token'],
+      () => send().response,
+    );
   }
 
   /** Sends an authenticated request and throws `PlatformApiError` unless it succeeds. */

@@ -37,16 +37,6 @@ function rememberOriginToken(origin: string, token: string): void {
   });
 }
 
-function forgetOriginToken(origin: string): void {
-  const raw = process.env.VOID_ACCESS_CREDENTIALS;
-  if (!raw) {
-    return;
-  }
-  const entries = { ...readOriginCredentials(raw) };
-  delete entries[origin];
-  process.env.VOID_ACCESS_CREDENTIALS = JSON.stringify(entries);
-}
-
 export function isCloudflareAccessChallenge(response: Response): boolean {
   const location = response.headers.get('Location');
   if (!location || response.status < 300 || response.status >= 400) {
@@ -87,83 +77,114 @@ function readSavedToken(origin: string): string | null {
   return saved;
 }
 
+const NO_TOKENS: ReadonlySet<string> = new Set();
+
 /**
- * The Access credentials that can be sent to `origin` now: a service token, or a sign-in that has
- * not expired. Never signs in, so a platform that no longer uses Access needs no new sign-in.
+ * The Access credentials that can be sent to `origin` now: a service token, or a saved sign-in that
+ * has not expired and is not in `rejectedTokens`. Never signs in, so a platform that no longer uses
+ * Access needs no new sign-in.
  */
-export function readPlatformAccessHeaders(origin: string): Record<string, string> {
+export function readPlatformAccessHeaders(
+  origin: string,
+  rejectedTokens: ReadonlySet<string> = NO_TOKENS,
+): Record<string, string> {
   if (!origin.startsWith('https://')) {
     return {};
   }
   const headers = cfAccessHeaders(process.env, origin);
-  if (
-    headers['CF-Access-Client-Id'] ||
-    (headers['cf-access-token'] && usableToken(headers['cf-access-token']))
-  ) {
+  const usable = (token: string | null | undefined): token is string =>
+    !!token && usableToken(token) && !rejectedTokens.has(token);
+  if (headers['CF-Access-Client-Id'] || usable(headers['cf-access-token'])) {
     return headers;
   }
   const saved = readSavedToken(origin);
-  if (!saved || !usableToken(saved)) {
+  if (!usable(saved)) {
     return {};
   }
   rememberOriginToken(origin, saved);
   return cfAccessHeaders(process.env, origin);
 }
 
-/** Called for a selected origin, never for a redirect destination. */
-export function ensurePlatformAccessToken(
-  apiUrl: string,
-  challenged = false,
-  required = false,
-  rejectedToken?: string,
-): void {
-  const origin = normalizePlatformApiUrl(apiUrl);
-  if (!origin.startsWith('https://')) {
-    return;
+/**
+ * Signs in to the Access application of `origin`, with the first of these that is not in
+ * `rejectedTokens`: the saved sign-in, the one that `cloudflared` has in its cache, and a new one
+ * from the browser. Opens the browser at most once, and only in a terminal.
+ */
+function signInToAccess(origin: string, rejectedTokens: ReadonlySet<string>) {
+  const saved = readPlatformAccessHeaders(origin, rejectedTokens)['cf-access-token'];
+  if (saved) {
+    return { token: saved, fromBrowser: false };
   }
-  const headers = cfAccessHeaders(process.env, origin);
-  if (headers['CF-Access-Client-Id']) {
-    return;
+  const readCloudflaredToken = () => {
+    const token = runCloudflared(['access', 'token', `-app=${origin}`]);
+    return token && usableToken(token) && !rejectedTokens.has(token) ? token : null;
+  };
+  let token = readCloudflaredToken();
+  const fromBrowser = !token && canSignIn();
+  if (fromBrowser) {
+    runCloudflaredLogin(origin);
+    token = readCloudflaredToken();
   }
-  if (!challenged && Object.keys(readPlatformAccessHeaders(origin)).length > 0) {
-    return;
-  }
-  const stored = readSavedToken(origin);
-  if (!challenged && !required && !stored && !headers['cf-access-token']) {
-    return;
-  }
-  const rejectedTokens = new Set(
-    [headers['cf-access-token'], stored, rejectedToken].filter(
-      (token): token is string => typeof token === 'string' && token.length > 0,
-    ),
-  );
-  if (challenged && rejectedTokens.size > 0) {
-    forgetOriginToken(origin);
-    keyringTokens.set(origin, null);
-    if (!canSignIn()) {
-      throw new Error(
-        `platform: Cloudflare Access rejected the saved sign-in for ${origin}. Run this command in a terminal to sign in again, ${serviceTokenHint(origin)}`,
-      );
-    }
-    runCloudflaredLogin(origin, `Renew Cloudflare Access authentication for ${origin}.`);
-  }
-  let token = runCloudflared(['access', 'token', `-app=${origin}`]);
-  if (token && rejectedTokens.has(token)) {
-    token = null;
-  }
-  if ((!token || !usableToken(token)) && canSignIn()) {
-    runCloudflaredLogin(origin, `Authenticate to Cloudflare Access for ${origin}.`);
-    token = runCloudflared(['access', 'token', `-app=${origin}`]);
-  }
-  if (!token || !usableToken(token)) {
+  if (token === null) {
     throw new Error(
-      `platform: Cloudflare Access requires a sign-in for ${origin}. Install cloudflared and run this command in a terminal, ${serviceTokenHint(origin)}`,
+      rejectedTokens.size > 0 && !fromBrowser
+        ? `platform: Cloudflare Access rejected the saved sign-in for ${origin}. Run this command in a terminal to sign in again, ${serviceTokenHint(origin)}`
+        : `platform: Cloudflare Access requires a sign-in for ${origin}. Install cloudflared and run this command in a terminal, ${serviceTokenHint(origin)}`,
     );
   }
   rememberOriginToken(origin, token);
   keyringTokens.set(origin, token);
   // Keychain failure keeps the credential only in process memory, never in a plaintext file.
   writeKeyringPassword(ACCESS_KEYRING_SERVICE, platformCredentialAccount(origin), token);
+  return { token, fromBrowser };
+}
+
+/**
+ * Signs in to the Access application of `apiUrl` if there is no usable sign-in. Does nothing if
+ * there never was one, unless `required`. Called for a selected origin, never for a redirect
+ * destination.
+ */
+export function ensurePlatformAccessToken(apiUrl: string, required = false): void {
+  const origin = normalizePlatformApiUrl(apiUrl);
+  if (!origin.startsWith('https://')) {
+    return;
+  }
+  if (Object.keys(readPlatformAccessHeaders(origin)).length > 0) {
+    return;
+  }
+  const hasExpiredSignIn =
+    !!cfAccessHeaders(process.env, origin)['cf-access-token'] || !!readSavedToken(origin);
+  if (required || hasExpiredSignIn) {
+    signInToAccess(origin, NO_TOKENS);
+  }
+}
+
+/**
+ * Repeats a request that got the Access login, with each sign-in of `signInToAccess()` until Access
+ * accepts one. Access answered instead of the platform, so the request had no effect yet. `send` must
+ * read the credentials again, and must not follow redirects.
+ */
+export async function retryWithAccessSignIn(
+  apiUrl: string,
+  rejectedToken: string | undefined,
+  send: () => Promise<Response>,
+): Promise<Response> {
+  const origin = normalizePlatformApiUrl(apiUrl);
+  const rejectedTokens = new Set(rejectedToken ? [rejectedToken] : []);
+  for (;;) {
+    const { token, fromBrowser } = signInToAccess(origin, rejectedTokens);
+    const response = await send();
+    if (!isCloudflareAccessChallenge(response)) {
+      return response;
+    }
+    await response.body?.cancel();
+    if (fromBrowser) {
+      throw new Error(
+        `platform: Cloudflare Access rejected the new sign-in for ${origin}. Check that an Access policy allows your account.`,
+      );
+    }
+    rejectedTokens.add(token);
+  }
 }
 
 /**
@@ -188,9 +209,9 @@ function canSignIn(): boolean {
  * Sign in through the browser. `--quiet` keeps the JWT off the terminal. A running spinner reads
  * the keyboard, so it is paused: otherwise Ctrl+C would not reach `cloudflared`.
  */
-function runCloudflaredLogin(origin: string, message: string): void {
+function runCloudflaredLogin(origin: string): void {
   printAboveSpinner(() => {
-    console.error(message);
+    console.error(`Authenticate to Cloudflare Access for ${origin}.`);
     runCloudflared(['access', 'login', '--quiet', origin], {
       output: signInOutput(),
       timeoutMs: 120_000,
@@ -221,9 +242,5 @@ function runCloudflared(
 /** A protected API and proxy have separate audiences and separately scoped credentials. */
 export function ensurePlatformProxyAccess(apiUrl: string, proxyUrl: string): void {
   ensurePlatformAccessToken(apiUrl);
-  ensurePlatformAccessToken(
-    proxyUrl,
-    false,
-    Object.keys(cfAccessHeaders(process.env, apiUrl)).length > 0,
-  );
+  ensurePlatformAccessToken(proxyUrl, Object.keys(cfAccessHeaders(process.env, apiUrl)).length > 0);
 }

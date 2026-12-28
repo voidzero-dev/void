@@ -1082,8 +1082,8 @@ export async function installPlatform(
     }
     dependencies.onProgress?.('Verifying platform health');
     if (state.plan.deployment.authentication.accessProtection) {
-      ensurePlatformAccessToken(state.plan.apiUrl, false, true);
-      ensurePlatformAccessToken(state.plan.proxyUrl, false, true);
+      ensurePlatformAccessToken(state.plan.apiUrl, true);
+      ensurePlatformAccessToken(state.plan.proxyUrl, true);
     }
     const healthCheckContext: PlatformHealthCheckContext = {
       accountName: state.plan.account.name,

@@ -1312,6 +1312,49 @@ describe('installed platform upgrade', () => {
       },
     );
 
+    it.each([
+      ['a 503', async () => new Response('unavailable', { status: 503 })],
+      ['a timeout', () => Promise.reject(new DOMException('timed out', 'TimeoutError'))],
+    ])(
+      'stops when the proxy rejects the service token once and then has %s',
+      async (_case, later) => {
+        protectedServices = ['proxy'];
+        rejectedTokenStatus = 403;
+        setServiceToken('old-secret');
+        let rejections = 0;
+        vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
+          if (new URL(input).hostname === services.proxy() && ++rejections > 1) {
+            return later();
+          }
+          return platformBehindAccess(input, init);
+        });
+
+        await expect(maintain('upgrade')).rejects.toThrow(
+          `https://${services.proxy()}/health returned HTTP 403 to the service token.`,
+        );
+
+        expect(rejections).toBe(1);
+        expectNoChange();
+      },
+    );
+
+    it('signs in when Access asks for it once and the platform is unavailable after that', async () => {
+      protectedServices = ['proxy'];
+      let requests = 0;
+      vi.stubGlobal('fetch', async (input: string, init?: RequestInit) =>
+        new URL(input).hostname === services.proxy() && ++requests > 1
+          ? new Response('unavailable', { status: 503 })
+          : platformBehindAccess(input, init),
+      );
+
+      await expect(maintain('upgrade')).rejects.toThrow(
+        `requires a sign-in for https://${services.proxy()}.`,
+      );
+
+      expect(requests).toBe(1);
+      expectNoChange();
+    });
+
     it('uses an accepted service token for every address of the health check', async () => {
       rejectedTokenStatus = 403;
       setServiceToken('accepted-secret');
@@ -1401,7 +1444,10 @@ describe('installed platform upgrade', () => {
 
       await expect(maintain('upgrade')).rejects.toThrow('platform: Cancelled.');
 
-      expect(state.cloudflared).toHaveBeenCalledOnce();
+      expect(state.cloudflared.mock.calls.map(([, args]) => (args as Array<string>)[1])).toEqual([
+        'token',
+        'login',
+      ]);
       expectNoChange();
     });
 

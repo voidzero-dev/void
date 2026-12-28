@@ -850,6 +850,92 @@ describe('discovery behind Cloudflare Access', () => {
     },
   );
 
+  describe('with a sign-in in the cache of cloudflared', () => {
+    const cached = jwt(inSeconds(700));
+    const logins = () =>
+      accessMocks.cloudflared.mock.calls.filter(
+        ([, args]) => (args as Array<string>)[1] === 'login',
+      );
+    /** `cloudflared access token` prints the cached token until a sign-in in the browser. */
+    function cacheSignIn(inCache: string, fromBrowser: string) {
+      let printed = inCache;
+      accessMocks.cloudflared.mockImplementation((_command: string, args: Array<string>) => {
+        if (args[1] === 'login') {
+          printed = fromBrowser;
+          return { status: 0, stdout: '' };
+        }
+        return { status: 0, stdout: printed };
+      });
+    }
+
+    it.each([
+      ['has expired', jwt(1), [null, accepted]],
+      ['is rejected', jwt(inSeconds(600)), [jwt(inSeconds(600)), accepted]],
+      ['is missing', null, [null, accepted]],
+    ])('uses it without the browser when the saved one %s', async (_case, saved, sent) => {
+      const api = await simulatePlatformApi();
+      if (saved) {
+        api.saveSignIn(saved);
+      }
+      cacheSignIn(accepted, accepted);
+
+      await discover();
+
+      expect(tokensSent(api.requests)).toEqual(sent);
+      expect(logins()).toEqual([]);
+      expect(api.savedSignIn()).toBe(accepted);
+    });
+
+    it.each([
+      ['has expired', jwt(1), [null, cached, accepted]],
+      ['is rejected', jwt(inSeconds(600)), [jwt(inSeconds(600)), cached, accepted]],
+      ['is missing', null, [null, cached, accepted]],
+    ])(
+      'opens the browser once when Access rejects it and the saved one %s',
+      async (_case, saved, sent) => {
+        const api = await simulatePlatformApi();
+        if (saved) {
+          api.saveSignIn(saved);
+        }
+        setTerminal(true);
+        cacheSignIn(cached, accepted);
+
+        await discover();
+
+        expect(api.discovered()).toEqual(['example-a1b2c3d4']);
+        expect(tokensSent(api.requests)).toEqual(sent);
+        expect(logins()).toHaveLength(1);
+        expect(api.savedSignIn()).toBe(accepted);
+      },
+    );
+
+    it('fails when Access also rejects the sign-in from the browser', async () => {
+      const api = await simulatePlatformApi();
+      const fromBrowser = jwt(inSeconds(800));
+      setTerminal(true);
+      cacheSignIn(cached, fromBrowser);
+
+      await expect(discover()).rejects.toThrow(
+        `Cloudflare Access rejected the new sign-in for ${api.apiUrl}.`,
+      );
+
+      expect(tokensSent(api.requests)).toEqual([null, cached, fromBrowser]);
+      expect(logins()).toHaveLength(1);
+    });
+
+    it('does not open a browser without a terminal when Access rejects it', async () => {
+      const api = await simulatePlatformApi();
+      cacheSignIn(cached, accepted);
+
+      await expect(discover()).rejects.toThrow(
+        `Cloudflare Access rejected the saved sign-in for ${api.apiUrl}. Run this command in a terminal to sign in again`,
+      );
+
+      expect(tokensSent(api.requests)).toEqual([null, cached]);
+      expect(logins()).toEqual([]);
+    });
+  });
+
   it('sends the service token from the environment instead of the saved sign-in', async () => {
     const api = await simulatePlatformApi();
     api.saveSignIn(accepted);

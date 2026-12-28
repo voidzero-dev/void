@@ -45,9 +45,9 @@ import { loadLocalEnv } from '../shared/env.ts';
 import { isDeclarationFile, SCRIPT_EXTENSIONS } from '../shared/file-extensions.ts';
 import { getProxyUrl, getToken } from './auth.ts';
 import {
-  ensurePlatformAccessToken,
   ensurePlatformProxyAccess,
   isCloudflareAccessChallenge,
+  retryWithAccessSignIn,
 } from './cf-access.ts';
 import { PlatformApiError, PlatformClient, isPlatformBusyError } from './client.ts';
 import type { DbArgs } from './db-args.ts';
@@ -1494,10 +1494,13 @@ async function runExecute(
     let res = await first.response;
     if (isCloudflareAccessChallenge(res) && !first.accessHeaders['CF-Access-Client-Id']) {
       await res.body?.cancel();
-      ensurePlatformAccessToken(proxyUrl, true, false, first.accessHeaders['cf-access-token']);
-      // A verified perimeter challenge occurs before D1 executes. Retry once
+      // A verified perimeter challenge occurs before D1 executes. Retry only
       // at the original proxy URL; never follow or authenticate to Location.
-      res = await requestProxy().response;
+      res = await retryWithAccessSignIn(
+        proxyUrl,
+        first.accessHeaders['cf-access-token'],
+        () => requestProxy().response,
+      );
     }
 
     if (!res.ok) {
