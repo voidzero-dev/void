@@ -27,6 +27,7 @@ import {
   createProjectDomainTraffic,
   deleteProjectDomainTraffic,
   findProjectDomainZone,
+  finishProjectDomainTraffic,
   inspectProjectDomainTraffic,
   lockProjectDomainTraffic,
   PROJECT_DOMAIN_PERMISSIONS,
@@ -950,7 +951,10 @@ async function closeProjectDomain(
 export async function cleanUpRemovedProjectDomain(
   env: ApiEnv['Bindings'],
   db: Db,
-  { projectId, zone }: Readonly<{ projectId: string; zone: ProjectDomainZone }>,
+  {
+    projectId,
+    ...traffic
+  }: Readonly<{ projectId: string }> & Parameters<typeof finishProjectDomainTraffic>[2],
   requests: CfFetchOptions,
 ): Promise<void> {
   const project = await getProject(db, projectId);
@@ -962,7 +966,7 @@ export async function cleanUpRemovedProjectDomain(
       await settleProjectDomains(env, db, projectId);
     }
   }
-  await deleteProjectDomainTraffic(env, db, zone, requests);
+  await finishProjectDomainTraffic(env, db, traffic, requests);
 }
 
 export type ProjectDomainStatus = Readonly<{
