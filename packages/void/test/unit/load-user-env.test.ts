@@ -1,6 +1,7 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
 import { pathExists } from '../../../../test/path-exists.ts';
 import { loadUserEnvFile } from '../../src/host/load-user-env.ts';
@@ -66,6 +67,32 @@ describe('loadUserEnvFile', () => {
     );
     await loadUserEnvFile(envPath);
     expect(await readFile(sentinel, 'utf8')).toBe('second');
+  });
+
+  it('keeps the schema of an app that declares it in a file that env.ts imports', async () => {
+    const root = await createTempProject();
+    const envModule = pathToFileURL(
+      join(import.meta.dirname, '../../src/runtime/env/public.ts'),
+    ).href;
+    const writeSchema = (file: string, key: string) =>
+      writeFile(
+        join(root, file),
+        `import { defineEnv, string } from ${JSON.stringify(envModule)};\nexport const env = defineEnv({ ${key}: string() });\n`,
+      );
+    await writeSchema('schema.ts', 'FIRST');
+    await writeFile(join(root, 'first.ts'), "export * from './schema.ts';\n");
+    await writeSchema('second.ts', 'SECOND');
+    const load = async (file: string) =>
+      Object.keys((await loadUserEnvFile(join(root, file))) ?? {});
+
+    expect(await load('first.ts')).toEqual(['FIRST']);
+    // Another app of the workspace that uses the same file. Node doesn't run the file again.
+    await writeFile(join(root, 'same.ts'), "export * from './schema.ts';\n");
+    expect(await load('same.ts')).toEqual(['FIRST']);
+    expect(await load('second.ts')).toEqual(['SECOND']);
+    // A restarted dev server and each environment of a build load the file again.
+    expect(await load('first.ts')).toEqual(['FIRST']);
+    expect(await load('same.ts')).toEqual(['FIRST']);
   });
 
   it('wraps runtime failures with the source file path', async () => {
