@@ -2523,7 +2523,11 @@ export class PlatformClient {
   async getMigrationStatus(
     projectId: string,
     dialect?: 'sqlite' | 'postgresql' | 'mysql',
-  ): Promise<{ applied: Array<{ name: string; applied_at: string }> }> {
+  ): Promise<{
+    applied: Array<{ name: string; applied_at: string }>;
+    /** The binding of the D1 database they are in. An older platform doesn't name it. */
+    database?: string;
+  }> {
     const url = new URL(`${this.baseUrl}/projects/${projectId}/migrations`);
     if (dialect) {
       url.searchParams.set('dialect', dialect);
@@ -2560,6 +2564,8 @@ export class PlatformClient {
     target: { bookmark: string } | { timestamp: string },
   ): Promise<{
     previousBookmark?: string;
+    /** The binding of the restored database. */
+    database?: string;
     applied?: Array<string>;
     /** Why the platform could not read the applied migrations of the restored database. */
     migrationsError?: string;

@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import { getToken } from '../../src/cli/auth.ts';
 // oxlint-disable-next-line import/no-namespace -- The test replaces or spies on members of the module object.
 import * as output from '../../src/cli/output.ts';
+import { writeDeploymentPlatform } from '../../src/cli/project.ts';
 import { withPlatformDiscovery } from '../helpers/platform-discovery.ts';
 
 const mockIntro = vi.fn<(...args: Array<unknown>) => void>();
@@ -986,6 +987,7 @@ describe('void db restore', () => {
       capabilities: object,
       restored: () => Response,
       restoredId = 'project_1',
+      migrations: () => Response = () => Response.json({ applied: [], database: 'DB' }),
     ): Array<unknown> {
       const requests: Array<unknown> = [];
       vi.stubGlobal(
@@ -1000,6 +1002,9 @@ describe('void db restore', () => {
               { id: 'project_1', slug: 'app' },
               { id: 'project_2', slug: 'staging' },
             ]);
+          }
+          if (url === `${PLATFORM_URL}/projects/${restoredId}/migrations?dialect=sqlite`) {
+            return migrations();
           }
           expect(url).toBe(`${PLATFORM_URL}/projects/${restoredId}/database/restore`);
           requests.push(JSON.parse(String(init?.body)));
@@ -1058,8 +1063,69 @@ describe('void db restore', () => {
         expect.anything(),
       );
       expect(mockLog.warn).toHaveBeenCalledWith(
-        expect.stringContaining('The next `void deploy --project=staging` applies them.'),
+        expect.stringContaining(
+          'The next `void deploy --platform void --project=staging` applies them.',
+        ),
       );
+    });
+
+    it('prints commands for the platform in a checkout that is saved on Cloudflare', async () => {
+      const root = await linkedProject();
+      // Keeps the link.
+      writeDeploymentPlatform(root, 'cloudflare');
+      stubRestorePlatform({ databaseRestore: true }, () =>
+        Response.json({ ok: true, previousBookmark: previous, migrationsError: 'Not readable.' }),
+      );
+
+      await runDbCommand(root, {
+        action: 'restore',
+        target: { bookmark },
+        yes: true,
+        project: 'app',
+      });
+
+      // `void db status` reads the Cloudflare database here.
+      expect(mockLog.warn).toHaveBeenCalledWith(
+        'Could not read the applied migrations after the restore: Not readable. The next `void deploy --platform void --project=app` applies any migration the restore rewound.',
+      );
+    });
+
+    it('names the database before it asks, and the one it restored', async () => {
+      const root = await linkedProject();
+      const requests = stubRestorePlatform({ databaseRestore: true }, () =>
+        Response.json({ ok: true, previousBookmark: previous, applied: [], database: 'ANALYTICS' }),
+      );
+      mockConfirm.mockResolvedValue(true);
+      const stdinTty = process.stdin.isTTY;
+      Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: true });
+      try {
+        await runDbCommand(root, { action: 'restore', target: { bookmark } });
+      } finally {
+        Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: stdinTty });
+      }
+
+      expect(mockConfirm).toHaveBeenCalledWith({
+        message: `This restores D1 database DB of project app to bookmark ${bookmark} and discards every write made after it. Continue?`,
+        initialValue: false,
+      });
+      expect(requests).toEqual([{ bookmark }]);
+      expect(output.printSuccess).toHaveBeenCalledWith(
+        `Restored D1 database ANALYTICS of project app to bookmark ${bookmark}.`,
+      );
+    });
+
+    it('restores a database whose migrations cannot be read', async () => {
+      const root = await linkedProject();
+      const requests = stubRestorePlatform(
+        { databaseRestore: true },
+        () => Response.json({ ok: true, previousBookmark: previous, applied: [], database: 'DB' }),
+        'project_1',
+        () => Response.json({ error: 'migration_status_failed', message: 'x' }, { status: 500 }),
+      );
+
+      await runDbCommand(root, { action: 'restore', target: { bookmark }, yes: true });
+
+      expect(requests).toEqual([{ bookmark }]);
     });
 
     it('names the upgrade before it asks or changes anything on an older platform', async () => {
