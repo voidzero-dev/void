@@ -111,9 +111,14 @@ export async function addKnownMigrations(
 /** Save renames that the database has now. */
 export async function saveMigrationRenames(
   tx: Db,
-  database: Resource,
+  projectId: string,
+  databaseId: string,
   renames: ReadonlyArray<MigrationRename>,
 ): Promise<void> {
+  const database = await getDatabase(tx, projectId, databaseId);
+  if (!database) {
+    return;
+  }
   const { rows } = await tx.execute<{ at: string }>(sql`SELECT now()::timestamp::text AS at`);
   const newNames = new Map(renames.map(({ from, to }) => [from, to]));
   const saved = databaseMigrations(database);

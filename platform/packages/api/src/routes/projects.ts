@@ -80,7 +80,6 @@ import { projectAccess } from '../middleware/project-access.ts';
 import {
   addKnownMigrations,
   deployedDatabases,
-  knownMigrations,
   saveMigrationRenames,
 } from '../migrations/database-migrations.ts';
 import {
@@ -94,6 +93,7 @@ import {
 } from '../migrations/database-restore.ts';
 import { validateSubmittedExecutionPlans } from '../migrations/execution-plan.ts';
 import { ensureTrackingTable, queryD1, runRemoteMigrations } from '../migrations/remote-runner.ts';
+import { findMissingRollbackMigrations } from '../migrations/rollback-migrations.ts';
 import { readD1Bookmark, restoreD1Database } from '../migrations/time-travel.ts';
 import type { RestoreTarget } from '../migrations/time-travel.ts';
 import { getProjectDeploymentWorkerName } from '../naming.ts';
@@ -863,20 +863,24 @@ const app = new Hono<ApiEnv>()
     const { project } = context.get('projectAccess');
     const projectId = project.id;
 
-    const { deploymentId, allowDestructive } = await context.req.json<{
+    const { deploymentId, allowDestructive, allowMissingMigrations } = await context.req.json<{
       deploymentId: string;
       allowDestructive?: ReadonlyArray<string>;
+      allowMissingMigrations?: ReadonlyArray<string>;
     }>();
     if (!deploymentId) {
       return apiError(context, 400, 'invalid_request', 'A deploymentId is required.');
     }
-    if (allowDestructive !== undefined) {
-      if (!Array.isArray(allowDestructive) || allowDestructive.some((m) => typeof m !== 'string')) {
+    for (const [field, names] of Object.entries({ allowDestructive, allowMissingMigrations })) {
+      if (
+        names !== undefined &&
+        (!Array.isArray(names) || names.some((m) => typeof m !== 'string'))
+      ) {
         return apiError(
           context,
           400,
           'invalid_request',
-          'allowDestructive must be an array of migration names.',
+          `${field} must be an array of migration names.`,
         );
       }
     }
@@ -898,9 +902,12 @@ const app = new Hono<ApiEnv>()
       activeDeploymentId: string | null,
       target: Pick<Deployment, 'applied_migrations' | 'manifest'>,
     ): Promise<Array<string>> => {
-      const targetMigrations: Array<string> = target.applied_migrations
-        ? (JSON.parse(target.applied_migrations) as Array<string>)
-        : [];
+      // A restore shortens the applied list of the deployment that was live, but not its build.
+      const targetMigrations = new Set([
+        ...(JSON.parse(target.applied_migrations ?? '[]') as Array<string>),
+        ...((JSON.parse(target.manifest ?? '{}') as Partial<DeployManifest>).migrations?.names ??
+          []),
+      ]);
 
       const projectMigrationNames = await getProjectMigrationNames(db, projectId);
       const currentActive = activeDeploymentId ? await getDeployment(db, activeDeploymentId) : null;
@@ -910,23 +917,32 @@ const app = new Hono<ApiEnv>()
           : currentActive?.applied_migrations
             ? (JSON.parse(currentActive.applied_migrations) as Array<string>)
             : [];
-      const diff = currentMigrations.filter((m) => !targetMigrations.includes(m));
+      const diff = currentMigrations.filter((m) => !targetMigrations.has(m));
 
-      // Only a restored database can lack a migration that a deployment of this project ran.
-      const databases = deployedDatabases(
-        await getProjectResources(db, projectId),
-        target.manifest,
-      );
-      const known = databases.length === 1 ? knownMigrations(databases[0]) : undefined;
-      const missing = known ? targetMigrations.filter((m) => !known.includes(m)) : [];
-      if (missing.length > 0) {
+      const missing = await findMissingRollbackMigrations(db, context.env, projectId, target);
+      const missingNames = missing.names.join(', ');
+      if (missing.names.length > 0 && missing.required) {
         throw new RollbackError(
           apiError(
             context,
             409,
             'rollback_migrations_missing',
-            `The database was restored to a time before migrations that this deployment needs: ${missing.join(', ')}. Roll back to an older deployment, undo the restore, or deploy.`,
-            { missingMigrations: missing },
+            `The database was restored to a time before migrations that this deployment needs: ${missingNames}. Roll back to an older deployment, undo the restore, or deploy.`,
+            { missingMigrations: missing.names },
+          ),
+        );
+      }
+      if (
+        missing.names.length > 0 &&
+        !areMigrationsConfirmed(missing.names, allowMissingMigrations)
+      ) {
+        throw new RollbackError(
+          apiError(
+            context,
+            409,
+            'rollback_migrations_unconfirmed',
+            `The database doesn't have these migrations, which this deployment may need: ${missingNames}. The platform can't tell, so it needs your confirmation. Update the Void CLI and run the rollback again to confirm them, or send \`allowMissingMigrations: ${JSON.stringify(missing.names)}\`.`,
+            { missingMigrations: missing.names },
           ),
         );
       }
@@ -951,29 +967,23 @@ const app = new Hono<ApiEnv>()
       // The check runs BEFORE the pg flip and any external write, the
       // Durable Object hosts moved ahead of the lock included, so a
       // rejected rollback mutates nothing.
-      if (diff.length > 0) {
-        const confirmed = allowDestructive ?? [];
-        const confirmedSet = new Set(confirmed);
-        const snapshotMatches =
-          confirmed.length === diff.length && diff.every((m) => confirmedSet.has(m));
-        if (!snapshotMatches) {
-          // Migration names are arbitrary non-empty strings (see
-          // /rename), so interpolating them raw into prose with hand-
-          // rolled quoting can produce invalid JSON hints when a name
-          // contains quotes / backslashes / newlines. JSON.stringify
-          // the diff for the example, and expose it structurally via
-          // `destructiveMigrations` so programmatic callers echo the
-          // authoritative array rather than re-parsing the message.
-          throw new RollbackError(
-            apiError(
-              context,
-              400,
-              'destructive_rollback',
-              `Rollback is destructive: current deployment has migration(s) the target does not include: ${JSON.stringify(diff)}. Retry with \`allowDestructive: ${JSON.stringify(diff)}\` to confirm this exact set.`,
-              { destructiveMigrations: diff },
-            ),
-          );
-        }
+      if (diff.length > 0 && !areMigrationsConfirmed(diff, allowDestructive)) {
+        // Migration names are arbitrary non-empty strings (see
+        // /rename), so interpolating them raw into prose with hand-
+        // rolled quoting can produce invalid JSON hints when a name
+        // contains quotes / backslashes / newlines. JSON.stringify
+        // the diff for the example, and expose it structurally via
+        // `destructiveMigrations` so programmatic callers echo the
+        // authoritative array rather than re-parsing the message.
+        throw new RollbackError(
+          apiError(
+            context,
+            400,
+            'destructive_rollback',
+            `Rollback is destructive: current deployment has migration(s) the target does not include: ${JSON.stringify(diff)}. Retry with \`allowDestructive: ${JSON.stringify(diff)}\` to confirm this exact set.`,
+            { destructiveMigrations: diff },
+          ),
+        );
       }
       return diff;
     };
@@ -2906,7 +2916,7 @@ const app = new Hono<ApiEnv>()
             await invalidateMigrationRenamesForOldName(tx, projectId, from);
           }
           await recordMigrationRenames(tx, projectId, committed);
-          await saveMigrationRenames(tx, d1Resource, committed);
+          await saveMigrationRenames(tx, projectId, d1Resource.cf_id, committed);
         }
 
         if (pairFailure) {
@@ -3666,6 +3676,14 @@ function databaseProvisioningErrorResponse(
 }
 
 /** Remove plaintext environment values from manifests returned to read-only callers. */
+/** Whether a rollback confirmed exactly these migrations. Any change since then asks again. */
+function areMigrationsConfirmed(
+  names: ReadonlyArray<string>,
+  confirmed: ReadonlyArray<string> | undefined,
+): boolean {
+  return confirmed?.length === names.length && names.every((name) => confirmed.includes(name));
+}
+
 function sanitizeDeploymentManifest(raw: string | null): string | null {
   if (!raw) {
     return null;

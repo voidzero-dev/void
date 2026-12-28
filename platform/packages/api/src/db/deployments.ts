@@ -721,7 +721,8 @@ export async function activeDeploymentContainsMigration(
 }
 
 /**
- * Rewrite `applied_migrations` entries across every deployment of a project.
+ * Rewrite `applied_migrations` entries, and the names of the files in each build, across every
+ * deployment of a project.
  *
  * The rename endpoint updates remote `_void_migrations` rows in D1 and must
  * also keep the platform-side record consistent. Rollback diffs compare
@@ -737,30 +738,36 @@ export async function renameAppliedMigrationsForProject(
     return;
   }
   const fromToMap = new Map(renames.map((r) => [r.from, r.to]));
+  const rename = (names: ReadonlyArray<string>) =>
+    names.some((name) => fromToMap.has(name))
+      ? names.map((name) => fromToMap.get(name) ?? name)
+      : undefined;
   await db.transaction(async (tx) => {
     const rows = await tx
-      .select({ id: deployments.id, applied_migrations: deployments.applied_migrations })
+      .select({
+        id: deployments.id,
+        applied_migrations: deployments.applied_migrations,
+        manifest: deployments.manifest,
+      })
       .from(deployments)
       .where(eq(deployments.project_id, projectId))
       .for('update');
     for (const row of rows) {
-      if (!row.applied_migrations) {
-        continue;
-      }
-      const parsed = JSON.parse(row.applied_migrations) as Array<string>;
-      let changed = false;
-      const next = parsed.map((m) => {
-        const to = fromToMap.get(m);
-        if (to !== undefined) {
-          changed = true;
-          return to;
-        }
-        return m;
-      });
-      if (changed) {
+      const applied = rename(JSON.parse(row.applied_migrations ?? '[]') as Array<string>);
+      const manifest = JSON.parse(row.manifest ?? '{}') as Partial<DeployManifest>;
+      const names = rename(manifest.migrations?.names ?? []);
+      if (applied || names) {
         await tx
           .update(deployments)
-          .set({ applied_migrations: JSON.stringify(next) })
+          .set({
+            ...(applied && { applied_migrations: JSON.stringify(applied) }),
+            ...(names && {
+              manifest: JSON.stringify({
+                ...manifest,
+                migrations: { ...manifest.migrations, names },
+              }),
+            }),
+          })
           .where(eq(deployments.id, row.id));
       }
     }
