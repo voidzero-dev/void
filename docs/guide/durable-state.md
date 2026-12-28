@@ -291,6 +291,6 @@ export const Workspace = defineDurableObject({ name: 'workspace', class: Workspa
 export default Workspace;
 ```
 
-Each `beginRequest()` is a new request, so what one message kept in a request local is gone for the next. It also [starts without a signed-in user](../reference/api/handlers.md#beginrequest-fn).
+In the class, each `beginRequest()` starts a new, empty request, also inside another one. What one message kept in a request local is gone for the next, and no user is signed in. In a route, `beginRequest()` [uses the route's request](../reference/api/handlers.md#beginrequest-fn) instead.
 
-Queries through `db` from `void/db` work with or without a request. In the class, each opens its own PostgreSQL or MySQL connection and closes it afterwards, or reads D1 from the primary. Queries inside `db.transaction()` share one connection.
+Queries through `db` from `void/db` work with or without a request. In the class, each opens its own PostgreSQL or MySQL connection and closes it right after the query, or reads D1 from the primary. Queries inside `db.transaction()` share one connection.

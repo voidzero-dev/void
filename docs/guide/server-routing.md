@@ -412,7 +412,7 @@ export const PUT = defineHandler(async (c) => {
 });
 ```
 
-`waitUntil()` works in any code that runs during a request: a helper, a page loader, a cron job, a queue consumer, a WebSocket hook or a Durable State method. On Cloudflare it also works where Void begins no request, such as in a [native Durable Object class](./durable-state.md#native-requests) or a listener on a WebSocket you opened. On other targets it throws there.
+`waitUntil()` works in any code that runs during a request: a helper, a page loader, a cron job, a queue consumer, a WebSocket hook or a Durable State method. On Cloudflare it also works where Void begins no request, such as in a [native Durable Object class](./durable-state.md#native-requests). On other targets it throws there.
 
 - **The work starts when you create the promise.** It runs alongside the response body, not after it. To start something only once a write has finished, await the write first, as above.
 - **A failure is logged** as `[void] waitUntil() work failed:` and never reaches the response.

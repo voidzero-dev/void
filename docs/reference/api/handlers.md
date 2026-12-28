@@ -309,19 +309,21 @@ interface RequestLocal<T> {
 
 ## `beginRequest(fn)` {#beginrequest-fn}
 
-Runs `fn` as a new request and returns what it returns. It begins a new one inside another request too. Use it where Void begins none, such as in a native Durable Object class, so that `requestLocal()` works. See [Background work and request state](../../guide/durable-state.md#native-requests).
+Runs `fn` in a [request](../../guide/request-state.md) and returns what it returns. Use it where Void starts no request, such as in a native Durable Object class, so that `requestLocal()` works. See [Background work and request state](../../guide/durable-state.md#native-requests).
 
-In the new request, `getUser()` returns `null`, `requestLocal()` values start again, and [`callApp()`](../../guide/calling-another-app.md) calls as your app, without the user. Each PostgreSQL or MySQL query opens its own connection.
+| Where you call it                                                                                                   | What it does                 |
+| ------------------------------------------------------------------------------------------------------------------- | ---------------------------- |
+| In a request that Void started, such as a route, page, middleware, cron job, queue consumer or Durable State method | Runs `fn` in that request.   |
+| Outside a request, such as in a `defineDurableObject()` class                                                       | Starts a new, empty request. |
+| Inside a request that another `beginRequest()` started                                                              | Starts a new, empty request. |
 
-While your app answers another app's call, `getCaller()` still returns that app. Your own `callApp()` calls still count towards the limit on apps calling each other in a chain.
+In an empty request, `getUser()` returns `null` and `requestLocal()` values start with their `init`.
 
-In a route, `fn` can still return `c.rewrite()`. The page keeps the response's [CSP nonce](../../guide/pages-routing/content-security-policy.md), so its scripts run.
+In a request that Void started, nothing changes for `fn`. `beginRequest()` doesn't sign the user out: `getUser()` returns the same user, and [`callApp()`](../../guide/calling-another-app.md) calls for that user.
 
-A stream that `fn` returns isn't part of the new request once `fn` has returned.
+A timer that you create in a route keeps that route's request, with its signed-in user, also when it calls `beginRequest()`.
 
-Don't use it in middleware. With `beginRequest(() => next())`, the route wouldn't see who is signed in.
-
-If a package calls `beginRequest()` during a request in an app with an older version of Void, it throws without running `fn`. Upgrade `void` in the app.
+An event listener doesn't, on Cloudflare. A listener that a route adds to a WebSocket runs outside a request, so `beginRequest()` starts an empty one there, without a user. On other targets, such as Node.js, the listener can still run in the route's request. If a listener needs the user, read it in the route and pass it on.
 
 ```ts
 import { beginRequest } from 'void';

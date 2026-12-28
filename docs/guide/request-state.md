@@ -93,18 +93,18 @@ For state your own code keeps, prefer `requestLocal()`. It also covers cron runs
 
 One request is one invocation of your Worker:
 
-| Entry point                                    | Scope                                                      |
-| ---------------------------------------------- | ---------------------------------------------------------- |
-| HTTP: middleware, route handlers, page loaders | One per incoming request. Rewrites and fallbacks share it. |
-| Page rendering and `defer()` streaming         | Its page request, while chunks stream.                     |
-| [WebSocket rooms](./websockets.md)             | The upgrade, and each message and close, on their own.     |
-| [Durable State](./durable-state.md)            | One per method call, `fetch` and alarm.                    |
-| [Workflows](./workflows.md)                    | The run, and each attempt of a step, on their own.         |
-| [Cron jobs](./jobs.md)                         | One per run.                                               |
-| [Queue consumers](./queues.md)                 | One per batch.                                             |
-| [Inbound email](./email/receiving.md)          | One per message.                                           |
-| [`testEnv.run()`](./testing.md#request-state)  | One per `run()`.                                           |
-| `beginRequest()`                               | One per call, also inside another request.                 |
+| Entry point                                                      | Scope                                                      |
+| ---------------------------------------------------------------- | ---------------------------------------------------------- |
+| HTTP: middleware, route handlers, page loaders                   | One per incoming request. Rewrites and fallbacks share it. |
+| Page rendering and `defer()` streaming                           | Its page request, while chunks stream.                     |
+| [WebSocket rooms](./websockets.md)                               | The upgrade, and each message and close, on their own.     |
+| [Durable State](./durable-state.md)                              | One per method call, `fetch` and alarm.                    |
+| [Workflows](./workflows.md)                                      | The run, and each attempt of a step, on their own.         |
+| [Cron jobs](./jobs.md)                                           | One per run.                                               |
+| [Queue consumers](./queues.md)                                   | One per batch.                                             |
+| [Inbound email](./email/receiving.md)                            | One per message.                                           |
+| [`testEnv.run()`](./testing.md#request-state)                    | One per `run()`.                                           |
+| [`beginRequest()`](../reference/api/handlers.md#beginrequest-fn) | One per call, where Void started none.                     |
 
 ## Outside a request {#outside-a-request}
 
@@ -114,7 +114,9 @@ One request is one invocation of your Worker:
 Error: requestLocal.get() ran outside a request. Void begins one for an HTTP request, cron run, queue batch, email, WebSocket route event, Durable State call or workflow step, but not for a native Durable Object class. Begin one there with beginRequest() from void. In tests, call it inside testEnv.run().
 ```
 
-A listener on a WebSocket your own code opened runs outside a request too. Pass the work to `beginRequest()` from `void`, as in a [native Durable Object class](./durable-state.md#native-requests).
+A [native Durable Object class](./durable-state.md#native-requests) runs outside a request too. Pass its work to `beginRequest()` from `void`.
+
+A timer belongs to the request that created it. One that you create in a route keeps that route's request locals and signed-in user, also when it calls `beginRequest()`. On Cloudflare, an event listener runs outside a request, also when a route added it, such as to a WebSocket it opened with `fetch()`.
 
 An error at the line that's wrong is easier to fix than a value that's quietly missing. `getUser()` and `getSession()` from `void/auth` still return `null` outside a request.
 
