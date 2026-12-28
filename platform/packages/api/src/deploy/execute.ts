@@ -512,8 +512,17 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       'The sandbox.runtime field is reserved for the platform.',
     );
   }
-  if (incomingManifest.sandbox && !getPlatformCapabilities(context.env).sandbox) {
-    return capabilityUnavailable(context, 'sandbox', { usedByApp: true });
+  const unavailable = unavailableDeployFeature(context.env, incomingManifest);
+  if (unavailable) {
+    // A retry of a deploy that was accepted while the feature was on gets its receipt below.
+    const retriedKey = context.req.header('x-void-deploy-idempotency-key');
+    const accepted =
+      retriedKey !== undefined &&
+      !context.get('deploymentExecution') &&
+      (await findDeploymentOperation(context.get('db'), projectId, actor.id, retriedKey));
+    if (!accepted) {
+      return capabilityUnavailable(context, unavailable, { usedByApp: true });
+    }
   }
   // Reject before any paid or slow work (Sandbox controllers, uploads,
   // migrations) when routing could not carry this project's protection yet.
@@ -749,10 +758,6 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
     if (!getPlatformCapabilities(context.env).flagship) {
       return capabilityUnavailable(context, 'flagship', { usedByApp: true });
     }
-  }
-  const unavailable = unavailableDeployFeature(context.env, incomingManifest);
-  if (unavailable) {
-    return capabilityUnavailable(context, unavailable, { usedByApp: true });
   }
 
   // Reject worker files for static manifest types. Without this check a
