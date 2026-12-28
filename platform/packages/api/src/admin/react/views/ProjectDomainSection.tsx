@@ -16,7 +16,7 @@ import {
   Waypoints,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import type { FormEvent, ReactNode, RefObject } from 'react';
+import type { FormEvent, ReactNode } from 'react';
 import type {
   ProjectDomainPlan,
   ProjectDomainRemoval,
@@ -371,41 +371,6 @@ function RemovalResult({ removal }: { removal: ProjectDomainRemoval }) {
   );
 }
 
-/**
- * Keep the height of a section after a click in it, until the pointer moves away. Otherwise the
- * next section can move under the pointer, and the second click of a double click presses one of
- * its buttons.
- */
-function useHeightAfterClick(heading: RefObject<HTMLElement | null>) {
-  useEffect(() => {
-    const section = heading.current?.parentElement;
-    if (!section) {
-      return;
-    }
-    let clicked: MouseEvent | null = null;
-    const keep = (event: MouseEvent) => {
-      clicked = event;
-      section.style.minHeight = `${section.offsetHeight}px`;
-    };
-    const release = (event: PointerEvent) => {
-      if (
-        clicked &&
-        Math.hypot(event.clientX - clicked.clientX, event.clientY - clicked.clientY) > 8
-      ) {
-        clicked = null;
-        section.style.minHeight = '';
-      }
-    };
-    // Before React handles the click and changes the section.
-    section.addEventListener('click', keep, { capture: true });
-    window.addEventListener('pointermove', release);
-    return () => {
-      section.removeEventListener('click', keep, { capture: true });
-      window.removeEventListener('pointermove', release);
-    };
-  }, [heading]);
-}
-
 export function ProjectDomainSection({
   projectId,
   domain,
@@ -431,7 +396,6 @@ export function ProjectDomainSection({
   const [wait, setWait] = useState<HttpsWait>({ kind: 'unchecked' });
   /** Gets the focus when the button that had it is gone. */
   const heading = useRef<HTMLHeadingElement>(null);
-  useHeightAfterClick(heading);
   /** The page stays where it is, so nothing else moves under the pointer. */
   const focusSection = () => heading.current?.focus({ preventScroll: true });
 

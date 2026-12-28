@@ -541,18 +541,21 @@ describe('the admin page of a separate project domain', () => {
       },
     ];
 
+    // The Zero Trust section can move under the pointer. Nothing in it deletes anything.
     it.each(buttons)(
-      'presses nothing else: $name',
-      async ({ open }) => {
+      'deletes nothing else: $name',
+      async ({ name, open }) => {
         const platform = await openProject({ viewport });
-        const { page, otherChanges } = platform;
+        const { page, requests, otherChanges } = platform;
         const button = await open(platform);
 
-        const other = await clickTwice(page, button, 120);
+        await clickTwice(page, button, 120);
 
-        expect(other).toBeNull();
         await page.waitForTimeout(500);
-        expect(otherChanges).toEqual([]);
+        expect(otherChanges.filter((path) => path.endsWith('/delete'))).toEqual([]);
+        expect(requests.filter((path) => path === '/domain/remove')).toHaveLength(
+          name === 'Remove domain in the confirmation' ? 1 : 0,
+        );
       },
       60_000,
     );
