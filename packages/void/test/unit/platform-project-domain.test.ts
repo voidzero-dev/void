@@ -1,4 +1,7 @@
+import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
@@ -94,7 +97,8 @@ const FROM_PLATFORM = { installationId: 'installation-1', hostname: DOMAIN };
 /** A platform that answers `answers` by path. `https` is what the domain itself answers, if anything. */
 function servePlatform(
   answers: Record<string, (body: Record<string, unknown>) => Response>,
-  https: ((hostname: string) => Response) | null = () => Response.json(FROM_PLATFORM),
+  https: ((hostname: string, init?: RequestInit) => Response | Promise<Response>) | null = () =>
+    Response.json(FROM_PLATFORM),
 ): void {
   vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : input);
@@ -103,7 +107,7 @@ function servePlatform(
       if (!https) {
         throw new TypeError('fetch failed');
       }
-      return https(url.hostname);
+      return https(url.hostname, init);
     }
     const path = url.pathname.replace('/operator/v1', '');
     const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
@@ -153,10 +157,10 @@ function setupSteps(...steps: Array<SetupStep>) {
 function domainStatus(step: SetupStep, subdomains = false) {
   return {
     hostname: DOMAIN,
-    setup: { step, error: null, oldSubdomainsServed: true },
+    setup: { step, error: null },
     oldSubdomains: '*.previews.example.app',
     subdomains,
-    state: ASSIGNED,
+    state: { ...ASSIGNED, oldSubdomainsServed: true },
   };
 }
 
@@ -313,6 +317,34 @@ describe('void platform domain add', () => {
     expect(printed()).toContain(
       'Subdomains are disabled. To enable them, set routing.subdomains in void.config.ts and deploy the project.',
     );
+  });
+
+  it("doesn't follow a redirect from a subdomain to the domain", async () => {
+    // A real server, so that `fetch` handles the redirect itself.
+    const server = createServer((request, response) => {
+      if (request.url === `/${DOMAIN}`) {
+        response.end(JSON.stringify(FROM_PLATFORM));
+      } else {
+        response.writeHead(301, { Location: `/${DOMAIN}` }).end();
+      }
+    }).listen(0, '127.0.0.1');
+    onTestFinished(() => void server.close());
+    await once(server, 'listening');
+    const { port } = server.address() as AddressInfo;
+    const { fetch } = globalThis;
+    servePlatform(
+      {
+        '/projects/previews/domain': planned(),
+        [`/project-domains/${DOMAIN}/continue`]: setupSteps('dns', 'https', 'done'),
+      },
+      (hostname, init) => fetch(`http://127.0.0.1:${port}/${hostname}`, init),
+    );
+
+    await run('add', DOMAIN, '--project', 'previews', '--yes');
+
+    expect(bodies.at(-1)).toMatchObject({
+      responses: { domain: FROM_PLATFORM, subdomain: 'unreadable' },
+    });
   });
 
   it('says that a domain is already active instead of checking it again', async () => {

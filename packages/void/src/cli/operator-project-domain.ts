@@ -6,7 +6,7 @@ import type { OperatorClient } from './operator-client.ts';
 import { log, note, pc, printSuccess, sanitizeTerminalText } from './output.ts';
 
 /** What the administrator confirms. The platform compares it with the current state. */
-type ProjectDomainState = { assignment: string | null };
+type ProjectDomainState = { assignment: string | null; oldSubdomainsServed: boolean };
 type ProjectDomainPlan = {
   project: { slug: string; protected: boolean };
   hostname: string;
@@ -19,7 +19,7 @@ type ProjectDomainPlan = {
 /** In the order in which they run. */
 const SETUP_STEPS = ['access', 'dns', 'https', 'done'] as const;
 type ProjectDomainStatus = {
-  setup: { step: (typeof SETUP_STEPS)[number]; oldSubdomainsServed: boolean };
+  setup: { step: (typeof SETUP_STEPS)[number] };
   oldSubdomains: string | null;
   subdomains: boolean;
   state: ProjectDomainState;
@@ -294,7 +294,7 @@ async function addProjectDomain(client: OperatorClient, args: OperatorArgs): Pro
     log.message(
       [
         waiting,
-        ...(status.setup.oldSubdomainsServed
+        ...(status.state.oldSubdomainsServed
           ? ['The old subdomains keep working until then.']
           : []),
         'Run the same command again to finish.',
