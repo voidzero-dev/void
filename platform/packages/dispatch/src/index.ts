@@ -2,8 +2,6 @@ import { errorMessage } from '@void/deploy-core';
 import { readJson, readText, within } from '@void/deploy-core/async';
 import {
   anyMiddlewareMatcher,
-  decodeFilePath,
-  deployFileUrls,
   isClientManifest,
   OTHER_CACHE_POLICY_HEADERS,
   PUBLIC_FILE_CACHE_CONTROL,
@@ -14,6 +12,7 @@ import {
   PAGES_BUILD_HEADER,
   PAGES_PROTOCOL_VERSION,
   redirectToHttps,
+  namedFileUrl,
   sendsNamedFile,
   STORED_PAGE_PATH,
   VoidHeader,
@@ -330,12 +329,6 @@ async function deleteSharedIsrEntry(env: Env, entry: SharedIsrEntry): Promise<vo
 /** The path a rewrite leads to. A deployment without `filesFirst` was made for the rule's own text. */
 const rewrittenPath = (rewrite: RewriteResult, { filesFirst }: RoutingEntry): string =>
   filesFirst ? rewrite.pathname : rewrite.destination;
-
-/** Where an HTML file that a rule names answers, which is the path that header rules are for. */
-function namedFilePath(pathname: string, { assetConfig }: RoutingEntry): string {
-  const file = decodeFilePath(pathname);
-  return deployFileUrls([file], assetConfig?.html_handling)(file);
-}
 
 /** What the app is told about a rewritten request. */
 function rewriteHeaders(headers: Headers, rewrite: RewriteResult, originalUrl: string): void {
@@ -1230,7 +1223,6 @@ const dispatcher = {
       request,
       routing,
       pathname,
-      isRewritten: originalUrlHeader !== undefined,
       isNamedFile,
       usesSharedCache,
       timeoutMs,
@@ -1254,7 +1246,6 @@ const dispatcher = {
       ...fileRequest,
       routing: { ...routing, fallbackRules: undefined },
       pathname: rewrite.pathname,
-      isRewritten: true,
       isNamedFile: sendsNamedFile(rewrite),
     });
     // The app has this deployment's files too, so it answers when they can't be read here.
@@ -2432,7 +2423,9 @@ const dispatcher = {
       // `meter()` strips `x-void-page-data` with every other asserted response header.
       let answer = applyDeploymentHeaders(
         response,
-        isNamedFile && routing.filesFirst ? namedFilePath(pathname, routing) : pathname,
+        isNamedFile && routing.filesFirst
+          ? namedFileUrl(pathname, routing.assetConfig?.html_handling)
+          : pathname,
         routing,
       );
       if (routing.filesFirst && isMissingPath(response, appFirst, isBuildPath(routing, pathname))) {

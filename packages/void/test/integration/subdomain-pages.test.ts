@@ -1,5 +1,5 @@
 import { renameSync, writeFileSync } from 'node:fs';
-import { appendFile, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Browser } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vite-plus/test';
@@ -57,9 +57,7 @@ beforeAll(async () => {
 });
 afterAll(() => browser.close());
 
-/** Opens the catch-all page on a subdomain, uses it, then edits it. */
-async function checkPage(framework: keyof typeof PAGES, server = '{}'): Promise<void> {
-  const { file, source } = PAGES[framework];
+async function createFixture(framework: keyof typeof PAGES) {
   const fixture = await createIsolatedPlayground(repository, `playground/${framework}-pages`);
   onTestFinished(fixture.cleanup);
   await rm(join(fixture.root, 'middleware'), { recursive: true, force: true });
@@ -72,6 +70,29 @@ export default defineConfig({
 });
 `,
   );
+  return fixture;
+}
+
+/** Opens a page on a subdomain and collects what the browser reports as an error. */
+async function openTab(base: string, path: string) {
+  const tab = await browser.newPage();
+  onTestFinished(() => tab.close());
+  const failures: Array<string> = [];
+  tab.on('console', (message) => {
+    if (message.type() === 'error') {
+      failures.push(message.text());
+    }
+  });
+  const url = new URL(path, base);
+  url.hostname = 'x7k2.localhost';
+  await tab.goto(url.href, { waitUntil: 'networkidle' });
+  return { tab, failures };
+}
+
+/** Opens the catch-all page on a subdomain, uses it, then edits it. */
+async function checkPage(framework: keyof typeof PAGES, server = '{}'): Promise<void> {
+  const { file, source } = PAGES[framework];
+  const fixture = await createFixture(framework);
   const page = join(fixture.root, 'pages', file);
   await writeFile(page, source('Count'));
   await writeFile(
@@ -92,17 +113,7 @@ export default mergeConfig(app, { server: shared(${port}) });
   }, 60_000);
   onTestFinished(() => killChild(child));
 
-  const tab = await browser.newPage();
-  onTestFinished(() => tab.close());
-  const failures: Array<string> = [];
-  tab.on('console', (message) => {
-    if (message.type() === 'error') {
-      failures.push(message.text());
-    }
-  });
-  const url = new URL('/guide', base);
-  url.hostname = 'x7k2.localhost';
-  await tab.goto(url.href, { waitUntil: 'networkidle' });
+  const { tab, failures } = await openTab(base, '/guide');
   const button = tab.getByRole('button');
   await button.click({ timeout: 10_000 });
   await expect.poll(() => button.textContent()).toMatch(/^Count\s*1$/);
@@ -136,4 +147,35 @@ describe('a catch-all page on a subdomain in dev', () => {
     '{ hmr: { port } }',
     '{ hmr: { port: port + 1 } }',
   ])('hot reloads with server: %s', { timeout: 120_000 }, (server) => checkPage('react', server));
+});
+
+describe('a sign-in check on a subdomain in dev', () => {
+  it('redirects a page to a login page that hydrates', { timeout: 120_000 }, async () => {
+    const fixture = await createFixture('react');
+    await mkdir(join(fixture.root, 'middleware'));
+    await writeFile(
+      join(fixture.root, 'middleware/01.sign-in.ts'),
+      `import { defineMiddleware } from 'void';
+
+export const paths = ['/**', '!/assets/**'];
+
+export default defineMiddleware((c, next) =>
+  c.req.path === '/login' ? next() : c.redirect('/login'),
+);
+`,
+    );
+    await writeFile(join(fixture.root, 'pages/login.tsx'), PAGES.react.source('Sign in'));
+    const { base, child } = await startServer(
+      (port) => spawnFixtureServer(fixture.root, 'dev', port),
+      60_000,
+    );
+    onTestFinished(() => killChild(child));
+
+    const { tab, failures } = await openTab(base, '/');
+    expect(new URL(tab.url()).pathname).toBe('/login');
+    const button = tab.getByRole('button', { name: 'Sign in' });
+    await button.click({ timeout: 10_000 });
+    await expect.poll(() => button.textContent()).toBe('Sign in 1');
+    expect(failures).toEqual([]);
+  });
 });

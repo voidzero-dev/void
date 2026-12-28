@@ -438,6 +438,28 @@ describe('files of another recent deployment, for one with `filesFirst`', () => 
     },
   );
 
+  it.each([
+    ['no rule', undefined, 'public, max-age=0, must-revalidate'],
+    ['a shorter rule', 'public, max-age=60', 'public, max-age=60'],
+    ['a rule for a year', IMMUTABLE, IMMUTABLE],
+  ])(
+    'sends an earlier script at a stable URL as the current deployment says: %s',
+    async (_name, rule, expected) => {
+      const { env } = createEnv({
+        routing: {
+          ...staticRouting('new'),
+          redirectRules: [{ source: '/latest/*', destination: '/assets/:splat', status: 200 }],
+          headerRules: rule && [{ pattern: '/assets/*', headers: [['Cache-Control', rule]] }],
+        },
+      });
+      const stable = await get(env, OLD_ASSET.replace('/assets/', '/latest/'));
+      expect(await stable.text()).toBe('old asset');
+      expect(stable.headers.get('Cache-Control')).toBe(expected);
+      const own = await get(env, OLD_ASSET);
+      expect(own.headers.get('Cache-Control')).toBe(IMMUTABLE);
+    },
+  );
+
   it("leaves middleware's 404 when the list of the current deployment fails", async () => {
     const { env } = createEnv({
       routing: {

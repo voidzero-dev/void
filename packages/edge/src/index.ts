@@ -16,6 +16,8 @@ export {
   deployFileUrls,
   findDeployFile,
   FINGERPRINTED_CACHE_CONTROL,
+  hasFilePath,
+  namedFileUrl,
   isInFolder,
   PUBLIC_FILE_CACHE_CONTROL,
   resolveDeployFiles,

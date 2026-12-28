@@ -2,6 +2,7 @@ import { isRecord } from '@void/deploy-core';
 import type { AssetConfig, HeaderRule, RedirectRule } from '@void/deploy-core';
 import {
   FINGERPRINTED_CACHE_CONTROL,
+  hasFilePath,
   isInFolder,
   PUBLIC_FILE_CACHE_CONTROL,
 } from './deploy-files.ts';
@@ -127,11 +128,13 @@ export function createStaticEdgeHandler(config: StaticEdgeConfig): StaticEdgeHan
       }
 
       if (
-        effectiveUrl.pathname !== originalUrl.pathname &&
-        response.headers.get('Cache-Control') === FINGERPRINTED_CACHE_CONTROL
+        response.headers.get('Cache-Control') === FINGERPRINTED_CACHE_CONTROL &&
+        // HTML has a year only from a rule for the URL it answers at, which isn't this name.
+        !effectiveUrl.pathname.endsWith('.html') &&
+        !hasFilePath(originalUrl.pathname, decodeFilePath(effectiveUrl.pathname))
       ) {
-        // Only the file's own name has the fingerprint, not the URL it was rewritten from. A header rule
-        // that says so is applied below.
+        // The next deploy can have another file at this URL. A header rule that asks for a year is
+        // applied below.
         response = new Response(response.body, response);
         response.headers.set('Cache-Control', PUBLIC_FILE_CACHE_CONTROL);
       }

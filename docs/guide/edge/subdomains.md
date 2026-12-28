@@ -70,11 +70,39 @@ export default defineMiddleware(async (c, next) => {
 
 Anyone can make up a name, so answer 404 for the ones you don't know. On a public project the names are public too, so check the visitor here if not everyone may see a page.
 
-On `void dev`, open `http://x7k2.localhost:5173`. It reaches the app without any setup. With `routing.subdomains`, every request for a subdomain goes to your middleware, as it does once deployed. That includes `/src/main.tsx`, `/@vite/client` and WebSockets.
+On `void dev`, open `http://x7k2.localhost:5173`. It reaches the app without any setup. With `routing.subdomains`, requests for a subdomain go to your middleware, as they do once deployed. That includes `/src/main.tsx`, `/@vite/client` and WebSockets. [Redirect rules](./redirects.md) come before middleware, and paths under `/__void/` and `/cdn-cgi/` never reach it.
 
 When your middleware calls `next()`, your app answers as it does on `localhost`. Vite's URLs and your source modules get Vite's files, even if a route such as `/*` or a page such as `pages/[...slug].tsx` matches them. To show another dev server on a subdomain, forward requests to it from middleware, not from a route.
 
 Your middleware also runs for every source module there. A small page can run it 40 times, so pages load more slowly on a subdomain than on `localhost`.
+
+If a sign-in check redirects those modules too, the login page can't load its scripts. Leave out the folder of the build's files with [`paths`](../server-routing.md#global-middleware). On `void dev`, the check then skips Vite's URLs and your source modules as well:
+
+```ts [middleware/02.auth.ts]
+import { defineMiddleware } from 'void';
+import { isSignedIn } from '../lib/session';
+
+export const paths = ['/**', '!/assets/**'];
+
+export default defineMiddleware(async (c, next) => {
+  if (c.req.path !== '/login' && !(await isSignedIn(c))) {
+    return c.redirect('/login');
+  }
+  await next();
+});
+```
+
+`isSignedIn` stands for your own code. If you set Vite's `build.assetsDir`, use that folder instead of `/assets`.
+
+- Other files that the login page imports, such as `.css` and `.json`, still run the check on `void dev`, also on `localhost`. Let them through in its code.
+- Keep the sign-in check and the previews in separate files. Middleware that shows previews needs every request, so it should have no `paths`.
+- Void can't see a check for `/assets/` in the code of your middleware. Without `paths`, let these URLs through yourself. This works for an app whose code is in `src/` and `pages/`:
+
+  ```ts
+  if (import.meta.env.DEV && /^\/(@|node_modules\/|src\/|pages\/)/.test(c.req.path)) {
+    return next();
+  }
+  ```
 
 Your app's own pages hot reload on a subdomain. Their WebSocket goes straight to Vite, and your middleware gets every other one. After you stop `void dev` and start it again, reload these pages yourself.
 
@@ -82,7 +110,10 @@ Vite still serves its own files, such as `/src/main.tsx`, before your middleware
 
 - The hostname isn't one level below `localhost` or your `server.host`. Examples are `a.b.localhost` and a hostname from `server.allowedHosts`.
 - Your app uses `cloudflare.routes` instead of `routing.subdomains`.
+- Your app has its own Worker in `cloudflare.main`.
 - Your app uses a [framework](../../integrations/frameworks/overview.md) with its own dev server.
+
+Some Vite plugins answer URLs themselves, such as an inspector that comes before `voidPlugin()` in your Vite config. On a subdomain, your app gets their `POST` requests, and their `GET` requests if a page or route such as `/*` matches. Use such a plugin on `localhost`.
 
 ### On a Protected Project
 

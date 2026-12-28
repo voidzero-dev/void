@@ -416,7 +416,7 @@ describe.each([
 ])('stable URLs of fingerprinted files on %s in %s', (target, _kind, routed) => {
   const app = serveApp(target, routed);
 
-  it('are checked on every visit, unless a header rule says otherwise', async () => {
+  it('are checked on every visit, unless they have the fingerprint or a header rule', async () => {
     const origin = app.servers.get('production')!;
     const scripts = await readdir(join(app.root, 'dist/client/assets'));
     await checkStableNames(scripts, {

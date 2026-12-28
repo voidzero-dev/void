@@ -841,9 +841,12 @@ export function routingPlugin(
     return options.routing?.notFound === '404-page' ? { ...list, notFoundPages } : list;
   }
 
+  /** The folder of the files that the build makes, which is `/` when `build.assetsDir` is empty. */
+  const buildFolder = (): string => join('/', assetsDir, '/');
+
   /** What the route table knows before the client build, and all it needs in dev. */
   function initialFileList(): AppFileList {
-    const folder = join('/', assetsDir, '/');
+    const folder = buildFolder();
     return appFileList(publicFiles(), folder === '/' ? undefined : folder, fileRules(publicDir));
   }
 
@@ -1536,6 +1539,7 @@ export function routingPlugin(
         }
         compileOptions.cspScriptHashes = markdownCspHashes();
         compileOptions.viteUrls = options.viteUrls;
+        compileOptions.buildFolder = buildFolder();
         compileOptions.appCallers = appCallers(options.appCalls ?? {});
         compileOptions.appCalls = hasAppCalls();
         compileOptions.missingPath = options.target && {

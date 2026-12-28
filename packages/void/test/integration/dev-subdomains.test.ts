@@ -6,7 +6,7 @@ import type { AddressInfo } from 'node:net';
 import { dirname, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { createServer } from 'vite';
-import type { ServerOptions, ViteDevServer } from 'vite';
+import type { ServerOptions, UserConfig, ViteDevServer } from 'vite';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vite-plus/test';
 import { createPackageFixtureDir, getFreePort } from '../../../../test/integration-helpers.ts';
 import { voidPlugin } from '../../src/index.ts';
@@ -48,6 +48,7 @@ async function start(
   server: ServerOptions = {},
   routing: Record<string, unknown> = { subdomains: true },
   files: Record<string, string> = {},
+  build: UserConfig['build'] = {},
 ): Promise<{ dev: ViteDevServer; port: number }> {
   const root = await createPackageFixtureDir(packageRoot, 'void-dev-subdomains-');
   onTestFinished(() => rm(root, { recursive: true, force: true }));
@@ -63,6 +64,7 @@ async function start(
   vi.spyOn(process, 'cwd').mockReturnValue(root);
   const dev = await createServer({
     root,
+    build,
     configFile: false,
     logLevel: 'silent',
     plugins: [voidPlugin()],
@@ -273,6 +275,73 @@ export default defineMiddleware(async (c, next) => {
       '/__void/ping',
       '/__void/missing',
     ]);
+  });
+
+  it.each([
+    ['assets', '/assets'],
+    ['static/app', '/static/app'],
+    ['static/app', '/static'],
+  ])(
+    "leaves Vite's URLs out of middleware that leaves out the build's files, with assetsDir %s and !%s/**",
+    async (assetsDir, folder) => {
+      const signIn = (
+        paths: Array<string>,
+        page: string,
+      ) => `import { defineMiddleware } from 'void';
+
+export const paths = ${JSON.stringify(paths)};
+
+export default defineMiddleware((c, next) => (c.req.path === '${page}' ? next() : c.redirect('${page}')));
+`;
+      const { port } = await start(
+        {},
+        { subdomains: true },
+        {
+          'middleware/02.sign-in.ts': signIn(['/**', `!${folder}/**`], '/login'),
+          'routes/login.ts': "export const GET = () => 'sign in';\n",
+        },
+        { assetsDir },
+      );
+      const read = async (host: string, path: string) => {
+        const { status, headers, text } = await exchange(port, `${host}:${port}`, path, 'GET', {});
+        return { status, location: headers.location, text };
+      };
+      for (const host of ['localhost', 'team.localhost']) {
+        expect((await read(host, '/@vite/client')).text).toContain('createHotContext');
+        expect((await read(host, '/src/main.ts')).text).toContain('the app');
+        expect(await read(host, '/login')).toMatchObject({ status: 200, text: 'sign in' });
+        for (const path of ['/', '/private', '/src']) {
+          expect(await read(host, path)).toMatchObject({ status: 302, location: '/login' });
+        }
+      }
+      // The middleware for previews has no `paths`, so it still gets every request.
+      for (const path of ['/', '/src/main.ts', '/@vite/client', `/${assetsDir}/main.js`]) {
+        expect((await read('x7k2.localhost', path)).text).toBe(`worker x7k2.localhost ${path}`);
+      }
+      expect(await openSocket(port, `x7k2.localhost:${port}`, '/', 'vite-hmr')).toEqual({
+        protocol: 'vite-hmr',
+        message: 'worker x7k2.localhost / vite-hmr',
+      });
+    },
+  );
+
+  it("runs middleware for Vite's URLs when it runs for a file that the build makes", async () => {
+    const { port } = await start(
+      {},
+      { subdomains: true },
+      {
+        'middleware/02.refuse.ts': `export const paths = ['/**', '!/assets/open/**'];
+
+export default (c) => c.text('refused ' + c.req.path, 403);
+`,
+      },
+    );
+    for (const path of ['/@vite/client', '/src/main.ts']) {
+      expect(await get(port, `team.localhost:${port}`, path)).toEqual({
+        status: 403,
+        text: `refused ${path}`,
+      });
+    }
   });
 
   it('tells a page of the app that the dev server is back after a restart', async () => {

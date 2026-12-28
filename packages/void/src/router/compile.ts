@@ -1,6 +1,6 @@
 import { fileURLToPath } from 'node:url';
 import type { AppCallGate, SandboxInstanceType } from '@void/deploy-core';
-import { EVERY_PATH } from '@void/edge';
+import { EVERY_PATH, middlewarePathMatcher } from '@void/edge';
 import { basename, relative } from 'pathslash';
 import { normalizePath } from 'vite';
 import type { VoidAuthProvider } from '../auth/providers.ts';
@@ -130,6 +130,8 @@ export type CompileOptions = {
   dev?: boolean;
   /** Patterns of the URLs that Vite answers in dev, when the Worker gets them too (`routing.subdomains`). */
   viteUrls?: ReadonlyArray<string>;
+  /** The folder of the files that the build makes, such as `/assets/`. Read together with `viteUrls`. */
+  buildFolder?: string;
   /**
    * Token for local dev manual trigger endpoints (`x-void-dev-trigger`).
    * Stable for a dev-server process so tooling can print paste-ready curl
@@ -471,7 +473,7 @@ export function compileRouteTable(
   }
   const blockedExts = ASSET_EXTENSIONS.filter((e) => !usedExts.has(e));
   lines.push(
-    `const __routingRuntime = __createRoutingRuntime(app, ${JSON.stringify({ dev: options.dev === true, nodeTarget: options.nodeTarget === true, managedDispatch, ...(managedDispatch && options.fallbackRules?.length && { platformFallbackRules: stripOriginForProd(options.fallbackRules) }), blockedAssetExtensions: blockedExts, middlewareDiagnostic, ...(Object.keys(segmentParams).length > 0 && { segmentParams }) })});`,
+    `const __routingRuntime = __createRoutingRuntime(app, { ...${JSON.stringify({ dev: options.dev === true, nodeTarget: options.nodeTarget === true, managedDispatch, ...(managedDispatch && options.fallbackRules?.length && { platformFallbackRules: stripOriginForProd(options.fallbackRules) }), blockedAssetExtensions: blockedExts, middlewareDiagnostic, ...(Object.keys(segmentParams).length > 0 && { segmentParams }) })}, htmlHandling: __voidFileList.htmlHandling });`,
     'export const requestContext = __routingRuntime.requestContext;',
     'app.use(__routingRuntime.contextMiddleware);',
     'app.use(__routingRuntime.requestMiddleware);',
@@ -563,7 +565,11 @@ export function compileRouteTable(
     const handler = paths
       ? `__scopeMiddleware(middleware${i}, ${JSON.stringify(paths)})`
       : `middleware${i}`;
-    lines.push(`app.use(${handler});`);
+    // A build turns what Vite serves here into files in its folder, so middleware that leaves out
+    // the folder also leaves out Vite's URLs. Otherwise a login page couldn't load its modules.
+    const leavesOutBuild =
+      paths && !middlewarePathMatcher(paths)(`${options.buildFolder ?? '/'}main.js`);
+    lines.push(`app.use(${leavesOutBuild ? exceptViteUrls(handler) : handler});`);
   }
   // Files answer after `middleware/` and before every route and page, on every target.
   lines.push('app.use(__voidFiles.handler(__routingRuntime));', '');
