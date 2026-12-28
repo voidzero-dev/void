@@ -121,7 +121,11 @@ function rethrowSandboxError(error: unknown): never {
   if (refusal) {
     throw new SandboxUnavailableError(refusal[1]);
   }
-  for (const reason of ['concurrency', 'runtime_budget', 'snapshots'] as const) {
+  const snapshotLimit = /^VOID_SANDBOX_snapshots(?:: (.+))?/.exec(message);
+  if (snapshotLimit) {
+    throw new SandboxLimitError('snapshots', snapshotLimit[1]);
+  }
+  for (const reason of ['concurrency', 'runtime_budget'] as const) {
     if (message.startsWith(`VOID_SANDBOX_${reason}`)) {
       throw new SandboxLimitError(reason);
     }
