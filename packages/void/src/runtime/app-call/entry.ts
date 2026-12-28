@@ -137,12 +137,20 @@ function readParts(body: ReadableStream<unknown>) {
  * - There is no caller or user to keep.
  * - The body's length is known. Such a body is data, and no app code runs while the server reads it.
  *   The exception is a byte stream with workerd's own `expectedLength` option.
+ * - It has a `Content-Encoding`. workerd passes on a compressed body unread, but decompresses one
+ *   that is read, which fails for a part of a file.
  */
 export function keepAppCallScope(scope: AppCallScope, response: Response): Response {
   const { incoming, outgoing } = scope;
   const user = outgoing && ('grant' in outgoing || (outgoing.person ?? devPerson()));
   const { body } = response;
-  if (!(incoming || user) || !body || response.webSocket || knownLength(body) !== undefined) {
+  if (
+    !(incoming || user) ||
+    !body ||
+    response.webSocket ||
+    response.headers.has('content-encoding') ||
+    knownLength(body) !== undefined
+  ) {
     return response;
   }
   // Not a pipe through a `TransformStream`. When the reader leaves, that calls the source's

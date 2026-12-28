@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 /**
  * How long a call is for the person whose request the app is handling (record 0105), on a native
  * deploy: 60 seconds from when their request entered, as on a platform. Two built Workers run in
@@ -9,10 +10,13 @@
 import { once } from 'node:events';
 import { copyFileSync, cpSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { mkdir, rm, symlink, writeFile } from 'node:fs/promises';
-import { createServer } from 'node:http';
+import { createServer, request } from 'node:http';
+import type { IncomingHttpHeaders, IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { buffer } from 'node:stream/consumers';
+import { brotliCompressSync, gzipSync } from 'node:zlib';
 import {
   getRootConfigPath,
   getWorkerConfigPath,
@@ -141,6 +145,14 @@ export const GET = defineHandler(() => {
   })()));
 });
 `,
+  // Pass on what the file Worker, or the inbox, answers.
+  'routes/partial.ts': `import { defineHandler } from 'void';
+export const GET = defineHandler((c) => c.env.FILES.fetch(c.req.url));
+`,
+  'routes/inbox-partial.ts': `import { defineHandler } from 'void';
+import { callApp } from 'void/apps';
+export const GET = defineHandler((c) => callApp('inbox', '/api/partial' + new URL(c.req.url).search));
+`,
   'routes/background.ts': `import { defineHandler, waitUntil } from 'void';
 import { whoIsAsking } from '../src/ask';
 import { advance } from '../src/clock';
@@ -170,6 +182,10 @@ export const GET = defineHandler((c) =>
   c.json({ person: getAccessIdentity(c.req.raw)?.email ?? null }),
 );
 `,
+  'routes/api/partial.ts': `import { defineHandler } from 'void';
+export const allowApps = ['dashboard'];
+export const GET = defineHandler((c) => c.env.FILES.fetch(c.req.url));
+`,
   // Calls the dashboard, which calls back. That second call is the dashboard's own.
   'routes/api/bounce.ts': `import { defineHandler } from 'void';
 import { callApp } from 'void/apps';
@@ -181,6 +197,41 @@ export const GET = defineHandler((c) =>
 
 const teamKey = await generateKeyPair('RS256', { extractable: true });
 const publicJwk = { ...(await exportJWK(teamKey.publicKey)), kid: 'team-key', use: 'sig' };
+/** The first 1000 bytes of a compressed file, which can't be decompressed. */
+const compressedPart = {
+  gzip: gzipSync(randomBytes(4000)).subarray(0, 1000),
+  br: brotliCompressSync(randomBytes(4000)).subarray(0, 1000),
+};
+/**
+ * Answers with that part. A Worker, because the test server decompresses what other servers send,
+ * while a response from one Worker to another stays compressed, as it does from a real server.
+ */
+const filesWorker = {
+  name: 'files',
+  compatibilityDate: '2026-03-24',
+  manifest: {
+    mainModule: 'index.js',
+    modules: {
+      'index.js': {
+        type: 'esm',
+        contents: `const parts = ${JSON.stringify({
+          gzip: compressedPart.gzip.toString('base64'),
+          br: compressedPart.br.toString('base64'),
+        })};
+export default {
+  fetch(request) {
+    const encoding = new URL(request.url).searchParams.get('encoding');
+    return new Response(Uint8Array.from(atob(parts[encoding]), (char) => char.charCodeAt(0)), {
+      status: 206,
+      headers: { 'content-encoding': encoding, 'content-range': 'bytes 0-999/4000' },
+      encodeBody: 'manual',
+    });
+  },
+};`,
+      },
+    },
+  },
+};
 const certs = createServer((_request, response) => {
   response.writeHead(200, { 'content-type': 'application/json' });
   response.end(JSON.stringify({ keys: [publicJwk] }));
@@ -265,6 +316,7 @@ beforeAll(async () => {
     ACCESS_TEAM_DOMAIN: team,
     BETTER_AUTH_SECRET: 'void-test-better-auth-secret-0123456789abcdef',
   };
+  const files = { type: 'worker', worker: filesWorker.name };
   await server.update({
     workers: [
       serve(dashboardRoot, {
@@ -272,10 +324,13 @@ beforeAll(async () => {
           Object.entries(vars).map(([name, value]) => [name, { type: 'text', value }]),
         ),
         [appCallBindingName('inbox')]: appCallBinding(inboxName, 'dashboard-prod'),
+        FILES: files,
       }),
       serve(inboxRoot, {
         [appCallBindingName('dashboard')]: appCallBinding(dashboardName, 'inbox-prod'),
+        FILES: files,
       }),
+      { miniflareConfig: filesWorker as never },
     ],
   });
   ({ url: dashboardUrl } = await server.listen());
@@ -299,6 +354,32 @@ async function dashboard(path: string, init: RequestInit = {}): Promise<Response
 /** Stops the dashboard's clock, so the next request enters at a time that then moves only by hand. */
 const stopClock = () => dashboard('/stop-clock', { method: 'POST' });
 const signedIn = async () => ({ headers: { 'cf-access-jwt-assertion': await accessToken() } });
+
+/** The bytes on the wire. `fetch()` would decompress them. */
+async function readRaw(path: string, headers: IncomingHttpHeaders) {
+  const sent = request(new URL(path, dashboardUrl), { headers }).end();
+  const [response] = (await once(sent, 'response')) as [IncomingMessage];
+  return { status: response.statusCode, headers: response.headers, body: await buffer(response) };
+}
+
+describe('a part of a compressed file that an app passes on', () => {
+  it.each([
+    ['gzip', 'a signed-in user', '/partial'],
+    ['br', 'a signed-in user', '/partial'],
+    ['gzip', 'an app call', '/inbox-partial'],
+    ['br', 'an app call', '/inbox-partial'],
+  ] as const)('arrives unchanged: %s, for %s', async (encoding, visitor, path) => {
+    const headers = visitor === 'an app call' ? {} : (await signedIn()).headers;
+    const part = await readRaw(`${path}?encoding=${encoding}`, headers);
+    expect(part.status).toBe(206);
+    expect(part.headers).toMatchObject({
+      'content-encoding': encoding,
+      'content-length': '1000',
+      'content-range': 'bytes 0-999/4000',
+    });
+    expect(part.body.equals(compressedPart[encoding])).toBe(true);
+  });
+});
 
 describe('a call for a person on a native deploy', () => {
   it('uses the app’s sender, deadline and caller in a dependency with its own SDK', async () => {
