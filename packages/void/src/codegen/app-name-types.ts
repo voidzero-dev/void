@@ -5,14 +5,18 @@ import { syncTypeInProjectTsconfig } from './project-tsconfig.ts';
 import { writeFileIfChanged } from './write-if-changed.ts';
 
 /**
- * Generate .void/app-names.d.ts: the names in `apps` and `callers`, so `callApp()` and
- * `AllowApps` reject a name void.config.ts doesn't declare. An app with neither gets no file,
- * and both types stay `string`.
+ * Generate .void/app-names.d.ts: the names in `apps`, `callers` and `sandbox.images`, so
+ * `callApp()`, `AllowApps` and `getSandbox()` reject a name void.config.ts doesn't declare. An
+ * app with none gets no file, and the types stay `string`.
  */
-export function generateAppNameTypes(config: Pick<VoidConfig, 'apps' | 'callers'>): string | null {
+export function generateAppNameTypes(
+  config: Pick<VoidConfig, 'apps' | 'callers' | 'sandbox'>,
+): string | null {
+  const sandbox = typeof config.sandbox === 'object' ? config.sandbox : undefined;
   const interfaces = [
     ['VoidAppNames', Object.keys(config.apps ?? {})],
     ['VoidCallerNames', Object.keys(config.callers ?? {})],
+    ['VoidSandboxImageNames', Object.keys(sandbox?.images ?? {})],
   ] as const;
   if (interfaces.every(([, names]) => names.length === 0)) {
     return null;
@@ -36,7 +40,10 @@ export function generateAppNameTypes(config: Pick<VoidConfig, 'apps' | 'callers'
 }
 
 /** Write or remove .void/app-names.d.ts and keep .void/tsconfig.json listing it. */
-export function syncAppNameTypes(root: string, config: Pick<VoidConfig, 'apps' | 'callers'>): void {
+export function syncAppNameTypes(
+  root: string,
+  config: Pick<VoidConfig, 'apps' | 'callers' | 'sandbox'>,
+): void {
   const path = join(root, '.void', 'app-names.d.ts');
   const dts = generateAppNameTypes(config);
   if (dts) {

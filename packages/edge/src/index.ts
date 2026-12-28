@@ -14,7 +14,6 @@ export {
 } from './access.ts';
 export {
   answeredPath,
-  decodeFilePath,
   findDeployFile,
   FINGERPRINTED_CACHE_CONTROL,
   isInFolder,
@@ -25,6 +24,7 @@ export {
   type DeployFileMatch,
   type FilePolicy,
 } from './deploy-files.ts';
+export { decodeFilePath } from './file-path.ts';
 export {
   anyMiddlewareMatcher,
   EVERY_PATH,
@@ -33,7 +33,9 @@ export {
 } from './middleware-paths.ts';
 export {
   fetchMissingPathPage,
+  isApiPath,
   replaceNotFound,
+  requestsMissingPage,
   requestsPage,
   type MissingPathPages,
 } from './missing-path.ts';
@@ -71,7 +73,9 @@ export {
   type HeaderRulePolicy,
 } from './headers.ts';
 export {
+  compileHeaderPattern,
   compilePattern,
+  matchHeaderPattern,
   matchLiteralPattern,
   matchPattern,
   matchPatternCaptures,

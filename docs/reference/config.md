@@ -46,7 +46,7 @@ TypeScript provides editor completion and checks. Void validates the config agai
 
 Use relative imports or package names inside `void.config.ts`. TypeScript path aliases such as `@/lib/theme` are not supported.
 
-Each command evaluates `void.config.ts` once, then again only when it or a file it imports or `require()`s by relative path changes. The dev server also evaluates it again each time it restarts, such as after you edit `.env`. A config that reads `.env` or another file itself, for example with `parseEnv` or Vite's `loadEnv`, picks up the change then. Neither Vite nor Void loads `.env` into `process.env`, so `process.env` keeps the values the dev server started with. Read environment variables there, but don't assign them: an assignment runs once per evaluation, not each time Void reads the config. A change inside an imported package takes effect the next time you run a command.
+Each command evaluates `void.config.ts` once, then again only when it or a file it imports or `require()`s by relative path changes. The dev server restarts to apply such a change. Restart it yourself in Nuxt apps, and after you change Cloudflare bindings in SvelteKit apps. It also evaluates the config again each time it restarts for another reason, such as after you edit `.env`. A config that reads `.env` or another file itself, for example with `parseEnv` or Vite's `loadEnv`, picks up the change then. Neither Vite nor Void loads `.env` into `process.env`, so `process.env` keeps the values the dev server started with. Read environment variables there, but don't assign them: an assignment runs once per evaluation, not each time Void reads the config. A change inside an imported package takes effect the next time you run a command.
 
 The shorter JSON fragments below show individual fields to place inside `defineConfig({ ... })`.
 
@@ -390,7 +390,10 @@ Enable and configure Cloudflare Sandboxes. Importing from `void/sandbox` enables
 | `image`             | `string`             | Packaged Node.js Dockerfile |
 | `imageBuildContext` | `string`             | Directory of `image`        |
 | `platformImage`     | `string`             | `cloudflare/debian-trixie`  |
+| `images`            | `object`             | None                        |
 | `instanceType`      | `string` or `object` | `lite`                      |
+
+`images` lists up to nine more images by name, such as `{ "python": { "image": "./python.Dockerfile" } }`. Each takes `image`, which is required, `imageBuildContext` and `platformImage`. Code [picks one](../guide/sandboxes.md#images) with `getSandbox(id, { image: 'python' })`. The name `default` is the top-level `image`.
 
 `instanceType` is the size of a Sandbox whose code doesn't [pick one](../guide/sandboxes.md#sizes): `lite`, `basic`, `standard-1` through `standard-4`, or your own numbers, such as `{ "vcpu": 1, "memoryMib": 8192, "diskMb": 10000 }`. The smallest is 0.0625 vCPU, 256 MiB and 2,000 MB. On a managed platform, the plan can limit it.
 
@@ -555,7 +558,7 @@ routing: {
 }
 ```
 
-The names get the project's own protection: open on a public project, a Cloudflare Access sign-in on a protected one. The setting needs a Void platform with a domain and a certificate for these names. `void deploy` checks before it builds. Other targets and direct Cloudflare deployments refuse the setting. See [Subdomains](../guide/edge/subdomains.md), above all [before you show pages nobody reviewed](../guide/edge/subdomains.md#unreviewed-pages).
+The names get the project's own protection: open on a public project, a Cloudflare Access sign-in on a protected one. The setting needs a Void platform with a domain and a certificate for these names. `void deploy` checks before it builds, and only warns when Cloudflare doesn't let the platform look up certificates. Other targets and direct Cloudflare deployments refuse the setting. See [Subdomains](../guide/edge/subdomains.md), above all [before you show pages nobody reviewed](../guide/edge/subdomains.md#unreviewed-pages).
 
 #### `routing.trailingSlash`
 

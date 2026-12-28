@@ -1095,6 +1095,8 @@ describe('handleIsr', () => {
       const fromKv = await handleIsr(htmlRequest(), env, kvRun.ctx, OPTS, render);
       expect(await fromKv!.text()).toBe('<html>live</html>');
       expect(fromKv!.headers.get('x-isr-cache')).toBe('MISS');
+      // The live page is stored in the background, and must not replace the entry below.
+      await kvRun.flush();
 
       store.clear();
       edge.store.set(

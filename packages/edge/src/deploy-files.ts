@@ -1,5 +1,6 @@
 import type { AssetConfig, HeaderRule } from '@void/deploy-core';
-import { patternMatcher } from './pattern.ts';
+import { decodeFilePath } from './file-path.ts';
+import { headerPatternMatcher } from './pattern.ts';
 
 /** For a file whose name changes with its content. */
 export const FINGERPRINTED_CACHE_CONTROL = 'public, max-age=31536000, immutable';
@@ -16,23 +17,6 @@ export type DeployFileList = Readonly<{
   files: Readonly<Record<string, number>>;
 }>;
 
-/** A request's path as its file is named on disk, decoded one segment at a time as Cloudflare does. */
-export function decodeFilePath(pathname: string): string {
-  if (!pathname.includes('%')) {
-    return pathname;
-  }
-  return pathname
-    .split('/')
-    .map((segment) => {
-      try {
-        return decodeURIComponent(segment);
-      } catch {
-        return segment;
-      }
-    })
-    .join('/');
-}
-
 /** Whether a path is for something inside a folder such as `/assets/`, and not for the folder. */
 export function isInFolder(path: string, folder: string): boolean {
   return path.startsWith(folder) && path !== folder;
@@ -46,7 +30,7 @@ export function headerRuleResolver(
 ): (pathname: string) => RuleHeaders {
   const matchers = rules.map(({ pattern, headers }) => ({
     headers,
-    matches: patternMatcher(decodeFilePath(pattern)),
+    matches: headerPatternMatcher(pattern),
   }));
   return (pathname) => {
     const path = decodeFilePath(pathname);

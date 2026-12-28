@@ -1,14 +1,13 @@
 import { existsSync, readFileSync } from 'node:fs';
 import type { AppCallGate } from '@void/deploy-core';
 import { join } from 'pathslash';
-import { findBuildFolder } from '../app-files.ts';
 import { analyzeApplicationSync } from '../application-analysis.ts';
 import { analyzeApplication } from '../application-routing.ts';
 import {
   hasApiRoutes as routeScanHasApiRoutes,
   hasDocumentRoutes as routeScanHasDocumentRoutes,
 } from '../asset-routing.ts';
-import { readFingerprintedFiles } from '../client-asset-manifest.ts';
+import { readHashedAssetsPrefix } from '../client-asset-manifest.ts';
 import { isNodeTarget } from '../config.ts';
 import type { VoidConfig } from '../config.ts';
 import { collectRevalidate } from '../isr-config.ts';
@@ -23,7 +22,11 @@ import {
 import { appCallEntryPoints } from '../router/app-call-entry-points.ts';
 import { appCallGate, appCallTargets } from '../router/app-callers.ts';
 import { hasEmailHandlers } from '../router/email.ts';
-import { largeSandboxWarning, sandboxDefaultInstanceType } from '../sandbox/config.ts';
+import {
+  largeSandboxWarning,
+  sandboxDefaultInstanceType,
+  sandboxImageNames,
+} from '../sandbox/config.ts';
 import { deployedAppCalls } from '../shared/built-app-calls.ts';
 import { listPageMiddleware, readBuiltMiddleware } from '../shared/built-middleware.ts';
 import { resolveRemoteMode } from '../shared/env.ts';
@@ -33,7 +36,7 @@ import { hasWorkerReadiness } from '../shared/worker-readiness.ts';
 import { validateSsrEntry } from '../ssr/entry.ts';
 import { managedWorkflowDefinitions } from '../workflows/config.ts';
 import { resolveDistDir, resolveWorkerDirName } from './build-output-dir.ts';
-import type { PlatformClient } from './client.ts';
+import type { PlatformClient, ProjectSubdomains } from './client.ts';
 import { buildOrExit, runDeployBuild } from './deploy-build.ts';
 import { assertDeploySchemaDriftFree } from './deploy-drift.ts';
 import {
@@ -97,8 +100,8 @@ export async function runFullDeploy(
   cliLog?: CliLogger,
   skipMigrations?: boolean,
   assertCloudflareBindingsProvided?: (manifest: DeployManifest) => void,
-  /** `*.<project>.<domain>`, when `routing.subdomains` is on. */
-  subdomains?: string,
+  /** Set when `routing.subdomains` is on. */
+  subdomains?: ProjectSubdomains,
 ): Promise<void> {
   cliLog?.info('deploy_mode', {
     mode: 'full',
@@ -125,6 +128,13 @@ export async function runFullDeploy(
     await client.requireCapability(platform.capability, platform.unavailable);
   }
   if (preBuildBindings.needsSandbox) {
+    const images = sandboxImageNames(voidConfig).length;
+    if (images > 0) {
+      await client.requireCapability(
+        'sandboxImages',
+        `deploy: This Void platform runs one Sandbox image per app, and void.config.ts lists ${images + 1}. Ask its administrator to upgrade with \`void platform upgrade\`.`,
+      );
+    }
     if (typeof sandboxDefaultInstanceType(voidConfig) !== 'string') {
       await client.requireCapability(
         'sandboxSizes',
@@ -182,15 +192,7 @@ export async function runFullDeploy(
   const distDir = resolveDistDir(root, fwPreset, frameworkBuildCmd);
   const workerDirName = resolveWorkerDirName(distDir, fwPreset, frameworkBuildCmd);
 
-  // The folder of the app's scripts. A build that Void didn't mark has Vite's default.
   const outputDir = join(distDir, 'client');
-  const marked = readFingerprintedFiles(outputDir);
-  const assetsPrefix =
-    marked.size > 0
-      ? findBuildFolder(
-          [...marked].map((path) => ({ path, source: path, fingerprinted: true })),
-        )?.slice(1, -1)
-      : 'assets';
 
   // Class A framework mode, detected by runDeploy.
   const isFrameworkMode = detected !== null && detected !== undefined;
@@ -320,20 +322,19 @@ export async function runFullDeploy(
           outputDir: clientDir,
           appType: 'static',
         },
-        true,
-        gitMetadata,
-        assetsPrefix,
-        headerRules,
-        redirectRules,
-        fallbackRules,
-        // Rules were already merged above.
-        undefined,
-        cliLog,
-        assertCloudflareBindingsProvided,
-        voidConfig.routing?.notFound,
-        voidConfig.routing?.alwaysUseHttps,
-        progress,
-        subdomains,
+        {
+          skipBuild: true,
+          gitMetadata,
+          headerRules,
+          redirectRules,
+          fallbackRules,
+          cliLog,
+          assertCloudflareBindingsProvided,
+          notFound: voidConfig.routing?.notFound,
+          alwaysUseHttps: voidConfig.routing?.alwaysUseHttps,
+          progress,
+          subdomains,
+        },
       );
     }
   }
@@ -443,9 +444,7 @@ export async function runFullDeploy(
   // the needed ones from `assetPaths` and checks they still match.
   s.start('Checking for changes...');
   cliLog?.info('preflight_start', { dir: clientDir });
-  const { assetManifest, assetPaths } = await collectAndHashAssets(clientDir, onProgress, {
-    hashedAssetsPrefix: assetsPrefix,
-  });
+  const { assetManifest, assetPaths } = await collectAndHashAssets(clientDir, onProgress);
   const { needed, skipped } = await client.preflight(config.projectId, assetManifest, true);
   s.clear();
   cliLog?.info('preflight_end', {
@@ -507,7 +506,7 @@ export async function runFullDeploy(
       prerender: uniquePrerenderPaths,
       assetConfig,
       options: voidPackageOptions,
-      hashedAssetsPrefix: assetsPrefix,
+      hashedAssetsPrefix: readHashedAssetsPrefix(clientDir),
       headerRules,
       redirectRules,
       fallbackRules,
@@ -585,13 +584,17 @@ export async function runFullDeploy(
   printDeploySummary(
     {
       subdomains,
+      certificateWarning: result.certificateWarning,
       workers: result.workers,
       assets: result.assets,
       unchangedAssets: skipped,
       migrations: result.migrations,
       cronJobs: schedules.length,
       queues: queues.length,
-      sandboxInstanceType: sandboxConfig && sandboxDefaultInstanceType(voidConfig),
+      sandbox: sandboxConfig && {
+        images: sandboxImageNames(voidConfig),
+        instanceType: sandboxDefaultInstanceType(voidConfig),
+      },
       prerenderedPages: uniquePrerenderPaths.length,
       ssr: isSsr,
       revalidate,

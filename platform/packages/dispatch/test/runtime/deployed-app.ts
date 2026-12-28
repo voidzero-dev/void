@@ -89,10 +89,28 @@ export type DeployedApp = {
   stop: () => Promise<void>;
 };
 
-/** Deploys the app in `root` and serves it. `skipBuild` deploys the output of an earlier build. */
+/** A deployment that a later one replaces, with the bytes of its files. */
+export type EarlierDeployment = SentDeployment & { files: Map<string, Uint8Array> };
+
+/** Deploys the app in `root` and keeps what it sent, so that a later deployment can replace it. */
+export async function deployEarlierApp(root: string): Promise<EarlierDeployment> {
+  const sent = await deployToFakePlatform(root, { filesFirst: true });
+  const files = await Promise.all(
+    Object.keys(sent.assetManifest).map(
+      async (path) =>
+        [path, new Uint8Array(await readFile(join(root, 'dist/client', path)))] as const,
+    ),
+  );
+  return { ...sent, files: new Map(files) };
+}
+
+/**
+ * Deploys the app in `root` and serves it. `skipBuild` deploys the output of an earlier build, and
+ * `replaces` is the deployment before it.
+ */
 export async function startDeployedApp(
   root: string,
-  options: { skipBuild?: boolean } = {},
+  { replaces, ...options }: { skipBuild?: boolean; replaces?: EarlierDeployment } = {},
 ): Promise<DeployedApp> {
   const sent = await deployToFakePlatform(root, { filesFirst: true, ...options });
   const { manifest } = sent;
@@ -179,14 +197,25 @@ export async function startDeployedApp(
     locations,
     resolveAssetFilePolicies(assets, manifest),
   );
-  const earlierBytes = new TextEncoder().encode('earlier script');
-  const earlier = {
-    [EARLIER_SCRIPT]: { hash: 'e'.repeat(64), size: earlierBytes.length, fingerprinted: true },
-  };
+  const script = new TextEncoder().encode('earlier script');
+  const earlierFiles = replaces?.files ?? new Map([[EARLIER_SCRIPT, script]]);
+  const earlier = replaces
+    ? Object.fromEntries(
+        Object.entries(replaces.assetManifest).map(([path, { blake3, ...rest }]) => [
+          path,
+          { hash: blake3, ...rest },
+        ]),
+      )
+    : { [EARLIER_SCRIPT]: { hash: 'e'.repeat(64), size: script.length, fingerprinted: true } };
   const earlierIndex = buildDeploymentAssetIndex(
     earlier,
-    new Map([['e'.repeat(64), { key: 'earlier', offset: 0, size: earlierBytes.length }]]),
-    resolveAssetFilePolicies(earlier, manifest),
+    new Map(
+      Object.values(earlier).map(({ hash, size }) => [
+        hash,
+        { key: `earlier/${hash}`, offset: 0, size },
+      ]),
+    ),
+    resolveAssetFilePolicies(earlier, replaces?.manifest ?? manifest),
   );
   const isStatic = manifest.type === 'static' || manifest.type === 'spa';
   const common = {
@@ -200,7 +229,9 @@ export async function startDeployedApp(
       ...assetIndexKvEntries(DEPLOYMENT, index),
       ...assetIndexKvEntries(EARLIER_DEPLOYMENT, earlierIndex),
     ].map(async ([key, value]) => routing.put(key, value)),
-    bucket.put('earlier', earlierBytes),
+    ...[...earlierFiles].map(async ([path, bytes]) =>
+      bucket.put(`earlier/${earlier[path].hash}`, bytes),
+    ),
     bucket.put(
       recentAssetDeploymentsKey(PROJECT),
       new TextEncoder().encode(JSON.stringify({ deployments: [DEPLOYMENT, EARLIER_DEPLOYMENT] })),

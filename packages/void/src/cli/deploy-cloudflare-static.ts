@@ -12,14 +12,14 @@ import {
   assertExistingCloudflareConfig,
   previewStaticWorkerConfig,
 } from '@void/deploy-cloudflare';
-import { matchPattern } from '@void/edge';
+import { matchHeaderPattern } from '@void/edge';
 import type { StaticEdgeConfig } from '@void/edge';
 import { basename, dirname, join, relative } from 'pathslash';
-import { findBuildFolder, listPublicFiles } from '../app-files.ts';
+import { listPublicFiles } from '../app-files.ts';
 import { analyzeApplicationSync } from '../application-analysis.ts';
 import { analyzeApplication } from '../application-routing.ts';
 import { VOID_INTERNAL_WORKER_FIRST } from '../asset-routing.ts';
-import { readFingerprintedFiles } from '../client-asset-manifest.ts';
+import { readClientBuildFiles } from '../client-asset-manifest.ts';
 import { planCloudflareFiles } from '../cloudflare-files.ts';
 import type { RoutingConfig, VoidConfig } from '../config.ts';
 import { collectRevalidate, hasRevalidate } from '../isr-config.ts';
@@ -332,17 +332,15 @@ export function planStaticEdgeRouting(options: {
   const { headerRules, redirectRules, fallbackRules, revalidatedPatterns } =
     mergeAndLintRoutingRules(outputDir, routing);
   const ignored = cloudflareAssetIgnore(outputDir, { extraPatterns: ['/.vite'] });
-  const fingerprinted = readFingerprintedFiles(outputDir);
+  const { buildFolder, fingerprinted } = readClientBuildFiles(outputDir);
   const files = listPublicFiles(outputDir)
     .filter((path) => !ignored.ignores(path.slice(1)))
-    .map((path) => ({ path, source: path, fingerprinted: fingerprinted.has(path) }));
-  // Without a client manifest, the build's folder is Vite's default, as on a Void platform.
-  const buildFolder = fingerprinted.size > 0 ? findBuildFolder(files) : '/assets/';
+    .map((path) => ({ path, fingerprinted: fingerprinted?.has(path) === true }));
   const plan = planCloudflareFiles({
     files: files.map(({ path, fingerprinted }) => ({
       path,
       fingerprinted:
-        fingerprinted && !revalidatedPatterns.some((pattern) => matchPattern(pattern, path)),
+        fingerprinted && !revalidatedPatterns.some((pattern) => matchHeaderPattern(pattern, path)),
     })),
     headerRules,
     htmlHandling,

@@ -1,5 +1,7 @@
 import {
+  isPlatformLoginCapability,
   PLATFORM_CAPABILITY_NAMES,
+  PLATFORM_FEATURES,
   PLATFORM_FLAG_FEATURES,
   unsupportedPlatformRuntimeRequirement,
 } from '@void/platform';
@@ -7,6 +9,7 @@ import type {
   PlatformCapabilities,
   PlatformCapabilityName,
   PlatformDeploymentManifest,
+  PlatformDiscoveryDocument,
   PlatformFeatureCommand,
 } from '@void/platform';
 import type { PlatformRuntimeProtocol } from '@void/platform/installer';
@@ -57,6 +60,28 @@ export function enabledPlatformCapabilities(
   next: PlatformCapabilities,
 ): Array<PlatformCapabilityName> {
   return PLATFORM_CAPABILITY_NAMES.filter((name) => next[name] === true && previous[name] !== true);
+}
+
+/** An optional feature of a platform; `enabled` is `null` when the platform is older than it. */
+export type PlatformFeatureState = Readonly<{
+  name: PlatformCapabilityName;
+  title: string;
+  enabled: boolean | null;
+}>;
+
+/** Every optional feature, in table order. Sign-in methods are left out: discovery names those. */
+export function platformFeatureStates(
+  discovery: PlatformDiscoveryDocument,
+): Array<PlatformFeatureState> {
+  return PLATFORM_CAPABILITY_NAMES.filter((name) => !isPlatformLoginCapability(name)).map(
+    (name) => ({
+      name,
+      title: PLATFORM_FEATURES[name].title,
+      enabled: discovery.unreportedCapabilities?.includes(name)
+        ? null
+        : discovery.capabilities[name] === true,
+    }),
+  );
 }
 
 /** Refuses a runtime that lacks a protocol an enabled feature or setting of `deployment` needs. */

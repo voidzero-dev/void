@@ -4,6 +4,7 @@ import {
   fetchMissingPathPage,
   redirectToHttps,
   replaceNotFound,
+  requestsMissingPage,
   VoidHeader,
 } from '@void/edge';
 import type { MissingPathPages } from '@void/edge';
@@ -16,7 +17,6 @@ import type { AssetBinding } from '../env/bindings.ts';
 import type { WaitUntilHost } from '../request-scope.ts';
 import type { AppFiles } from './files.ts';
 import { isVoidInternalPath } from './internal-path.ts';
-import { requestsMissingPage } from './page-resource.ts';
 import { serveForPlatform, serveWithPageCache } from './page-store.ts';
 import { withPrerender } from './prerender-context.ts';
 import {
@@ -76,11 +76,14 @@ export function createAssetFallback(
 ) => Promise<Response> {
   const isMiss = (request: Request, { status }: Response): boolean =>
     status === 404 && (options.isFramework === true || isMissingPath(request));
+  // Then the binding has the shell for every path without a file, whoever asks.
+  const sendsShell = options.notFound === 'single-page-application' && !options.isFramework;
   return async (request, env, response, runApp) => {
     if (
       !isMiss(request, response) ||
       !env.ASSETS ||
       isBuildRecord(new URL(request.url).pathname) ||
+      (sendsShell && !requestsMissingPage(request)) ||
       (request.method !== 'GET' && request.method !== 'HEAD')
     ) {
       return response;
@@ -303,18 +306,28 @@ export function createWorkerFetch(
         env,
         async () => {
           recordRuntimeCredentials(credentials);
-          if (appCall) {
-            options.appCalls?.record(appCall);
-          }
           const userEnv = options.filterBindings(env);
           // The entry deletes these unless a platform's router stripped the visitor's own.
           const fromPlatform =
             request.headers.has(VoidHeader.StoredPage.name) ||
             request.headers.has(VoidHeader.PageHeaders.name);
-          const render = async (req: Request): Promise<Response> =>
-            options.assets(req, env, await options.app.fetch(req, userEnv, ctx), (page) =>
-              options.app.fetch(page, userEnv, ctx),
+          const render = async (req: Request): Promise<Response> => {
+            if (appCall) {
+              options.appCalls?.record(appCall);
+            }
+            const response = await options.assets(
+              req,
+              env,
+              await options.app.fetch(req, userEnv, ctx),
+              (page) => options.app.fetch(page, userEnv, ctx),
             );
+            // The dev server drains the body outside this request. Start the pump here
+            // so a stream's pull() still sees the original caller and deadline.
+            if (appCall && options.devAuth && response.body && !response.webSocket) {
+              return new Response(response.body.pipeThrough(new TransformStream()), response);
+            }
+            return response;
+          };
           // An app call reaches only the routed app, whose route gate decides (record 0105).
           if (appCall?.incoming) {
             return render(request);

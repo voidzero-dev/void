@@ -1,6 +1,6 @@
 import { CLOUDFLARE_UNKNOWN_ASSET_TYPE } from '@void/deploy-cloudflare/api';
 import type { DeployManifest } from '@void/deploy-core';
-import { resolveDeployFiles, sanitizeClearSiteData } from '@void/edge';
+import { isInFolder, resolveDeployFiles, sanitizeClearSiteData } from '@void/edge';
 import type { HeaderRule } from '@void/edge';
 import type { AssetFilePolicy } from '../asset-index-records.ts';
 import { getContentType } from '../assets.ts';
@@ -37,22 +37,32 @@ function platformHeaderRules(rules: ReadonlyArray<HeaderRule>): Array<HeaderRule
 }
 
 /**
- * Works out the headers of each file once, when it is deployed. Undefined for a CLI that doesn't say
- * which files are fingerprinted: dispatch then goes by the assets folder, as it did for that CLI.
+ * Works out the headers of each file once, when it is deployed. Undefined for a deployment that keeps
+ * the earlier order: dispatch then goes by the assets folder, as it did for that CLI.
+ *
+ * Another tool's build doesn't say which files are fingerprinted. Those in the assets folder are then
+ * kept for a year, but aren't looked for in earlier deployments: the name can also be a public file's.
  */
 export function resolveAssetFilePolicies(
   assets: Readonly<Record<string, AssetManifestEntry>>,
-  manifest: Pick<DeployManifest, 'headerRules' | 'assetConfig'>,
+  manifest: Pick<
+    DeployManifest,
+    'assetConfig' | 'filesFirst' | 'hashedAssetsPrefix' | 'headerRules'
+  >,
 ): AssetFilePolicies | undefined {
-  const entries = Object.entries(assets);
-  if (!entries.some(([, { fingerprinted }]) => fingerprinted !== undefined)) {
+  const { filesFirst, hashedAssetsPrefix } = manifest;
+  if (!filesFirst) {
     return undefined;
   }
+  const entries = Object.entries(assets);
+  const isKeptForYear = (path: string, { fingerprinted, revalidated }: AssetManifestEntry) =>
+    !revalidated &&
+    (fingerprinted ??
+      (hashedAssetsPrefix !== undefined &&
+        isInFolder(path, `/${hashedAssetsPrefix}/`) &&
+        !/\.html?$/i.test(path)));
   const list = resolveDeployFiles(
-    entries.map(([path, { fingerprinted = false, revalidated = false }]) => ({
-      path,
-      fingerprinted: fingerprinted && !revalidated,
-    })),
+    entries.map(([path, entry]) => ({ path, fingerprinted: isKeptForYear(path, entry) })),
     platformHeaderRules(manifest.headerRules ?? []),
     manifest.assetConfig?.html_handling,
   );

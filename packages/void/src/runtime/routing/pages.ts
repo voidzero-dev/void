@@ -1,4 +1,4 @@
-import { requestsPage } from '@void/edge';
+import { isApiPath, requestsPage } from '@void/edge';
 import { Context } from 'hono';
 import type { MiddlewareHandler, Next } from 'hono';
 import type { matchedRoutes as honoMatchedRoutes } from 'hono/route';
@@ -24,7 +24,6 @@ import type { ErrorRenderer } from './errors.ts';
 import { fetchRequestedFile, hasRoutedFile, sendRoutedFile, takeRoutedFile } from './files.ts';
 import type { AppFiles } from './files.ts';
 import type { RoutingRule, RoutingRuntime } from './index.ts';
-import { isApiPath } from './page-resource.ts';
 import { answerFromPageStore } from './page-store.ts';
 import { markStaticAsset } from './static-asset-marker.ts';
 import { isBuildRecord } from './worker.ts';

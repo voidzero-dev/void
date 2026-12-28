@@ -63,11 +63,20 @@ export async function executeComposedHandler(
         c.res = response;
       }
     } else {
-      c.res = await answerFromPageStore(c, endpoint);
+      c.res = await endpoint();
     }
   };
   await dispatch();
   return c.res;
+}
+
+/** `executeComposedHandler()` for a page or route, whose last step can send a stored copy instead. */
+export function executeStorableHandler(
+  c: CloudContext,
+  middlewares: Array<Middleware>,
+  endpoint: () => Promise<Response>,
+): Promise<Response> {
+  return executeComposedHandler(c, middlewares, () => answerFromPageStore(c, endpoint));
 }
 
 /**

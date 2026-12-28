@@ -80,7 +80,7 @@ import type { Framework } from './plugin-inference.ts';
 import { migrationPlugin } from './plugin-migration.ts';
 import { nodeTargetPlugin } from './plugin-node-target.ts';
 import { prerenderPlugin } from './plugin-prerender.ts';
-import { restartPlugin } from './plugin-restart.ts';
+import { configRestartPlugin, restartPlugin } from './plugin-restart.ts';
 import { routingPlugin } from './plugin-routing.ts';
 import { mergeWorkerBindings } from './plugin-worker-bindings.ts';
 import {
@@ -883,6 +883,7 @@ export function voidPlugin(options?: {
       createDefaultWorkerEnvironmentPlugin(),
       envPlugin,
       envSchemaPlugin(root, { onSchema: applyEnvSchema }),
+      configRestartPlugin(root),
       serverRuntimeOptimizerPlugin,
       ...cloudflareWithModuleRules(root, cloudflareOptions),
       workerMinifyPlugin,
@@ -1060,6 +1061,7 @@ export function voidPlugin(options?: {
       ]),
       createWranglerCompatPersistPlugin(root, config),
       devTriggerSecretGuardPlugin(),
+      configRestartPlugin(root),
       restartPlugin(),
       bindingWatchPlugin,
       ...(bindings.needsEmail ? [emailDevInboxPlugin({ devTriggerToken })] : []),
@@ -1177,6 +1179,7 @@ export function voidPlugin(options?: {
 
     return [
       devTriggerSecretGuardPlugin(),
+      configRestartPlugin(root),
       restartPlugin(),
       envPlugin,
       serverRuntimeOptimizerPlugin,
@@ -1343,6 +1346,7 @@ export function voidPlugin(options?: {
     createWranglerCompatPersistPlugin(root, config),
     ...(config.routing?.subdomains ? [devSubdomainsPlugin()] : []),
     devTriggerSecretGuardPlugin(),
+    configRestartPlugin(root),
     restartPlugin(),
     bindingWatchPlugin,
     ...(bindings.needsEmail ? [emailDevInboxPlugin({ devTriggerToken })] : []),

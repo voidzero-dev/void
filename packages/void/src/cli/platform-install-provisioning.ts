@@ -293,7 +293,9 @@ export async function provisionInstallationServices(input: {
       requireId(ids, 'routing-kv'),
     );
     if (conversion.unresolved.length > 0) {
-      log.warn(signupAllowlistUsernameWarning(conversion.unresolved));
+      log.warn(
+        signupAllowlistUsernameWarning(conversion.unresolved, state.manifest.id, plan.apiUrl),
+      );
     }
   }
   const entrypoints = Object.fromEntries(
@@ -342,8 +344,12 @@ export function signupAllowlistUsernames(
   return entries.flatMap((entry) => (entry.type === 'github' ? [entry.pattern] : []));
 }
 
-export function signupAllowlistUsernameWarning(logins: ReadonlyArray<string>): string {
-  return `The signup allowlist still grants GitHub usernames: ${logins.join(', ')}. A GitHub username can be renamed and then claimed by someone else, so grant the account instead. Run \`void platform upgrade\` to convert them, or for each one find the account id with \`gh api users/<login> --jq .id\`, then run \`void platform signup allow identity github <id>\` and \`void platform signup disallow github <login>\`.`;
+export function signupAllowlistUsernameWarning(
+  logins: ReadonlyArray<string>,
+  installationId: string,
+  connection: string,
+): string {
+  return `The signup allowlist still grants GitHub usernames: ${logins.join(', ')}. A GitHub username can be renamed and then claimed by someone else, so grant the account instead. Run \`void platform upgrade ${installationId}\` to convert them, or for each one find the account id with \`gh api users/<login> --jq .id\`, then run \`void platform signup allow identity github <id> --connection ${connection}\` and \`void platform signup disallow github <login> --connection ${connection}\`.`;
 }
 
 /**

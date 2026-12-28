@@ -387,6 +387,9 @@ async function runManagedDeploy(
       const subdomains = voidConfig.routing?.subdomains
         ? await client.getProjectSubdomains(config.projectId)
         : undefined;
+      if (subdomains?.certificateWarning) {
+        log.warn(subdomains.certificateWarning);
+      }
 
       // Once packaged: entries of keys the platform provides, beyond what it binds for this app.
       function assertCloudflareBindingsProvided(manifest: DeployManifest): void {
@@ -481,19 +484,14 @@ async function runManagedDeploy(
               Boolean(options?.dir),
             ),
           },
-          options?.skipBuild,
-          gitMetadata,
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          voidConfig.routing,
-          cliLog,
-          assertCloudflareBindingsProvided,
-          undefined,
-          undefined,
-          undefined,
-          subdomains,
+          {
+            skipBuild: options?.skipBuild,
+            gitMetadata,
+            routing: voidConfig.routing,
+            cliLog,
+            assertCloudflareBindingsProvided,
+            subdomains,
+          },
         );
       } else {
         await runFullDeploy(

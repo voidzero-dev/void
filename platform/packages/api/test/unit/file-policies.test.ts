@@ -13,11 +13,12 @@ const SCRIPT = ['content-type', 'text/javascript; charset=utf-8'];
 function headersOf(
   assets: Record<string, { fingerprinted?: boolean; revalidated?: boolean }>,
   headerRules: Array<{ pattern: string; headers: Array<[string, string]> }> = [],
+  deployment: Parameters<typeof resolveAssetFilePolicies>[1] = { filesFirst: true },
 ) {
   const manifest = Object.fromEntries(
     Object.entries(assets).map(([path, flags]) => [path, { hash: path, size: 1, ...flags }]),
   );
-  const found = resolveAssetFilePolicies(manifest, { headerRules });
+  const found = resolveAssetFilePolicies(manifest, { ...deployment, headerRules });
   return (
     found &&
     Object.fromEntries(
@@ -75,8 +76,16 @@ describe('resolveAssetFilePolicies', () => {
     ]);
   });
 
-  it("stores nothing for a CLI that doesn't say which files are fingerprinted", () => {
-    expect(headersOf({ '/assets/a-1.js': {} })).toBeUndefined();
+  it('keeps the build folder of another tool for a year, but takes no name for a fingerprint', () => {
+    const files = { '/assets/a-1.js': {}, '/assets/page.html': {}, '/robots.js': {} };
+    const policies = headersOf(files, [], { filesFirst: true, hashedAssetsPrefix: 'assets' });
+    expect(policies?.['/assets/a-1.js']).toEqual({ fingerprinted: false, headers: [YEAR, SCRIPT] });
+    expect(policies?.['/assets/page.html'].headers).toContainEqual(ASK_AGAIN);
+    expect(policies?.['/robots.js'].headers).toContainEqual(ASK_AGAIN);
+  });
+
+  it("stores nothing for a deployment that doesn't say that files come first", () => {
+    expect(headersOf({ '/assets/a-1.js': { fingerprinted: true } }, [], {})).toBeUndefined();
   });
 });
 
@@ -89,7 +98,7 @@ it('gives each shard of the index the policies of its files', () => {
   const index = buildDeploymentAssetIndex(
     manifest,
     locations,
-    resolveAssetFilePolicies(manifest, {}),
+    resolveAssetFilePolicies(manifest, { filesFirst: true }),
   );
   const [, ...shards] = assetIndexKvEntries('dpl', index).map(
     ([, value]) => JSON.parse(value) as Record<string, never>,

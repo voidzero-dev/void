@@ -38,7 +38,7 @@ In development, your project's source files belong to Vite, so a script or image
 
 ## Hashed assets
 
-For example, Vite might write `assets/app-Ab3xK9.js`. The hash in the filename identifies its contents. Files in `build.assetsDir` (default `assets/`) get this header so browsers and the edge can keep them for a year.
+For example, Vite might write `assets/app-Ab3xK9.js`. The hash in the filename identifies its contents. Files with a hash in their name get this header so browsers and the edge can keep them for a year. The build writes them to `build.assetsDir` (default `assets/`).
 
 ```
 Cache-Control: public, max-age=31536000, immutable
@@ -59,15 +59,19 @@ export default defineConfig({
 
 With `build.assetsDir: ''`, hashed files sit beside your other files. They are still kept for a year, but a Void platform doesn't look for them in earlier versions.
 
+If you turn the hash off, such as with `entryFileNames: 'assets/[name].js'`, browsers ask for these files again on every visit, as for [other files](#non-hashed-assets). The same is true for files you put in `public/assets/`.
+
 Supported meta-frameworks use their own asset directories automatically.
 
 ### Void platform deployments
 
-A tab opened before a deploy may request a JavaScript chunk after the new version goes live. If the current deployment is missing that file, the platform serves its exact hashed URL from up to five recent deployments of the same project, provided the file was marked immutable and is still retained. The deployment that was just replaced is always one of them. A new version can change its bundles without immediately breaking those open tabs.
+A tab that was open before a deploy can still load its scripts. If the current version doesn't have a file, the platform looks for it in up to five recent deployments of the project. The one that was just replaced is always one of them. It returns the file if its name has a hash and the platform still has it.
+
+This needs a build by Void, which records the files that have a hash. For another tool's build, the platform returns only files of the current version, and browsers keep everything in the assets directory except HTML for a year.
 
 A file of an earlier version keeps the headers it was deployed with. A header rule that you add in a later version doesn't change them, and doesn't stop the file from being found.
 
-When `middleware/` covers the path, your app still answers first and can refuse a file from another deployment like any other. In that case both deployments need a build by `void deploy`: one that you make with `vp build` and deploy with `--skip-build` doesn't tell the platform about missing files.
+When `middleware/` covers the path, your app answers first and can refuse the file. This needs two versions that `void deploy` built. If you made one of them with `vp build` and deployed it with `--skip-build`, an open tab gets a `404` for a script that the current version doesn't have.
 
 ### Native Cloudflare deployments
 
@@ -121,7 +125,7 @@ Files with a header of more than 2,000 characters start it too, because Cloudfla
 
 On a direct Cloudflare deployment, the Worker answers where there is no file. That includes the shell of an SPA at a URL such as `/settings` and the 404 page of a static site. On the Workers Free plan these count towards the daily request limit, and Cloudflare answers them with `429` once it is reached. Files keep working.
 
-SPAs serve `index.html` for a `GET` that no file, route or page answers, so client-side routing works. A browser that asks for a script, a style, an image or a `fetch()` gets a plain `404` instead, and so does any path below `/api`. Caches never keep these answers, whatever a header rule says. A route that answers `404` itself keeps its answer. For a static site with a `404.html` page, set [`routing.notFound`](../../reference/config.md#routing-notfound):
+SPAs serve `index.html` for a `GET` that no file, route or page answers, so client-side routing works. A browser that asks for a script, a style, an image or a `fetch()` gets a plain `404` instead. So does a request below `/api`, unless someone opens the URL in a browser. Caches never keep these answers, whatever a header rule says. A route that answers `404` itself keeps its answer. For a static site with a `404.html` page, set [`routing.notFound`](../../reference/config.md#routing-notfound):
 
 ```ts
 import { defineConfig } from 'void/config';

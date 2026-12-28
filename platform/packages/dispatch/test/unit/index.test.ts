@@ -544,6 +544,7 @@ describe('ISR (stale-while-revalidate)', () => {
       projectId: 'proj_1',
       ssr: true,
       revalidate: 600,
+      filesFirst: true as const,
       headerRules: [{ pattern: '/*', headers: [['X-Rule', 'every page'] as [string, string]] }],
     };
     const own = JSON.stringify([
@@ -623,6 +624,20 @@ describe('ISR (stale-while-revalidate)', () => {
       const second = await visit(env, 'bob');
       expect(second.headers.get('x-isr-cache')).toBe('HIT');
       expect(second.headers.get('X-Rule')).toBe('every page');
+      expect(workerFetch).toHaveBeenCalledOnce();
+    });
+
+    it('sends a stored page of an app from before `filesFirst` without its header rules', async () => {
+      const { filesFirst: _, ...earlier } = routing;
+      const { env, workerFetch } = createEnv({
+        routing: earlier,
+        workerFetchImpl: async () =>
+          new Response('<html>rendered</html>', { headers: { 'Content-Type': 'text/html' } }),
+      });
+      for (const state of ['MISS', 'HIT']) {
+        const { headers } = await visit(env, 'ada');
+        expect([headers.get('x-isr-cache'), headers.get('X-Rule')]).toEqual([state, null]);
+      }
       expect(workerFetch).toHaveBeenCalledOnce();
     });
 
@@ -7279,12 +7294,7 @@ describe('static deployment caching (KV/R2)', () => {
         },
       });
 
-      const encoded = path.replace('[', '%5B').replace(']', '%5D');
-      // Cloudflare redirects each spelling to one as well.
-      const other = await app.fetch(new Request(`https://test.void.app${path}`), env, createCtx());
-      expect(other.status).toBe(307);
-      expect(other.headers.get('Location')).toBe(encoded);
-      for (const pathname of [encoded]) {
+      for (const pathname of [path, path.replace('[', '%5B').replace(']', '%5D')]) {
         // Check both the initial storage response and the cached response.
         for (let attempt = 0; attempt < 2; attempt++) {
           const ctx = createCtx();

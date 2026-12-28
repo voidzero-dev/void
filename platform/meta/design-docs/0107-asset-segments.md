@@ -139,9 +139,13 @@ what the URL looks like, on the visitor's cookies or on the app's answer. The by
 hash, so a file that didn't change stays cached across deploys. They come from Cloudflare's asset layer,
 and from the segment when that layer has no usable copy.
 
-An index from before policies, or from a CLI that doesn't send fingerprints, has none. Dispatch then
-works the headers out as before: the assets folder is kept for a year whatever a rule says, and a missing
-path goes to the app. `GET /capabilities` reports `filesFirst`. Without it, the CLI keeps sending
+The deployment's manifest and routing record say `filesFirst` when its build follows these rules. Without
+it, the index has no policies, and dispatch goes by what the deployment was made with: the assets folder is
+kept for a year whatever a rule says, a missing path goes to the app, `:name` in a header rule is literal
+text, cached pages get no header rules, and a static site keeps its order (`answerInEarlierOrder`).
+`fingerprinted` is left out for a file when the build doesn't say, as for another tool's. The file is then
+kept for a year if it's in the assets folder, and never looked for in an earlier deployment.
+`GET /capabilities` reports `filesFirst` as well. Without it, the CLI keeps sending
 `run_worker_first: ["/**"]`, since an older dispatch relies on the app for its files.
 
 Deleting an index first clears `asset_index` on the row, so a deployment that stays protected,

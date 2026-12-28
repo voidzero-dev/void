@@ -217,6 +217,13 @@ export const VoidHeader = {
    * that page may be sent from the copy.
    */
   PagePath: { name: 'Void-Page-Path', level: 'asserted', direction: 'both', public: false },
+  /** In a stored copy: the headers of middleware that the page replaced or removed. */
+  PageOverrides: {
+    name: 'Void-Page-Overrides',
+    level: 'asserted',
+    direction: 'both',
+    public: false,
+  },
   /** Dispatch, after a rewrite whose rule names an HTML file: the app sends it under that name. */
   NamedFile: { name: 'Void-Named-File', level: 'asserted', direction: 'request', public: false },
   /**

@@ -1,12 +1,23 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { isClientManifest } from '@void/edge';
-import { join } from 'pathslash';
+import { dirname, join } from 'pathslash';
 import type { Rolldown } from 'vite';
+import { findBuildFolder } from './app-files.ts';
+import { writeFileAtomic } from './shared/atomic-write.ts';
 
 export type ClientAsset = {
   file: string;
   chunk: boolean;
 };
+
+/** Whether the bundler put a hash of the content in the file's name. A page's URL isn't one. */
+const isFingerprinted = (item: Rolldown.OutputBundle[string]): boolean =>
+  item.immutable === true && !(item.type === 'asset' && /\.html?$/i.test(item.fileName));
+
+/** The fingerprinted files of a build without a client manifest. */
+export function listFingerprintedFiles(bundle: Rolldown.OutputBundle): Array<string> {
+  return Object.values(bundle).flatMap((item) => (isFingerprinted(item) ? [item.fileName] : []));
+}
 
 /**
  * Marks the files whose name changes with their content in the client manifest, where a platform's
@@ -39,9 +50,7 @@ export function markFingerprintedFiles(
         continue;
       }
       const item = bundle[file];
-      const fingerprinted =
-        item.immutable === true && !(item.type === 'asset' && /\.html?$/i.test(file));
-      if (!fingerprinted) {
+      if (!isFingerprinted(item)) {
         continue;
       }
       files.set(file, { file, chunk: item.type === 'chunk' && manifestFiles.has(file) });
@@ -57,8 +66,8 @@ export function markFingerprintedFiles(
   return [...files.values()];
 }
 
-/** The fingerprinted files that a finished build marked in its client manifest, as URL paths. */
-export function readFingerprintedFiles(
+/** The files that a client manifest marks as fingerprinted, as URL paths. */
+export function readMarkedFiles(
   clientDir: string,
   manifestPath = '.vite/manifest.json',
 ): Set<string> {
@@ -81,16 +90,47 @@ export function readFingerprintedFiles(
   );
 }
 
+/** What a deploy knows about the files of a finished build. */
+export type ClientBuildFiles = Readonly<{
+  /**
+   * The files whose names change with their content. Undefined if the build doesn't say, which is
+   * not the same as none.
+   */
+  fingerprinted: ReadonlySet<string> | undefined;
+  /** The folder that holds only the build's files, such as `/assets/`. */
+  buildFolder: string | undefined;
+}>;
+
+/** One path on each line. Beside the client directory, so no deploy uploads it. */
+const clientBuildFilesPath = (clientDir: string) =>
+  `${clientDir.replace(/\/+$/, '')}.fingerprinted.txt`;
+
+/** Records which files of the build are fingerprinted, also when none is. */
+export function recordClientBuildFiles(clientDir: string, fingerprinted: Array<string>): void {
+  const path = clientBuildFilesPath(clientDir);
+  // An app without public files has no client directory.
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileAtomic(path, fingerprinted.join('\n'));
+}
+
 /**
- * Tells which files of an app's output are fingerprinted: those its build marked, or for an output
- * that Void didn't build, everything but HTML in the assets folder.
+ * Reads what `recordClientBuildFiles()` wrote. Builds of older versions only have the marks in their
+ * client manifest. Another tool's build has neither, and its folder is taken to be Vite's default.
  */
-export function fingerprintedFileMatcher(
-  clientDir: string,
-  assetsPrefix: string,
-): (path: string) => boolean {
-  const marked = readFingerprintedFiles(clientDir);
-  return marked.size > 0
-    ? (path) => marked.has(path)
-    : (path) => path.startsWith(`/${assetsPrefix}/`) && !/\.html?$/i.test(path);
+export function readClientBuildFiles(clientDir: string): ClientBuildFiles {
+  const path = clientBuildFilesPath(clientDir);
+  const recorded = existsSync(path)
+    ? new Set(readFileSync(path, 'utf8').split('\n').filter(Boolean))
+    : undefined;
+  const marked = recorded ?? readMarkedFiles(clientDir);
+  if (!recorded && marked.size === 0) {
+    return { fingerprinted: undefined, buildFolder: '/assets/' };
+  }
+  const files = [...marked].map((file) => ({ path: file, fingerprinted: true }));
+  return { fingerprinted: marked, buildFolder: findBuildFolder(files) };
+}
+
+/** The build's folder as a deploy manifest has it, without slashes around it. */
+export function readHashedAssetsPrefix(clientDir: string): string | undefined {
+  return readClientBuildFiles(clientDir).buildFolder?.slice(1, -1);
 }

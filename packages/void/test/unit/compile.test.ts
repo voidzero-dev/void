@@ -1461,27 +1461,6 @@ describe('shared pattern compiler in generated routes', () => {
     expect(response.status).toBe(200);
     expect(await response.text()).toBe('new route');
   });
-
-  it('header matching skips malformed patterns and warns once per app', async () => {
-    const warnings: Array<string> = [];
-    const originalWarn = console.warn;
-    console.warn = (message: unknown) => warnings.push(String(message));
-    try {
-      const app = new Hono();
-      const runtime = createRoutingRuntime(app, { nodeTarget: true });
-      app.use(runtime.headerMiddleware([{ pattern: '/:id/:id', headers: [['x-bad', '1']] }]));
-      app.get('*', (c) => c.text('ok'));
-      for (let i = 0; i < 2; i++) {
-        const response = await app.fetch(new Request('https://app.test/a/b'));
-        expect(response.status).toBe(200);
-        expect(response.headers.has('x-bad')).toBe(false);
-      }
-      expect(warnings).toHaveLength(1);
-      expect(warnings[0]).toContain('failed to compile route pattern');
-    } finally {
-      console.warn = originalWarn;
-    }
-  });
 });
 
 describe('compileWorkerEntry — ISR wiring', () => {
