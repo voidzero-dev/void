@@ -6,6 +6,7 @@ import type { DbOrTx, ProjectCleanupJobInput } from './db.ts';
 import type { ApiEnv } from './env.ts';
 import { domainHasRecords, missingPermissions } from './project-domain-error.ts';
 import type { ProjectDomainConflict, ProjectDomainPermission } from './project-domain-error.ts';
+import type { CfFetchOptions } from './provisioning/cloudflare-api.ts';
 import { isCloudflareDenied, isRateLimit, RouterRoutes } from './provisioning/router-routes.ts';
 import { projectCleanupJobs } from './schema.ts';
 import type { Domain } from './types.ts';
@@ -124,12 +125,13 @@ function listRecords(api: CloudflareApi, zone: ProjectDomainZone): Promise<Array
 export async function inspectProjectDomainTraffic(
   env: TrafficEnv,
   zone: ProjectDomainZone,
-  routes = new RouterRoutes(env, zone.id),
+  requests: CfFetchOptions = {},
+  routes = new RouterRoutes(env, zone.id, requests),
 ): Promise<{
   creates: ReadonlyArray<ProjectDomainTraffic>;
   conflicts: ReadonlyArray<ProjectDomainConflict>;
 }> {
-  const api = platformCloudflareApi(env.CF_API_TOKEN);
+  const api = platformCloudflareApi(env.CF_API_TOKEN, { requests });
   const [records, existingRoutes, workers] = await Promise.all([
     listRecords(api, zone),
     permitted(zone.name, 'Workers Routes Write', () => routes.list()),
@@ -189,20 +191,21 @@ export async function inspectProjectDomainTraffic(
 export async function createProjectDomainTraffic(
   env: TrafficEnv,
   zone: ProjectDomainZone,
+  requests: CfFetchOptions = {},
 ): Promise<void> {
-  const routes = new RouterRoutes(env, zone.id);
-  const { creates, conflicts } = await inspectProjectDomainTraffic(env, zone, routes);
+  const routes = new RouterRoutes(env, zone.id, requests);
+  const { creates, conflicts } = await inspectProjectDomainTraffic(env, zone, requests, routes);
   if (conflicts.length > 0) {
     throw domainHasRecords(zone.name, conflicts);
   }
   try {
-    await createMissing(env, zone, routes, creates);
+    await createMissing(env, zone, requests, routes, creates);
   } catch (error) {
     if (isRateLimit(error)) {
       throw error;
     }
     // Another run may have created the rest, or the response to the last one was lost.
-    const { creates: left } = await inspectProjectDomainTraffic(env, zone);
+    const { creates: left } = await inspectProjectDomainTraffic(env, zone, requests);
     if (left.length > 0) {
       throw error;
     }
@@ -212,10 +215,11 @@ export async function createProjectDomainTraffic(
 async function createMissing(
   env: TrafficEnv,
   zone: ProjectDomainZone,
+  requests: CfFetchOptions,
   routes: RouterRoutes,
   creates: ReadonlyArray<ProjectDomainTraffic>,
 ): Promise<void> {
-  const api = platformCloudflareApi(env.CF_API_TOKEN);
+  const api = platformCloudflareApi(env.CF_API_TOKEN, { requests });
   for (const { kind, name } of creates) {
     await (kind === 'dns-record'
       ? permitted(zone.name, 'DNS Edit', () =>
@@ -253,9 +257,10 @@ export type DeletedProjectDomainTraffic = Readonly<{ routes: number; records: nu
 export async function deleteProjectDomainTraffic(
   env: TrafficEnv,
   zone: ProjectDomainZone,
+  requests: CfFetchOptions = {},
 ): Promise<DeletedProjectDomainTraffic> {
-  const api = platformCloudflareApi(env.CF_API_TOKEN);
-  const routes = new RouterRoutes(env, zone.id);
+  const api = platformCloudflareApi(env.CF_API_TOKEN, { requests });
+  const routes = new RouterRoutes(env, zone.id, requests);
   const patterns = await permitted(zone.name, 'Workers Routes Write', async () => {
     const existing = await routes.list();
     return routePatterns(zone.name).filter((pattern) => routes.goesToRouter(existing.get(pattern)));

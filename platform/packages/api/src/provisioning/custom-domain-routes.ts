@@ -137,8 +137,8 @@ async function createRoute(
 
 /**
  * Record that the route of a deleted domain has to be checked. Pass the transaction that deletes
- * the domain. The job calls `syncCustomDomainRoute` after 15 minutes. It does so also when the route was deleted right away: a request that was creating
- * the route at that time has ended by then.
+ * the domain. The job calls `syncCustomDomainRoute` after 15 minutes. It does so also when the route
+ * was deleted right away: a request that was creating the route at that time has ended by then.
  */
 export async function queueCustomDomainRouteDeletion(
   env: ApiEnv['Bindings'],

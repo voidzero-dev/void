@@ -55,7 +55,7 @@ function activeRouteProblem(domain: Domain, error: unknown): string | undefined 
 // already active), `slugRouting` is not fetched and `awaitingDeployment` is
 // therefore always false — callers should pass pending rows.
 //
-// `options.retriggerDcv` gates the best-effort HTTP-DCV re-trigger PATCH (see the
+// `options.retriggerDcv` gates the HTTP-DCV re-trigger PATCH (see the
 // PATCH block below). It defaults to OFF: the status route never
 // PATCHes. Only the HOURLY reconcile tier passes `true`, which bounds the
 // per-account CF custom-hostname API load — a burst of young pending domains on
@@ -210,7 +210,7 @@ export async function tryActivateDomain(
     domain.verification_data = verificationData;
   }
 
-  // Best-effort re-trigger of HTTP DCV for an add-first domain that hasn't yet
+  // Re-trigger of HTTP DCV for an add-first domain that hasn't yet
   // validated. Void creates the CF hostname with `ssl.method:'http'` before the
   // user points the CNAME at `cname.void.app`; per CF's Create Custom Hostname
   // API docs the PATCH method must be used once the domain is pointing at the
@@ -226,16 +226,10 @@ export async function tryActivateDomain(
   //     flow, user still publishing `_acme-challenge` records) must keep its
   //     existing method — switching it to HTTP-DCV would discard the user's
   //     in-progress validation and break the no-migration guarantee.
-  // Fully isolated — a PATCH failure must never throw or affect the result.
+  // It comes last, and a failure is thrown so that it counts toward the limit of
+  // the scheduled run. The next hourly run sends the PATCH again.
   if (options?.retriggerDcv && wasPending && !gateOk && cf.ssl.method === 'http') {
-    await patchCustomHostname(
-      env.CF_ZONE_ID,
-      env.CF_API_TOKEN,
-      domain.cf_hostname_id,
-      requests,
-    ).catch((err: unknown) =>
-      console.error(`[activate-domain] failed to re-trigger HTTP DCV for ${domain.hostname}:`, err),
-    );
+    await patchCustomHostname(env.CF_ZONE_ID, env.CF_API_TOKEN, domain.cf_hostname_id, requests);
   }
 
   return { cf, gateOk, activated, awaitingDeployment, routeProblem };

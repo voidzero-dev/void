@@ -12,14 +12,14 @@ import {
 } from 'vite-plus/test';
 import { getPlatformCapabilities } from '../../src/capabilities.ts';
 import { deleteDomain, deleteProjectCascade } from '../../src/db.ts';
-import app from '../../src/index.ts';
+import type { ApiEnv } from '../../src/env.ts';
+import app, { scheduled } from '../../src/index.ts';
 import { readProjectAuditLog } from '../../src/project-audit.ts';
 import { createProjectDomainTraffic } from '../../src/project-domain-traffic.ts';
 import {
   addProjectDomain,
   continueProjectDomain,
   planProjectDomainRemoval,
-  reconcileProjectDomains,
   removeProjectDomain,
 } from '../../src/project-domain.ts';
 import { reconcileProjectCleanupJobs } from '../../src/provisioning/cleanup.ts';
@@ -27,7 +27,9 @@ import type { ProjectDomainRoute } from '../../src/routing-records.ts';
 import { deployments, domains, projectCleanupJobs } from '../../src/schema.ts';
 import { reconcileProjectZeroTrust } from '../../src/zero-trust/project.ts';
 import {
+  cfError,
   clearTables,
+  createMockExecutionContext,
   createOperatorToken,
   createTestDeployment,
   createTestPreviewProject,
@@ -62,6 +64,14 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
+
+/** The whole hourly run, as Cloudflare starts it. */
+const runHourly = (bindings: ApiEnv['Bindings']) =>
+  scheduled(
+    { scheduledTime: Date.now(), cron: '0 * * * *' } as ScheduledController,
+    bindings,
+    createMockExecutionContext(),
+  );
 
 async function platform(options: Partial<Parameters<typeof createSubdomainPlatform>[1]> = {}) {
   const zone = cloudflareZone();
@@ -136,7 +146,7 @@ async function platform(options: Partial<Parameters<typeof createSubdomainPlatfo
         }),
         bindings,
       ),
-    hourly: () => reconcileProjectDomains(bindings, env.db),
+    hourly: () => runHourly(bindings),
     /** The cleanup jobs, as if the time until their next run was over. */
     async cleanUp() {
       await env.db.update(projectCleanupJobs).set({ next_attempt_at: new Date(0).toISOString() });
@@ -219,7 +229,7 @@ describe('assigning a domain to a project', () => {
     expect(fixture.zone.writes).toEqual(CREATED);
     expect(fixture.zone.routes.every(({ script }) => script === DISPATCH)).toBe(true);
     // The HTTPS check hasn't passed, so the old subdomains are still served.
-    await reconcileProjectDomains(fixture.bindings, env.db);
+    await runHourly(fixture.bindings);
     for (const key of ['previews', `domain:${OWN}`]) {
       expect(await fixture.route(key)).toMatchObject({
         version: live,
@@ -711,7 +721,7 @@ describe('a setup that stops halfway', () => {
 
         fixture.zone.fail = undefined;
         // The hourly job, when nobody opens the page again.
-        await reconcileProjectDomains(fixture.bindings, env.db);
+        await runHourly(fixture.bindings);
 
         expect((await fixture.row())?.zone_setup).toMatchObject({ step: 'https', error: null });
         expect(fixture.zone.records.map(({ name }) => name).sort()).toEqual([...RECORDS].sort());
@@ -1301,24 +1311,67 @@ describe('a domain that changed at Cloudflare', () => {
 });
 
 // The tests do what an older platform version does. It doesn't know the domain's fields.
-it('stops the hourly job at a rate limit, without another request', async () => {
-  const fixture = await platform({ zeroTrust: false });
+/** The domain of the fixture and others, all with the DNS step left. */
+async function unfinishedDomains(fixture: Awaited<ReturnType<typeof platform>>, count: number) {
   await fixture.deploy(true);
   await fixture.add();
-  const [assigned] = await env.db.select().from(domains).where(eq(domains.hostname, OWN));
-  const owner = await createTestUser(env.db, 'second-owner');
-  const second = await createTestProject(env.db, owner.id, 'second');
-  await env.db.insert(domains).values({
-    ...assigned,
-    id: 'dom_second',
-    project_id: second.id,
-    hostname: 'second-previews.dev',
-    zone_setup: { ...assigned.zone_setup!, step: 'dns' },
+  const assigned = await fixture.row();
+  const zone_setup = { ...assigned.zone_setup!, step: 'dns' as const };
+  await env.db.update(domains).set({ zone_setup }).where(eq(domains.hostname, OWN));
+  const owner = await createTestUser(env.db, 'others');
+  for (let index = 1; index < count; index++) {
+    const { id: project_id } = await createTestProject(env.db, owner.id, `other-${index}`);
+    await env.db.insert(domains).values({
+      ...assigned,
+      id: `dom_other_${index}`,
+      project_id,
+      hostname: `other-${index}-previews.dev`,
+      zone_setup,
+    });
+  }
+}
+
+it.each([
+  // Three reads, the write, and three reads because the write can have worked.
+  [500, 3 * 7],
+  [403, 150],
+])('limits the hourly job when Cloudflare returns %i for each write', async (code, most) => {
+  const fixture = await platform({ zeroTrust: false });
+  await unfinishedDomains(fixture, 30);
+  const answer = fixture.zone.answer.bind(fixture.zone);
+  vi.spyOn(fixture.zone, 'answer').mockImplementation((url, init) =>
+    init?.method === 'POST' ? cfError('Failed', code) : answer(url, init),
+  );
+  const requests = vi.spyOn(globalThis, 'fetch');
+
+  await fixture.hourly();
+  expect(requests.mock.calls.length).toBeGreaterThan(3);
+  expect(requests.mock.calls.length).toBeLessThanOrEqual(most);
+});
+
+it('does nothing more for domains after the cleanup of a project domain got a 429', async () => {
+  const fixture = await platform({ zeroTrust: false });
+  await unfinishedDomains(fixture, 2);
+  await env.db.insert(projectCleanupJobs).values({
+    project_id: fixture.project.id,
+    kind: 'project-domain',
+    target: 'project-domain:gone',
+    payload: { hostname: 'gone-previews.dev', zoneId: ZONE },
+    next_attempt_at: new Date(0).toISOString(),
   });
-  await env.db
-    .update(domains)
-    .set({ zone_setup: { ...assigned.zone_setup!, step: 'dns' } })
-    .where(eq(domains.hostname, OWN));
+  fixture.zone.broken = 429;
+  const requests = vi.spyOn(globalThis, 'fetch');
+
+  await fixture.hourly();
+  // The cleanup lists the Workers routes first.
+  expect(requests.mock.calls).toHaveLength(1);
+  // The run ended, so nothing is wrong with the domains.
+  expect((await fixture.row()).zone_setup).toMatchObject({ step: 'dns', error: null });
+});
+
+it('stops the hourly job at a rate limit, without another request', async () => {
+  const fixture = await platform({ zeroTrust: false });
+  await unfinishedDomains(fixture, 2);
   fixture.zone.broken = 429;
   const requests = vi.spyOn(globalThis, 'fetch');
 

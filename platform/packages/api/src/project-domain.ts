@@ -2,6 +2,7 @@ import { retry } from '@void/deploy-core/async';
 import { platformProjectSubdomains, readPlatformApplication } from '@void/platform';
 import type { ProjectDomainCheckResponses } from '@void/platform';
 import { and, eq, isNotNull, or, sql } from 'drizzle-orm';
+import { PlatformBusyError } from './cloudflare-read-budget.ts';
 import { CUSTOM_HOSTNAME_SHAPE } from './custom-domain-verification.ts';
 import {
   createProjectDomain,
@@ -37,7 +38,8 @@ import type {
   ProjectDomainTraffic,
   ProjectDomainZone,
 } from './project-domain-traffic.ts';
-import { isRateLimit } from './provisioning/router-routes.ts';
+import type { CfFetchOptions } from './provisioning/cloudflare-api.ts';
+import type { DomainRequestLimit } from './provisioning/domain-request-limit.ts';
 import { readRoutingEntry } from './routing-records.ts';
 import { domainRouteKey, projectRouteKey } from './routing.ts';
 import { deployments, domains, projects, projectZeroTrust } from './schema.ts';
@@ -542,6 +544,7 @@ export async function continueProjectDomain(
   hostname: string,
   assignment: string,
   responses: ProjectDomainCheckResponses | null = null,
+  requests: CfFetchOptions = {},
 ): Promise<ProjectDomainStatus> {
   const domain = await getDomainByHostname(db, hostname);
   if (!domain?.zone_setup) {
@@ -554,7 +557,7 @@ export async function continueProjectDomain(
   if (domain.id !== assignment) {
     throw changedSinceReview(hostname);
   }
-  await runSetupStep(env, db, domain, domain.zone_setup, responses);
+  await runSetupStep(env, db, domain, domain.zone_setup, responses, requests);
   const project = await getProject(db, domain.project_id);
   const status = project && (await projectDomainStatus(env, db, project));
   if (status?.state.assignment !== assignment) {
@@ -569,6 +572,7 @@ async function runSetupStep(
   domain: Domain,
   setup: ProjectDomainSetup,
   responses: ProjectDomainCheckResponses | null,
+  requests: CfFetchOptions,
 ): Promise<void> {
   const { hostname } = domain;
   const { step } = setup;
@@ -586,9 +590,17 @@ async function runSetupStep(
     if (step === 'access') {
       await settleProjectDomains(env, db, domain.project_id);
     } else {
-      await createProjectDomainTraffic(env, { id: domain.cf_hostname_id, name: hostname });
+      await createProjectDomainTraffic(
+        env,
+        { id: domain.cf_hostname_id, name: hostname },
+        requests,
+      );
     }
   } catch (error) {
+    if (error instanceof PlatformBusyError) {
+      // The scheduled run ended here. Nothing is wrong with the domain, and the next run continues.
+      throw error;
+    }
     const conflicts =
       error instanceof ProjectDomainError && error.details?.conflicts
         ? ` ${error.details.conflicts.map(({ type, name, target }) => `${type} ${name} ${target}`).join(', ')}`
@@ -722,14 +734,31 @@ async function projectDomainsArePublished(
   });
 }
 
+const continueSetup = (
+  env: ApiEnv['Bindings'],
+  db: Db,
+  { hostname, id }: Domain,
+  requests: DomainRequestLimit,
+) => continueProjectDomain(env, db, hostname, id, null, requests.options);
+
+/** Each takes at most 10 requests, so this is less than half of the hourly run's limit. */
+const SETUPS_PER_RUN = 14;
+
 /**
  * The hourly job. It continues a setup that stopped, because the page was closed or a step failed.
  * The HTTPS check waits for an administrator. For every other domain it
  * compares the routes and Access with the database and publishes them again when they differ. An
  * older platform version that ran after a rollback doesn't know the domain's fields and drops them.
- * It stops when Cloudflare limits the requests, because deploys use the same token.
+ *
+ * The setups end with `requests`, which the run's work on custom domains uses too. So that both get
+ * a turn, one run continues only some of them.
  */
-export async function reconcileProjectDomains(env: ApiEnv['Bindings'], db: Db): Promise<void> {
+export async function reconcileProjectDomains(
+  env: ApiEnv['Bindings'],
+  db: Db,
+  requests: DomainRequestLimit,
+): Promise<void> {
+  let setups = 0;
   const assigned = await db
     .select()
     .from(domains)
@@ -743,19 +772,22 @@ export async function reconcileProjectDomains(env: ApiEnv['Bindings'], db: Db): 
       // A cleanup run that ended while the domain was assigned again deleted the new job.
       await enqueueProjectCleanupJobs(db, [projectDomainCleanupJob(domain)]);
       if (setup?.step === 'access' || setup?.step === 'dns') {
-        const { setup: next } = await continueProjectDomain(env, db, hostname, domain.id);
-        if (next.step === 'dns') {
-          await continueProjectDomain(env, db, hostname, domain.id);
+        if (requests.ended || setups === SETUPS_PER_RUN) {
+          continue;
         }
+        setups += 1;
+        await requests.forDomain(async () => {
+          const { setup: next } = await continueSetup(env, db, domain, requests);
+          if (next.step === 'dns') {
+            await continueSetup(env, db, domain, requests);
+          }
+        });
       } else if (!(await projectDomainsArePublished(env, db, projectId))) {
         await markDomainsChanged(db, projectId);
         await settleProjectDomains(env, db, projectId);
       }
     } catch (error) {
       console.warn('[project-domain] hourly job failed', { hostname, error });
-      if (error instanceof ProjectDomainError && isRateLimit(error.cause)) {
-        return;
-      }
     }
   }
 }
@@ -876,9 +908,10 @@ async function deleteRemovedDomainTraffic(
   env: ApiEnv['Bindings'],
   db: Db,
   zone: ProjectDomainZone,
+  requests: CfFetchOptions = {},
 ): Promise<DeletedProjectDomainTraffic> {
   try {
-    return await deleteProjectDomainTraffic(env, zone);
+    return await deleteProjectDomainTraffic(env, zone, requests);
   } finally {
     await db
       .update(domains)
@@ -985,6 +1018,7 @@ export async function cleanUpRemovedProjectDomain(
   env: ApiEnv['Bindings'],
   db: Db,
   { projectId, hostname, zoneId }: Readonly<Record<'projectId' | 'hostname' | 'zoneId', string>>,
+  requests: CfFetchOptions,
 ): Promise<boolean> {
   const domain = await getDomainByHostname(db, hostname);
   if (domain?.zone_setup && domain.project_id === projectId) {
@@ -1011,7 +1045,7 @@ export async function cleanUpRemovedProjectDomain(
   });
   // Another project may have the domain now, and its DNS records and routes with it.
   if (!domain) {
-    await deleteRemovedDomainTraffic(env, db, { id: zoneId, name: hostname });
+    await deleteRemovedDomainTraffic(env, db, { id: zoneId, name: hostname }, requests);
   }
   return true;
 }
