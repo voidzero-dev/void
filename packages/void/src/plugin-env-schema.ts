@@ -5,7 +5,7 @@ import { loadEnv, normalizePath, resolveEnvPrefix } from 'vite';
 import type { Plugin, ResolvedConfig, ViteDevServer } from 'vite';
 import { findEnvFile, generateEnvTypes } from './codegen/env-types.ts';
 import { writeFileIfChanged } from './codegen/write-if-changed.ts';
-import { loadUserEnvFile, SharedEnvSchemaError } from './host/load-user-env.ts';
+import { loadAppEnvSchema, SharedEnvSchemaError } from './host/load-user-env.ts';
 import { voidLog, voidWarn } from './log.ts';
 import { afterServerReady } from './plugin-dev-config.ts';
 import { onProjectChange } from './project/index.ts';
@@ -250,7 +250,7 @@ export function envSchemaPlugin(
       return;
     }
     try {
-      appEnv.schema = await loadUserEnvFile(envFile);
+      appEnv.schema = await loadAppEnvSchema(envFile);
     } catch (err) {
       if (strict || err instanceof SharedEnvSchemaError) {
         throw err;

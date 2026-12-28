@@ -11,7 +11,7 @@
  * call, which registers the schema in the singleton state in
  * `runtime/env/public.ts`. The CLI, which loads one app, reads it from there.
  * A Vite process can hold several apps, such as the projects of a Vitest
- * workspace, so the plugin keeps the schema that this returns.
+ * workspace, so the plugin keeps what `loadAppEnvSchema()` returns.
  *
  * Node-only (lives under `host/`). Must not be imported from anything
  * that ships in worker bundles.
@@ -55,11 +55,11 @@ export class SharedEnvSchemaError extends Error {
  * Node runs a file that env.ts imports only once, so a schema declared in one isn't registered
  * again when the config loads again. It is then the schema that this env.ts had before.
  */
-export function loadUserEnvFile(envFile: string): Promise<AppEnvSchema | null> {
+export function loadAppEnvSchema(envFile: string): Promise<AppEnvSchema | null> {
   const load = loads.last.then(async () => {
     const { _getRegisteredSchema, _readSchemaFrom } = await import('../runtime/env/public.ts');
     const { schemas } = loads;
-    let schema = (await _readSchemaFrom(() => importEnvFile(envFile))) ?? schemas.get(envFile);
+    let schema = (await _readSchemaFrom(() => loadUserEnvFile(envFile))) ?? schemas.get(envFile);
     if (schema === undefined) {
       // For one app, something else has imported the shared file first, such as void.config.ts.
       schema = _getRegisteredSchema();
@@ -74,7 +74,8 @@ export function loadUserEnvFile(envFile: string): Promise<AppEnvSchema | null> {
   return load;
 }
 
-async function importEnvFile(envFile: string): Promise<void> {
+/** Runs env.ts, which registers its schema. For a process with one app, such as the CLI. */
+export async function loadUserEnvFile(envFile: string): Promise<void> {
   // Counter + timestamp so back-to-back HMR reloads in the same millisecond
   // still produce distinct URLs (Node's ESM loader caches by URL).
   const url = pathToFileURL(envFile).href + `?t=${Date.now()}-${++loadCounter}`;

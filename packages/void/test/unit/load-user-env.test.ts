@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
 import { pathExists } from '../../../../test/path-exists.ts';
-import { loadUserEnvFile } from '../../src/host/load-user-env.ts';
+import { loadAppEnvSchema, loadUserEnvFile } from '../../src/host/load-user-env.ts';
 
 /**
  * Coverage for the env.ts loader. The loader uses Node's native `import()`,
@@ -83,7 +83,7 @@ describe('loadUserEnvFile', () => {
     await writeFile(join(root, 'first.ts'), "export * from './schema.ts';\n");
     await writeSchema('second.ts', 'SECOND');
     const load = async (file: string) =>
-      Object.keys((await loadUserEnvFile(join(root, file))) ?? {});
+      Object.keys((await loadAppEnvSchema(join(root, file))) ?? {});
 
     expect(await load('first.ts')).toEqual(['FIRST']);
     expect(await load('second.ts')).toEqual(['SECOND']);
