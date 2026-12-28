@@ -84,7 +84,8 @@ function fakeDevServer(
   const server = {
     config: { root: tmpdir(), server: { watch: null }, logger: { error: logError } },
     watcher: {
-      options: {},
+      // Each test emits its own changes. With FSEvents, Void doesn't look for dropped ones.
+      options: { useFsEvents: true },
       close: async () => {},
       on(event: string, handler: (path: string) => Promise<void> | void) {
         handlers.set(event, [...(handlers.get(event) ?? []), handler]);
