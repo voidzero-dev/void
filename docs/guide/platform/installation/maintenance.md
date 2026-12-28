@@ -323,7 +323,11 @@ Releases from before per-project Sandbox controllers authorize a Sandbox control
 
 Earlier releases also start [WebSocket rooms](/guide/websockets#room-storage) empty on every deploy. After rolling back to one, an app keeps its rooms' data until it is deployed again. That deploy starts the rooms empty and leaves the data aside. After you upgrade again, the next deploy returns to it.
 
-Earlier releases send [cached pages](/guide/edge/revalidation#middleware-and-cached-pages) without running the app's middleware, access checks included. They also ignore `Cache-Control` rules for files. Before you roll back to one, set `revalidate = 0` on pages with an access check, and deploy. After you upgrade again, deploy every app that was deployed while the earlier release was running. Cached pages from that time are rendered again.
+Earlier releases send [cached pages](/guide/edge/revalidation#middleware-and-cached-pages) without running the app's middleware, access checks included. They also ignore `Cache-Control` rules for files, and the `routing.fallbacks` of an SPA without middleware. Before you roll back to one, set `revalidate = 0` on pages with an access check, and deploy.
+
+Earlier releases also let browsers keep every file in an app's assets directory for a year, except HTML. This includes files without a hash in their name, such as `public/assets/config.json`, and URLs that are rewritten to such a file. A browser that loads one during the rollback can keep that copy for a year, even after you upgrade again. Before you roll back, move files that can change out of the assets directory, and deploy.
+
+After you upgrade again, deploy every app that was deployed while the earlier release was running. Cached pages from that time are rendered again.
 
 Keep the earlier runtime files if you need rollback. If the installed version is a custom build, also pass its files with `--from-runtime /path/to/current/runtime`. Void checks that the earlier version can run against your current database and refuses incompatible rollbacks. A later `upgrade` can move forward again. See [Platform Development](https://github.com/voidzero-dev/void/blob/main/platform/meta/development/runtime.md#deploying-your-runtime) for working with custom builds.
 
