@@ -9,6 +9,11 @@ import { parseSync } from 'vite';
 // body still fits in a `new Response()`. An app without the browser's types gets Cloudflare's own.
 
 const TYPES_FILE = 'cloudflare.d.mts';
+/**
+ * The `default` types of `void/cloudflare` in `package.json`. TypeScript never loads those, but it
+ * finds the name `void/cloudflare` there for a type in this file, which it has to write into the
+ * declarations of an app. In another app, that name can stand for Cloudflare's global types.
+ */
 const OWN_TYPES_FILE = 'cloudflare-own.d.mts';
 const OWN_TYPES_MODULE = './cloudflare-own.mjs';
 const MODULES_FILE = 'cloudflare-modules.d.ts';
@@ -24,6 +29,8 @@ const GLOBAL_NAMESPACE = 'Cloudflare';
 const MERGED_INTERFACE = 'Disposable';
 const MODULES_NAMESPACE = 'CloudflareWorkersModule';
 const OWN_CLASS_PREFIX = 'Cloudflare_';
+const IGNORED_GLOBALS =
+  "// The app may have no global with the name in a line below @ts-ignore. The line then takes Void's type.";
 
 type SyntaxNode = { type: string; start: number; end: number; [key: string]: unknown };
 type Declared = { node: SyntaxNode; name: string; value: boolean; type: boolean };
@@ -281,7 +288,7 @@ export function generateCloudflareTypes(
     const own = types.get(name) ?? 0;
     const parameters = Array.from({ length: Math.max(taken, own) }, (_, index) => `T${index}`);
     return [
-      '// @ts-ignore An app may have no such global.',
+      '// @ts-ignore',
       `type ${name}${typeArguments(parameters.map((parameter) => `${parameter} = any`))} = typeof globalThis extends { ${name}: unknown } ? globalThis.${name}${typeArguments(parameters.slice(0, taken))} : ${OWN_CLASS_PREFIX}${name}${typeArguments(parameters.slice(0, own))};`,
     ].join('\n');
   });
@@ -291,8 +298,9 @@ export function generateCloudflareTypes(
 
   return {
     own: [
+      IGNORED_GLOBALS,
       source.trimEnd(),
-      '// @ts-ignore An app may have no such global.',
+      '// @ts-ignore',
       `type ${MERGED_INTERFACE} = SymbolConstructor extends { readonly dispose: unknown } ? globalThis.${MERGED_INTERFACE} : {};`,
       '// The classes that browsers have too.',
       ...aliases,
@@ -300,13 +308,14 @@ export function generateCloudflareTypes(
       '',
     ].join('\n'),
     types: [
+      IGNORED_GLOBALS,
       `/// <reference path="./${MODULES_FILE}" />`,
       // Types only: a class such as HTMLRewriter exists in the Workers runtime, not in this module.
       `import type * as Own from '${OWN_TYPES_MODULE}';`,
       `export { ${MODULES_NAMESPACE} } from '${OWN_TYPES_MODULE}';`,
       // A type that isn't there is `any`. Only Cloudflare has this one. Without the brackets, the
       // missing name would make the whole condition `any`.
-      '// @ts-ignore An app may have no such global.',
+      '// @ts-ignore',
       'type HasGlobals = [0] extends [1 & globalThis.FixedLengthStream] ? false : true;',
       ...globalAliases(aliased, importable),
       'declare global {',
@@ -370,7 +379,7 @@ function globalAliases(
     output.push(
       `export type ${name}${declared.replaceAll(/\/\/[^\n]*|\s+/g, ' ')} = HasGlobals extends false ? ${own}`,
       // Only for this line, so that a mistake in the line above is still an error.
-      '// @ts-ignore An app may have no such global.',
+      '// @ts-ignore',
       `: ${missing} ? ${own} : ${global}${typeArguments(names)};`,
     );
   }

@@ -86,7 +86,10 @@
       "require": "./dist/runtime/app-call/apps.mjs"
     },
     "./cloudflare": {
-      "types": "./dist/cloudflare.d.mts"
+      "types": {
+        "types": "./dist/cloudflare.d.mts",
+        "default": "./dist/cloudflare-own.d.mts"
+      }
     },
     "./response": {
       "types": "./dist/runtime/handler/response.d.mts",

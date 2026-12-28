@@ -658,6 +658,8 @@ All of Cloudflare's types are then global in the whole project. The types in `vo
 
 Also set `"skipLibCheck": true`. Void and the package both declare `D1Database`, and without this setting TypeScript reports the duplicate. The same goes for the output of `wrangler types`.
 
+If other packages of a monorepo use the declaration files of this project, add `@cloudflare/workers-types` to their `types` too.
+
 ### Use Void without the `DOM` library {#without-the-dom-library}
 
 Void, Hono, and Zod use the global types `Request`, `Response`, and `URL`. If your `lib` doesn't include them, for example `"lib": ["ES2022"]`, add `DOM`:
@@ -690,6 +692,10 @@ Void 1.21 and earlier made all of Cloudflare's types global. After you upgrade:
 | `Expected 0 type arguments` for `response.json<User>()`                                                      | `const user: User = await response.json()`                  |
 
 `response.json()` and `request.json()` now return `any`, as they do in browsers. Before, they returned `unknown`. TypeScript doesn't report this. `c.req.json()` doesn't change.
+
+You can't add members to a type of `void/cloudflare`. Code such as `declare global { interface AiModels { … } }` has no effect, and TypeScript doesn't report it. To keep it working, [add `@cloudflare/workers-types`](#global-cloudflare-types).
+
+If you already use `@cloudflare/workers-types`, its version now decides which types and methods exist. If a Cloudflare type or method is missing, update the package.
 
 Only the types change. The built Worker is the same.
 
