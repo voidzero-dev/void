@@ -17,7 +17,7 @@ import { platformDisabled } from './platform-gate.ts';
 import { admissionProtocol } from './provisioning/sandbox-controller.ts';
 import type { SandboxControllerIdentity } from './provisioning/sandbox-controller.ts';
 import { sandboxBlockKey } from './routing.ts';
-import type { SandboxControlResult } from './sandbox-concurrency-counter.ts';
+import type { SandboxBoot, SandboxControlResult } from './sandbox-concurrency-counter.ts';
 import { readSandboxDrainCheckpoint } from './sandbox-drain.ts';
 import {
   downloadSandboxHelper,
@@ -33,6 +33,7 @@ import {
 } from './sandbox-snapshots.ts';
 import type {
   SandboxSnapshotAuthorization,
+  SandboxSnapshotOrigin,
   SandboxSnapshotReservation,
 } from './sandbox-snapshots.ts';
 import { deployments, projects, users } from './schema.ts';
@@ -41,6 +42,8 @@ import { REASON_SANDBOX_RUNTIME_EXCEEDED } from './suspension.ts';
 const unavailable: SandboxControlResult = { ok: false, reason: 'unavailable' };
 const validIdentifier = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0 && value.length <= 128;
+const validBoot = ({ startedAt, snapshot }: SandboxBoot) =>
+  Number.isSafeInteger(startedAt) && (snapshot === null || validIdentifier(snapshot));
 const validImage = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0 && value.length <= 512;
 
@@ -58,6 +61,14 @@ type SandboxRunRequest = SandboxRunIdentity & {
   internet?: boolean | undefined;
   /** Its size. Unknown for a run from before sizes. */
   instanceType?: SandboxInstanceType | undefined;
+  /** The container that runs. Not known before it starts, and controllers from 1.21 don't say. */
+  boot?: SandboxBoot | undefined;
+};
+
+/** What a controller reports once a run's container is up. */
+type SandboxStartedRun = SandboxRunRequest & {
+  /** Its reservation was made within the reuse window. */
+  reused: boolean;
 };
 
 /**
@@ -201,15 +212,17 @@ export class SandboxControl extends WorkerEntrypoint<
     internet,
     instanceType,
     reused,
-  }: SandboxRunRequest & {
-    action: 'reserve' | 'started' | 'heartbeat';
-    reused?: boolean;
-  }): Promise<SandboxControlResult> {
+    boot,
+  }: Partial<SandboxStartedRun> &
+    SandboxRunRequest & {
+      action: 'reserve' | 'started' | 'heartbeat';
+    }): Promise<SandboxControlResult> {
     const identity = this.identity();
     if (
       !identity ||
       !validIdentifier(instance) ||
       !validIdentifier(generation) ||
+      (boot !== undefined && !validBoot(boot)) ||
       (instanceType !== undefined && !isSandboxInstanceType(instanceType))
     ) {
       return unavailable;
@@ -222,7 +235,7 @@ export class SandboxControl extends WorkerEntrypoint<
     const id = this.instanceId(identity, instance);
     if (action === 'started' && reused === true) {
       // `reserve` just checked the plan's size and concurrency limits (0 means no limit).
-      return counter.started(id, generation, 0);
+      return counter.started(id, generation, 0, boot);
     }
     // Turning Sandboxes off keeps new ones from starting. One that runs continues, so its
     // heartbeats and snapshots don't depend on the setting.
@@ -251,7 +264,9 @@ export class SandboxControl extends WorkerEntrypoint<
           userId: identity.userId,
           slug: authority.slug,
         })
-      : counter[action](id, generation, limit);
+      : action === 'started'
+        ? counter.started(id, generation, limit, boot)
+        : counter.heartbeat(id, generation, limit, boot);
   }
 
   /** Reserves capacity for a run that is about to start. */
@@ -266,7 +281,7 @@ export class SandboxControl extends WorkerEntrypoint<
    * the next heartbeat checks authority again. `internet` is checked on
    * every call.
    */
-  started(run: SandboxRunRequest & { reused: boolean }): Promise<SandboxControlResult> {
+  started(run: SandboxStartedRun): Promise<SandboxControlResult> {
     return this.admit({ ...run, action: 'started' });
   }
 
@@ -298,17 +313,25 @@ export class SandboxControl extends WorkerEntrypoint<
   /**
    * Reserves a snapshot record within the project's snapshot count. Taking a
    * snapshot needs the same authority as starting a run. An idle snapshot
-   * names the one it `replaces`, which doesn't count.
+   * names the one it `replaces`, and both count as one.
    */
   async reserveSnapshot({
     image,
     replaces,
-  }: {
+    parent,
+    diskMb,
+  }: SandboxSnapshotOrigin & {
     image: string;
     replaces?: string | undefined;
   }): Promise<SandboxSnapshotReservation> {
     const identity = this.identity();
-    if (!identity || !validImage(image) || (replaces !== undefined && !validIdentifier(replaces))) {
+    if (
+      !identity ||
+      !validImage(image) ||
+      (replaces !== undefined && !validIdentifier(replaces)) ||
+      (parent !== undefined && parent !== null && !validIdentifier(parent)) ||
+      (diskMb !== undefined && !Number.isSafeInteger(diskMb))
+    ) {
       return { ok: false, reason: 'unavailable' };
     }
     const authority = await this.authorize(identity);
@@ -322,14 +345,15 @@ export class SandboxControl extends WorkerEntrypoint<
       image,
       authority.plan.limits.sandboxMaxSnapshots,
       replaces,
+      { parent, diskMb },
     );
   }
 
   /**
    * Records the snapshot taken for a reservation (or drops the reservation
    * when it failed), within the project's snapshot storage. The snapshot it
-   * `replaces` doesn't count, and stays until the controller deletes it. A
-   * repeated commit returns the first one's outcome.
+   * `replaces` stays until the controller deletes it. Until then, the larger
+   * of the two counts. A repeated commit returns the first one's outcome.
    */
   async commitSnapshot({
     reservation,
