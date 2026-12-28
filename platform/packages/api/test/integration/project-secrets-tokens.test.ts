@@ -1,0 +1,561 @@
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import type { Server } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { eq } from 'drizzle-orm';
+import { exportJWK, generateKeyPair, SignJWT } from 'jose';
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vite-plus/test';
+import { importLegacyAuthentication } from '../../src/auth/configuration.ts';
+import { getProjectSecrets } from '../../src/db.ts';
+import { app } from '../../src/index.ts';
+import { readProjectAuditLog } from '../../src/project-audit.ts';
+import { deployments, platformAuthSettings, projectCredentials, users } from '../../src/schema.ts';
+import {
+  clearTables,
+  createOperatorToken,
+  createTestCiCredential,
+  createTestDeployment,
+  createTestProject,
+  createTestUser,
+  mockCfApi,
+  setupEnv,
+  teardownEnv,
+} from './helpers.ts';
+import type { TestEnv } from './helpers.ts';
+
+const ENDED =
+  'This project token has expired or been revoked. Ask the project owner to issue a new one.';
+const DEPLOY_ONLY =
+  'This project token can only deploy. To set secrets, ask the project owner to create a token with `void project token create --secrets`.';
+const secretsOnly = (slug: string) =>
+  `This project token can only set the secrets of ${slug}. To deploy, create a token with \`void project token create\`. For anything else, sign in with your account.`;
+
+let env: TestEnv;
+let owner: Awaited<ReturnType<typeof createTestUser>>;
+let project: { id: string; slug: string };
+
+beforeAll(async () => {
+  env = await setupEnv();
+});
+afterAll(teardownEnv);
+beforeEach(async () => {
+  await clearTables(env.db);
+  owner = await createTestUser(env.db, 'jun');
+  project = await createTestProject(env.db, owner.id, 'storefront');
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+function call(method: string, path: string, token: string, body?: unknown) {
+  return app.fetch(
+    new Request(`http://localhost${path}`, {
+      method,
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    }),
+    env,
+  );
+}
+
+const setSecret = (token: string, name = 'STRIPE_KEY', named: string = project.id) =>
+  call('PUT', `/projects/${named}/secrets/${name}`, token, { value: 'new-value' });
+
+type IssuedToken = { id: string; token: string; name: string; scopes: Array<string> };
+
+async function createToken(scopes?: unknown, name?: string): Promise<IssuedToken> {
+  const response = await call('POST', `/projects/${project.id}/tokens`, owner.jwt, {
+    scopes,
+    name,
+    expiresInDays: 90,
+  });
+  expect(response.status).toBe(201);
+  return response.json<IssuedToken>();
+}
+
+const secretNames = async (id = project.id) =>
+  (await getProjectSecrets(env.db, id)).map(({ name }) => name);
+
+describe('a project token that sets secrets', () => {
+  it('sets a secret of its project, named by ID or by slug', async () => {
+    const issued = await createToken(['secrets'], 'secrets-job');
+    expect(issued).toMatchObject({ name: 'secrets-job', scopes: ['secrets'] });
+    expect((await setSecret(issued.token)).status).toBe(200);
+    expect((await setSecret(issued.token, 'SMTP_PASSWORD', project.slug)).status).toBe(200);
+    expect(await secretNames()).toEqual(['SMTP_PASSWORD', 'STRIPE_KEY']);
+
+    const { entries } = await readProjectAuditLog(env.db, project.id, {
+      page: 1,
+      limit: 10,
+      offset: 0,
+    });
+    expect(entries).toHaveLength(2);
+    expect(entries[1]).toMatchObject({
+      action: 'secret_set',
+      actor_kind: 'user',
+      actor_user_id: owner.id,
+      details: { secret: 'STRIPE_KEY', projectToken: { id: issued.id, name: 'secrets-job' } },
+    });
+    expect(JSON.stringify(entries)).not.toContain('new-value');
+  });
+
+  it('names no token in the audit log when a signed-in user sets a secret', async () => {
+    expect((await setSecret(owner.jwt)).status).toBe(200);
+    const page = { page: 1, limit: 10, offset: 0 };
+    const { entries } = await readProjectAuditLog(env.db, project.id, page);
+    expect(entries[0].details).toEqual({ secret: 'STRIPE_KEY' });
+  });
+
+  it('reaches no other route', async () => {
+    const { token } = await createToken(['secrets']);
+    const routes = new Set(
+      app.routes
+        .filter(({ path }) => /^\/(?:projects|project-invitations|me|usage)(?:\/|$)/.test(path))
+        .map(({ method, path }) => `${method === 'ALL' ? 'GET' : method} ${path}`),
+    );
+    expect(routes.size).toBeGreaterThan(80);
+    const reached: Array<string> = [];
+    for (const route of routes) {
+      const [method, pattern] = route.split(' ');
+      for (const named of [project.id, project.slug]) {
+        const path = pattern
+          .replace(/:(?:id|projectId)\b/, named)
+          .replace('*', 'probe')
+          .replaceAll(/:[A-Za-z]+/g, 'VOID_PROBE');
+        const response = await call(method, path, token, method === 'GET' ? undefined : {});
+        const body = await response.json<{ message?: string }>();
+        if (response.status !== 403 || !body.message?.startsWith(secretsOnly(project.slug))) {
+          reached.push(`${route} ${response.status}`);
+        }
+      }
+    }
+    // An empty body is refused by the route itself.
+    expect(reached).toEqual(Array(2).fill('PUT /projects/:id/secrets/:name 400'));
+    expect(await secretNames()).toEqual([]);
+  });
+
+  it('is refused for another project of the same owner', async () => {
+    const other = await createTestProject(env.db, owner.id, 'reports');
+    const { token } = await createToken(['secrets']);
+    for (const named of [other.id, other.slug]) {
+      const response = await setSecret(token, 'STRIPE_KEY', named);
+      expect(response.status).toBe(403);
+      expect(await response.json()).toMatchObject({ message: secretsOnly('storefront') });
+    }
+    expect(await secretNames(other.id)).toEqual([]);
+  });
+
+  it('explains an invalid secret name', async () => {
+    const { token } = await createToken(['secrets']);
+    const response = await setSecret(token, 'stripe-key');
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: 'invalid_secret_name' });
+  });
+
+  it('is listed, keeps its scope when renewed, and ends when renewed or revoked', async () => {
+    const deploy = await createToken(undefined, 'ci');
+    const first = await createToken(['secrets'], 'secrets-job');
+    const renewal = await call(
+      'POST',
+      `/projects/${project.id}/tokens/${first.id}/renew`,
+      owner.jwt,
+      { expiresInDays: 90 },
+    );
+    expect(renewal.status).toBe(200);
+    const second = await renewal.json<IssuedToken>();
+    expect(second).toMatchObject({ name: 'secrets-job', scopes: ['secrets'] });
+
+    const list = await call('GET', `/projects/${project.id}/tokens`, owner.jwt);
+    const listed = await list.json<Array<IssuedToken & { revokedAt: string | null }>>();
+    expect(
+      Object.fromEntries(listed.map((row) => [row.id, [row.scopes, row.revokedAt !== null]])),
+    ).toEqual({
+      [deploy.id]: [['deploy'], false],
+      [first.id]: [['secrets'], true],
+      [second.id]: [['secrets'], false],
+    });
+
+    expect((await setSecret(second.token)).status).toBe(200);
+    const revoked = await call('DELETE', `/projects/${project.id}/tokens/${second.id}`, owner.jwt);
+    expect(revoked.status).toBe(200);
+    for (const { token } of [first, second]) {
+      const response = await setSecret(token, 'SMTP_PASSWORD');
+      expect(response.status).toBe(401);
+      expect(await response.json()).toMatchObject({
+        error: 'deploy_credential_revoked',
+        message: ENDED,
+      });
+    }
+    expect(await secretNames()).toEqual(['STRIPE_KEY']);
+  });
+
+  it('ends when it expires', async () => {
+    const { id, token } = await createToken(['secrets']);
+    await env.db
+      .update(projectCredentials)
+      .set({ expires_at: new Date(Date.now() - 1).toISOString() })
+      .where(eq(projectCredentials.id, id));
+    const response = await setSecret(token);
+    expect(response.status).toBe(401);
+    expect(await response.json()).toMatchObject({ message: ENDED });
+    expect(await secretNames()).toEqual([]);
+  });
+
+  it('ends when the project gets another owner', async () => {
+    const admin = await createTestUser(env.db, 'mira', 'github', undefined, 'free', 'admin');
+    const next = await createTestUser(env.db, 'noor');
+    const { token } = await createToken(['secrets']);
+    const transfer = await call(
+      'POST',
+      `/operator/v1/projects/${project.id}/owner`,
+      await createOperatorToken(env.db, admin),
+      { userId: next.id },
+    );
+    expect(transfer.status, await transfer.clone().text()).toBe(200);
+    const response = await setSecret(token);
+    expect(response.status).toBe(401);
+    expect(await response.json()).toMatchObject({ message: ENDED });
+    expect(await secretNames()).toEqual([]);
+  });
+
+  it('is refused while its owner is suspended', async () => {
+    const { token } = await createToken(['secrets']);
+    const suspend = (reason: string | null) =>
+      env.db.update(users).set({ suspended_reason: reason }).where(eq(users.id, owner.id));
+    await suspend('administrator');
+    const response = await setSecret(token);
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({ error: 'account_suspended' });
+    expect(await secretNames()).toEqual([]);
+    await suspend(null);
+    expect((await setSecret(token)).status).toBe(200);
+  });
+
+  it('sets no secret during a deployment', async () => {
+    const { token } = await createToken(['secrets']);
+    const pending = await createTestDeployment(env.db, project.id, 'pending');
+    await env.db
+      .update(deployments)
+      .set({ status: 'pending' })
+      .where(eq(deployments.id, pending.id));
+    const cloudflare = mockCfApi();
+    const response = await setSecret(token);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({
+      error: 'deployment_in_progress',
+      deployment: pending.id,
+    });
+    expect(cloudflare).not.toHaveBeenCalled();
+    expect(await secretNames()).toEqual([]);
+  });
+
+  it.each([[[]], [['deploy', 'secrets']], [['publish']], ['secrets'], [null]])(
+    'is not created with scopes %j',
+    async (scopes) => {
+      const response = await call('POST', `/projects/${project.id}/tokens`, owner.jwt, { scopes });
+      expect(response.status).toBe(400);
+      expect(await env.db.select().from(projectCredentials)).toEqual([]);
+    },
+  );
+});
+
+describe('a project token that deploys', () => {
+  it.each([undefined, ['deploy']])('is created with scopes %j', async (scopes) => {
+    const issued = await createToken(scopes);
+    expect(issued).toMatchObject({ name: 'CI deploy', scopes: ['deploy'] });
+    expect((await call('GET', `/projects/${project.id}/secrets`, issued.token)).status).toBe(200);
+  });
+
+  it('sets no secret, and says which token does', async () => {
+    const { token } = await createToken();
+    for (const named of [project.id, project.slug]) {
+      const response = await setSecret(token, 'STRIPE_KEY', named);
+      expect(response.status).toBe(403);
+      expect(await response.json()).toMatchObject({ error: 'forbidden', message: DEPLOY_ONLY });
+    }
+    expect(await secretNames()).toEqual([]);
+  });
+
+  it('does not name its project by slug', async () => {
+    const { token } = await createToken();
+    expect((await call('GET', `/projects/${project.slug}`, token)).status).toBe(403);
+    expect((await call('GET', `/projects/${project.id}`, token)).status).toBe(200);
+  });
+});
+
+/** The built CLI against the API, as a CI job runs it. */
+describe('the CLI', () => {
+  const cli = fileURLToPath(
+    new URL('../../../../../packages/void/dist/cli/cli.mjs', import.meta.url),
+  );
+  const access = { id: 'service-token-id', secret: 'service-token-secret' };
+  const issuer = 'https://company.cloudflareaccess.com';
+  const temporary: Array<string> = [];
+  let server: Server;
+  let origin: string;
+  let requests: Array<string>;
+  /** Answers instead of the API, as an older platform would. */
+  let olderPlatform: ((path: string) => Response | undefined) | undefined;
+  /** Signs what Cloudflare Access adds to an admitted request; null without Access in front. */
+  let signAssertion: (() => Promise<string>) | null;
+
+  beforeAll(async () => {
+    server = createServer(async (incoming, outgoing) => {
+      const path = incoming.url ?? '/';
+      requests.push(`${incoming.method} ${path}`);
+      const chunks: Array<Uint8Array> = [];
+      for await (const chunk of incoming) {
+        chunks.push(chunk as Uint8Array);
+      }
+      const headers = new Headers(incoming.headers as Record<string, string>);
+      let response: Response;
+      if (
+        signAssertion &&
+        (headers.get('CF-Access-Client-Id') !== access.id ||
+          headers.get('CF-Access-Client-Secret') !== access.secret)
+      ) {
+        response = new Response('Forbidden', { status: 403 });
+      } else {
+        if (signAssertion) {
+          headers.set('Cf-Access-Jwt-Assertion', await signAssertion());
+        }
+        response =
+          olderPlatform?.(path) ??
+          (await app.fetch(
+            new Request(`${origin}${path}`, {
+              method: incoming.method,
+              headers,
+              ...(chunks.length ? { body: await new Blob(chunks as Array<BlobPart>).text() } : {}),
+            }),
+            { ...env, PROXY_URL: 'https://proxy.example.com' },
+          ));
+      }
+      outgoing.writeHead(response.status, Object.fromEntries(response.headers));
+      outgoing.end(await response.text());
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const address = server.address();
+    if (!address || typeof address === 'string') {
+      throw new Error('No fixture port.');
+    }
+    origin = `http://127.0.0.1:${address.port}`;
+  });
+
+  afterAll(async () => {
+    await new Promise((resolve) => {
+      server.close(resolve);
+    });
+  });
+
+  beforeEach(() => {
+    requests = [];
+    olderPlatform = undefined;
+    signAssertion = null;
+  });
+
+  afterEach(async () => {
+    for (const directory of temporary.splice(0)) {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  /** A fresh checkout with no project link and no saved login. */
+  async function checkout() {
+    const directory = await mkdtemp(join(tmpdir(), 'void-secrets-token-'));
+    temporary.push(directory);
+    const root = join(directory, 'app');
+    await mkdir(root);
+    await writeFile(join(root, 'package.json'), '{"name":"storefront","type":"module"}');
+    const file = join(directory, 'production.env');
+    await writeFile(file, 'STRIPE_KEY=sk-value\nSMTP_PASSWORD=smtp-value\n');
+    const run = (
+      args: Array<string>,
+      token: string | undefined,
+      options: { input?: string; environment?: Record<string, string> } = {},
+    ) =>
+      new Promise<{ code: number | null; output: string }>((resolve, reject) => {
+        const child = spawn(process.execPath, [cli, ...args], {
+          cwd: root,
+          timeout: 30_000,
+          env: {
+            PATH: process.env.PATH,
+            HOME: directory,
+            USERPROFILE: directory,
+            CI: '1',
+            NO_COLOR: '1',
+            VOID_API_URL: origin,
+            VOID_PLATFORM_REGISTRY_DIR: join(directory, 'platforms'),
+            ...(token ? { VOID_TOKEN: token } : {}),
+            ...options.environment,
+          },
+        });
+        let output = '';
+        child.stdout.on('data', (data) => {
+          output += String(data);
+        });
+        child.stderr.on('data', (data) => {
+          output += String(data);
+        });
+        child.on('error', reject);
+        child.on('close', (code) => {
+          resolve({ code, output });
+        });
+        child.stdin.end(options.input);
+      });
+    return { file, run };
+  }
+
+  it('creates the token, sets secrets with it, renews and revokes it', async () => {
+    const { file, run } = await checkout();
+    expect(await run(['connect', origin, '--no-login'], undefined)).toMatchObject({ code: 0 });
+    const target = ['--project', 'storefront'];
+    const create = ['project', 'token', 'create', ...target, '--expires-in', '90'];
+
+    const created = await run([...create, '--name', 'secrets-job', '--secrets'], owner.jwt);
+    expect(created, created.output).toMatchObject({ code: 0 });
+    expect(created.output).toMatch(/Token \S+ is valid until \d{4}-\d{2}-\d{2}\.\n/);
+    expect(created.output).toContain('Can    set the secrets of storefront');
+    expect(created.output).toContain('Can’t  read or delete them, or deploy');
+    expect(created.output).toContain(`VOID_API_URL=${origin}`);
+    expect(created.output).toContain('✓ Project token created.');
+    expect(created.output).not.toMatch(/deploy (?:credential|access)/);
+    const token = /VOID_TOKEN=(void_p_\S+)/.exec(created.output)![1];
+
+    requests = [];
+    const synced = await run(['secret', 'sync', file, ...target, '--yes'], token);
+    expect(synced, synced.output).toMatchObject({ code: 0 });
+    expect(synced.output).toContain('✓ Synced 2 secrets.');
+    expect(requests).toEqual([
+      'GET /.well-known/void-platform',
+      'PUT /projects/storefront/secrets/STRIPE_KEY',
+      'PUT /projects/storefront/secrets/SMTP_PASSWORD',
+    ]);
+    const put = await run(['secret', 'put', 'CRM_TOKEN', ...target], token, { input: 'crm-value' });
+    expect(put, put.output).toMatchObject({ code: 0 });
+    expect(await secretNames()).toEqual(['CRM_TOKEN', 'SMTP_PASSWORD', 'STRIPE_KEY']);
+    for (const args of [
+      ['secret', 'list'],
+      ['secret', 'delete', 'CRM_TOKEN'],
+    ]) {
+      const refused = await run([...args, ...target], token);
+      expect(refused.code).toBe(1);
+      expect(refused.output).toContain('can only set the secrets of storefront');
+    }
+
+    await run([...create, '--name', 'ci'], owner.jwt);
+    const listed = await run(['project', 'token', 'list', ...target], owner.jwt);
+    expect(listed.output).toMatch(/id +status +expires +can +name/);
+    expect(listed.output).toMatch(/active +\d{4}-\d{2}-\d{2} +secrets +secrets-job/);
+    expect(listed.output).toMatch(/active +\d{4}-\d{2}-\d{2} +deploy +ci/);
+
+    const [{ id }] = await env.db
+      .select()
+      .from(projectCredentials)
+      .where(eq(projectCredentials.name, 'secrets-job'));
+    const renewed = await run(['project', 'token', 'renew', id, ...target], owner.jwt);
+    expect(renewed, renewed.output).toMatchObject({ code: 0 });
+    expect(renewed.output).toContain('Can    set the secrets of storefront');
+
+    const ended = await run(['secret', 'sync', file, ...target, '--yes'], token);
+    expect(ended.code).toBe(1);
+    expect(ended.output.replaceAll(/\s+/g, ' ')).toContain(`secret: ${ENDED}`);
+  });
+
+  it('sets secrets through Cloudflare Access with a service token', async () => {
+    const { token } = await createToken(['secrets']);
+    const pair = await generateKeyPair('RS256', { extractable: true });
+    const jwk = {
+      ...(await exportJWK(pair.publicKey)),
+      alg: 'RS256',
+      kid: 'company-key',
+      use: 'sig',
+    };
+    await importLegacyAuthentication(env.db, env);
+    await env.db.update(platformAuthSettings).set({
+      protection: {
+        teamDomain: issuer,
+        applications: [
+          { origin, audience: 'api-aud' },
+          { origin: 'https://proxy.example.com', audience: 'proxy-aud' },
+        ],
+      },
+      admission: { mode: 'company', access: true, connections: [] },
+    });
+    vi.stubGlobal('fetch', async (input: string | URL | Request) => {
+      if (String(input) === `${issuer}/cdn-cgi/access/certs`) {
+        return Response.json({ keys: [jwk] });
+      }
+      throw new Error('Unexpected outbound request');
+    });
+    signAssertion = () =>
+      new SignJWT({ type: 'app', common_name: 'ci.access' })
+        .setIssuer(issuer)
+        .setAudience('api-aud')
+        .setSubject('')
+        .setIssuedAt()
+        .setExpirationTime('5m')
+        .setProtectedHeader({ alg: 'RS256', kid: 'company-key' })
+        .sign(pair.privateKey);
+    const environment = {
+      VOID_ACCESS_ORIGIN: origin,
+      CF_ACCESS_CLIENT_ID: access.id,
+      CF_ACCESS_CLIENT_SECRET: access.secret,
+    };
+    const { file, run } = await checkout();
+    const connected = await run(['connect', origin, '--no-login'], token, { environment });
+    expect(connected, connected.output).toMatchObject({ code: 0 });
+    const args = ['secret', 'sync', file, '--project', 'storefront', '--yes'];
+    const synced = await run(args, token, { environment });
+    expect(synced, synced.output).toMatchObject({ code: 0 });
+    expect(await secretNames()).toEqual(['SMTP_PASSWORD', 'STRIPE_KEY']);
+    // The Access service token alone still sets nothing.
+    expect((await run(args, undefined, { environment })).code).toBe(1);
+  });
+
+  it('creates no token on a platform that would create one that deploys', async () => {
+    const { run } = await checkout();
+    await run(['connect', origin, '--no-login'], undefined);
+    olderPlatform = (path) =>
+      path === '/capabilities' ? Response.json({ skipMigrations: true }) : undefined;
+    requests = [];
+    const { code, output } = await run(
+      ['project', 'token', 'create', '--project', 'storefront', '--secrets'],
+      owner.jwt,
+    );
+    expect(code).toBe(1);
+    expect(output.replaceAll(/\s+/g, ' ')).toContain('Ask its administrator to upgrade with');
+    expect(requests.some((request) => request.startsWith('POST '))).toBe(false);
+    expect(await env.db.select().from(projectCredentials)).toEqual([]);
+  });
+
+  it('says which command creates a token that sets secrets', async () => {
+    const { run } = await checkout();
+    await run(['connect', origin, '--no-login'], undefined);
+    const { token } = await createTestCiCredential(env.db, {
+      projectId: project.id,
+      userId: owner.id,
+    });
+    const { code, output } = await run(
+      ['secret', 'put', 'STRIPE_KEY=value', '--project', 'storefront'],
+      token,
+    );
+    expect(code).toBe(1);
+    expect(output).toContain('void project token create --secrets');
+    expect(await secretNames()).toEqual([]);
+  });
+});

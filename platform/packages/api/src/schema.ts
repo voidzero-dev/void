@@ -527,14 +527,16 @@ export const projectDeployCredentials = pgTable(
   ],
 );
 
-export type ProjectCredentialKind = 'ci' | 'build' | 'prerender' | 'approval';
+export type ProjectCredentialKind = 'ci' | 'secrets' | 'build' | 'prerender' | 'approval';
 /** What a credential may reach. Route allowlists in `middleware/auth.ts` are keyed by scope. */
-export type ProjectCredentialScope = 'deploy' | 'bindings' | 'publish';
+export type ProjectCredentialScope = 'deploy' | 'secrets' | 'bindings' | 'publish';
 
 // Every machine credential for one project. The bearer is `void_p_` and 32 random bytes; only the
 // SHA-256 hash is stored. Each kind has one binding, and the credential ends with it:
-// ci credentials stand alone, build credentials end with their build, prerender credentials with
-// the session or credential that minted them, and approval credentials with their publish approval.
+// ci and secrets credentials stand alone, build credentials end with their build, prerender
+// credentials with the session or credential that minted them, and approval credentials with their
+// publish approval. A token that sets secrets has its own kind, because platforms before it renew
+// every ci credential as a deploy token.
 // A null hash is a CI credential issued before opaque tokens, whose signed bearer is accepted until it
 // expires (at most 90 days).
 export const projectCredentials = pgTable(
@@ -573,20 +575,21 @@ export const projectCredentials = pgTable(
     uniqueIndex('project_credentials_token').on(table.token_hash),
     check(
       'project_credentials_kind',
-      sql`${table.kind} IN ('ci', 'build', 'prerender', 'approval')`,
+      sql`${table.kind} IN ('ci', 'secrets', 'build', 'prerender', 'approval')`,
     ),
     check(
       'project_credentials_scopes',
-      sql`cardinality(${table.scopes}) > 0 AND ${table.scopes} <@ ARRAY['deploy', 'bindings', 'publish']::text[]`,
+      sql`cardinality(${table.scopes}) > 0 AND ${table.scopes} <@ ARRAY['deploy', 'secrets', 'bindings', 'publish']::text[]`,
     ),
     check(
       'project_credentials_name',
-      sql`(${table.kind} = 'ci') = (${table.name} IS NOT NULL) AND (${table.name} IS NULL OR length(${table.name}) BETWEEN 1 AND 80)`,
+      sql`(${table.kind} IN ('ci', 'secrets')) = (${table.name} IS NOT NULL) AND (${table.name} IS NULL OR length(${table.name}) BETWEEN 1 AND 80)`,
     ),
     check(
       'project_credentials_binding',
       sql`CASE ${table.kind}
         WHEN 'ci' THEN num_nonnulls(${table.parent_credential_id}, ${table.build_id}, ${table.session_id}, ${table.approval_id}) = 0
+        WHEN 'secrets' THEN num_nonnulls(${table.parent_credential_id}, ${table.build_id}, ${table.session_id}, ${table.approval_id}) = 0
         WHEN 'build' THEN ${table.build_id} IS NOT NULL AND num_nonnulls(${table.parent_credential_id}, ${table.session_id}, ${table.approval_id}) = 0
         WHEN 'prerender' THEN num_nonnulls(${table.parent_credential_id}, ${table.session_id}) = 1 AND num_nonnulls(${table.build_id}, ${table.approval_id}) = 0
         ELSE ${table.approval_id} IS NOT NULL AND num_nonnulls(${table.parent_credential_id}, ${table.build_id}, ${table.session_id}) = 0

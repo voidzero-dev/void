@@ -173,6 +173,7 @@ const app = new Hono<ApiEnv>()
 
     const encrypted = await encryptProjectSecret(context.env, projectId, secretName, body.value);
     const value = body.value;
+    const credential = context.get('credential');
     return withProjectConfiguration(context, 'secret', async (db, project) => {
       const active = project.active_deployment_id
         ? await getDeployment(db, project.active_deployment_id)
@@ -198,6 +199,7 @@ const app = new Hono<ApiEnv>()
         iv: encrypted.iv,
         keyVersion: encrypted.keyVersion,
         actor: userActor(context.get('user').id, access.role),
+        projectToken: credential && { id: credential.id, name: credential.name },
       });
 
       return updateLiveSecret(context, db, project, secretName, value);

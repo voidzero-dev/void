@@ -1,11 +1,13 @@
-import { and, desc, eq, isNull } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull } from 'drizzle-orm';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { apiError, apiErrorSentence } from '../api-error.ts';
 import {
   issueProjectCredential,
   PROJECT_CREDENTIAL_MAX_DAYS,
+  PROJECT_TOKEN_KINDS,
 } from '../auth/project-credentials.ts';
+import type { ProjectTokenKind } from '../auth/project-credentials.ts';
 import { getProject } from '../db.ts';
 import type { DbOrTx } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
@@ -24,8 +26,23 @@ function parseExpiryDays(value: unknown): number {
   return Number(days);
 }
 
-function parseName(value: unknown): string {
-  const name = typeof value === 'string' ? value.trim() : 'CI deploy';
+/** A token can deploy or set secrets, never both. CLIs before `--secrets` send no `scopes`. */
+function parseTokenKind(scopes: unknown): ProjectTokenKind {
+  const scope: unknown =
+    scopes === undefined ? 'deploy' : Array.isArray(scopes) && scopes.length === 1 && scopes[0];
+  if (scope !== 'deploy' && scope !== 'secrets') {
+    throw new Error('scopes must be ["deploy"] or ["secrets"]');
+  }
+  return scope === 'secrets' ? 'secrets' : 'ci';
+}
+
+const DEFAULT_TOKEN_NAMES: Readonly<Record<ProjectTokenKind, string>> = {
+  ci: 'CI deploy',
+  secrets: 'CI secrets',
+};
+
+function parseName(value: unknown, kind: ProjectTokenKind): string {
+  const name = typeof value === 'string' ? value.trim() : DEFAULT_TOKEN_NAMES[kind];
   // eslint-disable-next-line no-control-regex -- Names are shown in terminals and must exclude control characters.
   if (!name || name.length > 80 || /[\u0000-\u001f\u007f]/.test(name)) {
     throw new Error('name must contain 1 to 80 printable characters');
@@ -81,11 +98,11 @@ function credentialNotFound(context: Context<ApiEnv>) {
     context,
     404,
     'project_credential_not_found',
-    'This active deploy token could not be found. Refresh the token list; it may have been revoked or renewed.',
+    'This active project token could not be found. Refresh the token list; it may have been revoked or renewed.',
   );
 }
 
-/** `parseName` and `parseExpiryDays` throw an Error whose message says what to fix. */
+/** `parseTokenKind`, `parseName` and `parseExpiryDays` throw an Error whose message says what to fix. */
 function invalidTokenRequest(context: Context<ApiEnv>, error: unknown) {
   return apiError(
     context,
@@ -118,7 +135,12 @@ app.get('/:projectId/tokens', async (context) => {
     .get('db')
     .select()
     .from(projectCredentials)
-    .where(and(eq(projectCredentials.project_id, project.id), eq(projectCredentials.kind, 'ci')))
+    .where(
+      and(
+        eq(projectCredentials.project_id, project.id),
+        inArray(projectCredentials.kind, PROJECT_TOKEN_KINDS),
+      ),
+    )
     .orderBy(desc(projectCredentials.created_at))
     .limit(100);
   return context.json(rows.map(publicCredential));
@@ -126,13 +148,14 @@ app.get('/:projectId/tokens', async (context) => {
 
 app.post('/:projectId/tokens', async (context) => {
   const projectId = context.req.param('projectId');
-  const body = await context.req
-    .json<{ name?: unknown; expiresInDays?: unknown }>()
-    .catch<{ name?: unknown; expiresInDays?: unknown }>(() => ({}));
+  type ProjectTokenInput = { name?: unknown; scopes?: unknown; expiresInDays?: unknown };
+  const body = await context.req.json<ProjectTokenInput>().catch<ProjectTokenInput>(() => ({}));
+  let kind: ProjectTokenKind;
   let name: string;
   let days: number;
   try {
-    name = parseName(body.name);
+    kind = parseTokenKind(body.scopes);
+    name = parseName(body.name, kind);
     days = parseExpiryDays(body.expiresInDays);
   } catch (error) {
     return invalidTokenRequest(context, error);
@@ -151,7 +174,7 @@ app.post('/:projectId/tokens', async (context) => {
     const issued = await issueProjectCredential(tx, {
       projectId: project.id,
       issuedBy: user.id,
-      binding: { kind: 'ci', name },
+      binding: { kind, name },
       expiresAt,
     });
     token = issued.token;
@@ -201,7 +224,7 @@ app.post('/:projectId/tokens/:credentialId/renew', async (context) => {
         and(
           eq(projectCredentials.id, context.req.param('credentialId')),
           eq(projectCredentials.project_id, project.id),
-          eq(projectCredentials.kind, 'ci'),
+          inArray(projectCredentials.kind, PROJECT_TOKEN_KINDS),
           isNull(projectCredentials.revoked_at),
         ),
       )
@@ -213,11 +236,12 @@ app.post('/:projectId/tokens/:credentialId/renew', async (context) => {
       .update(projectCredentials)
       .set({ revoked_at: new Date().toISOString() })
       .where(eq(projectCredentials.id, current.id));
-    // A renewal keeps the credential's name.
+    // A renewal keeps the credential's name and what it can do.
+    const kind = current.kind === 'secrets' ? 'secrets' : 'ci';
     const issued = await issueProjectCredential(transaction, {
       projectId: project.id,
       issuedBy: user.id,
-      binding: { kind: 'ci', name: current.name ?? 'CI deploy' },
+      binding: { kind, name: current.name ?? DEFAULT_TOKEN_NAMES[kind] },
       expiresAt,
     });
     token = issued.token;
@@ -256,7 +280,7 @@ app.delete('/:projectId/tokens/:credentialId', async (context) => {
         and(
           eq(projectCredentials.id, context.req.param('credentialId')),
           eq(projectCredentials.project_id, project.id),
-          eq(projectCredentials.kind, 'ci'),
+          inArray(projectCredentials.kind, PROJECT_TOKEN_KINDS),
           isNull(projectCredentials.revoked_at),
         ),
       )
