@@ -3,15 +3,15 @@ import type { CloudflareApiResult } from '@void/deploy-cloudflare/api';
 import { retry } from '@void/deploy-core/async';
 import { retryWithBackoff } from '../cf-api.ts';
 import { platformCloudflareApi } from '../cloudflare-client.ts';
-import {
-  getMigrationRenames,
-  getProject,
-  replaceProjectMigrations,
-  setAppliedMigrations,
-} from '../db.ts';
+import { getProject, replaceProjectMigrations, setAppliedMigrations } from '../db.ts';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
-import { ensureTrackingTable, queryD1 } from './remote-runner.ts';
+import {
+  getMigrationRenames,
+  missingMigrationRenames,
+  saveKnownMigrations,
+} from './database-migrations.ts';
+import { ensureTrackingTable, queryD1, sqlString } from './remote-runner.ts';
 
 export type CloudflareCredentials = Pick<ApiEnv['Bindings'], 'CF_ACCOUNT_ID' | 'CF_API_TOKEN'>;
 
@@ -64,25 +64,29 @@ export async function restoreD1Database(
 }
 
 /**
- * Whether the database has every migration of a build. The manifest only says how many files the
- * build has, but the Worker records their names with the list's hash each time it runs them. A
- * list it never ran, or an answer that can't be read, counts as not applied.
+ * Whether the database has every migration of a build. The manifest of an older CLI doesn't name
+ * the files, but the Worker records their names with the list's hash each time it runs them. A
+ * list that nobody can name, or an answer that can't be read, counts as not applied.
  */
 export async function isMigrationListApplied(
   env: CloudflareCredentials,
   databaseId: string,
-  migrationListHash: string | undefined,
+  { names, migrationListHash }: Readonly<{ names?: Array<string>; migrationListHash?: string }>,
 ): Promise<boolean> {
-  if (!migrationListHash) {
+  if (!names && !migrationListHash) {
     return false;
   }
   try {
     const { results } = await queryD1(env.CF_ACCOUNT_ID, env.CF_API_TOKEN, databaseId, {
       sql: `SELECT COUNT(*) AS planned, COUNT(applied.name) AS applied
-        FROM json_each((SELECT planned_names_json FROM _void_migration_attempts
-          WHERE migration_list_hash = ? LIMIT 1)) AS file
+        FROM json_each(${
+          names
+            ? '?'
+            : `(SELECT planned_names_json FROM _void_migration_attempts
+          WHERE migration_list_hash = ? LIMIT 1)`
+        }) AS file
         LEFT JOIN _void_migrations AS applied ON applied.name = file.value`,
-      params: [migrationListHash],
+      params: [names ? JSON.stringify(names) : migrationListHash],
     });
     const planned = Number(results[0]?.planned ?? 0);
     return planned > 0 && results[0]?.applied === planned;
@@ -109,12 +113,10 @@ export async function reconcileRestoredMigrations(
   projectId: string,
   databaseId: string,
 ): Promise<Array<string>> {
-  const query = (sql: string, params?: ReadonlyArray<unknown>) =>
-    queryD1(env.CF_ACCOUNT_ID, env.CF_API_TOKEN, databaseId, { sql, params }).catch(
-      (cause: unknown) => {
-        throw new RestoredDatabaseUnreadableError(cause);
-      },
-    );
+  const query = (sql: string) =>
+    queryD1(env.CF_ACCOUNT_ID, env.CF_API_TOKEN, databaseId, { sql }).catch((cause: unknown) => {
+      throw new RestoredDatabaseUnreadableError(cause);
+    });
   // Cloudflare cancels queries while it restores, so the first read can fail.
   let failure: unknown;
   const applied = await retryWithBackoff(
@@ -132,10 +134,22 @@ export async function reconcileRestoredMigrations(
   });
 
   // A migration renamed after the restored point has its old name again. The files and every
-  // deployment have the new one, so the next deploy would run it a second time.
-  for (const { from, to } of await getMigrationRenames(tx, projectId)) {
-    if (applied.has(from) && !applied.has(to)) {
-      await query('UPDATE _void_migrations SET name = ? WHERE name = ?', [to, from]);
+  // deployment have the new one, so the next deploy would run it a second time. D1 runs the
+  // statements in one transaction, because half of them would leave names that no point had.
+  const renames = missingMigrationRenames(
+    applied,
+    await getMigrationRenames(tx, projectId, databaseId),
+  );
+  if (renames.length > 0) {
+    await query(
+      renames
+        .map(
+          ({ from, to }) =>
+            `UPDATE _void_migrations SET name = ${sqlString(to)} WHERE name = ${sqlString(from)};`,
+        )
+        .join('\n'),
+    );
+    for (const { from, to } of renames) {
       applied.delete(from);
       applied.add(to);
     }
@@ -149,6 +163,7 @@ export async function reconcileRestoredMigrations(
   }
 
   const names = [...applied].sort();
+  await saveKnownMigrations(tx, projectId, databaseId, names);
   await replaceProjectMigrations(tx, projectId, names);
   const activeDeploymentId = (await getProject(tx, projectId))?.active_deployment_id;
   if (activeDeploymentId) {

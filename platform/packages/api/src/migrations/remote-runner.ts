@@ -32,6 +32,11 @@ export type MigrationResult = {
   failed?: MigrationFailure;
 };
 
+/** A text value in SQL that D1 runs as a batch, which takes no parameters. */
+export function sqlString(value: string): string {
+  return `'${value.replaceAll("'", "''")}'`;
+}
+
 /**
  * One-time migration: rename legacy `_migrations` table to `_void_migrations`.
  * Copies all rows from the old table to the new one, then drops the old table.
@@ -127,12 +132,11 @@ export async function runRemoteMigrations(
     // together to D1's transactional query batch. A plain INSERT makes a
     // stale applied-set retry roll back its SQL on the unique-name conflict.
     // The newline also terminates any trailing line comment in user SQL.
-    const name = migration.name.replaceAll("'", "''");
     const sql =
       migration.sql +
-      "\n;\nINSERT INTO _void_migrations (name, applied_at) VALUES ('" +
-      name +
-      "', '" +
+      '\n;\nINSERT INTO _void_migrations (name, applied_at) VALUES (' +
+      sqlString(migration.name) +
+      ", '" +
       new Date().toISOString() +
       "');";
     try {

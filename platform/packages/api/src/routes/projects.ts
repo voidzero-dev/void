@@ -67,7 +67,7 @@ import {
   renameProjectMigrations,
   recordMigrationRenames,
   migrationRenameExists,
-  followMigrationRename,
+  invalidateMigrationRenamesForOldName,
   upsertProjectDatabaseUrl,
   getProjectDatabaseUrl,
   tryCreateEmailDestination,
@@ -77,6 +77,12 @@ import { parseAssetManifest } from '../deploy/serving-assets.ts';
 import { isDevBypass } from '../env.ts';
 import type { ApiEnv } from '../env.ts';
 import { projectAccess } from '../middleware/project-access.ts';
+import {
+  addKnownMigrations,
+  deployedDatabases,
+  knownMigrations,
+  saveMigrationRenames,
+} from '../migrations/database-migrations.ts';
 import {
   cancelDatabaseRestore,
   databaseRestoreUnsettled,
@@ -157,7 +163,15 @@ import {
 } from '../routing.ts';
 import { recheckPublicRequestBestEffort } from '../security/public-gate-flow.ts';
 import { retargetOpenPublicRequest } from '../security/public-gate.ts';
-import type { Build, DeployManifest, Project, ProjectRole, User } from '../types.ts';
+import type {
+  Build,
+  DeployManifest,
+  Deployment,
+  Project,
+  ProjectRole,
+  Resource,
+  User,
+} from '../types.ts';
 import { ZeroTrustUnavailableError, zeroTrustNotReadyMessage } from '../zero-trust/errors.ts';
 import { lockZeroTrustConfiguration } from '../zero-trust/lock.ts';
 import {
@@ -336,6 +350,27 @@ function databaseUrlPersistFailed(context: Context<ApiEnv>) {
 
 function noD1Database(context: Context<ApiEnv>) {
   return apiError(context, 400, 'd1_database_not_found', 'This project has no D1 database.');
+}
+
+/** The D1 database that the live deployment uses, or an error when nothing tells which one. */
+async function findLiveDatabase(
+  context: Context<ApiEnv>,
+  db: Db,
+  project: Project,
+): Promise<Resource | Response | undefined> {
+  const live = project.active_deployment_id
+    ? await getDeployment(db, project.active_deployment_id)
+    : null;
+  const databases = deployedDatabases(await getProjectResources(db, project.id), live?.manifest);
+  if (databases.length > 1) {
+    return apiError(
+      context,
+      409,
+      'd1_database_ambiguous',
+      `This project has more than one D1 database: ${databases.map((database) => database.binding_name).join(', ')}. No live deployment says which one it uses. Deploy the app, then try again.`,
+    );
+  }
+  return databases[0];
 }
 
 /** Cloudflare gave no bookmark to come back to, so this request changed nothing. */
@@ -861,7 +896,7 @@ const app = new Hono<ApiEnv>()
     const confirmedMigrationDiff = async (
       db: Db,
       activeDeploymentId: string | null,
-      target: { readonly applied_migrations: string | null },
+      target: Pick<Deployment, 'applied_migrations' | 'manifest'>,
     ): Promise<Array<string>> => {
       const targetMigrations: Array<string> = target.applied_migrations
         ? (JSON.parse(target.applied_migrations) as Array<string>)
@@ -878,14 +913,13 @@ const app = new Hono<ApiEnv>()
       const diff = currentMigrations.filter((m) => !targetMigrations.includes(m));
 
       // Only a restored database can lack a migration that a deployment of this project ran.
-      // Compare with both lists, because an older project's own one can be incomplete.
-      const liveMigrations: Array<string> | undefined = currentActive?.applied_migrations
-        ? (JSON.parse(currentActive.applied_migrations) as Array<string>)
-        : undefined;
-      const missing = targetMigrations.filter(
-        (m) => !projectMigrationNames.includes(m) && !liveMigrations?.includes(m),
+      const databases = deployedDatabases(
+        await getProjectResources(db, projectId),
+        target.manifest,
       );
-      if (missing.length > 0 && (projectMigrationNames.length > 0 || liveMigrations)) {
+      const known = databases.length === 1 ? knownMigrations(databases[0]) : undefined;
+      const missing = known ? targetMigrations.filter((m) => !known.includes(m)) : [];
+      if (missing.length > 0) {
         throw new RollbackError(
           apiError(
             context,
@@ -2049,7 +2083,10 @@ const app = new Hono<ApiEnv>()
       return context.json({ applied });
     }
 
-    const d1Resource = resources.find((r) => r.type === 'd1');
+    const d1Resource = await findLiveDatabase(context, context.get('db'), project);
+    if (d1Resource instanceof Response) {
+      return d1Resource;
+    }
     if (!d1Resource) {
       return context.json({ applied: [] });
     }
@@ -2128,9 +2165,23 @@ const app = new Hono<ApiEnv>()
       migrations: Array<{ name: string; sql: string }>;
       migrationProtocolVersion?: number;
       executionPlans?: ReadonlyArray<Record<string, unknown>>;
+      /** The applied migrations that the batch builds on. An older CLI doesn't send them. */
+      expectedApplied?: ReadonlyArray<string>;
     }>();
     if (!body.migrations || !Array.isArray(body.migrations)) {
       return apiError(context, 400, 'invalid_request', 'Send a `migrations` array.');
+    }
+    if (
+      body.expectedApplied !== undefined &&
+      (!Array.isArray(body.expectedApplied) ||
+        body.expectedApplied.some((name) => typeof name !== 'string'))
+    ) {
+      return apiError(
+        context,
+        400,
+        'invalid_request',
+        'expectedApplied must be an array of migration names.',
+      );
     }
     const invalidEntry = body.migrations.find(
       (m) => typeof m.name !== 'string' || !m.name || typeof m.sql !== 'string',
@@ -2192,8 +2243,10 @@ const app = new Hono<ApiEnv>()
           return lockedAccess;
         }
 
-        const resources = await getProjectResources(tx, projectId);
-        const d1Resource = resources.find((r) => r.type === 'd1');
+        const d1Resource = await findLiveDatabase(context, tx, lockedAccess.project);
+        if (d1Resource instanceof Response) {
+          return d1Resource;
+        }
         if (!d1Resource) {
           return noD1Database(context);
         }
@@ -2209,6 +2262,18 @@ const app = new Hono<ApiEnv>()
           context.env.CF_API_TOKEN,
           d1Resource.cf_id,
         );
+        // The batch leaves out what its sender saw applied, so it can't run on a database that a
+        // restore took back since. More applied migrations are fine: the batch skips those.
+        const missing = body.expectedApplied?.filter((name) => !applied.has(name)) ?? [];
+        if (missing.length > 0) {
+          return apiError(
+            context,
+            409,
+            'applied_migrations_changed',
+            `The database no longer has these migrations: ${missing.join(', ')}. Someone restored it or renamed them after this command read them. No migration was applied. Run the command again.`,
+            { ok: false, missingMigrations: missing },
+          );
+        }
         const pending = body.migrations.filter((m) => !applied.has(m.name));
 
         const violations = hasUnauthorizedDestructive(pending);
@@ -2275,6 +2340,7 @@ const app = new Hono<ApiEnv>()
             effectiveNames,
             locked.active_deployment_id ?? undefined,
           );
+          await addKnownMigrations(tx, projectId, d1Resource.cf_id, effectiveNames);
         }
         if (effectiveNames.length > 0 && locked.active_deployment_id) {
           await appendAppliedMigrations(tx, locked.active_deployment_id, effectiveNames);
@@ -2364,7 +2430,10 @@ const app = new Hono<ApiEnv>()
           `This project uses ${dialect === 'mysql' ? 'MySQL' : 'PostgreSQL'}. Only D1 databases can be restored.`,
         );
       }
-      const database = (await getProjectResources(tx, projectId)).find((r) => r.type === 'd1');
+      const database = await findLiveDatabase(context, tx, access.project);
+      if (database instanceof Response) {
+        return database;
+      }
       if (!database) {
         return noD1Database(context);
       }
@@ -2589,8 +2658,10 @@ const app = new Hono<ApiEnv>()
           return lockedAccess;
         }
 
-        const resources = await getProjectResources(tx, projectId);
-        const d1Resource = resources.find((r) => r.type === 'd1');
+        const d1Resource = await findLiveDatabase(context, tx, lockedAccess.project);
+        if (d1Resource instanceof Response) {
+          return d1Resource;
+        }
         if (!d1Resource) {
           return noD1Database(context);
         }
@@ -2820,16 +2891,22 @@ const app = new Hono<ApiEnv>()
         // `activeDeploymentContainsMigration` check would otherwise reject
         // the committed prefix on retry and wedge the operator.
         //
-        // Before recording each committed pair, move any prior audit row
-        // that landed at the new pair's `from` on to its `to`, inside the
-        // same locked tx. See `followMigrationRename`.
+        // Before recording each committed pair, invalidate any prior audit
+        // rows whose `to_name` matches the new pair's `from`. Those rows
+        // claim "some earlier rename landed at `from`", but `from` is now
+        // being renamed AWAY — the landing claim is no longer valid, and
+        // a fat-fingered retry quoting a recycled lineage must not be
+        // corroborated by the stale row. Invalidation runs inside the
+        // same locked tx as the heal/record, so a rollback unwinds all
+        // three together.
         if (committed.length > 0) {
           await renameProjectMigrations(tx, projectId, committed);
           await renameAppliedMigrationsForProject(tx, projectId, committed);
-          for (const { from, to } of committed) {
-            await followMigrationRename(tx, projectId, from, to);
+          for (const { from } of committed) {
+            await invalidateMigrationRenamesForOldName(tx, projectId, from);
           }
           await recordMigrationRenames(tx, projectId, committed);
+          await saveMigrationRenames(tx, d1Resource, committed);
         }
 
         if (pairFailure) {

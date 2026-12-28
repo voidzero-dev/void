@@ -1,4 +1,4 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, asc, eq, sql } from 'drizzle-orm';
 import type { Context } from 'hono';
 import { apiError, apiErrorSentence } from '../api-error.ts';
 import { createDeployment, getActiveDeployment } from '../db.ts';
@@ -220,7 +220,7 @@ export async function settleStoppedDatabaseRestores(
   env: CloudflareCredentials,
 ): Promise<void> {
   const stopped = await db
-    .select({ projectId: deployments.project_id })
+    .select({ id: deployments.id, projectId: deployments.project_id })
     .from(deployments)
     .where(
       and(
@@ -228,8 +228,9 @@ export async function settleStoppedDatabaseRestores(
         sql`(${deployments.manifest}::jsonb ->> 'expiresAt')::bigint <= ${Date.now()}`,
       ),
     )
+    .orderBy(asc(deployments.updated_at))
     .limit(20);
-  for (const { projectId } of stopped) {
+  for (const { id, projectId } of stopped) {
     await db
       .transaction(async (tx) => {
         await tx.execute(sql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
@@ -238,8 +239,13 @@ export async function settleStoppedDatabaseRestores(
           throw new Error(unsettled.detail);
         }
       })
-      .catch((error: unknown) =>
-        console.error(`[scheduled] could not finish the restore of project ${projectId}:`, error),
-      );
+      .catch(async (error: unknown) => {
+        console.error(`[scheduled] could not finish the restore of project ${projectId}:`, error);
+        // Go to the end of the line, so that databases that can't be read don't hold up the rest.
+        await db
+          .update(deployments)
+          .set({ updated_at: sql`now()` })
+          .where(eq(deployments.id, id));
+      });
   }
 }

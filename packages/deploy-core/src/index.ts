@@ -405,6 +405,8 @@ export type DeployManifest = {
   migrations?: {
     dialect: 'sqlite' | 'postgresql' | 'mysql';
     pending: number;
+    /** The SQLite files that `pending` counts. An older CLI doesn't send them. */
+    names?: Array<string>;
     protocolVersion?: 2;
     classifierVersion?: number;
     migrationListHash?: string;

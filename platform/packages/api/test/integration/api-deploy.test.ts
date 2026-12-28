@@ -3871,7 +3871,10 @@ describe('POST /projects/:id/deploy', () => {
     );
 
     describe('a restore point before migrations', () => {
-      const deployMigration = async (mocks: Parameters<typeof mockCfApi>[0]) => {
+      const deployMigration = async (
+        mocks: Parameters<typeof mockCfApi>[0],
+        names?: Array<string>,
+      ) => {
         const user = await createTestUser(env.db);
         const project = await createTestProject(env.db, user.id, 'restore-point');
         const calls: Array<string> = [];
@@ -3909,7 +3912,11 @@ describe('POST /projects/:id/deploy', () => {
         try {
           const response = await app.fetch(
             await buildDeployRequest(env, project.id, user.jwt, {
-              manifest: { version: 3, bindings: { d1: ['DB'] }, migrations: SQLITE_MIGRATIONS },
+              manifest: {
+                version: 3,
+                bindings: { d1: ['DB'] },
+                migrations: { ...SQLITE_MIGRATIONS, ...(names && { names }) },
+              },
             }),
             env,
           );
@@ -3947,6 +3954,27 @@ describe('POST /projects/:id/deploy', () => {
         const { calls } = await deployMigration({
           queryD1: () => cfSuccess([{ results: [{ planned: 1, applied: 1 }] }]),
         });
+        expect(calls).toEqual(['/__void/migrate/app']);
+      });
+
+      it('is not saved when `void db migrate --remote` applied every file the build names', async () => {
+        const { calls } = await deployMigration(
+          {
+            // Only the Worker creates `_void_migration_attempts`, so nothing else names the files.
+            queryD1: (_url, init) => {
+              const { sql, params } = JSON.parse(String(init?.body)) as {
+                sql: string;
+                params?: Array<string>;
+              };
+              return sql.includes('_void_migration_attempts')
+                ? cfError('no such table: _void_migration_attempts', 400)
+                : cfSuccess([
+                    { results: [{ planned: JSON.parse(params![0]).length, applied: 2 }] },
+                  ]);
+            },
+          },
+          ['001_create_table.sql', '002_bad.sql'],
+        );
         expect(calls).toEqual(['/__void/migrate/app']);
       });
     });

@@ -2522,6 +2522,8 @@ export class PlatformClient {
   async applyRemoteMigrations(
     projectId: string,
     migrations: Array<{ name: string; sql: string }>,
+    /** What was applied when `migrations` was put together. An older platform ignores it. */
+    expectedApplied: ReadonlyArray<string>,
   ): Promise<{
     ok: boolean;
     applied: Array<string>;
@@ -2533,7 +2535,7 @@ export class PlatformClient {
     return this.json(
       `${this.baseUrl}/projects/${projectId}/migrations/apply`,
       'Failed to apply remote migrations',
-      { method: 'POST', body: { migrations }, permission: 'configure' },
+      { method: 'POST', body: { migrations, expectedApplied }, permission: 'configure' },
     );
   }
 

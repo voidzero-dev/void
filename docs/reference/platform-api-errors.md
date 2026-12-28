@@ -94,21 +94,23 @@ These failures pass on their own. Wait, then send the same request again.
 
 ## Deploys and Rollbacks
 
-| Code                           | Status | When                                                                                                                   |
-| ------------------------------ | ------ | ---------------------------------------------------------------------------------------------------------------------- |
-| `worker_modules_missing`       | 409    | Some uploaded Worker modules expired. `missing` lists them; upload them and deploy again                               |
-| `deploy_build_inactive`        | 403    | The build behind this deploy token has finished or been canceled. Start a new build                                    |
-| `destructive_rollback`         | 400    | The rollback would undo migrations. `destructiveMigrations` lists them; confirm to roll back anyway                    |
-| `rollback_migrations_missing`  | 409    | The database was restored to a time before migrations that the deployment needs. `missingMigrations` lists them        |
-| `restore_point_failed`         | 502    | Cloudflare gave no D1 bookmark, so this request migrated or restored nothing. Try again                                |
-| `restore_refused`              | 400    | Cloudflare refused the D1 restore, for example because the bookmark expired                                            |
-| `restore_rate_limited`         | 429    | Cloudflare allows 10 restores of a database in 10 minutes. Try again later                                             |
-| `restore_unconfirmed`          | 502    | The D1 restore may have finished. `previousBookmark` undoes it                                                         |
-| `restored_database_unreadable` | 502    | After a restore, Void could not read which migrations the D1 database has. Nothing was deployed or migrated. Try again |
-| `deployment_not_found`         | 404    | The deployment isn't part of this project                                                                              |
-| `subdomains_unavailable`       | 409    | The project can't have names below its own, for example on a platform without a domain                                 |
-| `certificate_missing`          | 409    | No certificate covers the project's names. A platform administrator can order one                                      |
-| `certificate_check_failed`     | 503    | Cloudflare didn't answer the certificate check. Try again                                                              |
+| Code                           | Status | When                                                                                                                                                  |
+| ------------------------------ | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `worker_modules_missing`       | 409    | Some uploaded Worker modules expired. `missing` lists them; upload them and deploy again                                                              |
+| `deploy_build_inactive`        | 403    | The build behind this deploy token has finished or been canceled. Start a new build                                                                   |
+| `destructive_rollback`         | 400    | The rollback would undo migrations. `destructiveMigrations` lists them; confirm to roll back anyway                                                   |
+| `rollback_migrations_missing`  | 409    | The database was restored to a time before migrations that the deployment needs. `missingMigrations` lists them                                       |
+| `applied_migrations_changed`   | 409    | The database lost migrations that this request builds on, for example in a restore. `missingMigrations` lists them. Read the applied migrations again |
+| `d1_database_ambiguous`        | 409    | The project has more than one D1 database, and no live deployment says which one it uses. Deploy the app, then try again                              |
+| `restore_point_failed`         | 502    | Cloudflare gave no D1 bookmark, so this request migrated or restored nothing. Try again                                                               |
+| `restore_refused`              | 400    | Cloudflare refused the D1 restore, for example because the bookmark expired                                                                           |
+| `restore_rate_limited`         | 429    | Cloudflare allows 10 restores of a database in 10 minutes. Try again later                                                                            |
+| `restore_unconfirmed`          | 502    | The D1 restore may have finished. `previousBookmark` undoes it                                                                                        |
+| `restored_database_unreadable` | 502    | After a restore, Void could not read which migrations the D1 database has. Nothing was deployed or migrated. Try again                                |
+| `deployment_not_found`         | 404    | The deployment isn't part of this project                                                                                                             |
+| `subdomains_unavailable`       | 409    | The project can't have names below its own, for example on a platform without a domain                                                                |
+| `certificate_missing`          | 409    | No certificate covers the project's names. A platform administrator can order one                                                                     |
+| `certificate_check_failed`     | 503    | Cloudflare didn't answer the certificate check. Try again                                                                                             |
 
 When Cloudflare doesn't let the platform's token read certificates, because it's invalid or lacks the permission, the platform doesn't refuse [`routing.subdomains`](../guide/edge/subdomains.md). `GET /projects/:id/deploy/subdomains` and a rollback then answer with a `certificateWarning` to show the person who deploys. `POST /projects/:id/deploy` doesn't repeat it, so a client that deploys without the Void CLI should ask first. Platforms up to 1.21 refuse the setting then, with `certificate_check_failed` and status 409.
 

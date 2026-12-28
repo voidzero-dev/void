@@ -7,6 +7,7 @@ import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { generateId } from '../id.ts';
 import type { InvocationBudget } from '../invocation-budget.ts';
+import { addKnownMigrations } from '../migrations/database-migrations.ts';
 import { isMigrationListApplied, readD1Bookmark } from '../migrations/time-travel.ts';
 import type { DeployLogger } from '../observability/logger.ts';
 import type { provisionBindings } from '../provisioning/provision.ts';
@@ -242,6 +243,21 @@ export async function migrateDeploymentWorker(input: {
     emit({ event: 'migration_start', pending: manifest.migrations.pending });
 
     const migrations = manifest.migrations;
+    // PostgreSQL and MySQL have no bookmark, and an app that uses them can have a D1 database too.
+    const databaseId =
+      migrations.dialect === 'postgresql' || migrations.dialect === 'mysql'
+        ? undefined
+        : workerBindings.find((binding) => binding.type === 'd1')?.id;
+    const recordApplied = async (tx: Db, names: ReadonlyArray<string>): Promise<void> => {
+      if (names.length === 0) {
+        return;
+      }
+      await appendProjectMigrations(tx, projectId, names, deployment.id);
+      await setAppliedMigrations(tx, deployment.id, names);
+      if (databaseId) {
+        await addKnownMigrations(tx, projectId, databaseId, names);
+      }
+    };
     /**
      * A Worker rollback doesn't undo a migration, but D1 can go back to a bookmark from right
      * before it. Read it under the project lock, so no other migration comes in between.
@@ -250,15 +266,7 @@ export async function migrateDeploymentWorker(input: {
      * and columns, so going back would discard data and fix nothing.
      */
     const saveRestorePoint = async (): Promise<void> => {
-      // PostgreSQL and MySQL have no bookmark, and an app that uses them can have a D1 database too.
-      if (migrations.dialect === 'postgresql' || migrations.dialect === 'mysql') {
-        return;
-      }
-      const databaseId = workerBindings.find((binding) => binding.type === 'd1')?.id;
-      if (
-        !databaseId ||
-        (await isMigrationListApplied(context.env, databaseId, migrations.migrationListHash))
-      ) {
+      if (!databaseId || (await isMigrationListApplied(context.env, databaseId, migrations))) {
         return;
       }
       let bookmark: string;
@@ -292,10 +300,7 @@ export async function migrateDeploymentWorker(input: {
             ...(appResult.confirmedApplied ?? []),
             ...(appResult.confirmedSkipped ?? []),
           ];
-          if (confirmed.length > 0) {
-            await appendProjectMigrations(tx, projectId, confirmed, deployment.id);
-            await setAppliedMigrations(tx, deployment.id, confirmed);
-          }
+          await recordApplied(tx, confirmed);
           return { confirmed, result: appResult };
         });
 
@@ -377,13 +382,12 @@ export async function migrateDeploymentWorker(input: {
               errorMessage: 'migration dispatch failed after retries',
             },
           );
-          const allApplied = externalResult.migrations
-            .filter((migration) => !migration.error)
-            .map((migration) => migration.name);
-          if (allApplied.length > 0) {
-            await appendProjectMigrations(tx, projectId, allApplied, deployment.id);
-            await setAppliedMigrations(tx, deployment.id, allApplied);
-          }
+          await recordApplied(
+            tx,
+            externalResult.migrations
+              .filter((migration) => !migration.error)
+              .map((migration) => migration.name),
+          );
           return externalResult;
         });
 
