@@ -86,17 +86,27 @@ export class DomainRequestLimit {
     );
   }
 
-  /** Do the work for one domain. Its time and its failure count toward the limit. */
+  /**
+   * Do the work for one domain. Its time and its failure count toward the limit. Work that needed no
+   * request says nothing about Cloudflare, so it doesn't end a row of failures.
+   */
   async forDomain<T>(work: () => Promise<T>): Promise<T> {
     const startedAt = Date.now();
+    const left = this.#requests;
     try {
       const result = await work();
-      this.#failures = 0;
+      if (this.#requests < left) {
+        this.#failures = 0;
+      }
       return result;
     } catch (error) {
       // The limit itself ended the work.
       if (!(error instanceof PlatformBusyError)) {
-        this.#failures = concernsOneDomain(error) ? 0 : this.#failures + 1;
+        if (!concernsOneDomain(error)) {
+          this.#failures += 1;
+        } else if (this.#requests < left) {
+          this.#failures = 0;
+        }
       }
       throw error;
     } finally {

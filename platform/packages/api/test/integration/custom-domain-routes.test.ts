@@ -11,7 +11,7 @@ import {
 } from 'vite-plus/test';
 import type { ApiEnv } from '../../src/env.ts';
 import app, { FAST_CRON, scheduled } from '../../src/index.ts';
-import { domains, projectCleanupJobs, projects } from '../../src/schema.ts';
+import { domains, projectCleanupJobs, projects, users } from '../../src/schema.ts';
 import { configurePlatformZeroTrust } from '../../src/zero-trust/installation.ts';
 import {
   cfError,
@@ -1171,6 +1171,27 @@ describe('the hourly run', () => {
       expect(await env.db.select().from(domains)).toHaveLength(10);
     },
   );
+
+  it('counts failures in a row past domains that need no request', async () => {
+    const suspended = await createTestUser(env.db, 'suspended-owner');
+    await env.db
+      .update(users)
+      .set({ suspended_reason: 'tos_violation' })
+      .where(eq(users.id, suspended.id));
+    const theirs = await createTestProject(env.db, suspended.id, 'suspended');
+    await addDomains(10, { status: 'pending' });
+    // Each second domain belongs to the suspended owner, so the run skips it.
+    for (let index = 1; index < 10; index += 2) {
+      await env.db
+        .update(domains)
+        .set({ project_id: theirs.id })
+        .where(eq(domains.id, `dom_00${index}`));
+    }
+    answerHostnames('GET', () => cfError('Unavailable', 503));
+
+    await run('0 * * * *');
+    expect(hostnameCalls('GET')).toBe(3);
+  });
 
   it('counts the cleanup of deleted domains toward its 300 requests', async () => {
     hostname = unverified;
