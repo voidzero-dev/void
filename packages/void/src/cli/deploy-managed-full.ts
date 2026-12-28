@@ -322,19 +322,19 @@ export async function runFullDeploy(
           outputDir: clientDir,
           appType: 'static',
         },
-        true,
-        gitMetadata,
-        headerRules,
-        redirectRules,
-        fallbackRules,
-        // Rules were already merged above.
-        undefined,
-        cliLog,
-        assertCloudflareBindingsProvided,
-        voidConfig.routing?.notFound,
-        voidConfig.routing?.alwaysUseHttps,
-        progress,
-        subdomains,
+        {
+          skipBuild: true,
+          gitMetadata,
+          headerRules,
+          redirectRules,
+          fallbackRules,
+          cliLog,
+          assertCloudflareBindingsProvided,
+          notFound: voidConfig.routing?.notFound,
+          alwaysUseHttps: voidConfig.routing?.alwaysUseHttps,
+          progress,
+          subdomains,
+        },
       );
     }
   }

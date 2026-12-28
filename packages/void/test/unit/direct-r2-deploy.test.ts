@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import type { SpinnerResult } from '@voidzero-dev/vite-plus-prompts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import type { StaticDeployOptions } from '../../src/cli/deploy-managed-static.ts';
 import { Buffer } from '../../src/cli/node-buffer.ts';
 import type { DeployManifest } from '../../src/cli/types.ts';
 import { withPlatformDiscovery } from '../helpers/platform-discovery.ts';
@@ -254,26 +255,19 @@ function deploy(
   options: {
     client?: InstanceType<typeof PlatformClient>;
     appType?: 'spa' | 'static';
-    routing?: Parameters<typeof runStaticDeploy>[10];
-    cliLog?: Parameters<typeof runStaticDeploy>[11];
-    notFound?: Parameters<typeof runStaticDeploy>[13];
-  } = {},
+  } & Pick<StaticDeployOptions, 'cliLog' | 'notFound' | 'routing'> = {},
 ): Promise<void> {
   return runStaticDeploy(
     workdir,
     { projectId: 'proj_t', slug: 'test' },
     options.client ?? makeClient(),
     { buildCommand: null, outputDir: assetsDir, appType: options.appType ?? 'spa' },
-    true,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    options.routing,
-    options.cliLog,
-    undefined,
-    options.notFound,
+    {
+      skipBuild: true,
+      routing: options.routing,
+      cliLog: options.cliLog,
+      notFound: options.notFound,
+    },
   );
 }
 
@@ -405,10 +399,7 @@ describe('direct-to-R2 deploy flow', () => {
       { projectId: 'proj_t', slug: 'test' },
       makeClient(),
       { buildCommand: null, outputDir: assetsDir, appType: 'static' },
-      true,
-      undefined,
-      undefined,
-      headerRules,
+      { skipBuild: true, headerRules },
     );
 
     const body = JSON.parse(state.finalizeCalls[0].init.body as string);
