@@ -22,9 +22,7 @@ export const INTERNAL_ENTRIES: ReadonlyMap<string, string | undefined> = new Map
   ['void/remote', undefined],
 ]);
 
-const WARNING = 'is internal to Void, and an upgrade can change it without notice.';
-
-/** Reports imports of Void's internal entries and lookups of its global symbols. */
+/** Reports imports of Void's internal entries. */
 export const noInternalsRule: Rule = {
   meta: { type: 'problem' },
   create(context) {
@@ -32,32 +30,14 @@ export const noInternalsRule: Rule = {
     if (/[/\\]\.void[/\\]/.test(context.filename)) {
       return {};
     }
-    return {
-      ...visitImports(context, (_context, { node, specifier }) => {
-        if (INTERNAL_ENTRIES.has(specifier) || specifier.startsWith('void/_')) {
-          const instead = INTERNAL_ENTRIES.get(specifier);
-          context.report({
-            node,
-            message: `'${specifier}' ${WARNING}${instead ? ` Import from ${instead} instead.` : ''}`,
-          });
-        }
-      }),
-      CallExpression(node) {
-        const { callee } = node;
-        const [key] = node.arguments;
-        if (
-          callee.type === 'MemberExpression' &&
-          callee.object.type === 'Identifier' &&
-          callee.object.name === 'Symbol' &&
-          callee.property.type === 'Identifier' &&
-          callee.property.name === 'for' &&
-          key?.type === 'Literal' &&
-          typeof key.value === 'string' &&
-          key.value.startsWith('void.')
-        ) {
-          context.report({ node, message: `Symbol.for('${key.value}') ${WARNING}` });
-        }
-      },
-    };
+    return visitImports(context, (_context, { node, specifier }) => {
+      if (INTERNAL_ENTRIES.has(specifier) || specifier.startsWith('void/_')) {
+        const instead = INTERNAL_ENTRIES.get(specifier);
+        context.report({
+          node,
+          message: `'${specifier}' is internal to Void, and an upgrade can change it without notice.${instead ? ` Import from ${instead} instead.` : ''}`,
+        });
+      }
+    });
   },
 };

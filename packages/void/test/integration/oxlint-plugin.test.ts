@@ -492,9 +492,9 @@ describe('void/no-internals', () => {
       { 'void/no-internals': 'warn' },
       {
         'src/wrong.ts':
-          "import { db } from 'void/_db';\nexport * from 'void/edge';\nexport const state = Symbol.for('void.authState.v1');\nexport const load = () => import('void/pages-client');\nexport { db };\n",
+          "import { db } from 'void/_db';\nexport * from 'void/edge';\nexport const load = () => import('void/pages-client');\nexport { db };\n",
         'src/right.ts':
-          "import { db } from 'void/db';\nexport const state = Symbol.for('app.state');\nexport { db };\n",
+          "import { db } from 'void/db';\nimport type { KVNamespace } from 'void/cloudflare';\nexport const state = Symbol.for('void.authState.v1');\nexport { db, type KVNamespace };\n",
         '.void/db.d.ts': "export type { DrizzleD1Database } from 'void/_db';\n",
       },
     );
@@ -503,7 +503,6 @@ describe('void/no-internals', () => {
       `src/wrong.ts: 'void/_db' ${warning} Import from void/db instead.`,
       `src/wrong.ts: 'void/edge' ${warning}`,
       `src/wrong.ts: 'void/pages-client' ${warning} Import from your adapter, such as @void/react instead.`,
-      `src/wrong.ts: Symbol.for('void.authState.v1') ${warning}`,
     ]);
   });
 

@@ -155,7 +155,7 @@ The rule doesn't report:
 
 ## `void/no-internals` {#no-internals}
 
-Reports an import that Void exports only for its own packages, such as `void/_db` or `void/pages-client`, and a call to `Symbol.for()` with a key that starts with `void.`. A Void upgrade can change them without notice.
+Reports an import that Void exports only for its own packages, such as `void/_db` or `void/pages-client`. A Void upgrade can change it without notice.
 
 ```ts
 // Wrong
