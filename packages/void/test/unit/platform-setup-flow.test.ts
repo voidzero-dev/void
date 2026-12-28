@@ -37,7 +37,7 @@ import {
 } from '../../src/cli/platform-registry.ts';
 import { listSavedPlatformInstallPlans } from '../../src/cli/platform-saved-plans.ts';
 import {
-  completePlatformSetupDraft,
+  startPlatformInstall,
   isPlatformSetupDraft,
   isPlatformInstallInProgress,
   savePlatformSetupDraft,
@@ -46,6 +46,7 @@ import { platformAccessFixture } from '../fixtures/platform-access.ts';
 
 type Prompts = typeof import('@voidzero-dev/vite-plus-prompts');
 type InstallPlatform = typeof import('../../src/cli/platform-installer.ts').installPlatform;
+type LoadRuntime = typeof import('../../src/cli/platform-installer.ts').loadPlatformRuntime;
 type PlanPlatform = typeof import('../../src/cli/platform-plan.ts').createPlatformInstallPlan;
 
 const mocks = vi.hoisted(() => ({
@@ -61,6 +62,7 @@ const mocks = vi.hoisted(() => ({
   preflight: vi.fn(),
   plan: vi.fn<PlanPlatform>(),
   database: vi.fn(),
+  runtime: vi.fn<LoadRuntime>(),
   spinner: vi.fn<typeof terminalOutput.createSpinner>(),
   progress: {
     cancel: vi.fn(),
@@ -120,6 +122,7 @@ vi.mock('../../src/cli/platform-installer.ts', async (original) => ({
   ...(await original<typeof import('../../src/cli/platform-installer.ts')>()),
   claimPlatformDatabase: mocks.claim,
   installPlatform: mocks.install,
+  loadPlatformRuntime: mocks.runtime,
   resolveBootstrapGitHubId: async () => '12345',
   readPlatformDatabaseLifecycleManifest: mocks.database,
 }));
@@ -131,6 +134,9 @@ vi.mock('../../src/cli/platform-plan.ts', async (original) => ({
   ...(await original<typeof import('../../src/cli/platform-plan.ts')>()),
   createPlatformInstallPlan: mocks.plan,
 }));
+const actualInstaller = await vi.importActual<typeof import('../../src/cli/platform-installer.ts')>(
+  '../../src/cli/platform-installer.ts',
+);
 const expectedFailure = (): never => {
   throw new Error('expected a failure');
 };
@@ -161,6 +167,7 @@ const environment = {
 beforeEach(async () => {
   vi.clearAllMocks();
   mocks.database.mockReset();
+  mocks.runtime.mockImplementation(actualInstaller.loadPlatformRuntime);
   mocks.operatorCredential.mockResolvedValue({ source: 'oauth', token: 'operator-token' });
   mocks.multiselect.mockResolvedValue(['github']);
   directory = await mkdtemp(join(tmpdir(), 'void-credential-flow-'));
@@ -290,10 +297,19 @@ async function savedSetup(name = 'test-setup', platformVersion = '1.0.0') {
   return draft;
 }
 
+const savedOperation = {
+  id: 'operation',
+  action: 'upgrade',
+  fromVersion: '1.0.0',
+  phase: 'failed',
+  startedAt: '2026-01-01T00:00:00.000Z',
+  updatedAt: '2026-01-01T00:00:00.000Z',
+} as const;
+
 async function interruptedInstall() {
   const draft = await savedSetup();
   const manifest = transitionInstallation(
-    completePlatformSetupDraft(draft),
+    startPlatformInstall(draft, loadPlatformRuntime('')),
     'failed',
     new Date().toISOString(),
   );
@@ -719,11 +735,24 @@ describe('platform credential onboarding', () => {
       runPlatformLifecycleCommand(
         parsePlatformArgs(['install', '--resume', '--name', id, ...flags]),
       );
+    const useCli = (platformVersion: string) =>
+      mocks.runtime.mockImplementation((directory) => {
+        const runtime = actualInstaller.loadPlatformRuntime(directory);
+        return { ...runtime, manifest: { ...runtime.manifest, platformVersion } };
+      });
+    /** Starts to install, and stops before the database belongs to the installation. */
+    const stopBeforeClaim = async (id: string, ...flags: Array<string>) => {
+      mocks.install.mockRejectedValueOnce(new Error('connection refused'));
+      await expect(resume(id, ...flags)).rejects.toThrow('connection refused');
+      mocks.database.mockResolvedValue(null);
+      mocks.install.mockClear();
+    };
     const upgradedElsewhere = async () => {
       const manifest = await interruptedInstall();
       mocks.database.mockResolvedValue({
         ...manifest,
         platformVersion: '99.0.0',
+        runtime: { manifestSha256: 'd'.repeat(64), source: 'package', sourceRevision: null },
         status: 'installed',
       });
       return manifest;
@@ -745,23 +774,123 @@ describe('platform credential onboarding', () => {
       expect(mocks.install).not.toHaveBeenCalled();
     });
 
-    it('fails when a newer CLI started the install and nobody finished it', async () => {
-      const manifest = { ...(await interruptedInstall()), platformVersion: '99.0.0' };
-      writeInstallationManifest(manifest);
-      mocks.database.mockResolvedValue(null);
-      const { platformVersion } = loadPlatformRuntime('').manifest;
-      const info = vi.spyOn(log, 'info').mockImplementation(() => {});
-      await expect(resume(manifest.id)).rejects.toThrow(
-        `platform: This install was started with Void 99.0.0, but this CLI is ${platformVersion}. Run \`npx void@99.0.0 platform install --resume --name ${manifest.id}\`.`,
-      );
-      expect(info.mock.calls.some(([message]) => message.startsWith('Continue with:'))).toBe(false);
-      expect(mocks.install).not.toHaveBeenCalled();
-    });
-
     it('installs an older runtime that --runtime names', async () => {
       const { id } = await upgradedElsewhere();
       await resume(id, '--plan', '--runtime', getPlatformRuntimeDirectory());
       expect(mocks.plan).toHaveBeenCalledOnce();
+    });
+
+    it.each([
+      { started: '99.0.0', installed: '1.21.1', older: '1.20.0' },
+      { started: '1.21.1', installed: '99.0.0', older: '1.21.1' },
+    ])(
+      'compares with $installed after $started only saved the credentials',
+      async ({ started, installed, older }) => {
+        const { id } = await savedSetup('test-setup', started);
+        useCli(installed);
+        await stopBeforeClaim(id);
+        useCli(older);
+        const info = vi.spyOn(log, 'info').mockImplementation(() => {});
+        await expect(resume(id)).rejects.toThrow(
+          `platform: This install last ran with Void ${installed}, but this CLI is ${older}. Run \`npx void@${installed} platform install --resume --name ${id}\`.`,
+        );
+        expect(info.mock.calls.some(([message]) => message.startsWith('Continue with:'))).toBe(
+          false,
+        );
+        expect(mocks.install).not.toHaveBeenCalled();
+        useCli(installed);
+        await resume(id);
+        expect(mocks.install).toHaveBeenCalledOnce();
+      },
+    );
+
+    it('compares with a newer CLI that also stopped before the claim', async () => {
+      const { id } = await savedSetup('test-setup', '1.21.1');
+      for (const version of ['1.21.1', '1.22.0']) {
+        useCli(version);
+        await stopBeforeClaim(id);
+      }
+      useCli('1.21.1');
+      await expect(resume(id)).rejects.toThrow('This install last ran with Void 1.22.0');
+      expect(mocks.install).not.toHaveBeenCalled();
+    });
+
+    it('compares with a newer CLI that continued the install', async () => {
+      const { id } = await savedSetup('test-setup', '1.21.1');
+      useCli('1.21.1');
+      await stopBeforeClaim(id);
+      // The operation is what the installer saves once it has the database lock.
+      const manifest = listInstallationManifests()[0];
+      mocks.database.mockResolvedValue({
+        ...manifest,
+        operation: { ...savedOperation, toVersion: '1.22.0', runtimeSource: 'package' },
+      });
+      await expect(resume(id)).rejects.toThrow('This install last ran with Void 1.22.0');
+      expect(mocks.install).not.toHaveBeenCalled();
+    });
+
+    it('names no npm version after an install with --runtime', async () => {
+      const { id } = await savedSetup('test-setup', '1.21.1');
+      useCli('98.0.0');
+      await stopBeforeClaim(id, '--runtime', getPlatformRuntimeDirectory());
+      useCli('1.21.1');
+      await expect(resume(id)).rejects.toThrow(
+        new Error(
+          "platform: This install last ran with Void 98.0.0, but this CLI is 1.21.1. Run the command again with `--runtime` and the path to that version's runtime, or with a newer CLI.",
+        ),
+      );
+    });
+
+    // Void 1.21.1 doesn't save where the runtime came from.
+    it('names no npm version for an install that 1.21.1 saved', async () => {
+      const manifest = await interruptedInstall();
+      mocks.database.mockResolvedValue({
+        ...manifest,
+        operation: { ...savedOperation, toVersion: '1.21.1' },
+      });
+      useCli('1.20.0');
+      await expect(resume(manifest.id)).rejects.toThrow(
+        'This install last ran with Void 1.21.1, but this CLI is 1.20.0. Run the command again with `--runtime`',
+      );
+    });
+
+    it('prints the options it was given, so the next run makes the same checks', async () => {
+      const { id } = await upgradedElsewhere();
+      const flags =
+        '--app-access custom --runtime-logs minimal --storage-location weur --login-methods github,google --access-protection --images';
+      const failure = await resume(id, ...flags.split(' '), '--display-name', "Team's Void").then(
+        expectedFailure,
+        String,
+      );
+      const quotedName =
+        process.platform === 'win32' ? "'Team''s Void'" : String.raw`'Team'\''s Void'`;
+      expect(failure).toContain(
+        `Run \`npx void@99.0.0 platform install --resume --name ${id} ${flags} --display-name ${quotedName}\`.`,
+      );
+    });
+
+    it('keeps the options in the command after a plan', async () => {
+      const { id } = await savedSetup();
+      await resume(id, '--storage-location', 'weur', '--runtime-logs', 'minimal', '--plan');
+      expect(
+        vi.mocked(console.log).mock.calls.map(([line]) => stripVTControlCharacters(String(line))),
+      ).toContainEqual(
+        expect.stringContaining(
+          `platform install --resume --name ${id} --storage-location weur --runtime-logs minimal --hyperdrive create\n`,
+        ),
+      );
+    });
+
+    it('keeps --runtime in the command after a failure', async () => {
+      const { id } = await savedSetup();
+      const info = vi.spyOn(log, 'info').mockImplementation(() => {});
+      const directory = getPlatformRuntimeDirectory();
+      await stopBeforeClaim(id, '--runtime', directory);
+      const [line] = info.mock.calls
+        .map(([message]) => message)
+        .filter((message) => message.startsWith('Continue with:'));
+      expect(line).toContain(`platform install --resume --name ${id} --runtime `);
+      expect(line).toContain(directory);
     });
 
     it('continues a draft, which has nothing installed', async () => {
@@ -2078,7 +2207,7 @@ describe('platform credential onboarding', () => {
   it('does not silently adopt a selected draft that advanced while the chooser was open', async () => {
     const draft = await savedSetup();
     mocks.select.mockImplementation(async () => {
-      completePlatformSetupDraft(draft);
+      startPlatformInstall(draft, loadPlatformRuntime(''));
       return draft.id;
     });
     await expect(runPlatformLifecycleCommand(parsePlatformArgs(['install']))).rejects.toThrow(

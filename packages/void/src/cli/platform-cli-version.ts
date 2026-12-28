@@ -14,17 +14,21 @@ export function assertCliNotOlderThanPlatform(
   cliVersion: string,
   command: string,
 ): void {
-  const { platformVersion, runtime } = installed;
+  // Until an install finishes, only its operation says which runtime is on the platform.
+  const operation = isPlatformInstallInProgress(installed) ? installed.operation : undefined;
+  const platformVersion = operation?.toVersion ?? installed.platformVersion;
   if (
     cliVersion.startsWith('0.0.0-') ||
     isOlderPlatformVersion(cliVersion, platformVersion) !== true
   ) {
     return;
   }
-  // npm may not have a version that was installed with --runtime, or a prerelease.
-  const onNpm = runtime?.source !== 'custom' && !platformVersion.includes('-');
+  // npm may not have a version that was installed with --runtime, or a prerelease. An unknown
+  // source may be such a version too.
+  const source = operation?.runtimeSource ?? installed.runtime?.source;
+  const onNpm = source === 'package' && !platformVersion.includes('-');
   const platform = isPlatformInstallInProgress(installed)
-    ? 'This install was started with'
+    ? 'This install last ran with'
     : 'This platform runs';
   throw new PlatformNewerThanCliError(
     `platform: ${platform} Void ${platformVersion}, but this CLI is ${cliVersion}. ${

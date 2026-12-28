@@ -561,6 +561,7 @@ export async function installPlatform(
         fromVersion,
         toVersion: version,
         runtimeManifestSha256: resolvedRuntime.manifestSha256,
+        runtimeSource: resolvedRuntime.source,
         phase: 'preparing',
         startedAt: resuming ? previousOperation.startedAt : startedAt,
         updatedAt: startedAt,

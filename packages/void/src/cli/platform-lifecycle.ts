@@ -91,7 +91,7 @@ import {
   removeSavedPlatformInstallPlan,
 } from './platform-saved-plans.ts';
 import {
-  completePlatformSetupDraft,
+  startPlatformInstall,
   isPlatformSetupDraft,
   isPlatformInstallInProgress,
   savePlatformSetupDraft,
@@ -1407,7 +1407,10 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
         projectSecretKey: secrets.projectSecretKey,
         ...(secrets.emailEnabled ? { emailSigningSecret: secrets.emailSigningSecret } : {}),
       });
-      existing = completePlatformSetupDraft(existing);
+    }
+    // The installer saves the runtime of a later run itself, once it has the database lock.
+    if (!authoritativeProvisionIntents && isPlatformInstallInProgress(existing)) {
+      existing = startPlatformInstall(existing, runtime);
     }
     usingUnboundDatabase = !isPlatformInstallDatabaseBound(checkpoint, existing);
     const result = await installPlatform(plan, secrets, existing, {
