@@ -28,6 +28,11 @@ const PREVIEW = {
 };
 const CHANGED = { action: 'features.set', changed: true, published: true };
 
+const terminals = [process.stdin, process.stderr].map((stream) => ({
+  stream,
+  isTTY: Object.getOwnPropertyDescriptor(stream, 'isTTY'),
+}));
+
 let directory: string;
 let bodies: Array<Record<string, unknown>>;
 let written: string;
@@ -63,6 +68,13 @@ afterEach(async () => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   prompt.confirm.mockReset();
+  for (const { stream, isTTY } of terminals) {
+    if (isTTY) {
+      Object.defineProperty(stream, 'isTTY', isTTY);
+    } else {
+      Reflect.deleteProperty(stream, 'isTTY');
+    }
+  }
   await rm(directory, { recursive: true, force: true });
 });
 
@@ -85,6 +97,9 @@ function run(...args: Array<string>): Promise<void> {
 const printed = () => stripVTControlCharacters(written);
 
 it('shows what turning a feature on means, asks, and turns it on', async () => {
+  for (const { stream } of terminals) {
+    Object.defineProperty(stream, 'isTTY', { value: true, configurable: true });
+  }
   serve(Response.json(PREVIEW), Response.json(CHANGED));
   prompt.confirm.mockResolvedValue(true);
   await run('vectorize', 'on');
