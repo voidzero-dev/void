@@ -85,7 +85,16 @@ A cached page only saves rendering it. Middleware that covers the page still run
 - Files in [`middleware/`](../server-routing.md#global-middleware) run on the paths they cover.
 - Middleware of the page's own, as in `defineHandler(check, loader)`, runs too. A check inside the loader doesn't, because the loader isn't called.
 
-Void stores the page as your loader and component made it. Headers that middleware sets are for the visitor who asked, and are never stored. When middleware sets a cookie, `Cache-Control: private` or `Vary` while a page renders, Void takes the page for a personal one and doesn't store it. A page whose content depends on the visitor shouldn't be cached at all, so set its TTL to `0`.
+Void stores the page as your loader and component made it, without the headers that middleware set. Middleware sets them again for each visitor. If the page replaced or removed one of them, a visitor who gets the cached page doesn't get middleware's value either.
+
+Void doesn't store a page if:
+
+- middleware sets a cookie, `Cache-Control: private` or `Vary` while the page renders, and the page doesn't remove it. The page is then for one visitor.
+- the page adds to a header that middleware set, as in `c.header('X-Tags', 'page', { append: true })`. The result contains the value for one visitor.
+
+In a cached page, use `c.header()` and not `c.res.headers`. Void can miss a change through `c.res.headers` if middleware sets the header only for some visitors.
+
+A page whose content depends on the visitor shouldn't be cached at all, so set its TTL to `0`.
 
 On a Void platform, a page that no middleware covers is sent without starting your app. One that middleware covers starts it. To keep pages fast, export [`paths`](../server-routing.md#global-middleware) from each middleware file and leave out what it doesn't need. `void deploy` prints how many cached pages and built files your middleware covers.
 

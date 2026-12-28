@@ -89,9 +89,9 @@ export type StoredPageStep = Readonly<{
   originalUrl: URL | null;
   /**
    * Calls `act` with the complete response, after all middleware, and sends what `act` returns. Not
-   * called when the app throws. `pageHeaders` are the page's own, without those of middleware.
+   * called when the app throws. `copyHeaders` are the ones to store the page with.
    */
-  onSent: (act: (sent: Response, pageHeaders: Headers) => Response) => void;
+  onSent: (act: (sent: Response, copyHeaders: Headers) => Response) => void;
   /** Renders the page again through the whole app. */
   refresh: (request: Request) => Promise<{ page: Response | undefined; sent: Response }>;
 }>;

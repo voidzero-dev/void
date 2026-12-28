@@ -352,7 +352,6 @@ export function jsonCacheResponse(
   source: Headers,
 ): Response {
   const build = source.get(PAGES_BUILD_HEADER);
-  const path = source.get(VoidHeader.PagePath.name);
   const response = new Response(pageData, {
     headers: {
       'content-type': 'application/json',
@@ -363,12 +362,18 @@ export function jsonCacheResponse(
       // Kept with the payload: a hit for a client from another build must not
       // pass off this render's props as its own.
       ...(build ? { [PAGES_BUILD_HEADER]: build } : {}),
-      ...(path ? { [VoidHeader.PagePath.name]: path } : {}),
       Vary: 'X-VoidPages, X-VoidPages-Version',
       'Cache-Control': `public, s-maxage=${ttl}, max-age=0, must-revalidate`,
       'x-isr-cache': state,
     },
   });
+  // What a copy says about its page, for the app that sends it.
+  for (const { name } of [VoidHeader.PagePath, VoidHeader.PageOverrides]) {
+    const value = source.get(name);
+    if (value !== null) {
+      response.headers.set(name, value);
+    }
+  }
   markPagesJsonCachePolicy(response.headers);
   return response;
 }
@@ -551,6 +556,7 @@ async function revalidateInBackground(
       await storePage(env, page, ttl, { cache, host, htmlOnly, keys, pathname, variantUrl });
     } else if (
       isUncacheableRender(response, ttl, htmlOnly) ||
+      (page !== undefined && isUncacheableRender(page, ttl, htmlOnly)) ||
       isPageRedirect(response) ||
       // The page now sends a nonce, so it renders live. Drop the copy it replaces,
       // which would otherwise keep serving. A cold miss has nothing to drop.
@@ -655,7 +661,7 @@ async function handleIsrInternal(
   // Whether a page may be stored is up to the response that is sent, after all middleware.
   const whenSent = (
     response: Response,
-    act: (sent: Response, pageHeaders: Headers) => Response,
+    act: (sent: Response, copyHeaders: Headers) => Response,
   ): Response => {
     if (!page) {
       return act(response, response.headers);
@@ -806,13 +812,13 @@ async function handleIsrInternal(
   }
   // Taken before the client reads the body, and before middleware can replace it.
   const { body, status } = response.clone();
-  return whenSent(response, (sent, pageHeaders) => {
+  return whenSent(response, (sent, copyHeaders) => {
     const ttl = resolveRevalidateTtl(sent, isrTtl);
-    if (!isStorableRender(sent, ttl, htmlOnly)) {
-      void body?.cancel();
+    const copy = new Response(body, { status, headers: copyHeaders });
+    if (!isStorableRender(sent, ttl, htmlOnly) || !isSharedCacheableResponse(copy)) {
+      void copy.body?.cancel();
       return evictUnlessShared(sent);
     }
-    const copy = new Response(body, { status, headers: pageHeaders });
     ctx.waitUntil(
       storePage(env, copy, ttl, {
         cache,
@@ -824,6 +830,6 @@ async function handleIsrInternal(
       }),
     );
     void copy.body?.cancel();
-    return storedNowResponse(sent, pageHeaders);
+    return storedNowResponse(sent, copyHeaders);
   });
 }

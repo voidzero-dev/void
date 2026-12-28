@@ -71,6 +71,20 @@ and then nothing is stored. A page that a fallback rule led to isn't stored eith
 the requested path or the destination. The answer as sent decides whether the page may be stored: a cookie,
 `Cache-Control: private` or `Vary` from middleware says that it was made for one visitor.
 
+The page can also change what middleware set, and a hit has to keep that. `headersForCopy()` in
+`page-store.ts` compares the headers before and after the page, for every store:
+
+- **Kept.** The copy leaves the header out. Middleware sets it again for the next visitor.
+- **Replaced or removed.** The copy lists the name in `Void-Page-Overrides`, and a hit doesn't add
+  middleware's value.
+- **Added to.** The value has a part for one visitor. The copy says `Cache-Control: private`, so no
+  store takes it, and a refresh deletes the copy it had.
+- **Added to where middleware set nothing.** The copy lists the name with a `+`. A hit puts the value
+  after the one that middleware sets for the next visitor.
+
+The app also records which headers the page passed to `c.header()`. The result alone doesn't show that a
+page removed a header which middleware sets only for others.
+
 A rewrite in middleware can pick another page for the same URL. The copy says which page it is of in
 `Void-Page-Path`, and is sent only when middleware picks that page again.
 

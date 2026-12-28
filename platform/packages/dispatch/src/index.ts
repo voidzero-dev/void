@@ -77,6 +77,7 @@ import {
   isrCacheResponse,
   isrEdgeCacheKey,
   isrEdgeCacheKeyJson,
+  optsOutOfStore,
   pageToStore,
   storedNowResponse,
   hasCurrentPagesJsonCachePolicy,
@@ -2259,7 +2260,7 @@ async function revalidateInBackground(
       (isPageRedirect(response) ||
         (response.status === 200 &&
           (ttl === 0 ||
-            hasSharedCacheOptOut(response) ||
+            optsOutOfStore(response) ||
             // The page now sends a CSP nonce, so it renders live from here on.
             usesCspNonce(response.headers) ||
             (routing.type === 'framework' && !isHtmlResponse(response)))))
