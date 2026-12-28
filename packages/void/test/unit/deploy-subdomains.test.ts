@@ -150,7 +150,7 @@ describe('void deploy with routing.subdomains', () => {
     await deploy();
 
     expect(deployed?.manifest.subdomains).toBe(true);
-    expect(stripVTControlCharacters(output)).toMatch(/Names\s+\*\.previews\.example\.app/);
+    expect(stripVTControlCharacters(output)).toMatch(/Subdomains\s+\*\.previews\.example\.app/);
     expect(output).not.toContain('certificate');
   });
 
@@ -189,7 +189,7 @@ describe('void deploy with routing.subdomains', () => {
       expect(deployed?.manifest).not.toHaveProperty('subdomains');
       expect(requests).not.toContain('GET /capabilities');
       expect(requests).not.toContain('GET /projects/proj_1/deploy/subdomains');
-      expect(output).not.toContain('Names');
+      expect(output).not.toContain('Subdomains');
     },
   );
 
