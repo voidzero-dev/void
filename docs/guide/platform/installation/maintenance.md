@@ -98,7 +98,7 @@ through `cloudflared` if one is missing or expired. Without a terminal, set
 If the sign-in fails, the command stops and changes nothing.
 
 `void platform domain set` and `void platform install --resume` don't sign in,
-and neither does `repair` if the installation's Workers were never deployed. Set
+and neither do `repair` and `upgrade` if the installation's Workers were never deployed. Set
 `VOID_ACCESS_CREDENTIALS` for these commands, also in a terminal.
 
 ### Accounts with Default-Deny {#default-deny}
