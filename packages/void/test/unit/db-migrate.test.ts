@@ -15,6 +15,7 @@ const mockOutro = vi.fn<(...args: Array<unknown>) => void>();
 const mockLog = {
   error: vi.fn<(...args: Array<unknown>) => void>(),
   info: vi.fn<(...args: Array<unknown>) => void>(),
+  message: vi.fn<(...args: Array<unknown>) => void>(),
   step: vi.fn<(...args: Array<unknown>) => void>(),
   success: vi.fn<(...args: Array<unknown>) => void>(),
   warn: vi.fn<(...args: Array<unknown>) => void>(),
@@ -532,8 +533,9 @@ ALTER TABLE new_orgs RENAME TO orgs;`,
     await runDbCommand(root, { action: 'migrate', remote: true });
 
     expect(mockApplyCloudflareD1Migrations).toHaveBeenCalledOnce();
-    expect(mockLog.info).toHaveBeenCalledWith(
+    expect(mockLog.message).toHaveBeenCalledWith(
       expect.stringContaining('  void db restore --bookmark=0085-024c'),
+      expect.anything(),
     );
 
     mockApplyCloudflareD1Migrations.mockClear();
@@ -719,8 +721,9 @@ describe('void db restore', () => {
       expect.objectContaining({ binding: 'DB', migrateToken: 'app-db' }),
       { bookmark },
     );
-    expect(mockLog.info).toHaveBeenCalledWith(
+    expect(mockLog.message).toHaveBeenCalledWith(
       `To undo this restore, run \`void db restore --bookmark=${previous}\`.`,
+      expect.anything(),
     );
     expect(mockLog.warn).toHaveBeenCalledWith(
       expect.stringContaining(
@@ -837,8 +840,9 @@ describe('void db restore', () => {
       { bookmark },
     );
     // The saved platform is Void, so the bare follow-up commands would not reach Cloudflare.
-    expect(mockLog.info).toHaveBeenCalledWith(
+    expect(mockLog.message).toHaveBeenCalledWith(
       `To undo this restore, run \`void db restore --platform cloudflare --bookmark=${previous}\`.`,
+      expect.anything(),
     );
     expect(mockLog.warn).toHaveBeenCalledWith(
       expect.stringContaining('The next `void deploy --platform cloudflare` applies them.'),
@@ -901,8 +905,9 @@ describe('void db restore', () => {
       await runDbCommand(root, { action: 'restore', target: { bookmark }, yes: true });
 
       expect(requests).toEqual([{ bookmark }]);
-      expect(mockLog.info).toHaveBeenCalledWith(
+      expect(mockLog.message).toHaveBeenCalledWith(
         `To undo this restore, run \`void db restore --bookmark=${previous}\`.`,
+        expect.anything(),
       );
       expect(mockLog.warn).toHaveBeenCalledWith(
         expect.stringContaining('does not have these migrations applied: 002_add_email.sql.'),
@@ -920,16 +925,35 @@ describe('void db restore', () => {
       expect(requests).toEqual([]);
     });
 
-    it('says that the restore may have finished when the platform does not answer', async () => {
-      const root = await linkedProject();
-      stubRestorePlatform({ databaseRestore: true }, () => {
-        throw new TypeError('fetch failed');
-      });
+    it.each([
+      [
+        'does not answer',
+        () => {
+          throw new TypeError('fetch failed');
+        },
+      ],
+      [
+        'fails after it started the restore',
+        () =>
+          Response.json(
+            { error: 'internal_error', message: 'The platform could not complete the request.' },
+            { status: 500 },
+          ),
+      ],
+    ])(
+      'says how to undo a restore that may have finished when the platform %s',
+      async (_, answer) => {
+        const root = await linkedProject();
+        stubRestorePlatform({ databaseRestore: true }, answer);
 
-      const failure = runDbCommand(root, { action: 'restore', target: { bookmark }, yes: true });
-      await expect(failure).rejects.toThrow('the restore may have finished');
-      await expect(failure).rejects.not.toThrow('Restore points expire');
-    });
+        const failure = runDbCommand(root, { action: 'restore', target: { bookmark }, yes: true });
+        await expect(failure).rejects.toThrow('it may have finished');
+        await expect(failure).rejects.toThrow(
+          /void db restore --timestamp=\d{4}-\d\d-\d\dT[\d:.]+Z/,
+        );
+        await expect(failure).rejects.not.toThrow('Restore points expire');
+      },
+    );
 
     it('still names the undo command when Cloudflare did not confirm the restore', async () => {
       const root = await linkedProject();
@@ -947,7 +971,11 @@ describe('void db restore', () => {
       await expect(
         runDbCommand(root, { action: 'restore', target: { bookmark }, yes: true }),
       ).rejects.toThrow('may have finished');
-      expect(mockLog.info).toHaveBeenCalledWith(expect.stringContaining(previous));
+      expect(mockLog.message).toHaveBeenCalledWith(
+        expect.stringContaining(previous),
+        expect.anything(),
+      );
+      expect(mockLog.info).toHaveBeenCalledWith(expect.stringContaining('Keep that command.'));
     });
   });
 

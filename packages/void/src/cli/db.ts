@@ -89,11 +89,12 @@ import {
   formatUrl,
   getErrorMessage,
   pc,
+  printNextStep,
   printSuccess,
   unwrappedOutput,
 } from './output.ts';
 import { readDeploymentPlatform, readProjectConfig } from './project.ts';
-import { restorePointHint } from './restore-point.ts';
+import { printRestorePoint } from './restore-point.ts';
 import { drizzleKitBin } from './yarn-pnp.ts';
 
 const DEFAULT_SEED_FILES = [...SCRIPT_EXTENSIONS, 'sql'].map((ext) => `db/seed.${ext}`);
@@ -1715,7 +1716,7 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
           { cause: error },
         );
       }
-      printRestorePoint(bookmark);
+      printMigrationRestorePoint(bookmark);
       await applyCloudflareD1Migrations(context);
       const remoteAfter = new Set(await readCloudflareD1Migrations(context));
       const unapplied = rawMigrations.filter((migration) => !remoteAfter.has(migration.name));
@@ -1789,10 +1790,10 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
       result = await client.applyRemoteMigrations(config.projectId, pendingMigrations);
     } catch (error) {
       // Earlier migrations of the batch may have been applied.
-      printRestorePoint(readErrorBookmark(error, 'restorePoint'));
+      printMigrationRestorePoint(readErrorBookmark(error, 'restorePoint'));
       throw error;
     }
-    printRestorePoint(result.restorePoint);
+    printMigrationRestorePoint(result.restorePoint);
 
     if (!result.ok) {
       throw new Error(
@@ -1888,11 +1889,9 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
 }
 
 /** Name the bookmark that a migration of the deployed D1 database saved first. */
-function printRestorePoint(bookmark: string | undefined): void {
+function printMigrationRestorePoint(bookmark: string | undefined): void {
   if (isD1Bookmark(bookmark)) {
-    log.info(
-      `Saved a D1 restore point before applying migrations.\n${restorePointHint(`void db restore --bookmark=${bookmark}`)}`,
-    );
+    printRestorePoint('migrations', `void db restore --bookmark=${bookmark}`);
   }
 }
 
@@ -1960,13 +1959,19 @@ async function openPlatformRestore(root: string): Promise<RestorableDatabase> {
     label: `the D1 database of project ${project.slug}`,
     platformFlag: '',
     restore: async (target) => {
+      const requestedAt = new Date().toISOString();
       const restored = await client
         .restoreDatabase(project.projectId, target)
         .catch((error: unknown) => {
-          throw error instanceof PlatformApiError
+          // These say themselves what happened. Any other server error can follow a restore.
+          throw error instanceof PlatformApiError &&
+            (error.status < 500 ||
+              error.code === 'restore_point_failed' ||
+              error.code === 'restore_unconfirmed')
             ? error
             : new Error(
-                `db: The platform did not answer, so the restore may have finished: ${getErrorMessage(error)}. Check the data before you run it again. The project's audit log on the platform has the bookmark that undoes it.`,
+                `db: The platform did not confirm the restore, so it may have finished: ${getErrorMessage(error)}. Check the data before you run it again.\n` +
+                  `To undo it, run \`void db restore --timestamp=${requestedAt}\`. A platform administrator can also read the exact bookmark in the project's audit log.`,
                 { cause: error },
               );
         });
@@ -2021,8 +2026,9 @@ async function runRestore(
   }
 
   const printUndo = (bookmark: string) => {
-    log.info(
+    printNextStep(
       `To undo this restore, run \`void db restore${platformFlag} --bookmark=${bookmark}\`.`,
+      { wrap: false },
     );
   };
   let restored: Awaited<ReturnType<RestorableDatabase['restore']>>;
@@ -2037,6 +2043,9 @@ async function runRestore(
       const undo = readErrorBookmark(error, 'previousBookmark');
       if (undo) {
         printUndo(undo);
+        log.info(
+          'Keep that command. If you run the restore again, the command it prints only goes back to this restore.',
+        );
       }
       throw error;
     }
@@ -2060,7 +2069,7 @@ async function runRestore(
     if (unapplied.length > 0) {
       log.warn(
         `The remote database does not have these migrations applied: ${unapplied.map((migration) => migration.name).join(', ')}. ` +
-          `The next \`void deploy${platformFlag}\` applies them. Fix or remove a migration that caused the problem before you deploy.`,
+          `The next \`void deploy${platformFlag}\` applies them. Fix or remove a migration that caused the problem before you deploy. The live code may need them. If it fails, roll back or deploy a fix.`,
       );
     }
   } catch (error) {

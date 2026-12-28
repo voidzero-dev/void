@@ -16,7 +16,7 @@ import { CLOUDFLARE_RESOURCE_LABELS } from './deploy-resources.ts';
 import type { RequiredAuthTable, TableInfoRow, CloudflareDeployRun } from './deploy-types.ts';
 import { formatCount, getErrorMessage } from './output.ts';
 import type { ProvisionDriftEntry } from './provision.ts';
-import { restorePointHint } from './restore-point.ts';
+import { printRestorePoint, restorePointHint } from './restore-point.ts';
 import { sanitizeTerminalLogText } from './terminal-log-text.ts';
 
 // SQLite matches identifiers case-insensitively, but PRAGMAs echo the declared casing.
@@ -706,9 +706,7 @@ export async function applyAndVerifyRemoteD1Migrations(
       if (pendingAfterBookmark.length > 0) {
         restoreCommand = `void db restore${restorePlatformFlag ? ' --platform cloudflare' : ''} --bookmark=${bookmark}`;
         restoreHint = `\n${restorePointHint(restoreCommand)}`;
-        log.info(
-          `Saved a D1 restore point before applying ${formatCount(pendingAfterBookmark.length, 'migration')}.${restoreHint}`,
-        );
+        printRestorePoint(formatCount(pendingAfterBookmark.length, 'migration'), restoreCommand);
       }
       if (!assertUploaderStillPinned()) {
         return false;
