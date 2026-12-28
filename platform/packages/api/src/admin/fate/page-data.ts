@@ -42,7 +42,7 @@ import { projectUrl, projectWithUrl } from '../../project-url.ts';
 import { invitations, platformLoginTests } from '../../schema.ts';
 import { listPublicRequestsWaitingApproval } from '../../security/public-gate.ts';
 import type { DeployManifest } from '../../types.ts';
-import { loadFeatures } from '../features-data.ts';
+import { loadCustomDomains, loadFeatures } from '../features-data.ts';
 import { loadPublicGateOn } from '../security-data.ts';
 
 type AdminContext = Context<ApiEnv>;
@@ -92,6 +92,11 @@ export async function loadBindingsPage(context: AdminContext, path: string) {
 export async function loadFeaturesPage(context: AdminContext, path: string) {
   pageLocation(path, '/admin/features');
   return { id: path, ...(await loadFeatures(context)), tz: requestTimezone(context) };
+}
+
+export async function loadCustomDomainsPage(context: AdminContext, path: string) {
+  pageLocation(path, '/admin/features/custom-domains');
+  return { id: path, ...(await loadCustomDomains(context)), tz: requestTimezone(context) };
 }
 
 export async function loadUsersPage(context: AdminContext, path: string) {

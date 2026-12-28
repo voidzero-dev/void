@@ -34,7 +34,7 @@ let browser: Browser;
 let page: Page;
 let pageErrors: Array<string>;
 let adminJwt: string;
-let answerCloudflare: () => Response;
+let answerCloudflare: (url: URL, method: string) => Response;
 /** Holds a response back until the test lets it go. */
 let hold: (url: URL) => Promise<void> | void;
 
@@ -57,12 +57,16 @@ beforeEach(async () => {
     PLATFORM_DISPLAY_NAME: 'Example',
     PLATFORM_INSTALLATION_ID: INSTALLATION_ID,
     PLATFORM_ZONE: JSON.stringify({ name: 'example.app', dedicated: false }),
+    SITE_DOMAIN: 'example.app',
     ROUTING: new MemoryKVNamespace() as unknown as KVNamespace,
     SANDBOX_CONCURRENCY_COUNTER: readBudgetNamespace().namespace,
   };
   adminJwt = (await createTestUser(env.db, 'mira', 'github', undefined, 'free', 'admin')).adminJwt;
   answerCloudflare = () => cfSuccess([]);
-  vi.stubGlobal('fetch', async () => answerCloudflare());
+  vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+    const request = new Request(input, init);
+    return answerCloudflare(new URL(request.url), request.method);
+  });
   hold = () => {};
   page = await browser.newPage();
   page.setDefaultTimeout(5000);
@@ -204,6 +208,72 @@ it('changes nothing when the dialog is cancelled, and returns to the switch', as
     .poll(() => featureSwitch('Vectorize').evaluate((input) => input === document.activeElement))
     .toBe(true);
   expect(await savedCapabilities()).toMatchObject({ vectorize: true });
+}, 30_000);
+
+it('shows which steps of custom domains are done, and turns them on after the last one', async () => {
+  await installed({});
+  let hasRecord = false;
+  let hasEdit = false;
+  let isActive = false;
+  answerCloudflare = (url, method) => {
+    if (url.hostname === 'cloudflare-dns.com') {
+      const isA = url.searchParams.get('type') === 'A';
+      return Response.json({ Status: 0, Answer: hasRecord && isA ? [{ type: 1, data: '1' }] : [] });
+    }
+    if (url.pathname.endsWith('/fallback_origin')) {
+      isActive ||= method === 'PUT';
+      return isActive
+        ? cfSuccess({ origin: 'cname.example.app', status: 'active' })
+        : cfError('Not found', 404);
+    }
+    return hasEdit ? cfSuccess([]) : cfError('Forbidden', 403, 10_000);
+  };
+
+  await page.goto(`${ORIGIN}/admin/features`);
+  await row('Custom domains').getByText('0 of 4 steps').waitFor();
+  await row('Custom domains').getByRole('link', { name: 'Continue' }).click();
+  await page.getByRole('heading', { name: 'Custom domains', level: 1 }).waitFor();
+  const step = page.locator('[aria-current="step"]');
+  await step.getByRole('heading', { name: 'Allow it on the platform’s token' }).waitFor();
+  expect(await step.getByLabel('Missing').count()).toBeGreaterThan(0);
+  expect(await featureSwitch('Custom domains').isDisabled()).toBe(true);
+
+  hasEdit = true;
+  await step.getByRole('button', { name: 'Check again' }).click();
+  await step.getByRole('heading', { name: 'Add one DNS record' }).waitFor();
+  await step.getByText('Your turn').waitFor();
+  expect(await featureSwitch('Custom domains').isDisabled()).toBe(true);
+
+  hasRecord = true;
+  await step.getByRole('button', { name: 'Check again' }).click();
+  await step.getByRole('heading', { name: 'Turn on' }).waitFor();
+  await featureSwitch('Custom domains').click();
+  await expect.poll(() => featureSwitch('Custom domains').isChecked()).toBe(true);
+  expect(isActive).toBe(true);
+  expect(await savedCapabilities()).toMatchObject({ customDomains: true });
+
+  await featureSwitch('Custom domains').click();
+  const dialog = page.getByRole('dialog', { name: 'Turn off Custom domains?' });
+  await dialog.getByRole('button', { name: 'Turn off', exact: true }).click();
+  await expect.poll(() => featureSwitch('Custom domains').isChecked()).toBe(false);
+  expect(pageErrors).toEqual([]);
+}, 30_000);
+
+it('names the other fallback origin of the zone on the last step', async () => {
+  await installed({});
+  answerCloudflare = (url) =>
+    url.hostname === 'cloudflare-dns.com'
+      ? Response.json({ Status: 0, Answer: [{ type: 1, data: '1' }] })
+      : cfSuccess(
+          url.pathname.endsWith('/fallback_origin')
+            ? { origin: 'shops.example.app', status: 'active' }
+            : [],
+        );
+  await page.goto(`${ORIGIN}/admin/features/custom-domains`);
+  await page.getByText('The zone already has the fallback origin shops.example.app.').waitFor();
+  await featureSwitch('Custom domains').click();
+  await expect.poll(() => featureSwitch('Custom domains').isEnabled()).toBe(true);
+  expect(await savedCapabilities()).toMatchObject({ customDomains: false });
 }, 30_000);
 
 it('keeps the menu open when the page finishes loading', async () => {

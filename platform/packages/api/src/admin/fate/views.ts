@@ -24,6 +24,7 @@ import type {
   AdminEmailProject,
   AdminBindings,
   AdminFeatures,
+  AdminCustomDomains,
   AdminZeroTrust,
   AdminSecurity,
   AdminBuildLogs,
@@ -376,6 +377,18 @@ export const FeaturesView = view<AdminFeatures>()({
 });
 export const featuresRequest = (path: string) =>
   ({ features: { view: FeaturesView, args: { path } } }) as const;
+
+export const CustomDomainsView = view<AdminCustomDomains>()({
+  id: true,
+  feature: true,
+  setup: true,
+  links: true,
+  readOnlyReason: true,
+  tokensUrl: true,
+  tz: true,
+});
+export const customDomainsRequest = (path: string) =>
+  ({ customDomains: { view: CustomDomainsView, args: { path } } }) as const;
 
 export const zeroTrustRequest = (path: string) =>
   ({

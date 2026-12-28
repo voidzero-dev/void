@@ -1543,3 +1543,195 @@ body {
     margin-top: 8px;
   }
 }
+
+.void-setup-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 300px;
+  gap: 24px;
+  align-items: start;
+}
+.void-setup-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+}
+.void-setup-step {
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr);
+  gap: 14px;
+  padding: 18px 20px;
+  border-bottom: 1px solid var(--nkzw-border);
+}
+.void-setup-step:last-child {
+  border-bottom: 0;
+}
+.void-setup-step[data-state='now'] {
+  background: var(--nkzw-selected);
+}
+.void-setup-step[data-state='wait'] .void-setup-body > p {
+  color: var(--nkzw-muted);
+}
+.void-setup-number {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--nkzw-subtle);
+  color: var(--nkzw-muted);
+  font-size: 13px;
+  font-weight: 650;
+}
+.void-setup-step[data-state='done'] .void-setup-number {
+  background: var(--nkzw-green-surface);
+  color: var(--nkzw-green-text);
+}
+.void-setup-step[data-state='now'] .void-setup-number {
+  background: var(--nkzw-accent-fill);
+  color: var(--nkzw-surface);
+}
+.void-setup-body {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+.void-setup-body p {
+  margin: 0;
+}
+.void-setup-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  min-height: 28px;
+}
+.void-setup-title h3 {
+  font-size: 15.5px;
+  font-weight: 620;
+  letter-spacing: -0.01em;
+}
+.void-setup-title .nkzw-badge {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  white-space: nowrap;
+}
+.void-setup-title .nkzw-badge svg {
+  width: 13px;
+  height: 13px;
+}
+.void-setup-permissions {
+  display: grid;
+  gap: 7px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.void-setup-permissions li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+}
+.void-setup-permissions svg {
+  color: var(--nkzw-muted);
+}
+.void-setup-permissions [data-state='done'] svg {
+  color: var(--nkzw-success);
+}
+.void-setup-permissions [data-state='missing'] svg {
+  color: var(--nkzw-danger);
+}
+.void-setup-permissions b {
+  font-weight: 600;
+}
+.void-setup-permissions span {
+  color: var(--nkzw-muted);
+}
+.void-setup-record {
+  display: grid;
+  grid-template-columns: repeat(4, auto);
+  gap: 1px;
+  margin: 0;
+  border: 1px solid var(--nkzw-border);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--nkzw-border);
+}
+.void-setup-record div {
+  padding: 8px 14px 9px;
+  background: var(--nkzw-surface);
+}
+.void-setup-record dt {
+  color: var(--nkzw-muted);
+  font-size: 12px;
+}
+.void-setup-record dd {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  margin: 0;
+  font-weight: 600;
+}
+.void-setup-record svg {
+  color: var(--nkzw-orange-text);
+}
+.void-setup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.void-setup-same .void-admin-card-content {
+  padding: 6px 16px;
+}
+.void-setup-same ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.void-setup-same li {
+  display: flex;
+  gap: 11px;
+  padding: 10px 0;
+  color: var(--nkzw-muted);
+  font-size: 13px;
+  line-height: 1.4;
+}
+.void-setup-same li b {
+  display: block;
+  color: var(--nkzw-text);
+  font-size: 14px;
+  font-weight: 600;
+}
+.void-setup-same li svg {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin-top: 2px;
+  color: var(--nkzw-success);
+}
+.void-setup-same .void-admin-card-footer {
+  padding: 12px 16px;
+  color: var(--nkzw-muted);
+  font-size: 13px;
+}
+@media (max-width: 900px) {
+  .void-setup-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 560px) {
+  .void-setup-step {
+    grid-template-columns: 28px minmax(0, 1fr);
+    gap: 10px;
+    padding: 16px 11px 16px 13px;
+  }
+  .void-setup-record {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .void-setup-actions {
+    column-gap: 0;
+  }
+}

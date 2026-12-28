@@ -49,6 +49,7 @@ export type {
   AdminSecurity,
   AdminBindings,
   AdminFeatures,
+  AdminCustomDomains,
   AdminZeroTrust,
 } from './page-server.ts';
 export type { AdminBuildLogs, AdminBuildStatus, AdminDeploymentLogs } from './telemetry.ts';

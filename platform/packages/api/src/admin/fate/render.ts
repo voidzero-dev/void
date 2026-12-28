@@ -31,6 +31,7 @@ import {
   userDetailRequest,
   usersPageRequest,
   bindingsRequest,
+  customDomainsRequest,
   featuresRequest,
   zeroTrustRequest,
 } from './views.ts';
@@ -79,6 +80,7 @@ export async function renderFateListPage(
     | 'security'
     | 'bindings'
     | 'features'
+    | 'customDomains'
     | 'zeroTrust',
 ): Promise<Response> {
   const title = {
@@ -97,6 +99,7 @@ export async function renderFateListPage(
     security: 'Security',
     bindings: 'Project bindings',
     features: 'Features',
+    customDomains: 'Custom domains',
     zeroTrust: 'Zero Trust',
   }[page];
   const { pathname, search } = new URL(context.req.url);
@@ -138,6 +141,8 @@ export async function renderFateListPage(
       await client.request(bindingsRequest(path));
     } else if (page === 'features') {
       await client.request(featuresRequest(path));
+    } else if (page === 'customDomains') {
+      await client.request(customDomainsRequest(path));
     } else if (page === 'zeroTrust') {
       await client.request(zeroTrustRequest(path));
     } else {

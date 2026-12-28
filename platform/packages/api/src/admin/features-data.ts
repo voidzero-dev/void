@@ -12,6 +12,8 @@ import type {
 import { sql } from 'drizzle-orm';
 import type { Context } from 'hono';
 import { getPlatformCapabilities } from '../capabilities.ts';
+import { readBudgetFor } from '../cloudflare-read-budget.ts';
+import { customDomainSetupLinks, readCustomDomainSetup } from '../custom-domain-setup.ts';
 import type { DbOrTx } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { getAuthenticationConfiguration } from '../operator/auth-config.ts';
@@ -93,8 +95,36 @@ export async function loadFeatures(context: Context<ApiEnv>) {
     readOnlyReason: settings.readOnlyReason,
     events,
     signIn: { github: signsInWith('github'), google: signsInWith('google') },
-    tokensUrl: `https://dash.cloudflare.com/?to=/${encodeURIComponent(env.CF_ACCOUNT_ID)}/api-tokens`,
+    tokensUrl: apiTokensUrl(env),
   };
+}
+
+/** The page that sets custom domains up. Unlike the Features page, it asks Cloudflare each time. */
+export async function loadCustomDomains(context: Context<ApiEnv>) {
+  const { env } = context;
+  const [{ features, readOnlyReason }, setup] = await Promise.all([
+    readPlatformFeatureSettings(context.get('db'), env),
+    readCustomDomainSetup(env, readBudgetFor(context)),
+  ]);
+  const feature: FeatureRowData = {
+    ...describeFeature('customDomains', { customDomainRoutes: usesCustomDomainRoutes(env) }),
+    name: platformFeatureSlug('customDomains'),
+    on: features.some(({ name, on }) => name === 'customDomains' && on),
+    projects: [],
+    projectCount: 0,
+    tokenProblem: null,
+  };
+  return {
+    feature,
+    setup,
+    links: setup && customDomainSetupLinks(env, setup),
+    readOnlyReason,
+    tokensUrl: apiTokensUrl(env),
+  };
+}
+
+function apiTokensUrl(env: Pick<ApiEnv['Bindings'], 'CF_ACCOUNT_ID'>): string {
+  return `https://dash.cloudflare.com/?to=/${encodeURIComponent(env.CF_ACCOUNT_ID)}/api-tokens`;
 }
 
 function describeFeature(name: PlatformCapabilityName, options: { customDomainRoutes: boolean }) {
