@@ -5,6 +5,7 @@ import {
   sandboxInstanceTypeText,
   sortedSandboxImageNames,
 } from '@void/deploy-core';
+import { within } from '@void/deploy-core/async';
 import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { deleteDispatchScript } from '../cf-api.ts';
 import { platformCloudflareApi } from '../cloudflare-client.ts';
@@ -850,8 +851,27 @@ async function releasePreviousOwnerCapacity(
   if (!previous || previous === identity.userId) {
     return;
   }
-  const counter = counters.get(counters.idFromName(`account:${previous}`));
-  await counter.revokeDeployment(identity.projectId, identity.deploymentId);
+  await revokeAccountCapacity(counters, previous, identity.projectId, identity.deploymentId);
+}
+
+/**
+ * Releases the slots that an account's run counter holds for a controller. The counter can be slow
+ * or not answer, and callers hold a lock or have other work to do. All of them can be tried again.
+ */
+async function revokeAccountCapacity(
+  counters: SandboxCounterNamespace,
+  userId: string,
+  projectId: string,
+  deploymentId: string,
+): Promise<void> {
+  const counter = counters.get(counters.idFromName(`account:${userId}`));
+  await within(
+    {
+      ms: 10_000,
+      reason: () => new Error('The Sandbox run counter did not answer within 10 seconds.'),
+    },
+    async () => counter.revokeDeployment(projectId, deploymentId),
+  );
 }
 
 /**
@@ -1073,8 +1093,7 @@ async function revokeDeploymentCapacity(
     throw new Error('Cannot release Sandbox capacity without the deployment owner identity.');
   }
   for (const userId of userIds) {
-    const counter = counters.get(counters.idFromName(`account:${userId}`));
-    await counter.revokeDeployment(projectId, deploymentId);
+    await revokeAccountCapacity(counters, userId, projectId, deploymentId);
   }
 }
 
