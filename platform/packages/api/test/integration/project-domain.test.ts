@@ -403,7 +403,7 @@ describe('errors before anything changes', () => {
       status: 409,
       code: 'zone_not_found',
       message:
-        "example-previews.dev is not an active domain in the platform's Cloudflare account, or the platform's runtime token has no access to it. Add the domain to the account. If Cloudflare is paused for the domain, turn it on again. Then give the token these permissions for the domain: Zone Read, DNS Edit, Workers Routes Write, SSL and Certificates Read.",
+        "example-previews.dev is not an active domain in the platform's Cloudflare account, or the platform's runtime token has no access to it. Add the domain to the account. If Cloudflare is paused for the domain, turn it on again. Then give the token these permissions for the domain: Zone Read, DNS Write, Workers Routes Edit, SSL and Certificates Read.",
     };
     expect(await refusal(fixture)).toMatchObject(expected);
 
@@ -413,11 +413,11 @@ describe('errors before anything changes', () => {
   });
 
   it.each([
-    [['dns'], ['DNS Edit']],
-    [['routes'], ['Workers Routes Write']],
+    [['dns'], ['DNS Write']],
+    [['routes'], ['Workers Routes Edit']],
     [
       ['dns', 'routes'],
-      ['DNS Edit', 'Workers Routes Write'],
+      ['DNS Write', 'Workers Routes Edit'],
     ],
   ] as const)('names the missing permission: %j', async (denied, permissions) => {
     const fixture = await platform();
@@ -1181,7 +1181,7 @@ describe('a domain that changed at Cloudflare', () => {
 
     await expect(fixture.next()).rejects.toMatchObject({
       code: 'permission_missing',
-      details: { permissions: ['Workers Routes Write'] },
+      details: { permissions: ['Workers Routes Edit'] },
     });
   });
 });

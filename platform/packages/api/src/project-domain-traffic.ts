@@ -22,8 +22,8 @@ export type ProjectDomainZone = Readonly<{ id: string; name: string }>;
 /** The permissions that the runtime token needs for a project domain. */
 export const PROJECT_DOMAIN_PERMISSIONS: ReadonlyArray<ProjectDomainPermission> = [
   'Zone Read',
-  'DNS Edit',
-  'Workers Routes Write',
+  'DNS Write',
+  'Workers Routes Edit',
   'SSL and Certificates Read',
 ];
 
@@ -133,8 +133,8 @@ export async function requireProjectDomainPermissions(
   ]);
   if (dns || routes || certificates) {
     throw missingPermissions(zone.name, [
-      ...(dns ? (['DNS Edit'] as const) : []),
-      ...(routes ? (['Workers Routes Write'] as const) : []),
+      ...(dns ? (['DNS Write'] as const) : []),
+      ...(routes ? (['Workers Routes Edit'] as const) : []),
       ...(certificates ? (['SSL and Certificates Read'] as const) : []),
     ]);
   }
@@ -154,7 +154,7 @@ async function permitted<T>(
 }
 
 function listRecords(api: CloudflareApi, zone: ProjectDomainZone): Promise<Array<DnsRecord>> {
-  return permitted(zone.name, 'DNS Edit', () =>
+  return permitted(zone.name, 'DNS Write', () =>
     api.paginate<DnsRecord>(apiPath`/zones/${zone.id}/dns_records`, {
       perPage: 100,
       maxPages: 50,
@@ -341,12 +341,12 @@ async function createMissing(
   const api = platformCloudflareApi(env.CF_API_TOKEN, { requests });
   for (const { kind, name } of creates) {
     if (kind === 'route') {
-      await permitted(zone.name, 'Workers Routes Write', () => routes.create(name));
+      await permitted(zone.name, 'Workers Routes Edit', () => routes.create(name));
       continue;
     }
     const json = { ...RECORD_FIELDS, name, ttl: 1, comment: recordComment(env) };
     const changed = changedRecords.get(name);
-    await permitted(zone.name, 'DNS Edit', () =>
+    await permitted(zone.name, 'DNS Write', () =>
       changed
         ? api.request('PUT', apiPath`/zones/${zone.id}/dns_records/${changed}`, { json })
         : api.request('POST', apiPath`/zones/${zone.id}/dns_records`, { json }),
@@ -398,15 +398,13 @@ async function deleteTraffic(
 ): Promise<DeletedProjectDomainTraffic> {
   const api = platformCloudflareApi(env.CF_API_TOKEN, { requests });
   const routes = new RouterRoutes(env, zone.id, requests);
-  const patterns = await permitted(zone.name, 'Workers Routes Write', async () => {
+  const patterns = await permitted(zone.name, 'Workers Routes Edit', async () => {
     const existing = await routes.list();
     return routePatterns(zone.name).filter((pattern) => routes.goesToRouter(existing.get(pattern)));
   }).catch(emptyIfZoneIsMissing);
   let deletedRoutes = 0;
   for (const pattern of patterns) {
-    const deleted = await permitted(zone.name, 'Workers Routes Write', () =>
-      routes.delete(pattern),
-    );
+    const deleted = await permitted(zone.name, 'Workers Routes Edit', () => routes.delete(pattern));
     deletedRoutes += deleted ? 1 : 0;
   }
   const records = (await listRecords(api, zone).catch(emptyIfZoneIsMissing)).filter(
@@ -414,7 +412,7 @@ async function deleteTraffic(
       record.comment === recordComment(env) && recordHostnames(zone.name).includes(record.name),
   );
   for (const { id } of records) {
-    await permitted(zone.name, 'DNS Edit', () =>
+    await permitted(zone.name, 'DNS Write', () =>
       api.request('DELETE', apiPath`/zones/${zone.id}/dns_records/${id}`),
     ).catch(ignoreMissing);
   }
