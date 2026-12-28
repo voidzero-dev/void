@@ -1320,16 +1320,21 @@ describe('installed platform upgrade', () => {
       expect(state.cloudflared).not.toHaveBeenCalled();
     });
 
-    it('leaves Default-Deny to the installer when a service token is set', async () => {
-      setServiceToken('accepted-secret');
-      vi.stubGlobal(
-        'fetch',
-        async () =>
-          new Response('<script>var b={errorCode: 1050};</script>', {
+    /** Cloudflare returns its own errors as JSON to a request that asks for JSON. */
+    const defaultDeny = (init?: RequestInit) =>
+      new Headers(init?.headers).get('Accept')?.includes('application/json')
+        ? Response.json(
+            { status: 403, error_code: 1050, cloudflare_error: true },
+            { status: 403, headers: { Server: 'cloudflare' } },
+          )
+        : new Response('<script>var b={errorCode: 1050};</script>', {
             status: 403,
-            headers: { Server: 'cloudflare', 'Content-Type': 'text/html' },
-          }),
-      );
+            headers: { Server: 'cloudflare', 'Content-Type': 'text/html; charset=UTF-8' },
+          });
+
+    it('leaves Default-Deny to the health check when a service token is set', async () => {
+      setServiceToken('accepted-secret');
+      vi.stubGlobal('fetch', async (_input: string, init?: RequestInit) => defaultDeny(init));
 
       await maintain('upgrade');
 

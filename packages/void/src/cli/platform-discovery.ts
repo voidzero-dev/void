@@ -21,14 +21,18 @@ export class PlatformDisabledError extends Error {
   }
 }
 
-/** Redirects are not followed, so the Access credentials go to the origin of `url` only. */
+/**
+ * Redirects are not followed, so the Access credentials go to the origin of `url` only. Sends no
+ * `Accept: application/json`, because Cloudflare would then return its own errors as JSON, and
+ * `isAccessDefaultDeny()` reads the HTML page.
+ */
 function requestPublicEndpoint(
   url: string,
   accessHeaders: Record<string, string>,
   fetcher: typeof fetch,
 ): Promise<Response> {
   return fetcher(url, {
-    headers: { Accept: 'application/json', ...accessHeaders },
+    headers: accessHeaders,
     redirect: 'manual',
     signal: AbortSignal.timeout(15_000),
   });
@@ -36,7 +40,7 @@ function requestPublicEndpoint(
 
 /**
  * Whether Access rejected a request to a public endpoint. Access redirects to its login, or returns
- * 401 or 403 for a service token. The platform returns neither for its public endpoints.
+ * 401 or 403 for a service token. Something else, such as a firewall rule, can return 401 or 403 too.
  */
 async function isRejectedByAccess(
   response: Response,
@@ -46,7 +50,8 @@ async function isRejectedByAccess(
     isCloudflareAccessChallenge(response) ||
     (!!accessHeaders['CF-Access-Client-Id'] &&
       (response.status === 401 || response.status === 403) &&
-      // The installer handles Default-Deny. It blocks hostnames that have no Access application.
+      // Default-Deny blocks hostnames that have no Access application, so the token isn't the problem.
+      // The installer opens the hostnames that it adds. For the others the health check says what to do.
       !(await isAccessDefaultDeny(response)))
   );
 }
