@@ -177,7 +177,7 @@ const Nested = lazyWithRetry(() => import('./Nested.tsx'));`,
 const Lazy = lazy(() => import(\`../src/computed/\${name}.tsx\`));`),
     ...defaultLazyFiles('computed', `const Nested = lazy(() => import('./Nested.tsx'));`),
     // One factory that loads two modules. Their rules style the same element, and the first one
-    // takes longer to load.
+    // finishes loading after the second.
     'pages/several.tsx': lazyPage(`const Lazy = lazy(async () => {
   const [{ default: Outer }, { default: Nested }] = await Promise.all([
     import('../src/several/Outer.tsx'),
@@ -190,7 +190,7 @@ const Lazy = lazy(() => import(\`../src/computed/\${name}.tsx\`));`),
     'src/several/Outer.tsx': `import '../lazy.css';
 import './base.css';
 
-await new Promise((resolve) => setTimeout(resolve, 50));
+await import('./Nested.tsx');
 
 export default function Outer({ children, className }) {
   return <section className={className}><p className="lazy-marker">lazy content</p>{children}</section>;
