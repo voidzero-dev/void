@@ -19,6 +19,7 @@ afterAll(async () => {
 });
 
 type LintRun = {
+  root: string;
   /** `file: message` for each report, sorted. */
   reports: Array<string>;
   read: (file: string) => Promise<string>;
@@ -29,7 +30,7 @@ async function lint(
   name: string,
   rules: Record<string, string>,
   files: Record<string, string>,
-  { fix = false, config = '' } = {},
+  { args = [], config = '' }: { args?: Array<string>; config?: string } = {},
 ): Promise<LintRun> {
   const root = join(playground.root, `.tmp-lint-${name}`);
   const app = {
@@ -53,7 +54,7 @@ export default defineConfig({ lint: { jsPlugins: ['void/oxlint-plugin'], categor
       'lint',
       '--format',
       'json',
-      ...(fix ? ['--fix'] : []),
+      ...args,
     ],
     { cwd: root, encoding: 'utf8' },
   );
@@ -69,10 +70,139 @@ export default defineConfig({ lint: { jsPlugins: ['void/oxlint-plugin'], categor
     throw new Error(`vp lint found no files.\n${stdout}${stderr}`);
   }
   return {
+    root,
     reports: diagnostics.map(({ filename, message }) => `${filename}: ${message}`).sort(),
     read: async (file) => await readFile(join(root, file), 'utf8'),
   };
 }
+
+/** The type errors of an app, as `file: code`. */
+async function typecheck(root: string): Promise<Array<string>> {
+  await writeFile(
+    join(root, 'tsconfig.json'),
+    JSON.stringify({
+      compilerOptions: {
+        target: 'ES2022',
+        lib: ['ES2022', 'DOM'],
+        module: 'NodeNext',
+        moduleResolution: 'NodeNext',
+        // Files without imports are scripts, as in an app that Vite builds.
+        moduleDetection: 'legacy',
+        jsx: 'preserve',
+        strict: true,
+        noEmit: true,
+        skipLibCheck: true,
+        allowImportingTsExtensions: true,
+        types: ['void/env', join(workspaceRoot, 'node_modules/@types/node')],
+      },
+      include: ['src'],
+    }),
+  );
+  const { stdout } = await spawnAsync(
+    process.execPath,
+    [join(workspaceRoot, 'node_modules/tsrs/bin/tsrs'), '--project', root, '--pretty', 'false'],
+    { encoding: 'utf8', timeout: 60_000 },
+  );
+  return [...stdout.matchAll(/([\w-]+\.\w+)\(\d+,\d+\): error (TS\d+)/g)]
+    .map(([, file, code]) => `${file}: ${code}`)
+    .sort();
+}
+
+const useBucket = 'export const f = (bucket: R2Bucket) => bucket;\n';
+const bucketImport = "import type { R2Bucket } from 'void/cloudflare';\n";
+
+/** Each file as an app wrote it, and after `vp lint --fix`. */
+const fixes: Record<string, { before: string; after: string }> = {
+  'plain.ts': { before: useBucket, after: bucketImport + useBucket },
+  'imports.ts': {
+    before:
+      'import { x } from "./plain-value.ts";\n\nexport const f = (b: R2Bucket, c: ExecutionContext) => [b, c, x];\n',
+    after:
+      'import { x } from "./plain-value.ts";\nimport type { ExecutionContext, R2Bucket } from "void/cloudflare";\n\nexport const f = (b: R2Bucket, c: ExecutionContext) => [b, c, x];\n',
+  },
+  'existing.ts': {
+    before: `import type { KVNamespace } from 'void/cloudflare';\nexport type Kv = KVNamespace;\n${useBucket}`,
+    after: `import type { KVNamespace, R2Bucket } from 'void/cloudflare';\nexport type Kv = KVNamespace;\n${useBucket}`,
+  },
+  'directive.tsx': {
+    before: `'use client';\n\n// @ts-expect-error a number\nexport const n: number = 'x';\n${useBucket}`,
+    after: `'use client';\n${bucketImport}\n// @ts-expect-error a number\nexport const n: number = 'x';\n${useBucket}`,
+  },
+  // A comment for the next line stays above that line.
+  'expected-import.ts': {
+    before: `// @ts-expect-error untyped\nimport thing from './untyped.js';\nexport { thing };\n${useBucket}`,
+    after: `// @ts-expect-error untyped\nimport thing from './untyped.js';\n${bucketImport}export { thing };\n${useBucket}`,
+  },
+  'ignored-import.ts': {
+    before: `import { x } from './plain-value.ts';\n// @ts-ignore\nimport thing from './untyped.js';\n// @ts-expect-error a number\nexport const n: number = 'x';\nexport { thing, x };\n${useBucket}`,
+    after: `import { x } from './plain-value.ts';\n// @ts-ignore\nimport thing from './untyped.js';\n${bucketImport}// @ts-expect-error a number\nexport const n: number = 'x';\nexport { thing, x };\n${useBucket}`,
+  },
+  'expected-statement.ts': {
+    before: `// A comment about the number.\n// @ts-expect-error a number\nexport const n: number = 'x';\n${useBucket}`,
+    after: `${bucketImport}// A comment about the number.\n// @ts-expect-error a number\nexport const n: number = 'x';\n${useBucket}`,
+  },
+  'same-line.ts': {
+    before: `import { x } from './plain-value.ts'; // keep\nexport { x }; ${useBucket}`,
+    after: `import { x } from './plain-value.ts'; // keep\n${bucketImport}export { x }; ${useBucket}`,
+  },
+  'one-line.ts': {
+    before: `import { x } from './plain-value.ts'; export { x }; ${useBucket}`,
+    after: `import { x } from './plain-value.ts';\n${bucketImport.trimEnd()} export { x }; ${useBucket}`,
+  },
+  'open-comment.ts': {
+    before: `import { x } from './plain-value.ts'; /* two\nlines */ export { x };\n${useBucket}`,
+    after: `import { x } from './plain-value.ts';\n${bucketImport.trimEnd()} /* two\nlines */ export { x };\n${useBucket}`,
+  },
+  // A comment for the whole file stays on top.
+  'unchecked.ts': {
+    before: `// @ts-nocheck\n// @ts-expect-error a number\nexport const n: number = 'x';\nexport const m: number = 'x';\n${useBucket}`,
+    after: `// @ts-nocheck\n${bucketImport}// @ts-expect-error a number\nexport const n: number = 'x';\nexport const m: number = 'x';\n${useBucket}`,
+  },
+  'license.ts': {
+    before: `/** License */\n\n/** Returns the bucket. */\n${useBucket}`,
+    after: `/** License */\n\n${bucketImport}/** Returns the bucket. */\n${useBucket}`,
+  },
+  'reference.ts': {
+    before: `/// <reference types="node" />\n${useBucket}export const d = __dirname;\n`,
+    after: `/// <reference types="node" />\n${bucketImport}${useBucket}export const d = __dirname;\n`,
+  },
+  'shebang.ts': {
+    before: `#!/usr/bin/env node\n// @ts-expect-error a number\nexport const n: number = 'x';\n${useBucket}`,
+    after: `#!/usr/bin/env node\n${bucketImport}// @ts-expect-error a number\nexport const n: number = 'x';\n${useBucket}`,
+  },
+  'empty-export.ts': {
+    before: 'export {};\nconst f = (bucket: R2Bucket) => bucket;\nvoid f;\n',
+    after: `${bucketImport}export {};\nconst f = (bucket: R2Bucket) => bucket;\nvoid f;\n`,
+  },
+  'require.cts': {
+    before:
+      "// @ts-expect-error untyped\nimport thing = require('./untyped.js');\nconst f = (bucket: R2Bucket) => [bucket, thing];\nexport = f;\n",
+    after: `// @ts-expect-error untyped\nimport thing = require('./untyped.js');\n${bucketImport}const f = (bucket: R2Bucket) => [bucket, thing];\nexport = f;\n`,
+  },
+  'assignment.cts': {
+    before: 'const g = (bucket: R2Bucket) => bucket;\nexport = g;\n',
+    after: `${bucketImport}const g = (bucket: R2Bucket) => bucket;\nexport = g;\n`,
+  },
+  'windows.ts': {
+    before:
+      "import { x } from './plain-value.ts';\r\nexport const f = (b: R2Bucket) => [b, x];\r\n",
+    after: `import { x } from './plain-value.ts';\r\n${bucketImport.trimEnd()}\r\nexport const f = (b: R2Bucket) => [b, x];\r\n`,
+  },
+  // An import would make the types of these files local to them.
+  'script.ts': {
+    before: 'interface BucketHolder { bucket: R2Bucket; store: KVNamespace }\n',
+    after: 'interface BucketHolder { bucket: R2Bucket; store: KVNamespace }\n',
+  },
+  'script-alias.ts': {
+    before:
+      'import Settings = Intl.DateTimeFormat;\ninterface Alias { a: Settings; b: R2Bucket }\n',
+    after: 'import Settings = Intl.DateTimeFormat;\ninterface Alias { a: Settings; b: R2Bucket }\n',
+  },
+  'script-user.ts': {
+    before: 'export const h = (holder: BucketHolder, alias: Alias) => [holder, alias];\n',
+    after: 'export const h = (holder: BucketHolder, alias: Alias) => [holder, alias];\n',
+  },
+};
 
 describe('void/import-cloudflare-types', () => {
   const rules = { 'void/import-cloudflare-types': 'error' };
@@ -83,6 +213,8 @@ describe('void/import-cloudflare-types', () => {
       rules,
       {
         'src/missing.ts': 'export const f = (r2: R2Bucket, kv: KVNamespace) => [r2, kv];\n',
+        'src/globals.ts': 'export {};\ndeclare global {\n  interface RateLimit { mine: true }\n}\n',
+        'src/uses-globals.ts': 'export const f = (r: RateLimit) => r;\n',
         'src/drizzle.ts': 'export const f = (db: D1Database, r: D1Result) => [db, r];\n',
         'src/imported.ts':
           "import type { R2Bucket } from 'void/cloudflare';\nexport const f = (db: R2Bucket) => db;\n",
@@ -106,53 +238,122 @@ describe('void/import-cloudflare-types', () => {
       { config: "globals: { Container: 'readonly' }" },
     );
     expect(reports).toEqual([
-      "src/blocks.vue: Import Queue from 'void/cloudflare'.",
+      "src/blocks.vue: Import Queue from 'void/cloudflare', or from your own code if you mean your app's type.",
       "src/missing.ts: Import KVNamespace, R2Bucket from 'void/cloudflare'.",
     ]);
   });
 
-  it('adds the import where it belongs', async () => {
-    const { reports, read } = await lint(
+  it('fixes the missing types and adds no type error', async () => {
+    const values = {
+      'src/plain-value.ts': 'export const x = 1;\n',
+      'src/untyped.js': 'module.exports = 1;\n',
+    };
+    const files = Object.entries(fixes).map(([file, { before }]) => [`src/${file}`, before]);
+    const { root } = await lint('fix', rules, { ...Object.fromEntries(files), ...values });
+    const errorsBefore = await typecheck(root);
+    const { reports } = await lint(
       'fix',
       rules,
-      {
-        'src/plain.ts': 'export const f = (db: R2Bucket) => db;\n',
-        'src/imports.ts':
-          'import { x } from "./x";\nexport const f = (db: R2Bucket, c: ExecutionContext) => [db, c, x];\n',
-        'src/existing.ts':
-          "import type { Fetcher } from 'void/cloudflare';\nexport const f = (s: Fetcher, db: R2Bucket) => [s, db];\n",
-        'src/directive.tsx': "'use client';\n\nexport const f = (db: R2Bucket) => db;\n",
-        'src/page.vue':
-          '<script setup lang="ts">\nconst props = defineProps<{ db: R2Bucket }>();\n</script>\n<template><p>{{ props }}</p></template>\n',
-        'src/page.svelte':
-          '<script lang="ts">\nlet { db }: { db: R2Bucket } = $props();\n</script>\n<p>{db}</p>\n',
-        'src/script.d.ts': 'interface Env { DB: R2Bucket }\n',
-      },
-      { fix: true },
+      { ...Object.fromEntries(files), ...values },
+      { args: ['--fix'] },
     );
-    // An import would make the file's own globals local, so this one is only reported.
-    expect(reports).toEqual([
-      expect.stringMatching(/^src\/script\.d\.ts: .*import\('void\/cloudflare'\)\.R2Bucket/),
+    const written = await Promise.all(
+      Object.keys(fixes).map(async (file) => [
+        file,
+        await readFile(join(root, 'src', file), 'utf8'),
+      ]),
+    );
+    expect(Object.fromEntries(written)).toEqual(
+      Object.fromEntries(Object.entries(fixes).map(([file, { after }]) => [file, after])),
+    );
+    const changed = Object.keys(fixes).filter((file) => fixes[file]?.before !== fixes[file]?.after);
+    // Every file but the unchecked one had an error for its missing type, and only that one.
+    expect([...new Set(errorsBefore)]).toEqual(
+      [...changed.filter((file) => file !== 'unchecked.ts'), 'script-alias.ts', 'script.ts']
+        .map((file) => `${file}: TS2304`)
+        .sort(),
+    );
+    expect([...new Set(await typecheck(root))]).toEqual([
+      'script-alias.ts: TS2304',
+      'script.ts: TS2304',
     ]);
-    expect(await read('src/plain.ts')).toBe(
-      "import type { R2Bucket } from 'void/cloudflare';\nexport const f = (db: R2Bucket) => db;\n",
+    const local = "An import statement would make this file's own types local.";
+    expect(reports).toEqual([
+      `src/script-alias.ts: Write import('void/cloudflare').R2Bucket. ${local}`,
+      `src/script.ts: Write import('void/cloudflare').KVNamespace, and the same for R2Bucket. ${local}`,
+    ]);
+  });
+
+  it('adds the import once to a component', async () => {
+    const vue = (first: string, second: string) =>
+      `<script lang="ts">\n${first}</script>\n<script setup lang="ts">\n${second}</script>\n<template><p /></template>\n`;
+    const svelte = (first: string, second: string) =>
+      `<script module lang="ts">\n${first}</script>\n<script lang="ts">\n${second}</script>\n<p />\n`;
+    const first = 'export type First = R2Bucket;\n';
+    const second = '  const b: R2Bucket | undefined = undefined;\n  void b;\n';
+    const mention = '// R2Bucket is a type.\nexport const a = 1;\n';
+    const { reports, read } = await lint(
+      'components',
+      rules,
+      {
+        'src/two.vue': vue(first, second),
+        'src/two.svelte': svelte(first, second),
+        'src/second.vue': vue(mention, second),
+        'src/second.svelte': svelte(mention, second),
+        'src/imported.vue': vue(first, `  ${bucketImport}${second}`),
+        'src/astro.astro': `---\n${second}---\n<p />\n<script>\n${second}</script>\n`,
+      },
+      { args: ['--fix'] },
     );
-    expect(await read('src/imports.ts')).toMatch(
-      /^import type \{ ExecutionContext, R2Bucket \} from "void\/cloudflare";\nimport \{ x \} from "\.\/x";\n/,
+    expect(reports).toEqual([]);
+    expect(await read('src/two.vue')).toBe(vue(bucketImport + first, second));
+    expect(await read('src/two.svelte')).toBe(svelte(bucketImport + first, second));
+    expect(await read('src/second.vue')).toBe(vue(mention, `  ${bucketImport}${second}`));
+    expect(await read('src/second.svelte')).toBe(svelte(mention, `  ${bucketImport}${second}`));
+    expect(await read('src/imported.vue')).toBe(vue(first, `  ${bucketImport}${second}`));
+    // Each script of an Astro page is a module.
+    const fixed = `  ${bucketImport}${second}`;
+    expect(await read('src/astro.astro')).toBe(
+      `---\n${fixed}---\n<p />\n<script>\n${fixed}</script>\n`,
     );
-    expect(await read('src/existing.ts')).toMatch(
-      /^import type \{ Fetcher, R2Bucket \} from 'void\/cloudflare';\n/,
+  });
+
+  it("looks for global types only in the file's own package", async () => {
+    const { reports } = await lint('monorepo', rules, {
+      'packages/a/package.json': '{}',
+      'packages/a/worker-configuration.d.ts': 'interface R2Bucket { a: 1 }\n',
+      'packages/a/src/index.ts': useBucket,
+      'packages/b/package.json': '{}',
+      'packages/b/src/index.ts': useBucket,
+      'packages/b/src/globals.ts':
+        'export {};\ndeclare global {\n  interface KVNamespace { b: 1 }\n}\n',
+      'packages/b/src/uses-globals.ts': 'export const f = (kv: KVNamespace) => kv;\n',
+      'scripts/index.ts': useBucket,
+    });
+    expect(reports).toEqual([
+      "packages/b/src/index.ts: Import R2Bucket from 'void/cloudflare'.",
+      "scripts/index.ts: Import R2Bucket from 'void/cloudflare'.",
+    ]);
+  });
+
+  it("suggests a name that is common for an app's own types", async () => {
+    const files = {
+      'src/chat.ts': 'export const f = (m: Message, u: UserMessage, b: R2Bucket) => [m, u, b];\n',
+    };
+    const fixed = await lint('ambiguous', rules, files, { args: ['--fix'] });
+    expect(fixed.reports).toEqual([
+      "src/chat.ts: Import Message, UserMessage from 'void/cloudflare', or from your own code if you mean your app's type.",
+    ]);
+    const source = await fixed.read('src/chat.ts');
+    expect(source).toBe(bucketImport + files['src/chat.ts']);
+    const suggested = await lint(
+      'ambiguous',
+      rules,
+      { 'src/chat.ts': source },
+      { args: ['--fix-suggestions'] },
     );
-    expect(await read('src/directive.tsx')).toMatch(
-      /^'use client';\nimport type \{ R2Bucket \} from 'void\/cloudflare';\n/,
-    );
-    expect(await read('src/page.vue')).toContain(
-      '<script setup lang="ts">\nimport type { R2Bucket } from \'void/cloudflare\';\n',
-    );
-    expect(await read('src/page.svelte')).toContain(
-      '<script lang="ts">\nimport type { R2Bucket } from \'void/cloudflare\';\n',
-    );
-    expect(await read('src/script.d.ts')).toBe('interface Env { DB: R2Bucket }\n');
+    expect(suggested.reports).toEqual([]);
+    expect(await typecheck(suggested.root)).toEqual([]);
   });
 });
 

@@ -9,6 +9,11 @@ import { parseSync } from 'vite';
 // body still fits in a `new Response()`. An app without the browser's types gets Cloudflare's own.
 
 const TYPES_FILE = 'cloudflare.d.mts';
+/**
+ * The `default` types of `void/cloudflare` in `package.json`. TypeScript never loads those, but it
+ * finds the name `void/cloudflare` there for a type in this file, which it has to write into the
+ * declarations of an app. In another app, that name can stand for Cloudflare's global types.
+ */
 const OWN_TYPES_FILE = 'cloudflare-own.d.mts';
 const OWN_TYPES_MODULE = './cloudflare-own.mjs';
 const MODULES_FILE = 'cloudflare-modules.d.ts';
@@ -24,6 +29,8 @@ const GLOBAL_NAMESPACE = 'Cloudflare';
 const MERGED_INTERFACE = 'Disposable';
 const MODULES_NAMESPACE = 'CloudflareWorkersModule';
 const OWN_CLASS_PREFIX = 'Cloudflare_';
+const IGNORED_GLOBALS =
+  "// The app may have no global with the name in a line below @ts-ignore. The line then takes Void's type.";
 
 type SyntaxNode = { type: string; start: number; end: number; [key: string]: unknown };
 type Declared = { node: SyntaxNode; name: string; value: boolean; type: boolean };
@@ -180,7 +187,53 @@ type CloudflareTypes = {
   modules: string;
   /** The names to import: what only Cloudflare has. */
   names: ReadonlySet<string>;
+  /** The names of functions, and of objects with a method. */
+  callable: ReadonlySet<string>;
 };
+
+function isReference(node: SyntaxNode, names: ReadonlySet<string>): boolean {
+  return names.has(leftmostName(node.typeName ?? node.expression) ?? '');
+}
+
+function callableNames(declarations: Array<Declared>): ReadonlySet<string> {
+  const callable = new Set<string>();
+  for (const { name, node } of declarations) {
+    if (isSyntaxNode(node.typeAnnotation) && node.typeAnnotation.type === 'TSFunctionType') {
+      callable.add(name);
+    }
+  }
+  const functions = new Set(callable);
+  const isMethod = (member: SyntaxNode): boolean => {
+    if (member.type === 'TSPropertySignature' && isSyntaxNode(member.typeAnnotation)) {
+      const type = member.typeAnnotation.typeAnnotation as SyntaxNode;
+      return type.type === 'TSFunctionType' || isReference(type, functions);
+    }
+    return member.type === 'TSMethodSignature' || member.kind === 'method';
+  };
+  const isCallable = (type: SyntaxNode): boolean =>
+    type.type === 'TSIntersectionType'
+      ? (type.types as Array<SyntaxNode>).some(isCallable)
+      : type.type === 'TSTypeLiteral'
+        ? (type.members as Array<SyntaxNode>).some(isMethod)
+        : isReference(type, callable);
+  // Again until nothing changes, because a type can extend one that comes later.
+  for (let size = -1; size !== callable.size;) {
+    size = callable.size;
+    for (const { name, node } of declarations) {
+      const { typeAnnotation, body, superClass } = node;
+      const parents = (node.extends ?? []) as Array<SyntaxNode>;
+      if (
+        (isSyntaxNode(typeAnnotation) && isCallable(typeAnnotation)) ||
+        (isSyntaxNode(body) && (body.body as Array<SyntaxNode>).some(isMethod)) ||
+        parents.some(isCallable) ||
+        callable.has(leftmostName(superClass) ?? '')
+      ) {
+        callable.add(name);
+      }
+    }
+  }
+  return callable;
+}
 
 export function generateCloudflareTypes(
   importable: string,
@@ -281,7 +334,7 @@ export function generateCloudflareTypes(
     const own = types.get(name) ?? 0;
     const parameters = Array.from({ length: Math.max(taken, own) }, (_, index) => `T${index}`);
     return [
-      '// @ts-ignore An app may have no such global.',
+      '// @ts-ignore',
       `type ${name}${typeArguments(parameters.map((parameter) => `${parameter} = any`))} = typeof globalThis extends { ${name}: unknown } ? globalThis.${name}${typeArguments(parameters.slice(0, taken))} : ${OWN_CLASS_PREFIX}${name}${typeArguments(parameters.slice(0, own))};`,
     ].join('\n');
   });
@@ -291,8 +344,9 @@ export function generateCloudflareTypes(
 
   return {
     own: [
+      IGNORED_GLOBALS,
       source.trimEnd(),
-      '// @ts-ignore An app may have no such global.',
+      '// @ts-ignore',
       `type ${MERGED_INTERFACE} = SymbolConstructor extends { readonly dispose: unknown } ? globalThis.${MERGED_INTERFACE} : {};`,
       '// The classes that browsers have too.',
       ...aliases,
@@ -300,13 +354,14 @@ export function generateCloudflareTypes(
       '',
     ].join('\n'),
     types: [
+      IGNORED_GLOBALS,
       `/// <reference path="./${MODULES_FILE}" />`,
       // Types only: a class such as HTMLRewriter exists in the Workers runtime, not in this module.
       `import type * as Own from '${OWN_TYPES_MODULE}';`,
       `export { ${MODULES_NAMESPACE} } from '${OWN_TYPES_MODULE}';`,
       // A type that isn't there is `any`. Only Cloudflare has this one. Without the brackets, the
       // missing name would make the whole condition `any`.
-      '// @ts-ignore An app may have no such global.',
+      '// @ts-ignore',
       'type HasGlobals = [0] extends [1 & globalThis.FixedLengthStream] ? false : true;',
       ...globalAliases(aliased, importable),
       'declare global {',
@@ -323,6 +378,7 @@ export function generateCloudflareTypes(
     ].join('\n'),
     modules: moduleDeclarations(globals, new Set(types.keys()), namespaceMembers(statements)),
     names: new Set(exported.filter((name) => !all.has(name))),
+    callable: callableNames(declarations),
   };
 }
 
@@ -370,7 +426,7 @@ function globalAliases(
     output.push(
       `export type ${name}${declared.replaceAll(/\/\/[^\n]*|\s+/g, ' ')} = HasGlobals extends false ? ${own}`,
       // Only for this line, so that a mistake in the line above is still an error.
-      '// @ts-ignore An app may have no such global.',
+      '// @ts-ignore',
       `: ${missing} ? ${own} : ${global}${typeArguments(names)};`,
     );
   }
@@ -442,7 +498,13 @@ export function importCloudflareTypes(
   return `import type { ${used.join(', ')} } from '${path.startsWith('.') ? path : `./${path}`}';\n${source}`;
 }
 
-type CloudflareTypeFiles = CloudflareTypes & { reported: Array<string> };
+/**
+ * The names for `void/import-cloudflare-types`. Apps often have types of their own with a name of one
+ * word, such as `Message`, or for plain data, such as `UserMessage`. The rule doesn't import those
+ * unless you ask for it.
+ */
+type ReportedNames = { distinct: Array<string>; ambiguous: Array<string> };
+type CloudflareTypeFiles = CloudflareTypes & { reported: ReportedNames };
 
 function readCloudflareTypes(): CloudflareTypeFiles {
   const { resolve } = createRequire(import.meta.url);
@@ -469,7 +531,14 @@ function readCloudflareTypes(): CloudflareTypeFiles {
       !NODE_NAMES.has(name) &&
       !(name in DRIZZLE_GLOBALS),
   );
-  return { ...generated, reported };
+  const isDistinct = (name: string) => generated.callable.has(name) && !/^[A-Z][a-z]+$/.test(name);
+  return {
+    ...generated,
+    reported: {
+      distinct: reported.filter(isDistinct),
+      ambiguous: reported.filter((name) => !isDistinct(name)),
+    },
+  };
 }
 
 type CloudflareTypesPlugin = {

@@ -1,123 +1,47 @@
-import { globSync, readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
-import { join } from 'pathslash';
-import type { Context, ESTree, Fixer, Rule } from 'vite-plus/lint/plugins';
+import { readFileSync } from 'node:fs';
+import type { Context, ESTree, Rule } from 'vite-plus/lint/plugins';
+import { addTypeImport } from './add-type-import.ts';
+import { isGlobalInPackage, isHandledByOtherBlock, isModule } from './app-types.ts';
 
 const SOURCE = 'void/cloudflare';
 
 /** What the scope manager adds to a reference in TypeScript code. */
 type TypeReference = { identifier: ESTree.IdentifierReference; isTypeReference?: boolean };
 
-let cloudflareTypes: ReadonlySet<string> | undefined;
+/**
+ * `ambiguous` names are common for an app's own types, such as `Message`. If the app forgot to
+ * import its own, importing Cloudflare's would be wrong, so these are only suggested.
+ */
+type CloudflareTypeNames = Record<'distinct' | 'ambiguous', ReadonlySet<string>>;
 
-/** The build writes this list next to the types, so the two can't disagree. */
-function readCloudflareTypeNames(): ReadonlySet<string> {
-  cloudflareTypes ??= new Set(
-    JSON.parse(
+type MissingType = { name: string; node: ESTree.Node };
+
+function listNames(types: Array<MissingType>): string {
+  return types.map(({ name }) => name).join(', ');
+}
+
+let typeNames: CloudflareTypeNames | undefined;
+
+/** The build writes these lists next to the types, so they can't disagree. */
+function readCloudflareTypeNames(): CloudflareTypeNames {
+  if (!typeNames) {
+    const { distinct, ambiguous } = JSON.parse(
       readFileSync(new URL('../cloudflare-type-names.json', import.meta.url), 'utf8'),
-    ) as Array<string>,
-  );
-  return cloudflareTypes;
-}
-
-type AmbientFile = { path: string; source: string; names?: ReadonlySet<string> };
-const ambientFiles = new Map<string, Array<AmbientFile>>();
-
-function readAmbientFiles(root: string): Array<AmbientFile> {
-  let files = ambientFiles.get(root);
-  if (!files) {
-    // A pattern skips folders that start with a dot, and Nuxt declares its auto-imports in one.
-    files = globSync(['**/*.d.ts', '.*/**/*.d.ts'], {
-      cwd: root,
-      exclude: (path) => /(?:^|[/\\])(?:node_modules|dist|\.git|\.output|\.wrangler)$/.test(path),
-    }).map((path) => ({ path, source: readFileSync(join(root, path), 'utf8') }));
-    ambientFiles.set(root, files);
+    ) as Record<keyof CloudflareTypeNames, Array<string>>;
+    typeNames = { distinct: new Set(distinct), ambiguous: new Set(ambiguous) };
   }
-  return files;
-}
-
-/** The global names that a declaration file adds: all of a script's, or those in `declare global`. */
-function globalNames(file: AmbientFile): ReadonlySet<string> {
-  if (file.names) {
-    return file.names;
-  }
-  // Loaded only for a project that declares one of the names itself.
-  const { parseSync } = createRequire(import.meta.url)('vite') as typeof import('vite');
-  const names = new Set<string>();
-  const { body } = parseSync(file.path, file.source).program;
-  const isModule = body.some(({ type }) => /^(?:Import|Export)/.test(type));
-  const globals = isModule ? [] : [...body];
-  for (const statement of body) {
-    if (statement.type === 'TSModuleDeclaration' && statement.kind === 'global') {
-      globals.push(...(statement.body?.body ?? []));
-    }
-  }
-  for (const declaration of globals) {
-    if (declaration.type === 'ExportNamedDeclaration') {
-      // Nuxt writes `export type { Name } from` for the types that it imports automatically.
-      for (const { exported } of declaration.specifiers) {
-        names.add(exported.type === 'Literal' ? exported.value : exported.name);
-      }
-    } else if ('id' in declaration && declaration.id?.type === 'Identifier') {
-      names.add(declaration.id.name);
-    }
-  }
-  file.names = names;
-  return names;
-}
-
-/** Whether the app declares `name` as a global, for example with `wrangler types`. */
-function isAppGlobal(root: string, name: string): boolean {
-  return readAmbientFiles(root).some(
-    (file) => file.source.includes(name) && globalNames(file).has(name),
-  );
-}
-
-/** A component's script blocks are linted one at a time, and one can use the names of another. */
-function isDeclaredInComponent(filename: string, name: string): boolean {
-  if (!/\.(?:vue|svelte|astro)$/.test(filename)) {
-    return false;
-  }
-  const declaration = new RegExp(
-    String.raw`\b(?:interface|type|class|enum|import)\s+${name}\b|[{,]\s*(?:type\s+)?(?:\w+\s+as\s+)?${name}\s*[,}]`,
-  );
-  return declaration.test(readFileSync(filename, 'utf8'));
-}
-
-function addImport(program: ESTree.Program, names: Array<string>) {
-  return (fixer: Fixer) => {
-    const imports = program.body.filter((node) => node.type === 'ImportDeclaration');
-    const existing = imports.find(
-      (node) =>
-        node.source.value === SOURCE &&
-        node.specifiers.some((specifier) => specifier.type === 'ImportSpecifier'),
-    );
-    const last = existing?.specifiers.at(-1);
-    if (existing && last) {
-      const prefix = existing.importKind === 'type' ? '' : 'type ';
-      return fixer.insertTextAfter(last, names.map((name) => `, ${prefix}${name}`).join(''));
-    }
-    const quote = imports[0]?.source.raw?.startsWith('"') ? '"' : "'";
-    const statement = `import type { ${names.join(', ')} } from ${quote}${SOURCE}${quote};`;
-    if (imports[0]) {
-      return fixer.insertTextBefore(imports[0], `${statement}\n`);
-    }
-    // 'use client' has to stay the first statement.
-    const directive = program.body.filter((node) => 'directive' in node && node.directive).at(-1);
-    if (directive) {
-      return fixer.insertTextAfter(directive, `\n${statement}`);
-    }
-    return fixer.insertTextBefore(program.body[0] ?? program, `${statement}\n`);
-  };
+  return typeNames;
 }
 
 /** Reports a Cloudflare type that is used as if it were global, and imports it. */
 export const importCloudflareTypesRule: Rule = {
-  meta: { type: 'problem', fixable: 'code' },
+  meta: { type: 'problem', fixable: 'code', hasSuggestions: true },
   create(context: Context) {
     return {
       'Program:exit'(program: ESTree.Program) {
-        const { globalScope } = context.sourceCode.scopeManager;
+        const { sourceCode, filename } = context;
+        const { globalScope } = sourceCode.scopeManager;
+        const { distinct, ambiguous } = readCloudflareTypeNames();
         const declared = globalScope?.childScopes.find(({ type }) => type === 'module')?.set;
         const missing = new Map<string, ESTree.Node>();
         for (const { identifier, isTypeReference } of (globalScope?.through ??
@@ -126,29 +50,59 @@ export const importCloudflareTypesRule: Rule = {
           if (
             isTypeReference &&
             !missing.has(name) &&
-            readCloudflareTypeNames().has(name) &&
+            (distinct.has(name) || ambiguous.has(name)) &&
             !declared?.has(name) &&
-            !isDeclaredInComponent(context.filename, name) &&
-            !isAppGlobal(context.cwd, name)
+            !isHandledByOtherBlock(filename, sourceCode.text, name) &&
+            !isGlobalInPackage(filename, name)
           ) {
             missing.set(name, identifier);
           }
         }
-        const names = [...missing.keys()].sort();
-        const node = missing.get(names[0] ?? '');
-        if (!node) {
+        const found = [...missing]
+          .map(([name, node]) => ({ name, node }))
+          .sort((a, b) => a.name.localeCompare(b.name, 'en'));
+        const [first, ...others] = found;
+        if (!first) {
           return;
         }
-        // An import would turn a script's globals into the types of a module.
-        const isScript = !program.body.some(({ type }) => /^(?:Import|Export)/.test(type));
-        const isGlobalScript = isScript && /\.d\.[cm]?ts$/.test(context.filename);
-        context.report({
-          node,
-          message: isGlobalScript
-            ? `${names.join(', ')}: use import('${SOURCE}').${names[0]} here. An import statement would make this file's own types local to it.`
-            : `Import ${names.join(', ')} from '${SOURCE}'.`,
-          ...(isGlobalScript ? {} : { fix: addImport(program, names) }),
-        });
+        if (!/\.(?:vue|svelte|astro)$/.test(filename) && !isModule(program)) {
+          const also = others.length > 0 ? `, and the same for ${listNames(others)}` : '';
+          context.report({
+            node: first.node,
+            message: `Write import('${SOURCE}').${first.name}${also}. An import statement would make this file's own types local.`,
+          });
+          return;
+        }
+        const fixed = found.filter(({ name }) => distinct.has(name));
+        if (fixed[0]) {
+          context.report({
+            node: fixed[0].node,
+            message: `Import ${listNames(fixed)} from '${SOURCE}'.`,
+            fix: addTypeImport(
+              sourceCode,
+              SOURCE,
+              fixed.map(({ name }) => name),
+            ),
+          });
+        }
+        const suggested = found.filter(({ name }) => ambiguous.has(name));
+        if (suggested[0]) {
+          const message = `Import ${listNames(suggested)} from '${SOURCE}'`;
+          context.report({
+            node: suggested[0].node,
+            message: `${message}, or from your own code if you mean your app's type.`,
+            suggest: [
+              {
+                desc: `${message}.`,
+                fix: addTypeImport(
+                  sourceCode,
+                  SOURCE,
+                  suggested.map(({ name }) => name),
+                ),
+              },
+            ],
+          });
+        }
       },
     };
   },
