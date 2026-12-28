@@ -190,7 +190,7 @@ export function PlatformStatusPage({
             )}
           </SectionStack>
           <div className="void-platform-status-actions">
-            {shownVersion && <DailyVersionCheckSwitch daily={shownVersion.daily} />}
+            {shownVersion?.comparable && <DailyVersionCheckSwitch daily={shownVersion.daily} />}
             <Button
               type="button"
               onClick={() => setRefresh((value) => value + 1)}
@@ -363,7 +363,7 @@ export function PlatformStatusPage({
             </SectionStack>
           )}
         </StatusCard>
-        {shownVersion && <VersionCheckCard version={shownVersion} tz={tz} />}
+        {shownVersion?.comparable && <VersionCheckCard version={shownVersion} tz={tz} />}
       </PageStack>
     </Layout>
   );

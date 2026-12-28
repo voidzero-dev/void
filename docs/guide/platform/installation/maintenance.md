@@ -239,6 +239,7 @@ Run the command on the computer that has the platform's installation records. It
 - **The list covers every version in between.** It leaves out changes to features that your platform has turned off.
 - **A platform installed with `--runtime` gets two commands.** Both a rollback and your own build use `--runtime`, and the page can't tell which one yours is. After a rollback to a published version, run the plain command. A published version would replace your own build, so build the new version with your changes instead. Then run the new version's CLI with your build: `npx void@<version> platform upgrade <id> --runtime packages/platform/dist/runtime`, in the checkout where you built it. An older CLI may not know everything that the new runtime needs.
 - **Your own build may need a step first.** If the new version can't upgrade your platform's database directly, the page has no command. It says how to [make your build upgrade it](https://github.com/voidzero-dev/void/blob/main/platform/meta/development/runtime.md#upgrading-the-database).
+- **Your own build needs a version number.** Void can't compare a version such as `acme-main` with the releases on npm. The platform then sends no requests to npm, and **Platform status** says that it can't tell if a newer version is out.
 
 To check without waiting for the next day, open **Platform status** and select **Check now**. The page also shows when npm last answered. If npm doesn't answer, the platform keeps its last answer and asks again the next day.
 

@@ -810,6 +810,28 @@ it('names an operation of a newer release on an open status page', async () => {
   });
 }, 30_000);
 
+it('says when it can’t compare the version of an own build with npm', async () => {
+  env = { ...env, PLATFORM_VERSION: 'acme-main' };
+  await runCron();
+  await requestAdmin('/admin/status/check-version', '');
+  expect(npmRequests).toHaveLength(0);
+  const status = await readText('/admin/status');
+  expect(status).toContain(
+    'acme-main Void can’t tell if npm has a newer version, because acme-main isn’t a version number like 1.21.1.',
+  );
+  expect(status).not.toContain('Up to date');
+  expect(status).not.toContain('Check now');
+  expect(status).not.toContain('Look for new versions every day');
+  expect(await readText('/admin/')).not.toContain('is out');
+  expect((await requestAdmin('/admin/status/upgrade')).headers.get('Location')).toBe(
+    '/admin/status',
+  );
+  // A build that has a version number is compared, whatever follows the number.
+  env = { ...env, PLATFORM_VERSION: '1.21.1+acme.3' };
+  await runCron();
+  expect(await readText('/admin/status')).toContain('Void 1.22.0 is out');
+});
+
 /** The name of the control that has the focus. Runs in the browser. */
 const focused = () => {
   const control = document.activeElement as HTMLButtonElement | HTMLInputElement | null;

@@ -2,9 +2,9 @@ import type { PlatformInstallationManifest } from '@void/platform';
 import type { Context } from 'hono';
 import { getPlatformCapabilities } from '../capabilities.ts';
 import type { ApiEnv } from '../env.ts';
-import { compareVersions } from '../middleware/cli-version.ts';
 import {
   findDirectUpgrade,
+  isComparableVersion,
   isDailyVersionCheckOn,
   readLastVersionRequest,
   readVersionAnswer,
@@ -27,6 +27,8 @@ export type NewPlatformVersion = Readonly<{
 /** The version line and the npm card on the Platform status page. */
 export type PlatformVersionStatus = Readonly<{
   platformVersion: string;
+  /** Whether Void can compare the version with the releases on npm. */
+  comparable: boolean;
   upToDate: boolean;
   askedAt: string | null;
   answeredAt: string | null;
@@ -117,6 +119,7 @@ export async function loadPlatformVersionStatus(
   const answer = await readVersionAnswer(db, platformVersion);
   return {
     platformVersion,
+    comparable: isComparableVersion(platformVersion),
     upToDate:
       !!answer &&
       answer.releases.every((release) => !release.installable) &&
@@ -137,9 +140,7 @@ export async function loadPlatformUpgrade(context: AdminContext): Promise<Platfo
     context.env,
   );
   // An upgrade that skips versions brings the changes of each one.
-  const included = answer.releases.filter(
-    ({ version }) => (compareVersions(version, release.version) ?? 0) <= 0,
-  );
+  const included = answer.releases.slice(answer.releases.indexOf(release));
   const notes = (['new', 'fixed', 'afterwards'] as const).flatMap((kind) =>
     included.flatMap(({ notes: published, version }) =>
       (published?.[kind] ?? [])

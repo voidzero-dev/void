@@ -85,6 +85,11 @@ function isPrerelease(version: string): boolean {
   return version.split('+', 1)[0].includes('-');
 }
 
+/** An administrator's own build can have any version, such as `acme-main`. */
+export function isComparableVersion(platformVersion: string): boolean {
+  return compareVersions(platformVersion, platformVersion) !== null;
+}
+
 function isNewer(version: string, platformVersion: string): boolean {
   const order = compareVersions(version, platformVersion);
   // `compareVersions` ignores prerelease suffixes, and 1.22.0 follows 1.22.0-beta.1.
@@ -162,6 +167,9 @@ export async function readLastVersionRequest(
  * hourly job after it answered **Check now**.
  */
 export async function checkForNewVersion(db: DbOrTx, platformVersion: string): Promise<void> {
+  if (!isComparableVersion(platformVersion)) {
+    return;
+  }
   const askedAt = new Date().toISOString();
   await setPlatformSetting(db, REQUEST_SETTING, { platformVersion, askedAt });
   const releases = await fetchNewerReleases(platformVersion).catch((error: unknown) => {

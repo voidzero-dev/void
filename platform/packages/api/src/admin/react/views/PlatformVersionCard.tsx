@@ -8,15 +8,23 @@ import { formatDayAndTime } from './format.ts';
 
 export function PlatformVersionLine({ version }: { version: PlatformVersionStatus }) {
   return (
-    <div className="void-versions">
-      <strong>{version.platformVersion}</strong>
-      {version.upToDate && (
-        <Badge tone="success">
-          <Check aria-hidden="true" />
-          Up to date
-        </Badge>
+    <>
+      <div className="void-versions">
+        <strong>{version.platformVersion}</strong>
+        {version.upToDate && (
+          <Badge tone="success">
+            <Check aria-hidden="true" />
+            Up to date
+          </Badge>
+        )}
+      </div>
+      {!version.comparable && (
+        <p>
+          Void can’t tell if npm has a newer version, because {version.platformVersion} isn’t a
+          version number like 1.21.1.
+        </p>
       )}
-    </div>
+    </>
   );
 }
 
