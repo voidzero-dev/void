@@ -347,11 +347,14 @@ await deleteSandboxSnapshot(snapshotId);
 On a managed platform, snapshots belong to the project and the platform checks each one:
 
 - A project keeps 10 snapshots and 20 GB of them by default. Taking one more rejects with `SandboxLimitError` with the reason `snapshots`. See [Sandbox limits](./platform/administration/plans.md#sandbox-limits).
-- Idle snapshots count toward both limits, one per Sandbox. The snapshot an idle stop replaces doesn't count, and the platform deletes it. If the new one doesn't fit, the Sandbox keeps the previous one.
+- A snapshot taken after a restore stores only what changed, but counts with everything it's built on. What several snapshots still share counts once, and a snapshot never counts for more than the disk it was taken on. If other snapshots are built on it, deleting it frees only the data they don't use.
+- Idle snapshots count toward both limits, one per Sandbox. Each idle stop replaces the previous one, and the platform deletes that. Until then, the larger of the two counts toward the storage limit.
+- If a new idle snapshot doesn't fit, the Sandbox stops without it. The previous one is what comes back, without the changes since. The app isn't told, but its [log](#logs) says which limit was reached and what the project would use. Delete snapshots you don't need, or `destroy()` Sandboxes whose files you don't need.
+- A deleted snapshot can't be restored anymore. A Sandbox that already runs from it keeps working and can still save its files. This needs a deploy after the platform was upgraded.
 - A Sandbox can start only from its own project's snapshot. The platform rejects any other snapshot with `SandboxUnavailableError`.
 - Snapshots need an upgraded platform and a fresh deployment. Until then, snapshot calls and options reject with `SandboxUnavailableError`.
 
-On native Cloudflare deployments, a Worker has no API token, so `deleteSandboxSnapshot()` throws `SandboxUnavailableError`. Run `cf containers snapshots delete <id>` instead, or let the snapshot expire. For the same reason, a replaced or destroyed idle snapshot stays in your account until it expires. Deleting a snapshot doesn't take effect at once: in a test, Sandboxes could still start from one up to three minutes after it was gone from Cloudflare's list.
+On native Cloudflare deployments, a Worker has no API token, so `deleteSandboxSnapshot()` throws `SandboxUnavailableError`. Run `cf containers snapshots delete <id>` instead, or let the snapshot expire. Don't delete one that a running Sandbox started from: its next snapshot then fails, also with `snapshotOnIdle`, and the files changed since are lost. Cloudflare refuses to delete a snapshot that others are built on until those are gone. Without a token, a replaced or destroyed idle snapshot also stays in your account until it expires. Deleting a snapshot doesn't take effect at once: in a test, Sandboxes could still start from one up to three minutes after it was gone from Cloudflare's list.
 
 ### Downgrading to 1.21 {#downgrading-to-1-21}
 
