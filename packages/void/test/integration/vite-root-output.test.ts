@@ -37,15 +37,14 @@ const cases: Array<OutputCase> = [
   },
   {
     name: 'cloudflare-out-dir',
-    output: 'static',
     config: "build: { outDir: '../out' }",
     // `build.outDir` moves only the browser files of a Cloudflare build.
     server: 'client/dist/ssr',
     client: 'out/client',
   },
   {
-    name: 'cloudflare-ssr-out-dir',
-    config: "environments: { ssr: { build: { outDir: '../server' } } }",
+    name: 'cloudflare-worker-out-dir',
+    config: "environments: { void_worker: { build: { outDir: '../server' } } }",
     server: 'server',
     client: 'client/dist/client',
   },
@@ -204,13 +203,16 @@ describe("a build with Vite's root in a folder of the app", () => {
       return;
     }
 
+    // A test and a managed deploy read the output without the Vite config.
     const testApp = await createTestApp({ root: app });
     try {
       expect(await (await testApp.fetch('/api/version')).text()).toBe('second');
     } finally {
       await testApp.dispose();
     }
-    const { assets } = await prepareDeployArtifact(app);
-    expect(assets).toHaveProperty(['/robots.txt']);
+    if (!output) {
+      const { assets } = await prepareDeployArtifact(app);
+      expect(assets).toHaveProperty(['/robots.txt']);
+    }
   });
 });
