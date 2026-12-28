@@ -6,6 +6,10 @@ import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { deployToFakePlatform } from '../../../../../packages/void/test/helpers/deploy-to-fake-platform.ts';
 import { writeFileRoutingApp } from '../../../../../packages/void/test/helpers/file-routing.ts';
 import {
+  checkNoncePages,
+  noncePagesApp,
+} from '../../../../../packages/void/test/helpers/nonce-pages.ts';
+import {
   checkStoredPages,
   storedPagesApp,
 } from '../../../../../packages/void/test/helpers/stored-pages.ts';
@@ -84,4 +88,20 @@ describe('stored pages on a platform', () => {
     const older = await deployToFakePlatform(fixture.root, { filesFirst: true, skipBuild: true });
     expect(older.manifest).not.toHaveProperty('pageMiddleware');
   }, 60_000);
+});
+
+describe('stored pages and nonces on a platform', () => {
+  let fixture: IsolatedPlayground;
+  let deployed: DeployedApp;
+
+  beforeAll(async () => {
+    fixture = await writeFileRoutingApp('cloudflare', { ...noncePagesApp, cloudflare: undefined });
+    deployed = await startDeployedApp(fixture.root);
+  }, 180_000);
+  afterAll(async () => {
+    await deployed?.stop();
+    await fixture?.cleanup();
+  });
+
+  checkNoncePages(() => deployed);
 });

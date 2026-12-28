@@ -1,5 +1,5 @@
 import { STORED_PAGE_PATH, VoidHeader } from '@void/edge';
-import { readHeaderList } from '@void/isr/core';
+import { readHeaderList, usesCspNonce } from '@void/isr/core';
 import type { StoredPageStep } from '@void/isr/core';
 import type { Context } from 'hono';
 import { replaceContextMethod } from '../../pages/context-method.ts';
@@ -15,7 +15,7 @@ export type PageToAnswer = Readonly<{
   originalUrl: URL | null;
   /**
    * Whether a copy with these headers is of the page that answers, and not HTML with the nonce of
-   * another request, which the policy of this one doesn't allow.
+   * another request when this one already has a policy. `serveWithoutOldNonce` has the final say.
    */
   takesCopy: (copyHeaders: Headers) => boolean;
   render: () => Promise<RenderedPage>;
@@ -80,10 +80,14 @@ export async function answerFromPageStore(
   const askedPath = new URL(asked.url).pathname;
   // Without a policy, a nonce in the HTML does nothing.
   const hasNonce = requestNonce(c) !== undefined && c.get('csp') !== false;
-  const usesNonce = (headers: Headers) =>
-    hasNonce && headers.get('content-type')?.toLowerCase().startsWith('text/html') === true;
   // Reading `c.res` instead would create Hono's response early.
   const fromMiddleware = c.newResponse(null).headers;
+  // A copy leaves out the type that middleware gave it.
+  const usesNonce = (headers: Headers) =>
+    hasNonce &&
+    (headers.get('content-type') ?? fromMiddleware.get('content-type'))
+      ?.toLowerCase()
+      .startsWith('text/html') === true;
   let rendered: Response | undefined;
   const answer = await store({
     asked,
@@ -238,6 +242,26 @@ function withMiddlewareHeaders(copy: Response, fromMiddleware: Headers): Respons
   return new Response(copy.body, { status: copy.status, headers });
 }
 
+/**
+ * Serves a request that can get a stored page, whose HTML has the nonce of an earlier request. Middleware
+ * can add a policy until the end, so only the final response shows whether the browser would refuse that
+ * nonce. The request is served again then, without the store. Page data is JSON, which has no nonce.
+ */
+async function serveWithoutOldNonce(
+  request: Request,
+  serve: (request: Request) => Promise<Response>,
+  hasCopy: () => boolean,
+): Promise<{ sent: Response; isCopy: boolean }> {
+  const sent = await serve(request);
+  const isCopy = hasCopy();
+  const isJson = sent.headers.get('content-type')?.startsWith('application/json') === true;
+  if (!isCopy || isJson || !usesCspNonce(sent.headers)) {
+    return { sent, isCopy };
+  }
+  void sent.body?.cancel();
+  return { sent: await serve(new Request(request)), isCopy: false };
+}
+
 /** Serves a request whose page can be in this Worker's own cache. */
 export async function serveWithPageCache(
   request: Request,
@@ -261,6 +285,7 @@ export async function serveWithPageCache(
     return { page, sent };
   };
   let rendered: RenderedPage | undefined;
+  let hasCopy = false;
   let finish: Parameters<StoredPageStep['onSent']>[0] | undefined;
   const onSent: StoredPageStep['onSent'] = (act) => {
     finish = act;
@@ -270,11 +295,13 @@ export async function serveWithPageCache(
       rendered = await render();
       return rendered.response;
     };
-    return (
-      (await answer(asked, { takesCopy, originalUrl, onSent, refresh }, renderPage)) ?? renderPage()
-    );
+    const page =
+      (await answer(asked, { takesCopy, originalUrl, onSent, refresh }, renderPage)) ??
+      (await renderPage());
+    hasCopy ||= page !== rendered?.response;
+    return page;
   });
-  const sent = await serve(request);
+  const { sent } = await serveWithoutOldNonce(request, serve, () => hasCopy);
   return finish ? finish(sent, rendered?.copyHeaders ?? sent.headers) : sent;
 }
 
@@ -300,7 +327,8 @@ export async function serveForPlatform(
       isUsed = takesCopy(page.headers);
       return isUsed ? page : (await render()).response;
     });
-    return withHeader(await serve(asked), VoidHeader.StoredPage.name, isUsed ? 'used' : 'unused');
+    const { sent, isCopy } = await serveWithoutOldNonce(asked, serve, () => isUsed);
+    return withHeader(sent, VoidHeader.StoredPage.name, isCopy ? 'used' : 'unused');
   }
   if (!request.headers.has(VoidHeader.PageHeaders.name)) {
     return serve(request);
