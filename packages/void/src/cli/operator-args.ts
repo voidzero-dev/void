@@ -91,6 +91,7 @@ const OPERATOR_ROUTES = {
   'system materialize-durable-snapshots': 'POST /system/materialize-durable-snapshots',
   'system sandbox-drain': 'POST /system/sandbox-drain',
   'system rotate-proxy-tokens': 'POST /system/rotate-proxy-tokens',
+  'feature set': 'POST /features/:name',
   'custom-domains verified-zones': 'GET /custom-domains/verified-zones',
   'custom-domains verified-zones-set': 'POST /custom-domains/verified-zones',
   'custom-domains approve': 'POST /projects/:id/custom-domains/approve',
@@ -148,7 +149,8 @@ const SESSION_OPTIONS = new Set([
 
 /** Maps a parsed `void platform <group> <command>` to its operator API request. */
 export function toOperatorArgs(input: CliInput): OperatorArgs {
-  const [, group, action] = input.path;
+  // `feature` has no subcommands: it always sets one.
+  const [, group, action = 'set'] = input.path;
   const route = `${group} ${action}` as keyof typeof OPERATOR_ROUTES;
   const [method, path] = OPERATOR_ROUTES[route].split(' ');
   const args = input.args as Readonly<Record<string, string | undefined>>;

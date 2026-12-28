@@ -76,60 +76,18 @@ const installFeatureOptions = {
   },
 } as const satisfies Record<string, CliOption>;
 
-/** Optional platform features, as `upgrade` and `repair` turn them on for an installation. */
-const installedFeatureOptions = {
-  'custom-domains': {
-    type: 'boolean',
-    description: 'Turn on project custom domains; omission keeps the saved setting',
-  },
-  'security-audits': {
-    type: 'boolean',
-    description:
-      'Allow security audits (needs Containers and Workers AI); omission keeps the saved setting',
-  },
-  images: {
-    type: 'boolean',
-    description: 'Let projects bind Cloudflare Images; omission keeps the saved setting',
-  },
-  artifacts: {
-    type: 'boolean',
-    description:
-      'Give each project its own Cloudflare Artifacts namespace; omission keeps the saved setting',
-  },
-  'ai-search': {
-    type: 'boolean',
-    description:
-      'Let up to 100 projects bind Cloudflare AI Search, unmetered; omission keeps the saved setting',
-  },
-  'analytics-engine': {
-    type: 'boolean',
-    description:
-      'Let projects write to Analytics Engine datasets of their own; omission keeps the saved setting',
-  },
-  media: {
-    type: 'boolean',
-    description:
-      'Let projects bind Cloudflare Media Transformations; omission keeps the saved setting',
-  },
-  'web-search': {
-    type: 'boolean',
-    description:
-      'Let projects search the web through the platform AI Gateway; omission keeps the saved setting',
-  },
-  'dynamic-workers': {
-    type: 'boolean',
-    description: 'Let projects load code as Dynamic Workers; omission keeps the saved setting',
-  },
-  vectorize: {
-    type: 'boolean',
-    description: 'Give projects Vectorize indexes of their own; omission keeps the saved setting',
-  },
-  pipelines: {
-    type: 'boolean',
-    description:
-      'Let up to 20 projects send events to files in their own storage with Basin Pipelines; omission keeps the saved setting',
-  },
-} as const satisfies Record<string, CliOption>;
+type InstalledFeatureOption = Readonly<{ type: 'boolean'; description: string; hidden: true }>;
+
+/**
+ * The same flags on `upgrade` and `repair`, kept for scripts and for an upgrade from a platform
+ * without `void platform feature`. Omitting one keeps the saved setting.
+ */
+const installedFeatureOptions = Object.fromEntries(
+  Object.entries(installFeatureOptions).map(([name, option]) => [
+    name,
+    { ...option, hidden: true },
+  ]),
+) as Record<keyof typeof installFeatureOptions, InstalledFeatureOption>;
 
 /** What `upgrade` and `repair` share: a runtime, the dashboard origin and the features. */
 const reconcileOptions = {

@@ -1,0 +1,135 @@
+import { PLATFORM_FLAG_FEATURES, platformFeatureSlug } from '@void/platform';
+import type { PlatformFeatureWhenOff } from '@void/platform';
+import { confirm, isCancel } from './interactive-prompts.ts';
+import type { OperatorArgs } from './operator-args.ts';
+import { OperatorClientError } from './operator-client.ts';
+import type { OperatorClient } from './operator-client.ts';
+import { cleanLine, dim, formatCount, log, note, pc, printSuccess } from './output.ts';
+
+/** `POST /operator/v1/features/:name` with `dryRun`. */
+type FeaturePreview = Readonly<{
+  title: string;
+  /** The title is a plural, such as `Custom domains`. */
+  plural: boolean;
+  /** False when the feature already was on or off. */
+  changed: boolean;
+  cost: string;
+  permissions: ReadonlyArray<string>;
+  platform: Readonly<{ name: string; domain: string }>;
+  projects: ReadonlyArray<Readonly<{ slug: string }>>;
+  whenOff: PlatformFeatureWhenOff;
+}>;
+
+const WHEN_OFF: Readonly<Record<PlatformFeatureWhenOff['applies'], string>> = {
+  now: 'within about a minute',
+  'next-deploy': 'at the next deploy or rollback that uses it',
+  'new-domains': 'for domains that a project adds from now on',
+};
+
+/** Names at most five projects, so the box stays readable. */
+function projectList(projects: FeaturePreview['projects']): string {
+  const names = projects.slice(0, 5).map(({ slug }) => cleanLine(slug));
+  const more = projects.length - names.length;
+  return `${names.join(', ')}${more > 0 ? ` and ${more} more` : ''}`;
+}
+
+function printPreview(preview: FeaturePreview, on: boolean): void {
+  const { cost, permissions, platform, projects, whenOff } = preview;
+  const title = cleanLine(preview.title);
+  const rows: Array<[label: string, value: string]> = [
+    ['Platform', `${cleanLine(platform.name)} (${cleanLine(platform.domain)})`],
+  ];
+  if (on) {
+    if (permissions.length > 0) {
+      rows.push(['Token', pc.green(`can reach ${title}`)]);
+    }
+    rows.push(['Cost', cleanLine(cost)]);
+  } else {
+    if (projects.length > 0) {
+      rows.push([
+        'Used by',
+        `${formatCount(projects.length, 'project')}: ${projectList(projects)}`,
+      ]);
+    }
+    rows.push(['Applies', WHEN_OFF[whenOff.applies]], ['Effect', cleanLine(whenOff.effect)]);
+  }
+  note(
+    rows.map(([label, value]) => `${dim(label.padEnd(8))}  ${value}`).join('\n'),
+    pc.bold(`Turn ${on ? 'on' : 'off'} ${title}`),
+    { output: process.stderr },
+  );
+}
+
+/** A platform from before feature settings has no such route. */
+function platformTooOld(slug: string, on: boolean): OperatorClientError {
+  const flag = PLATFORM_FLAG_FEATURES.find(
+    ({ capability }) => platformFeatureSlug(capability) === slug,
+  )?.flag;
+  const upgrade =
+    on && flag
+      ? `Upgrade it with \`void platform upgrade ${flag.name}\`, which also turns the feature on.`
+      : 'Upgrade it with `void platform upgrade`, then try again.';
+  return new OperatorClientError(
+    `This platform is older than \`void platform feature\`. ${upgrade} Nothing changed.`,
+    'unsupported',
+  );
+}
+
+/** `void platform feature <name> <on|off>`. */
+export async function runFeatureCommand(client: OperatorClient, args: OperatorArgs): Promise<void> {
+  const { state } = args.body;
+  if (state !== 'on' && state !== 'off') {
+    throw new Error('platform: Usage: void platform feature <name> <on|off>.');
+  }
+  const on = state === 'on';
+  const slug = decodeURIComponent(args.path.slice('/features/'.length));
+  const send = (body: Record<string, unknown>) =>
+    client.request(args.path, { method: 'POST', body, timeoutMs: args.timeoutMs });
+
+  const response = await send({ state, dryRun: true }).catch((error: unknown) => {
+    throw error instanceof OperatorClientError && error.status === 404
+      ? platformTooOld(slug, on)
+      : error;
+  });
+  const preview = response as FeaturePreview;
+  const title = cleanLine(preview.title);
+  const titleIs = `${title} ${preview.plural ? 'are' : 'is'}`;
+  if (args.plan && args.json) {
+    console.log(JSON.stringify(response));
+    return;
+  }
+  if (preview.changed && !args.json) {
+    printPreview(preview, on);
+  }
+  if (args.plan) {
+    log.info(preview.changed ? 'Nothing changed.' : `${titleIs} already ${state}.`);
+    return;
+  }
+  if (preview.changed && !args.yes) {
+    const confirmed = await confirm({
+      message: `Turn ${preview.plural ? 'them' : 'it'} ${state}?`,
+      initialValue: on,
+      output: process.stderr,
+    });
+    if (isCancel(confirmed) || !confirmed) {
+      throw new OperatorClientError('Cancelled.', 'cancelled');
+    }
+  }
+  // Also when nothing changes, because it sends a setting again that didn't reach the Workers.
+  const result = await send({ state });
+  if (args.json) {
+    console.log(JSON.stringify(result));
+    return;
+  }
+  if (result.published !== true) {
+    log.warn(
+      `${titleIs} saved as ${state}, but Void couldn't tell the platform's Workers yet. It tries again within a few minutes. Running this command again also does.`,
+    );
+    return;
+  }
+  printSuccess(
+    result.changed === true
+      ? `${titleIs} ${state}. ${preview.plural ? 'They reach' : 'It reaches'} every location within about a minute.`
+      : `${titleIs} already ${state}.`,
+  );
+}

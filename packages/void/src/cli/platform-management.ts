@@ -8,6 +8,7 @@ import {
   PLATFORM_FEATURES,
   PLATFORM_R2_OWNERSHIP_MARKER_KEY,
   platformCustomDomainZone,
+  platformFeatureTokenChecks,
   recordInstallationResource,
   recordInstallationStep,
   setInstallationDesiredState,
@@ -553,7 +554,6 @@ export async function runInstalledPlatformCommand(
     // exactly the changes the original plan accepted.
     const planOptions = {
       includeEmailGateway: runtime.manifest.artifacts.emailGateway !== undefined,
-      enableSandbox: runtime.manifest.safetyProtocols.sandboxDrain >= 3,
       deploymentExecution: runtime.manifest.deploymentExecution === 1,
       allowRuntimeLogsChange: args.subcommand === 'upgrade',
       allowStorageLocationChange: args.subcommand === 'upgrade',
@@ -724,6 +724,7 @@ export async function runInstalledPlatformCommand(
       ...replacedLogin,
     });
     const runtimeTokenToPreflight = resolvePlatformRuntimeTokenToPreflight(plan, secrets, {
+      customDomainRoutes: platformCustomDomainZone(plan.deployment) !== null,
       enabling: enabledPlatformCapabilities(
         manifest.deployment.capabilities,
         plan.deployment.capabilities,
@@ -749,12 +750,8 @@ export async function runInstalledPlatformCommand(
         {
           accountId: manifest.account.id,
           applicationDomain: deployment.application.baseDomain,
-          aiSearch: plan.deployment.capabilities.aiSearch === true,
-          pipelines: plan.deployment.capabilities.pipelines === true,
-          vectorize: plan.deployment.capabilities.vectorize === true,
-          artifacts: plan.deployment.capabilities.artifacts === true,
+          capabilities: plan.deployment.capabilities,
           credential,
-          customDomains: plan.deployment.capabilities.customDomains,
           customDomainRoutes: platformCustomDomainZone(plan.deployment) !== null,
           ...(emailZoneId ? { emailZoneId } : {}),
           zoneId: plan.zone?.id ?? null,
@@ -1103,7 +1100,7 @@ export function assertPlatformRollbackCompatibility(
       'platform: The rollback target predates the email gateway and cannot safely replace this installation. Use a runtime with email protocol version 1.',
     );
   }
-  assertRollbackTargetSupportsDeployment(installation.deployment, target.manifest);
+  assertRollbackTargetSupportsDeployment(installation.deployment, target.manifest, source.manifest);
   if (!installation.runtime) {
     throw new Error(
       'platform: The installed runtime has no artifact provenance, so post-success rollback cannot identify its compatibility manifest.',
@@ -1214,7 +1211,10 @@ export function resolvePlatformRuntimeTokenToPreflight(
     ReturnType<typeof createPlatformInstallationSecrets>,
     'cloudflareApiToken' | 'workerSecretUpdates'
   >,
-  options: { enabling?: ReadonlyArray<PlatformCapabilityName> } = {},
+  options: {
+    customDomainRoutes?: boolean;
+    enabling?: ReadonlyArray<PlatformCapabilityName>;
+  } = {},
 ): string {
   const explicitUpdate = secrets.workerSecretUpdates?.CF_API_TOKEN;
   if (explicitUpdate) {
@@ -1224,13 +1224,17 @@ export function resolvePlatformRuntimeTokenToPreflight(
   // token, such as custom hostnames or Artifacts cleanup. Check it before the
   // installer can pause traffic.
   for (const name of options.enabling ?? []) {
-    const { label, runtimeTokenCheck } = PLATFORM_FEATURES[name];
-    if (!runtimeTokenCheck) {
+    const checks = platformFeatureTokenChecks(name, {
+      customDomainRoutes: options.customDomainRoutes === true,
+      installing: true,
+    });
+    if (checks.length === 0) {
       continue;
     }
     if (!secrets.cloudflareApiToken) {
+      const permissions = [...new Set(checks.map((check) => check.permission))].join(' and ');
       throw new Error(
-        `platform: Before enabling ${label}, set VOID_PLATFORM_RUNTIME_CLOUDFLARE_API_TOKEN to the platform runtime token with ${runtimeTokenCheck} so Void can check its access.`,
+        `platform: Before enabling ${PLATFORM_FEATURES[name].label}, set VOID_PLATFORM_RUNTIME_CLOUDFLARE_API_TOKEN to the platform runtime token with ${permissions} so Void can check its access.`,
       );
     }
     return secrets.cloudflareApiToken;

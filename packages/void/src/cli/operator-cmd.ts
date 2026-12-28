@@ -781,6 +781,10 @@ export async function runOperatorCommand(args: OperatorArgs): Promise<void> {
       confirm: confirmOperatorMutation,
     });
   }
+  if (args.group === 'feature') {
+    const { runFeatureCommand } = await import('./operator-feature.ts');
+    return runFeatureCommand(client, args);
+  }
   if (args.method === 'POST') {
     if (args.group === 'deployment' && args.action === 'migrate-assets') {
       return migrateDeploymentAssets(client, origin, args);

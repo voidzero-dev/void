@@ -23,7 +23,10 @@ export type SecurityIo = {
 const NOT_INSTALLED =
   'Security audits are not installed. Run: void platform upgrade --security-audits';
 
-/** The platform answers 501 `capability_unavailable` when the capability is off. */
+/**
+ * The platform answers 501 `capability_unavailable` when the capability is off. An older one
+ * doesn't say how to turn it on.
+ */
 async function guarded<T>(run: () => Promise<T>): Promise<T> {
   try {
     return await run();
@@ -31,7 +34,8 @@ async function guarded<T>(run: () => Promise<T>): Promise<T> {
     if (
       error instanceof OperatorClientError &&
       error.status === 501 &&
-      error.code === 'capability_unavailable'
+      error.code === 'capability_unavailable' &&
+      !error.message.includes('void platform feature')
     ) {
       throw new OperatorClientError(NOT_INSTALLED, error.code, error.status, error.details);
     }

@@ -163,6 +163,7 @@ export async function createPlatformInstallPlan(
     repairMissing?: boolean;
     allowUnverifiedAiGateway?: boolean;
     includeEmailGateway?: boolean;
+    /** Turns Sandboxes on for a new installation. An installed platform keeps its setting. */
     enableSandbox?: boolean;
     deploymentExecution?: boolean;
     /** upgrade only: a changed runtime logs setting is not drift. */
@@ -252,7 +253,7 @@ export async function createPlatformInstallPlan(
     options?.includeEmailGateway !== false && !!emailSharedZoneId && !!normalizedEmailSenderDomain;
   const capabilities = {
     ...existing?.deployment.capabilities,
-    ...(options?.enableSandbox ? { sandbox: true } : {}),
+    ...(options?.enableSandbox && !existing ? { sandbox: true } : {}),
     ...(input.authentication
       ? {
           githubOAuth: input.authentication.providers.includes('github'),

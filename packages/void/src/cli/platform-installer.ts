@@ -678,6 +678,7 @@ export async function installPlatform(
       apiUrl: state.plan.apiUrl,
       deployment: state.plan.deployment,
       deploymentExecution: runtime.deploymentExecution,
+      featureSettings: runtime.featureSettings === 1,
       healthProbeToken: createPlatformHealthProbeToken(state.manifest.ownershipNonce),
       securityScanScheduler: runtime.securityAudits === 1,
       installationId: state.manifest.id,

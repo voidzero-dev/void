@@ -24,6 +24,7 @@ import { ensurePlatformAccessToken, isCloudflareAccessChallenge } from './cf-acc
 import { CliCommandError } from './cli-command.ts';
 import type { CliLogger } from './log-file.ts';
 import { Buffer } from './node-buffer.ts';
+import { sanitizeTerminalText } from './output.ts';
 import { readPlatformDiscoveryResponse } from './platform-discovery.ts';
 import {
   formatPlatformApiError,
@@ -1078,7 +1079,14 @@ export class PlatformClient {
    * refuse the manifest only after the upload starts.
    */
   async requireCapability(capability: PlatformCapability, unavailable: string): Promise<void> {
-    if ((await this.capabilities())?.[capability] !== true) {
+    const capabilities = await this.capabilities();
+    if (capabilities?.[capability] !== true) {
+      // A platform with feature settings says who can turn the feature on.
+      const messages = capabilities?.offMessages as Partial<Record<string, string>> | undefined;
+      const off = messages?.[capability];
+      if (off) {
+        throw new Error(`deploy: ${sanitizeTerminalText(off)}`);
+      }
       throw new Error(nameInstallationToUpgrade(unavailable, await this.platformProbe()));
     }
   }

@@ -115,12 +115,23 @@ it('installs, upgrades, repairs, rolls back and uninstalls a platform with custo
   const router = cloudflare.workerNames().find((name) => name.endsWith('-dispatch'))!;
   const api = cloudflare.workerNames().find((name) => name.endsWith('-api'))!;
   const platformRoutes = cloudflare.routes();
-  const customDomains = () =>
-    (JSON.parse(String(cloudflare.variable(api, 'PLATFORM_CAPABILITIES'))) as Json).customDomains;
+  const capability = (name: string) =>
+    (JSON.parse(String(cloudflare.variable(api, 'PLATFORM_CAPABILITIES'))) as Json)[name];
+  const customDomains = () => capability('customDomains');
+  /** What `void platform feature <name> <on|off>` saves. */
+  const saveFeature = (name: string, on: boolean) =>
+    postgres.database!.query(
+      `UPDATE public.__void_platform_installation SET lifecycle_manifest =
+         jsonb_set(lifecycle_manifest, ARRAY['deployment', 'capabilities', $1], to_jsonb($2::boolean))`,
+      [name, on],
+    );
   expect(customDomains()).toBe(false);
+  expect(capability('sandbox')).toBe(true);
+  await saveFeature('sandbox', false);
 
   await run('upgrade', 'team', '--custom-domains', '--runtime', newer);
   expect(customDomains()).toBe(true);
+  expect(capability('sandbox')).toBe(false);
   expect(cloudflare.routes()).toEqual(platformRoutes);
 
   // The API creates this route when a project's domain is verified.
@@ -133,6 +144,7 @@ it('installs, upgrades, repairs, rolls back and uninstalls a platform with custo
   await run('rollback', 'team', '--runtime', older, '--from-runtime', newer);
   expect(cloudflare.variable(api, 'PLATFORM_VERSION')).toBe('1.0.0');
   expect(customDomains()).toBe(true);
+  expect(capability('sandbox')).toBe(false);
   expect(cloudflare.routes()).toEqual(withProjectRoute);
 
   await expect(run('repair', 'team', '--runtime', older)).rejects.toThrow(

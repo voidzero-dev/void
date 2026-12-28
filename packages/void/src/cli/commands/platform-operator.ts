@@ -69,6 +69,7 @@ type PlatformOperatorGroup =
   | 'signup'
   | 'invitation'
   | 'system'
+  | 'feature'
   | 'custom-domains'
   | 'email'
   | 'worker';
@@ -958,6 +959,20 @@ const operatorGroups: Record<PlatformOperatorGroup, CliCommand> = {
         run: runOperator,
       }),
     },
+  }),
+  feature: defineCommand({
+    description: 'Turn a platform feature on or off',
+    summary:
+      'Turn a platform feature, such as vectorize or custom-domains, on or off. The change reaches every location within about a minute, and nothing is deployed. `void platform status` lists the features.',
+    args: ['<name>', '<state>'],
+    usage: ['void platform feature <name> <on|off>'],
+    options: { ...OPERATOR_OPTIONS, ...OPERATOR_CHANGE_OPTIONS },
+    examples: [
+      ['void platform feature vectorize on', 'Let projects create Vectorize indexes'],
+      ['void platform feature images off --plan', 'Show which projects use Images'],
+    ],
+    prompt: { hint: OPERATOR_GROUP_HINT },
+    run: runOperator,
   }),
   'custom-domains': defineCommand({
     description: 'Administer platform custom-domains',

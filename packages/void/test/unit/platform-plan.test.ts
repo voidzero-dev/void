@@ -722,13 +722,13 @@ describe('platform installation planning', () => {
     );
   });
 
-  it('enables managed Sandbox for current installs and upgrades without adding a resource action', async () => {
+  it('turns Sandboxes on for an install, and keeps the setting of an installed platform', async () => {
     const legacy = legacyInstallation();
     expect(legacy.deployment.capabilities.sandbox).toBe(false);
     const upgraded = await createPlatformInstallPlan(client(), input, legacy, {
       enableSandbox: true,
     });
-    expect(upgraded.deployment.capabilities.sandbox).toBe(true);
+    expect(upgraded.deployment.capabilities.sandbox).toBe(false);
     expect(upgraded.actions.map((action) => action.key)).toEqual(
       expect.not.arrayContaining([expect.stringContaining('sandbox')]),
     );

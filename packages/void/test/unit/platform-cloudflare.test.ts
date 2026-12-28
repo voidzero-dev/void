@@ -770,7 +770,7 @@ describe('platform Cloudflare client', () => {
     await verifyPlatformRuntimeTokenPermissions(client, {
       accountId: 'account',
       applicationDomain: 'apps.example.com',
-      customDomains: false,
+      capabilities: {},
       zoneId: 'zone',
     });
 
@@ -801,7 +801,7 @@ describe('platform Cloudflare client', () => {
     await verifyPlatformRuntimeTokenPermissions(client, {
       accountId: 'account',
       applicationDomain: 'example.com',
-      customDomains: true,
+      capabilities: { customDomains: true },
       zoneId: 'zone',
     });
 
@@ -828,7 +828,7 @@ describe('platform Cloudflare client', () => {
         {
           accountId: 'account',
           applicationDomain: 'example.com',
-          customDomains: true,
+          capabilities: { customDomains: true },
           customDomainRoutes,
           zoneId: 'zone',
         },
@@ -859,8 +859,7 @@ describe('platform Cloudflare client', () => {
       await verifyPlatformRuntimeTokenPermissions(client, {
         accountId: 'account',
         applicationDomain: '',
-        artifacts,
-        customDomains: false,
+        capabilities: { artifacts },
         zoneId: null,
       });
       return requests;
@@ -877,8 +876,7 @@ describe('platform Cloudflare client', () => {
     const failure = await verifyPlatformRuntimeTokenPermissions(denied, {
       accountId: 'account',
       applicationDomain: '',
-      artifacts: true,
-      customDomains: false,
+      capabilities: { artifacts: true },
       zoneId: null,
     }).catch(String);
     expect(failure).toContain('Account → Artifacts → Write');
@@ -902,8 +900,7 @@ describe('platform Cloudflare client', () => {
       const failure = await verifyPlatformRuntimeTokenPermissions(client, {
         accountId: 'account',
         applicationDomain: '',
-        customDomains: false,
-        [feature]: enabled,
+        capabilities: { [feature]: enabled },
         zoneId: null,
       }).then(() => '', String);
       return { failure, asked: requests.some((request) => request.includes(path)) };
@@ -927,8 +924,7 @@ describe('platform Cloudflare client', () => {
       const failure = await verifyPlatformRuntimeTokenPermissions(client, {
         accountId: 'account',
         applicationDomain: '',
-        aiSearch,
-        customDomains: false,
+        capabilities: { aiSearch },
         zoneId: null,
       }).then(() => null, String);
       return { failure, asked: requests.some((path) => path.includes('/ai-search/')) };
@@ -959,7 +955,7 @@ describe('platform Cloudflare client', () => {
         verifyPlatformRuntimeTokenPermissions(client, {
           accountId: 'account',
           applicationDomain: '',
-          customDomains: false,
+          capabilities: {},
           zoneId: null,
         }),
       ).catch((error: unknown) => error);
@@ -993,7 +989,7 @@ describe('platform Cloudflare client', () => {
     const failure = verifyPlatformRuntimeTokenPermissions(client, {
       accountId: 'account',
       applicationDomain: '',
-      customDomains: false,
+      capabilities: {},
       zoneId: null,
     });
     await expect(failure).rejects.toThrow('does not establish that a permission is missing');
@@ -1026,7 +1022,7 @@ describe('platform Cloudflare client', () => {
       verifyPlatformRuntimeTokenPermissions(client, {
         accountId: 'account',
         applicationDomain: '',
-        customDomains: false,
+        capabilities: {},
         emailZoneId: 'mail-zone',
         zoneId: null,
       });
@@ -1037,7 +1033,7 @@ describe('platform Cloudflare client', () => {
       await verifyPlatformRuntimeTokenPermissions(client, {
         accountId: 'account',
         applicationDomain: 'apps.example.com',
-        customDomains: true,
+        capabilities: { customDomains: true },
         zoneId: 'zone',
       });
       expect(requests.filter((request) => /\/email\/|\/zones\/zone$/.test(request))).toEqual([]);
@@ -2355,7 +2351,7 @@ describe('naming the Cloudflare credential in errors', () => {
       accountId: 'account',
       applicationDomain: 'apps.example.com',
       credential: { role: 'runtime', source: 'environment' },
-      customDomains: true,
+      capabilities: { customDomains: true },
       zoneId: 'zone',
     }).then(expectedRejection, (error: unknown) => error);
     expect(paths).toEqual([
@@ -2382,7 +2378,7 @@ describe('naming the Cloudflare credential in errors', () => {
       accountId: 'account',
       applicationDomain: '',
       credential: { role: 'runtime', source: 'saved' },
-      customDomains: false,
+      capabilities: {},
       zoneId: null,
     }).then(expectedRejection, (error: unknown) => error);
     assert.instanceOf(error, Error);
@@ -2400,7 +2396,7 @@ describe('naming the Cloudflare credential in errors', () => {
       accountId: 'account',
       applicationDomain: '',
       credential: { role: 'runtime', source: 'saved' },
-      customDomains: false,
+      capabilities: {},
       emailZoneId: 'mail-zone',
       zoneId: null,
     } as const;
@@ -2437,7 +2433,7 @@ describe('naming the Cloudflare credential in errors', () => {
       accountId: 'account',
       applicationDomain: 'apps.example.com',
       credential: { role: 'runtime', source: 'saved' },
-      customDomains: true,
+      capabilities: { customDomains: true },
       zoneId: 'zone',
     }).then(expectedRejection, (error: unknown) => error);
     expect(error).not.toBeInstanceOf(PlatformRuntimeTokenEmailPermissionError);
@@ -2464,7 +2460,7 @@ describe('naming the Cloudflare credential in errors', () => {
         accountId: 'account',
         applicationDomain: 'apps.example.com',
         credential: { role: 'runtime', source: 'saved' },
-        customDomains: false,
+        capabilities: {},
         emailZoneId: 'mail-zone',
         zoneId: 'zone',
       }),
@@ -2522,7 +2518,7 @@ describe('naming the Cloudflare credential in errors', () => {
       accountId: 'account',
       applicationDomain: '',
       credential: { role: 'runtime', source: 'environment' },
-      customDomains: false,
+      capabilities: {},
       zoneId: null,
     }).then(expectedRejection, (error: unknown) => error);
     assert.instanceOf(error, Error);
