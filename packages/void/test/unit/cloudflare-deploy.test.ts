@@ -2523,8 +2523,7 @@ it.each([
   { appType: undefined, native: true },
   { appType: 'void', native: true },
   { appType: undefined, native: false },
-  { appType: 'void', native: true, viteRoot: 'client' },
-])('uploads the fresh vinext build (%j)', async ({ appType, native, viteRoot = '.' }) => {
+])('uploads the fresh vinext build (%j)', async ({ appType, native }) => {
   const config = { name: 'site', account_id: 'personal', compatibility_date: '2026-02-24' };
   const distEntry = 'export default { fetch: () => new Response("dist") };';
   const root = await makeProject({
@@ -2538,7 +2537,6 @@ it.each([
     'dist/client/index.html': 'asset',
     '.cloudflare/output/v1/config.json': 'stale output from the previous build',
   });
-  const nativeRoot = join(root, viteRoot);
   const [cloudflareDeployHelpers, cfVersionRunner] = await Promise.all([
     import('../../src/cli/deploy-cloudflare-helpers.ts'),
     import('../../src/cli/cloudflare-worker-upload.ts'),
@@ -2565,21 +2563,16 @@ it.each([
       if (!native) {
         return;
       }
-      recordBuildOutputDirs(root, {
-        serverDir: join(root, 'dist/ssr'),
-        clientDir: join(root, 'dist/client'),
-        viteRoot: nativeRoot,
-      });
-      await mkdir(getWorkerBundleDir(nativeRoot), { recursive: true });
+      await mkdir(getWorkerBundleDir(root), { recursive: true });
       await writeFile(
-        getRootConfigPath(nativeRoot),
+        getRootConfigPath(root),
         JSON.stringify({
           settings: { accountId: 'personal' },
           buildContext: { mode: 'production', isPreview: false },
         }),
       );
       await writeFile(
-        getWorkerConfigPath(nativeRoot),
+        getWorkerConfigPath(root),
         JSON.stringify({
           name: 'site',
           compatibilityDate: config.compatibility_date,
@@ -2590,12 +2583,12 @@ it.each([
           },
         }),
       );
-      await writeFile(join(getWorkerBundleDir(nativeRoot), 'index.js'), nativeEntry);
-      await writeFile(join(getWorkerBundleDir(nativeRoot), 'payload.txt'), 'x'.repeat(4096));
-      await mkdir(getWorkerAssetsDir(nativeRoot), { recursive: true });
-      await writeFile(join(getWorkerAssetsDir(nativeRoot), 'data.txt'), 'y'.repeat(8192));
-      await writeFile(join(getWorkerAssetsDir(nativeRoot), '.assetsignore'), 'skip.txt');
-      await writeFile(join(getWorkerAssetsDir(nativeRoot), 'skip.txt'), 'z'.repeat(4096));
+      await writeFile(join(getWorkerBundleDir(root), 'index.js'), nativeEntry);
+      await writeFile(join(getWorkerBundleDir(root), 'payload.txt'), 'x'.repeat(4096));
+      await mkdir(getWorkerAssetsDir(root), { recursive: true });
+      await writeFile(join(getWorkerAssetsDir(root), 'data.txt'), 'y'.repeat(8192));
+      await writeFile(join(getWorkerAssetsDir(root), '.assetsignore'), 'skip.txt');
+      await writeFile(join(getWorkerAssetsDir(root), 'skip.txt'), 'z'.repeat(4096));
     },
   });
   // What the first upload sends, read before the deploy disposes of the staged output.
@@ -2634,9 +2627,7 @@ it.each([
       entry: expect.stringContaining('/__void/ready'),
     });
     if (native) {
-      expect(await readFile(join(getWorkerBundleDir(nativeRoot), 'index.js'), 'utf8')).toBe(
-        nativeEntry,
-      );
+      expect(await readFile(join(getWorkerBundleDir(root), 'index.js'), 'utf8')).toBe(nativeEntry);
     }
   } finally {
     pinSecrets.mockRestore();
@@ -5412,6 +5403,39 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
     expect(trace).toContain('upload');
     expect(trace).not.toContain('provision');
     expect(wranglerArgs.filter(isUpload).at(-1)).toContain(toSlash(generatedStaticConfig(root)));
+  });
+
+  // The damaged record is from an earlier build. Only this build's record counts.
+  it('uploads a Vite SPA from the folder that its build recorded', async () => {
+    const root = await makeProject({
+      'package.json': JSON.stringify({ name: 'viteapp', dependencies: { vite: '6.0.0' } }),
+      'void.json': JSON.stringify({}),
+      'wrangler.jsonc': JSON.stringify({ account_id: 'acc123' }),
+      'index.html': '<!doctype html><div id="app"></div>',
+      'vite.config.ts':
+        "import { voidPlugin } from 'void'; export default { build: { outDir: 'out' }, plugins: [voidPlugin()] };",
+      'dist/client/index.html': '<h1>Built before</h1>',
+      '.void/build-output.json': '{"serverDir":',
+    });
+    const { deps, exitCalls } = harness({
+      runStaticBuild: async () => {
+        await mkdir(join(root, 'out/client'), { recursive: true });
+        await writeFile(join(root, 'out/client/index.html'), '<h1>Built now</h1>');
+        recordBuildOutputDirs(root, {
+          serverDir: join(root, 'dist/ssr'),
+          clientDir: join(root, 'out/client'),
+        });
+      },
+    });
+    await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
+
+    expect(exitCalls).toEqual([]);
+    const configPath = generatedStaticConfig(root);
+    const { assets } = JSON.parse(await readFile(configPath, 'utf8')) as {
+      assets: { directory: string };
+    };
+    const deployed = join(dirname(configPath), assets.directory, 'index.html');
+    expect(await readFile(deployed, 'utf8')).toBe('<h1>Built now</h1>');
   });
 
   it('scrubs stale managed markers from a native static build', async () => {

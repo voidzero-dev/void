@@ -176,7 +176,10 @@ export const FRAMEWORK_PRESETS: Record<
 
 export type StaticPreset = {
   buildCommand: string | null;
+  /** With `isVoidBuild`, where the files go by default. */
   outputDir: string;
+  /** The app builds with `voidPlugin()`, which records where it puts the files. */
+  isVoidBuild?: boolean;
   appType: 'spa' | 'static';
 };
 
@@ -304,7 +307,7 @@ export function detectPreset(
       if (hasLocalVite || buildCommand || viteConfig || existsSync(join(root, 'index.html'))) {
         return {
           buildCommand: buildCommand ?? resolveProjectCommand(root, 'vite build'),
-          outputDir: defaultViteClientDir(root, viteConfig),
+          ...defaultViteOutput(root, viteConfig),
           appType: 'spa',
         };
       }
@@ -321,7 +324,7 @@ export function detectPreset(
     return {
       appType: 'static',
       buildCommand: resolveProjectScriptCommand(root, 'build'),
-      outputDir: defaultViteClientDir(root),
+      ...defaultViteOutput(root),
     };
   }
   if (existsSync(join(root, 'dist/index.html'))) {
@@ -424,12 +427,13 @@ function resolveProjectScriptCommand(root: string, scriptName: string): string |
  * publishes the server files and leaves `/` without an `index.html`. A
  * project that installs `void` only for its CLI keeps Vite's plain `dist`.
  */
-export function defaultViteClientDir(
+export function defaultViteOutput(
   root: string,
   config: string | undefined = findViteConfig(root),
-): string {
-  const usesVoid = config && viteConfigImportsVoidPlugin(config, readFileSync(config, 'utf8'));
-  return resolve(root, usesVoid ? 'dist/client' : 'dist');
+): Pick<StaticPreset, 'outputDir' | 'isVoidBuild'> {
+  return config && viteConfigImportsVoidPlugin(config, readFileSync(config, 'utf8'))
+    ? { outputDir: resolve(root, 'dist/client'), isVoidBuild: true }
+    : { outputDir: resolve(root, 'dist') };
 }
 
 function hasViteDependency(pkg: Record<string, unknown>): boolean {

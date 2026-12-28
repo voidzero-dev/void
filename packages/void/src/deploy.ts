@@ -31,7 +31,7 @@ import {
 import { resolveManagedCloudflareSettings } from './cli/managed-cloudflare-support.ts';
 import { buildStaticManifest, collectAndHashAssets, collectWorkerFiles } from './cli/package.ts';
 import { detectPreset } from './cli/preset.ts';
-import { findStaticOutputProblem } from './cli/static-output.ts';
+import { findBuiltStaticOutput } from './cli/static-output.ts';
 import { resolveAppLiveBindingConfig } from './cli/wrangler.ts';
 import { readHashedAssetsPrefix } from './client-asset-manifest.ts';
 import { readConfig, isNodeTarget } from './config.ts';
@@ -153,15 +153,12 @@ export async function prepareDeployArtifact(
     }
   }
   if (preset) {
-    const outputProblem = findStaticOutputProblem(root, preset.outputDir);
-    if (outputProblem) {
-      throw new Error(outputProblem);
-    }
-    if (!existsSync(preset.outputDir)) {
+    const outputDir = findBuiltStaticOutput(root, preset);
+    if (!existsSync(outputDir)) {
       throw new Error('Static build output is missing. Run the app build first.');
     }
-    const rules = mergeAndLintRoutingRules(preset.outputDir, config.routing);
-    const { assetManifest, assetPaths } = await collectAndHashAssets(preset.outputDir);
+    const rules = mergeAndLintRoutingRules(outputDir, config.routing);
+    const { assetManifest, assetPaths } = await collectAndHashAssets(outputDir);
     if (!assetPaths.size) {
       throw new Error('Static build output is empty. Run the app build first.');
     }
@@ -169,7 +166,7 @@ export async function prepareDeployArtifact(
       appType: preset.appType,
       alwaysUseHttps: config.routing?.alwaysUseHttps,
       subdomains: config.routing?.subdomains,
-      hashedAssetsPrefix: readHashedAssetsPrefix(preset.outputDir),
+      hashedAssetsPrefix: readHashedAssetsPrefix(outputDir),
       notFound: config.routing?.notFound,
       sendsFilesFirst: options.filesFirst,
       ...rules,

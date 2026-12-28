@@ -1,5 +1,7 @@
 import { join } from 'pathslash';
 import { isPathInside, realPathThroughMissing } from '../path-inside.ts';
+import { readBuildOutputDirs } from './build-output-dir.ts';
+import type { StaticPreset } from './preset.ts';
 
 /**
  * Explain why a static output directory can't be deployed, or return null. Every static deploy,
@@ -37,4 +39,17 @@ export function findStaticOutputProblem(root: string, outputDir: string): string
     );
   }
   return null;
+}
+
+/**
+ * The folder to upload once the build is done. A Void app's Vite config can move it, so the folder
+ * that was checked before the build may be another one.
+ */
+export function findBuiltStaticOutput(root: string, preset: StaticPreset): string {
+  const outputDir = preset.isVoidBuild ? readBuildOutputDirs(root).clientDir : preset.outputDir;
+  const problem = findStaticOutputProblem(root, outputDir);
+  if (problem) {
+    throw new Error(problem);
+  }
+  return outputDir;
 }

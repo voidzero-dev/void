@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { toSlash } from 'pathslash';
@@ -138,20 +138,54 @@ describe('resolveBuildOutputDirs', () => {
     expect(resolveBuildOutputDirs(root, preset)).toEqual({
       serverDir: `${root}/${serverDir}`,
       clientDir: `${root}/${clientDir}`,
-      viteRoot: root,
     });
   });
 
   it('returns the folders that the last build recorded', async () => {
     // An older build left `dist/ssr`, which nothing may deploy.
     const root = await projectWith('dist/ssr', 'server');
-    const dirs = {
-      serverDir: `${root}/server`,
-      clientDir: `${root}/client/dist/client`,
-      viteRoot: `${root}/client`,
-    };
+    const dirs = { serverDir: `${root}/server`, clientDir: `${root}/out/client` };
     recordBuildOutputDirs(root, dirs);
     expect(resolveBuildOutputDirs(root)).toEqual(dirs);
+  });
+
+  it('stops when a default folder has a newer build than the recorded one', async () => {
+    const root = await projectWith('dist/ssr', 'dist/client', 'server', 'out/client');
+    const asset = join(root, 'dist/client/index.html');
+    await writeFile(asset, 'older');
+    await utimes(asset, 1, 1);
+    const dirs = { serverDir: `${root}/server`, clientDir: `${root}/out/client` };
+    recordBuildOutputDirs(root, dirs);
+    expect(resolveBuildOutputDirs(root)).toEqual(dirs);
+
+    // Built by a version of Void that writes no record.
+    const later = Date.now() / 1000 + 60;
+    await utimes(asset, later, later);
+    expect(() => resolveBuildOutputDirs(root)).toThrow(
+      /out\/client\/.*dist\/client\/, which is newer/,
+    );
+    await rm(join(root, '.void/build-output.json'));
+    expect(resolveBuildOutputDirs(root).clientDir).toBe(`${root}/dist/client`);
+  });
+
+  it('allows a recorded folder inside the default one', async () => {
+    const root = await projectWith('dist/ssr', 'dist/client/client');
+    const dirs = { serverDir: `${root}/dist/ssr`, clientDir: `${root}/dist/client/client` };
+    recordBuildOutputDirs(root, dirs);
+    // Prerendered pages are written after the record.
+    const page = join(dirs.clientDir, 'index.html');
+    await writeFile(page, 'page');
+    const later = Date.now() / 1000 + 60;
+    await utimes(page, later, later);
+    expect(resolveBuildOutputDirs(root)).toEqual(dirs);
+  });
+
+  it.each(['', '{"serverDir":"dist/s', '{}'])('names a damaged record: %j', async (record) => {
+    const root = await projectWith('dist/ssr', '.void');
+    await writeFile(join(root, '.void/build-output.json'), record);
+    expect(() => resolveBuildOutputDirs(root)).toThrow(
+      "Can't read .void/build-output.json, which says where the last build is. Build the app again.",
+    );
   });
 
   it.each([
@@ -344,6 +378,7 @@ describe('resolveStaticDeployPreset', () => {
       appType: 'spa',
       buildCommand: 'npm run build',
       outputDir: toSlash(join(root, 'dist/client')),
+      isVoidBuild: true,
     });
   });
   it('treats --dir as a static deploy override even in framework-shaped projects', async () => {

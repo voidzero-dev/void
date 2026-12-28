@@ -173,6 +173,7 @@ describe('detectPreset', () => {
     expect(detectPreset(root)).toEqual({
       buildCommand: 'vp build',
       outputDir: toSlash(resolve(root, 'dist/client')),
+      isVoidBuild: true,
       appType: 'spa',
     });
   });
@@ -491,6 +492,7 @@ describe('project Vite commands', () => {
       appType: 'spa',
       buildCommand: 'vp build',
       outputDir: toSlash(join(app, 'dist/client')),
+      isVoidBuild: true,
     });
   });
 
