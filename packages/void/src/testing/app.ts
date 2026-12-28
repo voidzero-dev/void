@@ -22,7 +22,6 @@ import { analyzeApplicationSync } from '../application-analysis.ts';
 import type { ApplicationAnalysis } from '../application-analysis.ts';
 import { resolveVoidAuthMigrationSchema } from '../auth/drizzle.ts';
 import { loadVoidAuthRuntime } from '../auth/node.ts';
-import { readBuildOutputDirs } from '../cli/build-output-dir.ts';
 import { detectPreset, hasBackendFiles, isStaticAppType } from '../cli/preset.ts';
 import { isNodeTarget, readConfig } from '../config.ts';
 import { bindLocalAiSearch, localAiSearchEntry, localAiSearchWorker } from '../local-ai-search.ts';
@@ -79,7 +78,7 @@ function unsupported(type: string): Error {
   );
 }
 
-function analyzeTestApp(root: string, viteRoot: string): ApplicationAnalysis {
+function analyzeTestApp(root: string): ApplicationAnalysis {
   const config = readConfig(root);
   if (config.target && isNodeTarget(config.target)) {
     throw unsupported(config.target);
@@ -94,7 +93,7 @@ function analyzeTestApp(root: string, viteRoot: string): ApplicationAnalysis {
   if (isStaticAppType(appType)) {
     throw unsupported('static');
   }
-  if (!existsSync(getRootConfigPath(viteRoot)) || !existsSync(getWorkerConfigPath(viteRoot))) {
+  if (!existsSync(getRootConfigPath(root)) || !existsSync(getWorkerConfigPath(root))) {
     // Pages can prerender into a Worker. An SSG dependency may only build the docs.
     if (!framework && !appType && !hasBackendFiles(root) && detectPreset(root)) {
       throw unsupported('static');
@@ -205,13 +204,12 @@ function callerWorker(appWorker: string, callers: Record<string, string | undefi
 /** Give the test server a private default Worker and an empty env directory. */
 async function prepareWorkers(
   app: ApplicationAnalysis,
-  viteRoot: string,
   projectDir: string,
   vars: NonNullable<TestAppOptions['vars']>,
   d1: string | undefined,
 ) {
   const { root } = app;
-  const worker = JSON.parse(readFileSync(getWorkerConfigPath(viteRoot), 'utf8')) as Pick<
+  const worker = JSON.parse(readFileSync(getWorkerConfigPath(root), 'utf8')) as Pick<
     CloudflareConfig['worker'],
     'env' | 'name'
   >;
@@ -319,8 +317,8 @@ async function prepareWorkers(
   );
 
   // readBuildOutput rejects symlinks anywhere under the version directory.
-  cpSync(getWorkerDir(viteRoot), getWorkerDir(projectDir), { recursive: true });
-  copyFileSync(getRootConfigPath(viteRoot), getRootConfigPath(projectDir));
+  cpSync(getWorkerDir(root), getWorkerDir(projectDir), { recursive: true });
+  copyFileSync(getRootConfigPath(root), getRootConfigPath(projectDir));
   writeFileSync(getWorkerConfigPath(projectDir), JSON.stringify(worker));
   return { workers, hyperdriveOverrides, workerVars, callers };
 }
@@ -328,8 +326,7 @@ async function prepareWorkers(
 /** Serve the default Worker from the app's most recent `vp build` with fresh local storage. */
 export async function createTestApp(options: TestAppOptions = {}): Promise<TestApp> {
   const root = resolve(options.root ?? process.cwd());
-  const { viteRoot } = readBuildOutputDirs(root);
-  const app = analyzeTestApp(root, viteRoot);
+  const app = analyzeTestApp(root);
   const vars = { ...options.vars };
   for (const [key, value] of Object.entries(vars)) {
     if (typeof value === 'number' && !Number.isFinite(value)) {
@@ -371,7 +368,6 @@ export async function createTestApp(options: TestAppOptions = {}): Promise<TestA
   try {
     const { workers, hyperdriveOverrides, workerVars, callers } = await prepareWorkers(
       app,
-      viteRoot,
       projectDir,
       vars,
       d1,

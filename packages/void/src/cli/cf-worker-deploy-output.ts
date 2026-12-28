@@ -3,7 +3,6 @@ import { isDeepStrictEqual } from 'node:util';
 import { getWorkerAssetsDir, readBuildOutput } from '@cloudflare/build-output-utils';
 import { dirname, join } from 'pathslash';
 import { deferContainerImages, toNativeCloudflareConfig } from '../plugin-cloudflare-config.ts';
-import { readBuildOutputDirs } from './build-output-dir.ts';
 import { stageContainerImages, stageNativeBuildOutput } from './cf-build-output.ts';
 import type { CfBuildOutput } from './cf-build-output.ts';
 import { codeUpdateStrategy, record } from './cf-config-migrate.ts';
@@ -34,7 +33,7 @@ export async function prepareNativeWorkerDeploy(
     raw.compatibility_flags = [...new Set(raw.compatibility_flags)];
   }
   const expected = toNativeCloudflareConfig(raw, root);
-  const built = await readBuildOutput(readBuildOutputDirs(root).viteRoot);
+  const built = await readBuildOutput(root);
   const worker = built.workers.default;
   if (raw.assets !== undefined && !(worker.assetsDir && statSync(worker.assetsDir).isDirectory())) {
     throw new Error('Cloudflare Build Output is missing its assets directory. Rebuild the app.');

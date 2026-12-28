@@ -6,7 +6,7 @@ import { appCallDevUrlVariable } from '@void/deploy-core';
 import type { SandboxInstanceType } from '@void/deploy-core';
 import { EVERY_PATH, matchHeaderPattern } from '@void/edge';
 import MagicString from 'magic-string';
-import { basename, dirname, join, relative, resolve } from 'pathslash';
+import { basename, dirname, join, relative } from 'pathslash';
 import pc from 'picocolors';
 import {
   createRunnableDevEnvironment,
@@ -1296,12 +1296,11 @@ export function routingPlugin(
     },
     config(userConfig, env) {
       previewing = env.isPreview === true;
-      const viteRoot = resolve(userConfig.root ?? root);
       clientBuildId = () => {
         const id = computePagesBuildId(
           root,
-          buildIdExcludes(viteRoot, userConfig),
-          clientBuildInputs(viteRoot, userConfig, env.mode),
+          buildIdExcludes(root, userConfig),
+          clientBuildInputs(root, userConfig, env.mode),
         );
         // Every environment has resolved its config by now. Ending the build keeps the
         // id out of the next build in this process.

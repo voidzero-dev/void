@@ -1,19 +1,15 @@
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative } from 'pathslash';
+import { isPathInside } from '../path-inside.ts';
 import { writeFileAtomic } from '../shared/atomic-write.ts';
 import type { FrameworkPreset } from './preset.ts';
 
-/**
- * Where a build put its files. Vite writes them below its own root, which can be a folder inside the
- * app, and only the build knows the resolved Vite config.
- */
+/** Where a build put its files. Only the build knows, because the Vite config can move them. */
 export type BuildOutputDirs = {
   /** The Worker or Node.js server. */
   serverDir: string;
   /** The files for the browser. */
   clientDir: string;
-  /** Vite's root, which has the `.cloudflare/output` of a Cloudflare build. */
-  viteRoot: string;
 };
 
 function recordPath(root: string): string {
@@ -29,29 +25,62 @@ export function recordBuildOutputDirs(root: string, dirs: BuildOutputDirs): void
     JSON.stringify({
       serverDir: relative(root, dirs.serverDir),
       clientDir: relative(root, dirs.clientDir),
-      viteRoot: relative(root, dirs.viteRoot),
     }),
   );
 }
 
-/** Where the last build put its files, or Vite's defaults when it left no record. */
-export function readBuildOutputDirs(root: string): BuildOutputDirs {
-  const path = recordPath(root);
-  if (existsSync(path)) {
-    const dirs = JSON.parse(readFileSync(path, 'utf8')) as BuildOutputDirs;
-    return {
-      serverDir: join(root, dirs.serverDir),
-      clientDir: join(root, dirs.clientDir),
-      viteRoot: join(root, dirs.viteRoot),
-    };
-  }
+/** Where a build puts its files when the Vite config doesn't move them. */
+function defaultBuildOutputDirs(root: string): BuildOutputDirs {
   const distDir = join(root, 'dist');
   const serverDirs = ['ssr', 'rsc', 'server'].map((name) => join(distDir, name));
   return {
     serverDir: serverDirs.find((dir) => existsSync(dir)) ?? serverDirs[0],
     clientDir: join(distDir, 'client'),
-    viteRoot: root,
   };
+}
+
+function hasFileNewerThan(directory: string, time: number): boolean {
+  return (
+    existsSync(directory) &&
+    readdirSync(directory, { recursive: true, withFileTypes: true }).some(
+      (entry) => entry.isFile() && statSync(join(entry.parentPath, entry.name)).mtimeMs > time,
+    )
+  );
+}
+
+/**
+ * Where the last build put its files, or Vite's defaults when it left no record. Read it after the
+ * build: a build replaces a record that is out of date or damaged.
+ */
+export function readBuildOutputDirs(root: string): BuildOutputDirs {
+  const path = recordPath(root);
+  const defaults = defaultBuildOutputDirs(root);
+  if (!existsSync(path)) {
+    return defaults;
+  }
+  let dirs: BuildOutputDirs;
+  try {
+    const { serverDir, clientDir } = JSON.parse(readFileSync(path, 'utf8')) as BuildOutputDirs;
+    dirs = { serverDir: join(root, serverDir), clientDir: join(root, clientDir) };
+  } catch (error) {
+    throw new Error(
+      `Can't read ${relative(root, path)}, which says where the last build is. Build the app again. ${(error as Error).message}`,
+      { cause: error },
+    );
+  }
+  // An older version of Void, or another tool, builds without writing a record.
+  const recordedAt = statSync(path).mtimeMs;
+  for (const name of ['serverDir', 'clientDir'] as const) {
+    // `build.outDir: 'dist/client'` puts the files in `dist/client/client/`.
+    const isMoved = !isPathInside(defaults[name], dirs[name]);
+    if (isMoved && hasFileNewerThan(defaults[name], recordedAt)) {
+      const [recorded, newer] = [dirs[name], defaults[name]].map((dir) => relative(root, dir));
+      throw new Error(
+        `Two folders have a build of this app: ${recorded}/, where ${relative(root, path)} says the last one is, and ${newer}/, which is newer. Build the app again. To use ${newer}/ without a build, delete ${relative(root, path)}.`,
+      );
+    }
+  }
+  return dirs;
 }
 
 /**
@@ -63,8 +92,8 @@ export function resolveBuildOutputDirs(
   fwPreset?: FrameworkPreset,
   buildCommand?: string,
 ): BuildOutputDirs {
-  const dirs = readBuildOutputDirs(root);
   if (!fwPreset) {
+    const dirs = readBuildOutputDirs(root);
     if (!existsSync(dirs.serverDir)) {
       throw new Error(
         `deploy: Worker output not found. Expected ${relative(root, dirs.serverDir)}/. Build the app first.`,
@@ -84,7 +113,6 @@ export function resolveBuildOutputDirs(
     }
   }
   return {
-    ...dirs,
     serverDir: join(root, fwPreset.workerDir),
     clientDir: join(root, topDir, 'client'),
   };

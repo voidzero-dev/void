@@ -5,7 +5,7 @@ import {
   readBuildOutput,
 } from '@cloudflare/build-output-utils';
 import type { CloudflareConfig } from '@cloudflare/vite-plugin';
-import { dirname, join, resolve } from 'pathslash';
+import { dirname, join } from 'pathslash';
 import type { Plugin } from 'vite';
 import {
   addLocalQueueProducers,
@@ -52,7 +52,7 @@ export function withLocalPreviewBindings(
     directory = mkdtempSync(join(parent, 'preview-'));
     process.once('exit', cleanup);
     try {
-      const output = dirname(getRootConfigPath(resolve(config.root ?? root)));
+      const output = dirname(getRootConfigPath(root));
       cpSync(output, dirname(getRootConfigPath(directory)), { recursive: true });
       await readBuildOutputCopy?.(directory);
       const d1Overrides = join(output, D1_PREVIEW_FILE);

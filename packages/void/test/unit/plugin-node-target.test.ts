@@ -110,7 +110,6 @@ describe('nodeTargetPlugin request bridge', () => {
 
     let middleware: Middleware | undefined;
     const server = {
-      config: { root, environments: { ssr: { build: { outDir: 'dist/ssr' } } } },
       middlewares: { use: (fn: Middleware) => (middleware = fn) },
     } as unknown as PreviewServer;
     await getHookHandler(servePlugin().configurePreviewServer).call({} as never, server);
@@ -137,7 +136,6 @@ describe('nodeTargetPlugin build', () => {
       const plugin = nodeTargetPlugin('node', { root, precompress }).find((p) => p.buildApp);
       const client = { config: { root, build: { outDir: 'dist/client' }, plugins: [] } };
       const builder = {
-        config: { root },
         environments: { ssr: { config: { root, build: { outDir: 'dist/ssr' } } }, client },
         build: async (environment: unknown) => {
           if (environment === client) {

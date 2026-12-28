@@ -22,7 +22,7 @@ describe('managed static prerender isolation', () => {
     const missing = '/path/that/must/not/be-read';
     const output = {
       name: CLOUDFLARE_OUTPUT_PLUGIN,
-      api: { outputDirs: () => ({ serverDir: missing, clientDir: missing, viteRoot: missing }) },
+      api: { outputDirs: () => ({ serverDir: missing, clientDir: missing }) },
     };
     await handler!.call({} as never, { config: { plugins: [output] } } as never);
   });

@@ -1,6 +1,8 @@
 import type { Plugin, PluginOption } from 'vite';
 import { PROJECT_ROOT_API } from './pages/adapter-plugins.ts';
 import { isPathInside, realPathThroughMissing } from './path-inside.ts';
+import { isVitestServer } from './plugin-dev-config.ts';
+import { detectFramework } from './plugin-inference.ts';
 
 type AdapterPlugin = Plugin<{ [PROJECT_ROOT_API]?: (root: string) => void } | undefined>;
 
@@ -16,9 +18,14 @@ async function flattenPlugins(option: PluginOption): Promise<Array<AdapterPlugin
 /**
  * Makes Vite and the page adapter use the `root` of `voidPlugin()`, which is a real path.
  *
- * Vite's own root can be a folder inside it, such as the `app/` folder of Nuxt.
+ * Vite's own root has to be the same folder. Frameworks with a build of their own can set it to a
+ * folder inside the app, such as the `app/` folder of Nuxt.
  */
 export function projectRootPlugin(root: string): Plugin {
+  const frameworkClass = detectFramework(root)?.class;
+  const frameworkOwnsBuild = frameworkClass === 'b' || frameworkClass === 'c';
+  const isAllowed = (viteRoot: string) =>
+    frameworkOwnsBuild ? isPathInside(root, viteRoot) : viteRoot === root;
   return {
     name: 'void:project-root',
     enforce: 'pre',
@@ -29,18 +36,19 @@ export function projectRootPlugin(root: string): Plugin {
           plugin.api?.[PROJECT_ROOT_API]?.(root);
         }
         // Vite keeps the drive letter and, with `preserveSymlinks`, the links of its root as typed.
-        // Leave a root outside the app as it is: Vitest resolves a relative one from the project's
-        // folder after this hook, and any other fails below.
+        // Leave another root as it is: Vitest resolves a relative one from the project's folder
+        // after this hook, and any other fails below.
         const viteRoot = realPathThroughMissing(config.root ?? root);
-        return isPathInside(root, viteRoot) ? { root: viteRoot } : undefined;
+        return isAllowed(viteRoot) ? { root: viteRoot } : undefined;
       },
     },
     configResolved(config) {
-      if (!isPathInside(root, realPathThroughMissing(config.root))) {
+      if (!isAllowed(realPathThroughMissing(config.root))) {
         throw new Error(
           `voidPlugin: "root" is ${root}, but Vite's root is ${config.root}. ` +
-            'Vite needs the same folder, or one inside it. Set it where Vite gets its root: ' +
-            'the `root` of the Vite config, the folder in the command, or the `root` beside `extends` in `test.projects`.',
+            (isVitestServer(config)
+              ? "Set the `root` of this test project to the app's folder. In `test.projects`, `root` goes beside `extends`."
+              : "Pass the app's folder to the command, or set an absolute `root` in the Vite config."),
         );
       }
     },

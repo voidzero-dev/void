@@ -626,7 +626,9 @@ function createProjectPlugins(root: string, options?: VoidPluginOptions): Array<
         assetRoutingPublicDir =
           userConfig.publicDir === false
             ? null
-            : resolve(userConfig.root ?? root, userConfig.publicDir ?? 'public');
+            : typeof userConfig.publicDir === 'string'
+              ? resolve(root, userConfig.publicDir)
+              : join(root, 'public');
         assetRouting = resolveConfiguredAssetRoutingPolicy();
         applyAssetRoutingPolicy(assetRouting);
       }

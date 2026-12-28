@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { dirname, isAbsolute, resolve } from 'pathslash';
+import { dirname, isAbsolute, join, resolve } from 'pathslash';
 import { loadEnv, mergeConfig, normalizePath } from 'vite';
 import type { Plugin, ResolvedConfig, Rolldown, UserConfig } from 'vite';
 import { convertRedirectsConfig, convertRewritesConfig, readConfig } from '../config.ts';
@@ -241,7 +241,7 @@ type CreatePagesPluginOptions = {
  * The files that are not app source: the build output of every environment, and
  * assets that never take part in a chunk hash.
  */
-export function buildIdExcludes(viteRoot: string, userConfig: UserConfig): Array<string> {
+export function buildIdExcludes(root: string, userConfig: UserConfig): Array<string> {
   const dirs = new Set<string>(['dist']);
   const add = (dir: unknown) => {
     if (typeof dir === 'string') {
@@ -253,7 +253,7 @@ export function buildIdExcludes(viteRoot: string, userConfig: UserConfig): Array
     add(environment?.build?.outDir);
   }
   add(userConfig.publicDir === undefined ? 'public' : userConfig.publicDir);
-  return [...dirs].map((dir) => resolve(viteRoot, dir));
+  return [...dirs].map((dir) => (isAbsolute(dir) ? dir : join(root, dir)));
 }
 
 /** Entries sorted by key, so the order they were written in does not change the id. */
@@ -267,7 +267,7 @@ export function sortedEntries(record: Record<string, unknown>): Array<[string, u
  * only here still emit different chunks, so the id has to cover them.
  */
 export function clientBuildInputs(
-  viteRoot: string,
+  root: string,
   userConfig: UserConfig,
   mode: string,
 ): PagesBuildInputs {
@@ -275,7 +275,11 @@ export function clientBuildInputs(
   // `false` skips the .env files, but shell values still reach the client.
   const env = loadEnv(
     mode,
-    envDir === false ? false : resolve(viteRoot, envDir ?? ''),
+    typeof envDir === 'string'
+      ? isAbsolute(envDir)
+        ? envDir
+        : join(root, envDir)
+      : (envDir ?? root),
     // Fixed-prefix VITE_ keys an env.ts declares reach the client whatever the prefix.
     [...new Set(['VITE_', ...[userConfig.envPrefix ?? []].flat()])],
   );
@@ -642,11 +646,10 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
         // One id per build for every environment: computePagesBuildId keeps the
         // first one until the build ends (the Worker bundle for ISR builds, buildApp
         // otherwise), whichever plugin instance asks.
-        const viteRoot = resolve(userConfig.root ?? root);
         const buildId = computePagesBuildId(
           root,
-          buildIdExcludes(viteRoot, userConfig),
-          clientBuildInputs(viteRoot, userConfig, env.mode),
+          buildIdExcludes(root, userConfig),
+          clientBuildInputs(root, userConfig, env.mode),
         );
         return {
           ...resolved,

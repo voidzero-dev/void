@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, realpath, rm, symlink } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { toSlash } from 'pathslash';
@@ -35,7 +35,7 @@ describe('voidPlugin root', () => {
 
   it("fails when Vite's root is another folder", async () => {
     await expect(resolveApp(workspace, [voidPlugin({ root: app })])).rejects.toThrow(
-      `"root" is ${app}, but Vite's root is ${workspace}. Vite needs the same folder, or one inside it.`,
+      `"root" is ${app}, but Vite's root is ${workspace}. Pass the app's folder to the command`,
     );
   });
 
@@ -44,10 +44,31 @@ describe('voidPlugin root', () => {
     expect(config.root).toBe(app);
   });
 
-  it('accepts a Vite root inside the folder', async () => {
+  it("fails when Vite's root is a folder of the app", async () => {
+    const inner = `${app}/client`;
+    await mkdir(inner);
+    await expect(resolveApp(inner, [voidPlugin({ root: app })])).rejects.toThrow(
+      `"root" is ${app}, but Vite's root is ${inner}.`,
+    );
+  });
+
+  // Nuxt starts Vite in its `srcDir`.
+  it("accepts a folder of the app as Vite's root when a framework sets it", async () => {
     const inner = `${app}/app`;
     await mkdir(inner);
+    await writeFile(join(app, 'package.json'), '{"dependencies":{"nuxt":"*"}}');
     const config = await resolveApp(inner, [voidPlugin({ root: app })]);
+    expect(config.root).toBe(inner);
+    await expect(resolveApp(workspace, [voidPlugin({ root: app })])).rejects.toThrow(
+      `but Vite's root is ${workspace}`,
+    );
+  });
+
+  it("leaves Vite's root alone without the option", async () => {
+    vi.mocked(process.cwd).mockReturnValue(app);
+    const inner = `${app}/client`;
+    await mkdir(inner);
+    const config = await resolveApp(inner, [voidPlugin()]);
     expect(config.root).toBe(inner);
   });
 

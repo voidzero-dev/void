@@ -18,10 +18,7 @@ import { resolveRemoteMode } from './shared/env.ts';
  * are complete. Other targets run once when the client bundle closes.
  */
 export function prerenderPlugin(root: string, config: VoidConfig): Plugin {
-  const run = async ({
-    serverDir,
-    clientDir,
-  }: Pick<BuildOutputDirs, 'serverDir' | 'clientDir'>) => {
+  const run = async ({ serverDir, clientDir }: BuildOutputDirs) => {
     if (config.output !== 'static') {
       return;
     }
@@ -68,9 +65,9 @@ export function prerenderPlugin(root: string, config: VoidConfig): Plugin {
     async closeBundle() {
       if (isNodeTarget(config.target) && this.environment?.name === 'client') {
         // The app finds its scripts in the build's list, which is written again with the pages.
-        const { environments, plugins, root: viteRoot } = this.environment.getTopLevelConfig();
-        const clientDir = resolve(viteRoot, environments.client.build.outDir);
-        const serverDir = resolve(viteRoot, environments.ssr.build.outDir);
+        const { environments, plugins } = this.environment.getTopLevelConfig();
+        const clientDir = resolve(root, environments.client.build.outDir);
+        const serverDir = resolve(root, environments.ssr.build.outDir);
         const routes = plugins.find(
           (plugin): plugin is Plugin<RoutingPluginApi> => plugin.name === 'void:routing',
         );

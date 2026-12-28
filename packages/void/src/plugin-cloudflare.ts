@@ -278,8 +278,6 @@ export function cloudflare(options: {
       }
     }
   }
-  /** Where Vite writes. Paths in the app's own settings are relative to `root` instead. */
-  let viteRoot = root;
   const outputDirectories = new Map<string, string>();
   const bridge: Plugin = {
     name: 'void:cloudflare-config',
@@ -367,7 +365,6 @@ export function cloudflare(options: {
     name: 'void:cloudflare-output-directories',
     enforce: 'post',
     config(userConfig, environment) {
-      viteRoot = resolve(userConfig.root ?? root);
       const environmentNames = [
         options.viteEnvironment.name ?? 'ssr',
         ...(options.viteEnvironment.childEnvironments ?? []),
@@ -376,7 +373,7 @@ export function cloudflare(options: {
         outputDirectories.set(
           name,
           resolve(
-            viteRoot,
+            root,
             userConfig.environments?.[name]?.build?.outDir ??
               join(userConfig.build?.outDir ?? 'dist', name),
           ),
@@ -392,7 +389,7 @@ export function cloudflare(options: {
       const clientBuild = userConfig.environments?.client?.build;
       if (
         source === outputDirectories.get('client') ||
-        existsSync(join(viteRoot, 'index.html')) ||
+        existsSync(join(root, 'index.html')) ||
         clientBuild?.rolldownOptions?.input ||
         clientBuild?.rollupOptions?.input ||
         userConfig.build?.rolldownOptions?.input ||
@@ -403,7 +400,7 @@ export function cloudflare(options: {
       if (environment.command === 'build') {
         // Never publish a previous Worker build or recursively copy client output.
         const input = realPathThroughMissing(source);
-        for (const out of [...outputDirectories.values(), join(viteRoot, '.cloudflare/output')]) {
+        for (const out of [...outputDirectories.values(), join(root, '.cloudflare/output')]) {
           const output = realPathThroughMissing(out);
           if (isPathInside(input, output) || isPathInside(output, input)) {
             throw new Error(
@@ -446,7 +443,7 @@ export function cloudflare(options: {
     if (!serverDir || !clientDir) {
       throw new Error('Void requires configured Worker and client output directories.');
     }
-    return { serverDir, clientDir, viteRoot };
+    return { serverDir, clientDir };
   }
   let finalizeAssets: (() => void) | undefined;
   const output: Plugin<CloudflareOutputApi> = {
@@ -461,7 +458,7 @@ export function cloudflare(options: {
         }
         // Frameworks such as React Router read the completed client manifest while
         // building their server, before the final Build Output hook runs.
-        const source = resolve(viteRoot, this.environment.config.build.outDir);
+        const source = resolve(root, this.environment.config.build.outDir);
         const destination = outputDirectories.get('client');
         if (destination && source !== destination && existsSync(source)) {
           mkdirSync(destination, { recursive: true });
@@ -475,12 +472,12 @@ export function cloudflare(options: {
         if (Object.values(native.worker?.env ?? {}).some((binding) => binding.type === 'assets')) {
           // API-only apps still expose ASSETS. Keep an empty asset service so
           // native preview can resolve that binding even without a client build.
-          mkdirSync(getWorkerAssetsDir(viteRoot), { recursive: true });
+          mkdirSync(getWorkerAssetsDir(root), { recursive: true });
         }
-        const built = await readBuildOutput(viteRoot);
+        const built = await readBuildOutput(root);
         if (previewIdsByWorker.size) {
           writeFileAtomic(
-            join(dirname(getRootConfigPath(viteRoot)), D1_PREVIEW_FILE),
+            join(dirname(getRootConfigPath(root)), D1_PREVIEW_FILE),
             JSON.stringify([...previewIdsByWorker]),
           );
         }
@@ -615,8 +612,8 @@ export function cloudflare(options: {
         }
         if ((native.containers?.length ?? 0) > (pluginNative.containers?.length ?? 0)) {
           writeFileAtomic(
-            join(dirname(getRootConfigPath(viteRoot)), 'void-containers.json'),
-            JSON.stringify({ workerDirectory: relative(viteRoot, destination) }),
+            join(dirname(getRootConfigPath(root)), 'void-containers.json'),
+            JSON.stringify({ workerDirectory: relative(root, destination) }),
           );
         }
         // Existing framework tooling still locates its built Worker through this pointer.
