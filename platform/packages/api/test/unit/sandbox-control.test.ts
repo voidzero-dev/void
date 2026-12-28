@@ -363,6 +363,8 @@ describe('private SandboxControl authority', () => {
       JSON.stringify(['project', 'deployment', 'instance']),
       'run',
       1,
+      // An older controller does not say what its container runs from, so the counter keeps what it has.
+      undefined,
     );
     row.owner.suspended_reason = 'admin';
     expect(await control.heartbeat(run)).toEqual({
