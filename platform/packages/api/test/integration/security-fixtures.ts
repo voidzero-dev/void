@@ -3,11 +3,17 @@
  * finding rows, a project with members, and the "security on" bindings.
  */
 import {
+  createPlatformDeploymentManifest,
+  createPlatformInstallationManifest,
+} from '@void/platform';
+import type { PlatformCapabilities } from '@void/platform';
+import {
   defaultSecurityPolicy,
   SECURITY_POLICY_SETTINGS_KEY,
 } from '@void/platform/security-policy';
 import type { SecurityPolicy } from '@void/platform/security-policy';
 import { eq, sql } from 'drizzle-orm';
+import { onTestFinished } from 'vite-plus/test';
 import { getPlatformCapabilities } from '../../src/capabilities.ts';
 import { getPlatformSetting, setPlatformSetting } from '../../src/platform-settings.ts';
 import {
@@ -31,6 +37,34 @@ export async function createInstallationTable(env: Db): Promise<void> {
   await env.db.execute(sql`CREATE TABLE __void_platform_installation (
     singleton boolean PRIMARY KEY, installation_id text NOT NULL,
     ownership_nonce text NOT NULL DEFAULT 'owner', lifecycle_manifest jsonb)`);
+}
+
+/** A platform as `void platform` installs it: its record in the database has its capabilities. */
+export async function installPlatformRecord(
+  env: Db,
+  id: string,
+  capabilities: Partial<PlatformCapabilities> = {},
+): Promise<void> {
+  const record = createPlatformInstallationManifest({
+    account: { id: 'account', name: 'Account' },
+    createdAt: '2026-10-05T00:00:00.000Z',
+    deployment: createPlatformDeploymentManifest({
+      application: { baseDomain: 'example.app', zoneName: 'example.app' },
+      capabilities,
+      displayName: 'Example',
+      installationSlug: 'example',
+    }),
+    id,
+    ownershipNonce: '0123456789abcdef0123456789abcdef',
+    platformVersion: '1.21.1',
+  });
+  await createInstallationTable(env);
+  onTestFinished(async () => {
+    await env.db.execute(sql`DROP TABLE __void_platform_installation`);
+  });
+  await env.db.execute(sql`
+    INSERT INTO __void_platform_installation (singleton, installation_id, lifecycle_manifest)
+    VALUES (true, ${id}, ${JSON.stringify({ ...record, status: 'installed', managedWorkflows: 1 })}::jsonb)`);
 }
 
 /** The bindings with the security audits capability on (plus any other flags). */

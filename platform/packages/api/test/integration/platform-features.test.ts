@@ -198,6 +198,25 @@ async function liveProject(slug: string, manifest: object) {
   return { project, deployment };
 }
 
+/** Deploys a static page through the API, as a user does. */
+async function deployPage(): Promise<void> {
+  const project = await createTestProject(env.db, userId, 'web');
+  const hash = 'a'.repeat(32);
+  const page = new TextEncoder().encode('<h1>Hello</h1>');
+  await stageUploadedAsset(env, project.id, hash, page);
+  const deployed = await fetchApi(`/projects/${project.id}/deploy`, userJwt, {
+    manifest: { version: 3, assetManifestVersion: 2, bindings: {}, type: 'static' },
+    assetManifest: {
+      '/index.html': { blake3: hash, md5: 'b'.repeat(32), size: page.byteLength },
+    },
+    source: 'manual',
+    commit: null,
+    preflight: null,
+  });
+  await deployed.text();
+  expect(await env.db.select().from(deployments)).toMatchObject([{ status: 'live' }]);
+}
+
 async function capabilities(): Promise<Record<string, unknown>> {
   otherIsolate();
   return (await fetchApi('/capabilities', userJwt)).json<Record<string, unknown>>();
@@ -775,24 +794,18 @@ it.each([
     await installed(cached);
     await saveRecord(installation(saved));
     await saveSecurityPolicy(env, { mode: 'all' });
-    const project = await createTestProject(env.db, userId, 'web');
-    const hash = 'a'.repeat(32);
-    const page = new TextEncoder().encode('<h1>Hello</h1>');
-    await stageUploadedAsset(env, project.id, hash, page);
-    const deployed = await fetchApi(`/projects/${project.id}/deploy`, userJwt, {
-      manifest: { version: 3, assetManifestVersion: 2, bindings: {}, type: 'static' },
-      assetManifest: {
-        '/index.html': { blake3: hash, md5: 'b'.repeat(32), size: page.byteLength },
-      },
-      source: 'manual',
-      commit: null,
-      preflight: null,
-    });
-    await deployed.text();
-    expect(await env.db.select().from(deployments)).toMatchObject([{ status: 'live' }]);
+    await deployPage();
     expect(await env.db.select().from(securityScans)).toHaveLength(scans);
   },
 );
+
+it('scans a deploy when a newer CLI saved a record that this version cannot read in full', async () => {
+  await installed({ sandbox: true, securityAudits: true });
+  await saveRecord({ ...(await savedRecord()), schemaVersion: 99 });
+  await saveSecurityPolicy(env, { mode: 'all' });
+  await deployPage();
+  expect(await env.db.select().from(securityScans)).toHaveLength(1);
+});
 
 it("keeps a plan's Images limit when this isolate doesn't have Images on yet", async () => {
   await installed({});

@@ -1,5 +1,5 @@
 import { isRecord } from '@void/deploy-core';
-import { parsePlatformInstallationManifest } from '@void/platform';
+import { parsePlatformInstallationManifest, readPlatformCapabilities } from '@void/platform';
 import type {
   PlatformCapabilities,
   PlatformCapabilityName,
@@ -39,17 +39,26 @@ type InstallationRecordEnv = Pick<
  * The capabilities with the feature settings in the record. The `env` of a request can be a minute
  * old, so a change that depends on a setting reads it here, in its transaction. Void Cloud has no
  * record.
+ *
+ * It reads only the capabilities, as `withFeatureSettings` does. During an upgrade and after a
+ * rollback, the record can be one that a newer CLI saved and that this version can't parse.
  */
 export async function readCapabilitiesInRecord(
   db: DbOrTx,
   env: InstallationRecordEnv,
 ): Promise<PlatformCapabilities> {
   const deployed = getPlatformCapabilities(env);
-  const record = env.PLATFORM_INSTALLATION_ID
-    ? await readInstallationRecord(db, env.PLATFORM_INSTALLATION_ID)
-    : null;
-  return record
-    ? capabilitiesWithSettings(deployed, record.manifest.deployment.capabilities)
+  if (!env.PLATFORM_INSTALLATION_ID) {
+    return deployed;
+  }
+  const rows = await db.execute<{ capabilities: unknown }>(sql`
+    SELECT lifecycle_manifest #> '{deployment,capabilities}' AS capabilities
+    FROM public.__void_platform_installation
+    WHERE singleton = true AND installation_id = ${env.PLATFORM_INSTALLATION_ID}
+  `);
+  const saved = rows.rows[0]?.capabilities;
+  return isRecord(saved)
+    ? capabilitiesWithSettings(deployed, readPlatformCapabilities(saved, 'capabilities'))
     : deployed;
 }
 
