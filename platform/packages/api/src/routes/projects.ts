@@ -157,7 +157,11 @@ import {
 } from '../zero-trust/routing.ts';
 import { publicProjectZeroTrustState } from '../zero-trust/state.ts';
 import { rollbackCfDestination } from './email.ts';
-import { projectDeleting, requireProjectRouteCapability } from './project-access.ts';
+import {
+  lockProjectForChange,
+  projectDeleting,
+  requireProjectRouteCapability,
+} from './project-access.ts';
 import { getRequestsDataset, queryAnalyticsEngine, queryProjectRequestOverview } from './usage.ts';
 
 /**
@@ -3008,13 +3012,7 @@ const app = new Hono<ApiEnv>()
     );
     try {
       const lockedResponse = await context.get('db').transaction(async (tx) => {
-        await tx.execute(drizzleSql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
-        const lockedAccess = await requireProjectRouteCapability(
-          context,
-          projectId,
-          'configure',
-          tx,
-        );
+        const lockedAccess = await lockProjectForChange(context, 'configure', tx);
         if (lockedAccess instanceof Response) {
           return lockedAccess;
         }
