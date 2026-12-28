@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createServer } from 'vite';
 import type { PluginOption } from 'vite';
-import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vite-plus/test';
 import { pathExists } from '../../../../test/path-exists.ts';
 import { getMiniflareDatabasePath } from '../../src/migrations/runner.ts';
 import { migrationPlugin } from '../../src/plugin-migration.ts';
@@ -114,6 +114,30 @@ describe('migrationPlugin persistence roots', () => {
 
     const dbPath = getMiniflareDatabasePath(join(root, '.void'), 'local');
     expect(await pathExists(dbPath)).toBe(true);
+  });
+
+  it("suggests the app's rebuild command when the data is outside the app", async () => {
+    const root = await createProjectRoot();
+    await writeFile(
+      join(root, 'package.json'),
+      JSON.stringify({ devDependencies: { 'vite-plus': '^1.0.0' } }),
+    );
+    const persistRoot = await mkdtemp(join(tmpdir(), 'void-persist-'));
+    roots.push(persistRoot);
+    vi.doMock('better-sqlite3', () => ({
+      default: class {
+        constructor() {
+          throw new Error('Could not locate the bindings file.');
+        }
+      },
+    }));
+    onTestFinished(() => vi.doUnmock('better-sqlite3'));
+    const logged = vi.spyOn(console, 'log').mockImplementation(() => {});
+    onTestFinished(() => logged.mockRestore());
+
+    await runConfigureServer(migrationPlugin(root, 'sqlite', 'local', persistRoot));
+
+    expect(logged.mock.calls.flat().join(' ')).toContain('run `vp rebuild`');
   });
 
   it('supports custom persist root for framework mode', async () => {

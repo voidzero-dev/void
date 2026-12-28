@@ -49,7 +49,7 @@ function projectUsesVitePlus(startDir: string): boolean {
   return nearest ? hasPackageDependency(nearest.packageJson, 'vite-plus') : false;
 }
 
-export function toBetterSqlite3Error(error: unknown, directory: string): Error {
+export function toBetterSqlite3Error(error: unknown, root: string): Error {
   const message = error instanceof Error ? error.message : String(error);
   const isMissingBinding = message.includes('Could not locate the bindings file');
   const isNodeVersionMismatch =
@@ -60,7 +60,7 @@ export function toBetterSqlite3Error(error: unknown, directory: string): Error {
     return error instanceof Error ? error : new Error(message);
   }
 
-  const usesVitePlus = projectUsesVitePlus(directory);
+  const usesVitePlus = projectUsesVitePlus(root);
   const rebuildCommand = usesVitePlus ? 'vp rebuild' : 'pnpm rebuild better-sqlite3';
   const commandReason = usesVitePlus
     ? 'Vite+ uses its managed Node.js runtime for `vp dev`; rebuild native modules with `vp rebuild` and run Void CLI commands through Vite+ as `vp exec void <command>`.'
@@ -77,12 +77,13 @@ export function toBetterSqlite3Error(error: unknown, directory: string): Error {
 export async function openSqliteDatabase(
   dbPath: string,
   options?: Record<string, unknown>,
+  root: string = process.cwd(),
 ): Promise<SqliteDatabase> {
   try {
     const Database = (await import('better-sqlite3')).default;
     return new Database(dbPath, options);
   } catch (error) {
-    throw toBetterSqlite3Error(error, dirname(dbPath));
+    throw toBetterSqlite3Error(error, root);
   }
 }
 
@@ -90,12 +91,15 @@ export async function openSqliteDatabase(
  * Read the list of applied migrations from the local SQLite database.
  * Returns [] if the DB file or tracking table doesn't exist.
  */
-export async function getAppliedMigrations(dbPath: string): Promise<Array<AppliedMigration>> {
+export async function getAppliedMigrations(
+  dbPath: string,
+  root?: string,
+): Promise<Array<AppliedMigration>> {
   if (!existsSync(dbPath)) {
     return [];
   }
 
-  const db = await openSqliteDatabase(dbPath, { readonly: true });
+  const db = await openSqliteDatabase(dbPath, { readonly: true }, root);
 
   try {
     // Check for current table name, fall back to legacy `_migrations` for
@@ -234,6 +238,7 @@ export async function runMigrations(
   migrationsDir: string,
   dbPath: string,
   sourceRelative: (path: string) => string = (path) => path,
+  root?: string,
 ): Promise<Array<string>> {
   const allMigrations = collectMigrations(migrationsDir);
   if (allMigrations.length === 0) {
@@ -242,7 +247,7 @@ export async function runMigrations(
 
   mkdirSync(dirname(dbPath), { recursive: true });
 
-  const db = await openSqliteDatabase(dbPath);
+  const db = await openSqliteDatabase(dbPath, undefined, root);
 
   try {
     upgradeTrackingTable(db);

@@ -157,7 +157,7 @@ export function migrationPlugin(
           const dbPath = getMiniflareDatabasePath(persistRoot, databaseId);
 
           const allMigrations = collectMigrations(migrationsDir);
-          const appliedRows = await getAppliedMigrations(dbPath);
+          const appliedRows = await getAppliedMigrations(dbPath, root);
           const appliedSet = new Set(appliedRows.map((r) => r.name));
           const pending = allMigrations.filter((m) => !appliedSet.has(m.name));
           if (pending.length > 0) {
@@ -176,7 +176,7 @@ export function migrationPlugin(
             }
           }
 
-          const applied = await runMigrations(migrationsDir, dbPath, paths.sourceRelative);
+          const applied = await runMigrations(migrationsDir, dbPath, paths.sourceRelative, root);
           if (applied.length > 0) {
             voidLog(`Applied ${applied.length} migration(s): ${applied.join(', ')}`);
           }
