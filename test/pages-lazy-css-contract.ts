@@ -1,5 +1,8 @@
+import { once } from 'node:events';
 import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { connect } from 'node:net';
 import { basename, dirname, join } from 'node:path';
+import { setTimeout } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import type { Page } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
@@ -20,7 +23,9 @@ const { createTestApp } = (await import(
 )) as {
   createTestApp: (options: {
     root: string;
-  }) => Promise<AsyncDisposable & { fetch: (path: string) => Promise<Response> }>;
+  }) => Promise<
+    AsyncDisposable & { url: URL; fetch: (request: string | Request) => Promise<Response> }
+  >;
 };
 
 const shared = {
@@ -46,6 +51,11 @@ export type PagesLazyCssFixture = {
   /** Whether the server renders the lazy components' markup, not just starts loading them. */
   rendersLazy: boolean;
   nested: boolean;
+  /**
+   * A page whose lazy component waits over a second before its `import()`, then renders
+   * `slow content`.
+   */
+  slow?: string;
   /** The pages that render the lazy components, each with its own. Defaults to `/lazy` alone. */
   routes?: ReadonlyArray<PagesLazyCssRoute>;
   /**
@@ -131,6 +141,18 @@ async function eachLazyRequest(
   }
 }
 
+/**
+ * Requests a page and closes the connection before it is sent, as a visitor who leaves does. An
+ * aborted `fetch()` leaves the connection between the test app and the Worker open.
+ */
+async function leaveEarly(url: URL): Promise<void> {
+  const socket = connect(Number(url.port), url.hostname);
+  await once(socket, 'connect');
+  socket.write(`GET ${url.pathname} HTTP/1.1\r\nHost: ${url.host}\r\nAccept: text/html\r\n\r\n`);
+  await setTimeout(300);
+  socket.resetAndDestroy();
+}
+
 function headOf(html: string): string {
   return html.slice(0, html.indexOf('</head>'));
 }
@@ -208,6 +230,19 @@ export default { plugins: [voidPlugin(), ${fixture.plugin.name}()] };
         },
       );
     });
+
+    const { slow } = fixture;
+    if (slow) {
+      it('keeps loading a component after its visitor leaves', async () => {
+        await using app = await createTestApp({ root });
+        // The Worker has to be running, or the visitor leaves before the page starts to render.
+        await (await app.fetch('/')).text();
+        const url = new URL(slow, app.url);
+        await leaveEarly(url);
+        const next = await app.fetch(new Request(url, { signal: AbortSignal.timeout(10_000) }));
+        expect(await next.text()).toContain('slow content');
+      });
+    }
 
     it('keeps the recording out of the client build', async () => {
       const scripts = await clientScripts(join(root, 'dist/client'));

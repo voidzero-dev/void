@@ -237,6 +237,14 @@ export function IdProbe() {
   }
 }
 `,
+    'pages/slow.tsx': lazyPage(`const Lazy = lazy(async () => {
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  return await import('../src/Slow.tsx');
+});`),
+    'src/Slow.tsx': `export default function Slow() {
+  return <p>slow content</p>;
+}
+`,
     'src/Unused.tsx': `import './unused.css';
 
 export default function Unused() {
@@ -246,6 +254,7 @@ export default function Unused() {
   },
   rendersLazy: true,
   nested: true,
+  slow: '/slow',
   routes: [
     {
       path: '/lazy',

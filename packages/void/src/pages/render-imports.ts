@@ -127,11 +127,12 @@ function lazyWaitTime({ waited, waitingSince }: LazyComponentImports): number {
  * @internal Runs a lazy component's factory, adding what it imports to the component until it
  * settles. What it started may import more later, which the component didn't need to render.
  *
- * The framework keeps the factory's promise for every later request. A React page can end while
- * the factory still runs. workerd then cancels the timers and fetches it waits for, so the promise
- * would never settle and every later page would wait for it. This keeps that request running until it does. A
- * prerender finishes a request's `waitUntil()` work before the next page, so there a factory that
- * never settles would hold the build.
+ * The framework keeps the factory's promise for every later request. The request that called the
+ * factory can end while it still runs, such as when the visitor leaves. workerd then cancels the
+ * timers and fetches it waits for, so the promise would never settle and every later page would
+ * wait for it. `waitUntil()` keeps that request running for up to 30 seconds more. A prerender
+ * finishes a request's `waitUntil()` work before the next page, so there a factory that never
+ * settles would hold the build.
  */
 export function loadLazyComponent<T>(
   component: LazyComponentImports,
