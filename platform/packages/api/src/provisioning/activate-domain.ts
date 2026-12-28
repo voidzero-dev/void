@@ -1,3 +1,4 @@
+import { CloudflareApiError } from '@void/deploy-cloudflare/api';
 import { sql as drizzleSql } from 'drizzle-orm';
 import { getDomain, getProject, updateDomainStatus, updateDomainVerificationData } from '../db.ts';
 import type { Db } from '../db.ts';
@@ -123,10 +124,15 @@ export async function tryActivateDomain(
         domain.hostname,
       );
     } catch (error) {
-      if (!(error instanceof CustomDomainRouteError)) {
+      if (error instanceof CustomDomainRouteError) {
+        routeProblem = error.message;
+      } else if (wasPending || (error instanceof CloudflareApiError && error.status === 429)) {
         throw error;
+      } else {
+        // The domain works, so a failed check of its route doesn't hide that. The hourly job
+        // creates a missing one.
+        console.error(`[activate-domain] couldn't check the route of ${domain.hostname}:`, error);
       }
-      routeProblem = error.message;
     }
   }
   if (gateOk && wasPending && !routeProblem) {

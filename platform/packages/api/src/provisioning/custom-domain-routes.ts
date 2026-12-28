@@ -1,3 +1,4 @@
+import { CloudflareApiError } from '@void/deploy-cloudflare/api';
 import { readPlatformZone } from '@void/platform';
 import { sql } from 'drizzle-orm';
 import { getActiveDomainHostnames, getDomainByHostname } from '../db.ts';
@@ -8,7 +9,7 @@ import { projectCleanupJobs } from '../schema.ts';
 import type { Domain } from '../types.ts';
 import { isCloudflareDenied, RouterRoutes, ROUTES_PER_ZONE } from './router-routes.ts';
 
-/** Routes created in one hourly run, for active domains that have none. */
+/** Active domains without a route that one hourly run creates a route for, or fails to. */
 const MISSING_ROUTES_PER_RUN = 100;
 
 /** Why a domain has no route yet. The message is for the project's team. */
@@ -115,6 +116,8 @@ async function createRoute(
  * Create the missing routes of active domains: those added while an older version ran, and those
  * whose route was deleted in Cloudflare. A domain whose pattern goes to another Worker is left out,
  * because only an administrator can change that route. `void domain status` shows the reason.
+ *
+ * Stops when Cloudflare limits the requests or fails. Deploys use the same token and its limit.
  */
 export async function createMissingCustomDomainRoutes(
   env: ApiEnv['Bindings'],
@@ -129,25 +132,26 @@ export async function createMissingCustomDomainRoutes(
   }
   const routes = new RouterRoutes(env, env.CF_ZONE_ID);
   const existing = await routes.list();
-  const withoutRoute = hostnames.filter((hostname) => !existing.has(routePattern(hostname)));
-  let created = 0;
+  const withoutRoute = hostnames
+    .filter((hostname) => !existing.has(routePattern(hostname)))
+    .slice(0, MISSING_ROUTES_PER_RUN);
   for (const hostname of withoutRoute) {
-    if (created === MISSING_ROUTES_PER_RUN) {
-      return;
-    }
     try {
       await syncCustomDomainRoute(env, db, routes, hostname);
-      created += 1;
     } catch (error) {
       console.error(`[scheduled] could not create the Workers route of ${hostname}:`, error);
+      if (error instanceof CloudflareApiError && (error.status === 429 || error.status >= 500)) {
+        return;
+      }
     }
   }
 }
 
 /**
  * Record that the route of a deleted domain has to be checked. Pass the transaction that deletes
- * the domain. The job calls `syncCustomDomainRoute` after 15 minutes, also when the route was
- * deleted right away: a request that was creating the route at that time has ended by then.
+ * the domain. The job calls `syncCustomDomainRoute` after 15 minutes, unless a project has the
+ * domain again. It does so also when the route was deleted right away: a request that was creating
+ * the route at that time has ended by then.
  */
 export async function queueCustomDomainRouteDeletion(
   env: ApiEnv['Bindings'],

@@ -18,6 +18,7 @@ import {
   clearTables,
   createTestProject,
   createTestUser,
+  readBudgetNamespace,
   setupEnv,
   teardownEnv,
 } from './helpers.ts';
@@ -829,6 +830,67 @@ it('creates missing routes past 100 domains whose pattern goes to another Worker
   expect(routes.at(-1)).toMatchObject({ pattern: 'd100.corp.test/*', script: ROUTER });
   expect(routes).toHaveLength(101);
 });
+
+it.each([
+  [429, 1],
+  [500, 1],
+  [400, 100],
+])(
+  'stops or limits the hourly run when Cloudflare returns %i for each new route',
+  async (code, creates) => {
+    const { project } = await liveProject();
+    await env.db.insert(domains).values(
+      Array.from({ length: 101 }, (_, index) => ({
+        id: `dom_${index}`,
+        project_id: project.id,
+        hostname: `d${index}.corp.test`,
+        cf_hostname_id: `ch-${index}`,
+        status: 'active' as const,
+      })),
+    );
+    answerRoutes = (method) => (method === 'POST' ? cfError('Failed', code) : undefined);
+
+    await run('0 * * * *');
+    expect(routeCalls).toEqual({ GET: creates + 1, POST: creates });
+  },
+);
+
+it('leaves the route of a domain that is added again, but not verified, to its activation', async () => {
+  const { add, status, remove } = await liveProject();
+  const old = await add();
+  await status(old.body.id);
+  await remove(old.body.id);
+  hostname = { status: 'pending', ssl: { status: 'initializing', method: 'http', type: 'dv' } };
+  const { body } = await add();
+  await makeJobsDue();
+  await run(FAST_CRON);
+  expect(await env.db.select().from(projectCleanupJobs)).toEqual([]);
+  expect(routesOfDomain()).toEqual([]);
+
+  hostname = verified;
+  expect(await status(body.id)).toMatchObject({ status: 'active' });
+  expect(routesOfDomain()).toHaveLength(1);
+});
+
+it.each(['GET', 'POST'])(
+  '`void domain status` of an active domain says so when Cloudflare fails to %s routes',
+  async (failing) => {
+    const { add, request, status } = await liveProject();
+    const { body } = await add();
+    await status(body.id);
+    routes = [];
+    env.SANDBOX_CONCURRENCY_COUNTER = readBudgetNamespace().namespace;
+    let code = 503;
+    answerRoutes = (method) => (method === failing ? cfError('Unavailable', code) : undefined);
+
+    const answer = await status(body.id);
+    expect(answer).toMatchObject({ status: 'active' });
+    expect(answer).not.toHaveProperty('route_problem');
+
+    code = 429;
+    expect((await request(`/domains/${body.id}`)).status).toBe(503);
+  },
+);
 
 it('`void domain status` of an active domain creates its missing route, or returns why it cannot', async () => {
   const { add, status } = await liveProject();
