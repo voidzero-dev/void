@@ -109,7 +109,7 @@ export const loader = defineHandler(async () => {
 });
 ```
 
-Here, the next request can read this user's orders. The rule doesn't report it because a shared cache looks the same.
+Here, the next request can read this user's orders. The rule doesn't report it because it can't tell this from data that you cache for all users on purpose.
 
 The rule also doesn't report:
 
@@ -117,6 +117,7 @@ The rule also doesn't report:
 - A value that you first store in a `let` variable, destructure, or put on `globalThis`.
 - Your own context variables, such as `c.get('team')`. The rule only knows `user` and `session`.
 - Loaders of another framework, and cron, queue, email, and WebSocket handlers.
+- Files that end in `.test.*` or `.spec.*`, because a test often keeps what a handler received.
 
 See [Request State](../guide/request-state.md).
 

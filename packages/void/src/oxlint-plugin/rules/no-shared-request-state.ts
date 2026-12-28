@@ -4,16 +4,17 @@ type SyntaxNode = ESTree.Node;
 type ModuleVariable = { name: string; init: SyntaxNode | undefined };
 
 const HANDLER_FACTORIES = new Set(['defineHandler', 'defineMiddleware', 'definePageAction']);
-const REQUEST_READERS = new Set([
-  'header',
-  'json',
-  'formData',
-  'parseBody',
-  'text',
-  'query',
-  'queries',
-  'param',
-  'valid',
+/** The methods of `c.req` that read the request, and what each one returns. */
+const REQUEST_READERS: ReadonlyMap<string, string> = new Map([
+  ['header', 'a request header'],
+  ['json', "the request's JSON body"],
+  ['formData', "the request's form data"],
+  ['parseBody', "the request's form data"],
+  ['text', "the request's body"],
+  ['query', "the request's query parameters"],
+  ['queries', "the request's query parameters"],
+  ['param', "the request's route parameters"],
+  ['valid', "the request's validated input"],
 ]);
 const SIGNED_IN = new Set(['user', 'session']);
 const TEXT_METHODS = new Set(['trim', 'toLowerCase', 'toUpperCase', 'slice']);
@@ -108,6 +109,10 @@ function isContainer(node: SyntaxNode | undefined, ...constructors: Array<string
 export const noSharedRequestStateRule: Rule = {
   meta: { type: 'problem' },
   create(context) {
+    // A test often keeps what a handler received, to check it.
+    if (/\.(?:test|spec)\.\w+$/.test(context.filename)) {
+      return {};
+    }
     const variables = new Map<SyntaxNode, Variable | null>();
     const candidates: Array<ESTree.AssignmentExpression | ESTree.CallExpression> = [];
     const variableOf = (node: SyntaxNode | undefined) =>
@@ -249,9 +254,7 @@ export const noSharedRequestStateRule: Rule = {
         if (steps.length === 1 || (second === 'raw' && steps.length === 2)) {
           return 'the request';
         }
-        return typeof second === 'string' && REQUEST_READERS.has(second) && calls === 1
-          ? `the request's ${second === 'param' ? 'params' : second}`
-          : undefined;
+        return typeof second === 'string' && calls === 1 ? REQUEST_READERS.get(second) : undefined;
       }
       if (first === 'var' && typeof second === 'string') {
         return SIGNED_IN.has(second) && calls === 0 ? `the signed-in ${second}` : undefined;
@@ -326,7 +329,7 @@ export const noSharedRequestStateRule: Rule = {
       if (origin) {
         context.report({
           node,
-          message: `'${target.name}' is shared by all requests, so the next one can read ${origin}. Keep it in requestLocal() from 'void'.`,
+          message: `'${target.name}' is shared by all requests, so the next one can read ${origin}. Keep it in requestLocal() from 'void', or in a database if other requests need it.`,
         });
       }
     }

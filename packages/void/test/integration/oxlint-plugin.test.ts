@@ -394,8 +394,10 @@ describe('void/no-shared-request-state', () => {
         .sort(),
     );
     expect(reports.join('\n')).toContain(
-      "'user' is shared by all requests, so the next one can read the signed-in user. Keep it in requestLocal() from 'void'.",
+      "'user' is shared by all requests, so the next one can read the signed-in user. Keep it in requestLocal() from 'void', or in a database if other requests need it.",
     );
+    const read = reports.map((report) => /can read (.+?)\. Keep/.exec(report)?.[1]);
+    expect(read).toEqual(expect.arrayContaining(["the request's JSON body", 'a request header']));
   });
 
   it('is quiet about what requests can share', async () => {
@@ -418,6 +420,8 @@ describe('void/no-shared-request-state', () => {
         "let user = 1;\nexport const GET = defineHandler((c) => { let user; user = c.get('user'); const list = []; list.push(user); });\nexport { user };",
       derived:
         "let plans;\nexport const GET = defineHandler(async (c) => { plans = await loadPlans(c.get('user')); });",
+      'auth.test': 'let user;\nexport const GET = defineHandler(() => { user = getUser(); });',
+      'auth.spec': 'let user;\nexport const GET = defineHandler(() => { user = getUser(); });',
     };
     const { reports } = await lint(
       'state-right',
