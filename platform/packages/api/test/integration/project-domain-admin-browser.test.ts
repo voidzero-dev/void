@@ -100,8 +100,8 @@ describe('the admin page of a separate project domain', () => {
     await review(page);
     const refusal = section.getByRole('alert');
     await refusal.waitFor();
-    expect(await refusal.textContent()).toContain('DNS Edit');
-    expect(await refusal.textContent()).toContain('Workers Routes Write');
+    expect((await refusal.textContent())?.split('DNS Edit')).toHaveLength(2);
+    expect((await refusal.textContent())?.split('Workers Routes Write')).toHaveLength(2);
     expect(await refusal.getByRole('link').getAttribute('href')).toContain('dash.cloudflare.com');
     expect(zone.writes).toEqual([]);
     // state: permission

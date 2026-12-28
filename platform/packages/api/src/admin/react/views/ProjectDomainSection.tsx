@@ -134,7 +134,9 @@ function Refusal({ refusal, started }: { refusal: DomainRefusal; started: boolea
       description={
         <SectionStack as="div" gap={3} className="void-admin-domain-refusal">
           <p>
-            {refusal.message}
+            {permissions
+              ? "The platform's runtime token is missing these permissions for the domain. Add them to the token, then try again."
+              : refusal.message}
             {!started && (permissions ?? conflicts) && ' Nothing changed.'}
           </p>
           {permissions && (
