@@ -4,9 +4,7 @@ import { apiError } from '../../api-error.ts';
 import {
   addProjectMember,
   createOrRefreshProjectInvitation,
-  getDomainByHostname,
   getProject,
-  getProjectDomain,
   ProjectTeamMutationError,
   removeProjectMember,
   revokeProjectInvitation,
@@ -15,9 +13,10 @@ import {
 import type { ApiEnv } from '../../env.ts';
 import { cancelContainerBuildDos } from '../../github/cancel-builds.ts';
 import { executeAuditedMutation, operatorAuditIntent } from '../../operator/audit.ts';
-import { OperatorError } from '../../operator/common.ts';
+import { OperatorError, stringField } from '../../operator/common.ts';
 import {
-  projectDomainCheckResponse,
+  expectedDomainState,
+  projectDomainCheckResponses,
   projectDomainOperatorError,
 } from '../../operator/project-domain-routes.ts';
 import {
@@ -308,48 +307,37 @@ async function respondToDomainSection(
 }
 
 async function domainInput(context: Context<ApiEnv, '/:id/*'>) {
-  const { hostname } = await context.req.json<{ hostname?: unknown }>();
+  const body = await context.req.json<Record<string, unknown>>();
+  const { hostname } = body;
   if (typeof hostname !== 'string' || hostname.length > 253) {
     throw new OperatorError(400, 'Enter a domain.', 'invalid_domain');
   }
-  return { project: context.req.param('id'), hostname: hostname.trim().toLowerCase() };
-}
-
-/** The domain that the page shows. It can be older than the project's current domain. */
-async function shownHostname(context: Context<ApiEnv, '/:id/*'>): Promise<string> {
-  const { project, hostname } = await domainInput(context);
-  const db = context.get('db');
-  const current = await getProjectDomain(db, project);
-  const assigned = await getDomainByHostname(db, hostname);
-  if ((current && current.hostname !== hostname) || (assigned && assigned.project_id !== project)) {
-    throw new OperatorError(
-      409,
-      `${hostname} is no longer the domain of this project. Reload the page.`,
-      'preview_changed',
-    );
-  }
-  return hostname;
+  return { body, project: context.req.param('id'), hostname: hostname.trim().toLowerCase() };
 }
 
 app.post('/:id/domain/plan', (context) =>
-  respondToDomainSection(context, async () =>
-    addProjectDomain(context.env, context.get('db'), {
-      ...(await domainInput(context)),
-      dryRun: true,
+  respondToDomainSection(context, async () => {
+    const { project, hostname } = await domainInput(context);
+    return addProjectDomain(context.env, context.get('db'), {
+      project,
+      hostname,
+      expected: null,
       actorUserId: context.get('user').id,
-    }),
-  ),
+    });
+  }),
 );
 app.post('/:id/domain', (context) =>
   respondToDomainSection(context, async () => {
-    const input = await domainInput(context);
+    const { body, project, hostname } = await domainInput(context);
+    const expected = expectedDomainState(body);
     return auditedDomainChange(
       context,
-      operatorAuditIntent(`projects/${input.project}/domain`, { hostname: input.hostname }),
+      operatorAuditIntent(`projects/${project}/domain`, { hostname }),
       () =>
         addProjectDomain(context.env, context.get('db'), {
-          ...input,
-          dryRun: false,
+          project,
+          hostname,
+          expected,
           actorUserId: context.get('user').id,
         }),
     );
@@ -357,24 +345,32 @@ app.post('/:id/domain', (context) =>
 );
 app.post('/:id/domain/continue', (context) =>
   respondToDomainSection(context, async () => {
-    const hostname = await shownHostname(context);
-    const response = projectDomainCheckResponse(await context.req.json());
+    const { body, hostname } = await domainInput(context);
+    const assignment = stringField(body, 'assignment');
+    const responses = projectDomainCheckResponses(body);
     return auditedDomainChange(
       context,
       operatorAuditIntent(`project-domains/${hostname}/continue`),
-      async () => ({
-        setup: await continueProjectDomain(context.env, context.get('db'), hostname, response),
-      }),
+      () =>
+        continueProjectDomain(context.env, context.get('db'), hostname, assignment, responses),
     );
   }),
 );
 app.post('/:id/domain/remove', (context) =>
   respondToDomainSection(context, async () => {
-    const hostname = await shownHostname(context);
+    const { body, hostname } = await domainInput(context);
+    const expected = expectedDomainState(body);
     return auditedDomainChange(
       context,
       operatorAuditIntent(`project-domains/${hostname}/remove`),
-      () => removeProjectDomain(context.env, context.get('db'), hostname, context.get('user').id),
+      () =>
+        removeProjectDomain(
+          context.env,
+          context.get('db'),
+          hostname,
+          expected,
+          context.get('user').id,
+        ),
     );
   }),
 );

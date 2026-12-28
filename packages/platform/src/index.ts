@@ -137,7 +137,7 @@ export {
   checkProjectDomainOverHttps,
   PROJECT_DOMAIN_CHECK_PATH,
   type ProjectDomainCheckResponse,
-  type ProjectDomainCheckResult,
+  type ProjectDomainCheckResponses,
   platformHealthHostname,
   platformProjectHostname,
   platformProjectHostnames,

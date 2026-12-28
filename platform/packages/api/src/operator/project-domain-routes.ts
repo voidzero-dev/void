@@ -1,5 +1,6 @@
-import type { ProjectDomainCheckResponse } from '@void/platform';
+import type { ProjectDomainCheckResponse, ProjectDomainCheckResponses } from '@void/platform';
 import { Hono } from 'hono';
+import type { Context } from 'hono';
 import { getProject, getProjectBySlug } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { ProjectDomainError } from '../project-domain-error.ts';
@@ -10,6 +11,7 @@ import {
   projectDomainStatus,
   removeProjectDomain,
 } from '../project-domain.ts';
+import type { ProjectDomainState } from '../project-domain.ts';
 import { ZeroTrustUnavailableError } from '../zero-trust/errors.ts';
 import { OperatorError, dryRun, preview, readBody, stringField } from './common.ts';
 import { zeroTrustOperatorError } from './zero-trust-routes.ts';
@@ -36,18 +38,38 @@ export function projectDomainOperatorError(error: unknown): OperatorError {
 const hostnameField = (body: Record<string, unknown>) =>
   stringField(body, 'hostname', { maxLength: 253 }).toLowerCase();
 
-/** The caller's HTTPS check: the router's response, `unreadable`, or null without a check. */
-export function projectDomainCheckResponse(
-  body: Record<string, unknown>,
-): ProjectDomainCheckResponse | 'unreadable' | null {
-  if (body.unreadable === true) {
-    return 'unreadable';
+const hostnameParam = (context: Context<ApiEnv, '/project-domains/:hostname/*'>) =>
+  context.req.param('hostname').trim().toLowerCase();
+
+/** The `state` that the administrator confirmed. The change compares each field with its own. */
+export function expectedDomainState(body: Record<string, unknown>): ProjectDomainState | null {
+  if (typeof body.expected !== 'object') {
+    throw new OperatorError(
+      400,
+      'expected must be the state from the response to the same request with dryRun.',
+      'invalid_argument',
+    );
   }
-  if (body.response === undefined) {
+  return body.expected as ProjectDomainState | null;
+}
+
+/** The caller's HTTPS check, or null without one. */
+export function projectDomainCheckResponses(
+  body: Record<string, unknown>,
+): ProjectDomainCheckResponses | null {
+  if (body.responses === undefined) {
     return null;
   }
-  // Any JSON: the domain can still send requests to another server.
-  const { installationId, hostname } = Object(body.response) as Record<string, unknown>;
+  const { domain, subdomain } = Object(body.responses) as Record<string, unknown>;
+  return { domain: checkResponse(domain), subdomain: checkResponse(subdomain) };
+}
+
+/** Any JSON is possible, because the domain can still send requests to another server. */
+function checkResponse(response: unknown): ProjectDomainCheckResponse | 'unreadable' {
+  if (response === 'unreadable') {
+    return response;
+  }
+  const { installationId, hostname } = Object(response) as Record<string, unknown>;
   return { installationId: String(installationId), hostname: String(hostname).toLowerCase() };
 }
 
@@ -68,10 +90,14 @@ projectDomainOperatorRoutes.get('/projects/:id/domain', async (context) => {
 projectDomainOperatorRoutes.post('/projects/:id/domain', async (context) => {
   const body = await readBody(context);
   const plan = dryRun(body);
+  const expected = plan ? null : expectedDomainState(body);
+  if (!plan && !expected) {
+    throw new OperatorError(400, 'expected must not be null.', 'invalid_argument');
+  }
   const result = await addProjectDomain(context.env, context.get('db'), {
     project: context.req.param('id'),
     hostname: hostnameField(body),
-    dryRun: plan,
+    expected,
     actorUserId: context.get('user').id,
   });
   const action = 'project-domains.add';
@@ -79,23 +105,25 @@ projectDomainOperatorRoutes.post('/projects/:id/domain', async (context) => {
   return context.json(plan ? preview(action, target, result) : { action, target, ...result });
 });
 /**
- * Run the next step of the setup, so a client can show each step. The last step needs the JSON from
- * `PROJECT_DOMAIN_CHECK_PATH` as `response`, or `unreadable: true` when there was a response that
- * the client couldn't read.
+ * Run the next step of the setup of one `assignment`, so a client can show each step. The last step
+ * needs `responses`: what `PROJECT_DOMAIN_CHECK_PATH` returned on the domain and on a subdomain.
  */
-projectDomainOperatorRoutes.post('/project-domains/:hostname/continue', async (context) =>
-  context.json({
-    setup: await continueProjectDomain(
+projectDomainOperatorRoutes.post('/project-domains/:hostname/continue', async (context) => {
+  const body = await readBody(context);
+  return context.json({
+    domain: await continueProjectDomain(
       context.env,
       context.get('db'),
-      context.req.param('hostname').toLowerCase(),
-      projectDomainCheckResponse(await readBody(context)),
+      hostnameParam(context),
+      stringField(body, 'assignment'),
+      projectDomainCheckResponses(body),
     ),
-  }),
-);
+  });
+});
 projectDomainOperatorRoutes.post('/project-domains/:hostname/remove', async (context) => {
-  const hostname = context.req.param('hostname').toLowerCase();
-  if (dryRun(await readBody(context))) {
+  const hostname = hostnameParam(context);
+  const body = await readBody(context);
+  if (dryRun(body)) {
     return context.json(
       preview(
         'project-domains.remove',
@@ -107,6 +135,12 @@ projectDomainOperatorRoutes.post('/project-domains/:hostname/remove', async (con
     );
   }
   return context.json(
-    await removeProjectDomain(context.env, context.get('db'), hostname, context.get('user').id),
+    await removeProjectDomain(
+      context.env,
+      context.get('db'),
+      hostname,
+      expectedDomainState(body),
+      context.get('user').id,
+    ),
   );
 });

@@ -193,46 +193,50 @@ export const PLATFORM_HEALTH_HOSTNAME_LABEL = 'void-platform-health';
  */
 export const PROJECT_DOMAIN_CHECK_PATH = '/__void/domain-check';
 export type ProjectDomainCheckResponse = Readonly<{ installationId: string; hostname: string }>;
-
-/** The response, or `unreadable` if it isn't from a Void platform. */
-export type ProjectDomainCheckResult = Readonly<
-  { response: ProjectDomainCheckResponse } | { unreadable: true }
+/**
+ * What a client got from the domain and from one of its subdomains. `unreadable` means that there was
+ * a response without JSON, or that the browser blocked it, for example because it is a sign-in page.
+ */
+export type ProjectDomainCheckResponses = Readonly<
+  Record<'domain' | 'subdomain', ProjectDomainCheckResponse | 'unreadable'>
 >;
 
 /**
  * Request the domain and a random subdomain over HTTPS, from a browser or the CLI. Returns null if
- * one of the requests fails, for example because there is no certificate yet. The platform then
- * checks that the response came from itself.
+ * one of them doesn't respond, for example because there is no certificate yet. The platform decides
+ * whether both responses came from itself.
  */
 export async function checkProjectDomainOverHttps(
   hostname: string,
-): Promise<ProjectDomainCheckResult | null> {
-  const subdomain = `x${Math.random().toString(36).slice(2, 10)}.${hostname}`;
-  const requestBoth = (mode: 'cors' | 'no-cors'): Promise<Array<Response>> =>
-    Promise.all(
-      [hostname, subdomain].map((host) =>
-        fetch(`https://${host}${PROJECT_DOMAIN_CHECK_PATH}`, {
-          mode,
-          credentials: 'omit',
-          cache: 'no-store',
-          signal: AbortSignal.timeout(30_000),
-        }),
-      ),
-    );
+): Promise<ProjectDomainCheckResponses | null> {
+  const [domain, subdomain] = await Promise.all([
+    requestDomainCheck(hostname),
+    requestDomainCheck(`x${Math.random().toString(36).slice(2, 10)}.${hostname}`),
+  ]);
+  return domain && subdomain && { domain, subdomain };
+}
+
+async function requestDomainCheck(
+  host: string,
+): Promise<ProjectDomainCheckResponse | 'unreadable' | null> {
+  const request = (mode: 'cors' | 'no-cors') =>
+    fetch(`https://${host}${PROJECT_DOMAIN_CHECK_PATH}`, {
+      mode,
+      credentials: 'omit',
+      cache: 'no-store',
+      signal: AbortSignal.timeout(30_000),
+    });
   try {
-    const [first, second] = await Promise.all(
-      (await requestBoth('cors')).map(
-        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The platform validates it.
-        async (response) => (await response.json()) as ProjectDomainCheckResponse,
-      ),
-    );
-    return first.installationId === second.installationId
-      ? { response: second }
-      : { unreadable: true };
+    // Another server can respond with any JSON. The platform then gets fields that don't match.
+    const { installationId, hostname } = Object(await (await request('cors')).json()) as Record<
+      string,
+      unknown
+    >;
+    return { installationId: String(installationId), hostname: String(hostname) };
   } catch {
     // CORS blocks the response of a sign-in page or another server. Check if there is a response.
-    return requestBoth('no-cors').then(
-      () => ({ unreadable: true }) as const,
+    return request('no-cors').then(
+      () => 'unreadable' as const,
       () => null,
     );
   }
