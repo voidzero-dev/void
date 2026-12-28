@@ -14,9 +14,13 @@ export const ROUTES_PER_ZONE = 1000;
 export const isCloudflareDenied = (error: unknown): error is CloudflareApiError =>
   error instanceof CloudflareApiError && (error.status === 401 || error.status === 403);
 
-/** Whether Cloudflare limits the token's requests. Every other request of the platform uses it too. */
+/**
+ * Whether Cloudflare limits the token's requests, or a limit of the caller ended them. Every other
+ * request of the platform uses the same token.
+ */
 export const isRateLimit = (error: unknown): boolean =>
-  error instanceof CloudflareApiError && error.status === 429;
+  error instanceof PlatformBusyError ||
+  (error instanceof CloudflareApiError && error.status === 429);
 
 /**
  * Whether Cloudflare can have created a route although the request failed. A 409 means that the

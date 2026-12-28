@@ -1,6 +1,7 @@
 import { CloudflareApiError } from '@void/deploy-cloudflare/api';
 import { DEFAULT_RATE_LIMIT_SECONDS } from '../cloudflare-read-budget-store.ts';
 import { PlatformBusyError } from '../cloudflare-read-budget.ts';
+import { ProjectDomainError } from '../project-domain-error.ts';
 import { parseRetryAfter } from '../retry-after.ts';
 import { ZeroTrustCloudflareError } from '../zero-trust/cloudflare.ts';
 import type { CfFetchOptions } from './cloudflare-api.ts';
@@ -25,6 +26,8 @@ const FAILURES_IN_A_ROW = 3;
 /** Whether a failure says nothing about the next domain. */
 const concernsOneDomain = (error: unknown): boolean =>
   error instanceof CustomDomainRouteError ||
+  (error instanceof ProjectDomainError &&
+    (error.cause === undefined || concernsOneDomain(error.cause))) ||
   ((error instanceof CloudflareApiError || error instanceof ZeroTrustCloudflareError) &&
     error.status >= 400 &&
     error.status < 500 &&

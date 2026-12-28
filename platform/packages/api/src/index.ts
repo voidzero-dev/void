@@ -1028,7 +1028,7 @@ async function runScheduledMaintenance(
       );
   }
 
-  await reconcileProjectDomains(env, db).catch((error: unknown) =>
+  await reconcileProjectDomains(env, db, domainRequests).catch((error: unknown) =>
     console.error('[scheduled] project domain job failed:', error),
   );
 

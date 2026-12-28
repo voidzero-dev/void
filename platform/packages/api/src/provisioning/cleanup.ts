@@ -231,6 +231,7 @@ function namespaceJobProgress(
 const DOMAIN_CLEANUP_JOB_KINDS: ReadonlySet<string> = new Set([
   'custom-hostname',
   'custom-domain-route',
+  'project-domain',
 ]);
 
 /** A deletion by a user has no limit. */
@@ -314,10 +315,13 @@ async function executeCleanupJob(
       );
       return;
     case 'project-domain':
-      await deleteProjectDomainTraffic(env, {
-        id: jobValue(job, 'zoneId'),
-        name: jobValue(job, 'hostname'),
-      });
+      await forDomain(domainRequests, () =>
+        deleteProjectDomainTraffic(
+          env,
+          { id: jobValue(job, 'zoneId'), name: jobValue(job, 'hostname') },
+          domainRequests?.options,
+        ),
+      );
       return;
     case 'project-ingress':
       await deleteProjectIngress(env, {
@@ -379,11 +383,18 @@ async function executeDueCleanupJob(
     return 'removed';
   }
   if (job.kind === 'project-domain') {
-    const removed = await cleanUpRemovedProjectDomain(env, db, {
-      projectId: job.project_id,
-      hostname: jobValue(job, 'hostname'),
-      zoneId: jobValue(job, 'zoneId'),
-    });
+    const removed = await domainRequests.forDomain(() =>
+      cleanUpRemovedProjectDomain(
+        env,
+        db,
+        {
+          projectId: job.project_id,
+          hostname: jobValue(job, 'hostname'),
+          zoneId: jobValue(job, 'zoneId'),
+        },
+        domainRequests.options,
+      ),
+    );
     return removed ? undefined : { payload: job.payload, retryInSeconds: 60 * 60 };
   }
   if (job.kind === 'retired-deployment') {
