@@ -285,6 +285,23 @@ describe('detectPreset — strictBackend', () => {
     expect(message).toContain('"build"');
   });
 
+  // By default, VitePress also loads the root vite.config.ts, where the message puts voidPlugin().
+  it('names the VitePress setting that skips the root vite.config.ts', async () => {
+    const root = await setupProject({ pkg: vitepressPkg, dirs: ['.vitepress', 'routes'] });
+    expect(() => detectPreset(root, { strictBackend: true })).toThrow(
+      '`vite: { configFile: false }` in your VitePress config',
+    );
+  });
+
+  it('leaves the VitePress setting out for other generators', async () => {
+    const root = await setupProject({
+      pkg: { devDependencies: { '@docusaurus/core': '^3.0.0' } },
+      dirs: ['routes'],
+    });
+    expect(() => detectPreset(root, { strictBackend: true })).toThrow('@docusaurus/core');
+    expect(() => detectPreset(root, { strictBackend: true })).not.toThrow('configFile');
+  });
+
   it('detects an SSR entry as a backend source too', async () => {
     const root = await setupProject({
       pkg: vitepressPkg,
