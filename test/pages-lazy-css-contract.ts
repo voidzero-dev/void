@@ -1,4 +1,4 @@
-import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Page } from 'playwright';
@@ -9,6 +9,7 @@ import {
   createIsolatedPlayground,
   killChild,
   spawnFixtureServer,
+  spawnTestServer,
   startServer,
 } from './integration-helpers.ts';
 import { launchPagesBrowser } from './pages-browser.ts';
@@ -76,7 +77,7 @@ export type PagesLazyCssRoute = {
   laterRequests?: boolean;
   /** More markup the page renders on the server. */
   html?: ReadonlyArray<string>;
-  /** More selectors whose CSS the page links. */
+  /** More selectors whose CSS the page links, in this order. */
   css?: ReadonlyArray<string>;
 };
 
@@ -122,9 +123,37 @@ function expectLazyCss(
   for (const markup of route.html ?? []) {
     expect(html).toContain(markup);
   }
-  for (const selector of route.css ?? []) {
-    expect(styles).toContain(`${selector}{`);
+  const selectors = route.css ?? [];
+  for (const selector of selectors) {
+    expect(styles, route.path).toContain(`${selector}{`);
   }
+  const places = selectors.map((selector) => styles.indexOf(`${selector}{`));
+  expect(places, route.path).toEqual([...places].sort((a, b) => a - b));
+}
+
+/** Checks each lazy request of a built app, whose pages link their stylesheets. */
+async function expectBuiltLazyCss(
+  fixture: PagesLazyCssFixture,
+  fetchText: (path: string) => Promise<string>,
+) {
+  await eachLazyRequest(fixture, fetchText, async (html, route) => {
+    const hrefs = [...headOf(html).matchAll(/<link rel="stylesheet" href="([^"]+)"/g)].map(
+      (match) => match[1],
+    );
+    const css = await Promise.all(hrefs.map(fetchText));
+    expectLazyCss(html, css.join('\n'), fixture, route);
+  });
+}
+
+/** An app on Node.js brings this package, which the Pages playgrounds don't have. */
+async function linkNodeServer(repository: string, root: string) {
+  const target = join(root, 'node_modules/@hono/node-server');
+  await mkdir(dirname(target), { recursive: true });
+  await symlink(
+    await realpath(join(repository, 'playground/node-app/node_modules/@hono/node-server')),
+    target,
+    process.platform === 'win32' ? 'junction' : 'dir',
+  );
 }
 
 /**
@@ -212,17 +241,7 @@ export default { plugins: [voidPlugin(), ${fixture.plugin.name}()] };
 
     it('links their stylesheets in a production build', async () => {
       await using app = await createTestApp({ root });
-      await eachLazyRequest(
-        fixture,
-        async (path) => (await app.fetch(path)).text(),
-        async (html, route) => {
-          const hrefs = [...headOf(html).matchAll(/<link rel="stylesheet" href="([^"]+)"/g)].map(
-            (match) => match[1],
-          );
-          const css = await Promise.all(hrefs.map(async (href) => (await app.fetch(href)).text()));
-          expectLazyCss(html, css.join('\n'), fixture, route);
-        },
-      );
+      await expectBuiltLazyCss(fixture, async (path) => (await app.fetch(path)).text());
     });
 
     it.each(fixture.sentEarly ?? [])('sends the head of %s without waiting', async (path) => {
@@ -253,6 +272,34 @@ export default { plugins: [voidPlugin(), ${fixture.plugin.name}()] };
         }
       }
     });
+
+    it('links their stylesheets in a build for Node.js', async () => {
+      const config = join(root, 'void.config.ts');
+      let child: ReturnType<typeof spawnTestServer> | undefined;
+      try {
+        await linkNodeServer(fileURLToPath(new URL('..', import.meta.url)), root);
+        await writeFile(config, `export default { target: 'node' };\n`);
+        await execFileAsync('vp', ['build'], { cwd: root, stdio: 'pipe' });
+        const server = await startServer(
+          (port) =>
+            (child = spawnTestServer(process.execPath, ['dist/ssr/index.js'], {
+              cwd: root,
+              env: { ...process.env, PORT: String(port) },
+            })),
+          30_000,
+        );
+        await expectBuiltLazyCss(fixture, async (path) =>
+          (await fetch(new URL(path, server.base))).text(),
+        );
+      } finally {
+        if (child) {
+          await killChild(child);
+        }
+        await (fixture.pages['void.config.ts']
+          ? writeFile(config, fixture.pages['void.config.ts'])
+          : rm(config));
+      }
+    }, 60_000);
 
     it('inlines their styles in vp dev', async () => {
       let child: ReturnType<typeof spawnFixtureServer> | undefined;

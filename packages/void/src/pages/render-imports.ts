@@ -43,6 +43,16 @@ const renderModulesLocal: RequestLocal<RenderModules | undefined> =
   renderImportsGlobal[RENDER_MODULES_SYMBOL];
 const importedModules: ImportedModules = renderImportsGlobal[IMPORTED_MODULES_SYMBOL];
 
+/**
+ * What the running lazy component factory has imported so far, in the order it asked, and whether
+ * each module has loaded. Shared like the state above.
+ */
+const LAZY_FACTORY_SYMBOL: unique symbol = Symbol.for('void.pageLazyFactory.v1');
+const lazyFactoryGlobal = globalThis as {
+  [LAZY_FACTORY_SYMBOL]?: AsyncLocalStorage<Map<string, boolean>>;
+};
+const lazyFactory = (lazyFactoryGlobal[LAZY_FACTORY_SYMBOL] ??= new AsyncLocalStorage());
+
 function currentRenderModules(): RenderModules | undefined {
   return currentRequestResources() ? renderModulesLocal.get() : undefined;
 }
@@ -68,8 +78,10 @@ export function recordRenderImport<T>(module: string, loaded: Promise<T>): Promi
   }
   const imported = lazyFactory.getStore();
   if (imported) {
+    // Later pages link the stylesheets in this order, as the browser does.
+    imported.set(module, imported.get(module) ?? false);
     loaded.then(
-      () => imported.add(module),
+      () => imported.set(module, true),
       () => {},
     );
   }
@@ -81,16 +93,6 @@ export function recordRenderImport<T>(module: string, loaded: Promise<T>): Promi
   return loaded;
 }
 
-/**
- * What the running lazy component factory has imported so far. Every copy of this
- * module shares it, like the state above.
- */
-const LAZY_FACTORY_SYMBOL: unique symbol = Symbol.for('void.pageLazyFactory.v1');
-const lazyFactoryGlobal = globalThis as {
-  [LAZY_FACTORY_SYMBOL]?: AsyncLocalStorage<Set<string>>;
-};
-const lazyFactory = (lazyFactoryGlobal[LAZY_FACTORY_SYMBOL] ??= new AsyncLocalStorage());
-
 /** The modules a lazy component's factory imported. Empty until the factory succeeds. */
 export type LazyImports = { modules: ReadonlyArray<string> };
 
@@ -100,11 +102,11 @@ export type LazyImports = { modules: ReadonlyArray<string> };
  * fails or finishes after the factory.
  */
 export function recordLazyFactory<T>(imports: LazyImports, factory: () => Promise<T>): Promise<T> {
-  const imported = new Set<string>();
+  const imported = new Map<string, boolean>();
   const loaded = lazyFactory.run(imported, factory);
   loaded.then(
     () => {
-      imports.modules = [...imported];
+      imports.modules = [...imported.keys()].filter((module) => imported.get(module));
     },
     () => {},
   );
@@ -121,7 +123,7 @@ export function recordLazyPreload<T>(imports: LazyImports, loaded: Promise<T>): 
     loaded.then(
       () => {
         for (const module of imports.modules) {
-          imported.add(module);
+          imported.set(module, true);
         }
       },
       () => {},

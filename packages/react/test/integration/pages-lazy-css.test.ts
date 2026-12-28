@@ -176,21 +176,28 @@ const Nested = lazyWithRetry(() => import('./Nested.tsx'));`,
     'pages/computed.tsx': lazyPage(`const name = ['La', 'zy'].join('');
 const Lazy = lazy(() => import(\`../src/computed/\${name}.tsx\`));`),
     ...defaultLazyFiles('computed', `const Nested = lazy(() => import('./Nested.tsx'));`),
-    // One factory that loads two modules, each with its own CSS.
+    // One factory that loads two modules. Their rules style the same element, and the first one
+    // takes longer to load.
     'pages/several.tsx': lazyPage(`const Lazy = lazy(async () => {
   const [{ default: Outer }, { default: Nested }] = await Promise.all([
     import('../src/several/Outer.tsx'),
     import('../src/several/Nested.tsx'),
   ]);
-  return { default: () => <Outer><Nested /></Outer> };
+  return { default: () => <Outer className="base theme"><Nested /></Outer> };
 });`),
+    'src/several/base.css': '.base { color: red; }\n',
+    'src/several/theme.css': '.theme { color: green; }\n',
     'src/several/Outer.tsx': `import '../lazy.css';
+import './base.css';
 
-export default function Outer({ children }: { children: React.ReactNode }) {
-  return <section className="lazy-marker">lazy content{children}</section>;
+await new Promise((resolve) => setTimeout(resolve, 50));
+
+export default function Outer({ children, className }) {
+  return <section className={className}><p className="lazy-marker">lazy content</p>{children}</section>;
 }
 `,
     'src/several/Nested.tsx': `import '../nested.css';
+import './theme.css';
 
 export default function Nested() {
   return <p className="nested-marker">nested content</p>;
@@ -313,7 +320,7 @@ export default function Unused() {
     { path: '/glob', laterRequests: true },
     { path: '/retry', laterRequests: true },
     { path: '/computed', laterRequests: true },
-    { path: '/several', laterRequests: true },
+    { path: '/several', css: ['.base', '.theme'], laterRequests: true },
     { path: '/first', laterRequests: true },
     { path: '/second', laterRequests: true },
     { path: '/element', laterRequests: true },

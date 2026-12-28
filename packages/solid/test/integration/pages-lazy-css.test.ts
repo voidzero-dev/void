@@ -136,6 +136,28 @@ export default function Nested() {
   return <p class="nested-marker">nested content</p>;
 }
 `,
+    // One factory that loads two modules. Their rules style the same element, and the first one
+    // takes longer to load.
+    'pages/several.tsx': lazyPage(`const Lazy = lazy(async () => {
+  const [{ default: Outer }, { default: Nested }] = await Promise.all([
+    import('../src/several/Outer.tsx'),
+    import('../src/several/Nested.tsx'),
+  ]);
+  return { default: () => <Outer class="base theme"><Nested /></Outer> };
+});`),
+    'src/several/base.css': '.base { color: red; }\n',
+    'src/several/theme.css': '.theme { color: green; }\n',
+    'src/several/Outer.tsx': `import '../lazy.css';
+import './base.css';
+
+await new Promise((resolve) => setTimeout(resolve, 50));
+
+export default function Outer(props) {
+  return <section class={props.class}><p class="lazy-marker">lazy content</p>{props.children}</section>;
+}
+`,
+    'src/several/Nested.tsx': `import './theme.css';
+${NESTED}`,
     // The page starts to load the component before any request renders it.
     'pages/preloaded.tsx': lazyPage(`const files = import.meta.glob('../src/glob/*.tsx');
 const Lazy = lazy(files['../src/glob/Lazy.tsx']);
@@ -171,6 +193,7 @@ export default function Unused() {
     { path: '/glob', laterRequests: true },
     { path: '/retry', laterRequests: true },
     { path: '/computed', laterRequests: true },
+    { path: '/several', css: ['.base', '.theme'], laterRequests: true },
     { path: '/preloaded', laterRequests: true },
     { path: '/replaced', laterRequests: true },
     { path: '/inner', laterRequests: true },
