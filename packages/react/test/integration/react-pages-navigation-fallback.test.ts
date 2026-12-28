@@ -217,12 +217,15 @@ it('shows the destination fallback before page data resolves', async () => {
   }
 });
 
-it('asks before another page replaces one the fallback was hiding', async () => {
+it.each([
+  { way: 'a refresh', url: '/draft#guard', _refresh: true },
+  { way: 'a visit to its query', url: '/draft?tab=2#guard', _refresh: false },
+])('asks before another page replaces one after $way', async ({ url, _refresh }) => {
   const page = await browser.newPage();
   let component = 'draft';
   let gate = Promise.resolve();
   let release = () => {};
-  await page.route('**/draft', async (route) => {
+  await page.route(/\/draft(\?|$)/, async (route) => {
     await gate;
     await route.fulfill({
       status: 200,
@@ -244,13 +247,25 @@ it('asks before another page replaces one the fallback was hiding', async () => 
     await page.evaluate(() => window.__visit('/draft#guard'));
     await page.getByLabel('Draft').fill('Unsaved');
 
-    // The session ends, so a refresh gets another page. The fallback hides the draft meanwhile.
+    // The session ends, so the answer is another page. Only a visit shows the fallback until then.
     component = 'dashboard';
     gate = new Promise((resolve) => {
       release = resolve;
     });
-    await page.evaluate(() => void window.__tryVisit('/draft#guard', { _refresh: true }));
-    await page.getByRole('heading', { name: 'Loading dashboard' }).waitFor({ state: 'visible' });
+    await page.evaluate(([url, _refresh]) => void window.__tryVisit(url, { _refresh }), [
+      url,
+      _refresh,
+    ] as const);
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) => {
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+        }),
+    );
+    expect(await page.getByLabel('Draft').isVisible()).toBe(_refresh);
+    expect(await page.getByRole('heading', { name: 'Loading dashboard' }).count()).toBe(
+      _refresh ? 0 : 1,
+    );
     release();
     await page.getByRole('button', { name: 'Keep editing' }).click();
     expect(await page.getByLabel('Draft').inputValue()).toBe('Unsaved');

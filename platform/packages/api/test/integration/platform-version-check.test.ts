@@ -647,7 +647,8 @@ it('follows an upgrade on an open status page, from the old version to the new o
     await refresh.click();
     await check.waitFor({ state: 'detached' });
     expect(await page.getByText('is out').count()).toBe(0);
-    expect(await page.getByRole('link', { name: /is out/ }).count()).toBe(0);
+    // The arrow in the navigation comes with the page's own data.
+    await page.getByRole('link', { name: /is out/ }).waitFor({ state: 'detached' });
 
     const upgraded: TestEnv = { ...running, PLATFORM_VERSION: '1.22.0' };
     env = upgraded;
@@ -691,10 +692,13 @@ async function openStatusPage(
     /** Click **Refresh status**. */
     refresh(): Promise<void>;
     answer(change: ChangeAnswer): void;
+    /** Hold back the page's own data until the returned function runs. */
+    holdRefresh(): () => void;
   }) => Promise<void>,
 ) {
   const context = await browser.newContext();
   let change: ChangeAnswer = () => {};
+  let held = Promise.resolve();
   const refreshes: Array<string | null> = [];
   try {
     await context.addCookies([
@@ -716,6 +720,7 @@ async function openStatusPage(
       change(path, body);
       if (path === '/admin/status') {
         refreshes.push(body.props.version?.platformVersion ?? null);
+        await held;
       }
       await route.fulfill({ json: body, headers: Object.fromEntries(response.headers) });
     });
@@ -731,6 +736,13 @@ async function openStatusPage(
       refreshes,
       answer: (next) => {
         change = next;
+      },
+      holdRefresh() {
+        let answerNow!: () => void;
+        held = new Promise((resolve) => {
+          answerNow = resolve;
+        });
+        return answerNow;
       },
       poll: () => pollAfter(() => page.clock.fastForward(5000)),
       refresh: () => pollAfter(() => page.getByRole('button', { name: 'Refresh status' }).click()),
@@ -806,6 +818,17 @@ it('loads the data of an open status page with Refresh status', async () => {
     await refresh();
     expect(refreshes).toEqual(['1.21.1']);
     await page.getByText('Void 1.22.0 is out', { exact: true }).waitFor();
+  });
+}, 30_000);
+
+it('keeps an open status page on screen while its data loads', async () => {
+  await openStatusPage(async ({ page, refreshes, refresh, holdRefresh }) => {
+    const answerNow = holdRefresh();
+    await refresh();
+    expect(refreshes).toEqual(['1.21.1']);
+    expect(await page.getByText('Traffic enabled', { exact: true }).first().isVisible()).toBe(true);
+    expect(await page.getByText('Loading platform status…').count()).toBe(0);
+    answerNow();
   });
 }, 30_000);
 
