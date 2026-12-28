@@ -2674,6 +2674,71 @@ describe('forwardLiveStream', () => {
     },
   );
 
+  it.each([
+    ['a 403 and then a 503', [403, 503]],
+    ['a 503 and then a 403', [503, 403]],
+    ['a 503, a 401 and a 404', [503, 401, 404]],
+  ])('keeps the status of each HTTPException when %s share a response', async (_name, statuses) => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    onTestFinished(() => consoleError.mockRestore());
+    const res = new Response('Ask an editor');
+    const response = await forwardLiveStream(
+      jsonRequest('/live', {
+        connectionId: 'test-client-connection',
+        operations: statuses.map((status) => ({
+          kind: 'subscribe',
+          id: String(status),
+          topic: String(status),
+        })),
+      }),
+      {
+        authorize(topic) {
+          throw new HTTPException(Number(topic) as 403, { res });
+        },
+        fetch: vi.fn(),
+      },
+    );
+    const errors: Record<number, unknown> = {
+      401: { code: 'FORBIDDEN', message: 'Ask an editor' },
+      403: { code: 'FORBIDDEN', message: 'Ask an editor' },
+      404: { code: 'BAD_REQUEST', message: 'Ask an editor' },
+      503: {
+        code: 'INTERNAL_ERROR',
+        message: 'live: checking this topic failed with status 503.',
+      },
+    };
+    expect(await response.json()).toMatchObject({
+      results: statuses.map((status) => ({ id: String(status), error: errors[status] })),
+    });
+  });
+
+  it('refuses a topic whose check throws an HTTPException that another check returned', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    onTestFinished(() => consoleError.mockRestore());
+    const exception = new HTTPException(403, { message: 'Ask an editor' });
+    const response = await forwardLiveStream(
+      jsonRequest('/live', {
+        connectionId: 'test-client-connection',
+        operations: ['returns', 'throws'].map((topic) => ({ kind: 'subscribe', id: topic, topic })),
+      }),
+      {
+        authorize(topic) {
+          if (topic === 'returns') {
+            return exception as unknown as Response;
+          }
+          throw exception;
+        },
+        fetch: vi.fn(),
+      },
+    );
+    expect(await response.json()).toMatchObject({
+      results: [
+        { id: 'returns', error: { code: 'INTERNAL_ERROR' } },
+        { id: 'throws', error: { code: 'FORBIDDEN', message: 'Ask an editor' } },
+      ],
+    });
+  });
+
   // In Node, canceling a clone waits for its original, which nobody reads.
   it('answers when a check returns a clone of a failed response', async () => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});

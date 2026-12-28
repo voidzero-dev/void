@@ -596,7 +596,7 @@ async function dispatchControl(
   // Together, so a check that hangs until its timeout costs a request that time once, not once for
   // each topic. Every topic of the request waits for the slowest one.
   const failures: Array<{ topic: string; cause: unknown }> = [];
-  const shared = new Map<unknown, Promise<TopicDecision>>();
+  const shared: SharedTopicChecks = { thrown: new Map(), bodies: new Map() };
   const refusals = await Promise.all(
     body.operations.map(async (entry) => {
       if (!entry.ok || entry.operation.kind === 'unsubscribe') {
@@ -1022,65 +1022,110 @@ type TopicDecision =
   | { state: 'refused'; error: LiveControlError }
   | { state: 'failed'; error: LiveControlError; cause: unknown };
 
-/**
- * Runs the app's check for one topic. Only a check that returns nothing allows the topic. Topics
- * of one request can share a response or a rejected promise, whose body can be read only once, so
- * `decisions` keeps what each of those decided.
- */
+/** What the checks of one request share, since topics can share a permission lookup. */
+type SharedTopicChecks = {
+  /** By what a check threw: topics can wait for the same rejected promise. */
+  thrown: Map<unknown, Promise<TopicDecision>>;
+  /** Response bodies by response, since each can be read only once. */
+  bodies: Map<unknown, Promise<string>>;
+};
+
+/** Runs the app's check for one topic. Only a check that returns nothing allows the topic. */
 async function checkTopic(
   authorize: () => MaybePromise<Response | void>,
-  decisions: Map<unknown, Promise<TopicDecision>>,
+  shared: SharedTopicChecks,
 ): Promise<TopicDecision> {
-  let outcome: unknown;
-  let thrown = false;
+  let returned: unknown;
   try {
-    outcome = await authorize();
+    returned = await authorize();
   } catch (error) {
-    outcome = error;
-    thrown = true;
+    let decision = shared.thrown.get(error);
+    if (!decision) {
+      decision = decideThrown(error, shared.bodies);
+      shared.thrown.set(error, decision);
+    }
+    return await decision;
   }
-  if (outcome === undefined && !thrown) {
+  if (returned === undefined) {
     return { state: 'allowed' };
   }
-  // Separate `HTTPException`s can also share the response they carry in `res`.
-  const source = (outcome as Partial<HTTPException> | null | undefined)?.res ?? outcome;
-  let decision = decisions.get(source);
-  if (!decision) {
-    decision = decideTopic(outcome, thrown);
-    decisions.set(source, decision);
+  if (returned instanceof Response) {
+    return await decideResponse(returned, readBody(returned, shared.bodies));
   }
-  return await decision;
+  return failedCheck(
+    new TypeError(
+      'live: a topic check must return a Response or nothing. Throw an HTTPException, do not return it.',
+    ),
+  );
 }
 
-/** Turns what a check returned or threw into a refusal, or a failure if it isn't a response. */
-async function decideTopic(outcome: unknown, thrown: boolean): Promise<TopicDecision> {
-  let response = outcome;
-  let cause = outcome;
-  if (!thrown) {
-    cause = new TypeError(
-      'live: a topic check must return a Response or nothing. Throw an HTTPException, do not return it.',
-    );
-  } else if (isHttpException(outcome)) {
-    try {
-      response = outcome.getResponse();
-    } catch (error) {
-      cause = error;
-    }
+async function decideThrown(
+  error: unknown,
+  bodies: SharedTopicChecks['bodies'],
+): Promise<TopicDecision> {
+  if (error instanceof Response) {
+    return await decideResponse(error, readBody(error, bodies), error);
+  }
+  if (!isHttpException(error)) {
+    return failedCheck(error);
+  }
+  // Another exception can have the same `res`. `getResponse()` fails once its body is read.
+  const sharedBody = bodies.get(error.res);
+  if (sharedBody) {
+    return await decideResponse({ status: error.status, statusText: '' }, sharedBody, error);
+  }
+  let response: unknown;
+  try {
+    response = error.getResponse();
+  } catch (cause) {
+    return failedCheck(cause);
   }
   if (!(response instanceof Response)) {
-    return { state: 'failed', error: internalError(cause), cause };
+    return failedCheck(error);
   }
-  if (response.status >= 500) {
-    // The body can contain internal details of a failed service, so it isn't read.
-    void response.body?.cancel().catch(() => {});
-    const message = `live: checking this topic failed with status ${response.status}.`;
+  const body = readBody(response, bodies);
+  if (error.res) {
+    bodies.set(error.res, body);
+  }
+  return await decideResponse(response, body, error);
+}
+
+/** Reads it even for a 5xx, whose text isn't used: an unread body keeps its connection open. */
+function readBody(response: Response, bodies: SharedTopicChecks['bodies']): Promise<string> {
+  let body = bodies.get(response);
+  if (!body) {
+    body = response.text().catch(() => '');
+    bodies.set(response, body);
+  }
+  return body;
+}
+
+function failedCheck(cause: unknown): TopicDecision {
+  return { state: 'failed', error: internalError(cause), cause };
+}
+
+async function decideResponse(
+  { status, statusText }: Pick<Response, 'status' | 'statusText'>,
+  body: Promise<string>,
+  thrown?: unknown,
+): Promise<TopicDecision> {
+  if (status >= 500) {
+    // The body can contain internal details of a failed service, so the client doesn't get it.
+    const message = `live: checking this topic failed with status ${status}.`;
     return {
       state: 'failed',
       error: { code: 'INTERNAL_ERROR', message },
-      cause: thrown ? outcome : message,
+      cause: thrown ?? message,
     };
   }
-  return { state: 'refused', error: await responseToControlError(response) };
+  const message = (await body) || statusText;
+  return {
+    state: 'refused',
+    error:
+      status === 401 || status === 403
+        ? { code: 'FORBIDDEN', message: message || 'Forbidden' }
+        : { code: 'BAD_REQUEST', message: message || 'Subscription rejected' },
+  };
 }
 
 /**
@@ -1090,13 +1135,4 @@ async function decideTopic(outcome: unknown, thrown: boolean): Promise<TopicDeci
 function isHttpException(error: unknown): error is HTTPException {
   const exception = error as Partial<HTTPException> | null | undefined;
   return typeof exception?.getResponse === 'function' && typeof exception.status === 'number';
-}
-
-async function responseToControlError(response: Response): Promise<LiveControlError> {
-  const body = await response.text().catch(() => '');
-  const message = body || response.statusText;
-  if (response.status === 403 || response.status === 401) {
-    return { code: 'FORBIDDEN', message: message || 'Forbidden' };
-  }
-  return { code: 'BAD_REQUEST', message: message || 'Subscription rejected' };
 }

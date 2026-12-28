@@ -99,7 +99,12 @@ function lookup(request, status) {
     new HTTPException(status, { res: new Response('Ask an editor') }),
   ));
 }
+const wrapped = new WeakMap();
 async function decide(request, topic) {
+  if (topic.startsWith('wraps-')) {
+    if (!wrapped.has(request)) wrapped.set(request, new Response('Ask an editor'));
+    throw new HTTPException(Number(topic.slice(6)), { res: wrapped.get(request) });
+  }
   if (topic.startsWith('shared-')) await lookup(request, Number(topic.slice(7, 10)));
   if (topic === 'json') {
     throw Object.assign(new Error('denied'), { status: 403, getResponse: () => ({ reason: 'denied' }) });
@@ -502,6 +507,38 @@ export const DELETE = defineHandler(async (c) => {
     });
   });
 
+  it.each([
+    ['defineLiveStream()', 'POST', [403, 503]],
+    ['defineLiveStream()', 'POST', [503, 403]],
+    ['forwardLiveStream()', 'PUT', [403, 503]],
+    ['forwardLiveStream()', 'PUT', [503, 403]],
+  ])(
+    'keeps the status of each exception around one response in %s %s: %j',
+    async (_name, method, statuses) => {
+      const response = await fetch(`${base}/api/decided`, {
+        method,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          connectionId: `connection-${crypto.randomUUID()}`,
+          operations: statuses.map((status) => ({
+            kind: 'subscribe',
+            id: String(status),
+            topic: `wraps-${status}`,
+          })),
+        }),
+      });
+      expect(await response.json()).toMatchObject({
+        results: statuses.map((status) => ({
+          id: String(status),
+          error:
+            status === 403
+              ? { code: 'FORBIDDEN', message: 'Ask an editor' }
+              : { code: 'INTERNAL_ERROR', message: unavailable },
+        })),
+      });
+    },
+  );
+
   it('subscribes to a topic while the checks of more topics than two requests hold fail', async () => {
     const url = new URL(`${base}/api/crowded`);
     const requests: Array<Array<string>> = [];
@@ -529,7 +566,14 @@ export const DELETE = defineHandler(async (c) => {
       ['down:2', 'down:3'],
       ['down:4', 'down:5'],
     ];
-    expect(requests.slice(0, 7)).toEqual([...failing, ['open'], ...failing]);
+    expect(requests.slice(0, 7)).toEqual([
+      ...failing,
+      // Left out of the third request, so they have their turn first.
+      failing[0],
+      ['open'],
+      failing[1],
+      failing[2],
+    ]);
   }, 30_000);
 
   // The server answers the first subscribe, but the answer is held and its signal ignored, like a
