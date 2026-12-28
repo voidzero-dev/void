@@ -11,7 +11,11 @@ import {
   it,
   vi,
 } from 'vite-plus/test';
-import { planProjectDomainRemoval, removeProjectDomain } from '../../src/project-domain.ts';
+import {
+  addProjectDomain,
+  planProjectDomainRemoval,
+  removeProjectDomain,
+} from '../../src/project-domain.ts';
 import { domains, operatorEvents } from '../../src/schema.ts';
 import { routeAdminToApp } from './admin-browser.ts';
 import {
@@ -466,9 +470,37 @@ describe('the admin page of a separate project domain', () => {
     const refusal = section.getByRole('alert');
     await refusal.waitFor();
     expect(await refusal.textContent()).toBe(
-      `The project’s domain has changedThe project or its domain ${OWN} changed after you reviewed this change. Nothing changed. Review it again. Reload the page.`,
+      `The project’s domain has changedThe project or its domain ${OWN} changed after you reviewed this change. Nothing changed. Reload the page and review it again.`,
     );
     expect(await env.db.select({ id: domains.id }).from(domains)).toEqual([{ id: 'dom_later' }]);
+  }, 60_000);
+
+  it('asks again if the domain became active while the confirmation was open', async () => {
+    const { page, section, answerWith } = await openProject();
+    await page.clock.install();
+    await assign(page);
+    const confirmation = section.getByRole('group');
+    const confirm = confirmation.getByRole('button', { name: 'Remove domain' });
+    await section.getByRole('button', { name: 'Remove domain' }).click();
+    const confirmed = await confirmation.textContent();
+    expect(confirmed).toContain('*.previews.example.app keeps working.');
+
+    answerWith('router');
+    await page.clock.runFor(15_000);
+    await section.getByText('active', { exact: true }).waitFor();
+    expect(await confirmation.textContent()).toBe(confirmed);
+    await confirm.click();
+
+    await section
+      .getByText('Nothing changed. Reload the page and review it again.', { exact: false })
+      .waitFor();
+    expect(await env.db.select().from(domains)).toHaveLength(1);
+
+    await page.reload();
+    await section.getByRole('button', { name: 'Remove domain' }).click();
+    expect(await confirmation.textContent()).toContain('It returns 404 until the next deploy');
+    await confirm.click();
+    await section.getByText(`${OWN} was removed`).waitFor();
   }, 60_000);
 
   it.each(['Remove domain', 'Continue'] as const)(
@@ -642,6 +674,34 @@ describe('the admin page of a separate project domain', () => {
     await section.getByRole('button', { name: 'Cancel' }).click();
     await section.getByText('active', { exact: true }).waitFor();
     expect(await expired.count()).toBe(0);
+  }, 60_000);
+
+  it('shows the assigned domain after the response to the assignment was lost', async () => {
+    const { fixture, page, section } = await openProject();
+    await review(page);
+    await page.route(
+      '**/domain',
+      async (route) => {
+        const assignment = { project: 'previews', hostname: OWN, actorUserId: null };
+        const add = (expected: Parameters<typeof addProjectDomain>[2]['expected']) =>
+          addProjectDomain(fixture.bindings, env.db, { ...assignment, expected });
+        const { state } = await add(null);
+        await add(state);
+        await route.abort();
+      },
+      { times: 1 },
+    );
+    const button = section.getByRole('button', { name: 'Assign domain' });
+    await button.click();
+    await section.getByText('The change may have been made. Try again.').waitFor();
+
+    await button.click();
+
+    const next = section.getByRole('button', { name: 'Continue' });
+    await next.or(section.getByText('Nothing changed')).waitFor();
+    expect(await section.getByRole('alert').count()).toBe(0);
+    await next.click();
+    await section.getByText('Cloudflare is still issuing the certificate').waitFor();
   }, 60_000);
 
   it('finishes a removal whose response was lost', async () => {

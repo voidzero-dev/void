@@ -145,7 +145,11 @@ function DomainErrorNotice({
                   ? 'The change may have been made. Try again.'
                   : 'Try again.'
                 : failure.message}
-            {request !== 'assignment' && DOMAIN_CHANGED.has(failure.code) && ' Reload the page.'}
+            {failure.code === 'preview_changed' &&
+              (request === 'assignment'
+                ? ' Review it again.'
+                : ' Reload the page and review it again.')}
+            {failure.code === 'domain_not_found' && ' Reload the page.'}
             {(request === 'review' || request === 'assignment') &&
               (permissions ?? conflicts) &&
               ' Nothing changed.'}
@@ -417,7 +421,8 @@ export function ProjectDomainSection({
     request: DomainRequestKind;
   } | null>(null);
   const [removal, setRemoval] = useState<ProjectDomainRemoval | null>(null);
-  const [confirming, setConfirming] = useState(false);
+  /** The domain as the open confirmation shows it. The HTTPS check can change `domain` meanwhile. */
+  const [confirming, setConfirming] = useState<ProjectDomainStatus | null>(null);
   const [running, setRunning] = useState<DomainRequestKind | null>(null);
   const busy = running !== null;
   const [wait, setWait] = useState<HttpsWait>({ kind: 'unchecked' });
@@ -470,6 +475,28 @@ export function ProjectDomainSection({
     }
   };
 
+  /** The project got the domain. Its setup starts with the first step. */
+  const showAssigned = (assigned: ProjectDomainPlan): ProjectDomainStatus => {
+    const status: ProjectDomainStatus = {
+      hostname: assigned.hostname,
+      oldSubdomains: assigned.oldSubdomains,
+      subdomains: assigned.subdomains,
+      state: assigned.state,
+      setup: {
+        step: 'access',
+        error: null,
+        oldSubdomainsServed: assigned.state.oldSubdomainsServed,
+        activatedAt: null,
+      },
+    };
+    setPlan(null);
+    setFailure(null);
+    setWait({ kind: 'unchecked' });
+    setDomain(status);
+    focusSection();
+    return status;
+  };
+
   const review = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const hostname = String(new FormData(event.currentTarget).get('hostname') ?? '')
@@ -483,40 +510,29 @@ export function ProjectDomainSection({
   const assign = (planned: ProjectDomainPlan) =>
     attempt('assignment', async (goOnWith) => {
       const { hostname } = planned;
-      const added = await change<ProjectDomainPlan>(projectId, '', {
-        hostname,
-        expected: planned.state,
-      }).catch(async (error: unknown) => {
-        if (errorResponseOf(error).code === 'preview_changed') {
-          // Show the current plan with the error, so it can be reviewed again.
-          setPlan(
-            await change<ProjectDomainPlan>(projectId, '/plan', { hostname }).catch(
-              (planError: unknown) => {
-                setPlan(null);
-                throw planError;
-              },
-            ),
-          );
+      let added: ProjectDomainPlan;
+      try {
+        added = await change(projectId, '', { hostname, expected: planned.state });
+      } catch (error) {
+        if (errorResponseOf(error).code !== 'preview_changed') {
+          throw error;
         }
+        const current = await change<ProjectDomainPlan>(projectId, '/plan', { hostname }).catch(
+          (planError: unknown) => {
+            setPlan(null);
+            throw planError;
+          },
+        );
+        // The project already has the domain, for example from a request whose response was lost.
+        if (current.state.assignment) {
+          showAssigned(current);
+          return;
+        }
+        // Show the current plan with the error, so it can be reviewed again.
+        setPlan(current);
         throw error;
-      });
-      const status: ProjectDomainStatus = {
-        hostname: added.hostname,
-        oldSubdomains: added.oldSubdomains,
-        subdomains: added.subdomains,
-        state: added.state,
-        setup: {
-          step: 'access',
-          error: null,
-          oldSubdomainsServed: added.state.oldSubdomainsServed,
-          activatedAt: null,
-        },
-      };
-      setPlan(null);
-      setFailure(null);
-      setWait({ kind: 'unchecked' });
-      setDomain(status);
-      focusSection();
+      }
+      const status = showAssigned(added);
       goOnWith('setup');
       await finish(status);
     });
@@ -529,7 +545,7 @@ export function ProjectDomainSection({
         }),
       );
       setDomain(null);
-      setConfirming(false);
+      setConfirming(null);
       focusSection();
     });
 
@@ -749,7 +765,12 @@ export function ProjectDomainSection({
       )}
       {domain && !confirming && (
         <div>
-          <Button variant="quiet" tone="danger" disabled={busy} onClick={() => setConfirming(true)}>
+          <Button
+            variant="quiet"
+            tone="danger"
+            disabled={busy}
+            onClick={() => setConfirming(domain)}
+          >
             Remove domain
           </Button>
         </div>
@@ -757,25 +778,27 @@ export function ProjectDomainSection({
       {domain && confirming && (
         <SectionStack as="div" className="void-admin-domain-panel" role="group">
           <h3 ref={focusHeading} tabIndex={-1}>
-            Remove <code>{domain.hostname}</code> from this project?
+            Remove <code>{confirming.hostname}</code> from this project?
           </h3>
           <ul>
             <li>
-              The project will no longer be served on <code>{domain.hostname}</code> and{' '}
-              <code>*.{domain.hostname}</code>.
+              The project will no longer be served on <code>{confirming.hostname}</code> and{' '}
+              <code>*.{confirming.hostname}</code>.
             </li>
-            {domain.oldSubdomains && domain.setup.oldSubdomainsServed && (
+            {confirming.oldSubdomains && confirming.setup.oldSubdomainsServed && (
               <li>
-                <code>{domain.oldSubdomains}</code> keeps working.
+                <code>{confirming.oldSubdomains}</code> keeps working.
               </li>
             )}
-            {domain.oldSubdomains && domain.subdomains && !domain.setup.oldSubdomainsServed && (
-              <li>
-                <code>{domain.oldSubdomains}</code>{' '}
-                {domain.setup.activatedAt ? 'is no longer redirected. It returns' : 'returns'} 404
-                until the next deploy or rollback with <code>routing.subdomains</code>.
-              </li>
-            )}
+            {confirming.oldSubdomains &&
+              confirming.subdomains &&
+              !confirming.setup.oldSubdomainsServed && (
+                <li>
+                  <code>{confirming.oldSubdomains}</code>{' '}
+                  {confirming.setup.activatedAt ? 'is no longer redirected. It returns' : 'returns'}{' '}
+                  404 until the next deploy or rollback with <code>routing.subdomains</code>.
+                </li>
+              )}
             <li>
               Void deletes the DNS records and Workers routes that it created. The domain stays in
               your Cloudflare account.
@@ -786,7 +809,7 @@ export function ProjectDomainSection({
               variant="primary"
               tone="danger"
               disabled={busy}
-              onClick={() => void remove(domain)}
+              onClick={() => void remove(confirming)}
             >
               {running === 'removal' ? 'Removing…' : 'Remove domain'}
             </Button>
@@ -794,7 +817,7 @@ export function ProjectDomainSection({
               variant="quiet"
               disabled={busy}
               onClick={() => {
-                setConfirming(false);
+                setConfirming(null);
                 setFailure(null);
                 // An expired session stops the HTTPS check. Try it again.
                 setWait((current) =>
