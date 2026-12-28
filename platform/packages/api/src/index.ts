@@ -101,6 +101,7 @@ import { platformDisabled } from './platform-gate.ts';
 import { getPlatformApiUrl, getPlatformDisplayName } from './platform-identity.ts';
 import { hasInstallerProbe } from './platform-probe.ts';
 import { processPlatformQueue } from './platform-queue.ts';
+import { runDailyVersionCheck } from './platform-version-check.ts';
 import { tryActivateDomain } from './provisioning/activate-domain.ts';
 import { reconcileProjectCleanupJobs, reapExpiredPreviews } from './provisioning/cleanup.ts';
 import {
@@ -1095,6 +1096,12 @@ async function runScheduledMaintenance(
     // conservative — only `status === 'pending'` rows are eligible.
     await cleanupStalePendingDomains(env, db, controller.scheduledTime).catch((err: unknown) =>
       console.error('[scheduled] failed to clean up stale pending domains:', err),
+    );
+  }
+
+  if (env.PLATFORM_INSTALLATION_ID && env.PLATFORM_VERSION) {
+    await runDailyVersionCheck(db, env.PLATFORM_VERSION).catch((error: unknown) =>
+      console.error('[scheduled] version check failed:', error),
     );
   }
 
