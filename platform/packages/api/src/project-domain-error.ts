@@ -1,5 +1,9 @@
 /** The permissions that the runtime token needs for a project domain. */
-export type ProjectDomainPermission = 'Zone Read' | 'DNS Edit' | 'Workers Routes Write';
+export type ProjectDomainPermission =
+  | 'Zone Read'
+  | 'DNS Edit'
+  | 'Workers Routes Write'
+  | 'SSL and Certificates Read';
 
 /** A record, route or Worker domain in the zone that already serves one of the hostnames. */
 export type ProjectDomainConflict = Readonly<{ type: string; name: string; target: string }>;
