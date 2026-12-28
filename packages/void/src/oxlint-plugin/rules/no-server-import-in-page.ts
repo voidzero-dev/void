@@ -51,7 +51,7 @@ function isBrowserPage(filename: string): boolean {
 }
 
 /** What the file is, and where it can get data from the server instead. */
-function describePage(filename: string): { kind: string; instead: string } {
+function describePage(filename: string) {
   const file = toSlash(filename);
   const isLayout = /\/(?:layout\.\w|_layouts\/)/.test(file);
   if (isLayout || /\/_(?:error|not-found)\./.test(file)) {
