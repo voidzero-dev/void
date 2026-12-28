@@ -60,6 +60,7 @@ import { generateRouteTypes } from './codegen/route-types.ts';
 import { writeFileIfChanged } from './codegen/write-if-changed.ts';
 import { getDatabaseAuthDateType, getDatabaseDialect, readConfig } from './config.ts';
 import type { VoidConfig } from './config.ts';
+import { scanDurableObjectModules } from './durable/scan.ts';
 import { collectPages, collectRevalidate, hasRevalidate } from './isr-config.ts';
 import { computePagesBuildId, endPagesBuild } from './pages/build-id-source.ts';
 import type { VoidMdPlugin } from './pages/islands-plugin.ts';
@@ -86,6 +87,7 @@ import type {
 import { stampIsrBuildId } from './router/isr-build-id.ts';
 import type { RouteEnvironment } from './router/parse-filename.ts';
 import type { ScanResult } from './router/scan.ts';
+import { isWebSocketPatternFile } from './router/websocket.ts';
 import type { DevAppCallTargets } from './runtime/app-call/apps.ts';
 import type { VoidAuthRuntimeOptions } from './runtime/auth/better-auth-shared.ts';
 import type { AppFileList } from './runtime/routing/files.ts';
@@ -96,6 +98,8 @@ import type { BuiltMiddleware } from './shared/built-middleware.ts';
 import { cloudflareAssetIgnore } from './shared/cloudflare-asset-ignore.ts';
 import { DIRECTORY_MIDDLEWARE_FILES } from './shared/convention-files.ts';
 import { CLOUDFLARE_DEPLOY_BUILD_ENV, loadLocalEnv } from './shared/env.ts';
+import { isDeclarationFile } from './shared/file-extensions.ts';
+import { readModuleExports } from './shared/module-exports.ts';
 import { readPortableFileName } from './shared/portable-file-name.ts';
 import { invalidateSourceAnalysis } from './shared/source-analysis-cache.ts';
 import {
@@ -270,6 +274,9 @@ export function routingPlugin(
   options: RoutingPluginOptions,
 ): Plugin<RoutingPluginApi> & { api: RoutingPluginApi } {
   let scan: ScanResult | null = null;
+  const webSocketBindings = () => (scan?.websockets ?? []).map((route) => route.bindingName).sort();
+  /** The dev Worker gets its bindings when it starts. */
+  let startedWebSocketBindings: Array<string> | undefined;
   let directoryMiddleware: ScanResult['directoryMiddleware'];
   let routeEnvironment: RouteEnvironment = 'prod';
   let platformBuild = false;
@@ -316,6 +323,7 @@ export function routingPlugin(
   const normalizedJobsDir = normalizePath(jobsDir);
   const normalizedQueuesDir = normalizePath(queuesDir);
   const normalizedWorkflowsDir = normalizePath(join(root, 'workflows'));
+  const normalizedDurableObjectsDir = normalizePath(join(root, 'durable-objects'));
   const normalizedEmailDir = normalizePath(emailDir);
   const normalizedPagesDir = normalizePath(pagesDir);
   const ssrEntryAbsPaths = new Set(
@@ -1163,6 +1171,7 @@ export function routingPlugin(
       if (options.target && (scan?.websockets?.length ?? 0) > 0) {
         throw new Error('routing: WebSocket routes require the default Cloudflare target.');
       }
+      startedWebSocketBindings ??= webSocketBindings();
       resolveAuthCompileOptions();
       const nextRouteInputs = routeInputsKey();
       await writeAuthDatabaseFiles();
@@ -1569,6 +1578,7 @@ export function routingPlugin(
         }
       }
 
+      let restartFailed = false;
       const handleFileChange = async (
         normalizedPath: string,
         event: 'add' | 'change' | 'unlink',
@@ -1588,6 +1598,10 @@ export function routingPlugin(
 
         const workflowChanged =
           options.workflows && isInDirectory(normalizedPath, normalizedWorkflowsDir);
+        const durableObjectChanged =
+          options.durableObjects &&
+          isInDirectory(normalizedPath, normalizedDurableObjectsDir) &&
+          !isDeclarationFile(normalizedPath);
         const sourceConventionChanged =
           isInDirectory(normalizedPath, normalizedRoutesDir) ||
           isInDirectory(normalizedPath, normalizedMiddlewareDir) ||
@@ -1599,11 +1613,18 @@ export function routingPlugin(
           authImportCreated ||
           isPotentialEnvFilePath(normalizedPath);
         const rescanRoutes = sourceConventionChanged || ssrEntryAbsPaths.has(normalizedPath);
-        if (!workflowChanged && !rescanRoutes) {
+        if (!workflowChanged && !durableObjectChanged && !rescanRoutes) {
           return;
         }
 
         const shouldRestart = await regenerateInOrder(async () => {
+          // The Worker may have stopped, and the file that broke it can be fixed without a new class.
+          if (
+            restartFailed &&
+            (workflowChanged || durableObjectChanged || isWebSocketPatternFile(normalizedPath))
+          ) {
+            return true;
+          }
           if (
             isInDirectory(normalizedPath, normalizedPagesDir) &&
             event !== 'change' &&
@@ -1613,6 +1634,16 @@ export function routingPlugin(
           }
           if (workflowChanged && !isDeepStrictEqual(options.workflows, scanWorkflowModules(root))) {
             return true;
+          }
+          if (durableObjectChanged) {
+            const modules = scanDurableObjectModules(root);
+            // The Worker can't start until every file has the default export it imports.
+            const ready = modules.every(({ filePath }) =>
+              readModuleExports(filePath).exports.some(({ name }) => name === 'default'),
+            );
+            if (ready && !isDeepStrictEqual(options.durableObjects, modules)) {
+              return true;
+            }
           }
           // A custom sourceDir can put routes inside workflows/. Step-only edits use Vite HMR.
           if (!rescanRoutes) {
@@ -1666,6 +1697,12 @@ export function routingPlugin(
               });
             }
             return;
+          }
+          if (
+            startedWebSocketBindings &&
+            !isDeepStrictEqual(startedWebSocketBindings, webSocketBindings())
+          ) {
+            return true;
           }
           resolveAuthCompileOptions();
           const nextRouteInputs = routeInputsKey();
@@ -1737,6 +1774,8 @@ export function routingPlugin(
         // Restart runs buildStart again, so release the generation queue first.
         if (shouldRestart) {
           await devServer.restart();
+          // A successful restart closes this server, so later events mean this one failed.
+          restartFailed = true;
         }
       };
 
