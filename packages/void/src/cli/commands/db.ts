@@ -192,8 +192,8 @@ export const dbCommand: CliCommand = defineCommand({
       description: 'Restore the deployed D1 database to an earlier point',
       summary: 'Restore the deployed D1 database to an earlier point. Discards every later write.',
       usage: [
-        'void db restore --bookmark <bookmark> [--project <slug> | --platform cloudflare] [--yes]',
-        'void db restore --timestamp <iso-time> [--project <slug> | --platform cloudflare] [--yes]',
+        'void db restore --bookmark <bookmark> [options]',
+        'void db restore --timestamp <iso-time> [options]',
       ],
       options: {
         bookmark: {

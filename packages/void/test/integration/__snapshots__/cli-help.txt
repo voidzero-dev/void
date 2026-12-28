@@ -6466,14 +6466,16 @@ https://void.cloud
 │   write.                                                                     │
 │                                                                              │
 │  Usage                                                                       │
-│    void db restore --bookmark <bookmark> [--platform cloudflare] [--yes]     │
-│    void db restore --timestamp <iso-time> [--platform cloudflare] [--yes]    │
+│    void db restore --bookmark <bookmark> [options]                           │
+│    void db restore --timestamp <iso-time> [options]                          │
 │                                                                              │
 │  Options                                                                     │
 │  --bookmark <bookmark>              Restore point printed by deploy or       │
 │  migrate --remote                                                            │
 │  --timestamp <iso-time>             Time with Z or an offset (7 days back    │
 │  on Workers Free, 30 on Paid)                                                │
+│  --project <slug>                   Project on a Void platform (else         │
+│  VOID_PROJECT, then the linked one)                                          │
 │  --platform cloudflare              Restore after a one-off deploy with      │
 │  --platform cloudflare                                                       │
 │  --yes                              Skip the confirmation prompt (required   │

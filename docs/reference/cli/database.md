@@ -203,8 +203,8 @@ By default, targets the local database. Pass `--remote` to open Studio against t
 ## `void db restore` {#void-db-restore}
 
 ```
-void db restore --bookmark <bookmark> [--project <slug> | --platform cloudflare] [--yes]
-void db restore --timestamp <iso-time> [--project <slug> | --platform cloudflare] [--yes]
+void db restore --bookmark <bookmark> [options]
+void db restore --timestamp <iso-time> [options]
 ```
 
 Restore the deployed D1 database using [Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/), on your own Cloudflare account or in a Void platform project. Use the bookmark printed before `void deploy` or `void db migrate --remote` applied migrations, or an ISO 8601 timestamp with a timezone, such as `2026-10-16T09:30:00Z`.

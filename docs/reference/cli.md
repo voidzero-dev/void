@@ -3859,8 +3859,8 @@ void db set-url
 Restore the deployed D1 database to an earlier point. Discards every later write.
 
 ```
-void db restore --bookmark <bookmark> [--project <slug> | --platform cloudflare] [--yes]
-void db restore --timestamp <iso-time> [--project <slug> | --platform cloudflare] [--yes]
+void db restore --bookmark <bookmark> [options]
+void db restore --timestamp <iso-time> [options]
 ```
 
 | Option                   | Description                                                         |
