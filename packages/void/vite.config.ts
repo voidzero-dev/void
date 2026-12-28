@@ -1,12 +1,7 @@
 import { readFileSync } from 'node:fs';
-import { toSlash } from 'pathslash';
 import { defineConfig } from 'vite-plus';
 import packageJson from './package.json' with { type: 'json' };
 import { cloudflareTypesPlugin } from './scripts/cloudflare-types.ts';
-
-// This package names Cloudflare's types as globals. The build copies the declarations that Void
-// exposes, so that `cloudflareTypesPlugin` imports those types there too. Its code stays external.
-const copiedDeclarations = ['@cloudflare/sandbox'];
 
 export default defineConfig({
   pack: {
@@ -118,18 +113,6 @@ export default defineConfig({
     format: 'esm',
     dts: true,
     clean: true,
-    // The copied declarations import this without using it, and an app may not have Zod.
-    treeshake: { moduleSideEffects: [{ test: /^zod\/mini$/, sideEffects: false }] },
-    outputOptions: {
-      codeSplitting: {
-        groups: [
-          {
-            name: 'cloudflare-packages.d',
-            test: (id) => copiedDeclarations.some((name) => toSlash(id).includes(`/${name}/`)),
-          },
-        ],
-      },
-    },
     plugins: [
       {
         name: 'void:raw-assets',
@@ -146,7 +129,6 @@ export default defineConfig({
     ],
     deps: {
       resolveDepSubpath: true,
-      dts: { alwaysBundle: copiedDeclarations },
       neverBundle: [
         // This module is augmented by users, keep it as external so tsdown does not rewrite it.
         'void/routes',
@@ -160,6 +142,7 @@ export default defineConfig({
         '@void/svelte',
         '@void/solid',
         '@napi-rs/keyring',
+        '@cloudflare/sandbox',
         '@cloudflare/containers',
       ],
       // Ship the standalone @cloudflare/autoconfig converter without the project migration CLI
@@ -169,11 +152,7 @@ export default defineConfig({
       // Import only wrangler/package.json to embed the tested Wrangler release for Nuxt apps.
       // Bundle dependency-free ci-info so the CLI interactivity gate (isWranglerNonInteractiveOrCI)
       // adds no runtime dependency.
-      onlyBundle: [
-        ...packageJson.inlinedDependencies,
-        ...packageJson.manifestOnlyDependencies,
-        ...copiedDeclarations,
-      ],
+      onlyBundle: [...packageJson.inlinedDependencies, ...packageJson.manifestOnlyDependencies],
     },
   },
 });
