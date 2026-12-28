@@ -1,7 +1,27 @@
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { createPageNavigationEngine } from '../../src/pages/navigation-engine.ts';
 import { parseCacheFor } from '../../src/pages/prefetch.ts';
-import { createScrollRestoration } from '../../src/pages/scroll-restoration.ts';
+import {
+  createScrollRestoration,
+  keepNamedElementScroll,
+} from '../../src/pages/scroll-restoration.ts';
+
+/** An element with `data-void-scroll`. */
+function scrollElement(name: string, scrollTop = 0) {
+  const element = {
+    scrollLeft: 0,
+    scrollTop,
+    getAttribute: () => name,
+    scrollTo(to: { left: number; top: number }) {
+      element.scrollLeft = to.left;
+      element.scrollTop = to.top;
+    },
+  };
+  return element;
+}
+
+/** Where {@link departedPage} leaves the window. A restore doesn't animate. */
+const SAVED = { left: 40, top: 3500, behavior: 'instant' };
 
 async function setup(
   state: Record<string, unknown> | null = null,
@@ -9,11 +29,13 @@ async function setup(
   {
     scrollRestoration,
     elements = {},
+    scrollElements = [],
     hash = '',
     navigationType,
   }: {
     scrollRestoration?: boolean;
     elements?: Record<string, object>;
+    scrollElements?: Array<ReturnType<typeof scrollElement>>;
     hash?: string;
     navigationType?: NavigationTimingType;
   } = {},
@@ -28,9 +50,9 @@ async function setup(
     location: { origin: 'http://localhost', pathname: '/', search: '', hash },
     scrollX: 0,
     scrollY: 0,
-    scrollTo: vi.fn((x: number, y: number) => {
-      windowStub.scrollX = x;
-      windowStub.scrollY = y;
+    scrollTo: vi.fn((...[x, y]: [number, number] | [ScrollToOptions, undefined?]) => {
+      windowStub.scrollX = typeof x === 'object' ? (x.left ?? 0) : x;
+      windowStub.scrollY = typeof x === 'object' ? (x.top ?? 0) : (y ?? 0);
     }),
   });
   const updateHistory = (
@@ -70,6 +92,7 @@ async function setup(
           : (elements[id] ?? null),
     head: { querySelectorAll: () => [], querySelector: () => null },
     querySelector: () => null,
+    querySelectorAll: () => scrollElements,
   });
   const engine = await createPageNavigationEngine({
     adapter: {
@@ -146,6 +169,7 @@ function stubTraversalGlobals() {
     pushState: vi.fn(updateHistory),
   };
   vi.stubGlobal('window', windowStub);
+  vi.stubGlobal('document', { querySelectorAll: () => [] });
   vi.stubGlobal('history', { ...historyStub, scrollRestoration: 'auto' });
   return { window: windowStub, history: historyStub, positions };
 }
@@ -242,8 +266,92 @@ describe('Pages scroll restoration', () => {
     const returned = await setup(departing, page.storage);
     returned.engine.start();
     returned.engine.commitInitialRender();
-    expect(returned.window.scrollTo).toHaveBeenCalledExactlyOnceWith(40, 3500);
+    expect(returned.window.scrollTo).toHaveBeenCalledExactlyOnceWith(SAVED);
     expect(returned.history.state).toEqual(departing);
+  });
+
+  it('restores a replacement element after a shallow Back renders the previous panel', async () => {
+    const scrollElements = [scrollElement('list', 440)];
+    const page = await setup(null, undefined, { scrollElements });
+    page.engine.start();
+    page.engine.commitInitialRender();
+    const state = structuredClone(page.history.state);
+    page.engine.prepareVisit('/?panel=billing', { shallow: true });
+    scrollElements[0] = scrollElement('list', 120);
+    page.history.state = state;
+    page.window.location.search = '';
+    page.window.dispatchEvent(Object.assign(new Event('popstate'), { state }));
+    scrollElements[0] = scrollElement('list');
+    page.frame();
+    expect(scrollElements[0].scrollTop).toBe(440);
+  });
+
+  it('lets a shallow reset supersede a pending preserveScroll frame', async () => {
+    const scrollElements = [scrollElement('list', 630)];
+    const page = await setup(null, undefined, { scrollElements });
+    page.engine.start();
+    page.engine.commitInitialRender();
+    vi.stubGlobal('fetch', async () =>
+      Response.json({ component: 'home', props: {} }, { headers: { 'X-VoidPages': 'true' } }),
+    );
+    const visit = page.engine.prepareVisit('/next', { preserveScroll: true });
+    await visit.shell;
+    const keep = keepNamedElementScroll();
+    scrollElements[0] = scrollElement('list');
+    await visit.commit(keep);
+    page.engine.prepareVisit('/next?panel=billing', { shallow: true, preserveScroll: false });
+    page.frame();
+    expect(scrollElements[0].scrollTop).toBe(0);
+  });
+
+  it('follows the names when retained panes switch places', async () => {
+    const files = scrollElement('files', 440);
+    const billing = scrollElement('billing', 120);
+    await setup(null, undefined, { scrollElements: [files, billing] });
+    const keep = keepNamedElementScroll();
+    files.getAttribute = () => 'billing';
+    billing.getAttribute = () => 'files';
+    keep();
+    expect([files.scrollTop, billing.scrollTop]).toEqual([120, 440]);
+  });
+
+  it('restores named elements with the window, and starts one without a position at the top', async () => {
+    const { state, storage } = await departedPage({
+      scrollElements: [scrollElement('main', 900), scrollElement('__proto__', 50)],
+    });
+    // Two of these names are also on every object. The page that was left had only one of them.
+    const main = scrollElement('main');
+    const proto = scrollElement('__proto__');
+    const added = scrollElement('constructor', 300);
+    const page = await setup(state, storage, { scrollElements: [added, proto, main] });
+    page.engine.start();
+    page.engine.commitInitialRender();
+    expect(page.window.scrollTo).toHaveBeenCalledExactlyOnceWith(SAVED);
+    expect([main.scrollTop, proto.scrollTop, added.scrollTop]).toEqual([900, 50, 0]);
+  });
+
+  it('starts named elements at the top when restoration is off', async () => {
+    const { state, storage } = await departedPage({
+      scrollRestoration: false,
+      scrollElements: [scrollElement('main', 900)],
+    });
+    const main = scrollElement('main', 120);
+    const page = await setup(state, storage, { scrollRestoration: false, scrollElements: [main] });
+    page.engine.start();
+    page.engine.commitInitialRender();
+    expect(main.scrollTop).toBe(0);
+  });
+
+  it('leaves a named element the reader scrolled before a page with a hash hydrated', async () => {
+    const target = { scrollIntoView: vi.fn() };
+    const page = await setup(null, undefined, {
+      hash: '#details',
+      elements: { details: target },
+      scrollElements: [scrollElement('main', 120)],
+    });
+    page.engine.start();
+    page.engine.commitInitialRender();
+    expect(target.scrollIntoView).not.toHaveBeenCalled();
   });
 
   it('restores an entry captured before pagehide, including reloads, only after render commit', async () => {
@@ -256,7 +364,7 @@ describe('Pages scroll restoration', () => {
     expect(page.window.scrollTo).not.toHaveBeenCalled();
     page.engine.commitInitialRender();
     page.engine.commitInitialRender();
-    expect(page.window.scrollTo).toHaveBeenCalledExactlyOnceWith(40, 3500);
+    expect(page.window.scrollTo).toHaveBeenCalledExactlyOnceWith(SAVED);
   });
 
   it('does not reuse a previous visit for a fresh entry at the same URL', async () => {
@@ -276,7 +384,7 @@ describe('Pages scroll restoration', () => {
     page.engine.start();
     page.window.dispatchEvent(Object.assign(new Event('popstate'), { state }));
     page.engine.commitInitialRender();
-    expect(page.window.scrollTo).toHaveBeenCalledExactlyOnceWith(40, 3500);
+    expect(page.window.scrollTo).toHaveBeenCalledExactlyOnceWith(SAVED);
   });
 
   it('takes the position of the entry a startup popstate moves to, even when it has none', async () => {
@@ -333,7 +441,11 @@ describe('Pages scroll restoration', () => {
     const returned = await setup(state, page.storage);
     returned.engine.start();
     returned.engine.commitInitialRender();
-    expect(returned.window.scrollTo).toHaveBeenCalledExactlyOnceWith(0, 3500);
+    expect(returned.window.scrollTo).toHaveBeenCalledExactlyOnceWith({
+      left: 0,
+      top: 3500,
+      behavior: 'instant',
+    });
   });
 
   it('keeps one saved position for an entry that is replaced again and again', async () => {
@@ -361,7 +473,11 @@ describe('Pages scroll restoration', () => {
     const returned = await setup(state, page.storage);
     returned.engine.start();
     returned.engine.commitInitialRender();
-    expect(returned.window.scrollTo).toHaveBeenCalledExactlyOnceWith(0, 900);
+    expect(returned.window.scrollTo).toHaveBeenCalledExactlyOnceWith({
+      left: 0,
+      top: 900,
+      behavior: 'instant',
+    });
   });
 
   it('uses the latest in-memory position when a storage write fails', async () => {
@@ -574,7 +690,12 @@ describe('Pages scroll restoration', () => {
 
     it('scrolls a document resumed from the back-forward cache to its hash target or the top', async () => {
       const target = { scrollIntoView: vi.fn() };
-      const page = await setup(null, undefined, { ...disabled, elements: { api: target } });
+      const nav = scrollElement('nav');
+      const page = await setup(null, undefined, {
+        ...disabled,
+        elements: { api: target },
+        scrollElements: [nav],
+      });
       page.engine.start();
       page.engine.commitInitialRender();
       page.window.scrollY = 3500;
@@ -585,9 +706,11 @@ describe('Pages scroll restoration', () => {
       page.window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }));
       expect(page.window.scrollTo).toHaveBeenCalledExactlyOnceWith(0, 0);
 
+      nav.scrollTop = 200;
       page.window.location.hash = '#api';
       page.window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }));
       expect(target.scrollIntoView).toHaveBeenCalledOnce();
+      expect(nav.scrollTop).toBe(0);
       expect(page.storage.size).toBe(0);
     });
 

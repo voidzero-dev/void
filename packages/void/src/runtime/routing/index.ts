@@ -96,7 +96,7 @@ export async function serveNodeRequest(
   appCalls?: AppCallEntry,
   devAppCall?: DevAppCallEntry,
 ): Promise<Response> {
-  const entered = appCalls?.enter(request, env, devAppCall);
+  const entered = appCalls?.enter(request, env, devAppCall, !!devAuth);
   if (entered instanceof Response) {
     return entered;
   }
