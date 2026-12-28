@@ -104,9 +104,11 @@ export function createAppFileList(options: {
     ...(buildFolder !== undefined && {
       buildFolder: {
         path: buildFolder,
+        // The app also redirects from the other spelling, with or without the last slash.
         patterns: options.owners
-          .map(({ pattern }) => pattern)
-          .filter((pattern) => pattern.startsWith(buildFolder)),
+          .filter(({ pattern }) => pattern.startsWith(buildFolder))
+          .map(({ pattern }) => withoutTrailingSlash(pattern))
+          .flatMap((pattern) => [pattern, `${pattern}/`]),
       },
     }),
   };
