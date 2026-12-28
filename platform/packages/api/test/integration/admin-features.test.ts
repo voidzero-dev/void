@@ -343,7 +343,7 @@ it.each([false, true])(
     );
     await page.goto(`${ORIGIN}/admin/features/custom-domains`);
     const note = lastStep().getByRole('status');
-    await note.getByText('Cloudflare sends their requests to Void').waitFor();
+    await note.getByText('Cloudflare sends that service’s requests to Void').waitFor();
     await note.getByText('shops.example.app').waitFor();
     expect(await lastStep().getAttribute('aria-current')).toBe('step');
     expect(await page.getByLabel('Done').count()).toBe(3);
@@ -406,6 +406,37 @@ it('goes back to the token when Cloudflare refuses to set the fallback origin', 
   expect(await step.getByLabel('Missing').count()).toBe(1);
   // The switch is how to try again after the token is edited.
   expect(await featureSwitch('Custom domains').isEnabled()).toBe(true);
+}, 30_000);
+
+it('doesn’t call a permission missing when Cloudflare only doesn’t respond', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  await installed({});
+  const ready = readyZone(() => cfError('Not found', 404));
+  answerCloudflare = ready;
+  await page.goto(`${ORIGIN}/admin/features/custom-domains`);
+  await lastStep().getByText('Void sets').waitFor();
+  let isDown = true;
+  answerCloudflare = (url, method) =>
+    isDown && url.pathname.endsWith('/custom_hostnames')
+      ? cfError('Internal error', 500)
+      : ready(url, method);
+  // Cloudflare responds again when the page checks the steps after the refusal.
+  hold = (url) => {
+    isDown &&= url.pathname !== '/admin/features/custom-domains';
+  };
+  await featureSwitch('Custom domains').click();
+  await lastStep().getByRole('alert').getByText("doesn't know if the token has").waitFor();
+  expect(await page.getByLabel('Missing').count()).toBe(0);
+  expect(await page.getByLabel('Done').count()).toBe(3);
+}, 30_000);
+
+it('says how to try again when Cloudflare gives no reason', async () => {
+  await installed({});
+  answerCloudflare = readyZone(() =>
+    cfSuccess({ origin: 'cname.example.app', status: 'deployment_timed_out' }),
+  );
+  await page.goto(`${ORIGIN}/admin/features/custom-domains`);
+  await lastStep().getByText('as the fallback origin. Turn custom domains on again.').waitFor();
 }, 30_000);
 
 it('doesn’t ask for a DNS record that is already there before the other steps are done', async () => {

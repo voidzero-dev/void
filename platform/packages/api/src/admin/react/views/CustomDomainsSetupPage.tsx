@@ -106,7 +106,8 @@ export function CustomDomainsSetupPage({ path, platformName, username }: AdminPa
 
   const { zone, target, permissions, stepsDone, fallbackOrigin } = setup;
   // Setting the fallback origin can show that the token only has Read, which the check can't tell.
-  const refusedPermission = refusal?.details?.permission ?? null;
+  const refusedPermission =
+    refusal?.error === 'token_permission_missing' ? (refusal.details?.permission ?? null) : null;
   const stepState = (step: number) => {
     if (step === 4 && feature.on && fallbackOrigin.kind === 'active') {
       return 'done';
@@ -194,8 +195,7 @@ export function CustomDomainsSetupPage({ path, platformName, username }: AdminPa
                 })}
               </ul>
               <p>
-                Void can’t tell Read from Edit, so check that{' '}
-                {permissions.length === 1 ? 'it is' : 'both are'} Edit.
+                Void can’t tell Read from Edit for SSL and Certificates, so check that it’s Edit.
               </p>
               {stepState(1) === 'now' && (
                 <div className="void-setup-actions">
@@ -401,8 +401,8 @@ function fallbackOriginNote({
       opens: 'saas',
       text: (
         <>
-          The fallback origin of {zone} is <b>{state.origin}</b>, and other custom hostnames in{' '}
-          {zone} use it. If you change it, Cloudflare sends their requests to Void. Change it to{' '}
+          The fallback origin of {zone} is <b>{state.origin}</b>. Another service probably uses it.
+          If you change it, Cloudflare sends that service’s requests to Void. Change it to{' '}
           <b>{target}</b> only if nothing uses it anymore.
           {isOn && ' Until then, custom domains don’t work.'}
         </>
@@ -430,7 +430,9 @@ function fallbackOriginNote({
               <b>100::</b>.
             </>
           )}
-          {hasFailed && !isOn && ' Then turn custom domains on again.'}
+          {hasFailed &&
+            !isOn &&
+            (reason ? ' Then turn custom domains on again.' : ' Turn custom domains on again.')}
           {isOn && ' Until it’s active, custom domains don’t work.'}
         </>
       ),
