@@ -29,7 +29,14 @@ import {
 import { reconcileProjectZeroTrust, setProjectZeroTrustProtection } from '../zero-trust/project.ts';
 import { getProjectZeroTrustState, operatorProjectZeroTrustState } from '../zero-trust/state.ts';
 import { zeroTrustStatus } from '../zero-trust/status.ts';
-import { dryRun, OperatorError, pagination, preview, readBody } from './common.ts';
+import {
+  dryRun,
+  OperatorError,
+  pagination,
+  preview,
+  readBody,
+  securityOperatorError,
+} from './common.ts';
 
 export const zeroTrustOperatorRoutes = new Hono<ApiEnv>();
 
@@ -47,7 +54,7 @@ async function requireOperatorProject(db: Db, projectId: string, active: boolean
 export function zeroTrustOperatorError(error: unknown, failure: string): OperatorError {
   if (error instanceof SecurityApiError) {
     // The public gate refuses an installation disable or public-only switch (spec §5.5).
-    return new OperatorError(error.status, error.message, error.code, error.details);
+    return securityOperatorError(error);
   }
   if (error instanceof ZeroTrustSavedConfigurationError) {
     // Stored state, not the request, is wrong; retrying the request cannot help.

@@ -5,6 +5,7 @@ import {
   PLATFORM_FLAG_FEATURES,
   PLATFORM_SWITCH_FEATURES,
   platformFeatureSlug,
+  platformFeatureWorks,
   unsupportedPlatformRuntimeRequirement,
 } from '@void/platform';
 import type {
@@ -81,7 +82,7 @@ export function platformFeatureStates(
       title: PLATFORM_FEATURES[name].title,
       enabled: discovery.unreportedCapabilities?.includes(name)
         ? null
-        : discovery.capabilities[name] === true,
+        : platformFeatureWorks(name, discovery.capabilities),
     }),
   );
 }

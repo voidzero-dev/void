@@ -152,6 +152,13 @@ describe('void platform status features', () => {
     expect(json().features).not.toHaveProperty('githubOAuth');
   });
 
+  it('says that Web Search is off while AI, which it is a part of, is off', async () => {
+    connect();
+    servePlatform({ ai: false, webSearch: true });
+    await status('--json');
+    expect(json()).toMatchObject({ features: { ai: false, webSearch: false } });
+  });
+
   it('prints only JSON for an administrator, also when nobody can answer', async () => {
     saveInstallation(document.apiUrl);
     servePlatform({ aiSearch: true });

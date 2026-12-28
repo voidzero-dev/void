@@ -10,7 +10,14 @@ import { asc, eq, sql } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vite-plus/test';
 import type { ApiEnv } from '../../src/env.ts';
 import app, { FAST_CRON, scheduled } from '../../src/index.ts';
-import { deployments, operatorEvents, projects } from '../../src/schema.ts';
+import { SandboxControl } from '../../src/sandbox-control.ts';
+import {
+  deployments,
+  domains,
+  operatorEvents,
+  projects,
+  sandboxDrainCheckpoints,
+} from '../../src/schema.ts';
 import {
   cfError,
   cfSuccess,
@@ -26,6 +33,7 @@ import {
   teardownEnv,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
+import { freshEntitlement, saveSecurityPolicy } from './security-fixtures.ts';
 
 const INSTALLATION_ID = 'team-a1b2c3d4';
 const UPDATED = '2026-10-05T00:00:00.000Z';
@@ -135,6 +143,21 @@ async function installed(capabilities: Partial<PlatformCapabilities> = {}): Prom
   await env.ROUTING.put(PLATFORM_REMOTE_INSTALLATION_MANIFEST_KEY, JSON.stringify(record));
 }
 
+/** A project with a live version that was deployed with `manifest`. */
+async function liveProject(slug: string, manifest: object) {
+  const project = await createTestProject(env.db, userId, slug);
+  const deployment = await createTestDeployment(env.db, project.id, 'live');
+  await env.db
+    .update(deployments)
+    .set({ admission_protocol: 3, manifest: JSON.stringify({ version: 11, ...manifest }) })
+    .where(eq(deployments.id, deployment.id));
+  await env.db
+    .update(projects)
+    .set({ active_deployment_id: deployment.id })
+    .where(eq(projects.id, project.id));
+  return { project, deployment };
+}
+
 async function capabilities(): Promise<Record<string, unknown>> {
   otherIsolate();
   return (await fetchApi('/capabilities', userJwt)).json<Record<string, unknown>>();
@@ -215,36 +238,37 @@ it('turns a feature on and off without a deploy', async () => {
   });
 });
 
-it('previews a change with the projects whose live version uses the feature', async () => {
-  await installed({ images: true });
-  const project = await createTestProject(env.db, userId, 'web');
-  const live = await createTestDeployment(env.db, project.id, 'live');
-  await env.db
-    .update(deployments)
-    .set({ manifest: JSON.stringify({ version: 11, bindings: { images: 'IMAGES' } }) })
-    .where(eq(deployments.id, live.id));
-  await env.db
-    .update(projects)
-    .set({ active_deployment_id: live.id })
-    .where(eq(projects.id, project.id));
+it.each([
+  ['9000', 4120],
+  // The platform started counting this month, so the number would be too low.
+  ['0', undefined],
+])(
+  'previews a change with the projects that use the feature, with %s images before this month',
+  async (earlier, images) => {
+    await installed({ images: true });
+    const { project } = await liveProject('web', { bindings: { images: 'IMAGES' } });
 
-  answerCloudflare = (path) =>
-    path.endsWith('/analytics_engine/sql')
-      ? Response.json({ data: [{ project_id: project.id, images: '4120' }] })
-      : cfSuccess([]);
-  expect(await setFeature('images', 'off', { dryRun: true })).toMatchObject({
-    status: 200,
-    body: {
-      dryRun: true,
-      changed: true,
-      title: 'Images',
-      platform: { name: 'Example', domain: 'example.app' },
-      projects: [{ id: project.id, slug: 'web', images: 4120 }],
-      whenOff: { applies: 'now' },
-    },
-  });
-  expect(await savedCapabilities()).toMatchObject({ images: true });
-});
+    answerCloudflare = (path) =>
+      path.endsWith('/analytics_engine/sql')
+        ? Response.json({ data: [{ project_id: project.id, images: '4120', earlier }] })
+        : cfSuccess([]);
+    const preview = await setFeature('images', 'off', { dryRun: true });
+    expect(preview).toMatchObject({
+      status: 200,
+      body: {
+        dryRun: true,
+        changed: true,
+        title: 'Images',
+        platform: { name: 'Example', domain: 'example.app' },
+        projects: [{ id: project.id, slug: 'web' }],
+        whenOff: { applies: 'now' },
+      },
+    });
+    const [listed] = preview.body.projects as Array<{ images?: number }>;
+    expect(listed.images).toBe(images);
+    expect(await savedCapabilities()).toMatchObject({ images: true });
+  },
+);
 
 it.each([
   [403, 424, 'token_permission_missing', 'Add Account → Pipelines → Write to it.'],
@@ -280,7 +304,7 @@ it('refuses AI Search while the account has a service token', async () => {
   await installed();
   answerCloudflare = (path) => cfSuccess(path.endsWith('/tokens') ? [{ id: 'token' }] : []);
   expect(await setFeature('ai-search', 'on')).toMatchObject({
-    status: 409,
+    status: 412,
     body: { message: expect.stringContaining('AI Search service token') },
   });
   expect(await savedCapabilities()).toMatchObject({ aiSearch: false });
@@ -290,7 +314,7 @@ it('says that Cloudflare for SaaS is off instead of naming a permission', async 
   await installed();
   answerCloudflare = () => cfError('No quota has been allocated for this zone.', 403, 1404);
   expect(await setFeature('custom-domains', 'on')).toMatchObject({
-    status: 409,
+    status: 412,
     body: { message: expect.stringContaining("Cloudflare for SaaS isn't on") },
   });
   expect(await savedCapabilities()).toMatchObject({ customDomains: false });
@@ -432,6 +456,120 @@ it('refuses a rollback to a version that uses a feature that is off', async () =
     message: expect.stringContaining('This app uses Vectorize, which is off on Example.'),
   });
 });
+
+it('lists the projects that have a custom domain', async () => {
+  await installed({ customDomains: true });
+  const { project } = await liveProject('wiki', { bindings: {} });
+  await liveProject('web', { bindings: {} });
+  await env.db.insert(domains).values({
+    id: 'domain',
+    project_id: project.id,
+    hostname: 'wiki.corp.example',
+    cf_hostname_id: 'hostname',
+  });
+  expect(await setFeature('custom-domains', 'off', { dryRun: true })).toMatchObject({
+    body: { projects: [{ id: project.id, slug: 'wiki' }] },
+  });
+});
+
+it('stops new sandboxes when they are turned off, and keeps running ones', async () => {
+  await installed({ sandbox: true });
+  const { project, deployment } = await liveProject('agent', {
+    bindings: {},
+    sandbox: { runtime: { protocol: 1 } },
+  });
+  await env.db.insert(sandboxDrainCheckpoints).values({
+    singleton: true,
+    admission_protocol: 3,
+    generation: 'test',
+    state: 'complete',
+    phase: 'resources',
+    cursor: { pass: '2' },
+  });
+  const accept = async () => ({ ok: true });
+  const counter = { reserve: accept, started: accept, heartbeat: accept };
+  const connect = () => {
+    otherIsolate();
+    const ctx = {
+      props: {
+        projectId: project.id,
+        deploymentId: deployment.id,
+        userId,
+        slug: project.slug,
+      },
+    };
+    const control = new SandboxControl(ctx as never, env as never);
+    return Object.assign(control, {
+      ctx,
+      env: {
+        ...env,
+        PLATFORM_TRAFFIC_STATE: 'active',
+        SANDBOX_CONCURRENCY_COUNTER: { idFromName: (id: string) => id, get: () => counter },
+      },
+    });
+  };
+  const run = { instance: 'instance', generation: 'run' };
+  expect(await connect().reserve(run)).toEqual({ ok: true });
+  expect(await setFeature('sandbox', 'off')).toMatchObject({ body: { changed: true } });
+
+  const control = connect();
+  expect(await control.heartbeat(run)).toEqual({ ok: true });
+  const refused = { ok: false, reason: 'unavailable' };
+  expect(await control.reserve(run)).toEqual(refused);
+  expect(await control.started({ ...run, reused: false })).toEqual(refused);
+});
+
+it('says what to turn off before security audits', async () => {
+  await installed({ sandbox: true, securityAudits: true });
+  await saveSecurityPolicy(env, { publicGate: true, entitlement: freshEntitlement() });
+  for (const dryRun of [true, false]) {
+    expect(await setFeature('security-audits', 'off', { dryRun })).toMatchObject({
+      status: 409,
+      body: {
+        message:
+          'Turn off "Scan before a project goes public" first: void platform security public-gate off',
+      },
+    });
+  }
+  expect(await savedCapabilities()).toMatchObject({ securityAudits: true });
+  expect(await env.db.select().from(operatorEvents)).toMatchObject([
+    { action: 'features/security-audits', status: 'failed', http_status: 409 },
+  ]);
+});
+
+it('logs nothing when a feature already is as requested', async () => {
+  await installed({ images: true });
+  expect(await setFeature('images', 'on', { dryRun: true })).toMatchObject({ status: 200 });
+  expect(await setFeature('images', 'on')).toMatchObject({
+    status: 200,
+    body: { changed: false, published: true },
+  });
+  expect(await env.db.select().from(operatorEvents)).toEqual([]);
+
+  await setFeature('images', 'off');
+  expect(await env.db.select().from(operatorEvents)).toMatchObject([
+    {
+      action: 'features/images',
+      target: JSON.stringify({ feature: 'images', state: 'off' }),
+      status: 'success',
+    },
+  ]);
+});
+
+it.each([true, false])(
+  'refuses Web Search while AI is off, with its own setting on: %s',
+  async (webSearch) => {
+    await installed({ ai: false, webSearch });
+    expect(await setFeature('web-search', 'on')).toMatchObject({
+      status: 409,
+      body: {
+        message: 'Web Search is a part of AI, which is off. Turn on AI first.',
+        details: { requires: 'ai' },
+      },
+    });
+    expect(await savedCapabilities()).toMatchObject({ webSearch });
+  },
+);
 
 it('needs a platform administrator', async () => {
   await installed();

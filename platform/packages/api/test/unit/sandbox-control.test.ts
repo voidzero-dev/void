@@ -245,7 +245,7 @@ describe('private SandboxControl authority', () => {
     expect(counter.reserve).not.toHaveBeenCalled();
   });
 
-  it('rejects platform disable and capability disable before touching account capacity', async () => {
+  it('rejects platform disable before touching account capacity', async () => {
     const { control, counter, env } = setup();
     env.PLATFORM_TRAFFIC_STATE = 'sandbox-drain';
     expect(await control.heartbeat(run)).toEqual({
@@ -253,11 +253,6 @@ describe('private SandboxControl authority', () => {
       reason: 'unavailable',
     });
     env.PLATFORM_TRAFFIC_STATE = 'active';
-    mocks.capability.mockReturnValue({ sandbox: false });
-    expect(await control.heartbeat(run)).toEqual({
-      ok: false,
-      reason: 'unavailable',
-    });
     expect(counter.heartbeat).not.toHaveBeenCalled();
   });
 
