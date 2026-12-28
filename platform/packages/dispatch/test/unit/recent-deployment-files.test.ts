@@ -418,6 +418,26 @@ describe('files of another recent deployment, for one with `filesFirst`', () => 
     },
   );
 
+  it.each(['POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'])(
+    'leaves the answer to a %s for a replaced script to the app',
+    async (method) => {
+      const { env, workerFetch } = createEnv({
+        routing: { ...workerRouting('new'), type: 'void' },
+        workerResponse: () => new Response('missing', { status: 404 }),
+      });
+      failReads(env, (key) => key === 'manifest:new', throws);
+      const ctx = createCtx();
+      const response = await app.fetch(
+        new Request(`https://app.void.app${OLD_ASSET}`, { method }),
+        env,
+        ctx,
+      );
+      await waitForBackgroundTasks(ctx);
+      expect([response.status, await response.text()]).toEqual([404, 'missing']);
+      expect(workerFetch).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it("leaves middleware's 404 when the list of the current deployment fails", async () => {
     const { env } = createEnv({
       routing: {

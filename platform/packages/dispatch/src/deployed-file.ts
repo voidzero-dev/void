@@ -302,7 +302,7 @@ async function answerMissing(
   const notFoundHandling = routing.assetConfig?.not_found_handling ?? 'none';
   const withRules = (response: Response) => missingWithRules(response, pathname, routing);
   if (isBuildPath(routing, pathname)) {
-    const recent = readsFile(request) ? await sendRecentFile(options) : null;
+    const recent = await sendRecentFile(options);
     if (recent) {
       return { response: recent, sendsFile: true };
     }
@@ -355,7 +355,8 @@ async function findMissingPathPage(
 }
 
 /**
- * Sends a build file that the routed deployment doesn't have from another recent one, or null.
+ * Sends a build file that the routed deployment doesn't have from another recent one, or null. A
+ * request that isn't a GET or HEAD asks for no file, so it always gets null.
  *
  * A page and its files can resolve against different deployments: routing records are read from KV
  * with a 60 s cache, and a page that was open before a deploy keeps asking for its old files. A
@@ -367,6 +368,9 @@ async function findMissingPathPage(
  */
 export async function sendRecentFile(caller: DeployedFileRequest): Promise<Response | null> {
   const { ctx, env, request, routing, pathname } = caller;
+  if (!readsFile(request)) {
+    return null;
+  }
   const options = {
     ...caller,
     budget: new StaticAssetBudget(caller.timeoutMs, RECENT_READ_TIMEOUT_MS),
