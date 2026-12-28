@@ -17,8 +17,10 @@ The subdomains have the same protection as the project:
 
 You need:
 
-- A project on a [Void platform](../self-hosted-platform.md) with a domain. In your own Cloudflare account, create a proxied DNS record for `*.previews.example.com`, order a certificate for it, and add the route `*.previews.example.com/*` to `cloudflare.routes` instead.
+- A project on a [Void platform](../self-hosted-platform.md) with a domain.
 - A certificate for `*.previews.example.app`. A platform administrator [orders it once](../platform/installation/domains.md#project-subdomains).
+
+In your own Cloudflare account, this setting isn't supported. Use a separate domain for the app instead, such as `my-previews.dev`. Create proxied DNS records for `my-previews.dev` and `*.my-previews.dev`, and add the routes `my-previews.dev/*` and `*.my-previews.dev/*` to `cloudflare.routes`. Cloudflare's free certificate covers both.
 
 Then add the setting and deploy:
 

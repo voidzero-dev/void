@@ -38,6 +38,8 @@ void platform uninstall [id]
 
 Uninstall stops platform traffic. It removes Queues that no remaining platform Worker uses and lists what’s left in your account. By default, that includes Workers and their Queues, KV, R2, Hyperdrive, the dispatch namespace, AI Gateway, DNS records, routes, custom domains, and Access resources.
 
+The DNS records and Workers routes of [separate domains](./domains.md#project-domain) also stay. To let Void delete them, remove each domain from its project before you uninstall, and wait at least 15 minutes.
+
 Your zones, adopted resources, and external PostgreSQL database stay in your account, even with `--purge-resources`. Use a new empty database if you install again. For email, `--purge-resources` removes only the rules that send mail to the platform.
 
 When uninstall finishes, the record of what was kept stays at `~/.void/platforms/<account-id>/<installation-id>.json`. Without `--purge-data`, the encrypted credentials file `<installation-id>.recovery.enc` next to it is kept too. Delete both once you have finished the manual cleanup below.
@@ -93,7 +95,7 @@ If a plain or `--purge-data` uninstall stopped before it finished, rerun it with
 
 After an uninstall without `--purge-resources`, Cloudflare refuses to delete a resource while a platform Worker still uses it. In the Cloudflare dashboard, remove what is left in this order, skipping anything already gone:
 
-1. Delete the platform DNS record, Worker routes, and custom domains.
+1. Delete the platform DNS record, Worker routes, and custom domains. For each [separate domain](./domains.md#project-domain) of a project, also delete the DNS records and Workers routes for the domain and `*.<domain>`.
 2. If the platform sends email, open **Email Routing** for the sender domain's zone. Delete the routing rules and any catch-all rule that send mail to the platform email gateway Worker. Then remove the sender subdomain from Email Routing, or disable Email Routing if you enabled it only for the platform.
 3. Open each platform Queue and remove the platform API Worker from its consumers.
 4. If you installed with `--workers-dev`, delete the app forwarding Workers first. Their names start with `void-` followed by the last 12 characters of the installation ID. Cloudflare can then delete the dispatch Worker. Delete the platform Workers, keeping the tail Worker (its name ends in `-tail`) for step 7.
