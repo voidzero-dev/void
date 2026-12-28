@@ -338,8 +338,13 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
     }
     return snapshot;
   }
-  protected override async allowSnapshot(id: string): Promise<{ image: string } | null> {
-    const result = await bounded(this.env.__VOID_SANDBOX_CONTROL.authorizeSnapshot(id));
+  protected override async allowSnapshot(
+    id: string,
+    mode?: 'inspect',
+  ): Promise<{ image: string } | null> {
+    const result = await bounded(
+      this.env.__VOID_SANDBOX_CONTROL.authorizeSnapshot(id, undefined, mode),
+    );
     if (result.ok) {
       return { image: result.image };
     }

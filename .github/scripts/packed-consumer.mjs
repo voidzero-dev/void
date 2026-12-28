@@ -367,6 +367,16 @@ export default job;`,
         await run(manager, manager === 'npm' ? ['ci'] : ['install', '--frozen-lockfile'], fixture);
         const vite = join(fixture, 'node_modules/vite-plus/bin/vp');
         await run(process.execPath, [vite, 'lint'], fixture);
+        // The app's config loads Void's lint plugin from the installed package.
+        const unimported = join(fixture, 'src/unimported.ts');
+        mkdirSync(join(fixture, 'src'), { recursive: true });
+        writeFileSync(unimported, 'export const read = (kv: KVNamespace) => kv.get("key");\n');
+        await launch(process.execPath, [vite, 'lint', '--fix'], fixture).completion;
+        assert.match(
+          readFileSync(unimported, 'utf8'),
+          /^import type \{ KVNamespace \} from 'void\/cloudflare';/,
+        );
+        rmSync(unimported);
         const extension = framework === 'vue' ? 'vue' : framework === 'svelte' ? 'svelte' : 'tsx';
         writeFileSync(join(fixture, `pages/index.${extension}`), pages[framework]);
         writeFileSync(join(fixture, `pages/next.${extension}`), pages[framework]);

@@ -74,6 +74,26 @@ export function forgetLoadedVoidConfigs(): void {
   loadedConfigs.clear();
 }
 
+/** The local files the project's config was loaded from, with the content it was loaded with. */
+export function loadedVoidConfigFiles(root: string): Map<string, string | undefined> {
+  return new Map(loadedConfigs.get(toSlash(resolve(root)))?.inputs.files);
+}
+
+/** Whether the project has a config file now. */
+export function hasVoidConfig(root: string): boolean {
+  return [...readVoidConfigFiles(root).values()].some((content) => content !== undefined);
+}
+
+/** The current content of `void.config.ts` and `void.json`. */
+export function readVoidConfigFiles(root: string): Map<string, string | undefined> {
+  return new Map(
+    [TYPED_CONFIG_FILE, LEGACY_CONFIG_FILE].map((name) => {
+      const path = join(toSlash(resolve(root)), name);
+      return [path, readInput(path)];
+    }),
+  );
+}
+
 let importResolver: Jiti | undefined;
 
 /** The file jiti loads for a relative import, resolved the way it resolves it. */
@@ -83,7 +103,7 @@ function resolveImport(specifier: string, parentURL: string): string | undefined
   return url === undefined ? undefined : toSlash(fileURLToPath(url));
 }
 
-function readInput(path: string): string | undefined {
+export function readInput(path: string): string | undefined {
   return statSync(path, { throwIfNoEntry: false })?.isFile()
     ? readFileSync(path, 'utf8')
     : undefined;
@@ -140,6 +160,17 @@ function addImportedModules(file: string, source: string, inputs: ConfigInputs):
   }
 }
 
+/** Discover local imports even if evaluating the config would throw. */
+export function readVoidConfigInputs(root: string): ConfigInputs {
+  const inputs: ConfigInputs = { files: readVoidConfigFiles(root), imports: [] };
+  const typedPath = join(toSlash(resolve(root)), TYPED_CONFIG_FILE);
+  const source = inputs.files.get(typedPath);
+  if (source !== undefined) {
+    addImportedModules(typedPath, source, inputs);
+  }
+  return inputs;
+}
+
 function inputsUnchanged(inputs: ConfigInputs): boolean {
   for (const [path, content] of inputs.files) {
     if (readInput(path) !== content) {
@@ -172,18 +203,7 @@ export function loadVoidConfig(
     return cached.loaded;
   }
   // Read before evaluating: a file written meanwhile then reads as changed on the next load.
-  const typedPath = join(key, TYPED_CONFIG_FILE);
-  const typedSource = readInput(typedPath);
-  const inputs: ConfigInputs = {
-    files: new Map([
-      [typedPath, typedSource],
-      [join(key, LEGACY_CONFIG_FILE), readInput(join(key, LEGACY_CONFIG_FILE))],
-    ]),
-    imports: [],
-  };
-  if (typedSource !== undefined) {
-    addImportedModules(typedPath, typedSource, inputs);
-  }
+  const inputs = readVoidConfigInputs(key);
   const loaded = evaluateVoidConfig(root, options);
   loadedConfigs.set(key, { inputs, loaded });
   return loaded;
