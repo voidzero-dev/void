@@ -6,7 +6,7 @@ import type { DbOrTx, ProjectCleanupJobInput } from './db.ts';
 import type { ApiEnv } from './env.ts';
 import { domainHasRecords, missingPermissions } from './project-domain-error.ts';
 import type { ProjectDomainConflict, ProjectDomainPermission } from './project-domain-error.ts';
-import { isCloudflareDenied, RouterRoutes } from './provisioning/router-routes.ts';
+import { isCloudflareDenied, isRateLimit, RouterRoutes } from './provisioning/router-routes.ts';
 import { projectCleanupJobs } from './schema.ts';
 import type { Domain } from './types.ts';
 import { installationId } from './zero-trust/state.ts';
@@ -80,7 +80,7 @@ export async function requireProjectDomainPermissions(
       if (isCloudflareDenied(error)) {
         return true;
       }
-      if (!(error instanceof CloudflareApiError) || error.status === 429 || error.status >= 500) {
+      if (!(error instanceof CloudflareApiError) || isRateLimit(error) || error.status >= 500) {
         throw error;
       }
     }
@@ -198,6 +198,9 @@ export async function createProjectDomainTraffic(
   try {
     await createMissing(env, zone, routes, creates);
   } catch (error) {
+    if (isRateLimit(error)) {
+      throw error;
+    }
     // Another run may have created the rest, or the response to the last one was lost.
     const { creates: left } = await inspectProjectDomainTraffic(env, zone);
     if (left.length > 0) {
@@ -257,8 +260,12 @@ export async function deleteProjectDomainTraffic(
     const existing = await routes.list();
     return routePatterns(zone.name).filter((pattern) => routes.goesToRouter(existing.get(pattern)));
   }).catch(emptyIfZoneIsMissing);
+  let deletedRoutes = 0;
   for (const pattern of patterns) {
-    await permitted(zone.name, 'Workers Routes Write', () => routes.delete(pattern));
+    const deleted = await permitted(zone.name, 'Workers Routes Write', () =>
+      routes.delete(pattern),
+    );
+    deletedRoutes += deleted ? 1 : 0;
   }
   const records = (await listRecords(api, zone).catch(emptyIfZoneIsMissing)).filter(
     (record) =>
@@ -269,7 +276,7 @@ export async function deleteProjectDomainTraffic(
       api.request('DELETE', apiPath`/zones/${zone.id}/dns_records/${id}`),
     ).catch(ignoreMissing);
   }
-  return { routes: patterns.length, records: records.length };
+  return { routes: deletedRoutes, records: records.length };
 }
 
 /** Deletes what the domain has at Cloudflare once no project has it. */

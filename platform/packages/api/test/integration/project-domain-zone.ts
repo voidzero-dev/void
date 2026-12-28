@@ -86,7 +86,11 @@ export function cloudflareZone() {
       }
       const list: Array<DnsRecord | WorkerRoute> = dns ? zone.records : zone.routes;
       if (method === 'GET') {
-        return ok(list);
+        if (!id) {
+          return ok(list);
+        }
+        const found = list.find((entry) => entry.id === id);
+        return found ? ok(found) : missing();
       }
       const body = init?.body ? (JSON.parse(String(init.body)) as DnsRecord & WorkerRoute) : null;
       const target = list.findIndex((entry) => entry.id === id);
