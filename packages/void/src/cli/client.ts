@@ -1010,7 +1010,12 @@ export class PlatformClient {
     if (this.checkPlatformVersion) {
       await this.ensureSupportedPlatform();
     }
-    return this.send(url, options);
+    const response = await this.send(url, options);
+    const date = response.headers.get('date');
+    if (date) {
+      this.clockSkewMs = Date.parse(date) - Date.now();
+    }
+    return response;
   }
 
   /**
@@ -1064,10 +1069,6 @@ export class PlatformClient {
       const response = await this.request(`${this.baseUrl}/capabilities`, {
         signal: AbortSignal.timeout(15_000),
       });
-      const date = response.headers.get('date');
-      if (date) {
-        this.clockSkewMs = Date.parse(date) - Date.now();
-      }
       if (response.status === 404) {
         await response.body?.cancel();
         return null;

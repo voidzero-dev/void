@@ -1786,6 +1786,7 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
       });
     }
 
+    const requestedAt = platformTime(client);
     let result: Awaited<ReturnType<PlatformClient['applyRemoteMigrations']>>;
     try {
       result = await client.applyRemoteMigrations(config.projectId, pendingMigrations, [
@@ -1794,7 +1795,14 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
     } catch (error) {
       // Earlier migrations of the batch may have been applied.
       printMigrationRestorePoint(readErrorBookmark(error, 'restorePoint'), config.slug);
-      throw error;
+      if (saysWhatHappened(error)) {
+        throw error;
+      }
+      throw new Error(
+        `db: The platform did not confirm the migrations, so it may have applied them: ${withoutPeriod(getErrorMessage(error))}. Run \`void db status\` before you run it again.\n` +
+          `To undo them, run \`void db restore --project=${config.slug} --timestamp=${requestedAt}\`. It discards every later write.`,
+        { cause: error },
+      );
     }
     printMigrationRestorePoint(result.restorePoint, config.slug);
 
@@ -1908,6 +1916,29 @@ function readErrorBookmark(
   return isD1Bookmark(bookmark) ? bookmark : undefined;
 }
 
+/** Now, by the clock that Cloudflare reads a restore time with. This computer's may be wrong. */
+function platformTime(client: PlatformClient): string {
+  return new Date(Date.now() + client.clockSkewMs).toISOString();
+}
+
+/** Server errors whose message says whether the database changed. */
+const DATABASE_OUTCOME_CODES = new Set<string | undefined>([
+  'migration_failed',
+  'platform_busy',
+  'platform_disabled',
+  'restore_point_failed',
+  'restore_unconfirmed',
+  'restored_database_unreadable',
+]);
+
+/** Whether a failed migration or restore says what happened. Any other error can follow it. */
+function saysWhatHappened(error: unknown): boolean {
+  return (
+    error instanceof PlatformApiError &&
+    (error.status < 500 || DATABASE_OUTCOME_CODES.has(error.code))
+  );
+}
+
 /** The deployed D1 database that `void db restore` changes. */
 type RestorableDatabase = {
   /** As prompts and errors name it. */
@@ -1977,16 +2008,11 @@ async function openPlatformRestore(
     flag,
     hasStatus: project.projectId === linked?.projectId,
     restore: async (target) => {
-      // Cloudflare reads the time by its own clock, which this computer's may not match.
-      const requestedAt = new Date(Date.now() + client.clockSkewMs).toISOString();
+      const requestedAt = platformTime(client);
       const restored = await client
         .restoreDatabase(project.projectId, target)
         .catch((error: unknown) => {
-          // These say themselves what happened. Any other server error can follow a restore.
-          throw error instanceof PlatformApiError &&
-            (error.status < 500 ||
-              error.code === 'restore_point_failed' ||
-              error.code === 'restore_unconfirmed')
+          throw saysWhatHappened(error)
             ? error
             : new Error(
                 `db: The platform did not confirm the restore, so it may have finished: ${withoutPeriod(getErrorMessage(error))}. Check the data before you run it again.\n` +

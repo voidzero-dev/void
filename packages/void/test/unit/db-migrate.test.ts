@@ -360,6 +360,62 @@ describe('void db migrate', () => {
     );
   });
 
+  it.each([
+    [
+      'does not answer',
+      () => {
+        throw new TypeError('fetch failed');
+      },
+      true,
+    ],
+    [
+      'fails after it applied them',
+      () =>
+        Response.json(
+          { error: 'migration_apply_failed', message: 'Connection terminated unexpectedly.' },
+          { status: 500 },
+        ),
+      true,
+    ],
+    [
+      'saves no restore point',
+      () =>
+        Response.json(
+          { error: 'restore_point_failed', message: 'No migration was applied.' },
+          { status: 502 },
+        ),
+      false,
+    ],
+  ])(
+    'says how to undo remote migrations when the platform %s',
+    async (_, answer, mayHaveApplied) => {
+      const root = await createProjectRoot({ '001_users.sql': 'CREATE TABLE users (id INTEGER);' });
+      await linkVoidProject(root);
+      vi.mocked(getToken).mockReturnValueOnce('test-token');
+      vi.stubGlobal(
+        'fetch',
+        withPlatformDiscovery(async (input: RequestInfo | URL) =>
+          (input instanceof Request ? input.url : String(input)).endsWith('/apply')
+            ? answer()
+            : // The platform's clock, from before the request. This computer's is years off.
+              Response.json(
+                { applied: [] },
+                { headers: { date: 'Mon, 03 Feb 2020 04:05:06 GMT' } },
+              ),
+        ),
+      );
+
+      const failure = await runDbCommand(root, { action: 'migrate', remote: true }).then(
+        () => undefined,
+        (error: unknown) => (error as Error).message,
+      );
+
+      const undo = 'void db restore --project=app --timestamp=2020-02-03T04:05:0';
+      expect(failure?.includes(undo)).toBe(mayHaveApplied);
+      expect(failure?.includes('may have applied them')).toBe(mayHaveApplied);
+    },
+  );
+
   it('shows local status and says the platform is busy when remote status is refused', async () => {
     const root = await createProjectRoot({
       '001_create_users.sql': 'CREATE TABLE users (id integer primary key);',
