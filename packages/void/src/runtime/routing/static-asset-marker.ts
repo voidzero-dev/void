@@ -1,5 +1,6 @@
 import type { Context } from 'hono';
-import { watchResponse } from '../../pages/context-method.ts';
+import { followBody } from './followed-body.ts';
+import type { FollowedBody } from './followed-body.ts';
 
 const SERVED_FILE_KEY = '__voidServedFile';
 
@@ -15,12 +16,11 @@ const FILE_HEADERS = [
 type ServedFile = {
   /** The response of the ASSETS binding, which the binding knows the file by. */
   source: Response;
-  /** The response that the context gets. */
-  response: Response;
-  /** Whether the context still has the file, and not a response that replaced it. */
-  isSent: boolean;
+  body: FollowedBody;
   /** A rewrite's outer pass has the file of the request that it sent. */
   isRewritten: boolean;
+  /** The path that the file answers at, which a rule that names `about.html` doesn't ask for. */
+  path?: string;
   headers: ReadonlyArray<readonly [name: string, value: string | null]>;
 };
 
@@ -29,26 +29,7 @@ const servedFiles = new WeakMap<Request, ServedFile>();
 const servedFile = (c: Context): ServedFile | undefined =>
   c.get(SERVED_FILE_KEY) as ServedFile | undefined;
 
-const hasSameBody = (one: Response, other: Response): boolean =>
-  one === other || one.body === other.body;
-
-/**
- * Follows the file through the context. Only something that assigns `c.res` can replace it. A header
- * that is set later makes Hono build another response around the same bytes, and reading a
- * `clone()` gives the response another stream, so comparing either at the end would miss the file.
- */
-function followFile(c: Context, file: ServedFile): void {
-  if (!servedFile(c)) {
-    watchResponse(c, (assigned, before) => {
-      const current = servedFile(c);
-      if (current) {
-        current.isSent =
-          assigned !== undefined &&
-          (hasSameBody(assigned, current.response) ||
-            (current.isSent && before !== undefined && hasSameBody(assigned, before)));
-      }
-    });
-  }
+function setServedFile(c: Context, file: ServedFile): void {
   c.set(SERVED_FILE_KEY, file);
   servedFiles.set(c.req.raw, file);
 }
@@ -56,21 +37,29 @@ function followFile(c: Context, file: ServedFile): void {
 const fileHeaders = ({ headers }: Response): ServedFile['headers'] =>
   FILE_HEADERS.map((name) => [name, headers.get(name)]);
 
-/** Records that a file answers this request. `source` is what the ASSETS binding returned for it. */
+/**
+ * Records that a file answers this request. `source` is what the ASSETS binding returned for it, and
+ * `path` is where the file answers.
+ */
 export function markStaticAsset(
   c: Context,
   response: Response,
   source: Response = response,
+  path?: string,
 ): Response {
-  followFile(c, {
+  setServedFile(c, {
     source,
-    response,
-    isSent: false,
+    body: followBody(c, response),
     isRewritten: false,
+    path,
     headers: fileHeaders(response),
   });
   return response;
 }
+
+/** The path whose header rules a request's answer gets. */
+export const headerRulePath = (c: Context): string =>
+  servedFile(c)?.path ?? new URL(c.req.url).pathname;
 
 /** Records the file's headers again after a rule changed them. */
 export function updateStaticAsset(c: Context): void {
@@ -83,8 +72,9 @@ export function updateStaticAsset(c: Context): void {
 /** Tells the pass that rewrote a request that its response is a file, for `sendsStaticAssetBody`. */
 export function keepRewrittenAsset(c: Context, rewritten: Request, response: Response): void {
   const file = servedFiles.get(rewritten);
-  if (file?.isSent) {
-    followFile(c, { ...file, response, isSent: false, isRewritten: true });
+  if (file?.body.isSent) {
+    const body = followBody(c, response);
+    setServedFile(c, { ...file, body, isRewritten: true, path: undefined });
   }
 }
 
@@ -99,13 +89,13 @@ export function keepServedFile(from: Request, to: Request): void {
 /** Records a file that is sent without the app. */
 export function markServedFile(request: Request, source: Response): void {
   const headers = fileHeaders(source);
-  servedFiles.set(request, { source, response: source, isSent: true, isRewritten: false, headers });
+  servedFiles.set(request, { source, body: { isSent: true }, isRewritten: false, headers });
 }
 
 /** What the ASSETS binding returned for the file that a request got. */
 export function findServedFile(request: Request): Response | undefined {
   const file = servedFiles.get(request);
-  return file?.isSent ? file.source : undefined;
+  return file?.body.isSent ? file.source : undefined;
 }
 
 /**
@@ -114,7 +104,7 @@ export function findServedFile(request: Request): Response | undefined {
  * which matters for caching but not for what the file holds.
  */
 export function sendsStaticAssetBody(c: Context): boolean {
-  return servedFile(c)?.isSent === true && [200, 206, 304].includes(c.res.status);
+  return servedFile(c)?.body.isSent === true && [200, 206, 304].includes(c.res.status);
 }
 
 /**

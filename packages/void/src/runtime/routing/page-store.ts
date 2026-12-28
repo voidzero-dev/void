@@ -3,6 +3,8 @@ import { readHeaderList } from '@void/isr/core';
 import type { StoredPageStep } from '@void/isr/core';
 import type { Context } from 'hono';
 import { replaceContextMethod } from '../../pages/context-method.ts';
+import { followBody } from './followed-body.ts';
+import type { FollowedBody } from './followed-body.ts';
 
 /** What a page's last step tells the store that may have a copy of the page. */
 export type PageToAnswer = Readonly<{
@@ -40,6 +42,15 @@ export function keepPageStore(from: Request, to: Request, ruleOriginal?: URL): v
   }
 }
 
+const renderedBodies = new WeakMap<Request, FollowedBody>();
+
+/** Tells the pass that rewrote a request that its response is a page, for `serveForPlatform`. */
+export function keepRenderedPage(c: Context, rewritten: Request, response: Response): void {
+  if (renderedBodies.get(rewritten)?.isSent) {
+    renderedBodies.set(c.req.raw, followBody(c, response));
+  }
+}
+
 /**
  * The last step of a page or route, after all middleware: sends the stored copy, or renders. Hono adds
  * the headers of middleware to a rendered response. Only a stored copy needs them added here.
@@ -69,6 +80,7 @@ export async function answerFromPageStore(
       const changes = recordHeaderChanges(c);
       try {
         const own = await render();
+        renderedBodies.set(request, followBody(c, own));
         // Hono merges the headers here, as it would after this step. They are complete before any
         // middleware continues after `next()`.
         c.res = own;
@@ -100,7 +112,9 @@ export async function answerFromPageStore(
   for (const name of new Set(fromMiddleware.keys())) {
     c.header(name, undefined);
   }
-  return withMiddlewareHeaders(answer, fromMiddleware);
+  // Like a rendered page, it takes the place of a response that middleware made before `next()`.
+  c.res = withMiddlewareHeaders(answer, fromMiddleware);
+  return c.res;
 }
 
 /** In a copy: the page takes no header of middleware. */
@@ -273,15 +287,13 @@ export async function serveForPlatform(
     return serve(request);
   }
   let page: RenderedPage | undefined;
-  let body: ReadableStream | null = null;
   setPageStore(request, async ({ render }) => {
     page = await render();
-    ({ body } = page.response);
     return page.response;
   });
   const response = await serve(request);
   // A page that middleware replaced can't be stored: what is left of it is the visitor's answer.
-  return page && body && body === response.body
+  return page && renderedBodies.get(request)?.isSent
     ? withHeader(response, VoidHeader.PageHeaders.name, JSON.stringify([...page.copyHeaders]))
     : response;
 }

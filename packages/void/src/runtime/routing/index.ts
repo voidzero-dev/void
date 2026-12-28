@@ -50,6 +50,7 @@ import { stripSegmentParams } from './segment-params.ts';
 import type { SegmentParams } from './segment-params.ts';
 import {
   dropReplacedFileHeaders,
+  headerRulePath,
   isUnchangedStaticAsset,
   keepRewrittenAsset,
   keepServedFile,
@@ -72,7 +73,7 @@ import type { AppCallEntry, DevAppCallEntry } from '../app-call/entry.ts';
 import { isRoutingRuleExempt } from './rule-exemption.ts';
 export { createErrorRenderer } from './errors.ts';
 import { sendRoutedFile, takeRoutedFile } from './files.ts';
-import { keepPageStore } from './page-store.ts';
+import { keepPageStore, keepRenderedPage } from './page-store.ts';
 export { createAppFiles, createFileServer } from './files.ts';
 
 /**
@@ -393,6 +394,7 @@ export function createRoutingRuntime(
       trace,
     );
     keepRewrittenAsset(c, request, response);
+    keepRenderedPage(c, request, response);
     if (authDependentRequests.has(request)) {
       // The enclosing response may depend on auth even if middleware clones or replaces it.
       authDependentRequests.add(c.req.raw);
@@ -789,7 +791,7 @@ export function createRoutingRuntime(
       if (fallbackServed.has(c.req.raw)) {
         return;
       }
-      const last = resolveHeaderRules(rules, new URL(c.req.url).pathname);
+      const last = resolveHeaderRules(rules, headerRulePath(c));
       if (last.size === 0) {
         return;
       }

@@ -69,6 +69,80 @@ ${Object.entries(headerEdits)
   }
 }`;
 
+/**
+ * What middleware can do to the response of a page, by the name in its URL. `stored` is false when the
+ * visitor's response has another body than the page, or can't be shared.
+ */
+const responseEdits: Record<
+  string,
+  { code: string; imports?: string; stored?: false; isEarly?: true }
+> = {
+  none: { code: 'await next();' },
+  // Before `next()`.
+  'response-before': { code: "c.res = c.text('early'); await next();", isEarly: true },
+  'response-headers-before': { code: "c.res.headers.set('X-Edit', name); await next();" },
+  'body-before': {
+    code: "c.res = new Response('early'); c.header('X-Edit', name); await next();",
+    isEarly: true,
+  },
+  'handler-before': { code: 'await answer(c); await next();', isEarly: true },
+  // After it.
+  clone: { code: 'await next(); await c.res.clone().text();' },
+  'clone-twice': { code: 'await next(); await c.res.clone().text(); await c.res.clone().text();' },
+  'header-clone': { code: "await next(); c.header('X-Edit', name); await c.res.clone().text();" },
+  'clone-header': { code: "await next(); await c.res.clone().text(); c.header('X-Edit', name);" },
+  'send-clone': { code: 'await next(); c.res = c.res.clone();', stored: false },
+  'same-body': { code: 'await next(); c.res = new Response(c.res.body, c.res);' },
+  'clone-same-body': {
+    code: 'await next(); await c.res.clone().text(); c.res = new Response(c.res.body, c.res);',
+  },
+  'changed-body': {
+    code: "await next(); c.res = new Response((await c.res.text()).replace('render', name), c.res);",
+    stored: false,
+  },
+  'other-body': {
+    code: "await next(); c.res = c.html('<main>' + name + '</main>');",
+    stored: false,
+  },
+  'clone-other-body': {
+    code: "await next(); const text = await c.res.clone().text(); c.res = c.html(text.replace('render', name));",
+    stored: false,
+  },
+  redirect: { code: "await next(); c.res = c.redirect('/plain');", stored: false },
+  returns: { code: "await next(); return c.html('<main>' + name + '</main>');" },
+  // Middleware of Hono.
+  etag: { code: 'await etag()(c, next);', imports: "import { etag } from 'hono/etag';" },
+  timing: { code: 'await timing()(c, next);', imports: "import { timing } from 'hono/timing';" },
+  secure: {
+    code: 'await secureHeaders()(c, next);',
+    imports: "import { secureHeaders } from 'hono/secure-headers';",
+  },
+  'request-id': {
+    code: 'await requestId()(c, next);',
+    imports: "import { requestId } from 'hono/request-id';",
+  },
+  'pretty-json': {
+    code: 'await prettyJSON()(c, next);',
+    imports: "import { prettyJSON } from 'hono/pretty-json';",
+  },
+};
+
+const responseMiddleware = `import { defineMiddleware } from 'void';
+${Object.values(responseEdits)
+  .flatMap(({ imports }) => imports ?? [])
+  .join('\n')}
+export const paths = ['/response/**', '/route-response/**'];
+const answer = async (c) => { c.res = c.text('early'); };
+export default defineMiddleware(async (c, next) => {
+  const name = c.req.header('X-Name') ?? 'nobody';
+  switch (c.req.path.split('/')[2]) {
+${Object.entries(responseEdits)
+  .map(([edit, { code }]) => `    case '${edit}': { ${code} break; }`)
+  .join('\n')}
+  }
+});
+`;
+
 /** Pages that are stored, behind every kind of middleware. */
 export const storedPagesApp: FileRoutingApp & { cloudflare: Record<string, unknown> } = {
   files: {
@@ -242,6 +316,11 @@ export const GET = defineHandler((c) => {
   return c.text('hallo');
 });
 `,
+    'middleware/14.response.ts': responseMiddleware,
+    ...page('response/[edit]/[id]'),
+    'routes/route-response/[edit]/[id].ts': `import { defineHandler } from 'void';
+export const GET = defineHandler((c) => c.html('<main>render ' + crypto.randomUUID() + '</main>'));
+`,
     ...page('visit/[id]'),
     ...page('docs/[...slug]', 60, 'signedIn, () => ({ id: crypto.randomUUID() })'),
     'public/docs/logo.txt': 'file logo',
@@ -274,6 +353,7 @@ export const GET = defineHandler(signedIn, (c) => c.html('<main>render ' + crypt
     revalidate: {
       '/stamp/*': 60,
       '/route-edits/*': 60,
+      '/route-response/*': 60,
       '/bytes/*': 60,
       '/helped/*': 60,
       '/nested/*': 60,
@@ -282,7 +362,7 @@ export const GET = defineHandler(signedIn, (c) => c.html('<main>render ' + crypt
       '/members/*': 60,
       '/any/*': 60,
     },
-    rewrites: { '/alias': '/named/alias' },
+    rewrites: { '/alias': '/named/alias', '/ruled/*': '/response/:splat' },
     fallbacks: { '/greeted/*': '/plain', '/members/*': '/member', '/any/*': '/plain' },
   },
   // Only a local Worker needs the binding named. A deploy adds it.
@@ -422,6 +502,42 @@ export function checkStoredPages(findServer: () => FileRoutingServer): void {
         for (const visit of ['first', 'second']) {
           expect(read(await get(path, name)), `${visit} visit of ${name}`).toEqual(read(live));
         }
+      }
+    });
+  });
+
+  /** A visitor gets the same response from the store as from the app, whatever middleware does. */
+  describe.each([
+    ['page', '/response'],
+    ['route', '/route-response'],
+    ['page behind a rewrite', '/ruled'],
+  ])('middleware that changes the response of a %s', (_kind, folder) => {
+    it.each(Object.entries(responseEdits))('%s', async (edit, { stored = true, isEarly }) => {
+      const path = `${folder}/${edit}/a`;
+      const read = ({ body, headers, render, status }: StoredPageAnswer) => ({
+        status,
+        // Two renders differ only in this.
+        body: render ? body.replaceAll(render, 'id') : body,
+        type: headers.get('Content-Type'),
+        edit: headers.get('X-Edit'),
+      });
+      const first = read(await get(path, 'ada'));
+      // A platform doesn't ask the store for a visitor with a cookie. Hono then keeps a response from
+      // before `next()`, as for a page that is never stored.
+      const live = async (name: string) =>
+        isEarly
+          ? { ...first, edit: first.edit && name }
+          : read(await get(path, name, { headers: { Cookie: 'a=b' } }));
+      expect(first).toEqual(await live('ada'));
+      expect(first.body).not.toBe('early');
+      if (stored) {
+        const kept = await storedAnswer(path, 'ada');
+        expect(kept.render).toBeDefined();
+        const other = await get(path, 'bob');
+        expect([other.store, other.render]).toEqual(['HIT', kept.render]);
+      }
+      for (const name of ['ada', 'bob']) {
+        expect(read(await get(path, name)), name).toEqual(await live(name));
       }
     });
   });

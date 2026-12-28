@@ -197,7 +197,8 @@ export function createAppFiles(list: AppFileList, options: { dev?: boolean } = {
         // Vite leaves it out, and every deploy adds it.
         file.headers.set('Content-Type', `${type}; charset=utf-8`);
       }
-      return markStaticAsset(c, file, response);
+      const path = match && 'redirect' in match ? match.redirect : pathname;
+      return markStaticAsset(c, file, response, path);
     }
     await response.body?.cancel();
     if (!isBuildFile(pathname)) {
