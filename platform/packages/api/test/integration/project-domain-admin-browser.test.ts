@@ -1,6 +1,6 @@
 import { eq } from 'drizzle-orm';
 import { chromium } from 'playwright';
-import type { Browser, Page } from 'playwright';
+import type { Browser, Locator, Page } from 'playwright';
 import {
   afterAll,
   afterEach,
@@ -67,10 +67,15 @@ async function openProject(
   const page = await context.newPage();
   /** The page's requests to change the domain, such as `/domain/continue`. */
   const requests: Array<string> = [];
+  /** Requests of other sections that change the project, such as `/zero-trust`. */
+  const otherChanges: Array<string> = [];
   page.on('request', (request) => {
-    const [change] = new URL(request.url()).pathname.match(/\/domain(\/\w+)?$/) ?? [];
+    const { pathname } = new URL(request.url());
+    const [change] = pathname.match(/\/domain(\/\w+)?$/) ?? [];
     if (change) {
       requests.push(change);
+    } else if (request.method() === 'POST' && pathname.startsWith('/admin/projects/')) {
+      otherChanges.push(pathname);
     }
   });
   await routeAdminToApp(page, {
@@ -98,6 +103,7 @@ async function openProject(
     context,
     page,
     requests,
+    otherChanges,
     section,
     answerWith: (next: typeof domain) => {
       domain = next;
@@ -118,6 +124,28 @@ async function review(page: Page): Promise<void> {
   const section = page.locator('#domain');
   await section.getByLabel('Domain', { exact: true }).fill(OWN);
   await section.getByRole('button', { name: 'Review' }).click();
+}
+
+/**
+ * Click twice at the same position, as a double click does while the page changes. Returns the
+ * other button or link that was under the pointer for the second click, if any.
+ */
+async function clickTwice(page: Page, button: Locator, pause: number): Promise<string | null> {
+  await button.scrollIntoViewIfNeeded();
+  const box = (await button.boundingBox())!;
+  const at = [box.x + box.width / 2, box.y + box.height / 2] as const;
+  const clicked = await button.elementHandle();
+  await page.mouse.click(...at);
+  await page.waitForTimeout(pause);
+  const other = await page.evaluate(
+    ([x, y, first]) => {
+      const control = document.elementFromPoint(x, y)?.closest('button:not(:disabled), a');
+      return control && control !== first ? control.textContent : null;
+    },
+    [...at, clicked] as const,
+  );
+  await page.mouse.click(...at);
+  return other;
 }
 
 describe('the admin page of a separate project domain', () => {
@@ -225,6 +253,141 @@ describe('the admin page of a separate project domain', () => {
     expect(zone.writes).toHaveLength(4);
   }, 60_000);
 
+  describe.each([
+    { width: 1440, height: 900 },
+    { width: 390, height: 844 },
+  ])('a double click at $width px', (viewport) => {
+    /** Each button of the section, and how the page gets there. */
+    const buttons: ReadonlyArray<{
+      name: string;
+      open: (platform: Awaited<ReturnType<typeof openProject>>) => Promise<Locator>;
+    }> = [
+      {
+        name: 'Review',
+        open: async ({ section }) => {
+          await section.getByLabel('Domain', { exact: true }).fill(OWN);
+          return section.getByRole('button', { name: 'Review' });
+        },
+      },
+      {
+        name: 'Review after an error',
+        open: async ({ page, section, zone }) => {
+          zone.denied.add('dns').add('routes');
+          await review(page);
+          await section.getByRole('alert').waitFor();
+          zone.denied.clear();
+          return section.getByRole('button', { name: 'Review' });
+        },
+      },
+      {
+        name: 'Assign domain',
+        open: async ({ page, section }) => {
+          await review(page);
+          return section.getByRole('button', { name: 'Assign domain' });
+        },
+      },
+      {
+        name: 'Cancel the assignment',
+        open: async ({ page, section }) => {
+          await review(page);
+          return section.getByRole('button', { name: 'Cancel' });
+        },
+      },
+      {
+        name: 'Continue',
+        open: async ({ page, section, zone }) => {
+          await review(page);
+          zone.fail = { at: 2, applied: false };
+          await section.getByRole('button', { name: 'Assign domain' }).click();
+          await section.getByRole('alert').waitFor();
+          zone.fail = undefined;
+          return section.getByRole('button', { name: 'Continue' });
+        },
+      },
+      {
+        name: 'Remove domain',
+        open: async ({ page, section }) => {
+          await assign(page);
+          return section.getByRole('button', { name: 'Remove domain' });
+        },
+      },
+      {
+        name: 'Remove domain after an error',
+        open: async ({ page, section, zone }) => {
+          await review(page);
+          zone.fail = { at: 2, applied: false };
+          await section.getByRole('button', { name: 'Assign domain' }).click();
+          await section.getByRole('alert').waitFor();
+          zone.fail = undefined;
+          return section.getByRole('button', { name: 'Remove domain' });
+        },
+      },
+      {
+        name: 'Remove domain in the confirmation',
+        open: async ({ page, section }) => {
+          await assign(page);
+          await section.getByRole('button', { name: 'Remove domain' }).click();
+          return section.getByRole('group').getByRole('button', { name: 'Remove domain' });
+        },
+      },
+      {
+        name: 'Cancel the removal',
+        open: async ({ page, section }) => {
+          await assign(page);
+          await section.getByRole('button', { name: 'Remove domain' }).click();
+          return section.getByRole('button', { name: 'Cancel' });
+        },
+      },
+    ];
+
+    it.each(buttons)(
+      'presses nothing else: $name',
+      async ({ open }) => {
+        const platform = await openProject({ viewport });
+        const { page, otherChanges } = platform;
+        const button = await open(platform);
+
+        const other = await clickTwice(page, button, 120);
+
+        expect(other).toBeNull();
+        await page.waitForTimeout(500);
+        expect(otherChanges).toEqual([]);
+      },
+      60_000,
+    );
+  });
+
+  it('keeps Continue in place while its request runs', async () => {
+    const { page, requests, section, zone, otherChanges } = await openProject();
+    await review(page);
+    zone.fail = { at: 2, applied: false };
+    await section.getByRole('button', { name: 'Assign domain' }).click();
+    const failure = section.getByRole('alert');
+    await failure.waitFor();
+    zone.fail = undefined;
+    let respond = () => {};
+    const held = new Promise<void>((resolve) => {
+      respond = resolve;
+    });
+    await page.route('**/domain/continue', async (route) => {
+      await held;
+      await route.fallback();
+    });
+    const sent = requests.length;
+    const button = section.getByRole('button', { name: 'Continue' });
+    const before = await button.boundingBox();
+
+    expect(await clickTwice(page, button, 0)).toBeNull();
+
+    expect(await button.boundingBox()).toEqual(before);
+    expect(await button.isDisabled()).toBe(true);
+    expect(await failure.isVisible()).toBe(true);
+    respond();
+    await section.getByText('Cloudflare is still issuing the certificate').waitFor();
+    expect(requests.length - sent).toBe(1);
+    expect(otherChanges).toEqual([]);
+  }, 60_000);
+
   it('only changes the domain that the page shows', async () => {
     const { page, section } = await openProject();
     await assign(page);
@@ -255,6 +418,7 @@ describe('the admin page of a separate project domain', () => {
     await page.clock.install();
     await assign(page);
     answerWith('router');
+    const cookies = await context.cookies();
     await context.clearCookies();
     await page.clock.runFor(15_000);
 
@@ -271,6 +435,12 @@ describe('the admin page of a separate project domain', () => {
     await section.getByRole('group').getByRole('button', { name: 'Remove domain' }).click();
     await expired.waitFor();
     expect(await expired.textContent()).toContain('Your session has expired');
+
+    // The administrator signs in in another tab.
+    await context.addCookies(cookies);
+    await section.getByRole('button', { name: 'Cancel' }).click();
+    await section.getByText('active', { exact: true }).waitFor();
+    expect(await expired.count()).toBe(0);
   }, 60_000);
 
   it('finishes a removal whose response was lost', async () => {
@@ -289,7 +459,9 @@ describe('the admin page of a separate project domain', () => {
     await confirmation.getByRole('button', { name: 'Remove domain' }).click();
     const failure = section.getByRole('alert');
     await failure.waitFor();
-    expect(await failure.textContent()).toContain('The domain can’t be removed');
+    expect(await failure.textContent()).toBe(
+      'The platform did not respondThe change may have been made. Try again.',
+    );
 
     await confirmation.getByRole('button', { name: 'Remove domain' }).click();
 
@@ -333,7 +505,9 @@ describe('the admin page of a separate project domain', () => {
     const { page, section, answerWith } = await openProject({}, { subdomains: false });
     answerWith('router');
     await review(page);
-    await section.getByRole('button', { name: 'Assign domain' }).click();
+    const button = section.getByRole('button', { name: 'Assign domain' });
+    await button.waitFor();
+    await button.click();
 
     await section.getByText('active', { exact: true }).waitFor();
     expect(await section.textContent()).toContain(
