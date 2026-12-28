@@ -18,7 +18,7 @@ export type CliOption = {
   readonly dashValue?: boolean;
   /** The only values accepted. */
   readonly choices?: ReadonlyArray<string>;
-  /** Accept an empty string, which otherwise counts as a missing value. */
+  /** Accept a blank string, which otherwise counts as a missing value. */
   readonly allowEmpty?: boolean;
   /** Offer the option as a toggle when the command is picked from the interactive menu. */
   readonly prompt?: boolean;
@@ -350,7 +350,9 @@ export function parseCliInput(
   }
   for (const token of tokens) {
     const option = options[token.name];
-    if (option.type === 'string' && token.value === '' && !option.allowEmpty) {
+    // Blank is a mistake too, such as a shell variable that holds a space. A command that trims it
+    // would fall back to its default, such as the linked project.
+    if (option.type === 'string' && token.value?.trim() === '' && !option.allowEmpty) {
       throw new Error(`${prefix}: --${token.name} requires a value.`);
     }
     if (option.choices && token.value !== undefined && !option.choices.includes(token.value)) {
@@ -379,9 +381,7 @@ export function parseCliInput(
     if (spec.startsWith('<') && given.length === 0) {
       throw new Error(`${prefix}: Usage: ${commandUsage(path, command)[0]}.`);
     }
-    // An empty string is a mistake, such as an unset shell variable, except in free text. An
-    // optional argument must not fall back to its default, such as the linked project.
-    if (given.includes('') && !command.dashArgs?.includes(name)) {
+    if (given.some((value) => value.trim() === '') && !command.dashArgs?.includes(name)) {
       throw new Error(
         `${prefix}: ${spec.replace('...', '')} can't be empty. Usage: ${commandUsage(path, command)[0]}.`,
       );
