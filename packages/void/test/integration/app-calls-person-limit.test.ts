@@ -126,6 +126,21 @@ export const GET = defineHandler(() => {
   }));
 });
 `,
+  // The same calls, each made while the server reads the next part of the body.
+  'routes/pull.ts': `import { defineHandler } from 'void';
+import { whoIsAsking } from '../src/ask';
+import { advance } from '../src/clock';
+export const GET = defineHandler(() => {
+  const encoder = new TextEncoder();
+  return new Response(ReadableStream.from((async function* () {
+    yield encoder.encode('[');
+    advance(${LIMIT} - 1);
+    yield encoder.encode(JSON.stringify(await whoIsAsking()) + ',');
+    advance(1);
+    yield encoder.encode(JSON.stringify(await whoIsAsking()) + ']');
+  })()));
+});
+`,
   'routes/background.ts': `import { defineHandler, waitUntil } from 'void';
 import { whoIsAsking } from '../src/ask';
 import { advance } from '../src/clock';
@@ -334,6 +349,11 @@ describe('a call for a person on a native deploy', () => {
   it('ends during a stream that stays open', async () => {
     await stopClock();
     expect(await (await dashboard('/stream', await signedIn())).json()).toEqual([PERSON, null]);
+  });
+
+  it('ends while the server reads the body of a stream', async () => {
+    await stopClock();
+    expect(await (await dashboard('/pull', await signedIn())).json()).toEqual([PERSON, null]);
   });
 
   it('ends during waitUntil() work', async () => {

@@ -99,7 +99,9 @@ export async function serveNodeRequest(
     if (appCall) {
       appCalls?.record(appCall);
     }
-    const stripped = stripUntrustedVoidResponseHeaders(await app.fetch(entry.request, env), env);
+    const response = await app.fetch(entry.request, env);
+    const kept = (appCall && appCalls?.keep(appCall, response)) ?? response;
+    const stripped = stripUntrustedVoidResponseHeaders(kept, env);
     return appCalls?.answer(appCall, stripped, request) ?? stripped;
   });
 }

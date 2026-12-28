@@ -11,6 +11,7 @@
  * a Worker without them carries none of this code. The checks an app makes itself live in
  * `admit.ts` and `dev-entry.ts`, which only an app with `callers` imports.
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { ACCESS_IDENTITY_BINDING, VoidHeader } from '@void/edge';
 import {
   appCallErrorResponse,
@@ -19,6 +20,8 @@ import {
   readAppCallHeaders,
 } from '@void/edge/app-call';
 import type { DeliveredAppCall } from '@void/edge/app-call';
+import { devAccessPerson } from '../auth/dispatch-access.ts';
+import { onWorkerd } from '../request-local.ts';
 import { recordAppCallScope } from './state.ts';
 import type { AppCallScope } from './state.ts';
 
@@ -100,17 +103,87 @@ export function answerAppCall(
 }
 
 /**
+ * A body's length in bytes, where the runtime knows it. workerd shows it to `inspect()` only, and
+ * sends it as `Content-Length`.
+ */
+function knownLength(body: ReadableStream<unknown>): unknown {
+  const key = Object.getOwnPropertySymbols(ReadableStream.prototype).find(
+    ({ description }) => description === 'length',
+  );
+  return key && Object.getOwnPropertyDescriptor(ReadableStream.prototype, key)?.get?.call(body);
+}
+
+/** Reads `body` in larger parts than workerd's default of 4 KB, where it can. */
+function readParts(body: ReadableStream<unknown>) {
+  // Only on workerd: by the standard, such a read never ends when a byte stream just closes.
+  if (onWorkerd()) {
+    try {
+      const reader = body.getReader({ mode: 'byob' });
+      return {
+        read: () => reader.read(new Uint8Array(64 * 1024)),
+        cancel: (reason: unknown) => reader.cancel(reason),
+      };
+    } catch {
+      // Not a byte stream.
+    }
+  }
+  const reader = body.getReader();
+  return { read: () => reader.read(), cancel: (reason: unknown) => reader.cancel(reason) };
+}
+
+/**
+ * The app's `response`, with its body read inside the current request. The server reads a body after
+ * the request's handler returned, outside the request, so a stream's `pull()` or an async generator
+ * would find no caller there: its `callApp()` would start again at depth 0, and for no user.
+ *
+ * Returns the response as it is when there is no caller or user to keep, or when the body's length is
+ * known. Such a body is data, and no app code runs while the server reads it. The exception is a
+ * byte stream with workerd's own `expectedLength` option.
+ */
+export function keepAppCallScope(scope: AppCallScope, response: Response): Response {
+  const { incoming, outgoing } = scope;
+  const user = outgoing && ('grant' in outgoing || (outgoing.person ?? devAccessPerson()));
+  const { body } = response;
+  if (!(incoming || user) || !body || response.webSocket || knownLength(body) !== undefined) {
+    return response;
+  }
+  // Not a pipe. Node.js reads its source outside the request after the first part, and workerd's
+  // `IdentityTransformStream` never calls the source's `cancel()`.
+  const inRequest = AsyncLocalStorage.snapshot();
+  const parts = readParts(body);
+  const kept = new ReadableStream(
+    {
+      pull: (controller) =>
+        inRequest(async () => {
+          const { done, value } = await parts.read();
+          if (done) {
+            controller.close();
+          } else {
+            controller.enqueue(value);
+          }
+        }),
+      cancel: (reason) => inRequest(() => parts.cancel(reason)),
+    },
+    { highWaterMark: 0 },
+  );
+  return new Response(kept, response);
+}
+
+/**
  * The runtime entry's app-call steps: `enter` before the header boundary, `record` before the
- * app runs, and `answer` once the boundary has stripped the response.
+ * app runs, `keep` with its response while the request is still open, and `answer` once the
+ * boundary has stripped the response.
  */
 export type AppCallEntry = Readonly<{
   enter: typeof enterAppCall;
   record: typeof recordAppCallScope;
+  keep: typeof keepAppCallScope;
   answer: typeof answerAppCall;
 }>;
 
 export const appCallEntry: AppCallEntry = {
   enter: enterAppCall,
   record: recordAppCallScope,
+  keep: keepAppCallScope,
   answer: answerAppCall,
 };
