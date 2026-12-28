@@ -275,7 +275,8 @@ describe.each(['sqlite', 'pg'] as const)(
 
       for (const command of ['db status', 'db generate', 'gen migration custom']) {
         const stopped = await runVoid(...command.split(' '));
-        expect(stopped.output).toContain('is a collision');
+        // The CLI breaks lines at 80 columns.
+        expect(stopped.output.replaceAll(/\s+/g, ' ')).toContain('is a collision');
         expect(stopped.output).toContain(GUIDE);
         expect(stopped.status).toBe(1);
       }

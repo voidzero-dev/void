@@ -389,8 +389,8 @@ export function formatCloudflareDriftMessage(
  * The checks every deploy and `void db status` make on the migration files. Throws with the fix.
  * Returns the migrations with their destructive flags, or undefined when there are none.
  *
- * The journal comes first. drizzle-kit doesn't look at the SQL files, so with one it doesn't know,
- * the fix for schema drift would write the same change twice.
+ * The journal comes first. drizzle-kit doesn't read the SQL files, so if one has no entry there,
+ * `void db generate` would write its change a second time.
  */
 export function validateDeployMigrations(
   root: string,
