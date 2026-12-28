@@ -186,6 +186,46 @@ function workerAnswer(request: Request): Response {
       });
 }
 
+const PAGES: Record<string, HeadersInit> = {
+  '/news': { 'X-Page': 'news' },
+  '/news.xml': {},
+  '/own-policy': { 'Cache-Control': 'private' },
+  '/own-cookie': { 'Set-Cookie': 'visit=1' },
+  '/languages': { Vary: 'Accept-Language' },
+};
+/** Pages that a platform keeps. Each render has another number. */
+function createPages() {
+  let renders = 0;
+  return (request: Request): Response => {
+    const { pathname } = new URL(request.url);
+    const count = ++renders;
+    if (!(pathname in PAGES)) {
+      return new Response(`missing ${count}`, { status: 404 });
+    }
+    const headers = new Headers(PAGES[pathname]);
+    headers.set('Content-Type', 'text/html; charset=utf-8');
+    const data = `<script id="__VOID_PAGE_DATA__" type="application/json">{"n":${count}}</script>`;
+    return new Response(`<p>${count}</p>${data}`, { headers });
+  };
+}
+/** Visits to one page, in this order. A number is a pause in seconds. */
+const PAGE_VISITS: ReadonlyArray<Visit | number> = [
+  { label: '1 GET' },
+  { label: '2 GET' },
+  { label: '3 GET signed in', init: { headers: { Cookie: 'session=1' } } },
+  { label: '4 HEAD', init: { method: 'HEAD' } },
+  { label: '5 GET part', init: { headers: { Range: 'bytes=0-3' } } },
+  {
+    label: '6 GET data',
+    init: { headers: { 'X-VoidPages': 'true', 'X-VoidPages-Version': '2' } },
+  },
+  { label: '7 POST', init: { method: 'POST' } },
+  { label: '8 GET' },
+  61,
+  { label: '9 GET, 61 seconds later' },
+  { label: '10 GET' },
+];
+
 const isStatic = (id: string) => ({ staticDeploymentId: id, version: id });
 const isWorker = (id: string) => ({
   workerName: 'app',
@@ -194,15 +234,13 @@ const isWorker = (id: string) => ({
   type: 'void',
   ssr: true,
 });
-/** Each kind of deployment, and what of its files it leaves out. */
-const DEPLOYMENTS: Record<
-  string,
-  {
-    routing: (id: string) => Record<string, unknown>;
-    without?: Array<string>;
-    paths?: Array<string>;
-  }
-> = {
+type Deployment = {
+  routing: (id: string) => Record<string, unknown>;
+  /** The files that it doesn't have. */
+  without?: Array<string>;
+  paths?: Array<string>;
+};
+const DEPLOYMENTS: Record<string, Deployment> = {
   'a static site': {
     routing: (id) => ({
       ...isStatic(id),
@@ -283,8 +321,11 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function start(name: string, storage?: Storage) {
-  const { routing, without = [] } = DEPLOYMENTS[name];
+function start(
+  { routing, without = [] }: Deployment,
+  storage?: Storage,
+  answer: (request: Request) => Response = workerAnswer,
+) {
   const store = createAssetStore();
   const files = Object.fromEntries(
     Object.entries(FILES).filter(([path]) => !without.includes(path)),
@@ -300,6 +341,7 @@ function start(name: string, storage?: Storage) {
     hashedAssetsPrefix: 'assets',
     ...routing('current'),
   });
+  const pages = new Map<string, Pick<R2PutOptions, 'customMetadata'> & { value: ArrayBuffer }>();
   const affect = async (key: string) => {
     if (storage?.affects(key)) {
       await storage.read();
@@ -307,7 +349,7 @@ function start(name: string, storage?: Storage) {
   };
   const env = {
     ...stored,
-    DISPATCH: { get: () => ({ fetch: async (request: Request) => workerAnswer(request) }) },
+    DISPATCH: { get: () => ({ fetch: async (request: Request) => answer(request) }) },
     DISPATCH_TIMEOUT_MS: '3000',
     ROUTING: {
       get: async (key: string) => {
@@ -319,8 +361,26 @@ function start(name: string, storage?: Storage) {
     STATIC_ASSETS_R2: {
       get: async (key: string, options?: R2GetOptions) => {
         await affect(key);
-        return stored.STATIC_ASSETS_R2.get(key, options);
+        const page = pages.get(key);
+        return page
+          ? { arrayBuffer: async () => page.value, customMetadata: page.customMetadata }
+          : stored.STATIC_ASSETS_R2.get(key, options);
       },
+      put: async (
+        key: string,
+        value: ArrayBuffer,
+        options: Pick<R2PutOptions, 'customMetadata'>,
+      ) => {
+        pages.set(key, { value, customMetadata: options.customMetadata });
+      },
+      delete: async (key: string) => {
+        pages.delete(key);
+      },
+      head: async (key: string) => pages.get(key) ?? null,
+      list: async ({ prefix = '' }: R2ListOptions) => ({
+        objects: [...pages.keys()].flatMap((key) => (key.startsWith(prefix) ? [{ key }] : [])),
+        truncated: false,
+      }),
     },
   } as unknown as Env;
   edgeCache.clear();
@@ -352,7 +412,7 @@ async function visitEach(
   const responses: RecordedResponses = {};
   for (const path of paths) {
     for (const { label, init, again } of visits) {
-      const ask = start(name, storage);
+      const ask = start(DEPLOYMENTS[name], storage);
       (responses[await ask(path, init)] ??= []).push(`${label} ${path}`);
       if (again) {
         (responses[await ask(path, init)] ??= []).push(`${label} ${path} again`);
@@ -382,12 +442,42 @@ function expectRecorded(name: string, responses: RecordedResponses): void {
   expect(byRequest(responses)).toEqual(byRequest(recorded[name]));
 }
 
+async function visitPage(path: string, deployment: Deployment): Promise<RecordedResponses> {
+  const responses: RecordedResponses = {};
+  const ask = start(deployment, undefined, createPages());
+  for (const visit of PAGE_VISITS) {
+    if (typeof visit === 'number') {
+      await vi.advanceTimersByTimeAsync(visit * 1000);
+    } else {
+      (responses[await ask(path, visit.init)] ??= []).push(`${visit.label} ${path}`);
+    }
+  }
+  return responses;
+}
+
 describe('a deployment without `filesFirst` keeps its responses', () => {
   for (const [name, { paths = PATHS }] of Object.entries(DEPLOYMENTS)) {
     it(name, async () => {
       expectRecorded(name, await visitEach(name, paths, VISITS));
     });
   }
+
+  it.each([...Object.keys(PAGES), '/moved', '/latest', '/none'])(
+    'an app with cached pages, at %s',
+    async (path) => {
+      const deployment: Deployment = {
+        routing: (id) => ({
+          ...isWorker(id),
+          headerRules,
+          redirectRules: [{ source: '/moved', destination: '/news', status: 200 }],
+          fallbackRules: [{ source: '/latest', destination: '/news', status: 200 }],
+          revalidate: { '/*': 60 },
+          pages: Object.keys(PAGES).map((pattern) => ({ pattern, revalidate: 60 })),
+        }),
+      };
+      expectRecorded(`cached pages, at ${path}`, await visitPage(path, deployment));
+    },
+  );
 
   for (const name of [
     'a static site with rules',

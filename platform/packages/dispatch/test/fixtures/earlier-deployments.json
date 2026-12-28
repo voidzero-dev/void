@@ -2207,6 +2207,244 @@
       "GET part signed in /feed.xml"
     ]
   },
+  "cached pages, at /news": {
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: text/html; charset=utf-8\nx-hosted-by: void.cloud\nx-isr-cache: MISS\nx-page: news\n\n<p>1</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":1}</script>": [
+      "1 GET /news"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: text/html; charset=utf-8\nx-hosted-by: void.cloud\nx-isr-cache: HIT\nx-page: news\n\n<p>1</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":1}</script>": [
+      "2 GET /news",
+      "8 GET /news",
+      "9 GET, 61 seconds later /news",
+      "10 GET /news"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nx-every: 1\nx-hosted-by: void.cloud\nx-page: news\n\n<p>2</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":2}</script>": [
+      "3 GET signed in /news"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nx-every: 1\nx-hosted-by: void.cloud\nx-page: news\n\n<p>3</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":3}</script>": [
+      "4 HEAD /news"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nx-every: 1\nx-hosted-by: void.cloud\nx-page: news\n\n<p>4</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":4}</script>": [
+      "5 GET part /news"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: application/json\nvary: X-VoidPages, X-VoidPages-Version\nx-hosted-by: void.cloud\nx-isr-cache: HIT\nx-voidpages-version: 2\nx-voidpages: true\n\n{\"n\":1}": [
+      "6 GET data /news"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nx-every: 1\nx-hosted-by: void.cloud\nx-page: news\n\n<p>5</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":5}</script>": [
+      "7 POST /news"
+    ]
+  },
+  "cached pages, at /news.xml": {
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: text/html; charset=utf-8\nx-hosted-by: void.cloud\nx-isr-cache: MISS\n\n<p>1</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":1}</script>": [
+      "1 GET /news.xml"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: text/html; charset=utf-8\nx-hosted-by: void.cloud\nx-isr-cache: HIT\n\n<p>1</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":1}</script>": [
+      "2 GET /news.xml",
+      "8 GET /news.xml",
+      "9 GET, 61 seconds later /news.xml",
+      "10 GET /news.xml"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nx-every: 1\nx-hosted-by: void.cloud\n\n<p>2</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":2}</script>": [
+      "3 GET signed in /news.xml"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nx-every: 1\nx-hosted-by: void.cloud\n\n<p>3</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":3}</script>": [
+      "4 HEAD /news.xml"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nx-every: 1\nx-hosted-by: void.cloud\n\n<p>4</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":4}</script>": [
+      "5 GET part /news.xml"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: application/json\nvary: X-VoidPages, X-VoidPages-Version\nx-hosted-by: void.cloud\nx-isr-cache: HIT\nx-voidpages-version: 2\nx-voidpages: true\n\n{\"n\":1}": [
+      "6 GET data /news.xml"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nx-every: 1\nx-hosted-by: void.cloud\n\n<p>5</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":5}</script>": [
+      "7 POST /news.xml"
+    ]
+  },
+  "cached pages, at /own-policy": {
+    "200\ncache-control: private\ncontent-type: text/html; charset=utf-8\nx-hosted-by: void.cloud\n\n<p>1</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":1}</script>": [
+      "1 GET /own-policy"
+    ],
+    "200\ncache-control: private\ncontent-type: text/html; charset=utf-8\nx-hosted-by: void.cloud\n\n<p>2</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":2}</script>": [
+      "2 GET /own-policy"
+    ],
+    "200\ncache-control: private\ncontent-type: text/html; charset=utf-8\nx-every: 1\nx-hosted-by: void.cloud\n\n<p>3</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":3}</script>": [
+      "3 GET signed in /own-policy"
+    ],
+    "200\ncache-control: private\ncontent-type: text/html; charset=utf-8\nx-every: 1\nx-hosted-by: void.cloud\n\n<p>4</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":4}</script>": [
+      "4 HEAD /own-policy"
+    ],
+    "200\ncache-control: private\ncontent-type: text/html; charset=utf-8\nx-every: 1\nx-hosted-by: void.cloud\n\n<p>5</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":5}</script>": [
+      "5 GET part /own-policy"
+    ],
+    "200\ncache-control: private\ncontent-type: text/html; charset=utf-8\nx-every: 1\nx-hosted-by: void.cloud\n\n<p>6</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":6}</script>": [
+      "6 GET data /own-policy"
+    ],
+    "200\ncache-control: private\ncontent-type: text/html; charset=utf-8\nx-every: 1\nx-hosted-by: void.cloud\n\n<p>7</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":7}</script>": [
+      "7 POST /own-policy"
+    ],
+    "200\ncache-control: private\ncontent-type: text/html; charset=utf-8\nx-hosted-by: void.cloud\n\n<p>8</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":8}</script>": [
+      "8 GET /own-policy"
+    ],
+    "200\ncache-control: private\ncontent-type: text/html; charset=utf-8\nx-hosted-by: void.cloud\n\n<p>9</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":9}</script>": [
+      "9 GET, 61 seconds later /own-policy"
+    ],
+    "200\ncache-control: private\ncontent-type: text/html; charset=utf-8\nx-hosted-by: void.cloud\n\n82 bytes 7d945d76fb92ce237e13b0f09e3db0adf5d6e0ea30c803676d0dade401376b11": [
+      "10 GET /own-policy"
+    ]
+  },
+  "cached pages, at /own-cookie": {
+    "200\ncontent-type: text/html; charset=utf-8\nset-cookie: visit=1\nx-hosted-by: void.cloud\n\n<p>1</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":1}</script>": [
+      "1 GET /own-cookie"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nset-cookie: visit=1\nx-hosted-by: void.cloud\n\n<p>2</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":2}</script>": [
+      "2 GET /own-cookie"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nset-cookie: visit=1\nx-every: 1\nx-hosted-by: void.cloud\n\n<p>3</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":3}</script>": [
+      "3 GET signed in /own-cookie"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nset-cookie: visit=1\nx-every: 1\nx-hosted-by: void.cloud\n\n<p>4</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":4}</script>": [
+      "4 HEAD /own-cookie"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nset-cookie: visit=1\nx-every: 1\nx-hosted-by: void.cloud\n\n<p>5</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":5}</script>": [
+      "5 GET part /own-cookie"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nset-cookie: visit=1\nx-every: 1\nx-hosted-by: void.cloud\n\n<p>6</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":6}</script>": [
+      "6 GET data /own-cookie"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nset-cookie: visit=1\nx-every: 1\nx-hosted-by: void.cloud\n\n<p>7</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":7}</script>": [
+      "7 POST /own-cookie"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nset-cookie: visit=1\nx-hosted-by: void.cloud\n\n<p>8</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":8}</script>": [
+      "8 GET /own-cookie"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nset-cookie: visit=1\nx-hosted-by: void.cloud\n\n<p>9</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":9}</script>": [
+      "9 GET, 61 seconds later /own-cookie"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nset-cookie: visit=1\nx-hosted-by: void.cloud\n\n82 bytes 7d945d76fb92ce237e13b0f09e3db0adf5d6e0ea30c803676d0dade401376b11": [
+      "10 GET /own-cookie"
+    ]
+  },
+  "cached pages, at /languages": {
+    "200\ncontent-type: text/html; charset=utf-8\nvary: Accept-Language\nx-hosted-by: void.cloud\n\n<p>1</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":1}</script>": [
+      "1 GET /languages"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nvary: Accept-Language\nx-hosted-by: void.cloud\n\n<p>2</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":2}</script>": [
+      "2 GET /languages"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nvary: Accept-Language\nx-every: 1\nx-hosted-by: void.cloud\n\n<p>3</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":3}</script>": [
+      "3 GET signed in /languages"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nvary: Accept-Language\nx-every: 1\nx-hosted-by: void.cloud\n\n<p>4</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":4}</script>": [
+      "4 HEAD /languages"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nvary: Accept-Language\nx-every: 1\nx-hosted-by: void.cloud\n\n<p>5</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":5}</script>": [
+      "5 GET part /languages"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nvary: Accept-Language\nx-every: 1\nx-hosted-by: void.cloud\n\n<p>6</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":6}</script>": [
+      "6 GET data /languages"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nvary: Accept-Language\nx-every: 1\nx-hosted-by: void.cloud\n\n<p>7</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":7}</script>": [
+      "7 POST /languages"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nvary: Accept-Language\nx-hosted-by: void.cloud\n\n<p>8</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":8}</script>": [
+      "8 GET /languages"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nvary: Accept-Language\nx-hosted-by: void.cloud\n\n<p>9</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":9}</script>": [
+      "9 GET, 61 seconds later /languages"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nvary: Accept-Language\nx-hosted-by: void.cloud\n\n82 bytes 7d945d76fb92ce237e13b0f09e3db0adf5d6e0ea30c803676d0dade401376b11": [
+      "10 GET /languages"
+    ]
+  },
+  "cached pages, at /moved": {
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: text/html; charset=utf-8\nx-hosted-by: void.cloud\nx-isr-cache: MISS\nx-page: news\n\n<p>1</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":1}</script>": [
+      "1 GET /moved"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: text/html; charset=utf-8\nx-hosted-by: void.cloud\nx-isr-cache: HIT\nx-page: news\n\n<p>1</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":1}</script>": [
+      "2 GET /moved",
+      "8 GET /moved",
+      "9 GET, 61 seconds later /moved",
+      "10 GET /moved"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nx-every: 1\nx-hosted-by: void.cloud\nx-page: news\n\n<p>2</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":2}</script>": [
+      "3 GET signed in /moved"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nx-every: 1\nx-hosted-by: void.cloud\nx-page: news\n\n<p>3</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":3}</script>": [
+      "4 HEAD /moved"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nx-every: 1\nx-hosted-by: void.cloud\nx-page: news\n\n<p>4</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":4}</script>": [
+      "5 GET part /moved"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: application/json\nvary: X-VoidPages, X-VoidPages-Version\nx-hosted-by: void.cloud\nx-isr-cache: HIT\nx-voidpages-version: 2\nx-voidpages: true\n\n{\"n\":1}": [
+      "6 GET data /moved"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nx-every: 1\nx-hosted-by: void.cloud\nx-page: news\n\n<p>5</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":5}</script>": [
+      "7 POST /moved"
+    ]
+  },
+  "cached pages, at /latest": {
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-hosted-by: void.cloud\n\nmissing 1": [
+      "1 GET /latest"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-hosted-by: void.cloud\n\nmissing 2": [
+      "2 GET /latest"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\n\nmissing 3": [
+      "3 GET signed in /latest"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\n\nmissing 4": [
+      "4 HEAD /latest"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\n\nmissing 5": [
+      "5 GET part /latest"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\n\nmissing 6": [
+      "6 GET data /latest"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\n\nmissing 7": [
+      "7 POST /latest"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-hosted-by: void.cloud\n\nmissing 8": [
+      "8 GET /latest"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-hosted-by: void.cloud\n\nmissing 9": [
+      "9 GET, 61 seconds later /latest"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-hosted-by: void.cloud\n\nmissing 10": [
+      "10 GET /latest"
+    ]
+  },
+  "cached pages, at /none": {
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-hosted-by: void.cloud\n\nmissing 1": [
+      "1 GET /none"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-hosted-by: void.cloud\n\nmissing 2": [
+      "2 GET /none"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\n\nmissing 3": [
+      "3 GET signed in /none"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\n\nmissing 4": [
+      "4 HEAD /none"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\n\nmissing 5": [
+      "5 GET part /none"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\n\nmissing 6": [
+      "6 GET data /none"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\n\nmissing 7": [
+      "7 POST /none"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-hosted-by: void.cloud\n\nmissing 8": [
+      "8 GET /none"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-hosted-by: void.cloud\n\nmissing 9": [
+      "9 GET, 61 seconds later /none"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-hosted-by: void.cloud\n\nmissing 10": [
+      "10 GET /none"
+    ]
+  },
   "a static site with rules, when every read takes 150 ms": {
     "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 6\ncontent-type: text/plain; charset=utf-8\netag: \"15c89ec4e6cc0afd927cbaba7c4abc7b0ce42af8a942fff1885a7d6ed72d7fcf\"\nx-every: 1\nx-hosted-by: void.cloud\n\nrobots": [
       "GET /robots.txt",
