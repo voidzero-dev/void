@@ -43,8 +43,8 @@ export type PlatformUpgradeNote = Readonly<{
 export type PlatformUpgrade = NewPlatformVersion &
   Readonly<{
     installationSlug: string;
-    /** The platform runs its administrator's own build, which a published version would replace. */
-    ownBuild: boolean;
+    /** A rollback or the administrator's own build. The installation record can't tell them apart. */
+    installedWithRuntimeFlag: boolean;
     /** False when no published version can follow this one directly. */
     direct: boolean;
     /** A newer version than the one on the page, which the platform can't upgrade to directly. */
@@ -58,7 +58,7 @@ export type PlatformUpgrade = NewPlatformVersion &
 type FoundUpgrade = Readonly<{
   check: PlatformVersionCheck;
   installation: PlatformInstallationManifest;
-  ownBuild: boolean;
+  installedWithRuntimeFlag: boolean;
   direct: boolean;
   release: NewerPlatformRelease;
 }>;
@@ -79,12 +79,18 @@ async function findUpgrade(context: AdminContext): Promise<FoundUpgrade | null> 
     return null;
   }
   const installation = await readPlatformInstallation(context);
-  const ownBuild = installation.runtime?.source === 'custom';
+  const installedWithRuntimeFlag = installation.runtime?.source === 'custom';
   const direct = findDirectUpgrade(check.releases, {
     platformVersion,
     schemaDigest: installation.databaseSchemaDigest,
   });
-  return { check, installation, ownBuild, direct: !!direct, release: direct ?? newest };
+  return {
+    check,
+    installation,
+    installedWithRuntimeFlag,
+    direct: !!direct,
+    release: direct ?? newest,
+  };
 }
 
 export async function loadNewPlatformVersion(
@@ -134,7 +140,7 @@ export async function loadPlatformUpgrade(context: AdminContext): Promise<Platfo
   if (!found) {
     return null;
   }
-  const { check, installation, ownBuild, direct, release } = found;
+  const { check, installation, installedWithRuntimeFlag, direct, release } = found;
   const capabilities: Readonly<Record<string, boolean | undefined>> = getPlatformCapabilities(
     context.env,
   );
@@ -156,7 +162,7 @@ export async function loadPlatformUpgrade(context: AdminContext): Promise<Platfo
     publishedAt: release.publishedAt,
     platformVersion: check.platformVersion,
     installationSlug: installation.deployment.installationSlug,
-    ownBuild,
+    installedWithRuntimeFlag,
     direct,
     laterVersion: newest && newest !== release ? newest.version : null,
     databaseChanges:

@@ -47,7 +47,14 @@ export function PlatformUpgradePage({
   upgrade: PlatformUpgrade;
   tz?: string;
 }) {
-  const { version, platformVersion, databaseChanges, notes, versionsWithoutNotes } = upgrade;
+  const {
+    version,
+    platformVersion,
+    databaseChanges,
+    notes,
+    versionsWithoutNotes,
+    installedWithRuntimeFlag,
+  } = upgrade;
   const releaseNotesUrl = `https://github.com/voidzero-dev/void/releases/tag/v${version}`;
   const severalVersions = new Set(notes.map((note) => note.version)).size > 1;
   return (
@@ -75,7 +82,7 @@ export function PlatformUpgradePage({
           </a>
         </header>
 
-        {!upgrade.ownBuild && upgrade.direct && databaseChanges !== null && (
+        {upgrade.direct && databaseChanges !== null && (
           <Box className="void-admin-card">
             <dl className="void-upgrade-answers">
               <div data-color={databaseChanges ? 'orange' : 'green'}>
@@ -85,8 +92,8 @@ export function PlatformUpgradePage({
                   <strong>{databaseChanges ? 'Yes' : 'No'}</strong>
                   <p>
                     {databaseChanges
-                      ? 'The command updates the platform’s own tables. It doesn’t touch the databases of your apps.'
-                      : `The database already has the tables that ${version} uses.`}
+                      ? `The command ${installedWithRuntimeFlag ? 'without --runtime ' : ''}updates the platform’s own tables. It doesn’t touch the databases of your apps.`
+                      : `${installedWithRuntimeFlag ? 'For the command without --runtime, the' : 'The'} database already has the tables that ${version} uses.`}
                   </p>
                 </dd>
               </div>
@@ -159,7 +166,8 @@ export function PlatformUpgradePage({
 }
 
 function UpgradeCommand({ upgrade }: { upgrade: PlatformUpgrade }) {
-  const { version, platformVersion, laterVersion, installationSlug, ownBuild } = upgrade;
+  const { version, platformVersion, laterVersion, installationSlug, installedWithRuntimeFlag } =
+    upgrade;
   const command = `npx void@${version} platform upgrade ${installationSlug}`;
   return (
     <Box className="void-admin-card">
@@ -171,26 +179,20 @@ function UpgradeCommand({ upgrade }: { upgrade: PlatformUpgrade }) {
             {version} first.
           </p>
         )}
-        {ownBuild ? (
+        {installedWithRuntimeFlag && (
+          <p>
+            <GitBranch size={17} aria-hidden="true" />
+            {platformVersion} was installed with --runtime, by a rollback or from your own build.
+          </p>
+        )}
+        {upgrade.direct ? (
           <>
             <p>
-              <GitBranch size={17} aria-hidden="true" />
-              This platform runs your own build of Void. An upgrade would replace it.
-            </p>
-            <p>
-              <Terminal size={17} aria-hidden="true" />
-              Build {version} with your changes, then run the command. It uses the CLI of {version}.
-            </p>
-            <Command text={`${command} --runtime ./runtime`} />
-            <a className="void-upgrade-link" href={BUILD_GUIDE} target="_blank" rel="noreferrer">
-              How to build it
-              <ExternalLink size={14} aria-hidden="true" />
-            </a>
-          </>
-        ) : upgrade.direct ? (
-          <>
-            <p>
-              Run this on the computer that has the platform’s installation records. It needs a
+              {installedWithRuntimeFlag && <Terminal size={17} aria-hidden="true" />}
+              {installedWithRuntimeFlag
+                ? 'After a rollback to a published version, run'
+                : 'Run'}{' '}
+              this on the computer that has the platform’s installation records. It needs a
               management token.
             </p>
             <Command text={command} />
@@ -205,6 +207,20 @@ function UpgradeCommand({ upgrade }: { upgrade: PlatformUpgrade }) {
             {platformVersion} can’t upgrade directly to {version}, and npm has no version in between
             that it can upgrade to.
           </p>
+        )}
+        {installedWithRuntimeFlag && (
+          <>
+            <p>
+              <Terminal size={17} aria-hidden="true" />
+              If {platformVersion} is your own build, a published version would replace it. Build{' '}
+              {version} with your changes, then run this. It uses the CLI of {version}.
+            </p>
+            <Command text={`${command} --runtime ./runtime`} />
+            <a className="void-upgrade-link" href={BUILD_GUIDE} target="_blank" rel="noreferrer">
+              How to build it
+              <ExternalLink size={14} aria-hidden="true" />
+            </a>
+          </>
         )}
       </div>
     </Box>

@@ -427,28 +427,56 @@ it('lists the changes of every version in between, without those of features tha
   expect(text).not.toContain('Sandbox logs');
 });
 
-it('tells the administrator of an own build to build the new version', async () => {
-  manifest = {
-    ...manifest,
-    runtime: { manifestSha256: 'd'.repeat(64), source: 'custom', sourceRevision: null },
+// The CLI records `custom` for both, so the page can't know which one it is.
+it('has a command for a rollback and one for an own build when --runtime was used', async () => {
+  const plain = 'npx void@1.22.0 platform upgrade example';
+  const ownBuild = 'If 1.21.1 is your own build, a published version would replace it.';
+  const rolledBack = async (databaseSchemaDigest: string, versions: Record<string, unknown>) => {
+    manifest = {
+      ...manifest,
+      databaseSchemaDigest,
+      runtime: { manifestSha256: 'd'.repeat(64), source: 'custom', sourceRevision: null },
+    };
+    await saveManifest();
+    npm = versions;
+    await requestAdmin('/admin/status/check-version', '');
+    return readText('/admin/status/upgrade');
   };
-  await saveManifest();
-  npm = { '1.22.0': upgrade({ schemaDigest: NEW_SCHEMA }) };
-  await runCron();
-  const page = await readText('/admin/status/upgrade');
-  expect(page).toContain('This platform runs your own build of Void. An upgrade would replace it.');
-  expect(page).toContain('Build 1.22.0 with your changes, then run the command.');
-  expect(page).toContain('npx void@1.22.0 platform upgrade example --runtime ./runtime');
-  expect(page).not.toContain('Does the database change?');
+  const next = upgrade({ schemaDigest: NEW_SCHEMA, upgradesFrom: { [OLD_SCHEMA]: ['1.21.1'] } });
+  const later = upgrade({
+    schemaDigest: 'c'.repeat(64),
+    upgradesFrom: { [NEW_SCHEMA]: ['1.22.0'] },
+  });
 
-  npm = {
-    '1.22.0': upgrade({ schemaDigest: NEW_SCHEMA, upgradesFrom: { [OLD_SCHEMA]: ['1.21.1'] } }),
-    '2.0.0': upgrade({ schemaDigest: 'c'.repeat(64), upgradesFrom: { [NEW_SCHEMA]: ['1.22.0'] } }),
-  };
-  await requestAdmin('/admin/status/check-version', '');
-  const step = await readText('/admin/status/upgrade');
-  expect(step).toContain('upgrade to 1.22.0 first.');
-  expect(step).toContain('Build 1.22.0 with your changes');
+  // A rollback from 1.22.0 leaves its tables in the database.
+  const page = await rolledBack(NEW_SCHEMA, { '1.22.0': next });
+  expect(page).toContain(
+    '1.21.1 was installed with --runtime, by a rollback or from your own build.',
+  );
+  expect(page).toContain(
+    'After a rollback to a published version, run this on the computer that has the platform’s installation records.',
+  );
+  expect(page.split(plain)).toHaveLength(3);
+  expect(page.split(`${plain} --runtime ./runtime`)).toHaveLength(2);
+  expect(page).toContain(`${ownBuild} Build 1.22.0 with your changes, then run this.`);
+  expect(page).toContain(
+    'Does the database change? No For the command without --runtime, the database already has the tables that 1.22.0 uses.',
+  );
+
+  // The CLI also refuses 2.0.0 here, because it lists 1.22.0 and not 1.21.1.
+  expect(await rolledBack(NEW_SCHEMA, { '1.22.0': next, '2.0.0': later })).toContain(
+    '2.0.0 is out too. 1.21.1 can’t upgrade to it directly, so upgrade to 1.22.0 first.',
+  );
+
+  expect(await rolledBack(OLD_SCHEMA, { '1.22.0': next })).toContain(
+    'Does the database change? Yes The command without --runtime updates the platform’s own tables.',
+  );
+
+  const blocked = await rolledBack(NEW_SCHEMA, { '2.0.0': later });
+  expect(blocked).toContain('1.21.1 can’t upgrade directly to 2.0.0');
+  expect(blocked).toContain(`${ownBuild} Build 2.0.0 with your changes`);
+  expect(blocked.split('npx void@2.0.0 platform upgrade example')).toHaveLength(2);
+  expect(blocked).not.toContain('Does the database change?');
 });
 
 it('forgets the answer that another version got, after an upgrade or a rollback', async () => {
