@@ -23,7 +23,7 @@ export default defineConfig({
 ## Rules
 
 - **Pattern keys** start with `/`, and a rule applies on every hostname. `*` matches any characters including `/`, and `:name` matches one path segment.
-- A name after `:` starts with a letter or `_`, and a pattern can use it once. The build stops at a rule such as `/time/12:30` or `/:id/:id`. To match a `:` in the URL, write `*` in its place: `/time/12*30`.
+- A name after `:` starts with a letter or `_`, and a pattern can use it once. The build stops at a rule such as `/time/12:30` or `/:id/:id`. To match a `:` or `*` in the URL, write `%3A` or `%2A`: `/time/12%3A30`.
 - A pattern matches the path that a file answers at. That is `/about` for `about.html`, so `/*.html` doesn't match it.
 - **Header values** use `Name: value` format. The value may contain colons.
 - All matching rules are merged. When multiple rules set the same header name, the **last match wins**.

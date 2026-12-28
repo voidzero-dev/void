@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { compilePattern, decodeFilePath } from '@void/edge';
+import { compileHeaderPattern } from '@void/edge';
 import { join } from 'pathslash';
 import {
   convertFallbacksConfig,
@@ -63,10 +63,10 @@ export function writeCloudflareHeaders(dir: string, rules: string): void {
 /** A rule with a pattern that can't be read would apply to no URL, without a message. */
 function checkHeaderPattern(pattern: string, source: string): void {
   try {
-    compilePattern(decodeFilePath(pattern));
+    compileHeaderPattern(pattern);
   } catch (error) {
     throw new Error(
-      `${source}: ${JSON.stringify(pattern)} is not a valid pattern. ${error instanceof Error ? error.message : String(error)}. A name after ":" starts with a letter or "_", and can be used once. To match a ":" in the URL, write "*" in its place.`,
+      `${source}: ${JSON.stringify(pattern)} is not a valid pattern. ${error instanceof Error ? error.message : String(error)}. A name after ":" starts with a letter or "_", and can be used once. To match a ":" in the URL, write "%3A".`,
       { cause: error },
     );
   }
@@ -344,7 +344,7 @@ export function mergeRoutingRules(opts: {
 
   return {
     headerRules,
-    revalidatedPatterns: [...revalidatedPatterns].map(decodeFilePath),
+    revalidatedPatterns: [...revalidatedPatterns],
     redirectRules,
     fallbackRules,
     redundantForceOn3xx: fileParsed?.redundantForceOn3xx ?? 0,

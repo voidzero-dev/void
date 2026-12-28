@@ -15,6 +15,8 @@
  * as `splat` and later wildcards are non-capturing.
  */
 
+import { decodeFilePath } from './file-path.ts';
+
 const MAX_CACHE = 256;
 
 export type CompiledPattern = Readonly<{
@@ -93,8 +95,11 @@ function pushText(tokens: Array<Token>, text: string): void {
   }
 }
 
-/** `compilePattern` syntax, read left to right. */
-function parseCapture(source: string) {
+/**
+ * `compilePattern` syntax, read left to right. In an encoded pattern, `%3A` and `%2A` are the characters
+ * `:` and `*` and not the syntax, so its text is decoded only after the pattern is read.
+ */
+function parseCapture(source: string, isEncoded: boolean) {
   const tokens: Array<Token> = [];
   const paramNames: Array<string> = [];
   let splatTaken = false;
@@ -133,6 +138,13 @@ function parseCapture(source: string) {
       }
       pushText(tokens, source.slice(index, end));
       index = end;
+    }
+  }
+  if (isEncoded) {
+    for (const token of tokens) {
+      if (token.kind === 'text') {
+        token.text = decodeFilePath(token.text);
+      }
     }
   }
   return { tokens, paramNames };
@@ -382,13 +394,15 @@ function toRegExp(tokens: ReadonlyArray<Token>): RegExp {
 }
 
 const compileCache = new Map<string, Compiled>();
+const encodedCache = new Map<string, Compiled>();
 
-function compile(source: string): Compiled {
-  const cached = lruGet(compileCache, source);
+function compile(source: string, isEncoded = false): Compiled {
+  const cache = isEncoded ? encodedCache : compileCache;
+  const cached = lruGet(cache, source);
   if (cached) {
     return cached;
   }
-  const { tokens, paramNames } = parseCapture(source);
+  const { tokens, paramNames } = parseCapture(source, isEncoded);
   let error: string | undefined;
   const seen = new Set<string>();
   for (const name of paramNames) {
@@ -414,10 +428,10 @@ function compile(source: string): Compiled {
     error,
     lastNamed,
     get regex() {
-      return (regex ??= toRegExp(parseCapture(source).tokens));
+      return (regex ??= toRegExp(parseCapture(source, isEncoded).tokens));
     },
   };
-  lruSet(compileCache, source, compiled);
+  lruSet(cache, source, compiled);
   return compiled;
 }
 
@@ -426,7 +440,15 @@ function compile(source: string): Compiled {
  * name (`/:id/:id`, `/:splat/*`) or a name that starts with a digit (`/:1`).
  */
 export function compilePattern(source: string): CompiledPattern {
-  const compiled = compile(source);
+  return requireValid(compile(source));
+}
+
+/** `compilePattern()` for the pattern of a header rule, which can be encoded as in a URL. */
+export function compileHeaderPattern(source: string): CompiledPattern {
+  return requireValid(compile(source, true));
+}
+
+function requireValid(compiled: Compiled): Compiled {
   if (compiled.error) {
     throw new SyntaxError(compiled.error);
   }
@@ -467,13 +489,17 @@ export function matchPatternCaptures(
 }
 
 /**
- * `matchPattern` for a list of rules that many paths are compared with. The caller keeps the parsed
- * pattern, since a list can be longer than the cache that every other caller shares.
+ * `matchHeaderPattern` for a list of rules that many paths are compared with. The caller keeps the
+ * parsed pattern, since a list can be longer than the cache that every other caller shares.
  */
-export function patternMatcher(pattern: string): (pathname: string) => boolean {
-  const compiled = compile(pattern);
-  return (pathname) => compiled.error === undefined && matches(compiled, pathname);
+export function headerPatternMatcher(pattern: string): (path: string) => boolean {
+  const compiled = compile(pattern, true);
+  return (path) => compiled.error === undefined && matches(compiled, path);
 }
+
+/** Match the pattern of a header rule against a decoded path. A malformed one matches nothing. */
+export const matchHeaderPattern = (pattern: string, path: string): boolean =>
+  headerPatternMatcher(pattern)(path);
 
 /**
  * Match a pattern against a pathname (boolean form). Malformed patterns yield

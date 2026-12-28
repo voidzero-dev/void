@@ -1,6 +1,7 @@
 import { isRecord } from '@void/deploy-core';
 import type { AssetConfig, HeaderRule, RedirectRule } from '@void/deploy-core';
-import { decodeFilePath, isInFolder } from './deploy-files.ts';
+import { isInFolder } from './deploy-files.ts';
+import { decodeFilePath } from './file-path.ts';
 import { applyHeaderRules } from './headers.ts';
 import { redirectToHttps } from './https.ts';
 import { fetchMissingPathPage, requestsMissingPage } from './missing-path.ts';

@@ -12,7 +12,7 @@ import {
   assertExistingCloudflareConfig,
   previewStaticWorkerConfig,
 } from '@void/deploy-cloudflare';
-import { matchPattern } from '@void/edge';
+import { matchHeaderPattern } from '@void/edge';
 import type { StaticEdgeConfig } from '@void/edge';
 import { basename, dirname, join, relative } from 'pathslash';
 import { listPublicFiles } from '../app-files.ts';
@@ -340,7 +340,7 @@ export function planStaticEdgeRouting(options: {
     files: files.map(({ path, fingerprinted }) => ({
       path,
       fingerprinted:
-        fingerprinted && !revalidatedPatterns.some((pattern) => matchPattern(pattern, path)),
+        fingerprinted && !revalidatedPatterns.some((pattern) => matchHeaderPattern(pattern, path)),
     })),
     headerRules,
     htmlHandling,

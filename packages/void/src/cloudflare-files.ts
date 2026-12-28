@@ -311,7 +311,7 @@ function redirectedUrls(
   const paths = rules.flatMap(({ pattern }) => {
     const path = decodeFilePath(pattern);
     const match =
-      !/[*:]/.test(path) &&
+      !/[*:]/.test(pattern) &&
       findDeployFile(names, path.split('/').map(encodeURIComponent).join('/'), htmlHandling);
     return match && 'redirect' in match ? [path] : [];
   });

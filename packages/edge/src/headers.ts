@@ -1,10 +1,10 @@
 import type { HeaderRule } from '@void/deploy-core';
-import { decodeFilePath } from './deploy-files.ts';
+import { decodeFilePath } from './file-path.ts';
 import {
   hasProtectedPageActionContentType,
   protectPageActionResultCache,
 } from './pages-protocol.ts';
-import { matchLiteralPattern, matchPattern } from './pattern.ts';
+import { matchHeaderPattern, matchLiteralPattern } from './pattern.ts';
 
 export type { HeaderRule } from '@void/deploy-core';
 
@@ -154,7 +154,7 @@ export function applyHeaderRules(
   const path = decodeFilePath(pathname);
   const matches = ({ pattern }: HeaderRule) =>
     policy?.matchesNames
-      ? matchPattern(decodeFilePath(pattern), path)
+      ? matchHeaderPattern(pattern, path)
       : matchLiteralPattern(pattern, pathname);
   for (const rule of rules) {
     if (matches(rule)) {

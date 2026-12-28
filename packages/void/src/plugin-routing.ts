@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { appCallDevUrlVariable } from '@void/deploy-core';
 import type { SandboxInstanceType } from '@void/deploy-core';
-import { EVERY_PATH, matchPattern } from '@void/edge';
+import { EVERY_PATH, matchHeaderPattern } from '@void/edge';
 import MagicString from 'magic-string';
 import { basename, dirname, join, relative } from 'pathslash';
 import pc from 'picocolors';
@@ -812,7 +812,7 @@ export function routingPlugin(
     return {
       headerRules,
       isRevalidated: (path: string) =>
-        revalidatedPatterns.some((pattern) => matchPattern(pattern, path)),
+        revalidatedPatterns.some((pattern) => matchHeaderPattern(pattern, path)),
     };
   }
 

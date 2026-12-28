@@ -1,4 +1,4 @@
-import { decodeFilePath } from './deploy-files.ts';
+import { decodeFilePath } from './file-path.ts';
 import { replaceCachePolicy } from './pages-protocol.ts';
 
 /** What `Sec-Fetch-Dest` says when a browser opens a page, also inside another one. */

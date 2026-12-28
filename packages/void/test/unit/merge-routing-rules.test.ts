@@ -35,7 +35,6 @@ describe('mergeRoutingRules', () => {
     ['/time/12:30', 'Invalid capture group name "30"'],
     ['/:a/:a', 'Duplicate capture group name "a"'],
     ['/:splat/*', 'Duplicate capture group name "splat"'],
-    ['/time/12%3A30', 'Invalid capture group name "30"'],
   ])('refuses a header rule for %s, which would match no URL', async (pattern, reason) => {
     await setup({ headers: `/ok\n  X-Ok: 1\n${pattern}\n  X-Rule: 1\n` });
     expect(() => mergeRoutingRules({ dir: tmpDir, routing: undefined })).toThrow(
@@ -45,6 +44,11 @@ describe('mergeRoutingRules', () => {
     expect(() => mergeRoutingRules({ dir: null, routing })).toThrow(
       `routing.headers: "${pattern}" is not a valid pattern. ${reason}.`,
     );
+  });
+
+  it('takes an encoded `:` in a header rule for the character', () => {
+    const routing = { headers: { '/time/12%3A30': ['X-Rule: 1'] } };
+    expect(mergeRoutingRules({ dir: null, routing }).headerRules).toHaveLength(1);
   });
 
   it('tolerates a missing directory', () => {

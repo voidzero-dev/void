@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync } from 'node:fs';
 import type { AppCallGate, StorageConfig, WorkflowDefinition } from '@void/deploy-core';
-import { decodeFilePath, matchPattern } from '@void/edge';
+import { matchHeaderPattern } from '@void/edge';
 import { hash as blake3hash, createHasher } from 'blake3-jit';
 import { extname, join, relative } from 'pathslash';
 import { needsApplicationDatabase } from '../application-features.ts';
@@ -282,7 +282,7 @@ export async function collectAndHashAssets(
     const revalidated = new Set<string>();
     parseHeadersFile(dir, revalidated);
     const isRevalidated = (path: string) =>
-      [...revalidated].some((pattern) => matchPattern(decodeFilePath(pattern), path));
+      [...revalidated].some((pattern) => matchHeaderPattern(pattern, path));
     let processed = 0;
     for (const filePath of files) {
       processed++;
