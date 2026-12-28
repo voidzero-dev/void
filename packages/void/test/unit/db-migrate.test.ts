@@ -95,6 +95,7 @@ vi.mock('@voidzero-dev/vite-plus-prompts', () => ({
   log: {
     error: (...args: Array<unknown>) => mockLog.error(...args),
     info: (...args: Array<unknown>) => mockLog.info(...args),
+    message: (...args: Array<unknown>) => mockLog.message(...args),
     step: (...args: Array<unknown>) => mockLog.step(...args),
     success: (...args: Array<unknown>) => mockLog.success(...args),
     warn: (...args: Array<unknown>) => mockLog.warn(...args),

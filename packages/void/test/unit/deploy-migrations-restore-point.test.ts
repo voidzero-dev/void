@@ -182,8 +182,9 @@ describe('the D1 restore point a deploy takes before migrating', () => {
 
     await applyAndVerifyRemoteD1Migrations('app-db', 'wrangler.json', runner.run, () => true, true);
 
-    expect(vi.mocked(log.info)).toHaveBeenCalledWith(
+    expect(vi.mocked(log.message)).toHaveBeenCalledWith(
       expect.stringContaining(`void db restore --platform cloudflare --bookmark=${bookmark}`),
+      expect.anything(),
     );
   });
 
