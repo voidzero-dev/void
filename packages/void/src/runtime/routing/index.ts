@@ -7,6 +7,7 @@ import {
   matchPatternCaptures,
   mergeQueryIntoLocation,
   middlewarePathMatcher,
+  namedFileUrl,
   protectPageActionResultCache,
   resolveHeaderRules,
   resolveRewrite,
@@ -14,6 +15,7 @@ import {
   substituteParams,
   VoidHeader,
 } from '@void/edge';
+import type { AssetConfig } from '@void/edge';
 import type { Context, ErrorHandler, Hono, MiddlewareHandler, Next, NotFoundHandler } from 'hono';
 import type { TypedResponse } from 'hono';
 import type { RedirectStatusCode } from 'hono/utils/http-status';
@@ -56,7 +58,7 @@ import { stripSegmentParams } from './segment-params.ts';
 import type { SegmentParams } from './segment-params.ts';
 import {
   dropReplacedFileHeaders,
-  headerRulePath,
+  servedFilePath,
   isUnchangedStaticAsset,
   keepRewrittenAsset,
   keepServedFile,
@@ -220,6 +222,8 @@ export function createRoutingRuntime(
     dev?: boolean;
     nodeTarget?: boolean;
     managedDispatch?: boolean;
+    /** Cloudflare's `html_handling`, when the app sets it. */
+    htmlHandling?: AssetConfig['html_handling'];
     /** The fallback rules that a platform applies, for `leavesToFallback`. */
     platformFallbackRules?: Array<RoutingRule>;
     blockedAssetExtensions?: Array<string>;
@@ -244,6 +248,14 @@ export function createRoutingRuntime(
   // another method. Fallback rules leave those 404s alone.
   const handlerNotFound = new WeakSet<Request>();
   const namedFileRequests = new WeakSet<Request>();
+  /** The path whose header rules a request's answer gets, also when middleware refuses it. */
+  const headerRulePath = (c: Context): string => {
+    const { pathname } = new URL(c.req.url);
+    return (
+      servedFilePath(c) ??
+      (namedFileRequests.has(c.req.raw) ? namedFileUrl(pathname, options.htmlHandling) : pathname)
+    );
+  };
   let middlewareDiagnostic = options.middlewareDiagnostic;
   const intentionalResponses = new WeakSet<Response>();
   const responseOrigins = new WeakMap<Context, WeakMap<Response, NotFoundOrigin>>();
