@@ -73,11 +73,14 @@ export function highlightCommands(text: string): string {
  * intact. The terminal still wraps the display. The 2 extra columns are the symbol and the space
  * the renderer prints before the message.
  */
-export function unwrappedOutput(message: string): Writable {
+export function unwrappedOutput(
+  message: string,
+  stream: Pick<Writable, 'write'> = process.stdout,
+): Writable {
   // oxlint-disable-next-line quality/no-chained-type-assertions -- The prompt renderer only reads columns and calls write on this adapter.
   return {
     columns: Buffer.byteLength(message) + 2,
-    write: (chunk: string) => process.stdout.write(chunk),
+    write: (chunk: string) => stream.write(chunk),
   } as unknown as Writable;
 }
 
