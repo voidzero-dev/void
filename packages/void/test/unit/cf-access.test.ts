@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { Buffer } from '../../src/cli/node-buffer.ts';
 import { cfAccessHeaders } from '../../src/shared/cf-access.ts';
+import { platformDiscoveryResponse } from '../helpers/platform-discovery.ts';
 
 const keyring = vi.hoisted(() => ({
   read: vi.fn((): string | null => null),
@@ -149,7 +150,7 @@ const spawnSyncMock =
       command: string,
       args: Array<string>,
       options: import('node:child_process').SpawnSyncOptionsWithStringEncoding,
-    ) => { status: number; stdout: string }
+    ) => { status: number; stdout: string; signal?: NodeJS.Signals }
   >();
 vi.mock('node:child_process', () => ({
   spawnSync: (...args: Parameters<typeof spawnSyncMock>) => spawnSyncMock(...args),
@@ -403,6 +404,126 @@ describe('origin-scoped self-hosted Access login', () => {
       request.mock.calls.map(([, init]) => new Headers(init?.headers).get('cf-access-token')),
     ).toEqual([null, cached, fresh]);
     expect(spawnSyncMock.mock.calls.filter(([, args]) => args[1] === 'login')).toHaveLength(1);
+  });
+
+  describe('one browser sign-in for each origin in a command', () => {
+    const challenge = () =>
+      new Response(null, {
+        status: 302,
+        headers: { Location: 'https://team.cloudflareaccess.com/cdn-cgi/access/login/x' },
+      });
+    /** `void project list`, with the version check before the request. */
+    async function listProjects(request: typeof fetch, apiUrl = 'https://api.example.com') {
+      vi.stubGlobal('fetch', vi.fn(request));
+      try {
+        await withTerminals({ stdin: true, stdout: true, stderr: true }, async () => {
+          const { PlatformClient } = await import('../../src/cli/client.ts');
+          await new PlatformClient('token', { apiUrl }).listProjects();
+        });
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    }
+    const logins = () => spawnSyncMock.mock.calls.filter(([, args]) => args[1] === 'login').length;
+
+    it('does not sign in again when Access rejects the cached and the new sign-in', async () => {
+      const [cached, fresh] = [600, 900].map((seconds) =>
+        jwt(Math.floor(Date.now() / 1000) + seconds),
+      );
+      let printed = cached;
+      spawnSyncMock.mockImplementation((_command, args: Array<string>) => {
+        printed = args[1] === 'login' ? fresh : printed;
+        return { status: 0, stdout: printed };
+      });
+
+      await expect(listProjects(async () => challenge())).rejects.toThrow(
+        'Cloudflare Access rejected the new sign-in for https://api.example.com.',
+      );
+
+      expect(logins()).toBe(1);
+    });
+
+    it('does not sign in again when Access accepts the new sign-in for discovery only', async () => {
+      const fresh = jwt(Math.floor(Date.now() / 1000) + 900);
+      let printed = '';
+      spawnSyncMock.mockImplementation((_command, args: Array<string>) => {
+        printed = args[1] === 'login' ? fresh : printed;
+        return { status: 0, stdout: printed };
+      });
+
+      await expect(
+        listProjects(async (url, init) =>
+          String(url).includes('/.well-known/') &&
+          new Headers(init?.headers).get('cf-access-token') === fresh
+            ? platformDiscoveryResponse(String(url))
+            : challenge(),
+        ),
+      ).rejects.toThrow('Cloudflare Access rejected the new sign-in');
+
+      expect(logins()).toBe(1);
+    });
+
+    it('does not sign in again when the first sign-in did not finish', async () => {
+      spawnSyncMock.mockReturnValue({ status: 1, stdout: '' });
+
+      await expect(listProjects(async () => challenge())).rejects.toThrow(
+        'Cloudflare Access requires a sign-in for https://api.example.com.',
+      );
+
+      expect(logins()).toBe(1);
+    });
+
+    it('stops the command when Ctrl+C ends the sign-in of the version check', async () => {
+      spawnSyncMock.mockImplementation((_command, args: Array<string>) =>
+        args[1] === 'login'
+          ? { status: 1, stdout: '', signal: 'SIGINT' }
+          : { status: 1, stdout: '' },
+      );
+
+      await expect(listProjects(async () => challenge())).rejects.toThrow('platform: Cancelled.');
+
+      expect(logins()).toBe(1);
+      expect(spawnSyncMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('signs in again when the new sign-in expired during a long command', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        let printed = '';
+        spawnSyncMock.mockImplementation((_command, args: Array<string>) => {
+          if (args[1] === 'login') {
+            printed = jwt(Math.floor(Date.now() / 1000) + 900);
+          }
+          return { status: 0, stdout: printed };
+        });
+        await withTerminals({ stdin: true, stdout: true, stderr: true }, async () => {
+          const { ensurePlatformAccessToken } = await import('../../src/cli/cf-access.ts');
+          ensurePlatformAccessToken('https://api.example.com', true);
+          ensurePlatformAccessToken('https://api.example.com', true);
+          expect(logins()).toBe(1);
+          vi.setSystemTime(Date.now() + 900_000);
+          ensurePlatformAccessToken('https://api.example.com', true);
+        });
+        expect(logins()).toBe(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('explains that Access needs HTTPS instead of signing in to an HTTP address', async () => {
+      const { requestPlatformDiscovery } = await import('../../src/cli/platform-discovery.ts');
+      const request = vi.fn(async () => challenge());
+      spawnSyncMock.mockReturnValue({ status: 1, stdout: '' });
+
+      await withTerminals({ stdin: true, stdout: true, stderr: true }, async () => {
+        await expect(requestPlatformDiscovery('http://localhost:8787', request)).rejects.toThrow(
+          'platform: Cloudflare Access protects http://localhost:8787, and its sign-in needs HTTPS. Use the https:// address.',
+        );
+      });
+
+      expect(spawnSyncMock).not.toHaveBeenCalled();
+      expect(request).toHaveBeenCalledOnce();
+    });
   });
 
   it('does not treat arbitrary redirects as company authentication challenges', async () => {

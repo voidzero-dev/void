@@ -47,6 +47,7 @@ import { getProxyUrl, getToken } from './auth.ts';
 import {
   ensurePlatformProxyAccess,
   isCloudflareAccessChallenge,
+  PlatformSignInCancelledError,
   retryWithAccessSignIn,
 } from './cf-access.ts';
 import { PlatformApiError, PlatformClient, isPlatformBusyError } from './client.ts';
@@ -73,6 +74,7 @@ import {
   quoteSqlString,
 } from './db-export-sequences.ts';
 import type { SeedModuleImporter } from './db-seed-loader.ts';
+import { discardResponse } from './discard-response.ts';
 import { formatTimestamp } from './gen.ts';
 import { confirm, isCancel, outro, log, text } from './interactive-prompts.ts';
 import { KeychainUnavailableError } from './keyring.ts';
@@ -1459,7 +1461,10 @@ async function runExecute(
       if (!d1Bindings.includes(configuredBinding) && d1Bindings.length === 1) {
         binding = d1Bindings[0];
       }
-    } catch {
+    } catch (error) {
+      if (error instanceof PlatformSignInCancelledError) {
+        throw error;
+      }
       // Keep the configured binding name (or 'DB' by default) if resource discovery fails.
     }
 
@@ -1493,7 +1498,7 @@ async function runExecute(
     const first = requestProxy();
     let res = await first.response;
     if (isCloudflareAccessChallenge(res) && !first.accessHeaders['CF-Access-Client-Id']) {
-      await res.body?.cancel();
+      discardResponse(res);
       // A verified perimeter challenge occurs before D1 executes. Retry only
       // at the original proxy URL; never follow or authenticate to Location.
       res = await retryWithAccessSignIn(

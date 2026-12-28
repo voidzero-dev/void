@@ -22,10 +22,12 @@ import type {
 import { getApiUrl } from './auth.ts';
 import {
   ensurePlatformAccessToken,
+  PlatformSignInCancelledError,
   isCloudflareAccessChallenge,
   retryWithAccessSignIn,
 } from './cf-access.ts';
 import { CliCommandError } from './cli-command.ts';
+import { discardResponse } from './discard-response.ts';
 import type { CliLogger } from './log-file.ts';
 import { Buffer } from './node-buffer.ts';
 import { readPlatformDiscoveryResponse } from './platform-discovery.ts';
@@ -1062,7 +1064,7 @@ export class PlatformClient {
         signal: AbortSignal.timeout(15_000),
       });
       if (response.status === 404) {
-        await response.body?.cancel();
+        discardResponse(response);
         return null;
       }
       if (!response.ok) {
@@ -1147,13 +1149,16 @@ export class PlatformClient {
         headers: { Accept: 'application/json' },
         signal: AbortSignal.timeout(15_000),
       });
-    } catch {
-      // A network error or timeout says nothing about the version. The real
+    } catch (error) {
+      if (error instanceof PlatformSignInCancelledError) {
+        throw error;
+      }
+      // A network error, a timeout or a missing sign-in says nothing about the version. The real
       // request reports its own error if the platform is unreachable.
       return { kind: 'unknown' };
     }
     if (response.status === 404) {
-      await response.body?.cancel();
+      discardResponse(response);
       return { kind: 'missing' };
     }
     try {
@@ -1210,7 +1215,7 @@ export class PlatformClient {
       return response;
     }
 
-    await response.body?.cancel();
+    discardResponse(response);
     // Only at the exact original endpoint. `redirect: 'manual'` above means
     // credentials are never forwarded to the challenge Location.
     return retryWithAccessSignIn(
@@ -2227,7 +2232,7 @@ export class PlatformClient {
     const receipt = res.headers.get('x-void-deployment-id');
     const observationDeadline = Date.now() + DEPLOY_OBSERVATION_DEADLINE_MS;
     if (receipt === null || !/^[A-Za-z0-9_-]{1,128}$/.test(receipt)) {
-      void res.body?.cancel().catch(() => {});
+      discardResponse(res);
       throw new Error(
         receipt === null
           ? 'Platform returned no deployment receipt.'

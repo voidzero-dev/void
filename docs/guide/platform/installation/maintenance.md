@@ -81,10 +81,11 @@ the deployment, and sign in if Access protects it:
   dispatch Worker if the platform has no application domain
 - the email gateway, if platform email is on
 
-For each address, the commands use the sign-in that Void saved on this machine. If it is
-missing, expired or rejected, they use the one in the cache of `cloudflared`. If Access
-rejects that one too, or there is none, they open the browser once. Without a terminal
-they don't open a browser. Set `VOID_ACCESS_CREDENTIALS` with an entry for each protected
+For the API and the proxy, the commands use the service token that Void saved for the
+installation, if there is one. Otherwise, for each address, they use the sign-in that Void
+saved on this machine. If it is missing, expired or rejected, they use the one in the cache
+of `cloudflared`. If Access rejects that one too, or there is none, they open the browser
+once. Without a terminal they don't open a browser. Set `VOID_ACCESS_CREDENTIALS` with an entry for each protected
 address, and add a **Service Auth** policy for the service token to the Access application:
 
 ```json
@@ -96,7 +97,8 @@ address, and add a **Service Auth** policy for the service token to the Access a
 }
 ```
 
-If the sign-in fails, the command stops and changes nothing.
+If the sign-in fails, the command stops and changes nothing. A sign-in needs HTTPS. If Access
+protects an `http://` address, use its `https://` address.
 
 `void platform domain set` and `void platform install --resume` don't sign in,
 and neither do `repair` and `upgrade` if the installation's Workers were never deployed. Set

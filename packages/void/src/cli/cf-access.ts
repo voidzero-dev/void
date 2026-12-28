@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { cfAccessHeaders } from '../shared/cf-access.ts';
 import { printAboveSpinner } from './active-spinner.ts';
+import { discardResponse } from './discard-response.ts';
 import { readKeyringPassword, writeKeyringPassword } from './keyring.ts';
 import { Buffer } from './node-buffer.ts';
 import { normalizePlatformApiUrl, platformCredentialAccount } from './platform-registry.ts';
@@ -79,6 +80,17 @@ function readSavedToken(origin: string): string | null {
 
 const NO_TOKENS: ReadonlySet<string> = new Set();
 
+/** The browser sign-ins of this process by origin, with `null` for one that did not finish. */
+const browserSignIns = new Map<string, string | null>();
+
+/** The user pressed Ctrl+C in the browser sign-in, so the whole command must stop. */
+export class PlatformSignInCancelledError extends Error {
+  constructor() {
+    super('platform: Cancelled.');
+    this.name = 'PlatformSignInCancelledError';
+  }
+}
+
 /**
  * The Access credentials that can be sent to `origin` now: a service token, or a saved sign-in that
  * has not expired and is not in `rejectedTokens`. Never signs in, so a platform that no longer uses
@@ -108,26 +120,40 @@ export function readPlatformAccessHeaders(
 /**
  * Signs in to the Access application of `origin`, with the first of these that is not in
  * `rejectedTokens`: the saved sign-in, the one that `cloudflared` has in its cache, and a new one
- * from the browser. Opens the browser at most once, and only in a terminal.
+ * from the browser. Opens the browser only in a terminal, and once for each origin while the command
+ * runs, unless that sign-in expired.
  */
-function signInToAccess(origin: string, rejectedTokens: ReadonlySet<string>) {
+function signInToAccess(origin: string, rejectedTokens: ReadonlySet<string>): string {
+  if (!origin.startsWith('https://')) {
+    throw new Error(
+      `platform: Cloudflare Access protects ${origin}, and its sign-in needs HTTPS. Use the https:// address.`,
+    );
+  }
   const saved = readPlatformAccessHeaders(origin, rejectedTokens)['cf-access-token'];
   if (saved) {
-    return { token: saved, fromBrowser: false };
+    return saved;
   }
   const readCloudflaredToken = () => {
     const token = runCloudflared(['access', 'token', `-app=${origin}`]);
     return token && usableToken(token) && !rejectedTokens.has(token) ? token : null;
   };
   let token = readCloudflaredToken();
-  const fromBrowser = !token && canSignIn();
-  if (fromBrowser) {
+  const newSignIn = browserSignIns.get(origin);
+  const signedIn = !!newSignIn && usableToken(newSignIn);
+  if (!token && canSignIn() && !signedIn && newSignIn !== null) {
+    browserSignIns.set(origin, null);
     runCloudflaredLogin(origin);
     token = readCloudflaredToken();
+    browserSignIns.set(origin, token);
   }
   if (token === null) {
+    if (signedIn) {
+      throw new Error(
+        `platform: Cloudflare Access rejected the new sign-in for ${origin}. Check that an Access policy allows your account.`,
+      );
+    }
     throw new Error(
-      rejectedTokens.size > 0 && !fromBrowser
+      rejectedTokens.size > 0 && !browserSignIns.has(origin)
         ? `platform: Cloudflare Access rejected the saved sign-in for ${origin}. Run this command in a terminal to sign in again, ${serviceTokenHint(origin)}`
         : `platform: Cloudflare Access requires a sign-in for ${origin}. Install cloudflared and run this command in a terminal, ${serviceTokenHint(origin)}`,
     );
@@ -136,7 +162,7 @@ function signInToAccess(origin: string, rejectedTokens: ReadonlySet<string>) {
   keyringTokens.set(origin, token);
   // Keychain failure keeps the credential only in process memory, never in a plaintext file.
   writeKeyringPassword(ACCESS_KEYRING_SERVICE, platformCredentialAccount(origin), token);
-  return { token, fromBrowser };
+  return token;
 }
 
 /**
@@ -172,17 +198,12 @@ export async function retryWithAccessSignIn(
   const origin = normalizePlatformApiUrl(apiUrl);
   const rejectedTokens = new Set(rejectedToken ? [rejectedToken] : []);
   for (;;) {
-    const { token, fromBrowser } = signInToAccess(origin, rejectedTokens);
+    const token = signInToAccess(origin, rejectedTokens);
     const response = await send();
     if (!isCloudflareAccessChallenge(response)) {
       return response;
     }
-    await response.body?.cancel();
-    if (fromBrowser) {
-      throw new Error(
-        `platform: Cloudflare Access rejected the new sign-in for ${origin}. Check that an Access policy allows your account.`,
-      );
-    }
+    discardResponse(response);
     rejectedTokens.add(token);
   }
 }
@@ -230,7 +251,7 @@ function runCloudflared(
   });
   // Ctrl+C goes to `cloudflared` while it runs. Stop the command too.
   if (result.signal === 'SIGINT') {
-    throw new Error('platform: Cancelled.');
+    throw new PlatformSignInCancelledError();
   }
   if (result.error || result.status !== 0) {
     return null;
