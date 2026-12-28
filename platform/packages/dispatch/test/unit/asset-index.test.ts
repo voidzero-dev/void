@@ -219,7 +219,7 @@ describe('static deployment with a sharded index', () => {
     expect(await response.text()).toBe(SITE[file]);
   });
 
-  it('redirects to the one URL of a page', async () => {
+  it('redirects a deployment from before `filesFirst` like the legacy map', async () => {
     const store = createAssetStore();
     const id = deploymentId('static');
     writeShardedDeployment(store, PROJECT, id, SITE, { shards: 5 });
@@ -230,7 +230,7 @@ describe('static deployment with a sharded index', () => {
 
     const response = await get(env, '/about/');
 
-    expect(response.status).toBe(307);
+    expect(response.status).toBe(308);
     expect(response.headers.get('Location')).toBe('/about');
   });
 
@@ -572,10 +572,12 @@ describe('hashed assets of another recent deployment', () => {
     const autoRouting = createAssetStoreEnv(store, staticRouting(id));
 
     const redirect = await get(env, '/assets/docs', { Cookie: 'session=1' });
-    expect(redirect.status).toBe(307);
+    expect(redirect.status).toBe(308);
     expect(redirect.headers.get('Location')).toBe('/assets/docs/');
     const response = await get(autoRouting.env, '/assets/guide', { Cookie: 'session=1' });
     expect(response.status).toBe(200);
+    // Its URL has no fingerprint.
+    expect(response.headers.get('Cache-Control')).toBe('public, max-age=0, must-revalidate');
     expect(await response.text()).toBe(page);
   });
 

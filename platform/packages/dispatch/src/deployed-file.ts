@@ -390,19 +390,25 @@ async function answerInEarlierOrder(
   const { request, routing } = options;
   const config = routing.assetConfig ?? {};
   let { pathname } = options;
+  let found: Awaited<ReturnType<typeof resolveInIndex>>;
   if (isBuildPath(routing, pathname) && !/\.html?$/i.test(pathname)) {
     const path = safeDecodePathname(pathname);
     const asset = await index.file(path);
     const response = asset
       ? await sendFile(options, { path, asset, deploymentId })
       : await sendRecentFile(options);
-    return response
-      ? { response, sendsFile: true }
-      : {
-          response: createErrorResponse(request, 404, 'Not Found', { 'Cache-Control': 'no-store' }),
-        };
+    if (response) {
+      return { response, sendsFile: true };
+    }
+    // A page in the folder, but not the shell or `404.html` for a missing script.
+    found = await resolveInIndex(index, pathname, { ...config, not_found_handling: 'none' });
+    if (!found) {
+      const headers = { 'Cache-Control': 'no-store' };
+      return { response: createErrorResponse(request, 404, 'Not Found', headers) };
+    }
+  } else {
+    found = await resolveInIndex(index, pathname, config);
   }
-  let found = await resolveInIndex(index, pathname, config);
   if (!found || found.notFound) {
     const rule = applyRoutingRules(pathname, routing.fallbackRules, new URL(request.url).hostname);
     if (rule?.type === 'rewrite') {
@@ -572,10 +578,11 @@ function fileHeaders(options: DeployedFileRequest, file: DeployedFile): Headers 
  */
 function headersFromRules(
   { pathname, routing }: DeployedFileRequest,
-  { from }: DeployedFile,
+  { from, path }: DeployedFile,
 ): Headers {
+  // `/assets/guide` can be the page `/assets/guide.html`.
   const isFingerprinted =
-    from !== undefined || (isBuildPath(routing, pathname) && !/\.html?$/i.test(pathname));
+    from !== undefined || (isBuildPath(routing, pathname) && !/\.html?$/i.test(path));
   const { headers } = applyDeploymentHeaders(new Response(null), pathname, routing);
   const kept = new Headers(headers);
   for (const name of BYTE_HEADERS) {

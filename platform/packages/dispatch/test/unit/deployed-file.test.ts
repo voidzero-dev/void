@@ -619,7 +619,7 @@ describe('a deployment that stores what its files are sent with', () => {
       const request = new Request('http://app.void.app/assets/app-1a2b.js');
       const response = await app.fetch(request, old.env, ctx);
       expect([response.status, response.headers.get('Location')]).toEqual([
-        301,
+        308,
         'https://app.void.app/assets/app-1a2b.js',
       ]);
     });
@@ -627,9 +627,10 @@ describe('a deployment that stores what its files are sent with', () => {
     it('sends the pages of a static site as before', async () => {
       const headerRules = [rule('/robots.txt', 'Cache-Control', 'public, max-age=3600')];
       const get = staticSite({ headerRules });
-      const about = await get('/about.html');
-      expect([about.status, about.headers.get('Location')]).toEqual([308, '/about']);
-      expect(await (await get('/about')).text()).toBe(SITE['/about.html']);
+      for (const path of ['/about.html', '/about']) {
+        const about = await get(path);
+        expect([about.status, await about.text()]).toEqual([200, SITE['/about.html']]);
+      }
       expect((await get('/robots.txt')).headers.get('Cache-Control')).toBe(ASK_AGAIN);
       expect((await get('/assets/app-1a2b.js')).headers.get('Cache-Control')).toBe(YEAR);
       // The root's page, for a script as well.

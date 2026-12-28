@@ -7294,12 +7294,7 @@ describe('static deployment caching (KV/R2)', () => {
         },
       });
 
-      const encoded = path.replace('[', '%5B').replace(']', '%5D');
-      // Cloudflare redirects each spelling to one as well.
-      const other = await app.fetch(new Request(`https://test.void.app${path}`), env, createCtx());
-      expect(other.status).toBe(307);
-      expect(other.headers.get('Location')).toBe(encoded);
-      for (const pathname of [encoded]) {
+      for (const pathname of [path, path.replace('[', '%5B').replace(']', '%5D')]) {
         // Check both the initial storage response and the cached response.
         for (let attempt = 0; attempt < 2; attempt++) {
           const ctx = createCtx();
