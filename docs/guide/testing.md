@@ -155,13 +155,15 @@ it('reads the signed-in user', async () => {
 });
 ```
 
-To add other env values, or to replace a binding with your own fake, pass `vars`:
+To add other env values, pass `vars`:
 
 ```ts
 const t = await createTestEnv({ vars: { STRIPE_KEY: 'sk_test_123' } });
 ```
 
 The test env provides D1 for SQLite apps. PostgreSQL and MySQL apps pass their own `DATABASE_URL` in `vars`.
+
+To avoid starting local D1, KV or R2, [replace the binding with a fake](#replace-a-binding).
 
 ### Mock a module {#mock-a-module}
 
@@ -204,6 +206,39 @@ it('counts visits', async () => {
   expect(await countVisit()).toBe(2);
 });
 ```
+
+### Replace a binding with a fake {#replace-a-binding}
+
+Pass a fake under the binding's name in `vars`. `void/db`, `void/kv`, `void/storage` and `t.env` then use the fake. If you replace every D1, KV and R2 binding of the app, `createTestEnv()` doesn't start Miniflare, the local Workers runtime.
+
+This test runs `countVisit()` from the previous section with a fake KV namespace:
+
+```ts
+// src/visits-binding.test.ts
+import { expect, it } from 'vite-plus/test';
+import { createTestEnv } from 'void/testing';
+import { countVisit } from './visits';
+
+it('counts visits', async () => {
+  const values = new Map<string, string>();
+  const KV = {
+    get: async (key: string) => values.get(key) ?? null,
+    put: async (key: string, value: string) => {
+      values.set(key, value);
+    },
+  };
+  await using t = await createTestEnv({ vars: { KV } });
+
+  await t.run(() => countVisit());
+  expect(values.get('visits')).toBe('1');
+});
+```
+
+To replace the database, pass a fake `DB`. It needs the D1 methods that your code calls. `void/db` calls `withSession()` and `prepare()`.
+
+Void doesn't run migrations or create Better Auth tables for a fake database. `t.reset()` doesn't clear fakes. Keep the real binding to test SQL, migrations or constraints.
+
+[Rooms](#rooms) can't use a fake, so `createTestEnv({ rooms: true })` fails if `vars` replaces a D1, KV or R2 binding.
 
 ### Request state {#request-state}
 
