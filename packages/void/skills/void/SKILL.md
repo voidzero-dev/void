@@ -23,6 +23,8 @@ Choose the relevant page under that docs root.
 - For one Void app calling another, read `guide/calling-another-app.md`. Use `callApp()` from
   `void/apps` with `apps` and `callers` in `void.config.ts`, not a public endpoint, a shared
   secret or an Access service token.
+  A call is for the signed-in person only in the first 60 seconds of their request, and goes as
+  the app alone after that. For longer work, have the page send a new request for each part.
   To let machines hold a WebSocket into a protected app, put a small public app in front and pass
   the connection on with `callApp()` and an `upgrade` header, to a `.ws.ts` file with `allowApps`.
   Connections close within an hour, so the client must reconnect.
@@ -34,7 +36,9 @@ Choose the relevant page under that docs root.
 - To keep an existing module Worker and its router on direct Cloudflare deploys, use `cloudflare.main` with no framework or Void backend. See `integrations/cloudflare.md`.
   For a custom Durable Object using Cloudflare's managed sandbox image, keep its container link and omit `images`.
 - To run commands in an isolated container, use `getSandbox()` from `void/sandbox`. Pick a size for
-  each one with `instanceType`, and handle `SandboxLimitError`. Read `guide/sandboxes.md`.
+  each one with `instanceType` and an image from `sandbox.images` with `image`, and handle
+  `SandboxLimitError`. Files saved with `snapshotOnIdle` come back after a deploy, until
+  `destroy()` or until the app asks for a different image. Renaming one counts as that. Read `guide/sandboxes.md`.
 - For named RPC entrypoints in a Void Worker, use `worker.exports.ts` as described in `integrations/cloudflare.md`.
 - For static files and Worker routing on Cloudflare, see `guide/edge/static-assets.md`.
   Void can serve copied public files directly. Use middleware or a route when server code must run.
@@ -86,8 +90,10 @@ Choose the relevant page under that docs root.
 
 Respect the app's saved deployment destination. A Void platform requires an explicit
 `void connect <url>`. Follow the documented one-time target workflow when deploying
-elsewhere. Before moving deployed Durable State, native Durable Objects or WebSockets,
-use `void info` and the relevant guide to preserve resource names and instance keys.
+elsewhere. Before building on a feature a platform may have off, such as AI Search, check
+`void platform status <url> --json` for it under `features`. Before moving deployed Durable State,
+native Durable Objects or WebSockets, use `void info` and the relevant guide to preserve resource
+names and instance keys.
 For platform changes, preview with `--plan` where supported and inspect status and
 events before retrying an interrupted operation.
 

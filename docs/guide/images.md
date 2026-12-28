@@ -60,7 +60,7 @@ The dev server uses Cloudflare's local Images simulator, so local calls cost not
 
 ## Void platform {#void-platform}
 
-A Void platform binds the same `cloudflare.images` key once its administrator [turns Images on](/reference/cli/platform-installation#lifecycle-commands). Deploys to a platform without Images fail before building.
+A Void platform binds the same `cloudflare.images` key once its administrator [turns Images on](/reference/cli/platform-installation#lifecycle-commands). Deploys to a platform without Images fail before building. [`void platform status`](/reference/cli/platform#platform-features) shows whether yours has it.
 
 To use the same route on both targets, chain `input()` and `transform()` directly, then await `output()` and whichever result method you use. On a Void platform, `info()`, `output()`, `response()`, `image()` and `contentType()` return promises. For example, await the content type before assigning it to a header. Use `VoidImagesBinding` for a helper that accepts the generated binding.
 
