@@ -39,6 +39,9 @@ const ACTION_LABELS: Record<PlatformLifecycleOperation['action'], string> = {
   enable: 'Enable',
 };
 
+/** How often one change of the version can load the page's data. */
+const LOADS_PER_CHANGE = 4;
+
 export function PlatformStatusPage({
   platformName,
   username,
@@ -108,18 +111,38 @@ export function PlatformStatusPage({
   }, [refresh]);
 
   // The version line, the notice and the arrow in the navigation come with the page. They change
-  // when maintenance starts, and when it ends with another version. Each change that the poll sees
-  // loads them once, because the page's answer can keep differing from the poll's.
+  // when maintenance starts, and when it ends with another version. While Cloudflare rolls out new
+  // Workers, an old one can still answer, so the next polls load them again. That has a limit,
+  // because the page's answer can keep differing from the poll's.
   const router = useRouter();
   // After a rollback, a release from before the version checks sends no version.
   const liveVersion = current?.platformVersion ?? null;
-  const lastVersion = useRef(version?.platformVersion ?? null);
+  const pageVersion = version?.platformVersion ?? null;
+  const change = useRef<{ version?: string | null; loadsLeft: number }>({
+    version: pageVersion,
+    loadsLeft: 0,
+  });
+  const lastPoll = useRef(snapshot);
   useEffect(() => {
-    if (current && liveVersion !== lastVersion.current) {
-      lastVersion.current = liveVersion;
+    // A load changes the page and the router, but only a poll can cause the next one.
+    if (!current || current === lastPoll.current) {
+      return;
+    }
+    lastPoll.current = current;
+    const isNew = liveVersion !== change.current.version;
+    if (isNew) {
+      change.current = { version: liveVersion, loadsLeft: LOADS_PER_CHANGE };
+    }
+    if ((isNew || pageVersion !== liveVersion) && change.current.loadsLeft > 0) {
+      change.current.loadsLeft--;
       void router.refresh();
     }
-  }, [current, liveVersion, router]);
+  }, [current, liveVersion, pageVersion, router]);
+  const refreshStatus = () => {
+    // The next poll counts as a change. Without an answer to it, the last status stays.
+    change.current = { loadsLeft: 0 };
+    setRefresh((value) => value + 1);
+  };
 
   const operation = current?.checkpoint?.operation;
   const waiting =
@@ -191,12 +214,7 @@ export function PlatformStatusPage({
           </SectionStack>
           <div className="void-platform-status-actions">
             {shownVersion?.comparable && <DailyVersionCheckSwitch daily={shownVersion.daily} />}
-            <Button
-              type="button"
-              onClick={() => setRefresh((value) => value + 1)}
-              variant="quiet"
-              size="small"
-            >
+            <Button type="button" onClick={refreshStatus} variant="quiet" size="small">
               Refresh status
             </Button>
           </div>

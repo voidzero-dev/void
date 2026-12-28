@@ -686,7 +686,10 @@ async function openStatusPage(
   run: (tab: {
     page: Page;
     refreshes: Array<string | null>;
+    /** The next poll of the page, 5 seconds after the last one. */
     poll(): Promise<void>;
+    /** Click **Refresh status**. */
+    refresh(): Promise<void>;
     answer(change: ChangeAnswer): void;
   }) => Promise<void>,
 ) {
@@ -698,6 +701,7 @@ async function openStatusPage(
       { name: 'admin_token', value: admin.adminJwt, url: 'http://localhost' },
     ]);
     const page = await context.newPage();
+    await page.clock.install();
     await routeAdminToApp(page, () => env);
     await page.goto('http://localhost/admin/status');
     await page.getByRole('button', { name: 'Check now' }).waitFor();
@@ -715,19 +719,21 @@ async function openStatusPage(
       }
       await route.fulfill({ json: body, headers: Object.fromEntries(response.headers) });
     });
+    const pollAfter = async (start: () => Promise<void>) => {
+      const answered = page.waitForResponse('**/admin/status.json');
+      await start();
+      await (await answered).finished();
+      // Long enough for several requests of a page that keeps asking.
+      await page.waitForTimeout(500);
+    };
     await run({
       page,
       refreshes,
       answer: (next) => {
         change = next;
       },
-      async poll() {
-        const answered = page.waitForResponse('**/admin/status.json');
-        await page.getByRole('button', { name: 'Refresh status' }).click();
-        await (await answered).finished();
-        // Long enough for several requests of a page that keeps asking.
-        await page.waitForTimeout(500);
-      },
+      poll: () => pollAfter(() => page.clock.fastForward(5000)),
+      refresh: () => pollAfter(() => page.getByRole('button', { name: 'Refresh status' }).click()),
     });
   } finally {
     await context.close();
@@ -768,17 +774,52 @@ it('loads an open status page once when maintenance starts and once when it ends
   });
 }, 30_000);
 
-it('loads an open status page once when its data keeps disagreeing with the live status', async () => {
+it('loads an open status page again when the first answer after an upgrade is from before it', async () => {
+  await openStatusPage(async ({ page, refreshes, poll, answer }) => {
+    const running = env;
+    const maintenance = { ...env, PLATFORM_TRAFFIC_STATE: 'staging' } as TestEnv;
+    env = maintenance;
+    await poll();
+    // Cloudflare rolls the new Worker out, and one that is still paused answers in between.
+    env = running;
+    answer((path, body) => {
+      if (path === '/admin/status') {
+        body.props.version = null;
+      }
+    });
+    await poll();
+    expect(refreshes).toEqual([null, null]);
+    expect(await page.getByText('This page is read-only during maintenance.').count()).toBe(1);
+
+    answer(() => {});
+    await poll();
+    await poll();
+    expect(refreshes).toEqual([null, null, '1.21.1']);
+    expect(await page.getByRole('button', { name: 'Check now' }).count()).toBe(1);
+  });
+}, 30_000);
+
+it('loads the data of an open status page with Refresh status', async () => {
+  await openStatusPage(async ({ page, refreshes, refresh }) => {
+    npm = { '1.22.0': upgrade() };
+    await requestAdmin('/admin/status/check-version', '');
+    await refresh();
+    expect(refreshes).toEqual(['1.21.1']);
+    await page.getByText('Void 1.22.0 is out', { exact: true }).waitFor();
+  });
+}, 30_000);
+
+it('stops loading an open status page whose data keeps disagreeing with the live status', async () => {
   await openStatusPage(async ({ page, refreshes, poll, answer }) => {
     answer((path, body) => {
       if (path === '/admin/status.json') {
         body.platformVersion = '1.22.0';
       }
     });
-    await poll();
-    await poll();
-    await poll();
-    expect(refreshes).toEqual(['1.21.1']);
+    for (let count = 0; count < 7; count++) {
+      await poll();
+    }
+    expect(refreshes).toEqual(Array(4).fill('1.21.1'));
     // 1.21.1 doesn't run anymore, and what the page knows is about 1.21.1.
     expect(await page.locator('.void-platform-status-heading .void-versions').count()).toBe(0);
     expect(await page.getByRole('button', { name: 'Check now' }).count()).toBe(0);
