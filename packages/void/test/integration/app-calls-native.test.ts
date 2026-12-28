@@ -153,18 +153,22 @@ export default defineMiddleware(async (c, next) => {
 `,
     'routes/api/notifications.ts': `export const allowApps = ['dashboard'];\n${report}`,
     'routes/api/private.ts': report,
-    // Reports from a request of its own, which it also rewrites from.
-    'routes/api/apart.ts': `import { beginRequest, defineHandler, getAccessIdentity, getCaller } from 'void';
+    // Sets a request local, then reports what `beginRequest()` sees.
+    'routes/api/begin.ts': `import { beginRequest, defineHandler, getAccessIdentity, getCaller, requestLocal } from 'void';
 import { getUser } from 'void/auth';
 export const allowApps = ['dashboard'];
-export const GET = defineHandler((c) =>
-  beginRequest(() =>
-    c.req.query('rewrite')
-      ? c.rewrite(c.req.query('rewrite'))
-      : c.json({ caller: getCaller(), person: getAccessIdentity(c.req.raw), user: getUser()?.email ?? null }),
-  ),
-);
-export const DELETE = GET;
+const visit = requestLocal(() => 'new');
+export const GET = defineHandler((c) => {
+  visit.set('from the route');
+  return beginRequest(() =>
+    c.json({
+      caller: getCaller(),
+      person: getAccessIdentity(c.req.raw)?.email ?? null,
+      user: getUser()?.email ?? null,
+      visit: visit.get(),
+    }),
+  );
+});
 `,
     'routes/api/feeds-only.ts': `export const allowApps = ['feeds'];\n${report}`,
     // 'retired' was removed from callers; this file still names it.
@@ -667,20 +671,21 @@ describe('the VoidAppCall entrypoint of a built Worker', () => {
     );
   });
 
-  it('keeps the calling app but not the person in beginRequest()', async () => {
-    const answer = await app.fetch('/api/apart', { caller: dashboard(KNOWN) });
-    expect(await reportFrom(answer, app)).toEqual({
-      caller: { app: 'dashboard' },
-      person: null,
-      user: null,
+  it("runs beginRequest() in the route's own request", async () => {
+    const answer = async (init: Parameters<TestApp['fetch']>[1]) =>
+      (await app.fetch('/api/begin', init)).json();
+    const token = { 'cf-access-jwt-assertion': await accessToken(KNOWN) };
+    expect(await answer({ headers: token })).toMatchObject({
+      caller: null,
+      user: KNOWN,
+      visit: 'from the route',
     });
-    // The root catch-all answers any GET, so these use a method it doesn't have.
-    const rewrite = (path: string) =>
-      app.fetch(`/api/apart?rewrite=${path}`, { method: 'DELETE', caller: dashboard(KNOWN) });
-    // The gate admitted this call before the route ran, so it may still rewrite.
-    expect(await (await rewrite('/api/rewrite-target')).json()).toEqual({ target: true });
-    // And routing rules still leave it alone: a fallback would answer this path.
-    expect((await rewrite('/api/missing')).status).toBe(404);
+    expect(await answer({ caller: dashboard(KNOWN) })).toEqual({
+      caller: { app: 'dashboard' },
+      person: KNOWN,
+      user: null,
+      visit: 'from the route',
+    });
   });
 
   it("gives a dependency's older void/live the calling app as the owner", async () => {

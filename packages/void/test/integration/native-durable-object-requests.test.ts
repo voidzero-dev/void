@@ -28,8 +28,11 @@ import {
 import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts';
 
 const files = {
-  'src/visit.ts': `import { requestLocal } from 'void';
+  'src/visit.ts': `import { AsyncLocalStorage } from 'node:async_hooks';
+import { requestLocal } from 'void';
 export const visit = requestLocal(() => ({ id: crypto.randomUUID() }));
+/** Runs a function outside any request, as a callback that was registered there does. */
+export const outsideRequests = AsyncLocalStorage.snapshot();
 `,
   'durable-objects/library.ts': `import { DurableObject } from 'cloudflare:workers';
 import { beginRequest, waitUntil } from 'void';
@@ -109,8 +112,35 @@ class LibraryObject extends DurableObject {
       waitUntil(beginRequest(() => this.look('message ' + data)));
     });
   }
-  announce(text) {
-    for (const socket of this.ctx.getWebSockets()) socket.send(text);
+  announce(texts) {
+    for (const text of texts.split(',')) {
+      for (const socket of this.ctx.getWebSockets()) socket.send(text);
+    }
+  }
+
+  /** Opens a socket in a request that runs until two of its messages overlapped. */
+  followInOneRequest(feed) {
+    return beginRequest(async () => {
+      const { id } = visit.get();
+      const { webSocket } = await Library.get(feed).fetch('https://library.invalid/', {
+        headers: { Upgrade: 'websocket' },
+      });
+      const messages = [];
+      const both = Promise.withResolvers();
+      webSocket.accept();
+      webSocket.addEventListener('message', () => {
+        waitUntil(beginRequest(async () => {
+          const message = visit.get();
+          if (messages.push(message.id) === 2) both.resolve();
+          await both.promise;
+          if (visit.get() !== message) messages.push('mixed up');
+        }));
+      });
+      await Library.get(feed).announce('one,two');
+      await both.promise;
+      await wait(20);
+      return { ids: new Set([id, ...messages]).size, messages: messages.length, kept: visit.get().id === id };
+    });
   }
 
   // PostgreSQL answers a query in a critical section only on a connection opened inside it.
@@ -136,11 +166,31 @@ class LibraryObject extends DurableObject {
 export const Library = defineDurableObject({ class: LibraryObject });
 export default Library;
 `,
-  'routes/library.ts': `import { defineHandler } from 'void';
+  'routes/library.ts': `import { beginRequest, defineHandler } from 'void';
 import { Library } from '../durable-objects/library.ts';
+import { outsideRequests, visit } from '../src/visit.ts';
 export const GET = defineHandler(async (c) => {
   const { name, call, with: argument } = c.req.query();
   const library = Library.get(name);
+  if (call === 'route') {
+    const { id } = visit.get();
+    const read = () => beginRequest(() => visit.get().id === id);
+    return c.json({ route: read(), outside: outsideRequests(read) });
+  }
+  if (call === 'callbacks') {
+    const { id } = visit.get();
+    const same = () => beginRequest(() => visit.get().id === id);
+    const { webSocket } = await library.fetch('https://library.invalid/', {
+      headers: { Upgrade: 'websocket' },
+    });
+    const listener = new Promise((resolve) => {
+      webSocket.addEventListener('message', () => resolve(same()));
+    });
+    webSocket.accept();
+    const timer = new Promise((resolve) => setTimeout(() => resolve(same()), 10));
+    await library.announce('hello');
+    return c.json({ listener: await listener, timer: await timer });
+  }
   if (call === 'fetch') return library.fetch('https://library.invalid/');
   if (call === 'overlap') return c.json(await Promise.all([library.hold('a', 60), library.hold('b', 30)]));
   return c.json((await library[call](argument)) ?? null);
@@ -356,6 +406,31 @@ describe.each([
     expect(await library.call(named('overlap'), 'nested')).toEqual({
       ownRequest: true,
       outerKept: true,
+    });
+  });
+
+  it('gives each socket message its own request while the one that opened the socket runs', async () => {
+    const feed = named('open feed');
+    expect(await library.call(named('open'), 'followInOneRequest', feed)).toEqual({
+      ids: 3,
+      messages: 2,
+      kept: true,
+    });
+  });
+
+  // Dev loads the module during a request, and workerd ties a snapshot to the request it was taken in.
+  it.skipIf(mode === 'dev')(
+    "uses the route's request in a route, and a new one in a callback from outside it",
+    async () => {
+      expect(await library.call(named('route'), 'route')).toEqual({ route: true, outside: false });
+    },
+  );
+
+  it("keeps a route's request in its timer, and starts one in its WebSocket listener", async () => {
+    expect(await library.call(named('callbacks'), 'callbacks')).toEqual({
+      // workerd runs event listeners without the async context they were added in.
+      listener: false,
+      timer: true,
     });
   });
 
