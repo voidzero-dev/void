@@ -84,8 +84,8 @@ the deployment, and sign in if Access protects it:
 For each address, the commands use the sign-in that Void saved on this machine. If it is
 missing, expired or rejected, they use the one in the cache of `cloudflared`. If Access
 rejects that one too, or there is none, they open the browser once. Without a terminal
-they don't open a browser. Set `VOID_ACCESS_CREDENTIALS` with an entry for each protected address, and add a
-**Service Auth** policy for the service token to the Access application:
+they don't open a browser. Set `VOID_ACCESS_CREDENTIALS` with an entry for each protected
+address, and add a **Service Auth** policy for the service token to the Access application:
 
 ```json
 {
