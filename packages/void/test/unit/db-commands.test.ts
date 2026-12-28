@@ -286,16 +286,16 @@ describe('void db drizzle-kit subprocesses', () => {
 
     await runDbCommand(root, { action: 'generate' });
 
-    expect(mockExecFileSync).toHaveBeenCalledTimes(1);
-    const [command, args, options] = mockExecFileSync.mock.calls[0];
-    expect(command).toBe(process.execPath);
-    expect(args).toEqual([
-      expect.stringContaining(toSlash(join('drizzle-kit', 'bin.cjs'))),
-      'generate',
+    const kitArgs = (command: string) => [
+      expect.stringContaining(toSlash(join('drizzle-kit', 'bin.cjs'))) as string,
+      command,
       '--config',
       toSlash(join(root, '.void', 'drizzle.config.json')),
+    ];
+    expect(mockExecFileSync.mock.calls).toEqual([
+      [process.execPath, kitArgs('generate'), { cwd: root, stdio: 'inherit' }],
+      [process.execPath, kitArgs('check'), { cwd: root, stdio: 'ignore' }],
     ]);
-    expect(options).toEqual({ cwd: root, stdio: 'inherit' });
   });
 
   it('includes generated Better Auth tables in migration generation', async () => {
@@ -362,7 +362,7 @@ describe('void db drizzle-kit subprocesses', () => {
 
     const config = JSON.parse(await readFile(join(root, '.void', 'drizzle.config.json'), 'utf8'));
     expect(config.schema).toBe('./.void/better-auth-schema.ts');
-    expect(mockExecFileSync).toHaveBeenCalledOnce();
+    expect(mockExecFileSync).toHaveBeenCalled();
   });
 
   it('resolves function-based Better Auth schemas with local env values', async () => {
