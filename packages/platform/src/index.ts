@@ -136,6 +136,7 @@ export {
   PLATFORM_HEALTH_HOSTNAME_LABEL,
   PROJECT_DOMAIN_CHECK_PATH,
   type ProjectDomainCheckResponse,
+  type ProjectDomainCheckResponses,
   platformHealthHostname,
   platformProjectHostname,
   platformProjectHostnames,

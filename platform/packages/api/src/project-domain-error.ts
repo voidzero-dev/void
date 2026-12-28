@@ -15,6 +15,7 @@ export type ProjectDomainErrorCode =
   | 'invalid_domain'
   | 'not_a_project_domain'
   | 'permission_missing'
+  | 'preview_changed'
   | 'private_preview'
   | 'project_deleting'
   | 'project_domain_step_failed'

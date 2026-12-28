@@ -193,6 +193,13 @@ export const PLATFORM_HEALTH_HOSTNAME_LABEL = 'void-platform-health';
  */
 export const PROJECT_DOMAIN_CHECK_PATH = '/__void/domain-check';
 export type ProjectDomainCheckResponse = Readonly<{ installationId: string; hostname: string }>;
+/**
+ * What a client got from the domain and from one of its subdomains. `unreadable` means that there was
+ * a response without JSON, or that the browser blocked it, for example because it is a sign-in page.
+ */
+export type ProjectDomainCheckResponses = Readonly<
+  Record<'domain' | 'subdomain', ProjectDomainCheckResponse | 'unreadable'>
+>;
 
 /** The application-domain hostname for dispatch health probes; null without a zone. */
 export function platformHealthHostname(application: PlatformApplication): string | null {

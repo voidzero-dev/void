@@ -38,15 +38,19 @@ export async function createProjectDomain(
   hostname: string,
   zoneId: string,
   oldSubdomainsServed: boolean,
-): Promise<void> {
-  await db.insert(domains).values({
-    id: generateId('dom'),
-    project_id: projectId,
-    hostname,
-    cf_hostname_id: zoneId,
-    zone_setup: { step: 'access', error: null, activatedAt: null, oldSubdomainsServed },
-    status: 'active',
-  });
+): Promise<Domain> {
+  const [row] = await db
+    .insert(domains)
+    .values({
+      id: generateId('dom'),
+      project_id: projectId,
+      hostname,
+      cf_hostname_id: zoneId,
+      zone_setup: { step: 'access', error: null, activatedAt: null, oldSubdomainsServed },
+      status: 'active',
+    })
+    .returning();
+  return row;
 }
 
 export async function getDomainsByProjectId(
