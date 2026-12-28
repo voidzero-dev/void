@@ -25,7 +25,7 @@ export const REQUEST_SCOPE_SYMBOL: unique symbol = Symbol.for('void.runtimeReque
 
 /**
  * @internal Whether this runs in a Worker. Every Worker has this global. `navigator` is missing with
- * `no_global_navigator`, or a compatibility date before 2022-03-21.
+ * `no_global_navigator`.
  */
 export function onWorkerd(): boolean {
   return (
@@ -71,13 +71,15 @@ function serverApi(): RequestServerApi | undefined {
   ];
 }
 
-/** @internal The error for a request local or background work with no request running. */
-export function outsideRequestError(caller: string): Error {
+/**
+ * @internal The error for a request local or background work with no request running. `exception`
+ * continues the list of what Void begins a request for.
+ */
+export function outsideRequestError(caller: string, exception = ''): Error {
   return new Error(
     `${caller} ran outside a request. Void begins one for an HTTP request, cron run, queue ` +
-      'batch, email, WebSocket route event, Durable State call or workflow step, but not for a native ' +
-      'Durable Object class. Begin one there with beginRequest() from void. In tests, call it ' +
-      'inside testEnv.run().',
+      `batch, email, WebSocket route event, Durable State call or workflow step${exception}. In ` +
+      'tests, call it inside testEnv.run().',
   );
 }
 
@@ -93,7 +95,10 @@ export function currentRequestResources(): RequestResources | undefined {
 function requireScope(caller: string): RequestScopeView {
   const scope = currentScope();
   if (!scope) {
-    throw outsideRequestError(caller);
+    throw outsideRequestError(
+      caller,
+      ', but not for a native Durable Object class. Begin one there with beginRequest() from void',
+    );
   }
   return scope;
 }
@@ -135,8 +140,8 @@ export function beginRequest<T>(fn: () => T): T {
   const api = serverApi();
   if (!api) {
     throw new Error(
-      'beginRequest() needs a Void server runtime that supports it. A browser has none. On the ' +
-        'server, the app uses an older version of void than this code: upgrade void in the app.',
+      "beginRequest() needs Void's server runtime, which isn't loaded here. In tests, call it " +
+        'inside testEnv.run(). If a dependency calls it, the app may need a newer version of void.',
     );
   }
   return api.begin(fn);
