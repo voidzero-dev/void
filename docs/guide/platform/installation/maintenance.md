@@ -272,6 +272,20 @@ The first release with [random platform tokens](../administration/access.md#toke
 - **Upgrade the platform before recovery or protection changes.** This CLI signs `void platform recover` and Access protection changes with keys that earlier runtimes don't accept. Earlier CLIs keep working against this release.
 - **GitHub username grants become account grants.** The upgrade replaces each signup allowlist entry that names a GitHub username with an [identity entry](../administration/access.md#removing-someone-s-access) for the account that holds the username. A username GitHub can't resolve, for example after a rename or when its rate limit runs out, keeps its grant, and the next upgrade tries again. `void platform status --check` lists any that remain.
 
+#### Platforms with custom domains {#custom-domains}
+
+This section applies to platforms installed without `--dedicated-zone` that have [custom domains](./domains.md#project-custom-domains) turned on.
+
+**Update the CLI first.** Everyone who manages the platform has to update the CLI, and so does every CI job. In a CLI from before this feature, `void platform upgrade`, `repair` and `rollback` fail with `Custom domains need a dedicated application zone`. They change nothing.
+
+**You can roll back** to a release that doesn't create Workers routes for custom domains:
+
+- Active domains keep working.
+- A domain that is added after the rollback works only with a proxied DNS record.
+- A domain that is deleted after the rollback leaves its route in the zone. Delete the route `<domain>/*` in Cloudflare. If someone adds the domain again later, Void uses the route.
+
+After the next upgrade, Void creates the missing routes, up to 100 each hour.
+
 #### Rolling back a platform with Sandboxes {#sandboxes}
 
 This section applies to a rollback from the release that adds [several Sandbox images](../../sandboxes.md#images) to 1.21. If you roll back further, to a release before 1.21, the Sandbox calls of all apps reject with `SandboxUnavailableError` until each app is deployed again.
