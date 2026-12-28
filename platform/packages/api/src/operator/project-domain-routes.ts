@@ -2,10 +2,10 @@ import type { ProjectDomainCheckResponse } from '@void/platform';
 import { Hono } from 'hono';
 import { getProject, getProjectBySlug } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
+import { ProjectDomainError } from '../project-domain-error.ts';
 import {
   addProjectDomain,
   continueProjectDomain,
-  ProjectDomainError,
   planProjectDomainRemoval,
   projectDomainStatus,
   removeProjectDomain,
@@ -28,7 +28,7 @@ export function projectDomainOperatorError(error: unknown): OperatorError {
   console.error('[project-domain] change failed', error);
   return new OperatorError(
     502,
-    'This step failed because of a Cloudflare error. The completed steps are saved. Try again to continue.',
+    'This change failed because of a Cloudflare error. Try again.',
     'project_domain_step_failed',
   );
 }
@@ -43,14 +43,12 @@ export function projectDomainCheckResponse(
   if (body.unreadable === true) {
     return 'unreadable';
   }
-  if (typeof body.response !== 'object' || body.response === null) {
+  if (body.response === undefined) {
     return null;
   }
-  const response = body.response as Record<string, unknown>;
-  return {
-    installationId: stringField(response, 'installationId', { maxLength: 200 }),
-    hostname: hostnameField(response),
-  };
+  // Any JSON: the domain can still send requests to another server.
+  const { installationId, hostname } = Object(body.response) as Record<string, unknown>;
+  return { installationId: String(installationId), hostname: String(hostname).toLowerCase() };
 }
 
 export const projectDomainOperatorRoutes = new Hono<ApiEnv>();

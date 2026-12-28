@@ -65,6 +65,7 @@ import { projectRouteKeys, projectUsageBlockKey } from '../routing.ts';
 import { deleteProjectSandboxSnapshots } from '../sandbox-snapshots.ts';
 import {
   deployments as deploymentsTable,
+  domains,
   projectCleanupJobs,
   projectOwnershipPeriods,
   projects as projectsTable,
@@ -190,6 +191,14 @@ const steppedCleanupJobKinds: ReadonlySet<string> = new Set(STEPPED_CLEANUP_JOB_
 const isR2BucketJob = (job: ProjectCleanupJobInput) =>
   job.kind === 'cf-resource' && job.payload.type === 'r2';
 const r2BucketJobFilter = drizzleSql`(${projectCleanupJobs.kind} = 'cf-resource' AND ${projectCleanupJobs.payload}->>'type' = 'r2')`;
+
+/** While a project has its domain, the domain's job has nothing to do and must not take a place. */
+const assignedProjectDomainJobFilter = drizzleSql`(${projectCleanupJobs.kind} = 'project-domain' AND EXISTS (
+  SELECT 1 FROM ${domains}
+  WHERE ${domains.hostname} = ${projectCleanupJobs.payload}->>'hostname'
+    AND ${domains.project_id} = ${projectCleanupJobs.project_id}
+    AND ${domains.zone_setup} IS NOT NULL
+))`;
 
 /** Seconds between attempts to delete a bucket that waits for an unfinished multipart upload. */
 const R2_UNFINISHED_UPLOAD_RETRY_SECONDS = 60 * 60;
@@ -1084,6 +1093,7 @@ export async function reconcileProjectCleanupJobs(
         lte(projectCleanupJobs.next_attempt_at, drizzleSql`now()`),
         inArray(projectCleanupJobs.kind, [...RETRYABLE_CLEANUP_JOB_KINDS]),
         not(r2BucketJobFilter),
+        not(assignedProjectDomainJobFilter),
       ),
     )
     // A failed job goes behind the jobs that were due before its retry, so jobs that keep failing

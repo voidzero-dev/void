@@ -17,6 +17,7 @@ import { createProjectDomainTraffic } from '../../src/project-domain-traffic.ts'
 import {
   addProjectDomain,
   continueProjectDomain,
+  planProjectDomainRemoval,
   reconcileProjectDomains,
   removeProjectDomain,
 } from '../../src/project-domain.ts';
@@ -26,9 +27,11 @@ import { deployments, domains, projectCleanupJobs } from '../../src/schema.ts';
 import { reconcileProjectZeroTrust } from '../../src/zero-trust/project.ts';
 import {
   clearTables,
+  createOperatorToken,
   createTestDeployment,
   createTestPreviewProject,
   createTestProject,
+  createTestUser,
   readAllEvents,
   setupEnv,
   teardownEnv,
@@ -64,10 +67,20 @@ async function platform(options: Partial<Parameters<typeof createSubdomainPlatfo
   const fixture = await createSubdomainPlatform(env, {
     ...options,
     async cloudflare(url, init) {
-      const { interrupt } = zone;
-      if (interrupt && init?.method === 'POST') {
+      const { interrupt, interruptAt } = zone;
+      const deletes = interruptAt === 'delete';
+      if (
+        interrupt &&
+        (deletes ? url.pathname.endsWith('/workers/routes') : init?.method === 'POST')
+      ) {
         zone.interrupt = undefined;
         await interrupt();
+      }
+      // Last of the three reads of the DNS step.
+      if (zone.hold && url.pathname.endsWith('/workers/domains')) {
+        const { hold } = zone;
+        zone.hold = undefined;
+        await hold();
       }
       return zone.answer(url, init);
     },
@@ -159,6 +172,7 @@ describe('assigning a domain to a project', () => {
         { kind: 'route', name: `${OWN}/*` },
         { kind: 'route', name: `${OWN_NAMES}/*` },
       ],
+      active: false,
     });
 
     expect(fixture.steps).toEqual([]);
@@ -663,11 +677,10 @@ describe('a setup that stops halfway', () => {
           // Everything is there, so a lost response to the last one doesn't matter.
           await fixture.settle();
         } else {
-          await expect(fixture.settle()).rejects.toThrow('injected');
-          expect((await fixture.row())?.zone_setup).toMatchObject({
-            step: 'dns',
-            error: expect.stringContaining('injected'),
-          });
+          // The same text on the open page and after a reload.
+          const message = `This step failed: injected ${applied ? 'lost answer' : 'failure'}. The completed steps are saved. Choose Continue, or run the command again.`;
+          await expect(fixture.settle()).rejects.toThrow(message);
+          expect((await fixture.row())?.zone_setup).toMatchObject({ step: 'dns', error: message });
         }
 
         fixture.zone.fail = undefined;
@@ -766,6 +779,156 @@ describe('a domain that is removed during a setup step', () => {
   });
 });
 
+describe('a domain that is assigned again while Void deletes what it had', () => {
+  // The first request of the deletion lists the Workers routes. The new setup runs right before it,
+  // or up to its DNS step, which then ends after the deletion.
+  it.each([
+    { by: 'the removal', left: undefined },
+    { by: 'the removal', left: 'half' },
+    { by: 'the cleanup job', left: undefined },
+    { by: 'the cleanup job', left: 'half' },
+  ] as const)('gets its DNS records and routes again after $by ($left)', async ({ by, left }) => {
+    const fixture = await platform({ zeroTrust: false });
+    await fixture.deploy(true);
+    await fixture.give();
+    if (by === 'the cleanup job') {
+      fixture.zone.broken = 503;
+      await fixture.remove();
+      fixture.zone.broken = undefined;
+    }
+    fixture.zone.interruptAt = 'delete';
+    fixture.zone.interrupt = async () => {
+      await fixture.give();
+      if (left === 'half') {
+        fixture.zone.fail = { at: fixture.zone.writes.length + 1, applied: true };
+      }
+    };
+
+    await (by === 'the removal' ? fixture.remove() : fixture.cleanUp());
+    expect([...fixture.zone.records, ...fixture.zone.routes].length).toBeLessThan(4);
+    await fixture.hourly();
+
+    expect(new Set(fixture.zone.records.map(({ name }) => name))).toEqual(new Set(RECORDS));
+    expect(new Set(fixture.zone.routes.map(({ pattern }) => pattern))).toEqual(new Set(ROUTES));
+    expect((await fixture.row()).zone_setup).toMatchObject({
+      step: 'done',
+      activatedAt: expect.any(String),
+    });
+  });
+
+  it('gets them again when its DNS step saw them before the deletion and ended after it', async () => {
+    const fixture = await platform({ zeroTrust: false });
+    await fixture.deploy(true);
+    await fixture.give();
+    let dnsStep: Promise<unknown> | undefined;
+    let release = () => {};
+    fixture.zone.interruptAt = 'delete';
+    fixture.zone.interrupt = async () => {
+      await fixture.add();
+      await fixture.next();
+      const held = new Promise<void>((reached) => {
+        fixture.zone.hold = () => {
+          reached();
+          return new Promise<void>((resolve) => {
+            release = resolve;
+          });
+        };
+      });
+      dnsStep = fixture.next();
+      await held;
+    };
+
+    await fixture.remove();
+    release();
+    await dnsStep;
+    await fixture.hourly();
+
+    expect(fixture.zone.records).toHaveLength(2);
+    expect(fixture.zone.routes).toHaveLength(2);
+    expect((await fixture.row()).zone_setup?.step).toBe('https');
+  });
+});
+
+describe('cleanup jobs of assigned domains', () => {
+  it('leave the places of a run to other jobs', async () => {
+    const fixture = await platform({ zeroTrust: false });
+    await fixture.add();
+    await env.db.delete(projectCleanupJobs);
+    const ids = Array.from({ length: 50 }, (_, index) => `d${index}.example-previews.dev`);
+    await env.db.insert(domains).values(
+      ids.map((hostname) => ({
+        id: `dom_${hostname}`,
+        project_id: fixture.project.id,
+        hostname,
+        cf_hostname_id: ZONE,
+        status: 'active' as const,
+        zone_setup: {
+          step: 'done' as const,
+          error: null,
+          activatedAt: null,
+          oldSubdomainsServed: false,
+        },
+      })),
+    );
+    await env.db.insert(projectCleanupJobs).values([
+      ...ids.map((hostname) => ({
+        project_id: fixture.project.id,
+        kind: 'project-domain' as const,
+        target: `project-domain:${fixture.project.id}:${hostname}`,
+        payload: { hostname, zoneId: ZONE },
+        next_attempt_at: new Date(0).toISOString(),
+      })),
+      {
+        project_id: 'proj_deleted',
+        kind: 'project-domain' as const,
+        target: 'project-domain:proj_deleted:deleted.dev',
+        payload: { hostname: 'deleted.dev', zoneId: ZONE },
+        next_attempt_at: new Date(1000).toISOString(),
+      },
+    ]);
+
+    await reconcileProjectCleanupJobs(env.db, fixture.bindings);
+
+    const left = await env.db.select().from(projectCleanupJobs);
+    expect(left).toHaveLength(50);
+    expect(left.map((job) => job.project_id)).not.toContain('proj_deleted');
+  });
+});
+
+describe('the HTTPS check of the operator API', () => {
+  it.each([{ status: 'ok' }, 'ok', null, []])(
+    'says that another server answers with JSON: %j',
+    async (json) => {
+      const fixture = await platform({ zeroTrust: false });
+      await fixture.add();
+      await fixture.settle();
+      const administrator = await createTestUser(
+        env.db,
+        'admin',
+        'github',
+        undefined,
+        'free',
+        'admin',
+      );
+
+      const response = await app.fetch(
+        new Request(`http://localhost/operator/v1/project-domains/${OWN}/continue`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${await createOperatorToken(env.db, administrator)}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ response: json }),
+        }),
+        fixture.bindings,
+      );
+
+      expect(response.status).toBe(409);
+      expect(await response.text()).toContain("the response isn't from this Void platform");
+    },
+  );
+});
+
 describe('a domain that changed at Cloudflare', () => {
   it('is set up again with its new zone', async () => {
     const fixture = await platform({ zeroTrust: false });
@@ -780,6 +943,10 @@ describe('a domain that changed at Cloudflare', () => {
 
     expect(fixture.zone.records).toHaveLength(2);
     expect(fixture.zone.routes).toHaveLength(2);
+    // The new zone has another certificate.
+    expect((await fixture.row()).zone_setup).toMatchObject({ step: 'https', activatedAt: null });
+    await fixture.confirm();
+    expect((await fixture.route())?.projectDomain?.redirectsOldSubdomains).toBe(true);
     expect(await fixture.remove()).toMatchObject({ deleted: { routes: 2, records: 2 } });
   });
 
@@ -1150,6 +1317,24 @@ describe('removing the domain', () => {
 
     expect(fixture.zone.records).toHaveLength(2);
     expect(fixture.zone.routes).toHaveLength(2);
+  });
+});
+
+describe('the old subdomains in the result of a removal', () => {
+  it.each([
+    { subdomains: true, oldSubdomains: NAMES },
+    { subdomains: false, oldSubdomains: null },
+  ])('are $oldSubdomains with routing.subdomains $subdomains', async (setting) => {
+    const fixture = await platform({ zeroTrust: false });
+    await fixture.deploy(setting.subdomains);
+    await fixture.give();
+    expect(await fixture.add(true)).toMatchObject({ active: true, creates: [] });
+
+    const plan = await planProjectDomainRemoval(fixture.bindings, env.db, OWN);
+    const removal = await fixture.remove();
+
+    expect(plan.oldSubdomains).toBe(setting.oldSubdomains);
+    expect(removal.oldSubdomains).toBe(setting.oldSubdomains);
   });
 });
 
