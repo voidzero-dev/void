@@ -29,6 +29,7 @@
   "imports": {
     "#self/_env": "./dist/runtime/env/runtime.mjs",
     "#self/cloudflare-own": "./dist/cloudflare-own.d.mts",
+    "#self/project-paths": "./dist/project-paths.mjs",
     "#self/ai-search-local": "./dist/runtime/ai-search/local-worker.mjs",
     "#self/runtime/db-session": "./dist/runtime/db/session.mjs",
     "#self/email": "./dist/runtime/email/index.mjs",

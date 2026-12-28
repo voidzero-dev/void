@@ -124,7 +124,8 @@ Here, the next request can read this user's orders. The rule doesn't report it b
 The rule also doesn't report:
 
 - A variable that a helper function assigns, or that you import from another file.
-- A value that you first store in a `let` variable, destructure, or put on `globalThis`.
+- A value that you first store in a `let` variable or put on `globalThis`.
+- A field when the rule can't tell which value it has, such as `data[name]` or a field of an object with a spread after it.
 - Your own context variables, such as `c.get('team')`. The rule only knows `user` and `session`.
 - Loaders of another framework, and cron, queue, email, and WebSocket handlers.
 - Files that end in `.test.*` or `.spec.*`, because a test often keeps what a handler received.
@@ -160,10 +161,13 @@ A layout or an error page has no loader. [Set the data in middleware](../guide/p
 
 The rule reports `void/ai`, `void/db`, `void/email`, `void/email/testing`, `void/isr`, `void/kv`, `void/queues`, `void/sandbox`, and `void/storage`. For `void/apps`, `void/durable`, `void/flags`, `void/live`, and `void/workflows`, the build fails, so the rule doesn't report them.
 
+The rule looks for pages in the folder that [`sourceDir`](./config.md#sourcedir) sets. If your config sets `sourceDir` but can't be loaded, the rule reports nothing.
+
 The rule doesn't report:
 
+- An import that the page only uses as a type, because the build removes it.
 - A component outside `pages/`, or a `_Component` file next to a page. An [island page](../guide/pages-routing/islands.md) can use them only on the server.
-- A page that contains `import.meta.env.SSR` or `onServerPrefetch`, because it can use the import only on the server.
+- A page that contains `import.meta.env.SSR`, `onServerPrefetch`, `typeof window`, or `typeof document`, because it can use the import only on the server.
 - Pages of other frameworks, such as Nuxt or Astro.
 
 ## `void/no-internals` {#no-internals}

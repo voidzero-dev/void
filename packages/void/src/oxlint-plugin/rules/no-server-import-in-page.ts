@@ -1,17 +1,37 @@
 import { existsSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { basename, dirname, join, toSlash } from 'pathslash';
 import type { Rule } from 'vite-plus/lint/plugins';
 import { CLIENT_STUBS } from '../../client-stubs.ts';
 import { visitImports } from './import-source.ts';
 
-const appRoots = new Map<string, string | undefined>();
+const pagesFolders = new Map<string, string | undefined>();
 
-/** The app around `directory` when it uses Void Pages. Another framework's pages/ has its own rules. */
-function findPagesApp(directory: string): string | undefined {
-  if (!appRoots.has(directory)) {
+/** The folder with the app's pages, or nothing if that isn't certain. */
+function readPagesFolder(root: string): string | undefined {
+  const isConfigured = ['void.config.ts', 'void.json']
+    .map((name) => join(root, name))
+    .some((file) => existsSync(file) && readFileSync(file, 'utf8').includes('sourceDir'));
+  if (!isConfigured) {
+    return join(root, 'pages');
+  }
+  // Loaded only here, because it runs the config.
+  const { resolvePagesDir } = createRequire(import.meta.url)(
+    '#self/project-paths',
+  ) as typeof import('../../project-paths.ts');
+  try {
+    return resolvePagesDir(root);
+  } catch {
+    return undefined;
+  }
+}
+
+/** The pages of the app around `directory`. Another framework's pages/ has its own rules. */
+function findPagesFolder(directory: string): string | undefined {
+  if (!pagesFolders.has(directory)) {
     const manifest = join(directory, 'package.json');
     const parent = dirname(directory);
-    let root: string | undefined;
+    let folder: string | undefined;
     if (existsSync(manifest)) {
       const { dependencies, devDependencies } = JSON.parse(
         readFileSync(manifest, 'utf8'),
@@ -19,13 +39,13 @@ function findPagesApp(directory: string): string | undefined {
       const usesPages = Object.keys({ ...dependencies, ...devDependencies }).some((name) =>
         /^@void\/(?:react|vue|svelte|solid)$/.test(name),
       );
-      root = usesPages ? directory : undefined;
+      folder = usesPages ? readPagesFolder(directory) : undefined;
     } else if (parent !== directory) {
-      root = findPagesApp(parent);
+      folder = findPagesFolder(parent);
     }
-    appRoots.set(directory, root);
+    pagesFolders.set(directory, folder);
   }
-  return appRoots.get(directory);
+  return pagesFolders.get(directory);
 }
 
 /**
@@ -38,13 +58,12 @@ function isBrowserPage(filename: string): boolean {
   if (!/\.(?:tsx|jsx|vue|svelte)$/.test(file) || /\.(?:server|island)\.\w+$/.test(file)) {
     return false;
   }
-  const root = findPagesApp(dirname(file));
-  const pages = `${root}/pages/`;
+  const folder = findPagesFolder(dirname(file));
   return (
-    root !== undefined &&
-    file.startsWith(pages) &&
+    folder !== undefined &&
+    file.startsWith(`${folder}/`) &&
     file
-      .slice(pages.length)
+      .slice(folder.length + 1)
       .split('/')
       .every((part) => !part.startsWith('_') || /^_(?:layouts$|(?:error|not-found)\.)/.test(part))
   );
@@ -75,7 +94,11 @@ export const noServerImportInPageRule: Rule = {
       return {};
     }
     // Code for the server only can use the entry, and the build removes it from the browser's copy.
-    if (/import\.meta\.env\.SSR|onServerPrefetch/.test(context.sourceCode.text)) {
+    if (
+      /import\.meta\.env\.SSR|onServerPrefetch|typeof (?:window|document)\b/.test(
+        context.sourceCode.text,
+      )
+    ) {
       return {};
     }
     const { kind, instead } = describePage(context.filename);

@@ -508,6 +508,20 @@ describe('void/no-shared-request-state', () => {
         'let context;\nexport default defineMiddleware((c, next) => { context = c; return next(); });',
       input:
         'let last;\nexport const action = defineHandler.withValidator({})((c, { body }) => { last = body.text.trim(); });',
+      required:
+        "import { requireAuth } from 'void/auth';\nlet user;\nexport const GET = defineHandler((c) => { user = requireAuth(c); });",
+      'required-field':
+        "import { requireAuth } from 'void/auth';\nlet name;\nexport const GET = defineHandler((c) => { name = requireAuth(c).name; });",
+      'raw-header':
+        "let language;\nexport const GET = defineHandler((c) => { language = c.req.raw.headers.get('accept-language'); });",
+      'constant-key':
+        "const key = 'current';\nconst cache = new Map();\nexport const GET = defineHandler(() => { cache.set(key, getUser()); });",
+      'selected-field':
+        "let user;\nexport const GET = defineHandler(() => { const data = { origin: 'https://example.org', user: getUser() }; user = data.user; });",
+      destructured:
+        'let id;\nexport const GET = defineHandler((c) => { const { user: { id: userId } } = c.var; id = userId; });',
+      'destructured-request':
+        "let token;\nexport const GET = defineHandler((c) => { const { req } = c; token = req.header('authorization'); });",
       callback:
         "let user;\nexport const GET = defineHandler((c) => { [1].forEach(() => { user = c.get('user'); }); });",
     };
@@ -550,6 +564,26 @@ describe('void/no-shared-request-state', () => {
         "let user = 1;\nexport const GET = defineHandler((c) => { let user; user = c.get('user'); const list = []; list.push(user); });\nexport { user };",
       derived:
         "let plans;\nexport const GET = defineHandler(async (c) => { plans = await loadPlans(c.get('user')); });",
+      'context-field':
+        'let api;\nexport const GET = defineHandler((c) => { const { env } = c; api ??= env.API; });',
+      'context-nested':
+        'let api;\nexport const GET = defineHandler((c) => { const { env: { API = "x" } } = c; api ??= API; });',
+      'other-field':
+        "let origin;\nexport const GET = defineHandler(() => { const data = { origin: 'https://example.org', user: getUser() }; origin ??= data.origin; });",
+      'other-field-destructured':
+        "let origin;\nexport const GET = defineHandler(() => { const { origin: from } = { origin: 'https://example.org', user: getUser() }; origin ??= from; });",
+      'replaced-field':
+        'let user;\nexport const GET = defineHandler(() => { const data = { user: getUser(), ...defaults }; user ??= data.user; });',
+      'unknown-field':
+        'let value;\nexport const GET = defineHandler((c) => { const data = { limit: 1, user: getUser() }; value = data[c.env.FIELD]; });',
+      'rest-field':
+        'let rest;\nexport const GET = defineHandler(() => { const { user, ...others } = { limit: 1, user: getUser() }; rest = others; });',
+      guarded:
+        'let api;\nexport const GET = defineHandler((c) => { api ??= getUser() && c.env.API; });',
+      'request-key':
+        'const users = new Map();\nexport const GET = defineHandler(() => { const key = getUser().id; const { id } = getUser(); users.set(key, getUser()); users.set(id, getUser()); });',
+      cycle:
+        'let value;\nexport const GET = defineHandler(() => { const a = () => a; const b = { b }; value = b; value = a; });',
       'auth.test': 'let user;\nexport const GET = defineHandler(() => { user = getUser(); });',
       'auth.spec': 'let user;\nexport const GET = defineHandler(() => { user = getUser(); });',
     };
@@ -603,11 +637,36 @@ describe('void/no-server-import-in-page', () => {
       'pages/_middleware.tsx': useDb,
       'pages/types.tsx':
         "import type { DrizzleD1Database } from 'void/db';\nimport { type VoidAi } from 'void/ai';\nexport const f = (d: DrizzleD1Database, a: VoidAi) => [d, a];\n",
+      'pages/exported-type.tsx': "export { type KVClient } from 'void/kv';\n",
+      'pages/unmarked-type.tsx':
+        "import { VoidAi } from 'void/ai';\nimport { kv } from 'void/kv';\nexport const f = (a: VoidAi, b: typeof kv) => [a, b];\n",
+      'pages/unmarked-type.vue':
+        '<script setup lang="ts">\nimport { VoidAi } from \'void/ai\';\ndefineProps<{ ai: VoidAi }>();\n</script>\n<template>VoidAi</template>\n',
+      'pages/window.tsx':
+        "export async function load() {\n  if (typeof window !== 'undefined') return null;\n  return await import('void/kv');\n}\n",
       'pages/branch.tsx':
         "import { kv } from 'void/kv';\nexport const n = import.meta.env.SSR ? kv.get('n') : null;\n",
       'src/Component.tsx': useDb,
     });
     expect(reports).toEqual([]);
+  });
+
+  it('finds the pages in the configured source folder', async () => {
+    const page = 'src/pages/index.tsx';
+    const config = (sourceDir: string) =>
+      `import { defineConfig } from 'void/config';\nconst sourceDir = ${sourceDir};\nexport default defineConfig({ sourceDir });\n`;
+    const files = { [page]: useDb, 'pages/index.tsx': useDb };
+    const configured = await lint('pages-source', rules, {
+      ...files,
+      'void.config.ts': config("'src'"),
+    });
+    expect(configured.reports.map((report) => report.split(':')[0])).toEqual([page]);
+    // The rule doesn't know where the pages are.
+    const broken = await lint('pages-broken-config', rules, {
+      ...files,
+      'void.config.ts': config('missing'),
+    });
+    expect(broken.reports).toEqual([]);
   });
 
   it("is quiet about another framework's pages", async () => {
