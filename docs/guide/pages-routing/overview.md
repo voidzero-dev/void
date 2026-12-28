@@ -872,7 +872,7 @@ Void follows imports to decide what a page shares with the layout, before unused
 
 ### Lazy components
 
-A lazy component's chunk loads only when something renders it: React's `lazy()`, Vue's `defineAsyncComponent()`, Solid's `lazy()` or a Svelte `{#await import()}` block. When the server renders one, the page's HTML links its stylesheets, in dev and in a build, so it shows styled before the browser loads its chunk. A lazy component the page keeps but doesn't render adds nothing.
+A lazy component's chunk loads only when something renders it: React's `lazy()`, Vue's `defineAsyncComponent()`, Solid's `lazy()` or a Svelte `{#await import()}` block. When the server renders one, the page's HTML links its stylesheets, in dev and in a build, so it shows styled before the browser loads its chunk. A lazy component that the page declares but doesn't render adds nothing.
 
 React sends the page once its lazy components have rendered, along with any lazy components they render, so their markup and stylesheets arrive together. A lazy component inside a Suspense boundary that waits for data starts loading later. Its stylesheets load with its chunk in the browser. Svelte renders an `{#await}` block's pending branch on the server, and the component renders in the browser, already styled. [Island pages](./islands.md) don't link a lazy component's stylesheets yet.
 
@@ -886,9 +886,15 @@ const charts = import.meta.glob<Chart>('../src/charts/*.tsx');
 const Revenue = lazy(charts['../src/charts/Revenue.tsx']);
 ```
 
-The page links the stylesheets of every module this function imports, including a module the component doesn't use. To preload another module, import it somewhere else, such as in an effect.
+When the component renders, the page links the stylesheets of every module this function imports, including a module the component doesn't use. To preload another module, import it somewhere else, such as in an effect.
 
-In React, this function can also wait for something that isn't an `import()`, such as a feature flag. The server waits up to one second for it, then sends the page with the Suspense fallback. The component's stylesheets then load with its chunk in the browser. The server waits for a component once after it starts, not on every request. If the function usually takes longer than a second, import the component's stylesheet from the page. A [prerendered](../ssg.md) page waits up to 30 seconds, because every visitor gets the same HTML.
+In React, this function can also wait for something that isn't an `import()`, such as a feature flag. The server waits up to one second for each component, then sends the page with the Suspense fallback. The component's stylesheets then load with its chunk in the browser.
+
+- The time that an `import()` takes doesn't count toward the second.
+- A lazy component that renders another lazy component waits first, then the other one does. Four nested components can take four seconds.
+- The second counts from when the server first renders the component. Later requests don't wait again.
+- Put a component that can take longer than a second in its own `<Suspense>`. Without a `<Suspense>` around it, visitors see an empty page until the component has loaded. Import its stylesheet from the page, so that the component is styled when it appears.
+- The server waits up to 30 seconds for each component when the HTML is stored for every visitor: in an app built with [`output: "static"`](../ssg.md), and on a page that the edge cache keeps because of `prerender = true` or [`revalidate`](../edge/revalidation.md). A path in `routing.revalidate` that covers only some URLs of a page with parameters keeps the one-second limit.
 
 Frameworks keep a lazy component once it loads, so later requests render it without importing it again. When Void can't tell which module such a render used, the page links the component's stylesheets at most on the first request, and later pages arrive unstyled until the browser loads its chunk. That happens when:
 
