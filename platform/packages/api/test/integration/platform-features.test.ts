@@ -51,7 +51,7 @@ let userJwt: string;
 let userId: string;
 /** Paths of the requests to Cloudflare. */
 let requests: Array<string>;
-let answerCloudflare: (path: string, method: string) => Response;
+let answerCloudflare: (path: string, method: string) => Promise<Response> | Response;
 
 function installation(capabilities: Partial<PlatformCapabilities>): PlatformInstallationManifest {
   const deployment = createPlatformDeploymentManifest({
@@ -387,9 +387,7 @@ it('refuses another fallback origin before it promises to set one', async () => 
   expect(await setFeature('custom-domains', 'on', { dryRun: true })).toMatchObject({
     status: 409,
     body: {
-      message: expect.stringContaining(
-        'Other custom hostnames in example.app use shops.example.app.',
-      ),
+      message: expect.stringContaining('The fallback origin of example.app is shops.example.app'),
     },
   });
 });
@@ -436,10 +434,58 @@ it("says that custom domains are on, but don't work with another fallback origin
     status: 409,
     body: {
       message: expect.stringContaining(
-        'Custom domains are on, but only work with the fallback origin cname.example.app.',
+        "Custom domains stay on, but don't work without the fallback origin cname.example.app.",
       ),
     },
   });
+});
+
+it.each(['/custom_hostnames', '/fallback_origin'])(
+  'says that custom domains stay on when Cloudflare refuses the token for %s',
+  async (refused) => {
+    await installed({ customDomains: true });
+    answerCloudflare = (path, method) =>
+      path.endsWith(refused) && (method === 'PUT' || refused === '/custom_hostnames')
+        ? cfError('Forbidden', 403, 10_000)
+        : zoneAnswers(null, () => cfSuccess({}))(path, method);
+    expect(await setFeature('custom-domains', 'on')).toMatchObject({
+      status: 424,
+      body: {
+        message: expect.stringContaining("Custom domains stay on, but don't work without"),
+        details: { permission: 'Zone → SSL and Certificates → Edit' },
+      },
+    });
+  },
+);
+
+it('keeps custom domains off when they are turned off during a repair', async () => {
+  await installed({ customDomains: true });
+  let answerPut = (_response: Response) => {};
+  const put = new Promise<Response>((resolve) => {
+    answerPut = resolve;
+  });
+  const asked = vi.fn(() => put);
+  answerCloudflare = (path, method) =>
+    path.endsWith('/fallback_origin') && method === 'PUT'
+      ? asked()
+      : zoneAnswers(null, () => cfSuccess({}))(path, method);
+  const repair = setFeature('custom-domains', 'on');
+  await vi.waitFor(() => expect(asked).toHaveBeenCalled());
+  expect(await setFeature('custom-domains', 'off')).toMatchObject({
+    status: 200,
+    body: { changed: true },
+  });
+
+  answerPut(cfSuccess({ origin: 'cname.example.app', status: 'active' }));
+  expect(await repair).toMatchObject({
+    status: 409,
+    body: {
+      message:
+        'Custom domains were turned off while this request was running, so Void left them off. To turn them on, try again.',
+    },
+  });
+  expect(await savedCapabilities()).toMatchObject({ customDomains: false });
+  expect(await publishedCapabilities()).toMatchObject({ customDomains: false });
 });
 
 it.each(['GET', 'PUT'])(

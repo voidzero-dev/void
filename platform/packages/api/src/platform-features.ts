@@ -251,8 +251,28 @@ async function assertFeatureCanTurnOn(
     await budget.spend(checks.length);
     await Promise.all(checks.map((check) => checkRuntimeToken(env, budget, name, check)));
   } catch (error) {
-    throw error instanceof PlatformBusyError ? operatorBusyError(error) : error;
+    if (error instanceof PlatformBusyError) {
+      throw operatorBusyError(error);
+    }
+    // Only custom domains are checked while they are on, to repair them.
+    throw deployment.capabilities[name] && isMissingPermission(error)
+      ? whileCustomDomainsAreOn(env, error)
+      : error;
   }
+}
+
+function isMissingPermission(error: unknown): error is OperatorError {
+  return error instanceof OperatorError && error.code === 'token_permission_missing';
+}
+
+/** A refused token stops a repair, and the feature stays on without what it needs. */
+function whileCustomDomainsAreOn(env: FeatureEnv, error: OperatorError): OperatorError {
+  return new OperatorError(
+    error.status,
+    `${error.message} ${customDomainsWithoutOrigin(env, true)}`,
+    error.code,
+    error.details,
+  );
 }
 
 /** The platform's own token, for the checks and setup of a feature. */
@@ -431,7 +451,8 @@ async function withFallbackOrigin<T>(
     }
     if (isTokenRefusal(error)) {
       // The check before only reads, so a token with Read gets this far.
-      throw tokenPermissionMissing('customDomains', 'Zone → SSL and Certificates → Edit');
+      const refusal = tokenPermissionMissing('customDomains', 'Zone → SSL and Certificates → Edit');
+      throw isFeatureOn ? whileCustomDomainsAreOn(env, refusal) : refusal;
     }
     console.error('[features] reading or setting the fallback origin failed:', error);
     const target = customDomainTarget(env);
@@ -502,6 +523,15 @@ export async function changePlatformFeature(
     assertFeatureWouldWork(manifest, { name, on });
     if ((manifest.deployment.capabilities[name] === true) === on) {
       return false;
+    }
+    if (on && wasOn) {
+      // Someone turned it off after this request started, which can wait for Cloudflare.
+      const { title, plural } = PLATFORM_FEATURES[name];
+      throw new OperatorError(
+        409,
+        `${title} ${plural ? 'were' : 'was'} turned off while this request was running, so Void left ${plural ? 'them' : 'it'} off. To turn ${plural ? 'them' : 'it'} on, try again.`,
+        'invalid_state',
+      );
     }
     if (!on && name === 'securityAudits') {
       // Without scans, projects that wait for one could go public unchecked.

@@ -127,7 +127,7 @@ export function fallbackOriginError(
     const zone = readPlatformZone(env)?.name ?? 'the zone';
     return new OperatorError(
       409,
-      `The fallback origin of ${zone} is ${state.origin}, so Void didn't change it. ${feature} Other custom hostnames in ${zone} use ${state.origin}. If you change it, Cloudflare sends their requests to Void. Change it only if nothing uses it anymore: set it to ${target} in the Cloudflare dashboard under SSL/TLS → Custom Hostnames, then try again.`,
+      `The fallback origin of ${zone} is ${state.origin}, so Void didn't change it. ${feature} Another service probably uses ${state.origin}. If you change the fallback origin, Cloudflare sends that service's requests to Void. Change it only if nothing uses it anymore: set it to ${target} in the Cloudflare dashboard under SSL/TLS → Custom Hostnames, then try again.`,
       'invalid_state',
     );
   }
@@ -149,6 +149,6 @@ export function customDomainsWithoutOrigin(
   isFeatureOn: boolean,
 ): string {
   return isFeatureOn
-    ? `Custom domains are on, but only work with the fallback origin ${customDomainTarget(env)}.`
+    ? `Custom domains stay on, but don't work without the fallback origin ${customDomainTarget(env)}.`
     : 'Custom domains are still off.';
 }

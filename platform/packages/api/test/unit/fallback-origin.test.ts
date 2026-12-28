@@ -81,7 +81,7 @@ it("names another fallback origin and doesn't replace it", async () => {
   await expect(ensureFallbackOrigin(api, ENV)).rejects.toMatchObject({
     status: 409,
     message: expect.stringMatching(
-      /Custom domains are still off\. Other custom hostnames in example\.app use shops\.example\.app\. If you change it, Cloudflare sends their requests to Void\./,
+      /Custom domains are still off\. Another service probably uses shops\.example\.app\. If you change the fallback origin, Cloudflare sends that service's requests to Void\./,
     ),
   });
   expect(requests).toEqual(['GET']);
