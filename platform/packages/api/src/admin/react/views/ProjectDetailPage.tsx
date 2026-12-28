@@ -2,6 +2,7 @@
 
 import { Button } from '@nkzw/design';
 import { Link } from '@void/react';
+import { useState } from 'react';
 import { useRequest, useView } from 'react-fate';
 import { ProjectDetailView, projectDetailRequest, pageMode } from '../../fate/views.ts';
 import type { AdminPageProps } from '../page-utils.ts';
@@ -33,7 +34,7 @@ export function ProjectDetailPage({ path, platformName, username }: AdminPagePro
     teamMembers,
     pendingTeamInvitations,
     domains,
-    projectDomain,
+    projectDomain: loadedProjectDomain,
     builds,
     zeroTrust,
     security,
@@ -42,6 +43,7 @@ export function ProjectDetailPage({ path, platformName, username }: AdminPagePro
     deployUrl,
     tz,
   } = pageData;
+  const [projectDomain, setProjectDomain] = useState(loadedProjectDomain);
   return (
     <Layout platformName={platformName} title={project.slug} username={username}>
       <SectionStack>
@@ -66,15 +68,18 @@ export function ProjectDetailPage({ path, platformName, username }: AdminPagePro
             <tr>
               <th>Custom Domain</th>
               <td>
-                {domains.length > 0 ? (
-                  domains.map((d) => (
-                    <span key={d.id}>
-                      <ProjectUrlLink url={`https://${d.hostname}`} /> ({d.status}){' '}
-                    </span>
-                  ))
-                ) : (
-                  <>—</>
+                {projectDomain && (
+                  <span>
+                    <ProjectUrlLink url={`https://${projectDomain.hostname}`} /> (
+                    {projectDomain.setup.activatedAt ? 'active' : 'pending'}){' '}
+                  </span>
                 )}
+                {domains.map((d) => (
+                  <span key={d.id}>
+                    <ProjectUrlLink url={`https://${d.hostname}`} /> ({d.status}){' '}
+                  </span>
+                ))}
+                {!projectDomain && domains.length === 0 && <>—</>}
               </td>
             </tr>
             <tr>
@@ -173,7 +178,12 @@ export function ProjectDetailPage({ path, platformName, username }: AdminPagePro
         <BuildTable builds={builds} tz={tz} />
       </SectionStack>
 
-      <ProjectDomainSection projectId={project.id} domain={projectDomain} tz={tz} />
+      <ProjectDomainSection
+        projectId={project.id}
+        domain={projectDomain}
+        onDomainChange={setProjectDomain}
+        tz={tz}
+      />
 
       <ProjectZeroTrustSection projectId={project.id} zeroTrust={zeroTrust} />
 

@@ -407,14 +407,16 @@ function useHeightAfterClick(heading: RefObject<HTMLElement | null>) {
 
 export function ProjectDomainSection({
   projectId,
-  domain: initialDomain,
+  domain,
+  onDomainChange: setDomain,
   tz,
 }: {
   projectId: string;
   domain: ProjectDomainStatus | null;
+  /** The page also shows the domain in the project's details and before a deletion. */
+  onDomainChange: (domain: ProjectDomainStatus | null) => void;
   tz: string | undefined;
 }) {
-  const [domain, setDomain] = useState(initialDomain);
   const [plan, setPlan] = useState<ProjectDomainPlan | null>(null);
   const [failure, setFailure] = useState<{
     response: DomainErrorResponse;
@@ -485,7 +487,6 @@ export function ProjectDomainSection({
       setup: {
         step: 'access',
         error: null,
-        oldSubdomainsServed: assigned.state.oldSubdomainsServed,
         activatedAt: null,
       },
     };
@@ -603,7 +604,7 @@ export function ProjectDomainSection({
       left = true;
       clearTimeout(timer);
     };
-  }, [waiting, hostname, assignment, projectId, paused]);
+  }, [waiting, hostname, assignment, projectId, paused, setDomain]);
 
   const stepState = (name: 'access' | 'dns'): StepState => {
     if (active || waiting || (name === 'access' && step === 'dns')) {
@@ -733,7 +734,7 @@ export function ProjectDomainSection({
                       : wait.reason}
                   </p>
                   <p>
-                    {domain.setup.oldSubdomainsServed &&
+                    {domain.state.oldSubdomainsServed &&
                       'The old subdomains keep working until then. '}
                     Keep this page open or come back later. It checks again automatically while it
                     is open.
@@ -785,14 +786,14 @@ export function ProjectDomainSection({
               The project will no longer be served on <code>{confirming.hostname}</code> and{' '}
               <code>*.{confirming.hostname}</code>.
             </li>
-            {confirming.oldSubdomains && confirming.setup.oldSubdomainsServed && (
+            {confirming.oldSubdomains && confirming.state.oldSubdomainsServed && (
               <li>
                 <code>{confirming.oldSubdomains}</code> keeps working.
               </li>
             )}
             {confirming.oldSubdomains &&
               confirming.subdomains &&
-              !confirming.setup.oldSubdomainsServed && (
+              !confirming.state.oldSubdomainsServed && (
                 <li>
                   <code>{confirming.oldSubdomains}</code>{' '}
                   {confirming.setup.activatedAt ? 'is no longer redirected. It returns' : 'returns'}{' '}

@@ -45,24 +45,6 @@ import { renderAdminPage } from '../react/server.ts';
 const app = new Hono<ApiEnv>();
 app.onError(renderOperationError);
 
-/** Record a change in the audit log and return its result. */
-async function auditedDomainChange<T extends object>(
-  context: Context<ApiEnv>,
-  intent: ReturnType<typeof operatorAuditIntent>,
-  work: () => Promise<T>,
-): Promise<T> {
-  let result: T | undefined;
-  await executeAuditedMutation(context, intent, async () => {
-    try {
-      result = await work();
-    } catch (error) {
-      throw projectDomainOperatorError(error);
-    }
-    return { response: context.json({}), succeeded: true };
-  });
-  return result as T;
-}
-
 function transferTarget(body: Record<string, string | File>) {
   const value = body.userId;
   if (typeof value !== 'string' || !value.trim() || value.length > 512) {
@@ -297,15 +279,28 @@ app.post('/:id/zero-trust/reconcile', async (context) => {
 /** The domain section uses `fetch`, so results and errors are JSON. */
 async function respondToDomainSection(
   context: Context<ApiEnv>,
-  work: () => Promise<object>,
+  work: () => Promise<Response>,
 ): Promise<Response> {
   try {
-    return context.json({ result: await work() });
+    return await work();
   } catch (error) {
     const { status, code, message, details } = projectDomainOperatorError(error);
     return apiError(context, status, code, message, details ? { details } : undefined);
   }
 }
+
+const auditedDomainChange = (
+  context: Context<ApiEnv>,
+  intent: ReturnType<typeof operatorAuditIntent>,
+  work: () => Promise<object>,
+): Promise<Response> =>
+  executeAuditedMutation(context, intent, async () => {
+    try {
+      return { response: context.json({ result: await work() }), succeeded: true };
+    } catch (error) {
+      throw projectDomainOperatorError(error);
+    }
+  });
 
 async function domainInput(context: Context<ApiEnv, '/:id/*'>) {
   const body = await context.req.json<Record<string, unknown>>();
@@ -319,12 +314,13 @@ async function domainInput(context: Context<ApiEnv, '/:id/*'>) {
 app.post('/:id/domain/plan', (context) =>
   respondToDomainSection(context, async () => {
     const { project, hostname } = await domainInput(context);
-    return addProjectDomain(context.env, context.get('db'), {
+    const plan = await addProjectDomain(context.env, context.get('db'), {
       project,
       hostname,
       expected: null,
       actorUserId: context.get('user').id,
     });
+    return context.json({ result: plan });
   }),
 );
 app.post('/:id/domain', (context) =>

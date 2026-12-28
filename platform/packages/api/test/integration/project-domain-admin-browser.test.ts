@@ -1,3 +1,6 @@
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { eq } from 'drizzle-orm';
 import { chromium } from 'playwright';
 import type { Browser, Locator, Page } from 'playwright';
@@ -9,6 +12,7 @@ import {
   describe,
   expect,
   it,
+  onTestFinished,
   vi,
 } from 'vite-plus/test';
 import {
@@ -104,13 +108,15 @@ async function openProject(
     },
   );
   /**
-   * What the domain does: no certificate, another server, this platform's router, a sign-in, or JSON
-   * for the domain and for its subdomains.
+   * What the domain does: no certificate, another server, this platform's router, this router with a
+   * redirect from each subdomain to `redirectTo`, a sign-in, or JSON for the domain and for its
+   * subdomains.
    */
   let domain:
     | 'none'
     | 'other'
     | 'router'
+    | { redirectTo: string }
     | 'sign-in'
     | Record<'domain' | 'subdomain', { installationId: string; hostname: string }> = 'none';
   const isOwn = (url: URL) => url.hostname === OWN || url.hostname.endsWith(`.${OWN}`);
@@ -121,9 +127,21 @@ async function openProject(
     if (domain === 'other' || domain === 'sign-in') {
       return route.fulfill({ status: domain === 'other' ? 200 : 403 });
     }
-    const responses = domain === 'router' ? { domain: ROUTER, subdomain: ROUTER } : domain;
+    const { hostname } = new URL(request.url());
+    const redirectTo =
+      typeof domain === 'object' && 'redirectTo' in domain ? domain.redirectTo : null;
+    if (redirectTo && hostname !== OWN) {
+      return route.fulfill({
+        status: 301,
+        headers: { 'Access-Control-Allow-Origin': '*', Location: redirectTo },
+      });
+    }
+    const responses =
+      typeof domain === 'object' && 'subdomain' in domain
+        ? domain
+        : { domain: ROUTER, subdomain: ROUTER };
     return route.fulfill({
-      json: responses[new URL(request.url()).hostname === OWN ? 'domain' : 'subdomain'],
+      json: responses[hostname === OWN ? 'domain' : 'subdomain'],
       headers: { 'Access-Control-Allow-Origin': '*' },
     });
   });
@@ -288,6 +306,84 @@ describe('the admin page of a separate project domain', () => {
     expect(zone.records).toEqual([]);
     expect(fixture.duplicates).toEqual([]);
     // state: removed
+  }, 60_000);
+
+  it('fails the HTTPS check if the subdomains redirect to the domain', async () => {
+    // Chromium doesn't route the request after a redirect, so a real server has to stand in for the
+    // domain.
+    const server = createServer((_, response) => {
+      response.setHeader('Access-Control-Allow-Origin', '*');
+      response.end(JSON.stringify(ROUTER));
+    }).listen(0, '127.0.0.1');
+    onTestFinished(() => void server.close());
+    await once(server, 'listening');
+    const { port } = server.address() as AddressInfo;
+    const { context, page, section, answerWith, route } = await openProject();
+    await context.grantPermissions(['local-network-access']);
+    await assign(page);
+    answerWith({ redirectTo: `http://127.0.0.1:${port}` });
+    await page.reload();
+
+    await section.getByText("the response isn't from this Void platform").waitFor();
+
+    expect(await route()).toMatchObject({
+      subdomains: true,
+      projectDomain: { redirectsOldSubdomains: false },
+    });
+  }, 60_000);
+
+  it('shows the same domain in the details and before a deletion after each change', async () => {
+    const { page, section, answerWith } = await openProject();
+    const details = page.getByRole('row', { name: 'Custom Domain' }).getByRole('cell').last();
+    const deletion = page.locator('form[action$="/delete"]');
+    const certificate = 'Then delete the certificate for *.previews.example.app in Cloudflare.';
+    const shown = async () => ({
+      details: (await details.textContent())?.trim(),
+      certificate: (await deletion.getAttribute('data-confirm'))?.includes(certificate),
+    });
+    await section.getByRole('button', { name: 'Review' }).waitFor();
+    expect(await shown()).toEqual({ details: '—', certificate: false });
+
+    await assign(page);
+    expect(await shown()).toEqual({ details: `${OWN} (pending)`, certificate: true });
+
+    answerWith('router');
+    await section.getByText('active', { exact: true }).waitFor();
+    expect(await shown()).toEqual({ details: `${OWN} (active)`, certificate: true });
+    await page.reload();
+    await section.getByText('active', { exact: true }).waitFor();
+    expect(await shown()).toEqual({ details: `${OWN} (active)`, certificate: true });
+
+    await section.getByRole('button', { name: 'Remove domain' }).click();
+    await section.getByRole('group').getByRole('button', { name: 'Remove domain' }).click();
+    await section.getByText(`${OWN} was removed`).waitFor();
+    expect(await shown()).toEqual({ details: '—', certificate: false });
+  }, 60_000);
+
+  it('returns the ID of the audit entry with each change', async () => {
+    const { page, section, answerWith } = await openProject();
+    const entries: Record<string, string | undefined> = {};
+    page.on('response', (response) => {
+      const [, change] = new URL(response.url()).pathname.match(/\/domain(\/\w+)?$/) ?? [];
+      if (response.request().method() === 'POST') {
+        entries[change ?? '/assign'] = response.headers()['x-void-audit-id'];
+      }
+    });
+    answerWith('router');
+    await review(page);
+    await section.getByRole('button', { name: 'Assign domain' }).click();
+    await section.getByText('active', { exact: true }).waitFor();
+    await section.getByRole('button', { name: 'Remove domain' }).click();
+    await section.getByRole('group').getByRole('button', { name: 'Remove domain' }).click();
+    await section.getByText(`${OWN} was removed`).waitFor();
+
+    const { '/plan': plan, ...changes } = entries;
+    expect(plan).toBeUndefined();
+    const saved = await env.db.select().from(operatorEvents);
+    expect(Object.keys(changes).sort()).toEqual(['/assign', '/continue', '/remove']);
+    for (const id of Object.values(changes)) {
+      expect(saved.find((entry) => entry.id === id)?.status).toBe('success');
+    }
   }, 60_000);
 
   it('shows where a setup stopped and goes on from there', async () => {

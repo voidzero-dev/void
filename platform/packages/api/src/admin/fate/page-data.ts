@@ -229,6 +229,8 @@ export async function loadProjectDetailPage(context: AdminContext, path: string)
   return {
     id: path,
     ...detail,
+    // The page shows the project domain from `projectDomain`, which it updates after a change.
+    domains: detail.domains.filter(({ project_domain }) => !project_domain),
     teamMembers: members.map(({ member, user }) => ({
       user: { id: user.id, login: user.login, email: user.email },
       role: member.role,
