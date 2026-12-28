@@ -538,12 +538,6 @@ describe('errors before anything changes', () => {
         actorUserId: null,
       }),
     ).rejects.toMatchObject({ code: 'domain_in_use' });
-    // Removing it must not touch the platform's routes either.
-    await expect(
-      removeProjectDomain(fixture.bindings, env.db, hostname, null, null),
-    ).rejects.toMatchObject({
-      code: 'domain_in_use',
-    });
   });
 
   it('keeps one project for a domain and one domain for a project', async () => {
@@ -1001,6 +995,7 @@ describe('a change that no longer matches what the administrator confirmed', () 
     ['assign', ADD, { hostname: OWN }],
     ['assign with null', ADD, { hostname: OWN, expected: null }],
     ['remove', REMOVE, {}],
+    ['remove with null', REMOVE, { expected: null }],
     ['continue', CONTINUE, {}],
   ])('needs to know what was confirmed: %s', async (_name, path, body) => {
     const fixture = await platform({ zeroTrust: false });
@@ -1012,7 +1007,7 @@ describe('a change that no longer matches what the administrator confirmed', () 
     });
   });
 
-  it('finishes a removal whose response was lost', async () => {
+  it('says that no project has the domain when a removal runs again', async () => {
     const fixture = await platform({ zeroTrust: false });
     const request = await operatorApi(env, fixture);
     await fixture.give();
@@ -1020,10 +1015,12 @@ describe('a change that no longer matches what the administrator confirmed', () 
     const removal = { expected: confirmed.state };
 
     expect(await request(REMOVE, removal)).toMatchObject({ status: 200 });
-    expect(await request(REMOVE, removal)).toMatchObject({
-      status: 200,
-      body: { removedFrom: null },
-    });
+    for (const again of [removal, { dryRun: true }]) {
+      expect(await request(REMOVE, again)).toMatchObject({
+        status: 404,
+        body: { error: 'domain_not_found', message: 'No project uses example-previews.dev.' },
+      });
+    }
   });
 });
 
@@ -1120,7 +1117,7 @@ it('accepts a space after the domain in every request of the operator API', asyn
     dryRun: true,
   });
   await request('projects/previews/domain', { hostname: `${OWN} `, expected: plan.state });
-  const { assignment } = (await planProjectDomainRemoval(fixture.bindings, env.db, OWN)).state!;
+  const { assignment } = (await planProjectDomainRemoval(fixture.bindings, env.db, OWN)).state;
 
   expect(await request(`${path}/continue`, { assignment })).toMatchObject({
     status: 200,
@@ -1495,17 +1492,6 @@ describe('removing the domain', () => {
     expect((await fixture.route())?.subdomains).toBe(true);
   });
 
-  it('does not ask to add a domain that the account does not have', async () => {
-    const fixture = await platform({ zeroTrust: false });
-
-    await expect(
-      removeProjectDomain(fixture.bindings, env.db, 'example-other.dev', null, null),
-    ).rejects.toMatchObject({
-      code: 'zone_not_found',
-      message: expect.not.stringContaining('Add the domain'),
-    });
-  });
-
   it('stops serving both, cleans up, and keeps what is not ours', async () => {
     const fixture = await platform();
     await fixture.deploy(true);
@@ -1680,7 +1666,7 @@ describe('a deleted project', () => {
     expect(fixture.zone.routes).toEqual([]);
   });
 
-  it('leaves nothing that the command cannot remove', async () => {
+  it('leaves what Cloudflare refused to the cleanup job', async () => {
     const fixture = await platform({ zeroTrust: false });
     await fixture.give();
     fixture.zone.denied.add('dns').add('routes');
@@ -1688,11 +1674,45 @@ describe('a deleted project', () => {
     expect(fixture.zone.records).toHaveLength(2);
 
     fixture.zone.denied.clear();
-    expect(await fixture.remove()).toMatchObject({
-      removedFrom: null,
-      deleted: { routes: 2, records: 2 },
-    });
+    await fixture.cleanUp();
+
+    expect(fixture.zone.records).toEqual([]);
+    expect(fixture.zone.routes).toEqual([]);
+    expect(await env.db.select().from(projectCleanupJobs)).toEqual([]);
   });
+
+  it.each([true, false])(
+    'loses its domain when its deletion stopped halfway (Zero Trust: %s)',
+    async (zeroTrust) => {
+      const fixture = await platform({ zeroTrust });
+      await fixture.deploy(true);
+      await fixture.give();
+      const remove = env.ROUTING.delete.bind(env.ROUTING);
+      const spy = vi.spyOn(env.ROUTING, 'delete').mockImplementation(async (key) => {
+        if (key === `domain:${OWN}`) {
+          throw new TypeError('injected failure');
+        }
+        await remove(key);
+      });
+      expect((await fixture.deleteProject()).status).toBe(500);
+      spy.mockRestore();
+      expect(await fixture.route()).toBeNull();
+
+      expect(await fixture.remove()).toEqual({
+        hostname: OWN,
+        removedFrom: { id: fixture.project.id, slug: 'previews', protected: false },
+        oldSubdomains: null,
+        oldSubdomainsServed: false,
+        deleted: { routes: 2, records: 2 },
+        unfinished: [],
+      });
+
+      expect(await fixture.route()).toBeNull();
+      expect(await fixture.route(`domain:${OWN}`)).toBeNull();
+      expect((await fixture.deleteProject()).status).toBe(200);
+      expect(fixture.atAccess(OWN)).toBe('none');
+    },
+  );
 });
 
 describe('the domain in the project API', () => {

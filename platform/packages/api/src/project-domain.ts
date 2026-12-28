@@ -40,7 +40,6 @@ import {
 import type {
   DeletedProjectDomainTraffic,
   ProjectDomainTraffic,
-  ProjectDomainZone,
 } from './project-domain-traffic.ts';
 import type { CfFetchOptions } from './provisioning/cloudflare-api.ts';
 import type { DomainRequestLimit } from './provisioning/domain-request-limit.ts';
@@ -321,7 +320,10 @@ async function describeProject(
 ): Promise<DescribedProject> {
   const isProtected = (await getProjectZeroTrustState(db, project.id))?.desired_protected ?? false;
   const oldSubdomains = platformProjectSubdomains(project, readPlatformApplication(env));
-  const subdomains = deploymentSubdomains(await getRoutedDeployment(db, project));
+  // The deletion of a project starts with its routes.
+  const subdomains = deploymentSubdomains(
+    project.status === 'deleting' ? null : await getRoutedDeployment(db, project),
+  );
   return {
     project: { id: project.id, slug: project.slug, protected: isProtected },
     oldSubdomains,
@@ -796,8 +798,8 @@ export async function reconcileProjectDomains(
 
 export type ProjectDomainRemoval = Readonly<{
   hostname: string;
-  /** The project that had it. Null when none does, for example after it was deleted. */
-  removedFrom: ProjectDomainPlan['project'] | null;
+  /** The project that had it. */
+  removedFrom: ProjectDomainPlan['project'];
   /** `*.<slug>.<platform domain>` if the live deployment has `routing.subdomains`, or null. */
   oldSubdomains: string | null;
   /**
@@ -815,17 +817,35 @@ type ProjectDomainRemovalPlan = Pick<
   ProjectDomainRemoval,
   'removedFrom' | 'oldSubdomains' | 'oldSubdomainsServed'
 > &
-  Readonly<{
-    /** Null when no project has the domain. */
-    state: ProjectDomainState | null;
-  }>;
+  Pick<ProjectDomainPlan, 'state'>;
 
-const removalOf = ({ project, oldSubdomains, subdomains, state }: DescribedProject) => ({
+const removalOf = ({
+  project,
+  oldSubdomains,
+  subdomains,
+  state,
+}: DescribedProject): ProjectDomainRemovalPlan => ({
   removedFrom: project,
   oldSubdomains: subdomains ? oldSubdomains : null,
   oldSubdomainsServed: state.oldSubdomainsServed,
   state,
 });
+
+/**
+ * For a removal. If no project has the domain, there is nothing to remove: each assignment has a
+ * cleanup job for what it had at Cloudflare.
+ */
+function domainHasNoProject(hostname: string): ProjectDomainError {
+  return new ProjectDomainError(404, 'domain_not_found', `No project uses ${hostname}.`);
+}
+
+function notAProjectDomain(hostname: string, { slug }: Project): ProjectDomainError {
+  return new ProjectDomainError(
+    409,
+    'not_a_project_domain',
+    `${hostname} is a custom domain of ${slug}. Remove it with: void domain delete ${hostname} --project ${slug}`,
+  );
+}
 
 /** The project that has the domain and what happens to its old subdomains. Changes nothing. */
 export async function planProjectDomainRemoval(
@@ -833,38 +853,42 @@ export async function planProjectDomainRemoval(
   db: Db,
   hostname: string,
 ): Promise<ProjectDomainRemovalPlan> {
-  rejectPlatformDomain(env, hostname);
   const domain = await getDomainByHostname(db, hostname);
-  const project = domain?.zone_setup ? await getProject(db, domain.project_id) : null;
+  const project = domain && (await getProject(db, domain.project_id));
   if (!project) {
-    return { removedFrom: null, oldSubdomains: null, oldSubdomainsServed: false, state: null };
+    throw domainHasNoProject(hostname);
+  }
+  if (!domain.zone_setup) {
+    throw notAProjectDomain(hostname, project);
   }
   return removalOf(await describeProject(env, db, project, domain));
 }
 
 /**
- * Remove a domain from its project, or delete what is left of it after the project was deleted. The
- * order is: the domain's route, the project's route, Access, then Workers routes and DNS records.
+ * Remove a domain from its project. The order is: the domain's route, the project's route, Access,
+ * then Workers routes and DNS records.
  *
  * If the old subdomains were redirected, they stay disabled until the next deploy or rollback with
  * `routing.subdomains` checks their certificate.
  *
- * `expected` is the `state` that the administrator confirmed. If no project has the domain any more,
- * it doesn't matter, so a removal whose response was lost can run again.
+ * `expected` is the `state` that the administrator confirmed.
  */
 export async function removeProjectDomain(
   env: ApiEnv['Bindings'],
   db: Db,
   hostname: string,
-  expected: ProjectDomainState | null,
+  expected: ProjectDomainState,
   actorUserId: string | null,
 ): Promise<ProjectDomainRemoval> {
-  rejectPlatformDomain(env, hostname);
   const domain = await getDomainByHostname(db, hostname);
-  const closed = domain ? await closeProjectDomain(env, db, domain, expected, actorUserId) : null;
+  if (!domain) {
+    throw domainHasNoProject(hostname);
+  }
+  const { removedFrom, oldSubdomains, oldSubdomainsServed, projectIsDeleting } =
+    await closeProjectDomain(env, db, domain, expected, actorUserId);
   const unfinished: Array<string> = [];
-  if (closed) {
-    await settleAccess(env, db, closed.removedFrom.id).catch((error: unknown) => {
+  if (!projectIsDeleting) {
+    await settleAccess(env, db, removedFrom.id).catch((error: unknown) => {
       // The project is marked, so the hourly Zero Trust repair finishes it.
       console.error('[project-domain] Access still lists a removed domain', { hostname, error });
       unfinished.push(`Access: ${describeFailure(env, error)}`);
@@ -872,60 +896,41 @@ export async function removeProjectDomain(
   }
   let deleted: DeletedProjectDomainTraffic | null = null;
   try {
-    const zone = domain?.zone_setup
-      ? { id: domain.cf_hostname_id, name: hostname }
-      : await requireZone(
-          env,
-          hostname,
-          `${hostname} isn't assigned to a project, and the platform's runtime token can't find it in the platform's Cloudflare account. If the domain is in the account, give the token these permissions for it: ${PROJECT_DOMAIN_PERMISSIONS.join(', ')}.`,
-        );
-    deleted = await deleteProjectDomainTraffic(env, db, zone);
-    if (!deleted && !closed) {
-      // A project got the domain after this looked for one.
-      throw changedSinceReview(hostname);
-    }
-    // After a removal here, the DNS records and routes can only belong to a new assignment.
-    deleted ??= { routes: 0, records: 0 };
+    // If this deletes nothing, the DNS records and routes belong to a new assignment.
+    deleted = (await deleteProjectDomainTraffic(env, db, {
+      id: domain.cf_hostname_id,
+      name: hostname,
+    })) ?? { routes: 0, records: 0 };
   } catch (error) {
-    if (!closed) {
-      throw error;
-    }
-    unfinished.push(`DNS and routes: ${error instanceof Error ? error.message : String(error)}`);
+    unfinished.push(`DNS and routes: ${describeFailure(env, error)}`);
   }
-  return {
-    hostname,
-    removedFrom: closed?.removedFrom ?? null,
-    oldSubdomains: closed?.oldSubdomains ?? null,
-    oldSubdomainsServed: closed?.oldSubdomainsServed ?? false,
-    deleted,
-    unfinished,
-  };
+  return { hostname, removedFrom, oldSubdomains, oldSubdomainsServed, deleted, unfinished };
 }
 
-/** Returns null if this assignment ended in the meantime. */
 async function closeProjectDomain(
   env: ApiEnv['Bindings'],
   db: Db,
   { id, project_id: projectId, hostname }: Domain,
-  expected: ProjectDomainState | null,
+  expected: ProjectDomainState,
   actorUserId: string | null,
-): Promise<ReturnType<typeof removalOf> | null> {
+): Promise<ProjectDomainRemovalPlan & Readonly<{ projectIsDeleting: boolean }>> {
   return db.transaction(async (tx) => {
     await tx.execute(sql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
     const project = await getProject(tx, projectId);
     const domain = await getDomain(tx, id);
     if (!project || !domain) {
-      return null;
+      throw changedSinceReview(hostname);
     }
     if (!domain.zone_setup) {
-      throw new ProjectDomainError(
-        409,
-        'not_a_project_domain',
-        `${hostname} is a custom domain of ${project.slug}. Remove it with: void domain delete ${hostname} --project ${project.slug}`,
-      );
+      throw notAProjectDomain(hostname, project);
     }
+    // If the deletion of the project stopped halfway, don't publish the routes that it deleted. When
+    // someone runs it again, it deletes the rest, also at Access.
+    const projectIsDeleting = project.status === 'deleting';
     await lockZeroTrustConfiguration(tx, 'shared');
-    await requireSettledProject(tx, project);
+    if (!projectIsDeleting) {
+      await requireSettledProject(tx, project);
+    }
     const described = await describeProject(env, tx, project, domain);
     // A removal doesn't show whether the project is protected.
     const { protected: _protected, ...shown } = described.state;
@@ -942,15 +947,17 @@ async function closeProjectDomain(
       details: { hostname },
     });
     await env.ROUTING.delete(domainRouteKey(hostname));
-    await markDomainsChanged(tx, projectId);
-    await publishProjectRoutesLocked(
-      env,
-      tx,
-      project,
-      await resolveProjectZeroTrustRoutingForPublication(tx, projectId),
-      everyRoute(),
-    );
-    return removalOf(described);
+    if (!projectIsDeleting) {
+      await markDomainsChanged(tx, projectId);
+      await publishProjectRoutesLocked(
+        env,
+        tx,
+        project,
+        await resolveProjectZeroTrustRoutingForPublication(tx, projectId),
+        everyRoute(),
+      );
+    }
+    return { ...removalOf(described), projectIsDeleting };
   });
 }
 
