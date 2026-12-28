@@ -27,6 +27,10 @@ import {
   resolvePlatformCloudflareCredentialWithInput,
 } from './platform-auth.ts';
 import {
+  assertCliNotOlderThanPlatform,
+  PlatformNewerThanCliError,
+} from './platform-cli-version.ts';
+import {
   hyperdriveOriginLocationMatches,
   PlatformCloudflareClient,
   PlatformCloudflareApiError,
@@ -546,7 +550,6 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
         }
       }
       if (!args.runtime) {
-        const { assertCliNotOlderThanPlatform } = await import('./platform-management.ts');
         const command = formatPlatformInstallCommand({
           commandName: 'void',
           resumeId: existing.id,
@@ -1570,7 +1573,10 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
   } catch (error) {
     progress?.error('Platform installation failed.');
     progress = undefined;
-    if (existing && !args.plan && !(error instanceof PlatformAccessBlockedError)) {
+    // These errors name the command to run.
+    const namesCommand =
+      error instanceof PlatformAccessBlockedError || error instanceof PlatformNewerThanCliError;
+    if (existing && !args.plan && !namesCommand) {
       log.info(
         `Continue with: ${cliCommandName()} platform install --resume --name ${existing.id}`,
       );

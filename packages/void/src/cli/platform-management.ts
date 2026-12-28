@@ -19,7 +19,6 @@ import type {
   PlatformInstallationManifest,
 } from '@void/platform';
 import { ensurePlatformAccessToken } from './cf-access.ts';
-import { isOlderPlatformVersion } from './client.ts';
 import { confirm, isCancel, log, outro, select } from './interactive-prompts.ts';
 import { printSuccess, formatUrl, note, pc } from './output.ts';
 import { activatePlatformAccessCredentials } from './platform-access-setup.ts';
@@ -32,6 +31,7 @@ import {
   resolvePlatformCloudflareCredential,
   verifyPlatformCloudflareCredential,
 } from './platform-auth.ts';
+import { assertCliNotOlderThanPlatform } from './platform-cli-version.ts';
 import {
   hyperdriveOriginConfigHash,
   hyperdriveOriginFromConnectionString,
@@ -316,34 +316,6 @@ export function platformLifecycleResumeCommand(
     command.push('--yes');
   }
   return command.join(' ');
-}
-
-/**
- * Fails when the runtime that ships with this CLI is older than the installed one, because the
- * command would downgrade the platform. `command` is the `void platform` command to run again.
- * Preview builds (`0.0.0-…`) say nothing about their age and pass.
- */
-export function assertCliNotOlderThanPlatform(
-  installed: PlatformInstallationManifest,
-  cliVersion: string,
-  command: string,
-): void {
-  const { platformVersion, runtime } = installed;
-  if (
-    cliVersion.startsWith('0.0.0-') ||
-    isOlderPlatformVersion(cliVersion, platformVersion) !== true
-  ) {
-    return;
-  }
-  // npm may not have a version that was installed with --runtime, or a prerelease.
-  const onNpm = runtime?.source !== 'custom' && !platformVersion.includes('-');
-  throw new Error(
-    `platform: This platform runs Void ${platformVersion}, but this CLI is ${cliVersion}. ${
-      onNpm
-        ? `Run \`${command.replace(/^void/, `npx void@${platformVersion}`)}\`.`
-        : "Run the command again with `--runtime` and the path to that version's runtime, or with a newer CLI."
-    }`,
-  );
 }
 
 /**

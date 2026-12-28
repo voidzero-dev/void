@@ -732,13 +732,29 @@ describe('platform credential onboarding', () => {
     it('fails after another computer finished the platform with a newer CLI', async () => {
       const { id } = await upgradedElsewhere();
       const { platformVersion } = loadPlatformRuntime('').manifest;
+      const info = vi.spyOn(log, 'info').mockImplementation(() => {});
       await expect(resume(id, '--auth-config', './login.json', '--yes')).rejects.toThrow(
         `platform: This platform runs Void 99.0.0, but this CLI is ${platformVersion}. Run \`npx void@99.0.0 platform install --resume --name ${id} --auth-config ./login.json --yes\`.`,
       );
+      // That command would fail again with this CLI.
+      expect(info.mock.calls.some(([message]) => message.startsWith('Continue with:'))).toBe(false);
       await expect(resume(id, '--plan')).rejects.toThrow(
         `npx void@99.0.0 platform install --resume --name ${id} --plan`,
       );
       expect(mocks.plan).not.toHaveBeenCalled();
+      expect(mocks.install).not.toHaveBeenCalled();
+    });
+
+    it('fails when a newer CLI started the install and nobody finished it', async () => {
+      const manifest = { ...(await interruptedInstall()), platformVersion: '99.0.0' };
+      writeInstallationManifest(manifest);
+      mocks.database.mockResolvedValue(null);
+      const { platformVersion } = loadPlatformRuntime('').manifest;
+      const info = vi.spyOn(log, 'info').mockImplementation(() => {});
+      await expect(resume(manifest.id)).rejects.toThrow(
+        `platform: This install was started with Void 99.0.0, but this CLI is ${platformVersion}. Run \`npx void@99.0.0 platform install --resume --name ${manifest.id}\`.`,
+      );
+      expect(info.mock.calls.some(([message]) => message.startsWith('Continue with:'))).toBe(false);
       expect(mocks.install).not.toHaveBeenCalled();
     });
 
