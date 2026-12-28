@@ -375,19 +375,6 @@ export const GET = () => Response.json({ db, kv, storage });
       expect(await t.run(() => kv.get('visits'))).toBeNull();
       expect(DB.queries).toEqual([]);
     });
-
-    it('fails for a room, which cannot use a fake', async () => {
-      await expect(
-        createTestEnv({
-          root: await project(ALL_BINDINGS),
-          rooms: true,
-          vars: { DB: fakeD1(), KV: fakeKV(), LIMIT: 3 },
-        }),
-      ).rejects.toThrow(
-        'testing: vars replaces DB and KV, but rooms run in a separate Worker that cannot use a fake binding. Remove DB and KV from vars, or test the code that uses the fake in a test env without rooms.',
-      );
-      expect(miniflareStarts.count).toBe(0);
-    });
   });
 
   it.each([

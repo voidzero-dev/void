@@ -47,8 +47,9 @@ export type TestEnvOptions = {
   /** Project root. Defaults to `process.cwd()`. */
   root?: string | undefined;
   /**
-   * Plain values or bindings to add to the env. Void doesn't create or migrate a detected binding
-   * of the same name, and starts Miniflare only if the app has other D1, KV or R2 bindings.
+   * Plain values or bindings to add to the env. Without `rooms`, Void doesn't create or migrate a
+   * detected binding of the same name, and starts Miniflare only for the app's other D1, KV and R2
+   * bindings. Rooms always use the local bindings.
    */
   vars?: Record<string, unknown> | undefined;
   /**
@@ -211,9 +212,10 @@ function detectResources(
 /** Leave out the bindings that `vars` replaces, with the migrations and auth tables of Void's D1. */
 function omitReplacedBindings(
   resources: ReturnType<typeof detectResources>,
-  isReplaced: (name: string) => boolean,
+  vars: Record<string, unknown>,
 ): ReturnType<typeof detectResources> {
   const { migratedD1, d1, kv, r2 } = resources;
+  const isReplaced = (name: string) => Object.hasOwn(vars, name);
   return {
     ...resources,
     ...(migratedD1 && isReplaced(migratedD1) ? { migratedD1: undefined, auth: undefined } : {}),
@@ -320,15 +322,8 @@ function testAppCall(caller: TestAppCaller): DeliveredAppCall {
 /** Create local bindings for the resources the app uses, with migrations applied. */
 export async function createTestEnv(options: TestEnvOptions = {}): Promise<TestEnv> {
   const detected = detectResources(options.root ?? process.cwd());
-  const isReplaced = (name: string) => Object.hasOwn(options.vars ?? {}, name);
-  const resources = omitReplacedBindings(detected, isReplaced);
-  const replacedNames = [...detected.d1, ...detected.kv, ...detected.r2].filter(isReplaced);
-  if (options.rooms && replacedNames.length > 0) {
-    const replaced = new Intl.ListFormat('en').format(replacedNames);
-    throw new Error(
-      `testing: vars replaces ${replaced}, but rooms run in a separate Worker that cannot use a fake binding. Remove ${replaced} from vars, or test the code that uses the fake in a test env without rooms.`,
-    );
-  }
+  // Rooms run in a separate Worker, which can't use an object from the test.
+  const resources = options.rooms ? detected : omitReplacedBindings(detected, options.vars ?? {});
   const authSchema = resources.auth
     ? (
         await resolveLocalVoidAuthMigration(
