@@ -147,7 +147,7 @@ Cloudflare's free certificate covers the domain and its subdomains. You don't ha
 - `A`, `AAAA` or `CNAME` records for `example-previews.dev` or `*.example-previews.dev`
 - Workers routes or Worker custom domains
 
-Other DNS records, such as mail records, can stay.
+Other DNS records, such as mail records, can stay. Void checks this again before it creates the DNS records. If someone added a conflicting record in the meantime, the setup stops and the error lists it. Delete the record, then continue the setup.
 
 **2. Add permissions to the platform's runtime token.** It needs these permissions for the domain:
 
@@ -211,7 +211,7 @@ Choose **Remove domain** on the project's page, or run:
 void platform domain remove example-previews.dev
 ```
 
-The project is no longer served on the domain. Void then deletes the DNS records and Workers routes that it created. The domain stays in your Cloudflare account.
+The project is no longer served on the domain. Void then deletes the DNS records and Workers routes that it created. If this fails, Void tries again automatically. The domain stays in your Cloudflare account.
 
 If the old subdomains were redirected, they return 404 after the removal. The next deploy or rollback with `routing.subdomains` enables them again, after checking their certificate. To make sure that this check runs, Void removes `routing.subdomains` from the saved configuration of the live deployment. The [project's audit log](../administration/projects.md#project-audit-log) contains the ID of that deployment.
 
@@ -235,7 +235,11 @@ Platform upgrades keep the domain.
 
 If you go back to a platform version without this feature, the subdomains of an active domain return 404. The old subdomains are no longer redirected. The domain itself keeps working, with the protection of the project.
 
-Don't deploy the project on the older version. The old subdomains would work again as long as their certificate exists. After upgrading again, deploy the project or run `void platform zero-trust project-reconcile <project-id>`.
+If you deploy the project on the older version, its old subdomains work again as long as their certificate exists.
+
+After you upgrade again, Void restores the redirects, the subdomains and their protection within about an hour. To restore them immediately, deploy the project.
+
+If you removed the domain or deleted the project on the older version, its DNS records and Workers routes stay in Cloudflare. Void deletes them after you upgrade again.
 
 ## Optional Dashboard
 

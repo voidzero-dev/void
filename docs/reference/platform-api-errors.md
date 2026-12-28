@@ -94,15 +94,16 @@ These failures pass on their own. Wait, then send the same request again.
 
 ## Deploys and Rollbacks
 
-| Code                       | Status | When                                                                                                |
-| -------------------------- | ------ | --------------------------------------------------------------------------------------------------- |
-| `worker_modules_missing`   | 409    | Some uploaded Worker modules expired. `missing` lists them; upload them and deploy again            |
-| `deploy_build_inactive`    | 403    | The build behind this deploy token has finished or been canceled. Start a new build                 |
-| `destructive_rollback`     | 400    | The rollback would undo migrations. `destructiveMigrations` lists them; confirm to roll back anyway |
-| `deployment_not_found`     | 404    | The deployment isn't part of this project                                                           |
-| `subdomains_unavailable`   | 409    | The project can't have subdomains, for example on a platform without a domain                       |
-| `certificate_missing`      | 409    | No certificate covers the project's subdomains. A platform administrator can order one              |
-| `certificate_check_failed` | 503    | The certificate check failed because of a Cloudflare error. Try again                               |
+| Code                       | Status | When                                                                                                       |
+| -------------------------- | ------ | ---------------------------------------------------------------------------------------------------------- |
+| `worker_modules_missing`   | 409    | Some uploaded Worker modules expired. `missing` lists them; upload them and deploy again                   |
+| `deploy_build_inactive`    | 403    | The build behind this deploy token has finished or been canceled. Start a new build                        |
+| `destructive_rollback`     | 400    | The rollback would undo migrations. `destructiveMigrations` lists them; confirm to roll back anyway        |
+| `deployment_not_found`     | 404    | The deployment isn't part of this project                                                                  |
+| `subdomains_unavailable`   | 409    | The project can't have subdomains, for example on a platform without a domain                              |
+| `certificate_missing`      | 409    | No certificate covers the project's subdomains. A platform administrator can order one                     |
+| `certificate_check_failed` | 503    | The certificate check failed because of a Cloudflare error. Try again                                      |
+| `project_domain_changed`   | 409    | The project's separate domain was assigned or removed while the deploy or rollback was starting. Try again |
 
 When Cloudflare doesn't let the platform's token read certificates, because it's invalid or lacks the permission, a deploy with [`routing.subdomains`](../guide/edge/subdomains.md) still succeeds. `GET /projects/:id/deploy/subdomains` and a rollback then return a `certificateWarning` to show to the user. The `done` event of `POST /projects/:id/deploy` also contains it. To show the warning before the deploy, send the `GET` request first. On platforms up to 1.21, the deploy fails with `certificate_check_failed` and status 409.
 

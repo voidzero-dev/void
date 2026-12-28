@@ -94,7 +94,7 @@ void platform domain remove <domain> [--plan] [--yes] [--json] [--connection <sl
 
 Remove the separate domain of a project. The project is no longer served on the domain. Void then deletes the DNS records and Workers routes that it created. The domain stays in the Cloudflare account.
 
-You can also run this command after the project was deleted.
+If deleting them fails, the platform tries again automatically. You can also run this command after the project was deleted.
 
 ## Lifecycle commands {#lifecycle-commands}
 
