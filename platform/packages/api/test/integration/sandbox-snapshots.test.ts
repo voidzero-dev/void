@@ -335,6 +335,9 @@ describe('Sandbox snapshot store', () => {
     expect(await take(identity, 'fits', 4 * GB)).toEqual({ ok: true });
     await deleteSandboxSnapshot(env.db, env, identity, 'fits');
     expect(await reserve()).toBe(false);
+    // Its next save replaces the first one too. The second was given up, so it doesn't count.
+    expect(await take(identity, 'idle-2b', 15 * GB, { replaces: 'idle-1' })).toEqual({ ok: true });
+    await deleteSandboxSnapshot(env.db, env, identity, 'idle-2b');
     await deleteSandboxSnapshot(env.db, env, identity, 'idle-2');
     expect(await reserve()).toBe(false);
     expect(await take(identity, 'too-large', 5 * GB)).toMatchObject({ ok: false });
@@ -914,6 +917,30 @@ describe('Sandbox snapshots built on others', () => {
     await sweepSandboxSnapshots(env.db, env);
     expect(deleted).toEqual([]);
     expect(await states()).toEqual({ asked: 'deleting' });
+  });
+
+  it("goes on with other accounts when one run counter doesn't answer", async () => {
+    const [silent, other] = [await owner('silent'), await owner('other')];
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    await deleting(silent, 'silent', 5, 60);
+    await deleting(other, 'other', 2, 0);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    env.SANDBOX_CONCURRENCY_COUNTER = {
+      idFromName: (name: string) => name,
+      get: (name: string) => ({
+        snapshotsInUse: () => {
+          if (name !== `account:${silent.userId}`) {
+            return Promise.resolve([]);
+          }
+          queueMicrotask(() => vi.advanceTimersByTime(5000));
+          return new Promise(() => {});
+        },
+      }),
+    } as unknown as TestEnv['SANDBOX_CONCURRENCY_COUNTER'];
+    const deleted = snapshotApi();
+    await sweepSandboxSnapshots(env.db, env);
+    expect([...deleted].sort()).toEqual(['other-0', 'other-1']);
+    expect(Object.keys(await states())).toHaveLength(5);
   });
 
   it('asks which snapshots are in use right before each delete', async () => {

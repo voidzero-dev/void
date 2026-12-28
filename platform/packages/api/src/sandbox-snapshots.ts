@@ -1,5 +1,5 @@
 import { deadline, within } from '@void/deploy-core/async';
-import { and, asc, eq, inArray, isNotNull, lt, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, lt, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import type { SandboxSnapshot } from 'void/_sandbox-container';
 import type { Db } from './db/client.ts';
@@ -44,6 +44,8 @@ const DELETE_RETRY = sql`interval '50 minutes'`;
 const SWEEP_BATCH = 200;
 /** When a sweep stops. The hourly job has 15 minutes for this and all its other work. */
 const SWEEP_MS = 120_000;
+/** How long a delete waits for one account's run counter, so it can't hold up the others. */
+const COUNTER_MS = 5000;
 /** How long a delete that an app asked for may take. Its controller waits five seconds. */
 const APP_DELETE_MS = 4000;
 /** From when a delete is due: now, or once the start that's under way has had its time. */
@@ -127,6 +129,26 @@ type SandboxSnapshotLayer = {
 };
 
 /**
+ * Which of a project's snapshots count toward its limits, of rows from oldest to newest. One doesn't
+ * count while another that replaces it is there, and counts again once that one is dropped. A
+ * sandbox saves one at a time, so of several that replace the same one, only the newest counts.
+ */
+function countingSandboxSnapshots(
+  rows: ReadonlyArray<CountedSandboxSnapshot>,
+): Array<CountedSandboxSnapshot> {
+  const kept = rows.filter(({ state }) => state !== 'deleting');
+  const newest = new Map<string | null, CountedSandboxSnapshot>();
+  for (const row of kept) {
+    if (row.replaces_snapshot_id !== null) {
+      newest.set(row.replaces_snapshot_id, row);
+    }
+  }
+  return kept.filter(
+    (row) => !newest.has(row.snapshot_id) && (newest.get(row.replaces_snapshot_id) ?? row) === row,
+  );
+}
+
+/**
  * What a project's copies count toward its storage limit.
  *
  * Cloudflare stores and reports only what a copy wrote since the one it's built on, so it holds its
@@ -140,22 +162,20 @@ type SandboxSnapshotLayer = {
  * its own 6 and 4 of the template, and so does B. That counts 6 + 6 + 4 = 16 GB. With the template
  * itself still there, all 8 of it count, which makes 20.
  *
- * A copy doesn't count while the one that replaces it is there. Discarding the new one brings the
- * old one back.
- *
  * Takes the project's rows, oldest first, so what a copy is built on comes before it.
  */
 export function countedSandboxSnapshotBytes(rows: ReadonlyArray<CountedSandboxSnapshot>): number {
-  const ready = rows.filter(({ state }) => state === 'ready');
-  const replaced = new Set(ready.map((row) => row.replaces_snapshot_id));
+  // A reservation has no size yet, so the copy it's going to replace still counts.
+  const taken = rows.filter(({ state }) => state !== 'pending');
+  const counting = new Set(countingSandboxSnapshots(taken));
   const layers = new Map<string | null, SandboxSnapshotLayer>();
-  for (const row of rows) {
+  for (const row of taken) {
     const below = layers.get(row.parent_snapshot_id);
     const size = row.size ?? 0;
     const disk = row.disk_mb === null ? Infinity : row.disk_mb * MB;
     const own = { size, files: Math.min((below?.files ?? 0) + size, disk), below, counted: 0 };
     layers.set(row.snapshot_id, own);
-    if (row.state !== 'ready' || replaced.has(row.snapshot_id)) {
+    if (!counting.has(row)) {
       continue;
     }
     let left = own.files;
@@ -186,7 +206,7 @@ async function projectSandboxSnapshots(
       state: sandboxSnapshots.state,
     })
     .from(sandboxSnapshots)
-    .where(and(eq(sandboxSnapshots.project_id, projectId), isNotNull(sandboxSnapshots.snapshot_id)))
+    .where(eq(sandboxSnapshots.project_id, projectId))
     .orderBy(asc(sandboxSnapshots.created_at), asc(sandboxSnapshots.id));
 }
 
@@ -218,25 +238,17 @@ export async function reserveSandboxSnapshot(
 ): Promise<SandboxSnapshotReservation> {
   return db.transaction(async (tx) => {
     await lockProjectSnapshots(tx, owner.projectId);
-    const [{ count }] = await tx
-      .select({ count: sql<number>`count(*)::int` })
-      .from(sandboxSnapshots)
-      .where(
-        and(
-          eq(sandboxSnapshots.project_id, owner.projectId),
-          inArray(sandboxSnapshots.state, ['pending', 'ready']),
-          sql`NOT EXISTS (
-            SELECT 1 FROM sandbox_snapshots newer
-            WHERE newer.project_id = ${owner.projectId} AND newer.state IN ('pending', 'ready')
-              AND newer.replaces_snapshot_id = ${sandboxSnapshots.snapshot_id}
-          )`,
-          replaces === undefined
-            ? undefined
-            : // A sandbox saves one at a time, so another record that replaces it was given up.
-              sql`${sandboxSnapshots.snapshot_id} IS DISTINCT FROM ${replaces}
-                AND ${sandboxSnapshots.replaces_snapshot_id} IS DISTINCT FROM ${replaces}`,
-        ),
-      );
+    const reserved = {
+      parent_snapshot_id: parent ?? null,
+      replaces_snapshot_id: replaces ?? null,
+      disk_mb: diskMb ?? null,
+      state: 'pending',
+    } as const;
+    const rows = await projectSandboxSnapshots(tx, owner.projectId);
+    // Without the new one, which can take the place of others.
+    const count =
+      countingSandboxSnapshots([...rows, { ...reserved, snapshot_id: null, size: null }]).length -
+      1;
     if (maxSnapshots !== 0 && count >= maxSnapshots) {
       return overLimit(`has ${count} of the ${maxSnapshots} Sandbox snapshots its plan allows`);
     }
@@ -247,10 +259,7 @@ export async function reserveSandboxSnapshot(
       deployment_id: owner.deploymentId,
       user_id: owner.userId,
       image,
-      parent_snapshot_id: parent ?? null,
-      replaces_snapshot_id: replaces ?? null,
-      disk_mb: diskMb ?? null,
-      state: 'pending',
+      ...reserved,
     });
     return { ok: true, reservation } as const;
   });
@@ -502,7 +511,14 @@ async function isSandboxSnapshotInUse(
   signal: AbortSignal,
 ): Promise<boolean> {
   const counter = counters.get(counters.idFromName(`account:${userId}`));
-  const used = await within(signal, async () => counter.snapshotsInUse());
+  const used = await within(
+    {
+      ms: COUNTER_MS,
+      parent: signal,
+      reason: () => new Error('The Sandbox run counter did not answer within 5 seconds.'),
+    },
+    async () => counter.snapshotsInUse(),
+  );
   return used.includes(snapshotId);
 }
 
