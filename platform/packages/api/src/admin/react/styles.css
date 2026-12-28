@@ -1410,6 +1410,12 @@ body {
 .void-upgrade-copy code {
   font: 12.5px/1.5 var(--nkzw-mono);
 }
+/* A line break inside `--runtime` would look like a space. */
+.void-upgrade-copy code span {
+  display: inline-block;
+  max-width: 100%;
+  white-space: pre-wrap;
+}
 .void-upgrade-copy button {
   flex: none;
 }

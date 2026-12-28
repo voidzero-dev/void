@@ -203,7 +203,11 @@ function UpgradeCommand({ upgrade }: { upgrade: PlatformUpgrade }) {
 function Command({ text }: { text: string }) {
   return (
     <div className="void-upgrade-copy">
-      <code>{text}</code>
+      <code>
+        {text.split(' ').map((word) => (
+          <span key={word}>{word} </span>
+        ))}
+      </code>
       <CopyButton text={text} />
     </div>
   );
