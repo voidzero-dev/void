@@ -258,7 +258,8 @@ describe('a deployment that stores what its files are sent with', () => {
     const script = await get('/latest.js');
     expect(await script.text()).toBe(SITE['/assets/app-1a2b.js']);
     expect(script.headers.get('Cache-Control')).toBe(ASK_AGAIN);
-    expect(script.headers.get('CDN-Cache-Control')).toBeNull();
+    // From a header rule for the file, as on every other target.
+    expect(script.headers.get('CDN-Cache-Control')).toBe('public, max-age=31536000');
   });
 
   it('answers a missing build file itself, and no cache may keep that', async () => {

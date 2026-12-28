@@ -10,6 +10,7 @@ import {
   buildFilePolicy,
   checked,
   checkFileRouting,
+  checkStableNames,
   excluded,
   fallbacks,
   manyChecked,
@@ -21,6 +22,7 @@ import {
   rewritten,
   singlePage,
   sockets,
+  stableNames,
   staticSinglePage,
   trailingSlash,
   withPages,
@@ -148,6 +150,25 @@ describe.each([
     expect([found.status, await found.text()]).toEqual(
       command === 'void deploy' ? [200, 'earlier script'] : [404, 'Not Found'],
     );
+  });
+});
+
+describe.each(stableNames)('stable URLs of fingerprinted files in %s', (_kind, app) => {
+  let fixture: IsolatedPlayground;
+  let deployed: DeployedApp;
+
+  beforeAll(async () => {
+    fixture = await writeFileRoutingApp('cloudflare', app);
+    deployed = await startDeployedApp(fixture.root);
+  }, 180_000);
+  afterAll(async () => {
+    await deployed?.stop();
+    await fixture?.cleanup();
+  });
+
+  it('are checked on every visit, unless a header rule says otherwise', async () => {
+    const scripts = await readdir(join(fixture.root, 'dist/client/assets'));
+    await checkStableNames(scripts, deployed);
   });
 });
 

@@ -985,6 +985,128 @@ export default defineMiddleware(async (c, next) => { await next(); c.header('X-L
   ],
 ];
 
+const parts = ['kept', 'short', 'shared', 'plain'];
+const lazyParts = parts.map((part) => `import('./${part}.js');\n`).join('');
+const partFiles = Object.fromEntries(
+  parts.map((part) => [`src/${part}.js`, `console.log('${part}');`]),
+);
+const stableRouting = {
+  headers: {
+    '/assets/kept-*': ['Cache-Control: public, max-age=31536000, immutable'],
+    '/assets/short-*': ['Cache-Control: public, max-age=60'],
+    // For caches between the app and its visitors, beside the policy that Void picks.
+    '/assets/shared-*': ['CDN-Cache-Control: public, max-age=60'],
+    '/latest/*': ['X-Rule: request'],
+  },
+  rewrites: { '/latest/*': '/assets/:splat', '/newest': '/shop.html' },
+  fallbacks: { '/current/*': '/assets/:splat', '/old-shop': '/shop.html' },
+};
+/** Rules from URLs that stay the same to files whose names change, in each kind of app. */
+export const stableNames: ReadonlyArray<readonly [string, FileRoutingApp]> = [
+  [
+    'a single-page app without routes',
+    {
+      files: {
+        ...shellFiles,
+        ...partFiles,
+        'src/m.js': lazyParts,
+        'public/shop.html': 'file shop',
+      },
+      output: 'static',
+      routing: stableRouting,
+    },
+  ],
+  [
+    'a single-page app with an API',
+    {
+      files: {
+        ...shellFiles,
+        ...partFiles,
+        ...apiRoute,
+        'src/m.js': lazyParts,
+        'public/shop.html': 'file shop',
+      },
+      routing: stableRouting,
+    },
+  ],
+  [
+    'an app with pages',
+    {
+      files: {
+        ...partFiles,
+        'pages/index.tsx': `globalThis.__parts = import.meta.glob('../src/*.js');\n${page('home')}`,
+        'public/shop.html': 'file shop',
+      },
+      routing: stableRouting,
+    },
+  ],
+  [
+    'an app with middleware on every path',
+    {
+      files: {
+        ...partFiles,
+        'middleware/01.log.ts': 'export default (c, next) => next();\n',
+        'pages/index.tsx': `globalThis.__parts = import.meta.glob('../src/*.js');\n${page('home')}`,
+        'public/shop.html': 'file shop',
+      },
+      routing: stableRouting,
+    },
+  ],
+];
+
+/** Only a file's own name has the fingerprint, so a rule's URL keeps it only if a header rule says so. */
+export async function checkStableNames(
+  scripts: ReadonlyArray<string>,
+  { ask, origin }: FileRoutingServer,
+): Promise<void> {
+  expect(scripts.map((script) => script.split('-')[0])).toEqual(expect.arrayContaining(parts));
+  const answers: Record<string, unknown> = {};
+  const wanted: typeof answers = {};
+  const year = 'public, max-age=31536000, immutable';
+  for (const script of scripts.filter((name) => name.endsWith('.js'))) {
+    const kind = script.split('-')[0];
+    const cache = { kept: year, short: 'public, max-age=60' }[kind];
+    for (const [folder, expected] of [
+      ['assets', cache ?? year],
+      ['latest', cache ?? REVALIDATE],
+      ['current', cache ?? REVALIDATE],
+    ]) {
+      const path = `/${folder}/${script}`;
+      const send = async (method: string, headers: Record<string, string>) => {
+        const response = await ask(path, {
+          method,
+          headers: { Origin: origin, ...headers },
+          redirect: 'manual',
+        });
+        await response.text();
+        return response;
+      };
+      const first = await send('GET', {});
+      const etag = first.headers.get('ETag') ?? '';
+      for (const [name, response] of [
+        ['GET', first],
+        ['HEAD', await send('HEAD', {})],
+        ['304', await send('GET', { 'If-None-Match': etag })],
+      ] as const) {
+        const { headers, status } = response;
+        answers[`${name} ${path}`] = [
+          status,
+          headers.get('Cache-Control'),
+          headers.get('CDN-Cache-Control'),
+        ];
+        const shared = kind === 'shared' ? 'public, max-age=60' : null;
+        wanted[`${name} ${path}`] = [name === '304' ? 304 : 200, expected, shared];
+      }
+    }
+  }
+  for (const path of ['/newest', '/old-shop']) {
+    const response = await ask(path, { headers: {}, redirect: 'manual' });
+    answers[path] = [await response.text(), response.headers.get('Cache-Control')];
+    wanted[path] = ['file shop', REVALIDATE];
+  }
+  expect(answers).toEqual(wanted);
+}
+
 /** Files whose response middleware reads, and whose headers rules change. */
 export const changed: FileRoutingApp = {
   files: {

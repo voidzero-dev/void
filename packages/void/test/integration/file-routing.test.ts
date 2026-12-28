@@ -15,6 +15,7 @@ import {
   apiSinglePage,
   checked,
   checkFileRouting,
+  checkStableNames,
   excluded,
   fallbacks,
   madeUpFiles,
@@ -31,12 +32,14 @@ import {
   signedIn,
   singlePage,
   sockets,
+  stableNames,
   staticSinglePage,
   trailingSlash,
   withPages,
   writeFileRoutingApp,
 } from '../helpers/file-routing.ts';
 import type { FileRoutingApp, FileRoutingCase } from '../helpers/file-routing.ts';
+import { startStaticWorker } from '../helpers/static-worker.ts';
 
 /** Builds an app and starts it both ways: the built one, and the dev server. */
 function serveApp(target: 'cloudflare' | 'node', app: FileRoutingApp) {
@@ -404,6 +407,70 @@ describe.each(['cloudflare', 'node'] as const)('fallbacks on %s', (target) => {
     const { servers } = serveApp(target, table.app);
     checkCases(servers, table.cases);
   });
+});
+
+// A Node.js build leaves the scripts of a single-page app to the app.
+describe.each([
+  ...stableNames.map(([kind, app]) => ['cloudflare', kind, app] as const),
+  ...stableNames.slice(2).map(([kind, app]) => ['node', kind, app] as const),
+])('stable URLs of fingerprinted files on %s in %s', (target, _kind, routed) => {
+  const app = serveApp(target, routed);
+
+  it('are checked on every visit, unless a header rule says otherwise', async () => {
+    const origin = app.servers.get('production')!;
+    const scripts = await readdir(join(app.root, 'dist/client/assets'));
+    await checkStableNames(scripts, {
+      origin,
+      ask: async (path, init) => fetch(origin + path, init),
+    });
+  });
+});
+
+/** An app without a server, on the Worker that a direct deploy uploads. */
+function serveStaticWorker(app: FileRoutingApp) {
+  let fixture: IsolatedPlayground;
+  let worker: Awaited<ReturnType<typeof startStaticWorker>>;
+
+  beforeAll(async () => {
+    fixture = await writeFileRoutingApp('cloudflare', app);
+    await execFileAsync('vp', ['build'], { cwd: fixture.root, stdio: 'pipe', timeout: 60_000 });
+    worker = await startStaticWorker(fixture.root, app);
+  }, 120_000);
+  afterAll(async () => {
+    await worker?.stop();
+    await fixture?.cleanup();
+  });
+  return () => worker;
+}
+
+describe('the Worker of a direct static deploy', () => {
+  describe.each([
+    ['a single-page app', staticSinglePage],
+    ['pages that the build renders', prerendered],
+    ...fallbacks
+      .filter(([, table]) => table.app.output === 'static')
+      .map(([kind, table]) => [`fallbacks in ${kind}`, table] as const),
+  ] as const)('%s', (_kind, table) => {
+    const worker = serveStaticWorker(table.app);
+    checkFileRouting(table.cases, worker, 'production');
+  });
+
+  it.each(stableNames.filter(([, app]) => app.output === 'static'))(
+    'checks stable URLs of fingerprinted files on every visit in %s',
+    async (_kind, app) => {
+      const fixture = await writeFileRoutingApp('cloudflare', app);
+      let worker: Awaited<ReturnType<typeof startStaticWorker>> | undefined;
+      try {
+        await execFileAsync('vp', ['build'], { cwd: fixture.root, stdio: 'pipe', timeout: 60_000 });
+        worker = await startStaticWorker(fixture.root, app);
+        await checkStableNames(await readdir(join(fixture.root, 'dist/client/assets')), worker);
+      } finally {
+        await worker?.stop();
+        await fixture.cleanup();
+      }
+    },
+    120_000,
+  );
 });
 
 describe.each(['cloudflare', 'node'] as const)('files that the app changes on %s', (target) => {

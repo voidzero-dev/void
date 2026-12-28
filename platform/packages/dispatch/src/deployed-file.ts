@@ -8,6 +8,7 @@
 import { readJson, readText, within } from '@void/deploy-core/async';
 import {
   decodeFilePath,
+  encodeFilePath,
   FINGERPRINTED_CACHE_CONTROL,
   isClientManifest,
   isInFolder,
@@ -15,6 +16,7 @@ import {
   replaceCachePolicy,
   replaceNotFound,
   requestsMissingPage,
+  resolveHeaderRules,
 } from '@void/edge';
 import type { RewriteResult } from '@void/edge';
 import {
@@ -480,9 +482,15 @@ function fileHeaders(options: DeployedFileRequest, file: DeployedFile): Headers 
     : headersFromRules(options, file);
   if (file.from === 'pending') {
     replaceCachePolicy(headers, PENDING_CACHE_CONTROL);
-  } else if (options.isRewritten && headers.get('Cache-Control') === FINGERPRINTED_CACHE_CONTROL) {
+  } else if (
+    options.isRewritten &&
+    headers.get('Cache-Control') === FINGERPRINTED_CACHE_CONTROL &&
+    !resolveHeaderRules(options.routing.headerRules ?? [], encodeFilePath(file.path)).has(
+      'cache-control',
+    )
+  ) {
     // Only the file's own name has the fingerprint, not the URL it was rewritten from.
-    replaceCachePolicy(headers, PUBLIC_FILE_CACHE_CONTROL);
+    headers.set('Cache-Control', PUBLIC_FILE_CACHE_CONTROL);
   }
   return headers;
 }
