@@ -187,7 +187,53 @@ type CloudflareTypes = {
   modules: string;
   /** The names to import: what only Cloudflare has. */
   names: ReadonlySet<string>;
+  /** The names of functions, and of objects with a method. */
+  callable: ReadonlySet<string>;
 };
+
+function isReference(node: SyntaxNode, names: ReadonlySet<string>): boolean {
+  return names.has(leftmostName(node.typeName ?? node.expression) ?? '');
+}
+
+function callableNames(declarations: Array<Declared>): ReadonlySet<string> {
+  const callable = new Set<string>();
+  for (const { name, node } of declarations) {
+    if (isSyntaxNode(node.typeAnnotation) && node.typeAnnotation.type === 'TSFunctionType') {
+      callable.add(name);
+    }
+  }
+  const functions = new Set(callable);
+  const isMethod = (member: SyntaxNode): boolean => {
+    if (member.type === 'TSPropertySignature' && isSyntaxNode(member.typeAnnotation)) {
+      const type = member.typeAnnotation.typeAnnotation as SyntaxNode;
+      return type.type === 'TSFunctionType' || isReference(type, functions);
+    }
+    return member.type === 'TSMethodSignature' || member.kind === 'method';
+  };
+  const isCallable = (type: SyntaxNode): boolean =>
+    type.type === 'TSIntersectionType'
+      ? (type.types as Array<SyntaxNode>).some(isCallable)
+      : type.type === 'TSTypeLiteral'
+        ? (type.members as Array<SyntaxNode>).some(isMethod)
+        : isReference(type, callable);
+  // Again until nothing changes, because a type can extend one that comes later.
+  for (let size = -1; size !== callable.size;) {
+    size = callable.size;
+    for (const { name, node } of declarations) {
+      const { typeAnnotation, body, superClass } = node;
+      const parents = (node.extends ?? []) as Array<SyntaxNode>;
+      if (
+        (isSyntaxNode(typeAnnotation) && isCallable(typeAnnotation)) ||
+        (isSyntaxNode(body) && (body.body as Array<SyntaxNode>).some(isMethod)) ||
+        parents.some(isCallable) ||
+        callable.has(leftmostName(superClass) ?? '')
+      ) {
+        callable.add(name);
+      }
+    }
+  }
+  return callable;
+}
 
 export function generateCloudflareTypes(
   importable: string,
@@ -332,6 +378,7 @@ export function generateCloudflareTypes(
     ].join('\n'),
     modules: moduleDeclarations(globals, new Set(types.keys()), namespaceMembers(statements)),
     names: new Set(exported.filter((name) => !all.has(name))),
+    callable: callableNames(declarations),
   };
 }
 
@@ -451,7 +498,13 @@ export function importCloudflareTypes(
   return `import type { ${used.join(', ')} } from '${path.startsWith('.') ? path : `./${path}`}';\n${source}`;
 }
 
-type CloudflareTypeFiles = CloudflareTypes & { reported: Array<string> };
+/**
+ * The names for `void/import-cloudflare-types`. Apps often have types of their own with a name of one
+ * word, such as `Message`, or for plain data, such as `UserMessage`. The rule doesn't import those
+ * unless you ask for it.
+ */
+type ReportedNames = { distinct: Array<string>; ambiguous: Array<string> };
+type CloudflareTypeFiles = CloudflareTypes & { reported: ReportedNames };
 
 function readCloudflareTypes(): CloudflareTypeFiles {
   const { resolve } = createRequire(import.meta.url);
@@ -478,7 +531,14 @@ function readCloudflareTypes(): CloudflareTypeFiles {
       !NODE_NAMES.has(name) &&
       !(name in DRIZZLE_GLOBALS),
   );
-  return { ...generated, reported };
+  const isDistinct = (name: string) => generated.callable.has(name) && !/^[A-Z][a-z]+$/.test(name);
+  return {
+    ...generated,
+    reported: {
+      distinct: reported.filter(isDistinct),
+      ambiguous: reported.filter((name) => !isDistinct(name)),
+    },
+  };
 }
 
 type CloudflareTypesPlugin = {
