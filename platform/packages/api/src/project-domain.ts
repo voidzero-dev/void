@@ -1,8 +1,10 @@
+import { CloudflareApiError } from '@void/deploy-cloudflare/api';
 import { retry } from '@void/deploy-core/async';
 import { platformProjectSubdomains, readPlatformApplication } from '@void/platform';
 import type { ProjectDomainCheckResponses } from '@void/platform';
 import { and, eq, isNotNull, or, sql } from 'drizzle-orm';
-import { PlatformBusyError } from './cloudflare-read-budget.ts';
+import { DEFAULT_RATE_LIMIT_SECONDS } from './cloudflare-read-budget-store.ts';
+import { busyWait, PlatformBusyError } from './cloudflare-read-budget.ts';
 import { CUSTOM_HOSTNAME_SHAPE } from './custom-domain-verification.ts';
 import {
   createProjectDomain,
@@ -336,22 +338,27 @@ async function describeProject(
   };
 }
 
-async function requireZone(
-  env: ApiEnv['Bindings'],
-  hostname: string,
-  notFound: string,
-): Promise<ProjectDomainZone> {
-  const zone = await findProjectDomainZone(env, hostname);
-  if (!zone) {
-    throw new ProjectDomainError(409, 'zone_not_found', notFound, {
-      permissions: PROJECT_DOMAIN_PERMISSIONS,
-    });
+/** Why something failed, for an administrator, without the body of Cloudflare's response. */
+function describeFailure(env: ApiEnv['Bindings'], error: unknown): string {
+  if (error instanceof CloudflareApiError) {
+    if (error.status === 429) {
+      return "Cloudflare limits the platform's requests right now";
+    }
+    const reasons = error.messages.map(({ message }) => message.replace(/\.$/, '')).join(', ');
+    return `Cloudflare returned HTTP ${error.status}${reasons ? `: ${reasons}` : ''}`;
   }
-  return zone;
+  return (error instanceof Error ? error.message : String(error))
+    .replaceAll(env.CF_API_TOKEN, '[redacted]')
+    .slice(0, 500)
+    .replace(/\.$/, '');
 }
 
 /** Read from Cloudflare before anything is saved. Any other failure can be temporary. */
-async function check<T>(hostname: string, ask: () => Promise<T>): Promise<T> {
+async function check<T>(
+  env: ApiEnv['Bindings'],
+  hostname: string,
+  ask: () => Promise<T>,
+): Promise<T> {
   try {
     return await ask();
   } catch (error) {
@@ -359,10 +366,14 @@ async function check<T>(hostname: string, ask: () => Promise<T>): Promise<T> {
       throw error;
     }
     console.error('[project-domain] check failed', { hostname, error });
+    const wait =
+      error instanceof CloudflareApiError && error.status === 429
+        ? ` in ${busyWait((error.retryAfterMs ?? DEFAULT_RATE_LIMIT_SECONDS * 1000) / 1000)}`
+        : '';
     throw new ProjectDomainError(
       503,
       'check_failed',
-      `${hostname} couldn't be checked because a Cloudflare API request failed. Nothing changed. Try again.`,
+      `${hostname} couldn't be checked: ${describeFailure(env, error)}. Nothing changed. Try again${wait}.`,
     );
   }
 }
@@ -403,12 +414,16 @@ export async function addProjectDomain(
   }
   // Check the database first, because it needs no Cloudflare request.
   await requireAvailableDomain(env, db, found, hostname);
-  const { zone, creates } = await check(hostname, async () => {
-    const visible = await requireZone(
-      env,
-      hostname,
-      `${hostname} is not an active domain in the platform's Cloudflare account, or the platform's runtime token has no access to it. Add the domain to the account. If Cloudflare is paused for the domain, turn it on again. Then give the token these permissions for the domain: ${PROJECT_DOMAIN_PERMISSIONS.join(', ')}.`,
-    );
+  const { zone, creates } = await check(env, hostname, async () => {
+    const visible = await findProjectDomainZone(env, hostname);
+    if (!visible) {
+      throw new ProjectDomainError(
+        409,
+        'zone_not_found',
+        `${hostname} is not an active domain in the platform's Cloudflare account, or the platform's runtime token has no access to it. Add the domain to the account. If Cloudflare is paused for the domain, turn it on again. Then give the token these permissions for the domain: ${PROJECT_DOMAIN_PERMISSIONS.join(', ')}.`,
+        { permissions: PROJECT_DOMAIN_PERMISSIONS },
+      );
+    }
     await requireProjectDomainPermissions(env, visible);
     const traffic = await inspectProjectDomainTraffic(env, visible);
     if (traffic.conflicts.length > 0) {
@@ -603,14 +618,10 @@ function stepFailure(env: ApiEnv['Bindings'], hostname: string, error: unknown):
     return error;
   }
   console.error('[project-domain] step failed', { hostname, error });
-  const cause = (error instanceof Error ? error.message : String(error))
-    .replaceAll(env.CF_API_TOKEN, '[redacted]')
-    .slice(0, 500)
-    .replace(/\.$/, '');
   return new ProjectDomainError(
     502,
     'project_domain_step_failed',
-    `This step failed: ${cause}. The completed steps are saved. Choose Continue, or run the command again.`,
+    `This step failed: ${describeFailure(env, error)}. The completed steps are saved. The platform tries this step again every hour.`,
     undefined,
     { cause: error },
   );
@@ -640,7 +651,7 @@ async function requirePlatformResponses(
     fromPlatform =
       (!project?.active_deployment_id ||
         (await getProjectZeroTrustState(db, projectId))?.desired_protected === true) &&
-      (await check(hostname, () =>
+      (await check(env, hostname, () =>
         projectDomainTrafficIsReady(env, { id: zoneId, name: hostname }),
       ));
   }
@@ -856,7 +867,7 @@ export async function removeProjectDomain(
     await settleAccess(env, db, closed.removedFrom.id).catch((error: unknown) => {
       // The project is marked, so the hourly Zero Trust repair finishes it.
       console.error('[project-domain] Access still lists a removed domain', { hostname, error });
-      unfinished.push(`Access: ${error instanceof Error ? error.message : String(error)}`);
+      unfinished.push(`Access: ${describeFailure(env, error)}`);
     });
   }
   let deleted: DeletedProjectDomainTraffic | null = null;

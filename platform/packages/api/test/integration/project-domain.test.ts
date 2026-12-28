@@ -432,19 +432,55 @@ describe('errors before anything changes', () => {
   });
 
   it.each([
-    ['a rate limit', 429],
-    ['a failure', 503],
-    ['no answer', null],
-  ])('does not call %s a missing permission', async (_name, broken) => {
-    const fixture = await platform();
-    fixture.zone.broken = broken;
+    {
+      broken: 429,
+      body: { success: false, errors: [{ code: 971, message: 'Please wait' }] },
+      headers: { 'Retry-After': '120' },
+      cause: "Cloudflare limits the platform's requests right now",
+      wait: ' in about 2 minutes',
+    },
+    {
+      broken: 429,
+      body: { success: false, errors: [] },
+      cause: "Cloudflare limits the platform's requests right now",
+      wait: ' in about 5 minutes',
+    },
+    {
+      broken: 500,
+      body: { success: false, errors: [] },
+      cause: 'Cloudflare returned HTTP 500',
+      wait: '',
+    },
+    {
+      broken: 503,
+      body: { success: false, errors: [{ code: 1, message: 'Unavailable.' }] },
+      cause: 'Cloudflare returned HTTP 503: Unavailable',
+      wait: '',
+    },
+    { broken: null, body: {}, cause: 'no answer', wait: '' },
+  ])(
+    'says why Cloudflare could not be asked: $broken $cause',
+    async ({ broken, body, headers, cause, wait }) => {
+      const fixture = await platform();
+      fixture.zone.broken = broken;
+      fixture.zone.brokenResponse = { body, headers };
 
-    expect(await refusal(fixture)).toMatchObject({
-      status: 503,
-      code: 'check_failed',
-      message:
-        "example-previews.dev couldn't be checked because a Cloudflare API request failed. Nothing changed. Try again.",
-    });
+      expect(await refusal(fixture)).toMatchObject({
+        status: 503,
+        code: 'check_failed',
+        message: `example-previews.dev couldn't be checked: ${cause}. Nothing changed. Try again${wait}.`,
+      });
+    },
+  );
+
+  it('asks only for the Worker domains of the zone, because Cloudflare has no pages for them', async () => {
+    const fixture = await platform();
+    fixture.zone.workersElsewhere = Array.from({ length: 120 }, (_, index) => ({
+      hostname: `worker-${index}.example.org`,
+      service: 'other',
+    }));
+
+    expect((await fixture.plan()).creates).toHaveLength(4);
   });
 
   it('lists the records that already serve the domain, and ignores mail', async () => {
@@ -609,7 +645,7 @@ describe('a setup that stops halfway', () => {
           await fixture.settle();
         } else {
           // The same text on the open page and after a reload.
-          const message = `This step failed: injected ${applied ? 'lost answer' : 'failure'}. The completed steps are saved. Choose Continue, or run the command again.`;
+          const message = `This step failed: injected ${applied ? 'lost answer' : 'failure'}. The completed steps are saved. The platform tries this step again every hour.`;
           await expect(fixture.settle()).rejects.toThrow(message);
           expect((await fixture.row())?.zone_setup).toMatchObject({ step: 'dns', error: message });
         }
