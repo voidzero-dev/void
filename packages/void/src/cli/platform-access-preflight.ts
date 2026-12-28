@@ -1,6 +1,7 @@
 import { parsePlatformAccessProtection } from '@void/platform';
 import type { PlatformAccessProtection, PlatformInstallationManifest } from '@void/platform';
 import { cfAccessHeaders } from '../shared/cf-access.ts';
+import { discardResponse } from './discard-response.ts';
 import { log } from './output.ts';
 import {
   inspectPlatformAccess,
@@ -41,7 +42,7 @@ export async function signInToCompanyAccess(urls: ReadonlyArray<string>): Promis
   );
   for (const first of responses) {
     const response = await signInIfNeeded(first, fetchIgnoringFailure);
-    await response.body?.cancel();
+    discardResponse(response);
   }
 }
 

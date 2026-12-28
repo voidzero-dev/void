@@ -5,6 +5,7 @@ import {
   readPlatformAccessHeaders,
   retryWithAccessSignIn,
 } from './cf-access.ts';
+import { discardResponse } from './discard-response.ts';
 import { isAccessDefaultDeny } from './platform-access-propagation.ts';
 import { platformErrorCode } from './platform-errors.ts';
 import { normalizePlatformApiUrl } from './platform-registry.ts';
@@ -61,7 +62,7 @@ export async function requestBeforeSignIn(
   const needsSignIn = isCloudflareAccessChallenge(response);
   if (accessHeaders['CF-Access-Client-Id']) {
     if (needsSignIn) {
-      await response.body?.cancel();
+      discardResponse(response);
       throw new Error(
         `platform: Cloudflare Access rejected the service token for ${origin}. Check its ID and secret, and check that a Service Auth policy allows it.`,
       );
@@ -72,7 +73,7 @@ export async function requestBeforeSignIn(
       // The installer opens the hostnames that it adds. For the others the health check says what to do.
       !(await isAccessDefaultDeny(response))
     ) {
-      await response.body?.cancel();
+      discardResponse(response);
       // Access can return 401 or 403 for a service token, but so can a firewall rule.
       throw new Error(
         `platform: ${url} returned HTTP ${response.status} to the service token. If Cloudflare Access protects it, check the token's ID and secret, and check that a Service Auth policy allows it.`,
@@ -90,7 +91,7 @@ export async function signInIfNeeded(
   if (!first.needsSignIn) {
     return first.response;
   }
-  await first.response.body?.cancel();
+  discardResponse(first.response);
   const { origin } = new URL(first.url);
   return retryWithAccessSignIn(origin, first.token, () =>
     requestPublicEndpoint(first.url, readPlatformAccessHeaders(origin), fetcher),
@@ -123,7 +124,7 @@ export async function readPlatformDiscoveryResponse(
         throw new PlatformDisabledError(message, body?.reason === 'maintenance');
       }
     } else {
-      await response.body?.cancel();
+      discardResponse(response);
     }
     throw new Error(message);
   }

@@ -3,6 +3,7 @@ import { openAsBlob } from 'node:fs';
 import { CloudflareApiError } from '@void/deploy-cloudflare/api';
 import type { CloudflareApi } from '@void/deploy-cloudflare/api';
 import { sleep } from '@void/deploy-core/async';
+import { discardResponse } from './discard-response.ts';
 import { sanitizeTerminalLogText } from './terminal-log-text.ts';
 
 type Json = Record<string, unknown>;
@@ -180,7 +181,7 @@ export async function importD1SqlFile({
           ? AbortSignal.any([AbortSignal.timeout(uploadTimeoutMs), signal])
           : AbortSignal.timeout(uploadTimeoutMs),
       });
-      await upload.body?.cancel();
+      discardResponse(upload);
     } catch (error) {
       if (error instanceof DOMException && error.name === 'TimeoutError') {
         throw new Error(
