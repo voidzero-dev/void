@@ -34,8 +34,9 @@ export async function respondToFeatureChange(
   const target = { feature: slug, state };
   if (!dryRun(body)) {
     const confirmed = parseFeatureConfirmation(body.confirmed);
-    // Asking for the state it already has changes no setting, so the log doesn't say that it did.
-    const action = confirmed.current === state ? `features/${slug}/repair` : `features/${slug}`;
+    const repair = `features/${slug}/repair`;
+    // Only the intent: the feature can have changed since the preview.
+    const action = confirmed.current === state ? repair : `features/${slug}`;
     return executeAuditedMutation(context, operatorAuditIntent(action, target), async () => {
       const result = await changePlatformFeature(
         context.get('db'),
@@ -47,6 +48,7 @@ export async function respondToFeatureChange(
       return {
         succeeded: true,
         changed: result.changed || result.repaired,
+        ...(result.repaired ? { action: repair } : {}),
         response: context.json({ action: 'features.set', target, ...result }),
       };
     });

@@ -594,13 +594,14 @@ async function completeAudit(
   succeeded: boolean,
   httpStatus: number,
   response?: Response,
+  action?: string,
 ): Promise<Response | undefined> {
   let pending = false;
   try {
     await context
       .get('db')
       .update(operatorEvents)
-      .set({ status: succeeded ? 'success' : 'failed', http_status: httpStatus })
+      .set({ status: succeeded ? 'success' : 'failed', http_status: httpStatus, action })
       .where(eq(operatorEvents.id, id));
   } catch (error) {
     // The mutation may already have completed. Its durable pending intent is
@@ -635,6 +636,8 @@ export type AuditedMutationResult = Readonly<{
   succeeded: boolean;
   /** False when the platform already was as requested, so there is no change to log. */
   changed?: boolean;
+  /** What to log instead of the intent, when the mutation did something else. */
+  action?: string;
 }>;
 
 /** Execute a browser mutation behind the same durable intent/outcome audit as the CLI. */
@@ -659,6 +662,7 @@ export async function executeAuditedMutation(
         result.succeeded,
         result.response.status,
         result.response,
+        result.action,
       )) ?? result.response
     );
   } catch (thrown) {
