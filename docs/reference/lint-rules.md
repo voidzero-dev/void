@@ -80,6 +80,6 @@ A global type can come from any file or package that your `tsconfig.json` includ
 
 In Nuxt, SvelteKit and Astro apps, the `tsconfig.json` extends a config from the framework, so the rule reports nothing.
 
-A dependency that you import can also declare global types. The rule doesn't see these. It can then report a type that your type check accepts. The import from `void/cloudflare` works there too.
+A dependency that you import can also declare global types, for example with a reference to `@cloudflare/workers-types`. The rule doesn't see these, and it doesn't read a folder that is a symbolic link. It can then report a type that your type check accepts. If the type is Cloudflare's, the import from `void/cloudflare` works there too.
 
 The rule doesn't report a class that you use as a value, such as `new HTMLRewriter()`. To use it, [make all of Cloudflare's types global](../guide/type-safety.md#global-cloudflare-types).
