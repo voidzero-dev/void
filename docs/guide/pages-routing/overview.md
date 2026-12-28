@@ -892,9 +892,11 @@ In React, this function can also wait for something that isn't an `import()`, su
 
 - The time that an `import()` takes doesn't count toward the second.
 - A lazy component that renders another lazy component waits first, then the other one does. Four nested components can take four seconds.
-- The second counts from when the server first renders the component. Later requests don't wait again.
+- The limit counts from when the server first renders the component. Once it has passed, requests don't wait for that component.
 - Put a component that can take longer than a second in its own `<Suspense>`. Without a `<Suspense>` around it, visitors see an empty page until the component has loaded. Import its stylesheet from the page, so that the component is styled when it appears.
 - The server waits up to 30 seconds for each component when the HTML is stored for every visitor: in an app built with [`output: "static"`](../ssg.md), and on a page that the edge cache keeps because of `prerender = true` or [`revalidate`](../edge/revalidation.md). A path in `routing.revalidate` that covers only some URLs of a page with parameters keeps the one-second limit.
+
+In React and Solid, make sure that this function finishes, for example by giving its `fetch()` a timeout. Cloudflare stops this work 30 seconds after the visitor has left, and the component then doesn't load until the Worker restarts.
 
 Frameworks keep a lazy component once it loads, so later requests render it without importing it again. When Void can't tell which module such a render used, the page links the component's stylesheets at most on the first request, and later pages arrive unstyled until the browser loads its chunk. That happens when:
 
