@@ -156,6 +156,50 @@ export const PLATFORM_HEALTH_HOSTNAME_LABEL = 'void-platform-health';
 export const PROJECT_DOMAIN_CHECK_PATH = '/__void/domain-check';
 export type ProjectDomainCheckResponse = Readonly<{ installationId: string; hostname: string }>;
 
+/** The response, or `unreadable` if it isn't from a Void platform. */
+export type ProjectDomainCheckResult = Readonly<
+  { response: ProjectDomainCheckResponse } | { unreadable: true }
+>;
+
+/**
+ * Request the domain and a random subdomain over HTTPS, from a browser or the CLI. Returns null if
+ * one of the requests fails, for example because there is no certificate yet. The platform then
+ * checks that the response came from itself.
+ */
+export async function checkProjectDomainOverHttps(
+  hostname: string,
+): Promise<ProjectDomainCheckResult | null> {
+  const subdomain = `x${Math.random().toString(36).slice(2, 10)}.${hostname}`;
+  const requestBoth = (mode: 'cors' | 'no-cors'): Promise<Array<Response>> =>
+    Promise.all(
+      [hostname, subdomain].map((host) =>
+        fetch(`https://${host}${PROJECT_DOMAIN_CHECK_PATH}`, {
+          mode,
+          credentials: 'omit',
+          cache: 'no-store',
+          signal: AbortSignal.timeout(30_000),
+        }),
+      ),
+    );
+  try {
+    const [first, second] = await Promise.all(
+      (await requestBoth('cors')).map(
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The platform validates it.
+        async (response) => (await response.json()) as ProjectDomainCheckResponse,
+      ),
+    );
+    return first.installationId === second.installationId
+      ? { response: second }
+      : { unreadable: true };
+  } catch {
+    // CORS blocks the response of a sign-in page or another server. Check if there is a response.
+    return requestBoth('no-cors').then(
+      () => ({ unreadable: true }) as const,
+      () => null,
+    );
+  }
+}
+
 /** The application-domain hostname for dispatch health probes; null without a zone. */
 export function platformHealthHostname(application: PlatformApplication): string | null {
   return application.zoneName

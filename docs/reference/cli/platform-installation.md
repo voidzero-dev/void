@@ -82,7 +82,7 @@ Assign a separate domain to a project. The project is then served on the domain.
 
 The command needs an [operator login](./platform.md#operator-commands), but no Cloudflare token. It shows the changes and asks for confirmation. `--plan` only shows the changes.
 
-If a step fails, or if Cloudflare is still issuing the certificate, run the command again later to finish. The old subdomains keep working until the domain has passed the HTTPS check. After that, they are redirected to the new domain.
+If a step fails, the command exits with code 1. If Cloudflare is still issuing the certificate, it exits with code 0 and says that the domain is not active yet. With `--json`, `active` is then `false` and `waiting` has the reason. In both cases, run the command again later to finish. The old subdomains keep working until the domain has passed the HTTPS check. After that, they are redirected to the new domain.
 
 See [Separate Domain for a Project](../../guide/platform/installation/domains.md#project-domain) for the required token permissions.
 

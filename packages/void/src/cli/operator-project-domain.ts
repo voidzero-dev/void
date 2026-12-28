@@ -1,6 +1,4 @@
-import { randomBytes } from 'node:crypto';
-import { PROJECT_DOMAIN_CHECK_PATH } from '@void/platform';
-import type { ProjectDomainCheckResponse } from '@void/platform';
+import { checkProjectDomainOverHttps } from '@void/platform';
 import { confirm, isCancel } from './interactive-prompts.ts';
 import type { OperatorArgs } from './operator-args.ts';
 import { OperatorClientError } from './operator-client.ts';
@@ -13,6 +11,7 @@ type ProjectDomainPlan = {
   oldSubdomains: string | null;
   subdomains: boolean;
   creates: Array<{ kind: string; name: string }>;
+  active: boolean;
 };
 type ProjectDomainProgress = {
   setup: { step: 'access' | 'dns' | 'https' | 'done'; oldSubdomainsServed: boolean };
@@ -27,8 +26,11 @@ type ProjectDomainRemoval = {
 
 const text = sanitizeTerminalText;
 
-/** Adds the conflicting records and routes to the error message, one per line. */
-function explained(error: unknown): Error {
+/**
+ * The error as text, with one conflicting record or route per line. The message names everything in
+ * the details, so they are only kept for `--json`.
+ */
+function requestError(error: unknown, json: boolean): Error {
   if (!(error instanceof OperatorClientError)) {
     return error as Error;
   }
@@ -39,22 +41,21 @@ function explained(error: unknown): Error {
       error.status,
     );
   }
-  const { conflicts } = (error.details ?? {}) as {
-    conflicts?: Array<{ type: string; name: string; target: string }>;
-  };
-  if (!conflicts) {
+  if (json) {
     return error;
   }
+  const { conflicts = [] } = (error.details ?? {}) as {
+    conflicts?: Array<{ type: string; name: string; target: string }>;
+  };
   const width = (field: 'type' | 'name') =>
     Math.max(...conflicts.map((conflict) => conflict[field].length));
   const lines = conflicts.map(({ type, name, target }) =>
     `  ${type.padEnd(width('type'))}  ${name.padEnd(width('name'))}  ${target}`.trimEnd(),
   );
   return new OperatorClientError(
-    text(error.message) + `\n${lines.map(text).join('\n')}`,
+    [error.message, ...lines].map(text).join('\n'),
     error.code,
     error.status,
-    error.details,
   );
 }
 
@@ -72,7 +73,7 @@ async function request<T>(
       unknownOutcome: 'Run the same command again to finish it.',
     })) as T;
   } catch (error) {
-    throw explained(error);
+    throw requestError(error, args.json);
   }
 }
 
@@ -114,49 +115,13 @@ async function confirmed(args: OperatorArgs, message: string): Promise<boolean> 
 
 const step = (message: string) => log.message(message, { symbol: pc.green('✔') });
 
-/** The result of the HTTPS check: the platform's response, or `unreadable` for any other response. */
-type HttpsCheckResult = { response: ProjectDomainCheckResponse } | { unreadable: true };
-
-/**
- * Request the domain and a random subdomain over HTTPS. Returns null if one of the requests fails,
- * for example because there is no certificate yet. The platform then checks that the response came
- * from itself.
- */
-async function requestOverHttps(hostname: string): Promise<HttpsCheckResult | null> {
-  const name = `x${randomBytes(6).toString('hex')}`;
-  let responses: Array<Response>;
-  try {
-    responses = await Promise.all(
-      [hostname, `${name}.${hostname}`].map((host) =>
-        fetch(`https://${host}${PROJECT_DOMAIN_CHECK_PATH}`, {
-          redirect: 'manual',
-          signal: AbortSignal.timeout(30_000),
-        }),
-      ),
-    );
-  } catch {
-    return null;
-  }
-  try {
-    const [domain, subdomain] = await Promise.all(
-      responses.map(async (response): Promise<ProjectDomainCheckResponse> => response.json()),
-    );
-    if (domain.installationId === subdomain.installationId) {
-      return { response: subdomain };
-    }
-  } catch {
-    // A sign-in page or another server.
-  }
-  return { unreadable: true };
-}
-
 /** Run the HTTPS check. Returns the reason if it hasn't passed yet, or null. */
 async function finishOverHttps(
   client: OperatorClient,
   args: OperatorArgs,
   hostname: string,
 ): Promise<string | null> {
-  const result = await requestOverHttps(hostname);
+  const result = await checkProjectDomainOverHttps(hostname);
   if (!result) {
     return 'Cloudflare is still issuing the certificate. This can take up to 24 hours for a new domain.';
   }
@@ -201,9 +166,11 @@ async function addProjectDomain(client: OperatorClient, args: OperatorArgs): Pro
   if (!args.json) {
     note(planLines(preview), 'Project domain plan');
     log.info(
-      preview.subdomains
-        ? 'The old subdomains are redirected once the new domain works over HTTPS.'
-        : SUBDOMAINS_DISABLED,
+      !preview.subdomains
+        ? SUBDOMAINS_DISABLED
+        : preview.active
+          ? 'The old subdomains are redirected.'
+          : 'The old subdomains are redirected once the new domain works over HTTPS.',
     );
   }
   if (args.plan) {
@@ -235,8 +202,8 @@ async function addProjectDomain(client: OperatorClient, args: OperatorArgs): Pro
       step(label);
     }
   }
-  const waiting =
-    progress?.setup.step === 'https' ? await finishOverHttps(client, args, hostname) : null;
+  const needsCheck = progress?.setup.step === 'https';
+  const waiting = needsCheck ? await finishOverHttps(client, args, hostname) : null;
   if (args.json) {
     console.log(JSON.stringify({ ...preview, dryRun: false, active: !waiting, waiting }, null, 2));
     return;
@@ -254,7 +221,7 @@ async function addProjectDomain(client: OperatorClient, args: OperatorArgs): Pro
     );
     return;
   }
-  step(`HTTPS check for ${hostname}`);
+  step(needsCheck ? `HTTPS check for ${hostname}` : `${hostname} is already active`);
   log.message(
     preview.subdomains
       ? 'Subdomains are enabled. The old subdomains are redirected.'
@@ -273,7 +240,7 @@ async function removeProjectDomain(client: OperatorClient, args: OperatorArgs): 
     note(
       [
         preview.removedFrom
-          ? `${text(preview.removedFrom.slug)} is no longer served on ${hostname} and *.${hostname}.`
+          ? `${text(preview.removedFrom.slug)} will no longer be served on ${hostname} and *.${hostname}.`
           : `${hostname} isn't assigned to a project. This deletes the DNS records and Workers routes that Void created for it.`,
         ...(preview.removedFrom && preview.oldSubdomains
           ? [

@@ -132,8 +132,10 @@ export {
 } from './worker-config.ts';
 export {
   PLATFORM_HEALTH_HOSTNAME_LABEL,
+  checkProjectDomainOverHttps,
   PROJECT_DOMAIN_CHECK_PATH,
   type ProjectDomainCheckResponse,
+  type ProjectDomainCheckResult,
   platformHealthHostname,
   platformProjectHostname,
   platformProjectHostnames,

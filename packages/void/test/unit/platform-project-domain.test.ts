@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { printCliError } from '../../src/cli/cli-run.ts';
 import { runDomainCommand } from '../../src/cli/domain.ts';
 import { runOperatorCommand } from '../../src/cli/operator-cmd.ts';
 import { savePlatformConnection } from '../../src/cli/platform-registry.ts';
@@ -24,6 +25,7 @@ const PLAN = {
   hostname: DOMAIN,
   oldSubdomains: '*.previews.example.app',
   subdomains: false,
+  active: false,
   creates: [
     { kind: 'dns-record', name: DOMAIN },
     { kind: 'dns-record', name: `*.${DOMAIN}` },
@@ -78,7 +80,7 @@ function servePlatform(
   vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : input);
     if (url.hostname !== 'api.test') {
-      requests.push(`https ${url.hostname.replace(/^x[0-9a-f]+\./, '<name>.')}${url.pathname}`);
+      requests.push(`https ${url.hostname.replace(/^x[0-9a-z]+\./, '<name>.')}${url.pathname}`);
       if (!https) {
         throw new TypeError('fetch failed');
       }
@@ -151,15 +153,17 @@ describe('void platform domain add', () => {
     );
   });
 
-  it('goes back to a domain that has answered before without asking it again', async () => {
+  it('says that a domain is already active instead of checking it again', async () => {
     servePlatform({
-      '/projects/previews/domain': () => Response.json({ ...PLAN, subdomains: true }),
+      '/projects/previews/domain': () => Response.json({ ...PLAN, subdomains: true, active: true }),
       [`/project-domains/${DOMAIN}/continue`]: setupSteps('dns', 'done'),
     });
 
     await run('add', DOMAIN, '--project', 'previews', '--yes');
 
     expect(requests).toHaveLength(4);
+    expect(printed()).toContain(`${DOMAIN} is already active`);
+    expect(printed()).not.toContain('HTTPS');
     expect(printed()).toContain('Subdomains are enabled. The old subdomains are redirected.');
   });
 
@@ -211,7 +215,7 @@ describe('void platform domain add', () => {
     expect(printed()).not.toContain('HTTPS check');
   });
 
-  it('lists the conflicting records', async () => {
+  it('lists the conflicting records once', async () => {
     servePlatform({
       '/projects/previews/domain': () =>
         Response.json(
@@ -229,14 +233,28 @@ describe('void platform domain add', () => {
         ),
     });
 
-    await expect(run('add', DOMAIN, '--project', 'previews', '--yes')).rejects.toThrow(
-      [
-        'example-previews.dev is already in use.',
-        '  A       example-previews.dev       192.0.2.10',
-        '  Worker  docs.example-previews.dev  docs',
-      ].join('\n'),
+    vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+      output += String(chunk);
+      return true;
+    });
+    const refused = (...flags: Array<string>) =>
+      run('add', DOMAIN, '--project', 'previews', '--yes', ...flags).catch(
+        (error: unknown) => error,
+      );
+
+    await printCliError(await refused(), false);
+    expect(printed()).toContain(
+      'example-previews.dev is already in use. A example-previews.dev 192.0.2.10 Worker docs.example-previews.dev docs',
     );
-    expect(requests).toEqual(['/projects/previews/domain (plan)']);
+    expect(output.split('192.0.2.10')).toHaveLength(2);
+
+    output = '';
+    await printCliError(await refused('--json'), true);
+    expect(JSON.parse(output)).toMatchObject({
+      message: 'example-previews.dev is already in use.',
+      details: { conflicts: [{ target: '192.0.2.10' }, { target: 'docs' }] },
+    });
+    expect(new Set(requests)).toEqual(new Set(['/projects/previews/domain (plan)']));
   });
 
   it('names the upgrade on a platform that predates it', async () => {
@@ -275,6 +293,7 @@ describe('void platform domain remove', () => {
 
     expect(requests).toEqual([`${path} (plan)`, path]);
     for (const line of [
+      'previews will no longer be served on example-previews.dev and *.example-previews.dev.',
       'previews is no longer served on example-previews.dev',
       'Domain removed from Cloudflare Access',
       '2 Workers routes and 2 DNS records deleted',
