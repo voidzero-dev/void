@@ -276,6 +276,12 @@ function DomainPlan({
           </>
         )}
       </p>
+      {plan.oldSubdomains && plan.subdomains && (
+        <p>
+          If the app reads the subdomain from the hostname, first deploy a version that accepts both{' '}
+          <code>{plan.oldSubdomains.slice(1)}</code> and <code>.{plan.hostname}</code>.
+        </p>
+      )}
       <div className="void-admin-team-actions">
         <Button variant="primary" disabled={busy} onClick={onConfirm}>
           Assign domain

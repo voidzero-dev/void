@@ -170,6 +170,9 @@ describe('the admin page of a separate project domain', () => {
     await assign.waitFor();
     expect(await section.textContent()).toContain(`*.previews.example.app → *.${OWN}`);
     expect(await section.textContent()).toContain(
+      `If the app reads the subdomain from the hostname, first deploy a version that accepts both .previews.example.app and .${OWN}.`,
+    );
+    expect(await section.textContent()).toContain(
       'The old subdomains are redirected once the new domain works over HTTPS.',
     );
     expect(zone.writes).toEqual([]);
@@ -507,6 +510,7 @@ describe('the admin page of a separate project domain', () => {
     await review(page);
     const button = section.getByRole('button', { name: 'Assign domain' });
     await button.waitFor();
+    expect(await section.textContent()).not.toContain('first deploy a version');
     await button.click();
 
     await section.getByText('active', { exact: true }).waitFor();
