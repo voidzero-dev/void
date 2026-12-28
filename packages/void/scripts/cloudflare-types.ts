@@ -31,7 +31,7 @@ const BROWSER_FORMS = new Map([
   ['Request', 'globalThis.Request & { readonly cf?: Cf | undefined }'],
   [
     'RequestInit',
-    `Omit<globalThis.RequestInit, 'cf'> & Omit<${OWN_CLASS_PREFIX}RequestInit<Cf>, Exclude<keyof globalThis.RequestInit, 'cf'>>`,
+    `Omit<globalThis.RequestInit, 'cf'> & Omit<${OWN_CLASS_PREFIX}RequestInit<Cf>, keyof globalThis.RequestInit> & { cf?: Cf | undefined }`,
   ],
 ]);
 /** What `drizzle-orm/d1` uses as globals. Without them, `run()` returns `any`. */

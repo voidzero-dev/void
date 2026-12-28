@@ -49,8 +49,8 @@ async function typecheck(
     await writeFile(join(root, file), source);
   }
   // The app doesn't depend on these packages. Give it the copies that Void uses.
-  await mkdir(join(root, 'node_modules/@cloudflare'), { recursive: true });
-  for (const dependency of ['drizzle-orm', '@cloudflare/sandbox']) {
+  for (const dependency of ['drizzle-orm', '@cloudflare/sandbox', '@void/isr']) {
+    await mkdir(dirname(join(root, 'node_modules', dependency)), { recursive: true });
     await symlink(
       await realpath(join(workspaceRoot, 'packages/void/node_modules', dependency)),
       join(root, 'node_modules', dependency),
@@ -436,6 +436,29 @@ const app = {
   'bindings.d.ts': bindings,
 };
 
+// `exactOptionalPropertyTypes` tells a field that is absent from one that is undefined.
+const strictFlagsCode = `
+import { handleFrameworkIsr, handleIsr, listIsrHosts } from '@void/isr/runtime';
+import { defineHandler } from 'void';
+import type { ExecutionContext, Fetcher, KVNamespace, RequestInit as WorkerInit } from 'void/cloudflare';
+
+export const forward = defineHandler((c) =>
+  c.env.JOBS_API.fetch(new URL('/index.html', c.req.url), c.req.raw),
+);
+export const send = (api: Fetcher, init: RequestInit) => api.fetch('https://example.com', init);
+export const convert = (init: RequestInit): WorkerInit => init;
+export const cached = (api: Fetcher) => api.fetch('https://example.com', { cf: { cacheTtl: 60 } });
+// @ts-expect-error cf is still checked
+export const wrong = (api: Fetcher) => api.fetch('https://example.com', { cf: { cacheTtl: 'a' } });
+
+const options = { revalidate: 60, deploymentId: 'one' };
+export const page = (request: Request, env: { ISR_CACHE: KVNamespace }, ctx: ExecutionContext) =>
+  handleIsr(request, env, ctx, options, () => fetch(request));
+export const framework = (request: Request, env: { ISR_CACHE?: KVNamespace }, ctx: ExecutionContext) =>
+  handleFrameworkIsr(request, env, ctx, options, () => fetch(request));
+export const hosts = (store: KVNamespace) => listIsrHosts(store, 'one');
+`;
+
 describe("Cloudflare's types in an app", () => {
   it("leaves the browser's own types alone", async () => {
     expect(await typecheck('app', app)).toEqual([]);
@@ -468,6 +491,33 @@ describe("Cloudflare's types in an app", () => {
           );
           return errors.filter((error) => error.includes(`.tmp-${name}/`));
         }),
+      );
+      expect(results).toEqual([[], []]);
+    },
+  );
+
+  it.each([
+    ['7', typescript7],
+    ['6', typescript6],
+  ])(
+    'passes requests and a KV namespace on under every strict flag, with TypeScript %s',
+    async (version, compiler) => {
+      const globals = join(workspaceRoot, 'node_modules/@cloudflare/workers-types');
+      const results = await Promise.all(
+        [['void/env'], ['void/env', globals]].map((types, index) =>
+          typecheck(
+            `strict-flags-${version}-${index}`,
+            { 'app.ts': strictFlagsCode, 'bindings.d.ts': bindings },
+            {
+              types,
+              exactOptionalPropertyTypes: true,
+              noUncheckedIndexedAccess: true,
+              noPropertyAccessFromIndexSignature: true,
+              verbatimModuleSyntax: true,
+            },
+            compiler,
+          ),
+        ),
       );
       expect(results).toEqual([[], []]);
     },
