@@ -13,6 +13,7 @@ import type { ApiEnv } from '../../src/env.ts';
 import app, { scheduled, FAST_CRON } from '../../src/index.ts';
 import { tryActivateDomain } from '../../src/provisioning/activate-domain.ts';
 import { maintainCustomDomains } from '../../src/provisioning/custom-domain-maintenance.ts';
+import { DomainRequestLimit } from '../../src/provisioning/domain-request-limit.ts';
 import {
   domains,
   platformSettings,
@@ -1769,7 +1770,10 @@ describe('scheduled() — stale pending domain janitor', () => {
     });
 
     const { queries } = await captureQueries(env.db, () =>
-      maintainCustomDomains(makeBindings(env), env.db, { nowMs }),
+      maintainCustomDomains(makeBindings(env), env.db, {
+        nowMs,
+        requests: new DomainRequestLimit('hourly'),
+      }),
     );
     expect(queries.some((query) => /from\s+"?projects"?.*for update/i.test(query))).toBe(true);
 
@@ -1937,7 +1941,10 @@ describe('scheduled() — stale pending domain janitor', () => {
     ).toBe(true);
 
     customHostnameStatus = 'pending';
-    await maintainCustomDomains(bindings, env.db, { nowMs });
+    await maintainCustomDomains(bindings, env.db, {
+      nowMs,
+      requests: new DomainRequestLimit('hourly'),
+    });
 
     const [deletedDomain] = await env.db
       .select()
@@ -2111,7 +2118,10 @@ describe('scheduled() — stale pending domain janitor', () => {
       JSON.stringify({ workerName: 'user-janitor-activate', projectId: project.id }),
     );
 
-    await maintainCustomDomains(makeBindings(env), env.db, { nowMs: Date.now() });
+    await maintainCustomDomains(makeBindings(env), env.db, {
+      nowMs: Date.now(),
+      requests: new DomainRequestLimit('hourly'),
+    });
 
     // DB row activated (not deleted).
     const [row] = await env.db
@@ -2162,7 +2172,10 @@ describe('scheduled() — stale pending domain janitor', () => {
       JSON.stringify({ workerName: 'user-janitor-activate-suspended', projectId: project.id }),
     );
 
-    await maintainCustomDomains(makeBindings(env), env.db, { nowMs: Date.now() });
+    await maintainCustomDomains(makeBindings(env), env.db, {
+      nowMs: Date.now(),
+      requests: new DomainRequestLimit('hourly'),
+    });
 
     // Not activated, not deleted — still pending.
     const [row] = await env.db
@@ -2181,11 +2194,7 @@ describe('scheduled() — stale pending domain janitor', () => {
     expect(deletes).toHaveLength(0);
   });
 
-  it('retries the CF delete once when the first DELETE fails non-404, then removes the row', async () => {
-    // The DB row is claimed (deleted) before the CF DELETE, so a non-404 CF
-    // failure orphans the CF hostname. The janitor retries the DELETE once to
-    // shrink that orphan window; a retry that succeeds must leave the row gone
-    // and emit no fatal/orphan error.
+  it('keeps the row when the CF delete fails, and the next run deletes both', async () => {
     const user = await createTestUser(env.db);
     const project = await createTestProject(env.db, user.id, 'janitor-delete-retry');
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -2218,22 +2227,22 @@ describe('scheduled() — stale pending domain janitor', () => {
       created_at: eightDaysAgo,
     });
 
-    // Janitor in isolation so the DELETE retry count isn't influenced by other
-    // hourly maintenance.
-    await maintainCustomDomains(makeBindings(env), env.db, { nowMs: Date.now() });
+    await maintainCustomDomains(makeBindings(env), env.db, {
+      nowMs: Date.now(),
+      requests: new DomainRequestLimit('hourly'),
+    });
 
-    // Row removed.
-    const [row] = await env.db.select().from(domains).where(eq(domains.id, 'dom_del_retry'));
-    expect(row).toBeUndefined();
+    errSpy.mockRestore();
+    expect(deleteAttempts).toBe(1);
+    const row = () => env.db.select().from(domains).where(eq(domains.id, 'dom_del_retry'));
+    expect(await row()).toHaveLength(1);
 
-    // Exactly two DELETE attempts (first 500, retry succeeded).
+    await maintainCustomDomains(makeBindings(env), env.db, {
+      nowMs: Date.now(),
+      requests: new DomainRequestLimit('hourly'),
+    });
     expect(deleteAttempts).toBe(2);
-
-    // No orphan error logged — the retry succeeded.
-    const errMessages = errSpy.mock.calls.map((call) =>
-      call.map((arg) => (arg instanceof Error ? arg.message : String(arg))).join(' '),
-    );
-    expect(errMessages.some((msg) => msg.includes('ORPHANED'))).toBe(false);
+    expect(await row()).toEqual([]);
   });
 });
 

@@ -1,3 +1,4 @@
+import { eq, lte } from 'drizzle-orm';
 import {
   afterAll,
   afterEach,
@@ -10,12 +11,13 @@ import {
 } from 'vite-plus/test';
 import type { ApiEnv } from '../../src/env.ts';
 import app, { FAST_CRON, scheduled } from '../../src/index.ts';
-import { domains, projectCleanupJobs } from '../../src/schema.ts';
+import { domains, projectCleanupJobs, projects } from '../../src/schema.ts';
 import { configurePlatformZeroTrust } from '../../src/zero-trust/installation.ts';
 import {
   cfError,
   cfSuccess,
   clearTables,
+  createTestPreviewProject,
   createTestProject,
   createTestUser,
   readBudgetNamespace,
@@ -1113,6 +1115,149 @@ describe('the hourly run', () => {
     expect(tried.size).toBe(3);
   });
 
+  const unverified = {
+    status: 'pending',
+    ssl: { status: 'initializing', method: 'http', type: 'dv' },
+  };
+  /** Answers the requests for custom hostnames with this method in place of Cloudflare. */
+  function answerHostnames(method: string, answer: () => Response) {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string, init?: RequestInit) =>
+        input.includes('/custom_hostnames/') && (init?.method ?? 'GET') === method
+          ? answer()
+          : serveCloudflare(input, init),
+      ),
+    );
+  }
+  const hostnameCalls = (method: string) =>
+    vi
+      .mocked(fetch)
+      .mock.calls.filter(
+        ([input, init]) =>
+          String(input).includes('/custom_hostnames/') && (init?.method ?? 'GET') === method,
+      ).length;
+  /** Deleted domains whose cleanup is due. */
+  async function dueCleanups(count: number, kind: 'custom-domain-route' | 'custom-hostname') {
+    const { project } = await liveProject('gone');
+    const names = Array.from({ length: count }, (_, index) => `gone${index}.corp.test`);
+    await env.db.insert(projectCleanupJobs).values(
+      names.map((name) => ({
+        project_id: project.id,
+        kind,
+        target: `${kind}:${name}`,
+        payload: { zoneId: 'zone', hostnameId: name, hostname: name },
+        next_attempt_at: new Date(0).toISOString(),
+      })),
+    );
+    routes.push(...names.map((name) => ({ id: name, pattern: `${name}/*`, script: ROUTER })));
+  }
+
+  it.each(['DELETE', 'PATCH'])(
+    'stops when Cloudflare fails three times to %s a custom hostname',
+    async (method) => {
+      hostname = unverified;
+      await addDomains(10, {
+        status: 'pending',
+        ...(method === 'DELETE' ? { created_at: eightDaysAgo() } : {}),
+      });
+      answerHostnames(method, () => cfError('Unavailable', 503));
+
+      await run('0 * * * *');
+      expect(hostnameCalls(method)).toBe(3);
+      expect(await env.db.select().from(domains)).toHaveLength(10);
+    },
+  );
+
+  it('counts the cleanup of deleted domains toward its 300 requests', async () => {
+    hostname = unverified;
+    await dueCleanups(50, 'custom-domain-route');
+    await addDomains(200, { status: 'pending' });
+
+    await run('0 * * * *');
+    expect(requests()).toBeLessThanOrEqual(300);
+    expect(routes).toHaveLength(1);
+    expect(hostnameCalls('GET')).toBeGreaterThan(50);
+  });
+
+  it.each<['custom-domain-route' | 'custom-hostname', number]>([
+    ['custom-domain-route', 429],
+    ['custom-domain-route', 503],
+    ['custom-hostname', 429],
+    ['custom-hostname', 503],
+  ])('does nothing more for domains after a cleanup (%s) got a %i', async (kind, code) => {
+    await dueCleanups(20, kind);
+    await addDomains(5, { status: 'pending' });
+    if (kind === 'custom-hostname') {
+      answerHostnames('DELETE', () => cfError('Failed', code));
+    } else {
+      answerRoutes = (method) => (method === 'DELETE' ? cfError('Failed', code) : undefined);
+    }
+
+    await run('0 * * * *');
+    expect(hostnameCalls('GET')).toBe(0);
+    // Five jobs run at once. The others were not started, so the next run can take them.
+    const due = await env.db
+      .select()
+      .from(projectCleanupJobs)
+      .where(lte(projectCleanupJobs.next_attempt_at, new Date().toISOString()));
+    expect(due.length).toBeGreaterThanOrEqual(10);
+  });
+
+  it('does nothing more for domains after the deletion of an expired preview got a 429', async () => {
+    const owner = await createTestUser(env.db, 'preview-owner');
+    const project = await createTestPreviewProject(env.db, owner.id, 'preview-old');
+    await env.db
+      .update(projects)
+      .set({ preview_expires_at: new Date(0).toISOString() })
+      .where(eq(projects.id, project.id));
+    await env.db.insert(domains).values({
+      id: 'dom_preview',
+      project_id: project.id,
+      hostname: HOSTNAME,
+      cf_hostname_id: 'ch-preview',
+      status: 'active',
+    });
+    await addDomains(5, { status: 'pending' });
+    answerHostnames('DELETE', () => cfError('Slow down', 429));
+
+    await run('0 * * * *');
+    expect(hostnameCalls('DELETE')).toBe(1);
+    expect(hostnameCalls('GET')).toBe(0);
+    // The cleanup jobs keep what is left of the preview's domain.
+    const jobs = await env.db.select().from(projectCleanupJobs);
+    expect(jobs.map(({ kind }) => kind)).toEqual(
+      expect.arrayContaining(['custom-domain-route', 'custom-hostname']),
+    );
+  });
+
+  it('ends after five minutes, and the next run goes on from there', async () => {
+    hostname = unverified;
+    await addDomains(20, { status: 'pending' });
+    const now = Date.now.bind(Date);
+    let passed = 0;
+    vi.spyOn(Date, 'now').mockImplementation(() => now() + passed);
+    const read = new Set<string>();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string, init?: RequestInit) => {
+        if (input.includes('/custom_hostnames/') && (init?.method ?? 'GET') === 'GET') {
+          read.add(input);
+        }
+        passed += 30_000;
+        return serveCloudflare(input, init);
+      }),
+    );
+
+    // Each domain takes two requests, so one minute.
+    await run('0 * * * *');
+    expect(read.size).toBe(5);
+    await run('0 * * * *');
+    await run('0 * * * *');
+    await run('0 * * * *');
+    expect(read.size).toBe(20);
+  });
+
   it('keeps an old domain when Cloudflare limits the deletion of its custom hostname', async () => {
     await addDomains(1, { status: 'pending', created_at: eightDaysAgo() });
     hostname = { status: 'pending', ssl: { status: 'initializing', method: 'http', type: 'dv' } };
@@ -1124,6 +1269,29 @@ describe('the hourly run', () => {
     await run('0 * * * *');
     expect(await env.db.select().from(domains)).toEqual([]);
   });
+});
+
+it.each([
+  ['null', null],
+  ['a list', [{ id: 'route-2', pattern: ROUTE, script: ROUTER }]],
+  ['a route without a Worker', { id: 'route-2', pattern: ROUTE }],
+  ['a route without a pattern', { id: 'route-2', script: ROUTER }],
+])('tries again when Cloudflare returns %s for one route', async (_label, result) => {
+  const { add, status, remove } = await liveProject();
+  const { body } = await add();
+  await status(body.id);
+  answerRoutes = (method, id) => (method === 'GET' && id ? cfSuccess(result) : undefined);
+
+  expect((await remove(body.id)).warnings).toHaveLength(1);
+  await makeJobsDue();
+  await run(FAST_CRON);
+  expect(await env.db.select().from(projectCleanupJobs)).toHaveLength(1);
+
+  answerRoutes = undefined;
+  await makeJobsDue();
+  await run(FAST_CRON);
+  expect(routesOfDomain()).toEqual([]);
+  expect(await env.db.select().from(projectCleanupJobs)).toEqual([]);
 });
 
 describe('`void domain status` at a rate limit', () => {
