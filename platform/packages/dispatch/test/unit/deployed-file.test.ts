@@ -613,18 +613,6 @@ describe('a deployment that stores what its files are sent with', () => {
       expect((await get('/api/v12')).headers.get('Cache-Control')).toBe('public, max-age=3600');
     });
 
-    it('sends a stored page without the header rules', async () => {
-      const headerRules = [rule('/*', 'Cache-Control', 'public, max-age=3600')];
-      const pages = [{ pattern: '/pricing', revalidate: 60 }];
-      const answer = () =>
-        new Response('<p>page</p>', { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
-      const old = before({ headerRules, pages }, answer);
-      for (let visit = 0; visit < 2; visit++) {
-        const { headers } = await old.get('/pricing');
-        expect(headers.get('Cache-Control')).toBe(ASK_AGAIN);
-      }
-    });
-
     it('moves a request for a build file to HTTPS', async () => {
       const old = before({ alwaysUseHttps: true });
       const ctx = createMockExecutionContext();

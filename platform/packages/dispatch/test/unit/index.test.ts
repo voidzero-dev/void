@@ -627,6 +627,20 @@ describe('ISR (stale-while-revalidate)', () => {
       expect(workerFetch).toHaveBeenCalledOnce();
     });
 
+    it('sends a stored page of an app from before `filesFirst` without its header rules', async () => {
+      const { filesFirst: _, ...earlier } = routing;
+      const { env, workerFetch } = createEnv({
+        routing: earlier,
+        workerFetchImpl: async () =>
+          new Response('<html>rendered</html>', { headers: { 'Content-Type': 'text/html' } }),
+      });
+      for (const state of ['MISS', 'HIT']) {
+        const { headers } = await visit(env, 'ada');
+        expect([headers.get('x-isr-cache'), headers.get('X-Rule')]).toEqual([state, null]);
+      }
+      expect(workerFetch).toHaveBeenCalledOnce();
+    });
+
     it('stores nothing when the app says that the page was replaced', async () => {
       const { env, workerFetch } = createEnv({
         routing: { ...routing, pageMiddleware: [['/page']] },
