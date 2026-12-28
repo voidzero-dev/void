@@ -52,7 +52,7 @@ import { writeFileIfChanged } from './codegen/write-if-changed.ts';
 import { getDatabaseAuthDateType, getDatabaseDialect, readConfig } from './config.ts';
 import type { VoidConfig } from './config.ts';
 import { scanDurableObjectModules } from './durable/scan.ts';
-import { collectPages, collectRevalidate, hasRevalidate, isEdgeCachedPage } from './isr-config.ts';
+import { collectPages, collectRevalidate, hasRevalidate } from './isr-config.ts';
 import { computePagesBuildId, endPagesBuild } from './pages/build-id-source.ts';
 import type { VoidMdPlugin } from './pages/islands-plugin.ts';
 import { buildIdExcludes, clientBuildInputs, sortedEntries } from './pages/plugin.ts';
@@ -421,9 +421,6 @@ export function routingPlugin(
     explicitPrerenderPaths: options.prerenderPaths,
     bindingNames: options.bindingNames,
     csp: options.csp || undefined,
-    isEdgeCachedPage: options.target
-      ? undefined
-      : (page) => isEdgeCachedPage(page, options.routing),
   };
 
   // Vite's default until `configResolved` reads the real value; null when `publicDir: false`.

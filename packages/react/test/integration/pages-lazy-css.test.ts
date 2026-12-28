@@ -215,6 +215,63 @@ export default function SecondPage() {
 }
 `,
     ...defaultLazyFiles('shared', GLOB_NESTED),
+    // React renders a lazy element where a component can't go.
+    'pages/element.tsx': `import { lazy } from 'react';
+
+const files = import.meta.glob('../src/glob/*.tsx');
+const element = lazy(async () => {
+  const { default: Lazy } = await files['../src/glob/Lazy.tsx']();
+  return { default: <Lazy /> };
+});
+
+export default function ElementPage() {
+  return <main>{element}</main>;
+}
+`,
+    // `First` renders before the fallback has loaded, so React discards the fallback. The deferred
+    // data keeps the render open.
+    'pages/discarded.tsx': `import { lazy, Suspense, use } from 'react';
+
+const files = import.meta.glob('../src/glob/*.tsx');
+const First = lazy(files['../src/glob/Nested.tsx']);
+const Fallback = lazy(async () => {
+  const module = await files['../src/glob/Lazy.tsx']();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  return module;
+});
+
+function Later({ later }) {
+  return <p>{use(later)}</p>;
+}
+
+export default function DiscardedPage({ later }) {
+  return (
+    <main>
+      <Suspense fallback={<Fallback />}><First /></Suspense>
+      <Suspense fallback={<p>loading</p>}><Later later={later} /></Suspense>
+    </main>
+  );
+}
+`,
+    'pages/discarded.server.ts': `import { defineHandler, defer } from 'void';
+
+export const revalidate = 60;
+export const loader = defineHandler(() => ({
+  later: defer(() => new Promise((resolve) => setTimeout(resolve, 20_000, 'later'))),
+}));
+`,
+    'pages/blog/[slug].tsx': `import { lazy, Suspense } from 'react';
+
+const Never = lazy(() => new Promise((resolve) => setTimeout(resolve, 20_000)));
+
+export default function BlogPage() {
+  return <main><Suspense fallback={<p>loading</p>}><Never /></Suspense></main>;
+}
+`,
+    'void.config.ts': `export default {
+  routing: { revalidate: { '/blog/private': 0, '/blog/*': 60 } },
+};
+`,
     'src/IdProbe.tsx': `import { useEffect, useId, useState } from 'react';
 
 export function IdProbe() {
@@ -237,14 +294,6 @@ export function IdProbe() {
   }
 }
 `,
-    'pages/slow.tsx': lazyPage(`const Lazy = lazy(async () => {
-  await new Promise((resolve) => setTimeout(resolve, 1500));
-  return await import('../src/Slow.tsx');
-});`),
-    'src/Slow.tsx': `export default function Slow() {
-  return <p>slow content</p>;
-}
-`,
     'src/Unused.tsx': `import './unused.css';
 
 export default function Unused() {
@@ -254,7 +303,6 @@ export default function Unused() {
   },
   rendersLazy: true,
   nested: true,
-  slow: '/slow',
   routes: [
     {
       path: '/lazy',
@@ -262,13 +310,15 @@ export default function Unused() {
       css: ['.workspace-marker'],
     },
     { path: '/eager' },
-    { path: '/glob' },
-    { path: '/retry' },
-    { path: '/computed' },
-    { path: '/several' },
-    { path: '/first' },
-    { path: '/second' },
+    { path: '/glob', laterRequests: true },
+    { path: '/retry', laterRequests: true },
+    { path: '/computed', laterRequests: true },
+    { path: '/several', laterRequests: true },
+    { path: '/first', laterRequests: true },
+    { path: '/second', laterRequests: true },
+    { path: '/element', laterRequests: true },
   ],
+  sentEarly: ['/discarded', '/blog/private', '/blog/public'],
   changed: {
     file: 'src/glob/Lazy.tsx',
     contents: defaultLazyFiles('glob', GLOB_NESTED, 'changed content')['src/glob/Lazy.tsx'],

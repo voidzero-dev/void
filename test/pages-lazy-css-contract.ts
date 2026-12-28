@@ -1,11 +1,8 @@
-import { once } from 'node:events';
 import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
-import { connect } from 'node:net';
 import { basename, dirname, join } from 'node:path';
-import { setTimeout } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import type { Page } from 'playwright';
-import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { afterAll, assert, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { collectBrowserDiagnostics } from './browser-helpers.ts';
 import { execFileAsync } from './child-process.ts';
 import {
@@ -23,9 +20,7 @@ const { createTestApp } = (await import(
 )) as {
   createTestApp: (options: {
     root: string;
-  }) => Promise<
-    AsyncDisposable & { url: URL; fetch: (request: string | Request) => Promise<Response> }
-  >;
+  }) => Promise<AsyncDisposable & { url: URL; fetch: (path: string) => Promise<Response> }>;
 };
 
 const shared = {
@@ -52,10 +47,10 @@ export type PagesLazyCssFixture = {
   rendersLazy: boolean;
   nested: boolean;
   /**
-   * A page whose lazy component waits over a second before its `import()`, then renders
-   * `slow content`.
+   * Pages whose head is sent although a lazy component hasn't loaded, such as one whose function
+   * never finishes.
    */
-  slow?: string;
+  sentEarly?: ReadonlyArray<string>;
   /** The pages that render the lazy components, each with its own. Defaults to `/lazy` alone. */
   routes?: ReadonlyArray<PagesLazyCssRoute>;
   /**
@@ -74,14 +69,23 @@ export type PagesLazyCssFixture = {
 
 export type PagesLazyCssRoute = {
   path: string;
+  /**
+   * Checks later requests only. React sends the head of the first one without waiting for a
+   * component whose module the build can't name.
+   */
+  laterRequests?: boolean;
   /** More markup the page renders on the server. */
   html?: ReadonlyArray<string>;
   /** More selectors whose CSS the page links. */
   css?: ReadonlyArray<string>;
 };
 
-/** Marks the server-only recording, which the client build must not carry. */
-const RECORDING_MARKER = 'void.pageRenderImports';
+/** Markers of the server-only recording, which the client build must not carry. */
+const RECORDING_MARKERS = [
+  'void.pageRenderModules',
+  'void.pageImportedModules',
+  'void.pageLazyFactory',
+];
 
 async function clientScripts(directory: string): Promise<Array<string>> {
   return await Promise.all(
@@ -134,23 +138,13 @@ async function eachLazyRequest(
 ) {
   for (const route of fixture.routes ?? [{ path: '/lazy' }]) {
     const concurrent = await Promise.all([fetchPage(route.path), fetchPage(route.path)]);
-    for (const html of concurrent) {
-      await check(html, route);
+    if (!route.laterRequests) {
+      for (const html of concurrent) {
+        await check(html, route);
+      }
     }
     await check(await fetchPage(route.path), route);
   }
-}
-
-/**
- * Requests a page and closes the connection before it is sent, as a visitor who leaves does. An
- * aborted `fetch()` leaves the connection between the test app and the Worker open.
- */
-async function leaveEarly(url: URL): Promise<void> {
-  const socket = connect(Number(url.port), url.hostname);
-  await once(socket, 'connect');
-  socket.write(`GET ${url.pathname} HTTP/1.1\r\nHost: ${url.host}\r\nAccept: text/html\r\n\r\n`);
-  await setTimeout(300);
-  socket.resetAndDestroy();
 }
 
 function headOf(html: string): string {
@@ -231,24 +225,32 @@ export default { plugins: [voidPlugin(), ${fixture.plugin.name}()] };
       );
     });
 
-    const { slow } = fixture;
-    if (slow) {
-      it('keeps loading a component after its visitor leaves', async () => {
-        await using app = await createTestApp({ root });
-        // The Worker has to be running, or the visitor leaves before the page starts to render.
-        await (await app.fetch('/')).text();
-        const url = new URL(slow, app.url);
-        await leaveEarly(url);
-        const next = await app.fetch(new Request(url, { signal: AbortSignal.timeout(10_000) }));
-        expect(await next.text()).toContain('slow content');
+    it.each(fixture.sentEarly ?? [])('sends the head of %s without waiting', async (path) => {
+      await using app = await createTestApp({ root });
+      // Compression would hold the head back until more of the page follows.
+      const response = await fetch(new URL(path, app.url), {
+        headers: { 'Accept-Encoding': 'identity' },
+        signal: AbortSignal.timeout(10_000),
       });
-    }
+      const body = response.body?.pipeThrough(new TextDecoderStream());
+      assert(body, 'the page has a body');
+      const reader = body.getReader();
+      let html = '';
+      while (!html.includes('</head>')) {
+        const { done, value } = await reader.read();
+        expect(done).toBe(false);
+        html += value;
+      }
+      await reader.cancel();
+    });
 
     it('keeps the recording out of the client build', async () => {
       const scripts = await clientScripts(join(root, 'dist/client'));
       expect(scripts.length).toBeGreaterThan(0);
       for (const script of scripts) {
-        expect(script).not.toContain(RECORDING_MARKER);
+        for (const marker of RECORDING_MARKERS) {
+          expect(script).not.toContain(marker);
+        }
       }
     });
 

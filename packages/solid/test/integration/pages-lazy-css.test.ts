@@ -136,14 +136,27 @@ export default function Nested() {
   return <p class="nested-marker">nested content</p>;
 }
 `,
-    'pages/slow.tsx': lazyPage(`const Lazy = lazy(async () => {
-  await new Promise((resolve) => setTimeout(resolve, 1500));
-  return await import('../src/Slow.tsx');
-});`),
-    'src/Slow.tsx': `export default function Slow() {
-  return <p>slow content</p>;
-}
-`,
+    // The page starts to load the component before any request renders it.
+    'pages/preloaded.tsx': lazyPage(`const files = import.meta.glob('../src/glob/*.tsx');
+const Lazy = lazy(files['../src/glob/Lazy.tsx']);
+void Lazy.preload();`),
+    // The first run imports a module and then fails. The second one loads another module.
+    'pages/replaced.tsx': lazyPage(`let runs = 0;
+const Lazy = lazy(async () => {
+  if (runs++ === 0) {
+    await import('../src/Unused.tsx');
+    throw new Error('first run');
+  }
+  return await import('../src/glob/Lazy.tsx');
+});
+await Lazy.preload().catch(() => {});`),
+    // Each function returns what another lazy component preloads, which never renders itself.
+    'pages/inner.tsx': lazyPage(`const Inner = lazy(() => import('../src/glob/Lazy.tsx'));
+const Lazy = lazy(() => Inner.preload());`),
+    'pages/inner-loaded.tsx': lazyPage(`const files = import.meta.glob('../src/glob/*.tsx');
+const Inner = lazy(files['../src/glob/Lazy.tsx']);
+await Inner.preload();
+const Lazy = lazy(() => Inner.preload());`),
     'src/Unused.tsx': `import './unused.css';
 
 export default function Unused() {
@@ -153,8 +166,16 @@ export default function Unused() {
   },
   rendersLazy: true,
   nested: true,
-  slow: '/slow',
-  routes: [{ path: '/lazy' }, { path: '/glob' }, { path: '/retry' }, { path: '/computed' }],
+  routes: [
+    { path: '/lazy' },
+    { path: '/glob', laterRequests: true },
+    { path: '/retry', laterRequests: true },
+    { path: '/computed', laterRequests: true },
+    { path: '/preloaded', laterRequests: true },
+    { path: '/replaced', laterRequests: true },
+    { path: '/inner', laterRequests: true },
+    { path: '/inner-loaded', laterRequests: true },
+  ],
   changed: { file: 'src/glob/Lazy.tsx', contents: globLazy('changed', 'changed content') },
   // The server wraps each lazy component and the client doesn't, so hydration keys must still match.
   async hydrated(page) {

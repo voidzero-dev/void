@@ -284,18 +284,19 @@ export type LazyRenderPluginOptions = Readonly<{
   /** The framework module whose `lazy` the app imports, such as `react`. */
   source: string;
   /**
-   * The module that exports the adapter's server `recordLazy(lazy, factory)`, which returns the
-   * component `lazy(factory)` would.
+   * The module that exports the adapter's server `recordLazy(lazy, factory, modules?)`, which
+   * returns the component `lazy(factory)` would.
    */
   recordFrom: string;
 }>;
 
 /**
  * @internal For adapters whose framework keeps a lazy component after its first load, so later
- * renders never call `import()` again. Turns each `lazy(factory)` in the server environment into
- * `recordLazy(lazy, factory)`, which keeps the modules the factory imports as it runs and notes
- * them on every render of the component. Client builds and `lazy` from any other module stay as
- * they are.
+ * renders never call `import()` again. Turns each `lazy(() => import('./Chart'))` in the server
+ * environment into `recordLazy(lazy, () => import('./Chart'), ['src/Chart.tsx'])`, so that every
+ * render of the component notes `src/Chart.tsx`. Any other factory gets no list, and `recordLazy()`
+ * notes what the factory imported when it ran. Client builds and `lazy` from any other module stay
+ * as they are.
  */
 export function createLazyRenderPlugin(options: LazyRenderPluginOptions): Plugin {
   let root = '';
@@ -329,14 +330,31 @@ export function createLazyRenderPlugin(options: LazyRenderPluginOptions): Plugin
         lazyCalls(program.body, bindings, calls);
         const output = new MagicString(code);
         for (const call of calls) {
+          const factory = (call.arguments as Array<AstNode> | undefined)?.[0];
+          if (
+            factory?.start === undefined ||
+            factory.end === undefined ||
+            call.start === undefined
+          ) {
+            continue;
+          }
+          const { start: factoryStart, end: factoryEnd } = factory;
+          const imports = parsed.module.dynamicImports.filter(
+            ({ start, end }) => start >= factoryStart && end <= factoryEnd,
+          );
           const callee = call.callee as AstNode;
-          const factory = (call.arguments as Array<AstNode>)[0];
-          if (factory) {
-            output.overwrite(
-              call.start as number,
-              factory.start as number,
-              `${RECORD_LAZY}(${code.slice(callee.start, callee.end)}, `,
-            );
+          output.overwrite(
+            call.start,
+            factoryStart,
+            `${RECORD_LAZY}(${code.slice(callee.start, callee.end)}, `,
+          );
+          // Only a factory with one import() says in its source which module it loads.
+          const module =
+            imports.length === 1
+              ? await importedAppModule(this, code, imports[0], id, root)
+              : undefined;
+          if (module !== undefined) {
+            output.overwrite(factoryEnd, call.end as number, `, ${JSON.stringify([module])})`);
           }
         }
         if (!output.hasChanged()) {

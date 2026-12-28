@@ -144,6 +144,11 @@ export async function renderReactPage({
   let shellError: { error: unknown } | undefined;
   let shellSent = false;
   const deferredAbort = pageObj.deferredKeys ? new AbortController() : undefined;
+  // A lazy component in a boundary that fails never renders, so the head stops waiting for it.
+  let failRender: (() => void) | undefined;
+  const renderFailed = new Promise<void>((resolve) => {
+    failRender = resolve;
+  });
   const appStream = await renderToReadableStream(element, {
     // React outlines finished boundaries once the flushed HTML passes this size and reveals
     // them with $RC after a paint plus ~300ms. By default keep them inline, so only boundaries
@@ -152,6 +157,7 @@ export async function renderReactPage({
     nonce: reactNonceOption(assetTags.nonce),
     signal: deferredAbort?.signal,
     onError(error) {
+      failRender?.();
       if (error === DEFERRED_SHELL_CANCEL_REASON) {
         return DEFERRED_SHELL_DIGEST;
       }
@@ -170,9 +176,8 @@ export async function renderReactPage({
   // Lazy components the shell reached finish loading and render before the head is sent, along
   // with the lazy components they render in turn. Their markup then goes out with the shell and
   // their CSS goes in the head. This comes before the abort below, which would end their
-  // boundaries too. React drops some lazy components without rendering them, such as one in a
-  // fallback whose boundary finished first, so the wait also ends once React is done.
-  const renderedCss = (await assetTags.renderedCss?.(appStream.allReady)) ?? '';
+  // boundaries too.
+  const renderedCss = (await assetTags.renderedCss?.(renderFailed)) ?? '';
   // Void streams deferred values separately. Let React finish its fallback
   // boundaries with an identifiable digest instead of truncating its stream.
   deferredAbort?.abort(DEFERRED_SHELL_CANCEL_REASON);

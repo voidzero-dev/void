@@ -3,7 +3,7 @@ import { parseSync } from 'vite';
 import { describe, expect, it } from 'vite-plus/test';
 import type { PageDefinition, PageScanResult } from '../../src/pages/types.ts';
 import { compileRouteTable } from '../../src/router/compile.ts';
-import type { CompileOptions, PagesCompileOptions } from '../../src/router/compile.ts';
+import type { PagesCompileOptions } from '../../src/router/compile.ts';
 import type { ScanResult } from '../../src/router/scan.ts';
 
 const testOptions = {
@@ -40,7 +40,7 @@ describe('Pages metadata wiring', () => {
     renderMode: 'server',
     shouldPrerender: false,
   };
-  const compile = (options: CompileOptions = testOptions) =>
+  const compile = (options = testOptions) =>
     compileRouteTable(
       makeScan({ pages: [page], layouts: [], namedLayouts: [] }),
       '/routes',
@@ -134,17 +134,6 @@ describe('Pages metadata wiring', () => {
     const prod = compile({ ...testOptions, dev: false });
     expect(prod).toContain('renderOptions: {"renderMode":"server"} }');
     expect(prod).not.toContain('"renderMode":"server","dev"');
-  });
-  it('marks the pages the edge cache keeps, in builds only', () => {
-    const isEdgeCachedPage = () => true;
-    expect(compile({ ...testOptions, dev: false, isEdgeCachedPage })).toContain(
-      'renderOptions: {"renderMode":"server","edgeCached":true} }',
-    );
-    // Middleware can turn `csp` off for a page, which the edge cache then keeps.
-    expect(compile({ ...testOptions, dev: false, csp: true, isEdgeCachedPage })).toContain(
-      '"edgeCached":true',
-    );
-    expect(compile({ ...testOptions, isEdgeCachedPage })).not.toContain('edgeCached');
   });
   it('emits HTTP error recovery for pages without configuration or named actions', () => {
     const code = compileRouteTable(
