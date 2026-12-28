@@ -184,20 +184,22 @@ A token does one of two things, which `void project token list` shows in the
 | No option    | `deploy`  | Call the endpoints used by `void deploy`. It can't set secrets, delete the project, or reach other projects             |
 | `--secrets`  | `secrets` | Set this project's secrets with `void secret put` and `void secret sync`. It can't read, list or delete them, or deploy |
 
-Pass `--project <name>` outside a linked project. Expiry is bounded to 1–90
-days. Create and renew display the token once. A renewed token can do the same
-as the old one. Replace the stored token immediately after renewal, because the
-old one stops working at once. Tokens also stop working when the project is
-deleted or gets another owner, and while the owner is suspended. Turning off a
-login method doesn't revoke them.
+Pass `--project <name>` outside a linked project. A token lasts 30 days unless
+you pass `--expires-in` with 1 to 90 days. That applies to `renew` too, whatever
+the old token's lifetime was. Create and renew display the token once. A renewed
+token can do the same as the old one. Replace the stored token immediately after
+renewal, because the old one stops working at once. Tokens also stop working
+when the project is deleted or gets another owner, and while the owner is
+suspended. Turning off a login method doesn't revoke them.
 
 `--secrets` needs a platform that supports it. On an older platform the command
 fails without creating a token, and names the command that upgrades it. After a
 rollback to such a platform, these tokens stop working, and you can't list,
 renew or revoke them until you upgrade again.
 
-An older CLI doesn't list these tokens, and it can't renew them. It says to
-update Void, and the token keeps working. It can revoke one by its ID. See
+An older CLI leaves these tokens out of its list without saying so. If you renew
+one with it, the command fails and says to update Void, and the token keeps
+working. An older CLI can revoke one by its ID. See
 [Set secrets from CI](/guide/platform/installation/first-deployment#set-secrets-from-ci).
 
 Store the printed `VOID_TOKEN` and `VOID_API_URL` in the CI secret manager. The

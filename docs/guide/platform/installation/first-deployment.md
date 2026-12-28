@@ -143,8 +143,8 @@ sign-in use, such as `DATABASE_URL` and `BETTER_AUTH_SECRET`, so they can take
 over the app's data and accounts. Store the token like a production password.
 
 It lasts 90 days at most, so renew it before then with
-`void project token renew <id>` and store the new one. If it leaks, run
-`void project token revoke <id>` and set the secrets again.
+`void project token renew <id> --expires-in 90` and store the new one. If it
+leaks, run `void project token revoke <id>` and set the secrets again.
 
 When the token has expired or been revoked, the job fails and the app keeps the
 secrets it has. While a deployment or rollback runs, the job fails with a
