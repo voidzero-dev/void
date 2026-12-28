@@ -61,7 +61,7 @@ See which projects use a feature before you turn it off:
 void platform feature images off --plan
 ```
 
-`Used by` lists the projects whose live version uses the feature. For custom domains, it lists the projects that have one, also before their first deploy. For security audits, it lists the projects that the scan mode covers and those with a scan that hasn't finished. Void doesn't know which projects search the web.
+`Used by` lists the projects whose live version uses the feature. For custom domains, it lists the projects that have one, including projects that were never deployed. For security audits, it lists the projects that the scan mode covers and those with a scan that hasn't finished. Void doesn't know which projects search the web.
 
 Turning a feature off deletes nothing. When it applies depends on the feature:
 
@@ -71,7 +71,7 @@ Turning a feature off deletes nothing. When it applies depends on the feature:
 | At the next deploy or rollback that uses it | `ai-search`, `vectorize`, `media`, `analytics-engine`, `pipelines`, `artifacts`, `dynamic-workers` |
 | To new domains only                         | `custom-domains`                                                                                   |
 
-With `ai` off, `web-search` doesn't work either, and an app that uses AI can't be deployed or rolled back to. AI Search can still use a gateway.
+With `ai` off, `web-search` doesn't work either. You also can't deploy an app that uses AI, or roll back to a version that does. AI Search can still use a gateway.
 
 With `sandbox` off, no new sandbox starts. Running sandboxes continue, and snapshots stay.
 
@@ -85,7 +85,7 @@ With `custom-domains` off, existing domains keep working, and projects can still
 
 `void platform upgrade`, `repair` and `rollback` keep every feature as it is. While one of them runs, features can't change.
 
-- **Upgrade with a current CLI.** A CLI from before `void platform feature` turns Sandboxes on again when it upgrades a platform.
+- **Upgrade with a current CLI.** A CLI from before `void platform feature` turns Sandboxes on again when it upgrades a platform. With security audits off, uninstalling with CLI 1.21.1 leaves the scanner in the Cloudflare account. The current CLI removes it.
 - **Roll back to a version that lacks a feature.** The rollback stops and says which feature to turn off first. `void platform rollback --plan` does too.
 - **Don't roll platform Workers back in the Cloudflare dashboard.** A version from before this setting uses the features it was deployed with. Use `void platform rollback`.
 
