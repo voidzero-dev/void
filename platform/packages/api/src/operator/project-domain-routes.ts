@@ -42,16 +42,20 @@ const hostnameParam = (context: Context<ApiEnv, '/project-domains/:hostname/*'>)
   context.req.param('hostname').trim().toLowerCase();
 
 /** The `state` that the administrator confirmed. The change compares each field with its own. */
-export function expectedDomainState(body: Record<string, unknown>): ProjectDomainState | null {
-  if (typeof body.expected !== 'object') {
+export function expectedDomainState(body: Record<string, unknown>): ProjectDomainState {
+  if (typeof body.expected !== 'object' || !body.expected) {
     throw new OperatorError(
       400,
       'expected must be the state from the response to the same request with dryRun.',
       'invalid_argument',
     );
   }
-  return body.expected as ProjectDomainState | null;
+  return body.expected as ProjectDomainState;
 }
+
+/** The plan of a removal has no `state` if no project has the domain. */
+export const expectedRemovalState = (body: Record<string, unknown>): ProjectDomainState | null =>
+  body.expected === null ? null : expectedDomainState(body);
 
 /** The caller's HTTPS check, or null without one. */
 export function projectDomainCheckResponses(
@@ -91,9 +95,6 @@ projectDomainOperatorRoutes.post('/projects/:id/domain', async (context) => {
   const body = await readBody(context);
   const plan = dryRun(body);
   const expected = plan ? null : expectedDomainState(body);
-  if (!plan && !expected) {
-    throw new OperatorError(400, 'expected must not be null.', 'invalid_argument');
-  }
   const result = await addProjectDomain(context.env, context.get('db'), {
     project: context.req.param('id'),
     hostname: hostnameField(body),
@@ -139,7 +140,7 @@ projectDomainOperatorRoutes.post('/project-domains/:hostname/remove', async (con
       context.env,
       context.get('db'),
       hostname,
-      expectedDomainState(body),
+      expectedRemovalState(body),
       context.get('user').id,
     ),
   );
