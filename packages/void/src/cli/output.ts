@@ -135,7 +135,7 @@ let activeSpinner: SpinnerResult | undefined;
  * Print persistent output while a spinner may be drawing on the current line. The spinner is
  * cleared first and redrawn below the output, so neither overwrites the other.
  */
-function printAboveSpinner(print: () => void): void {
+export function printAboveSpinner(print: () => void): void {
   const current = activeSpinner;
   if (!current) {
     print();

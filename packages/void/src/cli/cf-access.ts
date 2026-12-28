@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { cfAccessHeaders } from '../shared/cf-access.ts';
 import { readKeyringPassword, writeKeyringPassword } from './keyring.ts';
 import { Buffer } from './node-buffer.ts';
+import { printAboveSpinner } from './output.ts';
 import { normalizePlatformApiUrl, platformCredentialAccount } from './platform-registry.ts';
 
 const ACCESS_KEYRING_SERVICE = 'dev.void.cli.access';
@@ -118,16 +119,14 @@ export function ensurePlatformAccessToken(
         `platform: Cloudflare Access rejected the cached credential for ${origin}. Re-run this command in an interactive terminal to renew it.`,
       );
     }
-    console.error(`Renew Cloudflare Access authentication for ${origin}.`);
-    runCloudflaredLogin(origin);
+    runCloudflaredLogin(origin, `Renew Cloudflare Access authentication for ${origin}.`);
   }
   let token = runCloudflared(['access', 'token', `-app=${origin}`]);
   if (token && rejectedTokens.has(token)) {
     token = null;
   }
   if ((!token || !usableToken(token)) && canSignIn()) {
-    console.error(`Authenticate to Cloudflare Access for ${origin}.`);
-    runCloudflaredLogin(origin);
+    runCloudflaredLogin(origin, `Authenticate to Cloudflare Access for ${origin}.`);
     token = runCloudflared(['access', 'token', `-app=${origin}`]);
   }
   if (!token || !usableToken(token)) {
@@ -159,11 +158,17 @@ function canSignIn(): boolean {
   return signInOutput() !== undefined;
 }
 
-/** Sign in through the browser. `--quiet` keeps the JWT off the terminal. */
-function runCloudflaredLogin(origin: string): void {
-  runCloudflared(['access', 'login', '--quiet', origin], {
-    output: signInOutput(),
-    timeoutMs: 120_000,
+/**
+ * Sign in through the browser. `--quiet` keeps the JWT off the terminal. A running spinner reads
+ * the keyboard, so it is paused: otherwise Ctrl+C would not reach `cloudflared`.
+ */
+function runCloudflaredLogin(origin: string, message: string): void {
+  printAboveSpinner(() => {
+    console.error(message);
+    runCloudflared(['access', 'login', '--quiet', origin], {
+      output: signInOutput(),
+      timeoutMs: 120_000,
+    });
   });
 }
 

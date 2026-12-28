@@ -399,6 +399,8 @@ void platform discover --account <account-id> --installation <id-or-name>
 
 Discovery restores local installation records after verifying the resources belong to your platform. It also works for interrupted or disabled installations. If infrastructure is missing, run `void platform repair [id]` after discovery. If ownership cannot be verified, the command stops without changing resources.
 
+If Cloudflare Access protects the API, `discover` uses the Access sign-in saved on this machine. If there is none, or it expired, `discover` opens the browser through `cloudflared`. Without a terminal, set `VOID_ACCESS_ORIGIN` to the API URL, and set `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` to an Access service token that the Access application allows.
+
 After discovery, set `VOID_PLATFORM_DATABASE_URL` for migrations and administrator commands. An upgrade that preserves all deployed Workers can use their existing secrets. If you need to recreate a missing Worker, restore its original credentials from your secret manager:
 
 | Missing Worker | Credentials to restore                                                                                                                                                                          |
