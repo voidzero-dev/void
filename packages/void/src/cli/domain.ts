@@ -122,7 +122,10 @@ async function domainRemove(
   hostname: string,
 ): Promise<void> {
   const domain = await findProjectDomain(client, projectId, hostname);
-  await client.removeDomain(projectId, domain.id);
+  const { warnings } = await client.removeDomain(projectId, domain.id);
+  for (const warning of warnings ?? []) {
+    log.warn(warning);
+  }
   printSuccess(`Domain ${hostname} removed.`);
 }
 
@@ -235,6 +238,7 @@ async function domainStatus(
   const rollupLines = [
     `Hostname: ${status.hostname}`,
     `Status:   ${rollup.state} — ${rollup.diagnostic}`,
+    ...(status.certificate_errors ?? []).map((error) => `Certificate error: ${error}`),
   ];
 
   if (verbose) {

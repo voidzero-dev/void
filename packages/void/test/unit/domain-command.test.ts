@@ -4,6 +4,7 @@ import { computeRollup, runDomainCommand } from '../../src/cli/domain.ts';
 
 const mockLogSuccess = vi.fn<(...args: Array<unknown>) => void>();
 const mockLogInfo = vi.fn<(...args: Array<unknown>) => void>();
+const mockLogWarn = vi.fn<(...args: Array<unknown>) => void>();
 const mockNote = vi.fn<(...args: Array<unknown>) => void>();
 const mockGetToken = vi.fn<typeof import('../../src/cli/auth.ts').getToken>();
 const mockReadProjectConfig = vi.fn<(root: string) => { projectId: string; slug: string } | null>();
@@ -36,6 +37,7 @@ vi.mock('@voidzero-dev/vite-plus-prompts', () => ({
   log: {
     success: (...args: Parameters<typeof mockLogSuccess>) => mockLogSuccess(...args),
     info: (...args: Parameters<typeof mockLogInfo>) => mockLogInfo(...args),
+    warn: (...args: Parameters<typeof mockLogWarn>) => mockLogWarn(...args),
   },
   note: (...args: Parameters<typeof mockNote>) => mockNote(...args),
 }));
@@ -76,6 +78,7 @@ const root = '/project';
 beforeEach(() => {
   mockLogSuccess.mockReset();
   mockLogInfo.mockReset();
+  mockLogWarn.mockReset();
   mockNote.mockReset();
 
   mockGetToken.mockReset();
@@ -223,6 +226,39 @@ describe('domainStatus rollup', () => {
     expect(statusNote).toContain('Status:   error — Verification failed: DNS validation timed out');
     // Only the first error surfaces in the rollup line.
     expect(statusNote).not.toContain('second error');
+  });
+
+  it('shows a certificate error of a live domain without calling the verification failed', async () => {
+    setupDomain();
+    mockGetDomainStatus.mockResolvedValue({
+      id: 'dom_1',
+      project_id: 'proj_default',
+      hostname: 'foo.example.com',
+      cf_hostname_id: 'cf_1',
+      status: 'active',
+      created_at: 'now',
+      ssl_status: 'pending_validation',
+      cf_status: 'active',
+      certificate_errors: ['SERVFAIL looking up CAA for foo.example.com'],
+    });
+
+    await runDomainCommand(root, { subcommand: 'status', hostname: 'foo.example.com' });
+
+    const statusNote = mockNote.mock.calls[0][0] as string;
+    expect(statusNote).toContain('Status:   issuing_cert — ');
+    expect(statusNote).toContain('Certificate error: SERVFAIL looking up CAA for foo.example.com');
+    expect(statusNote).not.toContain('Verification failed');
+  });
+
+  it('prints what the platform could not delete with the domain', async () => {
+    setupDomain();
+    const warning =
+      'The domain was deleted, but not its Workers route. The platform tries again within an hour.';
+    mockRemoveDomain.mockResolvedValue({ ok: true, warnings: [warning] });
+
+    await runDomainCommand(root, { subcommand: 'delete', hostname: 'foo.example.com' });
+
+    expect(mockLogWarn).toHaveBeenCalledWith(warning);
   });
 });
 
