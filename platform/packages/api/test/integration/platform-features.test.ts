@@ -677,8 +677,8 @@ it('only reads from Cloudflare for a dry run of every feature route', async () =
       ? PLATFORM_SWITCH_FEATURES.map((name) => path.replace(':name', platformFeatureSlug(name)))
       : [path],
   );
-  expect(paths).toHaveLength(2 * PLATFORM_SWITCH_FEATURES.length);
   const writes: Array<string> = [];
+  const answers: Array<unknown> = [];
   answerCloudflare = (path, method) => {
     // Deleting a route that doesn't exist is how Void checks for the permission.
     if (method === 'DELETE' && path.includes('/workers/routes/')) {
@@ -699,12 +699,17 @@ it('only reads from Cloudflare for a dry run of every feature route', async () =
         const response = path.startsWith('/admin')
           ? await fetchAdmin(path, { state, dryRun: true })
           : await fetchApi(path, operatorToken, { state, dryRun: true });
-        expect(await response.json(), `${path} ${state}`).toMatchObject({ dryRun: true });
+        answers.push(await response.json());
       }
     }
     expect(await savedCapabilities()).toEqual(before);
   }
   expect(writes).toEqual([]);
+  // Each feature, turned on and off while it is on and off, through both APIs.
+  expect(answers).toHaveLength(8 * PLATFORM_SWITCH_FEATURES.length);
+  for (const answer of answers) {
+    expect(answer).toMatchObject({ dryRun: true });
+  }
 });
 
 it('publishes security audits that are already on, and has no work left for them', async () => {
