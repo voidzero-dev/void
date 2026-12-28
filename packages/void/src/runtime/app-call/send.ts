@@ -11,10 +11,10 @@ import {
   isWebSocketUpgrade,
   setAppCallPersonHeaders,
 } from '@void/edge/app-call';
-import type { AppCallErrorCode, AppCallPerson } from '@void/edge/app-call';
+import type { AppCallErrorCode } from '@void/edge/app-call';
 import { stripAtVoidEdge } from '@void/edge/void-header-strip';
 import type { AppName } from '../../app-names.ts';
-import { DEV_ACCESS_EMAIL } from '../auth/dispatch-access.ts';
+import { devPerson } from '../auth/dispatch-access.ts';
 import { readRuntimeEnv } from '../env/current.ts';
 import { onWorkerd, waitUntil } from '../request-local.ts';
 import { readAppCallScope } from './state.ts';
@@ -60,12 +60,6 @@ type AppCallFetcher = { fetch(request: Request): Promise<Response> };
 
 function readDevTargets(): DevAppCallTargets | undefined {
   return (globalThis as { [DEV_APP_CALLS]?: DevAppCallTargets })[DEV_APP_CALLS];
-}
-
-/** `VOID_DEV_ACCESS_EMAIL`, who a call from `void dev` is for when the app verified nobody. */
-function devPerson(): AppCallPerson | null {
-  const email = (globalThis as { [DEV_ACCESS_EMAIL]?: unknown })[DEV_ACCESS_EMAIL];
-  return typeof email === 'string' ? { email, name: null, sub: null } : null;
 }
 
 /**
