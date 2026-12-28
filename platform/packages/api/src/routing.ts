@@ -4,7 +4,7 @@ import { eq, sql as drizzleSql } from 'drizzle-orm';
 import type { AppCallRouting } from './app-calls.ts';
 import { readProjectBrowserRateOverride, writeProjectBrowserRateOverride } from './browser-rate.ts';
 import { getDomainsByProjectIds, getProject } from './db.ts';
-import type { Db, DbOrTx, ProjectOwnDomain } from './db.ts';
+import type { Db, DbOrTx, AssignedProjectDomain } from './db.ts';
 import type { ApiEnv } from './env.ts';
 import { resolvePlanLimits } from './plans.ts';
 import { computeDispatchLimits } from './routing-limits.ts';
@@ -466,20 +466,20 @@ export async function setProjectsRoutingSuspension(
   }
 }
 
-/** Where a deployment with `routing.subdomains` answers its names. */
-export function namesRouteFields(
-  names: boolean,
-  ownDomain: ProjectOwnDomain | null,
-): Pick<RoutingEntry, 'subdomains' | 'ownDomain'> {
-  const belowPlatformAddress = names && (!ownDomain || ownDomain.oldNames === 'answer');
+/** The route fields that say where the subdomains of a deployment are served. */
+export function subdomainRouteFields(
+  subdomains: boolean,
+  projectDomain: AssignedProjectDomain | null,
+): Pick<RoutingEntry, 'subdomains' | 'projectDomain'> {
+  const onPlatformDomain = subdomains && (!projectDomain || projectDomain.oldSubdomainsServed);
   return {
-    ...(belowPlatformAddress ? { subdomains: true } : {}),
-    ...(ownDomain
+    ...(onPlatformDomain ? { subdomains: true } : {}),
+    ...(projectDomain
       ? {
-          ownDomain: {
-            hostname: ownDomain.hostname,
-            names,
-            forwards: ownDomain.oldNames === 'forward',
+          projectDomain: {
+            hostname: projectDomain.hostname,
+            subdomains,
+            redirectsOldSubdomains: projectDomain.redirectsOldSubdomains,
           },
         }
       : {}),
@@ -492,8 +492,8 @@ export function buildRoutingJson(opts: {
   projectId: string;
   userId: string;
   manifest: DeployManifest | null;
-  /** From `getProjectOwnDomain`. */
-  ownDomain: ProjectOwnDomain | null;
+  /** From `getProjectDomain`. */
+  projectDomain: AssignedProjectDomain | null;
   deploymentId: string;
   dispatchLimits: { cpuMs?: number; subRequests?: number } | null;
   suspended?: string;
@@ -520,7 +520,7 @@ export function buildRoutingJson(opts: {
     ...(manifest?.hashedAssetsPrefix ? { hashedAssetsPrefix: manifest.hashedAssetsPrefix } : {}),
     ...(manifest?.headerRules?.length ? { headerRules: manifest.headerRules } : {}),
     ...(manifest?.alwaysUseHttps !== undefined ? { alwaysUseHttps: manifest.alwaysUseHttps } : {}),
-    ...namesRouteFields(manifest?.subdomains === true, opts.ownDomain),
+    ...subdomainRouteFields(manifest?.subdomains === true, opts.projectDomain),
     ...(manifest?.redirectRules?.length ? { redirectRules: manifest.redirectRules } : {}),
     ...(manifest?.fallbackRules?.length ? { fallbackRules: manifest.fallbackRules } : {}),
     ...(manifest?.revalidateQueryAllowlist
@@ -544,8 +544,8 @@ export function buildStaticRoutingJson(opts: {
   deploymentId: string;
   assetConfig: AssetConfig;
   manifest: DeployManifest | null;
-  /** From `getProjectOwnDomain`. */
-  ownDomain: ProjectOwnDomain | null;
+  /** From `getProjectDomain`. */
+  projectDomain: AssignedProjectDomain | null;
   suspended?: string;
   zeroTrust?: ProjectZeroTrustRouting | null;
 }): string {
@@ -561,7 +561,7 @@ export function buildStaticRoutingJson(opts: {
     ...(manifest?.hashedAssetsPrefix ? { hashedAssetsPrefix: manifest.hashedAssetsPrefix } : {}),
     ...(manifest?.headerRules?.length ? { headerRules: manifest.headerRules } : {}),
     ...(manifest?.alwaysUseHttps !== undefined ? { alwaysUseHttps: manifest.alwaysUseHttps } : {}),
-    ...namesRouteFields(manifest?.subdomains === true, opts.ownDomain),
+    ...subdomainRouteFields(manifest?.subdomains === true, opts.projectDomain),
     ...(manifest?.redirectRules?.length ? { redirectRules: manifest.redirectRules } : {}),
     ...(manifest?.fallbackRules?.length ? { fallbackRules: manifest.fallbackRules } : {}),
     ...(manifest?.revalidateQueryAllowlist

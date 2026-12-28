@@ -4,7 +4,7 @@ import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { busyBody } from '../cloudflare-read-budget.ts';
 import type { PlatformBusyError } from '../cloudflare-read-budget.ts';
 import type { ApiEnv } from '../env.ts';
-import type { ProjectDomainRefusalCode } from '../project-domain.ts';
+import type { ProjectDomainErrorCode } from '../project-domain.ts';
 import type { SecurityErrorCode } from '../security/errors.ts';
 
 /**
@@ -14,7 +14,7 @@ import type { SecurityErrorCode } from '../security/errors.ts';
  */
 export type OperatorErrorCode =
   | SecurityErrorCode
-  | ProjectDomainRefusalCode
+  | ProjectDomainErrorCode
   | 'access_human_identity_required'
   | 'access_verification_required'
   | 'ai_logging_publish_failed'

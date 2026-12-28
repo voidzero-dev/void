@@ -31,10 +31,9 @@ import {
   deleteProjectEmailDestinations,
   getActiveDeployment,
   getPendingDeploymentOperation,
-  getDomainByHostname,
   getDomainsByProjectId,
   getProject,
-  getProjectOwnDomain,
+  getProjectDomain,
   getProjectResources,
   getUser,
   routedDeploymentManifest,
@@ -54,6 +53,7 @@ import { requireProjectCapability } from '../project-access.ts';
 import { recordProjectAuditEvent, SYSTEM_ACTOR } from '../project-audit.ts';
 import type { ProjectAuditActor } from '../project-audit.ts';
 import { deleteProjectDomainTraffic, projectDomainCleanupJob } from '../project-domain-traffic.ts';
+import { cleanUpRemovedProjectDomain } from '../project-domain.ts';
 import {
   deleteProjectIngress,
   projectIngressCleanup,
@@ -350,9 +350,13 @@ async function executeDueCleanupJob(
     await finishDurableObjectDeletion(env, db, job.project_id, jobValue(job, 'cfId'));
     return 'removed';
   }
-  // The domain may belong to a project again, and the records with it.
-  if (job.kind === 'project-domain' && (await getDomainByHostname(db, jobValue(job, 'hostname')))) {
-    return;
+  if (job.kind === 'project-domain') {
+    const removed = await cleanUpRemovedProjectDomain(env, db, {
+      projectId: job.project_id,
+      hostname: jobValue(job, 'hostname'),
+      zoneId: jobValue(job, 'zoneId'),
+    });
+    return removed ? undefined : { payload: job.payload, retryInSeconds: 60 * 60 };
   }
   if (job.kind === 'retired-deployment') {
     await runRetiredDeploymentCleanup(env, db, job.project_id, jobValue(job, 'deploymentId'));
@@ -767,8 +771,8 @@ async function cleanupBestEffortResources(
 
   // Custom hostnames from CF. Their routing keys were removed above.
   for (const domain of projectDomains) {
-    // The project's own domain has none. Its DNS records and Workers routes go with the project.
-    if (domain.zone_id) {
+    // A project domain has none. Its DNS records and Workers routes are deleted with the project.
+    if (domain.zone_setup) {
       cleanup.push(projectDomainCleanupJob(domain));
       continue;
     }
@@ -1166,8 +1170,8 @@ export async function reconcileProjectCleanupJobs(
 }
 
 /**
- * Void ordered no certificate for the names below the project's platform address, so it can't delete
- * one. While it exists, a later owner of the project's name could open them.
+ * Void doesn't order the certificate for `*.<slug>.<platform domain>`, so it can't delete it either.
+ * While it exists, the next project with this slug can use these subdomains.
  */
 async function subdomainCertificateReminder(
   context: Context<ApiEnv>,
@@ -1175,14 +1179,15 @@ async function subdomainCertificateReminder(
 ): Promise<ReadonlyArray<string>> {
   const db = context.get('db');
   const project = await getProject(db, projectId);
-  const names = project && platformProjectSubdomains(project, readPlatformApplication(context.env));
+  const subdomains =
+    project && platformProjectSubdomains(project, readPlatformApplication(context.env));
   const used =
-    names &&
+    subdomains &&
     ((await routedDeploymentManifest(db, project))?.subdomains ||
-      (await getProjectOwnDomain(db, project.id)));
+      (await getProjectDomain(db, project.id)));
   return used
     ? [
-        `If Cloudflare has a certificate for ${names}, a platform administrator should delete it. Otherwise the next project named ${project.slug} can use these subdomains.`,
+        `If Cloudflare has a certificate for ${subdomains}, a platform administrator should delete it. Otherwise the next project named ${project.slug} can use these subdomains.`,
       ]
     : [];
 }

@@ -9,7 +9,7 @@ import { getDomainsByProjectId, mayServeSubdomains, routedDeploymentManifest } f
 import type { ApiEnv } from '../env.ts';
 import { decryptPlatformCredential } from '../project-secrets.ts';
 import { projectZeroTrust } from '../schema.ts';
-import type { DeployManifest, Project, ProjectZeroTrust } from '../types.ts';
+import type { DeployManifest, Domain, Project, ProjectZeroTrust } from '../types.ts';
 import { resolveZeroTrustApplicationEnvironment } from './application.ts';
 import { ZeroTrustCloudflareClient } from './cloudflare.ts';
 import {
@@ -23,24 +23,24 @@ import { errorMessage, ZeroTrustUnavailableError } from './errors.ts';
 export const MAX_ZERO_TRUST_CUSTOM_DOMAINS_PER_PROJECT = 100;
 
 /**
- * An Access application takes 100 destinations. In a protected project's one, the names of
- * `routing.subdomains` use one of them, and the names of a domain of the project's own another.
+ * An Access application takes 100 destinations. In a protected project's one, the subdomains of
+ * `routing.subdomains` use one of them, and the subdomains of a project domain use another.
  */
 export function projectCustomDomainLimit(
-  uses: Readonly<{ protectedSubdomains: boolean; ownDomain: boolean }>,
+  uses: Readonly<{ protectedSubdomains: boolean; projectDomain: boolean }>,
 ): number {
   return (
     MAX_ZERO_TRUST_CUSTOM_DOMAINS_PER_PROJECT -
     (uses.protectedSubdomains ? 1 : 0) -
-    (uses.ownDomain ? 1 : 0)
+    (uses.projectDomain ? 1 : 0)
   );
 }
 
 /** What Access protects for a domain row: `*.<domain>` doesn't cover the domain itself. */
 export function domainDestinations(
-  domain: Readonly<{ hostname: string; zone_id: string | null }>,
+  domain: Pick<Domain, 'hostname' | 'zone_setup'>,
 ): ReadonlyArray<string> {
-  return domain.zone_id ? [domain.hostname, `*.${domain.hostname}`] : [domain.hostname];
+  return domain.zone_setup ? [domain.hostname, `*.${domain.hostname}`] : [domain.hostname];
 }
 
 export function installationId(env: ApiEnv['Bindings']): string {
@@ -256,7 +256,7 @@ function assertOutsidePlatformHostnames(
 /** The hostnames an Access application of the project lists. */
 export type ProjectDestinations = Readonly<{
   platform: ReadonlyArray<string>;
-  /** Custom domains, and the project's own domain with `*.<domain>`, whatever the deployment asks for. */
+  /** Custom domains, and the project domain with `*.<domain>`, also without `routing.subdomains`. */
   custom: ReadonlyArray<string>;
   /**
    * `*.<project>.<domain>` while the routed deployment has `routing.subdomains`. The shared
@@ -307,7 +307,7 @@ export async function projectDestinations(
   const custom = [...new Set(listed.flatMap(domainDestinations))];
   const limit = projectCustomDomainLimit({
     protectedSubdomains: protectedProject && subdomains.length > 0,
-    ownDomain: listed.some((domain) => domain.zone_id),
+    projectDomain: listed.some((domain) => domain.zone_setup),
   });
   if (listed.length > limit) {
     throw new ZeroTrustUnavailableError(

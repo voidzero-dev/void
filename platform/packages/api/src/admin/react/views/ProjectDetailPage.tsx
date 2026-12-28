@@ -33,7 +33,7 @@ export function ProjectDetailPage({ path, platformName, username }: AdminPagePro
     teamMembers,
     pendingTeamInvitations,
     domains,
-    ownDomain,
+    projectDomain,
     builds,
     zeroTrust,
     security,
@@ -173,7 +173,7 @@ export function ProjectDetailPage({ path, platformName, username }: AdminPagePro
         <BuildTable builds={builds} tz={tz} />
       </SectionStack>
 
-      <ProjectDomainSection projectId={project.id} domain={ownDomain} tz={tz} />
+      <ProjectDomainSection projectId={project.id} domain={projectDomain} tz={tz} />
 
       <ProjectZeroTrustSection projectId={project.id} zeroTrust={zeroTrust} />
 
@@ -208,7 +208,7 @@ export function ProjectDetailPage({ path, platformName, username }: AdminPagePro
         <form
           method="post"
           action={`/admin/projects/${project.id}/delete`}
-          data-confirm={`Permanently delete project "${project.slug}" and all its resources? This cannot be undone.${ownDomain?.forwards ? ` Then delete the certificate for ${ownDomain.forwards} in Cloudflare. Otherwise the next project with this name can use these subdomains.` : ''}`}
+          data-confirm={`Permanently delete project "${project.slug}" and all its resources? This cannot be undone.${projectDomain?.oldSubdomains ? ` Then delete the certificate for ${projectDomain.oldSubdomains} in Cloudflare. Otherwise the next project with this name can use these subdomains.` : ''}`}
         >
           <Button type="submit" variant="quiet" tone="danger">
             Delete Project

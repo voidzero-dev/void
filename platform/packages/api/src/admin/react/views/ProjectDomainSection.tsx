@@ -2,7 +2,7 @@
 
 import { Button } from '@nkzw/design';
 import { PROJECT_DOMAIN_CHECK_PATH } from '@void/platform';
-import type { ProjectDomainAnswer } from '@void/platform';
+import type { ProjectDomainCheckResponse } from '@void/platform';
 import {
   CalendarCheck,
   CircleAlert,
@@ -34,7 +34,7 @@ const TOKENS = 'https://dash.cloudflare.com/profile/api-tokens';
 /** How often an open page repeats the HTTPS check until it passes. */
 const HTTPS_RETRY_MS = 15_000;
 
-type DomainRefusal = Readonly<{
+type DomainErrorResponse = Readonly<{
   code: string;
   message: string;
   details?: {
@@ -44,8 +44,8 @@ type DomainRefusal = Readonly<{
 }>;
 
 class DomainRequestError extends Error {
-  constructor(readonly refusal: DomainRefusal) {
-    super(refusal.message);
+  constructor(readonly failure: DomainErrorResponse) {
+    super(failure.message);
   }
 }
 
@@ -55,41 +55,41 @@ async function change<T>(projectId: string, action: string, body: object = {}): 
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
     body: JSON.stringify(body),
   });
-  const answer = await response.json<{
+  const responseBody = await response.json<{
     result?: T;
     error?: string;
     message?: string;
-    details?: DomainRefusal['details'];
+    details?: DomainErrorResponse['details'];
   }>();
-  if (!response.ok || answer.result === undefined) {
+  if (!response.ok || responseBody.result === undefined) {
     throw new DomainRequestError({
-      code: answer.error ?? 'request_failed',
-      message: answer.message ?? 'The request failed. Try again.',
-      details: answer.details,
+      code: responseBody.error ?? 'request_failed',
+      message: responseBody.message ?? 'The request failed. Try again.',
+      details: responseBody.details,
     });
   }
-  return answer.result;
+  return responseBody.result;
 }
 
-function refusalOf(error: unknown): DomainRefusal {
+function errorResponseOf(error: unknown): DomainErrorResponse {
   return error instanceof DomainRequestError
-    ? error.refusal
+    ? error.failure
     : { code: 'request_failed', message: 'The platform did not respond. Try again.' };
 }
 
-/** The result of the HTTPS check: the platform's response, or `reached` if it can't be read. */
-type HttpsAnswer = Readonly<{ answer: ProjectDomainAnswer } | { reached: true }>;
+/** The result of the HTTPS check: the response, or `unreadable` if it isn't from a Void platform. */
+type HttpsCheckResult = Readonly<{ response: ProjectDomainCheckResponse } | { unreadable: true }>;
 
 /**
  * Request the domain and a random subdomain over HTTPS. Returns null if one of the requests fails,
  * for example because there is no certificate yet. The platform then checks that the response came
  * from itself.
  */
-async function askOverHttps(hostname: string): Promise<HttpsAnswer | null> {
-  const name = `x${Math.random().toString(36).slice(2, 10)}.${hostname}`;
-  const ask = (mode: RequestMode) =>
+async function requestOverHttps(hostname: string): Promise<HttpsCheckResult | null> {
+  const subdomain = `x${Math.random().toString(36).slice(2, 10)}.${hostname}`;
+  const requestBoth = (mode: RequestMode) =>
     Promise.all(
-      [hostname, name].map((host) =>
+      [hostname, subdomain].map((host) =>
         fetch(`https://${host}${PROJECT_DOMAIN_CHECK_PATH}`, {
           mode,
           credentials: 'omit',
@@ -98,24 +98,30 @@ async function askOverHttps(hostname: string): Promise<HttpsAnswer | null> {
       ),
     );
   try {
-    const [domain, subdomain] = await Promise.all(
-      (await ask('cors')).map((response) => response.json<ProjectDomainAnswer>()),
+    const [first, second] = await Promise.all(
+      (await requestBoth('cors')).map((response) => response.json<ProjectDomainCheckResponse>()),
     );
-    return domain.installationId === subdomain.installationId
-      ? { answer: subdomain }
-      : { reached: true };
+    return first.installationId === second.installationId
+      ? { response: second }
+      : { unreadable: true };
   } catch {
     // CORS blocks the response of a sign-in page or another server. Check if there is a response.
-    return ask('no-cors').then(
-      () => ({ reached: true }) as const,
+    return requestBoth('no-cors').then(
+      () => ({ unreadable: true }) as const,
       () => null,
     );
   }
 }
 
 /** `started`: the domain is already assigned, so earlier steps have changed something. */
-function Refusal({ refusal, started }: { refusal: DomainRefusal; started: boolean }) {
-  const { permissions, conflicts } = refusal.details ?? {};
+function DomainErrorNotice({
+  failure,
+  started,
+}: {
+  failure: DomainErrorResponse;
+  started: boolean;
+}) {
+  const { permissions, conflicts } = failure.details ?? {};
   return (
     <Notice
       status="error"
@@ -123,7 +129,7 @@ function Refusal({ refusal, started }: { refusal: DomainRefusal; started: boolea
       title={
         conflicts
           ? 'The domain is already in use'
-          : refusal.code === 'zone_not_found'
+          : failure.code === 'zone_not_found'
             ? 'Domain not found'
             : permissions
               ? 'Missing permissions'
@@ -132,11 +138,11 @@ function Refusal({ refusal, started }: { refusal: DomainRefusal; started: boolea
                 : 'The domain can’t be assigned'
       }
       description={
-        <SectionStack as="div" gap={3} className="void-admin-domain-refusal">
+        <SectionStack as="div" gap={3} className="void-admin-domain-error">
           <p>
             {permissions
               ? "The platform's runtime token is missing these permissions for the domain. Add them to the token, then try again."
-              : refusal.message}
+              : failure.message}
             {!started && (permissions ?? conflicts) && ' Nothing changed.'}
           </p>
           {permissions && (
@@ -185,17 +191,17 @@ function Fact({ icon, label, children }: { icon: ReactNode; label: string; child
 /** The old subdomains and the subdomains they redirect to. */
 function SubdomainRedirect({
   label,
-  forwards,
+  oldSubdomains,
   hostname,
 }: {
   label: string;
-  forwards: string;
+  oldSubdomains: string;
   hostname: string;
 }) {
   return (
     <Fact icon={<CornerDownRight size={15} aria-hidden="true" />} label={label}>
       <span>
-        <code>{forwards}</code> → <code>*.{hostname}</code>
+        <code>{oldSubdomains}</code> → <code>*.{hostname}</code>
       </span>
     </Fact>
   );
@@ -229,8 +235,12 @@ function DomainPlan({
           <code>{plan.hostname}</code>
           <code>*.{plan.hostname}</code>
         </Fact>
-        {plan.forwards && plan.names && (
-          <SubdomainRedirect label="Redirects" forwards={plan.forwards} hostname={plan.hostname} />
+        {plan.oldSubdomains && plan.subdomains && (
+          <SubdomainRedirect
+            label="Redirects"
+            oldSubdomains={plan.oldSubdomains}
+            hostname={plan.hostname}
+          />
         )}
         <Fact icon={<ShieldCheck size={15} aria-hidden="true" />} label="Access">
           {plan.project.protected
@@ -248,7 +258,7 @@ function DomainPlan({
         </Fact>
       </dl>
       <p>
-        {plan.names ? (
+        {plan.subdomains ? (
           <>The old subdomains are redirected once the new domain works over HTTPS.</>
         ) : (
           <>
@@ -300,7 +310,7 @@ function Step({ state, children }: { state: StepState; children: ReactNode }) {
  * platform returned for the response.
  */
 type HttpsWait = Readonly<
-  { kind: 'unchecked' } | { kind: 'certificate' } | { kind: 'refused'; why: string }
+  { kind: 'unchecked' } | { kind: 'certificate' } | { kind: 'failed'; reason: string }
 >;
 
 function RemovalResult({ removal }: { removal: ProjectDomainRemoval }) {
@@ -318,15 +328,15 @@ function RemovalResult({ removal }: { removal: ProjectDomainRemoval }) {
           ) : (
             <p>The domain is still in your Cloudflare account.</p>
           )}
-          {removal.forwards &&
-            (removal.oldNamesStay ? (
+          {removal.oldSubdomains &&
+            (removal.oldSubdomainsServed ? (
               <p>
-                <code>{removal.forwards}</code> keeps working.
+                <code>{removal.oldSubdomains}</code> keeps working.
               </p>
             ) : (
               <p>
-                <code>{removal.forwards}</code> returns 404 until the next deploy or rollback with{' '}
-                <code>routing.subdomains</code>. If you no longer need these subdomains, delete
+                <code>{removal.oldSubdomains}</code> returns 404 until the next deploy or rollback
+                with <code>routing.subdomains</code>. If you no longer need these subdomains, delete
                 their certificate in Cloudflare. Otherwise the next project with this name can use
                 them.
               </p>
@@ -348,7 +358,7 @@ export function ProjectDomainSection({
 }) {
   const [domain, setDomain] = useState(initialDomain);
   const [plan, setPlan] = useState<ProjectDomainPlan | null>(null);
-  const [refusal, setRefusal] = useState<DomainRefusal | null>(null);
+  const [failure, setFailure] = useState<DomainErrorResponse | null>(null);
   const [removal, setRemoval] = useState<ProjectDomainRemoval | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -357,11 +367,11 @@ export function ProjectDomainSection({
   /** Run one request, and show its error in this section. */
   const attempt = async (work: () => Promise<void>) => {
     setBusy(true);
-    setRefusal(null);
+    setFailure(null);
     try {
       await work();
     } catch (error) {
-      setRefusal(refusalOf(error));
+      setFailure(errorResponseOf(error));
     } finally {
       setBusy(false);
     }
@@ -374,7 +384,7 @@ export function ProjectDomainSection({
       try {
         ({ setup } = await change<{ setup: ProjectDomainStatus['setup'] }>(projectId, '/continue'));
       } catch (error) {
-        const failed = refusalOf(error);
+        const failed = errorResponseOf(error);
         setDomain({ ...status, setup: { ...setup, error: failed.message } });
         throw error;
       }
@@ -397,13 +407,13 @@ export function ProjectDomainSection({
       const added = await change<ProjectDomainPlan>(projectId, '', { hostname: planned.hostname });
       const status: ProjectDomainStatus = {
         hostname: added.hostname,
-        forwards: added.forwards,
-        names: added.names,
+        oldSubdomains: added.oldSubdomains,
+        subdomains: added.subdomains,
         setup: {
           step: 'access',
           error: null,
-          oldNames: added.names && added.forwards ? 'answer' : 'closed',
-          answeredAt: null,
+          oldSubdomainsServed: added.subdomains && added.oldSubdomains !== null,
+          activatedAt: null,
         },
       };
       setPlan(null);
@@ -429,22 +439,22 @@ export function ProjectDomainSection({
     let left = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const check = async () => {
-      const answer = await askOverHttps(hostname);
+      const result = await requestOverHttps(hostname);
       if (left) {
         return;
       }
       let next: HttpsWait = { kind: 'certificate' };
-      if (answer) {
+      if (result) {
         try {
           const { setup } = await change<{ setup: ProjectDomainStatus['setup'] }>(
             projectId,
             '/continue',
-            answer,
+            result,
           );
           setDomain((current) => current && { ...current, setup });
           return;
         } catch (error) {
-          next = { kind: 'refused', why: refusalOf(error).message };
+          next = { kind: 'failed', reason: errorResponseOf(error).message };
         }
       }
       if (!left) {
@@ -525,23 +535,23 @@ export function ProjectDomainSection({
           <dl className="void-admin-domain-facts">
             <Fact icon={<Globe size={15} aria-hidden="true" />} label="Subdomains">
               <code>*.{domain.hostname}</code>
-              {active && domain.names && <StatusBadge label="enabled" variant="success" />}
-              {!domain.names && <StatusBadge label="disabled" variant="neutral" />}
+              {active && domain.subdomains && <StatusBadge label="enabled" variant="success" />}
+              {!domain.subdomains && <StatusBadge label="disabled" variant="neutral" />}
             </Fact>
-            {domain.forwards && domain.names && (
+            {domain.oldSubdomains && domain.subdomains && (
               <SubdomainRedirect
                 label={active ? 'Redirects' : 'Redirects once active'}
-                forwards={domain.forwards}
+                oldSubdomains={domain.oldSubdomains}
                 hostname={domain.hostname}
               />
             )}
-            {domain.setup.answeredAt && (
+            {domain.setup.activatedAt && (
               <Fact icon={<CalendarCheck size={15} aria-hidden="true" />} label="Active since">
-                {formatDateTime(domain.setup.answeredAt, tz)}
+                {formatDateTime(domain.setup.activatedAt, tz)}
               </Fact>
             )}
           </dl>
-          {!domain.names && (
+          {!domain.subdomains && (
             <Notice
               status="info"
               title="Subdomains are disabled"
@@ -576,10 +586,10 @@ export function ProjectDomainSection({
                   <p>
                     {wait.kind === 'certificate'
                       ? 'This can take up to 24 hours for a new domain.'
-                      : wait.why}
+                      : wait.reason}
                   </p>
                   <p>
-                    {domain.setup.oldNames === 'answer' &&
+                    {domain.setup.oldSubdomainsServed &&
                       'The old subdomains keep working until then. '}
                     Keep this page open or come back later. It checks again automatically while it
                     is open.
@@ -590,10 +600,10 @@ export function ProjectDomainSection({
           )}
         </>
       )}
-      {refusal && <Refusal refusal={refusal} started={domain !== null} />}
+      {failure && <DomainErrorNotice failure={failure} started={domain !== null} />}
       {domain && stopped && (
         <>
-          {!refusal && domain.setup.error && (
+          {!failure && domain.setup.error && (
             <Notice status="error" title="Setup failed" description={domain.setup.error} />
           )}
           <div className="void-admin-team-actions">
@@ -620,15 +630,15 @@ export function ProjectDomainSection({
               The project is no longer served on <code>{domain.hostname}</code> and{' '}
               <code>*.{domain.hostname}</code>.
             </li>
-            {domain.forwards && domain.setup.oldNames === 'answer' && (
+            {domain.oldSubdomains && domain.setup.oldSubdomainsServed && (
               <li>
-                <code>{domain.forwards}</code> keeps working.
+                <code>{domain.oldSubdomains}</code> keeps working.
               </li>
             )}
-            {domain.forwards && domain.setup.oldNames === 'forward' && domain.names && (
+            {domain.oldSubdomains && domain.setup.activatedAt && domain.subdomains && (
               <li>
-                <code>{domain.forwards}</code> is no longer redirected. It returns 404 until the
-                next deploy or rollback with <code>routing.subdomains</code>.
+                <code>{domain.oldSubdomains}</code> is no longer redirected. It returns 404 until
+                the next deploy or rollback with <code>routing.subdomains</code>.
               </li>
             )}
             <li>

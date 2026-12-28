@@ -123,19 +123,25 @@ describe('the admin page of a separate project domain', () => {
       'The old subdomains keep working until then. Keep this page open or come back later.',
     );
     expect(zone.writes).toHaveLength(4);
-    expect(await route()).toMatchObject({ subdomains: true, ownDomain: { forwards: false } });
+    expect(await route()).toMatchObject({
+      subdomains: true,
+      projectDomain: { redirectsOldSubdomains: false },
+    });
     // state: certificate
 
     // A response from another server must not redirect the old subdomains.
     answerWith('other');
     await page.reload();
     await section.getByText("the response isn't from this Void platform").waitFor();
-    expect(await route()).toMatchObject({ subdomains: true, ownDomain: { forwards: false } });
+    expect(await route()).toMatchObject({
+      subdomains: true,
+      projectDomain: { redirectsOldSubdomains: false },
+    });
 
     answerWith('router');
     await page.reload();
     await section.getByText('active', { exact: true }).waitFor();
-    expect(await route()).toMatchObject({ ownDomain: { forwards: true } });
+    expect(await route()).toMatchObject({ projectDomain: { redirectsOldSubdomains: true } });
     expect(await route()).not.toHaveProperty('subdomains');
     // state: active
 
@@ -192,6 +198,6 @@ describe('the admin page of a separate project domain', () => {
     await section.getByRole('button', { name: 'Assign domain' }).click();
 
     await section.getByText('active', { exact: true }).waitFor();
-    expect(await route()).toMatchObject({ ownDomain: { forwards: true } });
+    expect(await route()).toMatchObject({ projectDomain: { redirectsOldSubdomains: true } });
   }, 60_000);
 });

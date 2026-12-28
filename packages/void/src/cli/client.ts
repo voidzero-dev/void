@@ -813,8 +813,8 @@ export type DomainResponse = {
   project_id: string;
   hostname: string;
   cf_hostname_id: string;
-  /** Set for a separate domain that a platform administrator assigned to the project. */
-  zone_id?: string | null;
+  /** `true` for a separate domain that a platform administrator assigned to the project. */
+  project_domain?: true;
   status: string;
   created_at: string;
   cname_target?: string;

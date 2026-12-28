@@ -150,11 +150,11 @@ export function platformProjectWorkersDevHostname(
 export const PLATFORM_HEALTH_HOSTNAME_LABEL = 'void-platform-health';
 
 /**
- * On a project's own domain, the router answers this path itself with a `ProjectDomainAnswer` that
+ * On a project domain, the router responds to this path itself with a `ProjectDomainCheckResponse` that
  * any page may read. It proves that the domain reaches this installation over HTTPS.
  */
 export const PROJECT_DOMAIN_CHECK_PATH = '/__void/domain-check';
-export type ProjectDomainAnswer = Readonly<{ installationId: string; hostname: string }>;
+export type ProjectDomainCheckResponse = Readonly<{ installationId: string; hostname: string }>;
 
 /** The application-domain hostname for dispatch health probes; null without a zone. */
 export function platformHealthHostname(application: PlatformApplication): string | null {

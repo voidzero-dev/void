@@ -32,7 +32,7 @@ import {
   countUserDeploymentsToday,
   deleteUser,
   getDomainsByProjectId,
-  ownDomainOf,
+  projectDomainOf,
   shownDomain,
   getProject,
   getProjectBuilds,
@@ -846,7 +846,7 @@ async function republishProjectOwnerState(
           limits: dispatchLimits,
           suspended: routingSuspensionReason(owner.suspended_reason),
           zeroTrust: protection,
-          ownDomain: ownDomainOf(domains),
+          projectDomain: projectDomainOf(domains),
         }),
       );
     }

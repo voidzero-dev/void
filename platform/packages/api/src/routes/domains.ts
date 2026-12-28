@@ -25,7 +25,7 @@ import {
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { projectAccess } from '../middleware/project-access.ts';
-import { getOwnDomainAbove, lockDomainNames } from '../project-domain.ts';
+import { getProjectDomainAbove, lockHostnames } from '../project-domain.ts';
 import { tryActivateDomain } from '../provisioning/activate-domain.ts';
 import {
   CloudflareApiError,
@@ -88,8 +88,8 @@ function domainLimitReached(context: Context, { limit, uses }: ProtectedDomainLi
   );
 }
 
-/** A domain of the project's own has no custom hostname to read or delete. */
-function ownDomainManaged(context: Context, hostname: string, ask: string) {
+/** A project domain has no custom hostname to read or delete. */
+function projectDomainManaged(context: Context, hostname: string, ask: string) {
   return apiError(
     context,
     409,
@@ -131,27 +131,27 @@ async function reachedProtectedDomainLimit(
   const project = await getProject(db, projectId);
   const domains = await getDomainsByProjectId(db, projectId);
   const protectedSubdomains = !!project && (await mayServeSubdomains(db, project));
-  const ownDomain = domains.some((domain) => domain.zone_id);
-  const limit = projectCustomDomainLimit({ protectedSubdomains, ownDomain });
+  const projectDomain = domains.some((domain) => domain.zone_setup);
+  const limit = projectCustomDomainLimit({ protectedSubdomains, projectDomain });
   return domains.length >= limit
     ? {
         limit,
         uses: [
           ...(protectedSubdomains ? ['routing.subdomains'] : []),
-          ...(ownDomain ? ['a separate domain'] : []),
+          ...(projectDomain ? ['a separate domain'] : []),
         ],
       }
     : null;
 }
 
 const app = new Hono<ApiEnv>()
-  // List domains for a project. A domain of its own needs no custom domains on the platform.
+  // List domains for a project. A project domain works without custom domains on the platform.
   .get('/:id/domains', projectAccess('read'), async (context) => {
     const projectId = context.get('projectAccess').project.id;
     const domains = await getDomainsByProjectId(context.get('db'), projectId);
     if (
       !getPlatformCapabilities(context.env).customDomains &&
-      !domains.some((domain) => domain.zone_id)
+      !domains.some((domain) => domain.zone_setup)
     ) {
       return capabilityUnavailable(context, 'customDomains');
     }
@@ -189,7 +189,7 @@ const app = new Hono<ApiEnv>()
 
     const existing =
       (await getDomainByHostname(context.get('db'), hostname)) ??
-      (await getOwnDomainAbove(context.get('db'), hostname));
+      (await getProjectDomainAbove(context.get('db'), hostname));
     if (existing) {
       return hostnameInUse(context);
     }
@@ -335,9 +335,9 @@ const app = new Hono<ApiEnv>()
 
         // Recheck after waiting for the project lock. A prior request for this
         // project may have committed while this request was queued.
-        await lockDomainNames(tx);
+        await lockHostnames(tx);
         const lockedExisting =
-          (await getDomainByHostname(tx, hostname)) ?? (await getOwnDomainAbove(tx, hostname));
+          (await getDomainByHostname(tx, hostname)) ?? (await getProjectDomainAbove(tx, hostname));
         if (lockedExisting) {
           return hostnameInUse(context);
         }
@@ -386,8 +386,12 @@ const app = new Hono<ApiEnv>()
       return domainNotFound(context);
     }
 
-    if (domain.zone_id) {
-      return ownDomainManaged(context, domain.hostname, 'Ask them about its DNS and certificate.');
+    if (domain.zone_setup) {
+      return projectDomainManaged(
+        context,
+        domain.hostname,
+        'Ask them about its DNS and certificate.',
+      );
     }
     // The live read takes one unit from the shared Cloudflare read budget, and
     // its raw response goes to the budget first, so a 429 with any body is
@@ -431,8 +435,8 @@ const app = new Hono<ApiEnv>()
       return domainNotFound(context);
     }
 
-    if (domain.zone_id) {
-      return ownDomainManaged(
+    if (domain.zone_setup) {
+      return projectDomainManaged(
         context,
         domain.hostname,
         `Ask them to run: void platform domain remove ${domain.hostname}`,

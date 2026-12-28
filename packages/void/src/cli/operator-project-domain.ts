@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { PROJECT_DOMAIN_CHECK_PATH } from '@void/platform';
-import type { ProjectDomainAnswer } from '@void/platform';
+import type { ProjectDomainCheckResponse } from '@void/platform';
 import { confirm, isCancel } from './interactive-prompts.ts';
 import type { OperatorArgs } from './operator-args.ts';
 import { OperatorClientError } from './operator-client.ts';
@@ -10,17 +10,17 @@ import { log, note, pc, printSuccess, sanitizeTerminalText } from './output.ts';
 type ProjectDomainPlan = {
   project: { slug: string; protected: boolean };
   hostname: string;
-  forwards: string | null;
-  names: boolean;
+  oldSubdomains: string | null;
+  subdomains: boolean;
   creates: Array<{ kind: string; name: string }>;
 };
 type ProjectDomainProgress = {
-  setup: { step: 'access' | 'dns' | 'https' | 'done'; oldNames: 'answer' | 'closed' | 'forward' };
+  setup: { step: 'access' | 'dns' | 'https' | 'done'; oldSubdomainsServed: boolean };
 };
 type ProjectDomainRemoval = {
   removedFrom: { slug: string } | null;
-  forwards: string | null;
-  oldNamesStay: boolean;
+  oldSubdomains: string | null;
+  oldSubdomainsServed: boolean;
   deleted: { routes: number; records: number } | null;
   unfinished: Array<string>;
 };
@@ -83,8 +83,8 @@ function planLines(plan: ProjectDomainPlan): string {
     ['Hostnames', pc.bold(plan.hostname)],
     ['', pc.bold(`*.${plan.hostname}`)],
   ];
-  if (plan.forwards && plan.names) {
-    rows.push(['Redirects', `${text(plan.forwards)} → *.${plan.hostname}`]);
+  if (plan.oldSubdomains && plan.subdomains) {
+    rows.push(['Redirects', `${text(plan.oldSubdomains)} → *.${plan.hostname}`]);
   }
   rows.push([
     'Access',
@@ -114,15 +114,15 @@ async function confirmed(args: OperatorArgs, message: string): Promise<boolean> 
 
 const step = (message: string) => log.message(message, { symbol: pc.green('✔') });
 
-/** The result of the HTTPS check: the platform's response, or `reached` for any other response. */
-type HttpsAnswer = { answer: ProjectDomainAnswer } | { reached: true };
+/** The result of the HTTPS check: the platform's response, or `unreadable` for any other response. */
+type HttpsCheckResult = { response: ProjectDomainCheckResponse } | { unreadable: true };
 
 /**
  * Request the domain and a random subdomain over HTTPS. Returns null if one of the requests fails,
  * for example because there is no certificate yet. The platform then checks that the response came
  * from itself.
  */
-async function askOverHttps(hostname: string): Promise<HttpsAnswer | null> {
+async function requestOverHttps(hostname: string): Promise<HttpsCheckResult | null> {
   const name = `x${randomBytes(6).toString('hex')}`;
   let responses: Array<Response>;
   try {
@@ -139,15 +139,15 @@ async function askOverHttps(hostname: string): Promise<HttpsAnswer | null> {
   }
   try {
     const [domain, subdomain] = await Promise.all(
-      responses.map(async (response): Promise<ProjectDomainAnswer> => response.json()),
+      responses.map(async (response): Promise<ProjectDomainCheckResponse> => response.json()),
     );
     if (domain.installationId === subdomain.installationId) {
-      return { answer: subdomain };
+      return { response: subdomain };
     }
   } catch {
     // A sign-in page or another server.
   }
-  return { reached: true };
+  return { unreadable: true };
 }
 
 /** Run the HTTPS check. Returns the reason if it hasn't passed yet, or null. */
@@ -156,8 +156,8 @@ async function finishOverHttps(
   args: OperatorArgs,
   hostname: string,
 ): Promise<string | null> {
-  const answer = await askOverHttps(hostname);
-  if (!answer) {
+  const result = await requestOverHttps(hostname);
+  if (!result) {
     return 'Cloudflare is still issuing the certificate. This can take up to 24 hours for a new domain.';
   }
   try {
@@ -165,11 +165,11 @@ async function finishOverHttps(
       client,
       args,
       `/project-domains/${encodeURIComponent(hostname)}/continue`,
-      answer,
+      result,
     );
     return null;
   } catch (error) {
-    if (error instanceof OperatorClientError && error.code === 'answered_elsewhere') {
+    if (error instanceof OperatorClientError && error.code === 'https_check_failed') {
       return text(error.message);
     }
     throw error;
@@ -201,7 +201,7 @@ async function addProjectDomain(client: OperatorClient, args: OperatorArgs): Pro
   if (!args.json) {
     note(planLines(preview), 'Project domain plan');
     log.info(
-      preview.names
+      preview.subdomains
         ? 'The old subdomains are redirected once the new domain works over HTTPS.'
         : SUBDOMAINS_DISABLED,
     );
@@ -245,7 +245,7 @@ async function addProjectDomain(client: OperatorClient, args: OperatorArgs): Pro
     log.message(
       [
         waiting,
-        ...(progress?.setup.oldNames === 'answer'
+        ...(progress?.setup.oldSubdomainsServed
           ? ['The old subdomains keep working until then.']
           : []),
         'Run the same command again to finish.',
@@ -256,7 +256,7 @@ async function addProjectDomain(client: OperatorClient, args: OperatorArgs): Pro
   }
   step(`HTTPS check for ${hostname}`);
   log.message(
-    preview.names
+    preview.subdomains
       ? 'Subdomains are enabled. The old subdomains are redirected.'
       : SUBDOMAINS_DISABLED,
   );
@@ -275,11 +275,11 @@ async function removeProjectDomain(client: OperatorClient, args: OperatorArgs): 
         preview.removedFrom
           ? `${text(preview.removedFrom.slug)} is no longer served on ${hostname} and *.${hostname}.`
           : `${hostname} isn't assigned to a project. This deletes the DNS records and Workers routes that Void created for it.`,
-        ...(preview.removedFrom && preview.forwards
+        ...(preview.removedFrom && preview.oldSubdomains
           ? [
-              preview.oldNamesStay
-                ? `${text(preview.forwards)} keeps working.`
-                : `${text(preview.forwards)} returns 404 until the next deploy or rollback with routing.subdomains.`,
+              preview.oldSubdomainsServed
+                ? `${text(preview.oldSubdomains)} keeps working.`
+                : `${text(preview.oldSubdomains)} returns 404 until the next deploy or rollback with routing.subdomains.`,
             ]
           : []),
       ].join('\n'),
@@ -312,9 +312,9 @@ async function removeProjectDomain(client: OperatorClient, args: OperatorArgs): 
   for (const entry of removal.unfinished) {
     log.warn(`${text(entry)}\nThe platform tries this again automatically.`);
   }
-  if (removal.forwards && !removal.oldNamesStay) {
+  if (removal.oldSubdomains && !removal.oldSubdomainsServed) {
     log.warn(
-      `If you no longer need the subdomains ${text(removal.forwards)}, delete their certificate in Cloudflare.`,
+      `If you no longer need the subdomains ${text(removal.oldSubdomains)}, delete their certificate in Cloudflare.`,
     );
   }
   printSuccess(`${hostname} was removed. The domain is still in your Cloudflare account.`);

@@ -71,7 +71,7 @@ import {
 } from '../plans.ts';
 import { ProjectAccessDeniedError, projectAccessErrorResponse } from '../project-access.ts';
 import { ProjectRequiresNormalizationError, requireNormalizedProject } from '../project-state.ts';
-import { inspectProjectSubdomains } from '../project-subdomains.ts';
+import { inspectProjectSubdomains, projectDomainChangedMessage } from '../project-subdomains.ts';
 import {
   DurableObjectHostsNotInPlaceError,
   finishAfterHostMoves,
@@ -860,6 +860,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
   }
   // Admission decides. The queued run checks protection again under the cutover lock.
   let certificateWarning = execution?.operation.payload.certificateWarning;
+  let inspectedDomain: string | null | undefined;
   if (incomingManifest.subdomains && !execution) {
     const inspected = await inspectProjectSubdomains(context.env, context.get('db'), project);
     if ('refusal' in inspected) {
@@ -867,6 +868,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       return deployRejected(context, status, code, message);
     }
     certificateWarning = inspected.certificateWarning;
+    inspectedDomain = inspected.projectDomain;
   }
   if (workerInput && uploadPrefix !== null && !storeInput) {
     const uploadProblem = await uploadedWorkerInputProblem(
@@ -911,6 +913,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       }
     | { receipt: string }
     | { canceling: string }
+    | { projectDomainChanged: string }
     | { conflictingFlagSecret: string }
     | { recoveryFailed: string }
     | {
@@ -967,6 +970,12 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
             throw new Error('deployment idempotency key was reused for different input');
           }
           return { receipt: existing.id } as const;
+        }
+      }
+      if (inspectedDomain !== undefined) {
+        const changed = await projectDomainChangedMessage(tx, lockedProject, inspectedDomain);
+        if (changed) {
+          return { projectDomainChanged: changed } as const;
         }
       }
       if (usesFlags) {
@@ -1613,6 +1622,14 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
   // stale-input sweep removes it.
   if (stagedInput && !workerInput && !('deployment' in precheckResult)) {
     await paginatedR2Delete(context.env.STATIC_ASSETS_R2, stagedInput.prefix).catch(() => {});
+  }
+  if ('projectDomainChanged' in precheckResult) {
+    return deployRejected(
+      context,
+      409,
+      'project_domain_changed',
+      precheckResult.projectDomainChanged,
+    );
   }
   if ('conflictingFlagSecret' in precheckResult) {
     return deployRejected(

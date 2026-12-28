@@ -962,6 +962,18 @@ describe.each(['native', 'managed'] as const)('%s Sandbox lifecycle', (target) =
       return saved;
     };
 
+    it('drops a named copy when a write cancelled its idle stop and 1.21 saved newer files', async () => {
+      const id = 'named-write-during-snapshot';
+      const python = { image: 'python', snapshotOnIdle: true };
+      await run(id, python);
+      expect(await call(`/idle/${id}`)).toMatchObject({ running: true });
+      // 1.21 saved the running container, then replaced that copy with the default image.
+      const byDefault = await savedBy121(id, { snapshotOnIdle: true });
+      expect((await run(id, python)).starts).toEqual([null]);
+      await call(`/crash/${id}`);
+      expect((await run(id, { snapshotOnIdle: true })).starts.at(-1)).toBe(byDefault);
+    });
+
     it.each(['saves it', 'saves it, then the default'])(
       'never goes back to older files when 1.21 ends a named image that ran, and %s',
       async (what) => {
@@ -1438,7 +1450,7 @@ export function stubbed(Base, envFor = (env) => env) {
     }
     async takeSnapshot(options, save) {
       const snapshot = await super.takeSnapshot(options, save);
-      if (this.ctx.id.name === 'write-during-snapshot' && !save?.replaces) {
+      if (this.ctx.id.name.endsWith('write-during-snapshot') && !save?.replaces) {
         // The write misses this snapshot and the sandbox goes idle again before the alarm resumes.
         await this.invoke('exec', [['touch', 'new-file']]);
         await new Promise((resolve) => setTimeout(resolve, 5));

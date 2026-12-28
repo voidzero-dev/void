@@ -1,11 +1,11 @@
-import type { ProjectDomainAnswer } from '@void/platform';
+import type { ProjectDomainCheckResponse } from '@void/platform';
 import { Hono } from 'hono';
 import { getProject, getProjectBySlug } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import {
   addProjectDomain,
   continueProjectDomain,
-  ProjectDomainRefusal,
+  ProjectDomainError,
   planProjectDomainRemoval,
   projectDomainStatus,
   removeProjectDomain,
@@ -14,12 +14,12 @@ import { ZeroTrustUnavailableError } from '../zero-trust/errors.ts';
 import { OperatorError, dryRun, preview, readBody, stringField } from './common.ts';
 import { zeroTrustOperatorError } from './zero-trust-routes.ts';
 
-/** Say why a project's own domain couldn't be changed. The admin pages use the same mapping. */
+/** The operator API error for a project domain. The admin pages use the same mapping. */
 export function projectDomainOperatorError(error: unknown): OperatorError {
   if (error instanceof OperatorError) {
     return error;
   }
-  if (error instanceof ProjectDomainRefusal) {
+  if (error instanceof ProjectDomainError) {
     return new OperatorError(error.status, error.message, error.code, error.details);
   }
   if (error instanceof ZeroTrustUnavailableError) {
@@ -36,20 +36,20 @@ export function projectDomainOperatorError(error: unknown): OperatorError {
 const hostnameField = (body: Record<string, unknown>) =>
   stringField(body, 'hostname', { maxLength: 253 }).toLowerCase();
 
-/** What the caller got from the domain over HTTPS: the router's answer, or that it couldn't read it. */
-export function projectDomainAnswer(
+/** The caller's HTTPS check: the router's response, `unreadable`, or null without a check. */
+export function projectDomainCheckResponse(
   body: Record<string, unknown>,
-): ProjectDomainAnswer | 'unreadable' | null {
-  if (body.reached === true) {
+): ProjectDomainCheckResponse | 'unreadable' | null {
+  if (body.unreadable === true) {
     return 'unreadable';
   }
-  if (typeof body.answer !== 'object' || body.answer === null) {
+  if (typeof body.response !== 'object' || body.response === null) {
     return null;
   }
-  const answer = body.answer as Record<string, unknown>;
+  const response = body.response as Record<string, unknown>;
   return {
-    installationId: stringField(answer, 'installationId', { maxLength: 200 }),
-    hostname: hostnameField(answer),
+    installationId: stringField(response, 'installationId', { maxLength: 200 }),
+    hostname: hostnameField(response),
   };
 }
 
@@ -81,8 +81,9 @@ projectDomainOperatorRoutes.post('/projects/:id/domain', async (context) => {
   return context.json(plan ? preview(action, target, result) : { action, target, ...result });
 });
 /**
- * Do the next step of the setup, so a client can show each one as it runs. The last one takes what
- * `PROJECT_DOMAIN_CHECK_PATH` answered as `answer`, or `reached: true` when it couldn't be read.
+ * Run the next step of the setup, so a client can show each step. The last step needs the JSON from
+ * `PROJECT_DOMAIN_CHECK_PATH` as `response`, or `unreadable: true` when there was a response that
+ * the client couldn't read.
  */
 projectDomainOperatorRoutes.post('/project-domains/:hostname/continue', async (context) =>
   context.json({
@@ -90,7 +91,7 @@ projectDomainOperatorRoutes.post('/project-domains/:hostname/continue', async (c
       context.env,
       context.get('db'),
       context.req.param('hostname').toLowerCase(),
-      projectDomainAnswer(await readBody(context)),
+      projectDomainCheckResponse(await readBody(context)),
     ),
   }),
 );

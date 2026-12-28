@@ -1075,12 +1075,6 @@
           "primaryKey": false,
           "notNull": true
         },
-        "zone_id": {
-          "name": "zone_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
         "zone_setup": {
           "name": "zone_setup",
           "type": "jsonb",

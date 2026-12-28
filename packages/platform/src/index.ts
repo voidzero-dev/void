@@ -133,7 +133,7 @@ export {
 export {
   PLATFORM_HEALTH_HOSTNAME_LABEL,
   PROJECT_DOMAIN_CHECK_PATH,
-  type ProjectDomainAnswer,
+  type ProjectDomainCheckResponse,
   platformHealthHostname,
   platformProjectHostname,
   platformProjectHostnames,

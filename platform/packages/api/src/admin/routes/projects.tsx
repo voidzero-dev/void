@@ -5,7 +5,7 @@ import {
   addProjectMember,
   createOrRefreshProjectInvitation,
   getProject,
-  getProjectOwnDomain,
+  getProjectDomain,
   ProjectTeamMutationError,
   removeProjectMember,
   revokeProjectInvitation,
@@ -16,7 +16,7 @@ import { cancelContainerBuildDos } from '../../github/cancel-builds.ts';
 import { executeAuditedMutation, operatorAuditIntent } from '../../operator/audit.ts';
 import { OperatorError } from '../../operator/common.ts';
 import {
-  projectDomainAnswer,
+  projectDomainCheckResponse,
   projectDomainOperatorError,
 } from '../../operator/project-domain-routes.ts';
 import {
@@ -294,7 +294,7 @@ app.post('/:id/zero-trust/reconcile', async (context) => {
 });
 
 /** The domain section uses `fetch`, so results and errors are JSON. */
-async function answerDomainSection(
+async function respondToDomainSection(
   context: Context<ApiEnv>,
   work: () => Promise<object>,
 ): Promise<Response> {
@@ -306,8 +306,8 @@ async function answerDomainSection(
   }
 }
 
-async function projectOwnDomain(context: Context<ApiEnv, '/:id/*'>): Promise<string> {
-  const domain = await getProjectOwnDomain(context.get('db'), context.req.param('id'));
+async function assignedHostname(context: Context<ApiEnv, '/:id/*'>): Promise<string> {
+  const domain = await getProjectDomain(context.get('db'), context.req.param('id'));
   if (!domain) {
     throw new OperatorError(404, 'This project has no separate domain.', 'domain_not_found');
   }
@@ -323,7 +323,7 @@ async function domainInput(context: Context<ApiEnv, '/:id/*'>) {
 }
 
 app.post('/:id/domain/plan', (context) =>
-  answerDomainSection(context, async () =>
+  respondToDomainSection(context, async () =>
     addProjectDomain(context.env, context.get('db'), {
       ...(await domainInput(context)),
       dryRun: true,
@@ -332,7 +332,7 @@ app.post('/:id/domain/plan', (context) =>
   ),
 );
 app.post('/:id/domain', (context) =>
-  answerDomainSection(context, async () => {
+  respondToDomainSection(context, async () => {
     const input = await domainInput(context);
     return auditedDomainChange(
       context,
@@ -347,21 +347,21 @@ app.post('/:id/domain', (context) =>
   }),
 );
 app.post('/:id/domain/continue', (context) =>
-  answerDomainSection(context, async () => {
-    const hostname = await projectOwnDomain(context);
-    const answer = projectDomainAnswer(await context.req.json());
+  respondToDomainSection(context, async () => {
+    const hostname = await assignedHostname(context);
+    const response = projectDomainCheckResponse(await context.req.json());
     return auditedDomainChange(
       context,
       operatorAuditIntent(`project-domains/${hostname}/continue`),
       async () => ({
-        setup: await continueProjectDomain(context.env, context.get('db'), hostname, answer),
+        setup: await continueProjectDomain(context.env, context.get('db'), hostname, response),
       }),
     );
   }),
 );
 app.post('/:id/domain/remove', (context) =>
-  answerDomainSection(context, async () => {
-    const hostname = await projectOwnDomain(context);
+  respondToDomainSection(context, async () => {
+    const hostname = await assignedHostname(context);
     return auditedDomainChange(
       context,
       operatorAuditIntent(`project-domains/${hostname}/remove`),

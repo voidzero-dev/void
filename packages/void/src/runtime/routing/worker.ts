@@ -393,9 +393,18 @@ export function createWorkerFetch(
             if (appCall) {
               options.appCalls?.record(appCall);
             }
-            return options.assets(req, env, await options.app.fetch(req, userEnv, ctx), (page) =>
-              options.app.fetch(page, userEnv, ctx),
+            const response = await options.assets(
+              req,
+              env,
+              await options.app.fetch(req, userEnv, ctx),
+              (page) => options.app.fetch(page, userEnv, ctx),
             );
+            // The dev server drains the body outside this request. Start the pump here
+            // so a stream's pull() still sees the original caller and deadline.
+            if (appCall && options.devAuth && response.body && !response.webSocket) {
+              return new Response(response.body.pipeThrough(new TransformStream()), response);
+            }
+            return response;
           };
           // An app call reaches only the routed app, whose route gate decides (record 0105).
           if (appCall?.incoming) {

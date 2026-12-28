@@ -101,7 +101,7 @@ import { platformDisabled } from './platform-gate.ts';
 import { getPlatformApiUrl, getPlatformDisplayName } from './platform-identity.ts';
 import { hasInstallerProbe } from './platform-probe.ts';
 import { processPlatformQueue } from './platform-queue.ts';
-import { continueUnfinishedProjectDomains } from './project-domain.ts';
+import { reconcileProjectDomains } from './project-domain.ts';
 import { tryActivateDomain } from './provisioning/activate-domain.ts';
 import { reconcileProjectCleanupJobs, reapExpiredPreviews } from './provisioning/cleanup.ts';
 import {
@@ -589,7 +589,7 @@ const app = new Hono<ApiEnv>()
       skipMigrations: true,
       // Dispatch answers `<name>.<project>.<domain>` for a deployment with `routing.subdomains`.
       subdomains: true,
-      // An administrator can give a project a domain of its own.
+      // An administrator can assign a separate domain to a project.
       projectDomains: true,
       d1ReadReplication: true,
       browserRun: true,
@@ -1051,8 +1051,8 @@ async function runScheduledMaintenance(
       );
   }
 
-  await continueUnfinishedProjectDomains(env, db).catch((error: unknown) =>
-    console.error('[scheduled] project domain setup failed:', error),
+  await reconcileProjectDomains(env, db).catch((error: unknown) =>
+    console.error('[scheduled] project domain job failed:', error),
   );
 
   // Catch up on missed GitHub webhooks (design-doc 0074): list GitHub's own

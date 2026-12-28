@@ -39,17 +39,25 @@ const owned = {
   ...app,
   subdomains: undefined,
   assetManifestId: 'app-release',
-  ownDomain: { hostname: 'example-previews.dev', names: true, forwards: true },
+  projectDomain: {
+    hostname: 'example-previews.dev',
+    subdomains: true,
+    redirectsOldSubdomains: true,
+  },
 };
 const quiet = {
   ...owned,
-  ownDomain: { hostname: 'example-quiet.dev', names: false, forwards: true },
+  projectDomain: { hostname: 'example-quiet.dev', subdomains: false, redirectsOldSubdomains: true },
 };
 /** The domain is set up, but nobody has seen it answer yet. */
 const waiting = {
   ...owned,
   subdomains: true,
-  ownDomain: { hostname: 'example-waiting.dev', names: true, forwards: false },
+  projectDomain: {
+    hostname: 'example-waiting.dev',
+    subdomains: true,
+    redirectsOldSubdomains: false,
+  },
 };
 const redirectRules = [
   { source: '/*', destination: 'https://example-previews.dev/app', status: 302 },
@@ -68,7 +76,11 @@ const routes: Record<string, object | string> = {
   'owned-guarded': { ...owned, zeroTrust: { teamDomain: '', audiences: [] } },
   'domain:example-guarded.dev': {
     ...owned,
-    ownDomain: { hostname: 'example-guarded.dev', names: true, forwards: true },
+    projectDomain: {
+      hostname: 'example-guarded.dev',
+      subdomains: true,
+      redirectsOldSubdomains: true,
+    },
     zeroTrust: { teamDomain: '', audiences: [] },
   },
   previews: app,
@@ -418,7 +430,7 @@ describe('content policy on those names', () => {
   });
 });
 
-describe("a project's own domain", () => {
+describe('a project domain', () => {
   it.each([
     ['the domain', 'https://example-previews.dev/x?a=1', 'domain:example-previews.dev'],
     [
@@ -431,7 +443,7 @@ describe("a project's own domain", () => {
       'https://www.example-previews.dev/',
       'domain:www.example-previews.dev domain:example-previews.dev',
     ],
-  ])('answers %s with the app', async (_name, url, keys) => {
+  ])('serves the app on %s', async (_name, url, keys) => {
     const response = await visit(url);
 
     expect(response.status).toBe(200);
@@ -445,14 +457,14 @@ describe("a project's own domain", () => {
     ["a name below the project's other custom domain", 'x.www.example.com'],
     ['a name without the setting', 'x.example-quiet.dev'],
     ['an unknown domain', 'x.example.org'],
-  ])('answers 404 for %s', async (_name, host) => {
+  ])('returns 404 for %s', async (_name, host) => {
     const response = await visit(`https://${host}/`);
 
     expect(response.status).toBe(404);
     expect(response.headers.get('X-Url')).toBeNull();
   });
 
-  it('answers on the domain itself without the setting', async () => {
+  it('serves the domain itself without the setting', async () => {
     expect((await visit('https://example-quiet.dev/')).status).toBe(200);
   });
 
@@ -499,15 +511,18 @@ describe("a project's own domain", () => {
     ['maintenance', '/?test=maintenance', 503],
     ['a failed routing read', '/?test=routing-error', 500],
     ['an app that throws', '/unknown?test=throw', 500],
-  ])("adds the router's policy to its own answer on a name: %s", async (_name, path, status) => {
-    const response = await visit(`https://x7k2.example-previews.dev${path}`);
+  ])(
+    "adds the router's policy to its own response on a subdomain: %s",
+    async (_name, path, status) => {
+      const response = await visit(`https://x7k2.example-previews.dev${path}`);
 
-    expect(response.status).toBe(status);
-    expect(policy(response)).toBe(ROUTER_POLICY);
-  });
+      expect(response.status).toBe(status);
+      expect(policy(response)).toBe(ROUTER_POLICY);
+    },
+  );
 
   it.each(['example-waiting.dev', 'x7k2.example-waiting.dev'])(
-    'says on %s that this installation answers, for any page to read',
+    'returns the ID of this installation on %s, for any page to read',
     async (host) => {
       const response = await visit(`https://${host}${PROJECT_DOMAIN_CHECK_PATH}`);
 
@@ -534,7 +549,7 @@ describe("a project's own domain", () => {
     expect(response.headers.get('Access-Control-Allow-Origin')).toBeNull();
   });
 
-  it("leaves the router's answers on a custom domain as they are", async () => {
+  it("doesn't change the router's responses on a custom domain", async () => {
     const response = await visit('https://www.example.com/__void/x');
 
     expect(response.status).toBe(404);
@@ -542,7 +557,7 @@ describe("a project's own domain", () => {
   });
 });
 
-describe('the names below the platform address of a project with its own domain', () => {
+describe('the old subdomains of a project with a project domain', () => {
   it.each([
     ['a path and a query', 'https://x7k2.owned.example.app/cart?step=2', '/cart?step=2'],
     [
@@ -554,7 +569,7 @@ describe('the names below the platform address of a project with its own domain'
     ['a file', 'https://x7k2.owned.example.app/logo.svg', '/logo.svg'],
     ['a prerendered page', 'https://x7k2.owned.example.app/page', '/page'],
     ['an encoded path', 'https://x7k2.owned.example.app/a%2Fb%20c', '/a%2Fb%20c'],
-  ])('forward %s to the same name on the domain', async (_name, url, target) => {
+  ])('redirect %s to the same subdomain of the project domain', async (_name, url, target) => {
     const response = await visit(url);
 
     expect(response.status).toBe(307);
@@ -565,7 +580,7 @@ describe('the names below the platform address of a project with its own domain'
     expect(response.headers.get('X-Test-Writes')).toContain('row plain');
   });
 
-  it('forward a POST and a WebSocket without the app', async () => {
+  it('redirect a POST and a WebSocket without the app', async () => {
     const post = await runtime.dispatchFetch('https://x7k2.owned.example.app/form', {
       method: 'POST',
       body: 'a=1',
@@ -579,7 +594,7 @@ describe('the names below the platform address of a project with its own domain'
     }
   });
 
-  it("forward before the app's own rules and headers", async () => {
+  it("redirect before the app's own rules and headers", async () => {
     const response = await visit('https://x7k2.owned-ruled.example.app/');
 
     expect(response.headers.get('Location')).toBe('https://x7k2.example-previews.dev/');
@@ -590,27 +605,27 @@ describe('the names below the platform address of a project with its own domain'
     ['without the setting', 'x7k2.quiet.example.app', 404],
     ['of a suspended project', 'x7k2.owned-suspended.example.app', 429],
     ['of a protected project without a sign-in', 'x7k2.owned-guarded.example.app', 403],
-  ])('do not forward %s', async (_name, host, status) => {
+  ])('do not redirect %s', async (_name, host, status) => {
     const response = await visit(`https://${host}/`);
 
     expect(response.status).toBe(status);
     expect(response.headers.get('Location')).toBeNull();
   });
 
-  it('answer with the app until the domain has answered', async () => {
+  it('serve the app until the domain passed the HTTPS check', async () => {
     for (const host of ['x7k2.waiting.example.app', 'x7k2.example-waiting.dev']) {
       const response = await visit(`https://${host}/cart`);
 
       expect(response.status).toBe(200);
       expect(response.headers.get('X-Url')).toBe(`https://${host}/cart`);
     }
-    // They weren't open before the project got the domain.
+    // They weren't served before the domain was assigned.
     const closed = await visit('https://x7k2.waiting-closed.example.app/cart');
     expect(closed.status).toBe(404);
     expect(closed.headers.get('Location')).toBeNull();
   });
 
-  it("leave the project's own platform address with the app", async () => {
+  it("serve the app on the project's platform hostname", async () => {
     expect((await visit('https://owned.example.app/')).status).toBe(200);
   });
 });

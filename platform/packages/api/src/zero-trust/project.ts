@@ -1,7 +1,12 @@
 import { retry } from '@void/deploy-core/async';
 import type { ProjectZeroTrustRouting } from '@void/edge';
 import type { Db } from '../db.ts';
-import { closeOldNames, getProject, mayHaveSubdomainsAtAccess, mayServeSubdomains } from '../db.ts';
+import {
+  stopServingOldSubdomains,
+  getProject,
+  mayHaveSubdomainsAtAccess,
+  mayServeSubdomains,
+} from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { requireProjectCapability } from '../project-access.ts';
 import { installationAdminActor, userActor } from '../project-audit.ts';
@@ -478,6 +483,31 @@ async function reconcileProjectZeroTrustLocked(
   });
 }
 
+/**
+ * Whether the project's Access application has all of its custom domains, including the subdomains of
+ * a project domain. A project that isn't ready is left to its own hourly repair.
+ */
+export async function accessListsProjectDomains(
+  env: ApiEnv['Bindings'],
+  db: Db,
+  project: Project,
+): Promise<boolean> {
+  const configuration = await readZeroTrustConfigurationStrict(db);
+  const row = await getProjectZeroTrustState(db, project.id);
+  if (!configuration?.enabled || row?.status !== 'ready') {
+    return true;
+  }
+  const { custom } = await projectDestinations(env, db, project, row.desired_protected);
+  if (custom.length === 0) {
+    return true;
+  }
+  const client = await clientForConfiguration(env, configuration);
+  return (
+    row.protected_application_id !== null &&
+    (await client.applicationHasDestinations(row.protected_application_id, custom))
+  );
+}
+
 export type GatedReconciliation = Readonly<{
   row: ProjectZeroTrust;
   /** The public request this call stored, returned, closed or canceled. */
@@ -786,7 +816,7 @@ export async function markUnusedProjectSubdomains(
   committed: Pick<DeployManifest, 'subdomains'> | null,
 ): Promise<void> {
   if (!committed?.subdomains) {
-    await closeOldNames(lockedDb, projectId);
+    await stopServingOldSubdomains(lockedDb, projectId);
   }
   const row = await getProjectZeroTrustState(lockedDb, projectId);
   if (

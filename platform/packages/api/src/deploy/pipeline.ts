@@ -22,7 +22,7 @@ import {
   updateDeploymentManifest,
   updateDeploymentStatus,
   getDomainsByProjectId,
-  getProjectOwnDomain,
+  getProjectDomain,
   countUserDeploymentsToday,
   getActiveDeployment,
 } from '../db.ts';
@@ -344,7 +344,7 @@ export async function runDeploymentPipeline(input: {
           refreshPolicy && currentProject.active_deployment_id
             ? await getDeployment(txDb, currentProject.active_deployment_id)
             : null;
-        const ownDomain = await getProjectOwnDomain(txDb, projectId);
+        const projectDomain = await getProjectDomain(txDb, projectId);
         const committedManifest = committedDeployment?.manifest
           ? (JSON.parse(committedDeployment.manifest) as DeployManifest)
           : null;
@@ -377,7 +377,7 @@ export async function runDeploymentPipeline(input: {
                       limits: currentLimits,
                       suspended: routingSuspensionReason(currentOwner.suspended_reason),
                       zeroTrust,
-                      ownDomain,
+                      projectDomain,
                     })
                   : withProjectZeroTrustRouting(value, zeroTrust, projectId);
               }
@@ -577,7 +577,9 @@ export async function runDeploymentPipeline(input: {
       if (manifest.sandbox) {
         manifest = { ...manifest, sandbox: { ...manifest.sandbox, runtime: { protocol: 2 } } };
       }
-      const admissionProtocol = manifest.sandbox?.images && SEVERAL_IMAGES_ADMISSION_PROTOCOL;
+      const admissionProtocol = Object.keys(manifest.sandbox?.images ?? {}).length
+        ? SEVERAL_IMAGES_ADMISSION_PROTOCOL
+        : undefined;
       if (hasWorkerFiles && manifest.type === undefined) {
         // Rollback identifies retained Workers from their manifest, including
         // older clients that omit type and workerMain but configure asset fallbacks.

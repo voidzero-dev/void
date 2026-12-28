@@ -22,8 +22,8 @@ const PLAN = {
   target: { projectId: 'proj_1', hostname: DOMAIN },
   project: { id: 'proj_1', slug: 'previews', protected: false },
   hostname: DOMAIN,
-  forwards: '*.previews.example.app',
-  names: false,
+  oldSubdomains: '*.previews.example.app',
+  subdomains: false,
   creates: [
     { kind: 'dns-record', name: DOMAIN },
     { kind: 'dns-record', name: `*.${DOMAIN}` },
@@ -86,9 +86,9 @@ function servePlatform(
     }
     const path = url.pathname.replace('/operator/v1', '');
     const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
-    const said = body.answer ?? (body.reached ? 'reached' : undefined);
+    const result = body.response ?? (body.unreadable ? 'unreadable' : undefined);
     requests.push(
-      `${path}${body.dryRun ? ' (plan)' : ''}${said ? ` ${JSON.stringify(said)}` : ''}`,
+      `${path}${body.dryRun ? ' (plan)' : ''}${result ? ` ${JSON.stringify(result)}` : ''}`,
     );
     return (
       answers[path]?.(body) ??
@@ -107,13 +107,14 @@ const printed = () =>
     .replaceAll(/\s+/g, ' ');
 
 function setupSteps(...steps: Array<'dns' | 'https' | 'done'>) {
-  return () => Response.json({ setup: { step: steps.shift(), error: null, oldNames: 'answer' } });
+  return () =>
+    Response.json({ setup: { step: steps.shift(), error: null, oldSubdomainsServed: true } });
 }
 
 describe('void platform domain add', () => {
   it('only shows the plan with --plan', async () => {
     servePlatform({
-      '/projects/previews/domain': () => Response.json({ ...PLAN, names: true }),
+      '/projects/previews/domain': () => Response.json({ ...PLAN, subdomains: true }),
     });
 
     await run('add', DOMAIN, '--project', 'previews', '--plan');
@@ -152,7 +153,7 @@ describe('void platform domain add', () => {
 
   it('goes back to a domain that has answered before without asking it again', async () => {
     servePlatform({
-      '/projects/previews/domain': () => Response.json({ ...PLAN, names: true }),
+      '/projects/previews/domain': () => Response.json({ ...PLAN, subdomains: true }),
       [`/project-domains/${DOMAIN}/continue`]: setupSteps('dns', 'done'),
     });
 
@@ -169,12 +170,12 @@ describe('void platform domain add', () => {
     const steps = setupSteps('dns', 'https');
     servePlatform(
       {
-        '/projects/previews/domain': () => Response.json({ ...PLAN, names: true }),
-        [`/project-domains/${DOMAIN}/continue`]: ({ reached }) =>
-          reached
+        '/projects/previews/domain': () => Response.json({ ...PLAN, subdomains: true }),
+        [`/project-domains/${DOMAIN}/continue`]: ({ unreadable }) =>
+          unreadable
             ? Response.json(
                 {
-                  error: 'answered_elsewhere',
+                  error: 'https_check_failed',
                   message: `${DOMAIN} responds over HTTPS, but the response isn't from this Void platform.`,
                 },
                 { status: 409 },
@@ -186,7 +187,7 @@ describe('void platform domain add', () => {
 
     await run('add', DOMAIN, '--project', 'previews', '--yes');
 
-    expect(requests.at(-1)).toBe(`/project-domains/${DOMAIN}/continue "reached"`);
+    expect(requests.at(-1)).toBe(`/project-domains/${DOMAIN}/continue "unreadable"`);
     expect(printed()).toContain(
       `${DOMAIN} responds over HTTPS, but the response isn't from this Void platform. The old subdomains keep working until then. Run the same command again to finish.`,
     );
@@ -263,8 +264,8 @@ describe('void platform domain remove', () => {
       [path]: () =>
         Response.json({
           removedFrom: { slug: 'previews' },
-          forwards: '*.previews.example.app',
-          oldNamesStay: false,
+          oldSubdomains: '*.previews.example.app',
+          oldSubdomainsServed: false,
           deleted: { routes: 2, records: 2 },
           unfinished: [],
         }),
@@ -288,8 +289,8 @@ describe('void platform domain remove', () => {
       [path]: () =>
         Response.json({
           removedFrom: { slug: 'previews' },
-          forwards: null,
-          oldNamesStay: false,
+          oldSubdomains: null,
+          oldSubdomainsServed: false,
           deleted: null,
           unfinished: [
             'Access: Cloudflare did not answer',
@@ -316,8 +317,8 @@ describe('void domain with a separate project domain', () => {
         const { pathname } = new URL(input instanceof Request ? input.url : input);
         return pathname.endsWith('/domains')
           ? Response.json([
-              { id: 'dom_1', hostname: DOMAIN, status: 'active', zone_id: 'a'.repeat(32) },
-              { id: 'dom_2', hostname: 'www.example.com', status: 'pending', zone_id: null },
+              { id: 'dom_1', hostname: DOMAIN, status: 'active', project_domain: true },
+              { id: 'dom_2', hostname: 'www.example.com', status: 'pending' },
             ])
           : Response.json([{ id: 'proj_1', slug: 'previews', role: 'owner', status: 'active' }]);
       }),

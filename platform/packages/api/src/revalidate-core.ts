@@ -86,7 +86,7 @@ export async function runRevalidate(
   const cache = createIsrStore(context.env.STATIC_ASSETS_R2, context.env.ISR_CACHE);
 
   const customDomains = await getDomainsByProjectId(db, projectId);
-  const ownDomain = customDomains.find((domain) => domain.zone_id)?.hostname;
+  const projectDomain = customDomains.find((domain) => domain.zone_setup)?.hostname;
   // Include `pending` domains, not only `active`. Activation writes the
   // `domain:<host>` KV route BEFORE flipping the DB row to `active`
   // (`activate-domain.ts` — `ROUTING.put` then `updateDomainStatus`), so a
@@ -170,7 +170,7 @@ export async function runRevalidate(
           await mapPool(listed.keys, (key) => cache.delete(key.name), {
             concurrency: R2_CALLS_AWAITING_HEADERS,
           });
-          await purgeEdgeCache(context, [...pageDirect.values(), ...pageVariants], ownDomain);
+          await purgeEdgeCache(context, [...pageDirect.values(), ...pageVariants], projectDomain);
         }
         cursor = listed.list_complete ? undefined : listed.cursor;
       } while (cursor);
@@ -214,7 +214,7 @@ export async function runRevalidate(
           await mapPool(listed.keys, (key) => cache.delete(key.name), {
             concurrency: R2_CALLS_AWAITING_HEADERS,
           });
-          await purgeEdgeCache(context, [...pageDirect.values(), ...pageVariants], ownDomain);
+          await purgeEdgeCache(context, [...pageDirect.values(), ...pageVariants], projectDomain);
         }
         legacyCursor = listed.list_complete ? undefined : listed.cursor;
       } while (legacyCursor);
@@ -318,7 +318,7 @@ export async function runRevalidate(
     }
   }
 
-  await purgeEdgeCache(context, edgeTargets, ownDomain);
+  await purgeEdgeCache(context, edgeTargets, projectDomain);
   // `purged` = unique path entries the caller asked for. The per-host storage
   // deletes above are an implementation detail of the drift-handling hedge.
   return context.json({ purged: body.paths.length });
@@ -356,11 +356,11 @@ type PurgeEdgeTarget = Readonly<{
 async function purgeEdgeCache(
   context: Context<ApiEnv>,
   targets: ReadonlyArray<PurgeEdgeTarget>,
-  ownDomain: string | undefined,
+  projectDomain: string | undefined,
 ): Promise<void> {
   // Dispatch keeps neither in the edge cache: this token can purge only the application zone.
   targets = targets.filter(
-    (target) => !target.host.endsWith('.workers.dev') && target.host !== ownDomain,
+    (target) => !target.host.endsWith('.workers.dev') && target.host !== projectDomain,
   );
   if (targets.length === 0) {
     return;

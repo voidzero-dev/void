@@ -242,7 +242,7 @@ export async function loadProjectDetailPage(context: AdminContext, path: string)
       expiresAt: invitation.expires_at,
     })),
     zeroTrust,
-    ownDomain: await projectDomainStatus(context.env, db, detail.project),
+    projectDomain: await projectDomainStatus(context.env, db, detail.project),
     cfAccountId: context.env.CF_ACCOUNT_ID,
     deployUrl: projectUrl(detail.project, context.env),
     tz: requestTimezone(context),

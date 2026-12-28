@@ -93,10 +93,10 @@ import type { FailureKind, RequestType } from './metering.ts';
 import { classifyPageView, isHtmlResponse } from './page-view.ts';
 import type { PageView } from './page-view.ts';
 import {
-  answerProjectDomainCheck,
+  respondToProjectDomainCheck,
   applicationEdgeCache,
-  isOwnDomainName,
-  readOwnDomainRoute,
+  isSubdomainOfProjectDomain,
+  readProjectDomainRoute,
   resolveProjectHostname,
 } from './project-hostname.ts';
 import { isProjectSuspended } from './project-suspension.ts';
@@ -788,7 +788,8 @@ const dispatcher = {
     // on worker-side token checks.
     if (isReservedWorkerPath(getPath(request))) {
       return (
-        (await answerProjectDomainCheck(url, env)) ?? createErrorResponse(request, 404, 'Not Found')
+        (await respondToProjectDomainCheck(url, env)) ??
+        createErrorResponse(request, 404, 'Not Found')
       );
     }
 
@@ -800,7 +801,7 @@ const dispatcher = {
       return createErrorResponse(request, 404, 'Not Found');
     }
     const routingKey = slug ?? domainRouteKey(url.hostname);
-    let ownDomainName = false;
+    let onProjectDomain = false;
 
     let routingRaw = await env.ROUTING.get(
       privatePreview ? previewRouteKey(routingKey) : routingKey,
@@ -814,10 +815,10 @@ const dispatcher = {
       previewRoute = true;
     }
     if (!routingRaw && !slug && !privatePreview) {
-      routingRaw = await readOwnDomainRoute(url.hostname, env);
-      ownDomainName = routingRaw !== null;
+      routingRaw = await readProjectDomainRoute(url.hostname, env);
+      onProjectDomain = routingRaw !== null;
     }
-    outcome.subdomain = subdomainSlug !== null || ownDomainName;
+    outcome.subdomain = subdomainSlug !== null || onProjectDomain;
     if (!routingRaw) {
       return createErrorResponse(request, 404, 'Not Found', {
         'Cache-Control': 'public, max-age=30',
@@ -834,19 +835,23 @@ const dispatcher = {
     if (selected.projectId && selected.projectId !== routing.projectId) {
       return createErrorResponse(request, 404, 'Not Found');
     }
-    const { ownDomain } = routing;
-    // One of the project's names, on its own domain or below its platform address.
-    const isName = subdomainSlug !== null || ownDomainName;
-    const forwards = subdomainSlug !== null && ownDomain?.forwards === true;
-    if (isName) {
-      const answers = forwards || ownDomainName ? ownDomain?.names : routing.subdomains;
-      if (!answers || privatePreview) {
+    const { projectDomain } = routing;
+    // A subdomain of the project, on its project domain or on the platform domain.
+    const isSubdomain = subdomainSlug !== null || onProjectDomain;
+    const redirectsToProjectDomain =
+      subdomainSlug !== null && projectDomain?.redirectsOldSubdomains === true;
+    if (isSubdomain) {
+      const enabled =
+        redirectsToProjectDomain || onProjectDomain
+          ? projectDomain?.subdomains
+          : routing.subdomains;
+      if (!enabled || privatePreview) {
         return createErrorResponse(request, 404, 'Not Found', {
           'Cache-Control': 'public, max-age=30',
         });
       }
     }
-    if (isName || url.hostname === ownDomain?.hostname) {
+    if (isSubdomain || url.hostname === projectDomain?.hostname) {
       const redirect = redirectToHttps(request);
       if (redirect) {
         return redirect;
@@ -881,11 +886,11 @@ const dispatcher = {
     }
     // Anyone can make up a project's subdomains, so they would fill the shared caches, and an app
     // that caches one by mistake would show it to others. Every request there reaches the app.
-    const usesSharedCache = !isName;
+    const usesSharedCache = !isSubdomain;
     // Only a GET outside a preview and a project's subdomains can be a page view. Start the
     // setting read now so it has usually finished by the time `meter()` runs.
     const analyticsSetting =
-      request.method === 'GET' && !previewRoute && !routing.privatePreview && !isName
+      request.method === 'GET' && !previewRoute && !routing.privatePreview && !isSubdomain
         ? readAnalyticsSetting(env.ROUTING, routing.projectId)
         : undefined;
 
@@ -971,7 +976,7 @@ const dispatcher = {
         status: response.status,
         responseBytes,
         durationMs: Date.now() - startTime,
-        slug: slug ?? (ownDomainName ? ownDomain?.hostname : undefined) ?? url.hostname,
+        slug: slug ?? (onProjectDomain ? projectDomain?.hostname : undefined) ?? url.hostname,
         ...(failureKind && { failureKind }),
         userAgent: viewRequest.headers.get('User-Agent'),
         path: viewPathname,
@@ -1010,7 +1015,7 @@ const dispatcher = {
           sendUsageEvent(env, {
             projectId: routing.projectId,
             userId: routing.userId,
-            slug: slug ?? (ownDomainName ? ownDomain?.hostname : undefined) ?? url.hostname,
+            slug: slug ?? (onProjectDomain ? projectDomain?.hostname : undefined) ?? url.hostname,
             requests: 1,
             responseBytes,
             ...(response.status >= 500 && { status: response.status }),
@@ -1052,14 +1057,14 @@ const dispatcher = {
       return meter(timeoutResponse(503, 'dispatch'));
     };
 
-    // The project's names moved to its own domain. Forward before the app's rules, files and code,
-    // so nothing of the app answers on a site it shares with other apps. Temporary and not stored:
-    // the domain can be removed again.
-    if (forwards) {
+    // Redirect before the app's rules, files and code, so the app is never served on the domain that
+    // it shares with other projects. The redirect is temporary and not cached, because the project
+    // domain can be removed again.
+    if (redirectsToProjectDomain) {
       const target = new URL(request.url);
       target.protocol = 'https:';
       target.port = '';
-      target.hostname = `${splitName(url.hostname)?.label}.${ownDomain.hostname}`;
+      target.hostname = `${splitName(url.hostname)?.label}.${projectDomain.hostname}`;
       return meter(
         new Response(null, {
           status: 307,
@@ -2448,7 +2453,7 @@ function projectSubdomainSlug(request: Request, env: Env): string | null {
 async function isProjectName(request: Request, env: Env): Promise<boolean> {
   return (
     projectSubdomainSlug(request, env) !== null ||
-    isOwnDomainName(new URL(request.url).hostname, env)
+    isSubdomainOfProjectDomain(new URL(request.url).hostname, env)
   );
 }
 
