@@ -101,6 +101,10 @@ export async function serveNodeRequest(
       appCalls?.record(appCall);
     }
     const stripped = stripUntrustedVoidResponseHeaders(await app.fetch(entry.request, env), env);
+    if (intentionalNotFoundRequests.has(entry.request)) {
+      // The entry can copy the request, and the Vite middleware asks about its own.
+      intentionalNotFoundRequests.add(request);
+    }
     return appCalls?.answer(appCall, stripped, request) ?? stripped;
   });
 }

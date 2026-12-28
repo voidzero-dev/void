@@ -37,8 +37,13 @@ export const GET = defineHandler((c) => {
 }
 
 async function expectMissingItems(base: string): Promise<void> {
-  for (const id of ['7', 'test.json']) {
-    const response = await fetch(`${base}/api/items/${id}`);
+  // The runtime copies a request to delete a header such as `Void-Access-Email`.
+  for (const [id, headers] of [
+    ['7', {}],
+    ['test.json', {}],
+    ['8', { 'void-access-email': 'ceo@example.com' }],
+  ] as const) {
+    const response = await fetch(`${base}/api/items/${id}`, { headers });
     expect(response.status, id).toBe(404);
     expect(response.headers.get('x-route'), id).toBe('yes');
     expect(response.headers.getSetCookie(), id).toEqual(['seen=1']);
