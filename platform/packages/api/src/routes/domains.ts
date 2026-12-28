@@ -79,12 +79,18 @@ function hostnameInUse(context: Context) {
   );
 }
 
-function domainLimitReached(context: Context, { limit, uses }: ProtectedDomainLimit) {
+function domainLimitReached(
+  context: Context,
+  { limit, uses, projectDomain }: ProtectedDomainLimit,
+) {
+  const allowed = projectDomain
+    ? `can have at most ${limit} domains, including the separate one`
+    : `support at most ${limit} custom domains`;
   return apiError(
     context,
     409,
     'domain_limit_reached',
-    `Protected projects${uses.length > 0 ? ` with ${uses.join(' and ')}` : ''} support at most ${limit} custom domains.`,
+    `Protected projects${uses.length > 0 ? ` with ${uses.join(' and ')}` : ''} ${allowed}.`,
   );
 }
 
@@ -117,7 +123,11 @@ function customHostnameRejected(
 }
 
 /** `uses` says what else takes room in the project's Access application. */
-type ProtectedDomainLimit = Readonly<{ limit: number; uses: ReadonlyArray<string> }>;
+type ProtectedDomainLimit = Readonly<{
+  limit: number;
+  uses: ReadonlyArray<string>;
+  projectDomain: boolean;
+}>;
 
 /** The custom domain limit of a protected project that has reached it, or null. */
 async function reachedProtectedDomainLimit(
@@ -136,6 +146,7 @@ async function reachedProtectedDomainLimit(
   return domains.length >= limit
     ? {
         limit,
+        projectDomain,
         uses: [
           ...(protectedSubdomains ? ['routing.subdomains'] : []),
           ...(projectDomain ? ['a separate domain'] : []),

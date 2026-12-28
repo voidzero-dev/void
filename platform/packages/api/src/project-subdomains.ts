@@ -152,7 +152,7 @@ export async function inspectProjectSubdomains(
       ? {
           hostname,
           projectDomain: null,
-          certificateWarning: `Cloudflare didn't let this Void platform check certificates. The project's names open only if a certificate covers ${hostname}. A platform administrator can check that the runtime token is valid and has SSL and Certificates: Read for ${zone}, not only for the account: ${DOMAINS_GUIDE}#project-subdomains.`,
+          certificateWarning: `Cloudflare didn't let this Void platform check certificates. The project's subdomains only work if a certificate covers ${hostname}. A platform administrator can check that the runtime token is valid and has SSL and Certificates: Read for ${zone}, not only for the account: ${DOMAINS_GUIDE}#project-subdomains.`,
         }
       : refuse(
           'certificate_check_failed',
