@@ -11,6 +11,7 @@ import type { SandboxSnapshot } from 'void/_sandbox-container';
 import { getPlatformCapabilities } from './capabilities.ts';
 import { createDb } from './db.ts';
 import type { ApiEnv } from './env.ts';
+import { withFeatureSettings } from './feature-settings.ts';
 import { resolvePlan, resolvePlanLimits } from './plans.ts';
 import { platformDisabled } from './platform-gate.ts';
 import { admissionProtocol } from './provisioning/sandbox-controller.ts';
@@ -95,7 +96,7 @@ export class SandboxControl extends WorkerEntrypoint<
     | { ok: false; reason: 'runtime_budget' | 'unavailable' }
   > {
     if (
-      !getPlatformCapabilities(this.env).sandbox ||
+      !getPlatformCapabilities(await withFeatureSettings(this.env)).sandbox ||
       this.env.PLATFORM_TRAFFIC_STATE === 'staging' ||
       this.env.PLATFORM_TRAFFIC_STATE === 'sandbox-drain' ||
       (await platformDisabled(this.env))

@@ -257,7 +257,7 @@ describe('Workers AI proxy entrypoint over RPC', () => {
     expect(await hosted.text()).toContain('This Void platform does not enable Web Search.');
     const installed = await call('/websearch', 'SEARCH_OFF');
     expect(installed.status).toBe(500);
-    expect(await installed.text()).toContain('`void platform upgrade team --web-search`');
+    expect(await installed.text()).toContain('`void platform feature web-search on`');
   });
 
   it('refuses gateway() with a pointer to direct Cloudflare deploys', async () => {

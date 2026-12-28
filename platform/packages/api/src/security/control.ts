@@ -9,6 +9,7 @@ import { WorkerEntrypoint } from 'cloudflare:workers';
 import { getPlatformCapabilities } from '../capabilities.ts';
 import { createDb } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
+import { withFeatureSettings } from '../feature-settings.ts';
 import {
   securityScannerIdentity,
   securityScannerTarget,
@@ -56,15 +57,18 @@ export class SecurityScanControl extends WorkerEntrypoint<
     }
   }
 
-  /** The binding props must name this installation's scanner. */
-  private trusted(scanId: unknown, attempt: unknown): scanId is string {
-    if (!getPlatformCapabilities(this.env).securityAudits) {
-      return false;
+  /**
+   * The bindings a call from this installation's scanner may use, with the current feature
+   * settings, or null when the binding props name another caller or security audits are off.
+   */
+  private async trustedEnv(scanId: unknown, attempt: unknown): Promise<ApiEnv['Bindings'] | null> {
+    const env = await withFeatureSettings(this.env);
+    if (!getPlatformCapabilities(env).securityAudits) {
+      return null;
     }
-    const expected = securityScannerIdentity(securityScannerTarget(this.env).installationKey);
+    const expected = securityScannerIdentity(securityScannerTarget(env).installationKey);
     const props = this.ctx.props;
-    return (
-      props?.protocol === expected.protocol &&
+    return props?.protocol === expected.protocol &&
       props.installation === expected.installation &&
       typeof scanId === 'string' &&
       scanId.length > 0 &&
@@ -72,14 +76,16 @@ export class SecurityScanControl extends WorkerEntrypoint<
       typeof attempt === 'number' &&
       Number.isSafeInteger(attempt) &&
       attempt > 0
-    );
+      ? env
+      : null;
   }
 
   async heartbeat(scanId: string, attempt: number): Promise<ScanFence> {
-    if (!this.trusted(scanId, attempt)) {
+    const env = await this.trustedEnv(scanId, attempt);
+    if (!env) {
       return UNAVAILABLE;
     }
-    return checkScanFence(createDb(this.env.HYPERDRIVE.connectionString), scanId, attempt);
+    return checkScanFence(createDb(env.HYPERDRIVE.connectionString), scanId, attempt);
   }
 
   /**
@@ -91,10 +97,11 @@ export class SecurityScanControl extends WorkerEntrypoint<
     attempt: number,
     timeoutMs?: number,
   ): Promise<ReadableStream<Uint8Array> | null> {
-    if (!this.trusted(scanId, attempt)) {
+    const env = await this.trustedEnv(scanId, attempt);
+    if (!env) {
       return null;
     }
-    const db = createDb(this.env.HYPERDRIVE.connectionString);
+    const db = createDb(env.HYPERDRIVE.connectionString);
     if (!(await checkScanFence(db, scanId, attempt)).ok) {
       return null;
     }
@@ -106,11 +113,11 @@ export class SecurityScanControl extends WorkerEntrypoint<
       reason: () => new Error(`the scanner controller stopped waiting after ${wait / 1000} s`),
     });
     try {
-      const input = await prepareSecurityScanInput(this.env, db, scanId, attempt, signal);
+      const input = await prepareSecurityScanInput(env, db, scanId, attempt, signal);
       if (input === null) {
         // A scan with nothing to send is stored here (`no changes`, backlog only).
-        await recheckPublicRequestForScan(this.env, db, scanId);
-        this.later(reportSecurityScanToGitHub(this.env, db, scanId));
+        await recheckPublicRequestForScan(env, db, scanId);
+        this.later(reportSecurityScanToGitHub(env, db, scanId));
       }
       return input;
     } catch (error) {
@@ -121,13 +128,14 @@ export class SecurityScanControl extends WorkerEntrypoint<
 
   /** The attempt's runtime copy (M30, spec §8.6); without one the scan is static-only. */
   async copy(scanId: string, attempt: number): Promise<SecurityCopyOutcome> {
-    if (!this.trusted(scanId, attempt)) {
+    const env = await this.trustedEnv(scanId, attempt);
+    if (!env) {
       return { ok: false, reason: 'fence' };
     }
-    const db = createDb(this.env.HYPERDRIVE.connectionString);
+    const db = createDb(env.HYPERDRIVE.connectionString);
     let outcome: SecurityCopyOutcome;
     try {
-      outcome = await prepareSecurityRuntimeCopy(this.env, db, scanId, attempt);
+      outcome = await prepareSecurityRuntimeCopy(env, db, scanId, attempt);
     } catch (error) {
       logFailure('runtime copy could not be made', scanId, attempt, error);
       outcome = { ok: false, reason: 'create_failed' };
@@ -143,10 +151,11 @@ export class SecurityScanControl extends WorkerEntrypoint<
 
   /** The model proxy: every model call of this scan attempt (spec §15.1). */
   async model(scanId: string, attempt: number, request: Request): Promise<Response> {
-    if (!this.trusted(scanId, attempt)) {
+    const env = await this.trustedEnv(scanId, attempt);
+    if (!env) {
       return new Response('forbidden', { status: 403 });
     }
-    return handleSecurityModelRequest(securityModelProxyDeps(this.env), scanId, attempt, request);
+    return handleSecurityModelRequest(securityModelProxyDeps(env), scanId, attempt, request);
   }
 
   /** Result ingest: `ok: true` once stored or requeued, so the container can go. */
@@ -155,12 +164,13 @@ export class SecurityScanControl extends WorkerEntrypoint<
     attempt: number,
     report: ScanResultReport,
   ): Promise<{ ok: boolean }> {
-    if (!this.trusted(scanId, attempt)) {
+    const env = await this.trustedEnv(scanId, attempt);
+    if (!env) {
       return { ok: false };
     }
     try {
-      const db = createDb(this.env.HYPERDRIVE.connectionString);
-      const ingested = await ingestSecurityScanResult(this.env, db, scanId, attempt, {
+      const db = createDb(env.HYPERDRIVE.connectionString);
+      const ingested = await ingestSecurityScanResult(env, db, scanId, attempt, {
         status: report?.status,
         findings: typeof report?.findings === 'string' ? report.findings : null,
       });
@@ -168,7 +178,7 @@ export class SecurityScanControl extends WorkerEntrypoint<
         // The attempt is over (stored or requeued): its copy goes now; the reaper retries.
         this.later(
           Promise.resolve()
-            .then(() => deleteSecurityRuntimeCopyForScan(this.env, scanId, attempt))
+            .then(() => deleteSecurityRuntimeCopyForScan(env, scanId, attempt))
             .catch((error: unknown) => {
               logFailure('runtime copy delete failed', scanId, attempt, error);
             }),
@@ -176,9 +186,9 @@ export class SecurityScanControl extends WorkerEntrypoint<
       }
       if (ingested.ok && ingested.kind === 'stored') {
         // The public gate judges the stored result (a gate scan, or any scan of the live deployment).
-        await recheckPublicRequestForScan(this.env, db, scanId);
+        await recheckPublicRequestForScan(env, db, scanId);
         // Hosted only (M28): the `Void Security Audit` check, off the RPC path.
-        this.later(reportSecurityScanToGitHub(this.env, db, scanId));
+        this.later(reportSecurityScanToGitHub(env, db, scanId));
       }
       return { ok: ingested.ok };
     } catch (error) {

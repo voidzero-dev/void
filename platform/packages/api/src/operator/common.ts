@@ -78,6 +78,8 @@ export type OperatorErrorCode =
   | 'security_scan_in_progress'
   | 'security_scan_not_cancelable'
   | 'security_scheduler_unavailable'
+  | 'token_check_failed'
+  | 'token_permission_missing'
   | 'unauthorized'
   | 'worker_read_failed'
   | 'workflow_runtime_unsupported'

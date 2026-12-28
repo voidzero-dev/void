@@ -28,8 +28,10 @@ it('names a disabled capability in words, not by its key', async () => {
   const project = await createTestProject(env.db, user.id, 'domains-disabled');
 
   const response = await app.fetch(
-    new Request(`http://localhost/projects/${project.id}/domains/domain_1`, {
-      headers: { Authorization: `Bearer ${user.jwt}` },
+    new Request(`http://localhost/projects/${project.id}/domains`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${user.jwt}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ hostname: 'wiki.corp.example' }),
     }),
     {
       ...env,
@@ -59,12 +61,15 @@ it('says who can turn a feature on, and how, on an installed platform', async ()
   const project = await createTestProject(env.db, user.id, 'domains-installed');
 
   const response = await app.fetch(
-    new Request(`http://localhost/projects/${project.id}/domains/domain_1`, {
-      headers: { Authorization: `Bearer ${user.jwt}` },
+    new Request(`http://localhost/projects/${project.id}/domains`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${user.jwt}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ hostname: 'wiki.corp.example' }),
     }),
     {
       ...env,
       PLATFORM_INSTALLATION_ID: 'team-a1b2c3d4',
+      PLATFORM_DISPLAY_NAME: 'Example',
       AUTH_REDIRECT_URI: 'https://void.example.com/auth/callback',
       PLATFORM_CAPABILITIES: JSON.stringify({
         ai: true,
@@ -83,6 +88,6 @@ it('says who can turn a feature on, and how, on an installed platform', async ()
   expect(await response.json()).toMatchObject({
     error: 'capability_unavailable',
     message:
-      'This Void platform does not enable custom domains. A platform administrator can turn this on with `void platform upgrade team-a1b2c3d4 --custom-domains`. Instructions: https://void.cloud/guide/platform/installation/domains#project-custom-domains',
+      'Custom domains are off on Example. A platform administrator can turn them on with `void platform feature custom-domains on`.',
   });
 });

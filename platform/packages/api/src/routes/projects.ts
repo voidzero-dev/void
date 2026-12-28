@@ -15,7 +15,11 @@ import { deployTokenTtlSecondsForBuildMinutes } from '../auth/deploy-token.ts';
 import { issueProjectCredential } from '../auth/project-credentials.ts';
 import { buildManagerNamespace } from '../build-namespace.ts';
 import { isTerminalBuildStatus } from '../build-status.ts';
-import { getPlatformCapabilities } from '../capabilities.ts';
+import {
+  capabilityUnavailable,
+  getPlatformCapabilities,
+  unavailableDeployFeature,
+} from '../capabilities.ts';
 import { PlatformBusyError, busyResponse, readBudgetFor } from '../cloudflare-read-budget.ts';
 import { DEFAULT_DISPATCH_NAMESPACE } from '../constants.ts';
 import {
@@ -266,15 +270,6 @@ function deploymentNotRetained(context: Context<ApiEnv>, deploymentId: string) {
     400,
     'deployment_not_retained',
     `Deployment ${deploymentId} is no longer retained, so it cannot be rolled back to.`,
-  );
-}
-
-function sandboxRollbackUnavailable(context: Context<ApiEnv>) {
-  return apiError(
-    context,
-    501,
-    'capability_unavailable',
-    'This Void platform does not enable rollback to Sandbox deployments.',
   );
 }
 
@@ -890,8 +885,9 @@ const app = new Hono<ApiEnv>()
     let certificateWarning: string | undefined;
     if (preCheck.manifest) {
       const manifest = JSON.parse(preCheck.manifest) as DeployManifest;
-      if (manifest.sandbox && !getPlatformCapabilities(context.env).sandbox) {
-        return sandboxRollbackUnavailable(context);
+      const unavailable = unavailableDeployFeature(context.env, manifest);
+      if (unavailable) {
+        return capabilityUnavailable(context, unavailable, { usedByApp: true });
       }
       if (manifest.sandbox && (!isManagedSandbox(manifest) || admissionProtocol(preCheck) < 3)) {
         return sandboxRedeployRequired(context);
@@ -1152,8 +1148,11 @@ const app = new Hono<ApiEnv>()
           }
           if (target.manifest) {
             const manifest = JSON.parse(target.manifest) as DeployManifest;
-            if (manifest.sandbox && !getPlatformCapabilities(context.env).sandbox) {
-              throw new RollbackError(sandboxRollbackUnavailable(context));
+            const unavailable = unavailableDeployFeature(context.env, manifest);
+            if (unavailable) {
+              throw new RollbackError(
+                capabilityUnavailable(context, unavailable, { usedByApp: true }),
+              );
             }
             if (manifest.sandbox) {
               if (!isManagedSandbox(manifest) || admissionProtocol(target) < 3) {

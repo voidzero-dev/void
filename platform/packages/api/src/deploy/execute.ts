@@ -8,7 +8,6 @@ import {
   isWorkerManifestWithFlags,
   sandboxSizeLimitError,
 } from '@void/deploy-core';
-import type { PlatformCapabilityName } from '@void/platform';
 import { and, eq, sql as drizzleSql } from 'drizzle-orm';
 import type { Context } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
@@ -19,7 +18,11 @@ import { bindDeploymentSegments, findAssetLocations } from '../asset-segments/st
 import { paginatedR2Delete } from '../assets.ts';
 import type { AssetManifestEntry } from '../assets.ts';
 import { verifyOAuthDeployment, OAuthError } from '../auth/oauth.ts';
-import { capabilityUnavailable, getPlatformCapabilities } from '../capabilities.ts';
+import {
+  capabilityUnavailable,
+  getPlatformCapabilities,
+  unavailableDeployFeature,
+} from '../capabilities.ts';
 import {
   getProject,
   getDeployment,
@@ -200,21 +203,6 @@ type AdmissionTakeover = Readonly<{
   /** The intent marker the claiming admission wrote, which later ones reuse. */
   marker: CutoverMarker;
 }>;
-
-/** Manifest bindings that a platform must enable, with the capability that does. */
-const BINDING_CAPABILITIES = [
-  ['images', 'images'],
-  ['artifacts', 'artifacts'],
-  ['aiSearch', 'aiSearch'],
-  ['workersAi', 'ai'],
-  ['analyticsEngine', 'analyticsEngine'],
-  ['media', 'media'],
-  ['workerLoaders', 'dynamicWorkers'],
-  ['vectorize', 'vectorize'],
-  ['pipeline', 'pipelines'],
-] as const satisfies ReadonlyArray<
-  readonly [keyof DeployManifest['bindings'], PlatformCapabilityName]
->;
 
 /**
  * JSON-mode (manifest-only) deploy handler — direct-to-R2 asset upload flow.
@@ -525,7 +513,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
     );
   }
   if (incomingManifest.sandbox && !getPlatformCapabilities(context.env).sandbox) {
-    return capabilityUnavailable(context, 'sandbox');
+    return capabilityUnavailable(context, 'sandbox', { usedByApp: true });
   }
   // Reject before any paid or slow work (Sandbox controllers, uploads,
   // migrations) when routing could not carry this project's protection yet.
@@ -759,16 +747,12 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       );
     }
     if (!getPlatformCapabilities(context.env).flagship) {
-      return capabilityUnavailable(context, 'flagship');
+      return capabilityUnavailable(context, 'flagship', { usedByApp: true });
     }
   }
-  for (const [binding, capability] of BINDING_CAPABILITIES) {
-    if (
-      incomingManifest.bindings[binding] !== undefined &&
-      !getPlatformCapabilities(context.env)[capability]
-    ) {
-      return capabilityUnavailable(context, capability);
-    }
+  const unavailable = unavailableDeployFeature(context.env, incomingManifest);
+  if (unavailable) {
+    return capabilityUnavailable(context, unavailable, { usedByApp: true });
   }
 
   // Reject worker files for static manifest types. Without this check a

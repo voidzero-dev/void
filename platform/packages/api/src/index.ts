@@ -77,6 +77,7 @@ import { isDevBypass } from './env.ts';
 import type { ApiEnv } from './env.ts';
 import { ErrorAlertMonitor } from './error-alert-monitor.ts';
 import { armFastMaintenance, fastMaintenanceArmedAt } from './fast-maintenance.ts';
+import { withFeatureSettings } from './feature-settings.ts';
 import { cancelContainerBuildDos } from './github/cancel-builds.ts';
 import { ManagedWorkflowControl, reapWorkflowRuns } from './managed-workflow-control.ts';
 import { authMiddleware } from './middleware/auth.ts';
@@ -97,6 +98,7 @@ import { initialPlanDefaultFor } from './plans.ts';
 import { platformAppAccess, platformAppAccessTurnOff } from './platform-app-access.ts';
 import { platformDomainActivation } from './platform-domain-activation.ts';
 import { platformDomainPreflight } from './platform-domain-preflight.ts';
+import { publishPlatformFeatures } from './platform-features.ts';
 import { platformDisabled } from './platform-gate.ts';
 import { getPlatformApiUrl, getPlatformDisplayName } from './platform-identity.ts';
 import { hasInstallerProbe } from './platform-probe.ts';
@@ -258,6 +260,21 @@ const app = new Hono<ApiEnv>()
   })
   .use('*', async (context, next) => {
     context.env = await resolvePlatformApplicationEnvironment(context.env);
+    await next();
+  })
+  .use('*', async (context, next) => {
+    try {
+      context.env = await withFeatureSettings(context.env);
+    } catch (error) {
+      console.error('[features] reading the settings failed:', error);
+      context.header('Retry-After', '5');
+      return apiError(
+        context,
+        503,
+        'platform_unavailable',
+        'The platform could not read its feature settings. Try again.',
+      );
+    }
     await next();
   })
 
@@ -776,7 +793,7 @@ async function runScheduledMaintenance(
   env: ApiEnv['Bindings'],
   fastTier: { unfinished: boolean },
 ): Promise<void> {
-  env = await resolvePlatformApplicationEnvironment(env);
+  env = await withFeatureSettings(await resolvePlatformApplicationEnvironment(env));
   const deploymentDb = env.DEPLOYMENTS_QUEUE ? createDb(env.HYPERDRIVE.connectionString) : null;
   // Durable jobs admitted before maintenance must still execute and settle.
   if (deploymentDb) {
@@ -801,6 +818,12 @@ async function runScheduledMaintenance(
   if (!deploymentDb) {
     await sweepStaleDeploymentInputs(env, db).catch((error: unknown) =>
       console.error('[scheduled] deployment input sweep failed', error),
+    );
+  }
+
+  if (env.PLATFORM_INSTALLATION_ID) {
+    await publishPlatformFeatures(db, env).catch((error: unknown) =>
+      console.error('[scheduled] publishing the feature settings failed:', error),
     );
   }
 
@@ -877,21 +900,20 @@ async function runScheduledMaintenance(
   // continue an unfinished usage rollover pass. The heavier hourly maintenance
   // does not run on this tick.
   if (controller.cron === FAST_CRON) {
-    if (capabilities.customDomains) {
-      const cutoff = new Date(controller.scheduledTime - RECENT_PENDING_WINDOW_MS).toISOString();
-      const young = await getPendingDomainsNewerThan(db, cutoff, MAX_PENDING_RECONCILE_PER_RUN);
-      fastTier.unfinished ||= young.length > 0;
-      if (young.length === MAX_PENDING_RECONCILE_PER_RUN) {
-        console.warn(
-          `[scheduled] fast pending-domain reconcile hit the per-run cap (${MAX_PENDING_RECONCILE_PER_RUN}); remaining pending domains will be processed on the next run`,
-        );
-      }
-      // Fast tier does NOT re-trigger HTTP DCV via PATCH — only the hourly tier
-      // does (see the hourly call below and tryActivateDomain's comment).
-      await reconcilePendingDomains(env, db, young, false).catch((err: unknown) =>
-        console.error('[scheduled] fast pending-domain reconcile failed:', err),
+    // Turning a feature off keeps what projects already have, so these steps don't check the setting.
+    const cutoff = new Date(controller.scheduledTime - RECENT_PENDING_WINDOW_MS).toISOString();
+    const young = await getPendingDomainsNewerThan(db, cutoff, MAX_PENDING_RECONCILE_PER_RUN);
+    fastTier.unfinished ||= young.length > 0;
+    if (young.length === MAX_PENDING_RECONCILE_PER_RUN) {
+      console.warn(
+        `[scheduled] fast pending-domain reconcile hit the per-run cap (${MAX_PENDING_RECONCILE_PER_RUN}); remaining pending domains will be processed on the next run`,
       );
     }
+    // Fast tier does NOT re-trigger HTTP DCV via PATCH — only the hourly tier
+    // does (see the hourly call below and tryActivateDomain's comment).
+    await reconcilePendingDomains(env, db, young, false).catch((err: unknown) =>
+      console.error('[scheduled] fast pending-domain reconcile failed:', err),
+    );
     // Continue a usage rollover pass that did not fit the hourly slice.
     await runUsageRolloverSlice(env, db)
       .then((result) => {
@@ -910,11 +932,9 @@ async function runScheduledMaintenance(
     console.error('[scheduled] ended deployment bundle sweep failed', error),
   );
 
-  if (capabilities.pipelines) {
-    await refreshPipelineStorageKeys(db, env).catch((error: unknown) =>
-      console.error('[scheduled] pipeline storage key refresh failed:', error),
-    );
-  }
+  await refreshPipelineStorageKeys(db, env).catch((error: unknown) =>
+    console.error('[scheduled] pipeline storage key refresh failed:', error),
+  );
 
   // Security audits: reaper, re-poke, backlog skip, sweeps, retention, daily probe.
   if (capabilities.securityAudits) {
@@ -923,14 +943,12 @@ async function runScheduledMaintenance(
     );
   }
 
-  if (capabilities.sandbox) {
-    await retrySandboxControllerCleanup(db, env).catch((error: unknown) =>
-      console.error('[scheduled] Sandbox controller cleanup failed:', error),
-    );
-    await sweepSandboxSnapshots(db, env).catch((error: unknown) =>
-      console.error('[scheduled] Sandbox snapshot sweep failed:', error),
-    );
-  }
+  await retrySandboxControllerCleanup(db, env).catch((error: unknown) =>
+    console.error('[scheduled] Sandbox controller cleanup failed:', error),
+  );
+  await sweepSandboxSnapshots(db, env).catch((error: unknown) =>
+    console.error('[scheduled] Sandbox snapshot sweep failed:', error),
+  );
 
   const routingBudget: RoutingBudget = { remaining: MAX_ROUTING_KEYS_PER_RUN };
   await reconcilePendingProjectZeroTrust(env, db, undefined, routingBudget).catch(
@@ -1074,37 +1092,35 @@ async function runScheduledMaintenance(
   // Reconcile ALL pending domains BEFORE the stale-cleanup janitor, so a domain
   // that only just finished validating (even one near the 7-day cutoff) gets
   // activated instead of garbage-collected.
-  if (capabilities.customDomains) {
-    const allPending = await getPendingDomains(db, MAX_PENDING_RECONCILE_PER_RUN);
-    const youngCutoff = new Date(Date.now() - RECENT_PENDING_WINDOW_MS).toISOString();
-    fastTier.unfinished ||= (await getPendingDomainsNewerThan(db, youngCutoff, 1)).length > 0;
-    if (allPending.length === MAX_PENDING_RECONCILE_PER_RUN) {
-      console.warn(
-        `[scheduled] hourly pending-domain reconcile hit the per-run cap (${MAX_PENDING_RECONCILE_PER_RUN}); remaining pending domains will be processed on the next run`,
-      );
-    }
-    // Only the hourly tier re-triggers HTTP DCV via PATCH: it bounds the
-    // per-account CF custom-hostname API load (the every-2-min fast tier would
-    // amplify PATCH volume under a burst of young pending domains and could 429
-    // other tenants' hostname operations), while still re-triggering the long
-    // tail and resetting CF's decaying 7-day validation backoff once per hour.
-    await reconcilePendingDomains(env, db, allPending, true).catch((err: unknown) =>
-      console.error('[scheduled] hourly pending-domain reconcile failed:', err),
-    );
-
-    // Cleanup janitor: custom hostnames that have sat in `pending` for more than
-    // 7 days never completed ownership/cert validation. Their CF cert order is
-    // still open (CT-log noise) and — under a wildcard-CNAME hijack attempt —
-    // CF's own "Moved → Deleted after 7 days" sweep may not fire. Delete the CF
-    // hostname (revokes the cert order) and drop the DB row. Run once globally;
-    // conservative — only `status === 'pending'` rows are eligible.
-    await cleanupStalePendingDomains(env, db, controller.scheduledTime).catch((err: unknown) =>
-      console.error('[scheduled] failed to clean up stale pending domains:', err),
-    );
-    await createMissingCustomDomainRoutes(env, db).catch((err: unknown) =>
-      console.error('[scheduled] failed to create missing custom domain routes:', err),
+  const allPending = await getPendingDomains(db, MAX_PENDING_RECONCILE_PER_RUN);
+  const youngCutoff = new Date(Date.now() - RECENT_PENDING_WINDOW_MS).toISOString();
+  fastTier.unfinished ||= (await getPendingDomainsNewerThan(db, youngCutoff, 1)).length > 0;
+  if (allPending.length === MAX_PENDING_RECONCILE_PER_RUN) {
+    console.warn(
+      `[scheduled] hourly pending-domain reconcile hit the per-run cap (${MAX_PENDING_RECONCILE_PER_RUN}); remaining pending domains will be processed on the next run`,
     );
   }
+  // Only the hourly tier re-triggers HTTP DCV via PATCH: it bounds the
+  // per-account CF custom-hostname API load (the every-2-min fast tier would
+  // amplify PATCH volume under a burst of young pending domains and could 429
+  // other tenants' hostname operations), while still re-triggering the long
+  // tail and resetting CF's decaying 7-day validation backoff once per hour.
+  await reconcilePendingDomains(env, db, allPending, true).catch((err: unknown) =>
+    console.error('[scheduled] hourly pending-domain reconcile failed:', err),
+  );
+
+  // Cleanup janitor: custom hostnames that have sat in `pending` for more than
+  // 7 days never completed ownership/cert validation. Their CF cert order is
+  // still open (CT-log noise) and — under a wildcard-CNAME hijack attempt —
+  // CF's own "Moved → Deleted after 7 days" sweep may not fire. Delete the CF
+  // hostname (revokes the cert order) and drop the DB row. Run once globally;
+  // conservative — only `status === 'pending'` rows are eligible.
+  await cleanupStalePendingDomains(env, db, controller.scheduledTime).catch((err: unknown) =>
+    console.error('[scheduled] failed to clean up stale pending domains:', err),
+  );
+  await createMissingCustomDomainRoutes(env, db).catch((err: unknown) =>
+    console.error('[scheduled] failed to create missing custom domain routes:', err),
+  );
 
   // Usage rollover: one budgeted slice. A pass that does not fit keeps the
   // two-minute tier armed until it finishes.

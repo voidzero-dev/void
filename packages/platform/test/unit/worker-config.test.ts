@@ -72,19 +72,23 @@ describe('what an app is told about a feature that is off', () => {
   it.each([
     [
       'aiSearch',
-      'does not enable AI Search. A platform administrator can turn this on with `void platform upgrade team --ai-search`.',
+      'AI Search is off on Example. A platform administrator can turn it on with `void platform feature ai-search on`.',
     ],
-    ['sandbox', 'can turn this on with `void platform upgrade team`.'],
+    [
+      'sandbox',
+      'Sandboxes are off on Example. A platform administrator can turn them on with `void platform feature sandbox on`.',
+    ],
     [
       'email',
-      'does not enable email. A platform administrator can turn this on. Instructions: https://void.cloud/guide/platform/installation/credentials#enable-email',
+      'Email is off on Example. A platform administrator can turn it on. Instructions: https://void.cloud/guide/platform/installation/credentials#enable-email',
     ],
     // No command turns these on.
-    ['flagship', 'This Void platform does not enable feature flags.'],
-    ['managedBuilds', 'This Void platform does not enable managed builds.'],
+    ['flagship', 'Feature flags are off on Example.'],
+    ['managedBuilds', 'Managed builds are off on Example.'],
   ] as const)('names the way to turn %s on', (name, message) => {
-    expect(platformFeatureOffMessage(name, 'team').endsWith(message)).toBe(true);
-    expect(platformFeatureOffMessage(name, undefined)).not.toContain('administrator');
+    const platform = { PLATFORM_INSTALLATION_ID: 'team', PLATFORM_DISPLAY_NAME: 'Example' };
+    expect(platformFeatureOffMessage(name, platform)).toBe(message);
+    expect(platformFeatureOffMessage(name, {})).not.toContain('administrator');
   });
 });
 

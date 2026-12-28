@@ -1,5 +1,6 @@
 import { isRecord } from '@void/deploy-core';
 import { platformFeatureOffMessage } from '@void/platform';
+import { withFeatureSettings } from '@voidcloud/api/feature-settings';
 import { isProjectId } from '@voidcloud/api/id';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { readProjectAiLoggingMode } from './ai-logging.ts';
@@ -26,20 +27,24 @@ function workersAiUnavailable(feature: string): string {
  * The project a call bills to, after the checks `/ai/*` applies: a valid identity, an
  * enabled platform and `ai` capability, and no monthly block.
  */
-async function admitWorkersAi(env: Env, projectId: unknown): Promise<string> {
+async function admitWorkersAi(
+  deployedEnv: Env,
+  projectId: unknown,
+): Promise<Readonly<{ env: Env; projectId: string }>> {
   if (typeof projectId !== 'string' || !isProjectId(projectId)) {
     throw new Error('This Workers AI binding has no valid project identity.');
   }
+  const env = await withFeatureSettings(deployedEnv);
   if (await isPlatformDisabled(env)) {
     throw new Error('Platform disabled');
   }
   if (!proxyCapabilityEnabled(env.PLATFORM_CAPABILITIES, 'ai')) {
-    throw new Error(platformFeatureOffMessage('ai', env.PLATFORM_INSTALLATION_ID));
+    throw new Error(platformFeatureOffMessage('ai', env));
   }
   if (await isUsageBlocked(env, 'ai', projectId)) {
     throw new Error(WORKERS_AI_USAGE_LIMIT_MESSAGE);
   }
-  return projectId;
+  return { env, projectId };
 }
 
 /** Gateway options that tag the call with the project, shared with `/ai/run`. */
@@ -60,12 +65,12 @@ async function workersAiGatewayOptions(env: Env, projectId: string, options: unk
 export class WorkersAi extends WorkerEntrypoint<Env, WorkersAiProps> {
   // oxlint-disable-next-line quality/no-unknown-returns -- Workers AI returns provider-specific values or a stream.
   async run(model: string, inputs: unknown, options?: unknown): Promise<unknown> {
-    const projectId = await admitWorkersAi(this.env, this.ctx.props?.projectId);
+    const { env, projectId } = await admitWorkersAi(this.env, this.ctx.props?.projectId);
     if (typeof model !== 'string' || !model) {
       throw new TypeError('Workers AI run() needs a model name.');
     }
-    return this.env.AI.run(model, inputs, {
-      ...(await workersAiGatewayOptions(this.env, projectId, options)),
+    return env.AI.run(model, inputs, {
+      ...(await workersAiGatewayOptions(env, projectId, options)),
     });
   }
 
@@ -77,11 +82,8 @@ export class WorkersAi extends WorkerEntrypoint<Env, WorkersAiProps> {
 
   // oxlint-disable-next-line quality/no-unknown-returns -- Workers AI owns the format-conversion response.
   async toMarkdown(files: unknown, options?: unknown): Promise<unknown> {
-    const projectId = await admitWorkersAi(this.env, this.ctx.props?.projectId);
-    return this.env.AI.toMarkdown(
-      files,
-      await workersAiGatewayOptions(this.env, projectId, options),
-    );
+    const { env, projectId } = await admitWorkersAi(this.env, this.ctx.props?.projectId);
+    return env.AI.toMarkdown(files, await workersAiGatewayOptions(env, projectId, options));
   }
 
   /**
@@ -89,16 +91,16 @@ export class WorkersAi extends WorkerEntrypoint<Env, WorkersAiProps> {
    * the operator's gateways and stored keys, so only the search itself is passed on.
    */
   async websearch(request: unknown): Promise<Response> {
-    const projectId = await admitWorkersAi(this.env, this.ctx.props?.projectId);
+    const { env, projectId } = await admitWorkersAi(this.env, this.ctx.props?.projectId);
     // Hosted Void Cloud sets no capabilities, which turns the older ones on. This one is off there.
-    const { PLATFORM_CAPABILITIES } = this.env;
+    const { PLATFORM_CAPABILITIES } = env;
     if (!PLATFORM_CAPABILITIES || !proxyCapabilityEnabled(PLATFORM_CAPABILITIES, 'webSearch')) {
-      throw new Error(platformFeatureOffMessage('webSearch', this.env.PLATFORM_INSTALLATION_ID));
+      throw new Error(platformFeatureOffMessage('webSearch', env));
     }
     if (!isRecord(request)) {
       throw new TypeError('Workers AI websearch() needs an object with a query.');
     }
-    const logging = await readProjectAiLoggingMode(this.env, projectId);
+    const logging = await readProjectAiLoggingMode(env, projectId);
     if (!logging.ok) {
       throw new Error(logging.refusal.message);
     }
@@ -109,8 +111,8 @@ export class WorkersAi extends WorkerEntrypoint<Env, WorkersAiProps> {
       );
     }
     const { query, provider, limit } = request;
-    return this.env.AI.websearch({
-      gatewayId: this.env.AI_GATEWAY_ID ?? DEFAULT_GATEWAY_ID,
+    return env.AI.websearch({
+      gatewayId: env.AI_GATEWAY_ID ?? DEFAULT_GATEWAY_ID,
       query,
       provider,
       limit,

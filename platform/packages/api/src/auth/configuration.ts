@@ -2,7 +2,7 @@ import { parsePlatformLoginConfiguration } from '@void/platform';
 import type { PlatformLoginConfiguration } from '@void/platform';
 import { and, eq, sql } from 'drizzle-orm';
 import { getPlatformCapabilities } from '../capabilities.ts';
-import type { Db } from '../db.ts';
+import type { Db, DbOrTx } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { decryptPlatformCredential, encryptPlatformCredential } from '../project-secrets.ts';
 import {
@@ -95,22 +95,42 @@ export async function readAuthSettings(db: Db): Promise<AuthSettings | null> {
   return settings ?? null;
 }
 
+const installationLifecycleLock = sql`hashtextextended(
+  'void-platform-lifecycle-v1:' || installation_id || ':' || ownership_nonce, 0
+)`;
+
+/**
+ * Take the lock that a `void platform` lifecycle command holds, until the transaction ends. False
+ * while such a command, or another holder of this lock, is running.
+ */
+export async function tryInstallationLifecycleLock(tx: DbOrTx): Promise<boolean> {
+  const lock = await tx.execute<{ acquired: boolean }>(sql`
+    SELECT pg_try_advisory_xact_lock(${installationLifecycleLock}) AS acquired
+    FROM __void_platform_installation
+    WHERE singleton = true
+  `);
+  return lock.rows[0]?.acquired !== false;
+}
+
+/**
+ * Take the same lock, but wait up to 5 seconds for a short holder such as another administrator's
+ * change. Fails with SQLSTATE 55P03 after that.
+ */
+export async function waitForInstallationLifecycleLock(tx: DbOrTx): Promise<void> {
+  await tx.execute(sql`SET LOCAL lock_timeout = '5s'`);
+  await tx.execute(sql`
+    SELECT pg_advisory_xact_lock(${installationLifecycleLock})
+    FROM __void_platform_installation
+    WHERE singleton = true
+  `);
+}
+
 /** Acquire the installation lifecycle lock before any authentication state lock. */
 export async function guardAuthenticationLifecycleMutation(db: Db): Promise<void> {
   const table = await db.execute<{ present: boolean }>(
     sql`SELECT to_regclass('public.__void_platform_installation') IS NOT NULL AS present`,
   );
-  if (!table.rows[0]?.present) {
-    return;
-  }
-  const lock = await db.execute<{ acquired: boolean }>(sql`
-    SELECT pg_try_advisory_xact_lock(hashtextextended(
-      'void-platform-lifecycle-v1:' || installation_id || ':' || ownership_nonce, 0
-    )) AS acquired
-    FROM __void_platform_installation
-    WHERE singleton = true
-  `);
-  if (lock.rows[0] && lock.rows[0].acquired !== true) {
+  if (table.rows[0]?.present && !(await tryInstallationLifecycleLock(db))) {
     throw new AuthenticationConfigurationError(
       'Another installation lifecycle operation is active. Finish it before changing authentication.',
       'lifecycle_busy',

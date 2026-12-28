@@ -2,6 +2,7 @@ import { PlatformHeader } from '@void/edge/platform-headers';
 import { checkVoidCredential } from '@void/edge/void-header-strip';
 import { platformFeatureOffMessage } from '@void/platform';
 import { verifyEmailReceipt } from '@void/platform/email-protocol';
+import { withFeatureSettings } from '@voidcloud/api/feature-settings';
 import { isProjectId } from '@voidcloud/api/id';
 import type { ProxyAuthorizationGrant } from '@voidcloud/api/proxy-token';
 import { Hono } from 'hono';
@@ -46,6 +47,18 @@ function refuseBearer(
 }
 
 app.use('/*', async (context, next) => {
+  try {
+    context.env = await withFeatureSettings(context.env);
+  } catch (error) {
+    console.error('[features] reading the settings failed:', error);
+    return context.json(
+      {
+        error: 'platform unavailable',
+        message: 'The platform could not read its feature settings. Try again.',
+      },
+      503,
+    );
+  }
   const installerProbe =
     context.req.path === '/health' &&
     checkVoidCredential(
@@ -289,7 +302,7 @@ app.post('/ai/*', async (context, next) => {
       {
         error: 'platform capability unavailable',
         capability: 'ai',
-        message: platformFeatureOffMessage('ai', context.env.PLATFORM_INSTALLATION_ID),
+        message: platformFeatureOffMessage('ai', context.env),
       },
       501,
     );
@@ -312,7 +325,7 @@ app.post('/email/*', async (context, next) => {
       {
         error: 'platform capability unavailable',
         capability: 'email',
-        message: platformFeatureOffMessage('email', context.env.PLATFORM_INSTALLATION_ID),
+        message: platformFeatureOffMessage('email', context.env),
       },
       501,
     );

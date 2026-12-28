@@ -1,3 +1,4 @@
+import type { DeployManifest } from '@void/deploy-core';
 import type { PlatformRuntimeProtocol } from './installer.ts';
 import type { PlatformCapabilities, PlatformDeploymentManifestContent } from './manifest.ts';
 import { tableKeys } from './validate.ts';
@@ -38,6 +39,25 @@ export type PlatformFeatureRuntimeRequirement = Readonly<{
   rollback?: string | null;
 }>;
 
+/** A permission of the runtime token, and the Cloudflare read that shows whether the token has it. */
+export type PlatformTokenCheck = Readonly<{
+  /** The permission, as Cloudflare's dashboard names it. */
+  permission: string;
+  scope: 'account' | 'zone';
+  /**
+   * The path to read, below the account or zone. `worker-routes` is the check that
+   * `assertWorkerRoutesWritable` makes instead of a read.
+   */
+  read: `/${string}` | 'worker-routes';
+  /** Why the feature can't be turned on when the read returns an entry. */
+  refuseWhenFound?: string;
+  /**
+   * `feature` leaves the check out of installs and upgrades. Sandboxes are on after an install,
+   * and an account without Containers can still install a platform.
+   */
+  only?: 'feature';
+}>;
+
 /** What every entry of `PLATFORM_FEATURES` and `PLATFORM_DEPLOYMENT_SETTINGS` declares. */
 type PlatformDeploymentEntry = Readonly<{
   /**
@@ -74,11 +94,33 @@ export type PlatformDeploymentSchemaVersion =
   | 18
   | 19;
 
+/**
+ * When turning a feature off applies: to every request within about a minute (`now`), to the next
+ * deploy or rollback that uses it, or only to domains that aren't added yet.
+ */
+export type PlatformFeatureWhenOff = Readonly<{
+  applies: 'now' | 'next-deploy' | 'new-domains';
+  /** What stops and what stays. */
+  effect: string;
+}>;
+
 /** An installation capability: a `capabilities.<name>` boolean in the deployment manifest. */
 export type PlatformFeature = PlatformDeploymentEntry &
   Readonly<{
     /** Names the feature in the list `void platform status` prints. */
     title: string;
+    /** The title is a plural, so messages say `are` and `them`. */
+    plural?: true;
+    /**
+     * `switch`: `void platform feature` turns it on and off, and the installation record holds the
+     * setting. The Workers of an installed platform read any other feature from their variable,
+     * because it needs bindings or accounts that only an upgrade sets up.
+     */
+    change?: 'switch';
+    /** What using it costs, when it isn't billed to the platform's account by use. */
+    cost?: string;
+    /** What turning a `switch` feature off does. */
+    whenOff?: PlatformFeatureWhenOff;
     /** Names the feature in API errors, such as `This Void platform does not enable …`. */
     label: string;
     /** Value on a new installation. */
@@ -90,11 +132,10 @@ export type PlatformFeature = PlatformDeploymentEntry &
     flag?: PlatformFeatureFlag;
     /** Permission groups the runtime token needs while the feature is on. */
     runtimeTokenPermissions?: ReadonlyArray<PlatformTokenPermission>;
-    /**
-     * The permission, as Cloudflare's dashboard names it, that the CLI checks on the saved runtime
-     * token before turning the feature on in an existing installation.
-     */
-    runtimeTokenCheck?: string;
+    /** What the runtime token has to be allowed before the feature can be turned on. */
+    tokenChecks?: ReadonlyArray<PlatformTokenCheck>;
+    /** The deploy manifest's binding, or `sandbox`, that only a platform with the feature accepts. */
+    deployBinding?: keyof DeployManifest['bindings'] | 'sandbox';
     /** The field of the API's deploy `/capabilities` response that reports the capability. */
     deployCapability?: PlatformDeployCapability;
     /** The docs page with an administrator's steps, when the command alone isn't enough. */
@@ -114,6 +155,15 @@ const CONTAINERS_PERMISSIONS: ReadonlyArray<PlatformTokenPermission> = [
   { key: 'cloudchamber', type: 'edit' },
 ];
 
+const CONTAINERS_CHECKS: ReadonlyArray<PlatformTokenCheck> = [
+  {
+    permission: 'Account → Containers → Edit',
+    scope: 'account',
+    read: '/containers/applications',
+    only: 'feature',
+  },
+];
+
 /**
  * One entry per installation capability. Key order is the order capabilities are written to the
  * deployment manifest, so it must not change.
@@ -121,14 +171,24 @@ const CONTAINERS_PERMISSIONS: ReadonlyArray<PlatformTokenPermission> = [
 export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, PlatformFeature>> = {
   ai: {
     title: 'AI',
+    change: 'switch',
+    whenOff: { applies: 'now', effect: 'Calls are refused. AI Search can still use a gateway.' },
     label: 'Workers AI',
     default: true,
     hosted: true,
     schemaVersion: 1,
+    deployBinding: 'workersAi',
     deployCapability: 'workersAi',
   },
   customDomains: {
     title: 'Custom domains',
+    plural: true,
+    change: 'switch',
+    cost: '100 domains are included, then $0.10 a month each',
+    whenOff: {
+      applies: 'new-domains',
+      effect: 'Existing domains keep working and can be removed.',
+    },
     label: 'custom domains',
     default: false,
     hosted: true,
@@ -138,8 +198,14 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
       commands: ['install', 'upgrade', 'repair'],
     },
     runtimeTokenPermissions: [{ key: 'ssl_and_certificates', type: 'edit' }],
-    runtimeTokenCheck:
-      'Zone → SSL and Certificates → Edit and, unless the zone is dedicated, Zone → Workers Routes → Edit on the application zone',
+    tokenChecks: [
+      {
+        permission: 'Zone → SSL and Certificates → Edit',
+        scope: 'zone',
+        read: '/custom_hostnames?per_page=1',
+      },
+      { permission: 'Zone → Workers Routes → Edit', scope: 'zone', read: 'worker-routes' },
+    ],
     guide: 'https://void.cloud/guide/platform/installation/domains#project-custom-domains',
   },
   email: {
@@ -160,6 +226,7 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
   },
   githubActions: {
     title: 'GitHub Actions',
+    plural: true,
     label: 'GitHub Actions',
     default: false,
     hosted: true,
@@ -183,6 +250,7 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
   },
   managedBuilds: {
     title: 'Managed builds',
+    plural: true,
     label: 'managed builds',
     default: false,
     hosted: true,
@@ -190,14 +258,22 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
   },
   sandbox: {
     title: 'Sandboxes',
+    plural: true,
+    change: 'switch',
+    whenOff: { applies: 'now', effect: 'No new sandbox starts. Snapshots stay.' },
+    deployBinding: 'sandbox',
     label: 'sandbox deployments',
     default: false,
     hosted: true,
     schemaVersion: 1,
     runtimeTokenPermissions: CONTAINERS_PERMISSIONS,
+    tokenChecks: CONTAINERS_CHECKS,
   },
   securityAudits: {
     title: 'Security audits',
+    plural: true,
+    change: 'switch',
+    whenOff: { applies: 'now', effect: 'No new scan starts. Findings stay.' },
     label: 'security audits',
     default: false,
     // The admin Security page turns scanning on (Scan defaults to Off).
@@ -207,6 +283,9 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
       protocol: 'securityAudits',
       unsupported:
         'This platform runtime does not include security audits. Use a current packaged runtime, or leave out --security-audits.',
+      // Turning them off doesn't help: the API Worker keeps their Durable Object class.
+      rollback:
+        'The rollback target predates security audits and cannot replace this installation. Roll forward to a runtime with security audits instead.',
     },
     flag: {
       name: '--security-audits',
@@ -214,9 +293,11 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
     },
     // The scanner runs on Containers, as Sandbox does.
     runtimeTokenPermissions: CONTAINERS_PERMISSIONS,
+    tokenChecks: CONTAINERS_CHECKS,
   },
   flagship: {
     title: 'Feature flags',
+    plural: true,
     label: 'feature flags',
     default: false,
     hosted: false,
@@ -229,6 +310,9 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
   },
   images: {
     title: 'Images',
+    plural: true,
+    change: 'switch',
+    whenOff: { applies: 'now', effect: 'Transformations are refused. Nothing is deleted.' },
     label: 'Cloudflare Images',
     default: false,
     hosted: false,
@@ -241,10 +325,14 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
       name: '--images',
       commands: ['install', 'upgrade', 'repair'],
     },
+    deployBinding: 'images',
     deployCapability: 'images',
   },
   artifacts: {
     title: 'Artifacts',
+    plural: true,
+    change: 'switch',
+    whenOff: { applies: 'next-deploy', effect: 'Repositories stay.' },
     label: 'Cloudflare Artifacts',
     default: false,
     hosted: false,
@@ -260,11 +348,20 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
     // Account → Artifacts → Write has no short key. Project deletion and transfer delete
     // repositories and revoke tokens with the runtime token.
     runtimeTokenPermissions: [{ key: 'f9e1ba803b8d4d52b4d4184825b07a28', type: 'edit' }],
-    runtimeTokenCheck: 'Account → Artifacts → Write',
+    tokenChecks: [
+      {
+        permission: 'Account → Artifacts → Write',
+        scope: 'account',
+        read: '/artifacts/namespaces?limit=1',
+      },
+    ],
+    deployBinding: 'artifacts',
     deployCapability: 'artifacts',
   },
   aiSearch: {
     title: 'AI Search',
+    change: 'switch',
+    whenOff: { applies: 'next-deploy', effect: 'Indexes stay and are still billed.' },
     label: 'AI Search',
     default: false,
     hosted: false,
@@ -280,11 +377,30 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
     // Account → AI Search → Write has no short key. Deploys create each project's namespace and
     // project deletion removes it with the runtime token.
     runtimeTokenPermissions: [{ key: '384a77ea7c2e47d898715dc6a064f3f4', type: 'edit' }],
-    runtimeTokenCheck: 'Account → AI Search → Write',
+    tokenChecks: [
+      {
+        permission: 'Account → AI Search → Write',
+        scope: 'account',
+        read: '/ai-search/namespaces?per_page=1',
+      },
+      {
+        permission: 'Account → AI Search → Write',
+        scope: 'account',
+        read: '/ai-search/tokens?per_page=1',
+        // Projects hold their namespace binding directly, and `create({ type: 'r2', source })` reads
+        // any bucket in the account through the account's service token.
+        refuseWhenFound:
+          'This Cloudflare account has an AI Search service token, which lets every project that binds AI Search index any R2 bucket in the account, including other projects’ files. Delete the token in the Cloudflare dashboard under AI Search, or install the platform in an account of its own, then retry.',
+      },
+    ],
+    deployBinding: 'aiSearch',
     deployCapability: 'aiSearch',
   },
   analyticsEngine: {
     title: 'Analytics Engine',
+    change: 'switch',
+    cost: 'free for now',
+    whenOff: { applies: 'next-deploy', effect: 'Live apps keep writing.' },
     label: 'Analytics Engine',
     default: false,
     hosted: false,
@@ -297,10 +413,15 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
       name: '--analytics-engine',
       commands: ['install', 'upgrade', 'repair'],
     },
+    deployBinding: 'analyticsEngine',
     deployCapability: 'analyticsEngine',
   },
   media: {
     title: 'Media Transformations',
+    plural: true,
+    change: 'switch',
+    cost: 'free while in beta',
+    whenOff: { applies: 'next-deploy', effect: 'Live apps keep it.' },
     label: 'Media Transformations',
     default: false,
     hosted: false,
@@ -313,11 +434,14 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
       name: '--media',
       commands: ['install', 'upgrade', 'repair'],
     },
+    deployBinding: 'media',
     deployCapability: 'media',
   },
   // A method of the Workers AI binding, so no deploy asks for it.
   webSearch: {
     title: 'Web Search',
+    change: 'switch',
+    whenOff: { applies: 'now', effect: 'Searches are refused.' },
     label: 'Web Search',
     default: false,
     hosted: false,
@@ -333,6 +457,9 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
   },
   dynamicWorkers: {
     title: 'Dynamic Workers',
+    plural: true,
+    change: 'switch',
+    whenOff: { applies: 'next-deploy', effect: 'Live apps keep it.' },
     label: 'Dynamic Workers',
     default: false,
     hosted: false,
@@ -345,10 +472,13 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
       name: '--dynamic-workers',
       commands: ['install', 'upgrade', 'repair'],
     },
+    deployBinding: 'workerLoaders',
     deployCapability: 'dynamicWorkers',
   },
   vectorize: {
     title: 'Vectorize',
+    change: 'switch',
+    whenOff: { applies: 'next-deploy', effect: 'Indexes stay and are still billed.' },
     label: 'Vectorize',
     default: false,
     hosted: false,
@@ -363,11 +493,21 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
     },
     // Account → Vectorize → Write. Deploys create indexes and project deletion removes them.
     runtimeTokenPermissions: [{ key: '64156ba5be47441096c83c7fc17c488b', type: 'edit' }],
-    runtimeTokenCheck: 'Account → Vectorize → Write',
+    tokenChecks: [
+      {
+        permission: 'Account → Vectorize → Write',
+        scope: 'account',
+        read: '/vectorize/v2/indexes',
+      },
+    ],
+    deployBinding: 'vectorize',
     deployCapability: 'vectorize',
   },
   pipelines: {
     title: 'Basin Pipelines',
+    plural: true,
+    change: 'switch',
+    whenOff: { applies: 'next-deploy', effect: 'Live apps keep sending. Files stay.' },
     label: 'Basin Pipelines',
     default: false,
     hosted: false,
@@ -382,7 +522,14 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
     },
     // Account → Pipelines → Write. Deploys create each pipeline and project deletion removes it.
     runtimeTokenPermissions: [{ key: 'e34111af393449539859485aa5ddd5bd', type: 'edit' }],
-    runtimeTokenCheck: 'Account → Pipelines → Write',
+    tokenChecks: [
+      {
+        permission: 'Account → Pipelines → Write',
+        scope: 'account',
+        read: '/pipelines/v1/streams?per_page=1',
+      },
+    ],
+    deployBinding: 'pipeline',
     deployCapability: 'pipelines',
   },
 };
@@ -625,31 +772,54 @@ export const PLATFORM_FLAG_FEATURES: ReadonlyArray<
   return feature.flag ? [{ capability, flag: feature.flag }] : [];
 });
 
+/** The feature's name in `void platform feature` and in the operator API, such as `ai-search`. */
+export function platformFeatureSlug(name: PlatformCapabilityName): string {
+  return name.replaceAll(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
+}
+
+/** The features that `void platform feature` turns on and off, in table order. */
+export const PLATFORM_SWITCH_FEATURES: ReadonlyArray<PlatformCapabilityName> =
+  PLATFORM_CAPABILITY_NAMES.filter((name) => PLATFORM_FEATURES[name].change === 'switch');
+
 /**
- * Why a request for a feature that is off failed, and how an administrator turns it on. An
- * installation that has no command or guide for the feature, and Void Cloud, only say that it's off.
+ * What the runtime token has to be allowed before `name` can be turned on. A platform whose zone
+ * is dedicated sends every hostname to its router with one route, so it creates none for a domain.
+ */
+export function platformFeatureTokenChecks(
+  name: PlatformCapabilityName,
+  options: Readonly<{ customDomainRoutes: boolean; installing?: boolean }>,
+): ReadonlyArray<PlatformTokenCheck> {
+  return (PLATFORM_FEATURES[name].tokenChecks ?? []).filter(
+    (check) =>
+      (options.customDomainRoutes || check.read !== 'worker-routes') &&
+      !(options.installing && check.only === 'feature'),
+  );
+}
+
+/**
+ * Why a request for a feature that is off failed, and how an administrator turns it on. A feature
+ * that no administrator can turn on, and Void Cloud, only say that it's off. `usedByApp` words it
+ * for a deploy or rollback of an app that needs the feature.
  */
 export function platformFeatureOffMessage(
   name: PlatformCapabilityName,
-  installationId: string | undefined,
+  platform: Readonly<{
+    PLATFORM_DISPLAY_NAME?: string | undefined;
+    PLATFORM_INSTALLATION_ID?: string | undefined;
+  }>,
+  { usedByApp = false }: { usedByApp?: boolean } = {},
 ): string {
-  const { label, flag, guide } = PLATFORM_FEATURES[name];
-  const off = `This Void platform does not enable ${label}.`;
-  if (!installationId) {
-    return off;
+  const { title, plural, label, change, guide } = PLATFORM_FEATURES[name];
+  if (!platform.PLATFORM_INSTALLATION_ID) {
+    return `This Void platform does not enable ${label}.`;
   }
-  // An upgrade turns Sandbox on without a flag.
-  const upgrade = flag ? ` ${flag.name}` : name === 'sandbox' ? '' : undefined;
-  return [
-    off,
-    ...(upgrade === undefined
-      ? []
-      : [
-          `A platform administrator can turn this on with \`void platform upgrade ${installationId}${upgrade}\`.`,
-        ]),
-    ...(guide && upgrade === undefined ? ['A platform administrator can turn this on.'] : []),
-    ...(guide ? [`Instructions: ${guide}`] : []),
-  ].join(' ');
+  const isOff = `${plural ? 'are' : 'is'} off on ${platform.PLATFORM_DISPLAY_NAME ?? 'this platform'}`;
+  const off = usedByApp ? `This app uses ${title}, which ${isOff}.` : `${title} ${isOff}.`;
+  const turnOn = `A platform administrator can turn ${plural ? 'them' : 'it'} on`;
+  if (change === 'switch') {
+    return `${off} ${turnOn} with \`void platform feature ${platformFeatureSlug(name)} on\`.`;
+  }
+  return guide ? `${off} ${turnOn}. Instructions: ${guide}` : off;
 }
 
 /**

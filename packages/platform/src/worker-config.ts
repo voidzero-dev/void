@@ -36,6 +36,8 @@ export function createPlatformWorkerConfigs(input: {
   apiUrl: string;
   deployment: PlatformDeploymentManifest;
   deploymentExecution?: 1;
+  /** The runtime checks each feature's setting (runtime manifest `featureSettings: 1`). */
+  featureSettings?: boolean;
   healthProbeToken: string;
   installationId: string;
   ownershipNonce: string;
@@ -222,7 +224,9 @@ export function createPlatformWorkerConfigs(input: {
     kv_namespaces: kv,
     ...(deployment.capabilities.email ? { send_email: [{ name: 'EMAIL' }] } : {}),
     // Security scans call the default Workers AI model through this binding.
-    ...(deployment.capabilities.securityAudits ? { ai: { binding: 'AI' } } : {}),
+    ...(input.featureSettings || deployment.capabilities.securityAudits
+      ? { ai: { binding: 'AI' } }
+      : {}),
     r2_buckets: r2,
     dispatch_namespaces: dispatchNamespace,
     durable_objects: {
@@ -339,9 +343,11 @@ export function createPlatformWorkerConfigs(input: {
     // Tenant Workers reach Browser Run only through the proxy's metered
     // BrowserRun entrypoint; the account binding stays here.
     browser: { binding: 'BROWSER' },
-    // Off unless the operator enables Images: tenant Workers reach it only through the
-    // proxy's Images entrypoint, and its transformations bill the platform account.
-    ...(deployment.capabilities.images ? { images: { binding: 'IMAGES' } } : {}),
+    // Tenant Workers reach it only through the proxy's Images entrypoint, which checks that Images
+    // are on. Its transformations bill the platform account.
+    ...(input.featureSettings || deployment.capabilities.images
+      ? { images: { binding: 'IMAGES' } }
+      : {}),
     // Per-project Quick Action rate limits, matching Cloudflare's account limits: 30
     // requests per second on Workers Paid, 1 every 10 seconds on Workers Free. The proxy
     // applies the second to Free-plan projects. The period must match
@@ -364,6 +370,7 @@ export function createPlatformWorkerConfigs(input: {
     vars: {
       AI_GATEWAY_ID: names.aiGateway,
       PLATFORM_CAPABILITIES: capabilitiesVar,
+      PLATFORM_DISPLAY_NAME: deployment.displayName,
       PLATFORM_HEALTH_PROBE_TOKEN: healthProbeToken,
       PLATFORM_INSTALLATION_ID: installationId,
       PLATFORM_TRAFFIC_STATE: trafficState,

@@ -332,7 +332,7 @@ describe('operator installation plans', () => {
       expect(refused.status).toBe(400);
       expect(await refused.json()).toMatchObject({
         error: 'images_disabled',
-        message: expect.stringContaining('void platform upgrade --images'),
+        message: expect.stringContaining('void platform feature images on'),
       });
     }
     expect(await readPlanCatalog(env.db)).toEqual(before);

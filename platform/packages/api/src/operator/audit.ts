@@ -104,6 +104,9 @@ function auditTarget(
       grantId: boundedString(body.grantId, 64),
     });
   }
+  if (segments[0] === 'features') {
+    return JSON.stringify({ feature: id, state: boundedString(body.state, 3) });
+  }
   if (segments[0] === 'oauth' && segments[1] === 'clients') {
     if (segments[2] === 'register') {
       return JSON.stringify({

@@ -49,7 +49,7 @@ function requireCapability(context: Pick<AdminContext, 'env'>): void {
   if (!getPlatformCapabilities(context.env).securityAudits) {
     throw new OperatorError(
       501,
-      platformFeatureOffMessage('securityAudits', context.env.PLATFORM_INSTALLATION_ID),
+      platformFeatureOffMessage('securityAudits', context.env),
       'capability_unavailable',
     );
   }

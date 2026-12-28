@@ -19,7 +19,7 @@ import { SectionStack } from './SectionStack.tsx';
 import { StatusBadge } from './StatusBadge.tsx';
 
 const HOME = '/admin/security';
-const UPGRADE = 'void platform upgrade --security-audits';
+const TURN_ON = 'void platform feature security-audits on';
 
 type Variant = 'neutral' | 'info' | 'success' | 'warning' | 'error';
 
@@ -138,7 +138,7 @@ export function SecurityPage({ path, platformName, username }: AdminPageProps) {
           <Notice
             status="info"
             title="Security audits are not installed"
-            description={`Old findings and records stay listed. Run: ${UPGRADE}`}
+            description={`Old findings and records stay listed. Run: ${TURN_ON}`}
           />
         )}
         {section === 'settings' && data.settings && (
@@ -222,7 +222,7 @@ function SettingsSection({
         )}
         {!capability ? (
           <p>
-            Capability: not installed. Run: <code>{UPGRADE}</code>
+            Capability: not installed. Run: <code>{TURN_ON}</code>
           </p>
         ) : (
           <>

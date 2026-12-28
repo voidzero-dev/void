@@ -104,7 +104,7 @@ describe('admin security pages', () => {
     const { project } = await liveProject(env);
     const offEnv = securityOff(env);
     expect(text(await (await get('/admin/security', offEnv)).text())).toContain(
-      'void platform upgrade --security-audits',
+      'void platform feature security-audits on',
     );
     expect(text(await (await get('/admin/users', offEnv)).text())).not.toContain('/admin/security');
     for (const path of [

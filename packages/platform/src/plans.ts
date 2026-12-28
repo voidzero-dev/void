@@ -276,7 +276,7 @@ export const PLAN_LIMIT_FIELDS: Readonly<Record<keyof PlanLimits, PlanLimitField
     group: 'Images',
     capability: 'images',
     capabilityOff:
-      'Turn on Cloudflare Images with `void platform upgrade --images` before changing its plan limit.',
+      'Turn on Cloudflare Images with `void platform feature images on` before changing its plan limit.',
   },
   concurrentBuilds: { label: 'Concurrent builds', group: 'Deployments and builds' },
   buildTimeoutMinutes: { label: 'Build timeout (minutes)', group: 'Deployments and builds' },

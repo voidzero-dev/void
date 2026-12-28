@@ -118,7 +118,8 @@ async function reachedProtectedDomainLimit(db: Db, projectId: string): Promise<n
 }
 
 const app = new Hono<ApiEnv>()
-  .use('/:id/domains/*', capabilityMiddleware('customDomains'))
+  // Only adding a domain needs the feature, so projects can still list and delete what they have.
+  .on('POST', '/:id/domains', capabilityMiddleware('customDomains'))
 
   .post('/:id/domains', projectAccess('settings'), async (context) => {
     const projectId = context.get('projectAccess').project.id;

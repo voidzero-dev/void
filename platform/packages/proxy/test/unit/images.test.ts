@@ -13,7 +13,12 @@ const PROJECT_ID = 'proj_abc123def456';
 const SIGNING_KEY = 'usage-signing-key';
 
 function createEnv(
-  options: { images?: boolean; disabled?: boolean; kv?: Record<string, string> } = {},
+  options: {
+    images?: boolean;
+    bound?: boolean;
+    disabled?: boolean;
+    kv?: Record<string, string>;
+  } = {},
 ) {
   const calls: Array<unknown> = [];
   const transformer = {
@@ -36,7 +41,9 @@ function createEnv(
     ROUTING: { get: vi.fn(async (key: string) => kv.get(key) || null) },
     USAGE_QUEUE: { send },
     PLATFORM_INSTALLATION_ID: 'installation',
-    ...(options.images === false ? {} : { IMAGES: images }),
+    PLATFORM_CAPABILITIES: JSON.stringify({ images: options.images !== false }),
+    PLATFORM_DISPLAY_NAME: 'Example',
+    ...(options.bound === false ? {} : { IMAGES: images }),
   } as unknown as Env;
   return { env, images, calls, transformer, send };
 }
@@ -72,7 +79,16 @@ describe('Images admission', () => {
   });
 
   it.each([
-    ['an installation without Images', { images: false }, 'does not enable Cloudflare Images'],
+    [
+      'a platform where Images are off, which still has the binding',
+      { images: false },
+      'Images are off on Example. A platform administrator can turn them on with `void platform feature images on`.',
+    ],
+    [
+      'a platform from before the binding was always there',
+      { bound: false },
+      'the platform needs an upgrade',
+    ],
     ['a disabled platform', { disabled: true }, 'Platform disabled'],
   ])('refuses %s', async (_case, options, message) => {
     await expect(admitImages(createEnv(options).env, PROJECT_ID)).rejects.toThrow(message);

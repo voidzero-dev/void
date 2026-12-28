@@ -178,6 +178,10 @@ beforeAll(async () => {
           worker({
             name: 'proxy',
             script: entry.code,
+            bindings: {
+              PLATFORM_CAPABILITIES: '{"images":true}',
+              PLATFORM_INSTALLATION_ID: 'team',
+            },
             images: { binding: 'IMAGES' },
             kvNamespaces: { ROUTING: 'routing' },
             queueProducers: { USAGE_QUEUE: 'usage' },

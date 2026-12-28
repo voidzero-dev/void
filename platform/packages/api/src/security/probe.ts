@@ -124,7 +124,7 @@ export type SecurityProbeDeps = Readonly<{
 }>;
 
 const SECURITY_PROBE_COPY = {
-  capability: 'Security audits are not installed. Run: void platform upgrade --security-audits',
+  capability: 'Security audits are not installed. Run: void platform feature security-audits on',
   container:
     'Scans run in a Cloudflare Container. They need Workers Paid, and the runtime token needs Account → Containers → Edit and Account → Cloudchamber → Edit.',
   egress: (probeId: string) =>
