@@ -1,8 +1,6 @@
 /**
- * How void 1.21 keeps the app call a request is, and how its `defineLiveStream()` picks the owner of a
- * connection, copied from the published package. An app can load that version beside this one when a
- * dependency brings its own. It imports nothing, so a test can also write it into an app's
- * node_modules.
+ * How void 1.21 keeps the app call a request is, copied from the published package. An app can load
+ * that version beside this one when a dependency brings its own.
  */
 type OldPerson = { email: string; name: string | null; sub: string | null };
 type OldAppCallScope = {
@@ -35,20 +33,4 @@ export function noteVerifiedAccessPerson(person: OldPerson): void {
   if (scope && scope.outgoing === null && scope.incoming === null) {
     scope.outgoing = { person };
   }
-}
-
-export function defineLiveStream(_options: { id: string }): {
-  connect(c: unknown, options: { owner: string }): Response;
-} {
-  return {
-    connect(_c, { owner }) {
-      const incoming = readAppCallScope()?.incoming;
-      if (incoming?.person) {
-        return new Response('live: another app subscribes as the app alone, without a person.', {
-          status: 403,
-        });
-      }
-      return Response.json({ owner: incoming ? `app:${incoming.app}` : owner });
-    },
-  };
 }
