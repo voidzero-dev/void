@@ -94,12 +94,36 @@ describe('Images admission', () => {
     await expect(admitImages(createEnv(options).env, PROJECT_ID)).rejects.toThrow(message);
   });
 
+  it('links to the page that turns Images on', async () => {
+    const env = {
+      ...createEnv({ images: false }).env,
+      PLATFORM_FEATURES_URL: 'https://api.example.app/admin/features',
+    };
+    await expect(admitImages(env, PROJECT_ID)).rejects.toThrow(
+      'Images are off on Example. A platform administrator can turn them on: https://api.example.app/admin/features',
+    );
+  });
+
   it.each([undefined, '', 'not-a-project'])('refuses the project identity %j', async (id) => {
     await expect(admitImages(createEnv().env, id)).rejects.toThrow('no valid project identity');
   });
 });
 
 describe('Images metering', () => {
+  it('reports each image without adding a request or bytes to the project', async () => {
+    const writeDataPoint = vi.fn();
+    await run({ ...createEnv().env, ANALYTICS: { writeDataPoint } });
+    expect(writeDataPoint.mock.calls).toEqual([
+      [
+        {
+          indexes: [PROJECT_ID],
+          blobs: [PROJECT_ID, 'images', '', '200', '', ''],
+          doubles: [0, 0, 0, 0],
+        },
+      ],
+    ]);
+  });
+
   it('bills each transformation with a signed proxy-images event', async () => {
     const { env, send } = createEnv();
     await run(env);

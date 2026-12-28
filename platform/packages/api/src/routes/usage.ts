@@ -298,6 +298,30 @@ async function budgetedAnalyticsQuery(
   });
 }
 
+/** The images that the platform made for each project since `since`. */
+export async function queryProjectImages(
+  env: Pick<
+    ApiEnv['Bindings'],
+    'CF_ACCOUNT_ID' | 'CF_API_TOKEN' | 'REQUESTS_DATASET' | 'PLATFORM_ENV'
+  >,
+  projectIds: ReadonlyArray<string>,
+  since: Date,
+  budget: ReadBudget,
+): Promise<ReadonlyMap<string, number>> {
+  const query = `
+    SELECT blob1 as project_id, SUM(_sample_interval) as images
+    FROM ${getRequestsDataset(env)}
+    WHERE blob1 IN (${projectIds.map(analyticsStringLiteral).join(', ')})
+      AND blob2 = 'images'
+      AND timestamp >= toDateTime('${formatAnalyticsDate(since)}')
+    GROUP BY blob1
+  `;
+  const { data } = JSON.parse(
+    await budgetedAnalyticsQuery(env.CF_ACCOUNT_ID, env.CF_API_TOKEN, query, budget),
+  ) as { data: ReadonlyArray<{ project_id: string; images: number | string }> };
+  return new Map(data.map((row) => [row.project_id, Math.round(Number(row.images))]));
+}
+
 async function queryProjectUsage(
   accountId: string,
   apiToken: string,
@@ -652,7 +676,7 @@ async function queryProjectRequestOverview(
     FROM ${requestsDataset}
     WHERE blob1 IN (${inList})
       AND timestamp >= toDateTime('${sinceStr}')
-      AND blob2 != 'browser'
+      AND blob2 NOT IN ('browser', 'images')
     GROUP BY blob1, bucket
     ORDER BY bucket ASC
   `;
