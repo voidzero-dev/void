@@ -1,0 +1,86 @@
+---
+description: 'Turn parts of your Void platform on or off with void platform feature, see which permission each one needs, and what happens to apps that already use it.'
+outline: deep
+---
+
+# Features
+
+A platform administrator can turn features such as AI Search, Images and custom domains on or off for the whole platform. The change reaches every location within about a minute. Nothing is deployed and traffic doesn't pause.
+
+Suppose a team wants to use [Vectorize](/guide/vectorize#void-platform). First add **Account → Vectorize → Write** to the platform's runtime token in Cloudflare. The token's value stays the same, so you don't have to save it again. Then [sign in as an administrator](./access.md#signing-in) and run:
+
+```sh
+void platform feature vectorize on
+```
+
+The command checks the permission, shows what the change means, and asks before it applies it. If the permission is missing, it says which one to add and changes nothing. The check can't tell Read from Write.
+
+[`void platform status`](/reference/cli/platform#platform-features) lists every feature. The CLI, the API and your apps' logs use the same message when an app needs a feature that is off:
+
+```txt
+This app uses Vectorize, which is off on Example. A platform administrator can turn it on with `void platform feature vectorize on`.
+```
+
+## Every feature {#list}
+
+Cloudflare charges the platform's account for what projects use. Unless the table says otherwise, plans set no limit.
+
+| Name               | Permission it needs                                                                            | What it gives projects                                                                                                                                                                                       |
+| ------------------ | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `ai`               | None                                                                                           | [Workers AI](/guide/ai) models. Plans set a limit. On after an installation.                                                                                                                                 |
+| `web-search`       | None                                                                                           | [`websearch()`](/guide/ai#web-search) on the Workers AI binding. Needs `ai`. See [Web Search](#web-search).                                                                                                  |
+| `ai-search`        | Account → AI Search → Write                                                                    | [AI Search](/guide/ai-search#void-platform). Read [Enable AI Search](../installation/credentials.md#enable-ai-search) first.                                                                                 |
+| `vectorize`        | Account → Vectorize → Write                                                                    | [Vectorize](/guide/vectorize#void-platform) indexes.                                                                                                                                                         |
+| `images`           | None                                                                                           | [Images](/guide/images#void-platform). Projects share the account's allowance: Images Free includes 5,000 unique transformations a month. Plans set a [limit](./plans.md).                                   |
+| `media`            | None                                                                                           | [Media Transformations](/guide/video#void-platform). Free while in beta.                                                                                                                                     |
+| `analytics-engine` | None                                                                                           | [Analytics Engine](/guide/analytics-engine#void-platform) datasets, to write to. Cloudflare [doesn't charge for it yet](https://developers.cloudflare.com/analytics/analytics-engine/pricing/).              |
+| `pipelines`        | Account → Pipelines → Write                                                                    | [Basin Pipelines](/guide/pipelines#void-platform), for up to 20 projects. Read [Enable Pipelines](../installation/credentials.md#enable-pipelines) first.                                                    |
+| `artifacts`        | Account → Artifacts → Write                                                                    | [Git repositories](/guide/artifacts#void-platform) that an app can create. Workers Free includes 1,000 operations a day, so use it with Workers Paid.                                                        |
+| `sandbox`          | Account → Containers → Edit and Account → Cloudchamber → Edit                                  | [Sandboxes](/guide/sandboxes). Plans set limits. Needs Workers Paid. On after an installation.                                                                                                               |
+| `dynamic-workers`  | None                                                                                           | [Dynamic Workers](/guide/dynamic-workers#void-platform). Needs Workers Paid, which includes 1,000 a month. The [outbound network policy](./operations.md#outbound-network-policy) checks their requests too. |
+| `security-audits`  | Account → Containers → Edit and Account → Cloudchamber → Edit                                  | A review of each deploy. It scans nothing until you [choose a scan mode](./security-audits.md).                                                                                                              |
+| `custom-domains`   | Zone → SSL and Certificates → Edit and, without a dedicated zone, Zone → Workers Routes → Edit | [Their own domains](../installation/domains.md#project-custom-domains). Needs a few steps in Cloudflare first.                                                                                               |
+
+[Email](../installation/credentials.md#enable-email) needs a mail domain and a mail Worker, so an upgrade sets it up. It can't be turned off. Sign-in methods are part of the platform's [authentication configuration](/reference/cli/platform-config).
+
+You can also turn features on with [`void platform install`](/reference/cli/platform-installation), which adds their permissions to the link for creating the runtime token.
+
+### Web Search {#web-search}
+
+Web Search needs AI Gateway credits or a search provider's key on the platform's gateway. The command can't check either. A thousand searches cost $0.25 to $7, depending on the provider the app picks.
+
+Projects can't use another gateway or name a stored key. The gateway doesn't show which project made a search, and searches don't count toward a project's AI limit. Cloudflare always stores the text of a search in the gateway's log, so projects whose [AI logging](./projects.md#ai-logging) is `off` or `metadata` can't search.
+
+## Turn a feature off {#turn-off}
+
+See which projects use a feature before you turn it off:
+
+```sh
+void platform feature images off --plan
+```
+
+Turning a feature off deletes nothing. When it applies depends on the feature:
+
+| Applies                                     | Features                                                                                           |
+| ------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| Within about a minute                       | `ai`, `web-search`, `images`, `sandbox`, `security-audits`                                         |
+| At the next deploy or rollback that uses it | `ai-search`, `vectorize`, `media`, `analytics-engine`, `pipelines`, `artifacts`, `dynamic-workers` |
+| To new domains only                         | `custom-domains`                                                                                   |
+
+In the second group, live apps keep using the feature until they're deployed again. Cloudflare keeps billing the indexes, files and repositories they have. Keep the token's permission, because the platform needs it to delete them with their project.
+
+With `custom-domains` off, existing domains keep working, and projects can still list and remove them.
+
+`security-audits` can't be turned off while [a scan is required before a project goes public](./security-audits.md#scan-before-public).
+
+## Upgrades and rollbacks {#upgrades}
+
+`void platform upgrade`, `repair` and `rollback` keep every feature as it is. While one of them runs, features can't change.
+
+- **Upgrade with a current CLI.** A CLI from before `void platform feature` turns Sandboxes on again when it upgrades a platform.
+- **Roll back to a version that lacks a feature.** The rollback stops and says which feature to turn off first.
+- **Don't roll platform Workers back in the Cloudflare dashboard.** A version from before this setting uses the features it was deployed with. Use `void platform rollback`.
+
+If a platform is too old for `void platform feature`, the command says how to upgrade it.
+
+Every change, also one that failed, is in `void platform system events`.

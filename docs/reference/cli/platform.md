@@ -50,7 +50,7 @@ Features   AI                      on
            Basin Pipelines         unknown
 ```
 
-- **off:** the platform has the feature turned off. An administrator can turn most of them on with [a flag of `void platform upgrade`](./platform-installation.md#lifecycle-commands).
+- **off:** the platform has the feature turned off. An administrator can turn most of them on with [`void platform feature`](../../guide/platform/administration/features.md).
 - **unknown:** the platform is older than the feature, so it can't say. Ask its administrator to upgrade.
 
 A feature that is newer than your copy of Void isn't in the list, so update `void` to see it.

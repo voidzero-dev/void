@@ -23,6 +23,7 @@ Two commands handle the wait for you. `void platform deployment logs --follow` r
 - [Sign-in and Access](/guide/platform/administration/access)
 - [Connected Apps](/guide/platform/administration/connected-apps)
 - [Users and Projects](/guide/platform/administration/projects)
+- [Features](/guide/platform/administration/features)
 - [Plans and Limits](/guide/platform/administration/plans)
 - [Project Zero Trust](/guide/platform/administration/zero-trust)
 - [Security Audits](/guide/platform/administration/security-audits)

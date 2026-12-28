@@ -138,8 +138,7 @@ The installer configures the email gateway and shared mail route. If setup fails
 Add the permission to the runtime token in Cloudflare, then run:
 
 ```sh
-VOID_PLATFORM_RUNTIME_CLOUDFLARE_API_TOKEN=your-runtime-token \
-void platform upgrade your-installation-id --artifacts
+void platform feature artifacts on
 ```
 
 Before saving the change, the command checks that the token can reach Artifacts. That check can't tell Read from Write without changing a repository, so make sure the token has Write: with Read only, project deletion and transfers fail to clean up repositories and tokens. A new installation created with `void platform install --artifacts` preselects it in the runtime-token link.
@@ -151,8 +150,7 @@ Before saving the change, the command checks that the token can reach Artifacts.
 Add the permission to the runtime token in Cloudflare, then run:
 
 ```sh
-VOID_PLATFORM_RUNTIME_CLOUDFLARE_API_TOKEN=your-runtime-token \
-void platform upgrade your-installation-id --ai-search
+void platform feature ai-search on
 ```
 
 The command stops if the token can't reach AI Search. It can't tell Read from Write, so make sure the token has Write. A new installation created with `void platform install --ai-search` preselects it in the runtime-token link.
@@ -172,8 +170,7 @@ A project that binds AI Search can run models through any AI Gateway in the plat
 Add the permission to the runtime token in Cloudflare, then run:
 
 ```sh
-VOID_PLATFORM_RUNTIME_CLOUDFLARE_API_TOKEN=your-runtime-token \
-void platform upgrade your-installation-id --vectorize
+void platform feature vectorize on
 ```
 
 The command stops if the token can't reach Vectorize. It can't tell Read from Write, so make sure the token has Write.
@@ -185,8 +182,7 @@ The command stops if the token can't reach Vectorize. It can't tell Read from Wr
 Add the permission to the runtime token in Cloudflare, then run:
 
 ```sh
-VOID_PLATFORM_RUNTIME_CLOUDFLARE_API_TOKEN=your-runtime-token \
-void platform upgrade your-installation-id --pipelines
+void platform feature pipelines on
 ```
 
 The command stops if the token can't reach Pipelines. It can't tell Read from Write, so make sure the token has Write.

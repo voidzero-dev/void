@@ -90,7 +90,7 @@ Before enabling production email, verify the native and platform paths with live
 
 ## Artifacts
 
-Before advertising Artifacts on a release that changes it, verify on a disposable platform with `void platform upgrade --artifacts`:
+Before advertising Artifacts on a release that changes it, verify on a disposable platform with `void platform feature artifacts on`:
 
 - Deploy an app with two `cloudflare.artifacts` bindings into the dispatch namespace. This is the first live proof that a dispatch-namespace upload accepts an `artifacts` binding to a namespace that does not exist yet; the unit and integration suites only check the upload metadata.
 - From the deployed app, create, fork and delete a repository, mint read and write tokens, clone and push with Git, and revoke a token. Confirm a second project cannot see the first project's repositories.
@@ -100,7 +100,7 @@ Before advertising Artifacts on a release that changes it, verify on a disposabl
 
 ## AI Search
 
-Before advertising AI Search on a release that changes it, verify on a disposable platform, in an account without an AI Search service token, with `void platform upgrade --ai-search`:
+Before advertising AI Search on a release that changes it, verify on a disposable platform, in an account without an AI Search service token, with `void platform feature ai-search on`:
 
 - Deploy two projects that bind `cloudflare.ai_search_namespaces` and open an index with the same name. Add an item in each and confirm neither project can find, list or open the other's. A Worker in a dispatch namespace was confirmed to accept the binding, and to stay in its namespace, outside an installed platform.
 - From one project, call `create({ type: 'r2', source: '<a bucket in the account>' })` and confirm Cloudflare refuses it.
@@ -112,7 +112,7 @@ Before advertising AI Search on a release that changes it, verify on a disposabl
 
 ## Pipelines
 
-Before advertising Pipelines on a release that changes it, verify on a disposable platform with `void platform upgrade --pipelines`:
+Before advertising Pipelines on a release that changes it, verify on a disposable platform with `void platform feature pipelines on`:
 
 - Deploy a new project that uses `void/storage` and binds a pipeline. Its first deploy creates the bucket and the sink together, which was only tested against a fake API. Confirm Cloudflare accepts the key for a bucket that new.
 - Send events and confirm a file appears under `pipelines/` in that project's bucket, and in no other.
@@ -121,7 +121,7 @@ Before advertising Pipelines on a release that changes it, verify on a disposabl
 
 ## Vectorize
 
-Before advertising Vectorize on a release that changes it, verify on a disposable platform with `void platform upgrade --vectorize`:
+Before advertising Vectorize on a release that changes it, verify on a disposable platform with `void platform feature vectorize on`:
 
 - Deploy a new project whose index has `metadata_indexes`, on the platform and with `--platform cloudflare`. Confirm its first deploy succeeds. It adds the metadata indexes right after creating the index, and Cloudflare doesn't say how soon a new index accepts them.
 - Deploy two projects with the same `index_name`. Add a vector in each and confirm neither project's query finds the other's.
@@ -135,7 +135,7 @@ With the outbound network policy on, deploy a project that loads a Dynamic Worke
 
 ## Analytics Engine
 
-Before advertising Analytics Engine on a release that changes it, verify on a disposable platform with `void platform upgrade --analytics-engine`:
+Before advertising Analytics Engine on a release that changes it, verify on a disposable platform with `void platform feature analytics-engine on`:
 
 - Deploy an app whose `dataset` is 64 characters long, the most Void accepts. With the project's ID in front, the name on Cloudflare has 82. Cloudflare documents no limit, so confirm that the deploy succeeds.
 - Write an event and find it with the SQL API under that full name. Cloudflare can't delete a dataset, so its events stay for three months.

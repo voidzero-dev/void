@@ -81,7 +81,7 @@ A platform administrator does these steps once, in this order. `example.app` sta
 6. **Turn on custom domains.** The command first checks the token, and fails without changing anything if a permission is missing. For SSL and Certificates, it can't tell Read from Edit.
 
    ```sh
-   void platform upgrade <installation-id> --custom-domains
+   void platform feature custom-domains on
    ```
 
 To turn on custom domains during installation, pass `--custom-domains` to `void platform install`. Its link for creating the runtime token includes both permissions. Do steps 2 to 4 before anyone adds a domain.

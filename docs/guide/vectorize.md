@@ -124,6 +124,6 @@ Cloudflare charges for the [dimensions you store and query](https://developers.c
 
 ## Void platform {#void-platform}
 
-A Void platform supports the same setting once its administrator [turns Vectorize on](/reference/cli/platform-installation#lifecycle-commands). Deploys to a platform without it fail before building. [`void platform status`](/reference/cli/platform#platform-features) shows whether yours has it.
+A Void platform supports the same setting once its administrator [turns Vectorize on](/guide/platform/administration/features). Deploys to a platform without it fail before building. [`void platform status`](/reference/cli/platform#platform-features) shows whether yours has it.
 
 `dimensions` and `metric` are required there, because the platform creates the index. An `index_name` can have up to 46 characters there. It's private to your project: another project can use the same name for an index of its own. Your indexes stay when you deploy, roll back or rename the binding, and are deleted with the project.
