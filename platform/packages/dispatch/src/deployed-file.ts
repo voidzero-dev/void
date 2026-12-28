@@ -396,7 +396,8 @@ async function answerInEarlierOrder(
     const asset = await index.file(path);
     const response = asset
       ? await sendFile(options, { path, asset, deploymentId })
-      : await sendRecentFile(options);
+      : // The index is read again for a page, and has its own time limit.
+        await index.budget.exclude(() => sendRecentFile(options));
     if (response) {
       return { response, sendsFile: true };
     }
