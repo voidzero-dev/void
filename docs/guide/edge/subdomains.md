@@ -94,6 +94,7 @@ export default defineMiddleware(async (c, next) => {
 
 `isSignedIn` stands for your own code. If you set Vite's `build.assetsDir`, use that folder instead of `/assets`.
 
+- Other files that the login page imports, such as `.css` and `.json`, still run the check on `void dev`, also on `localhost`. Let them through in its code.
 - Keep the sign-in check and the previews in separate files. Middleware that shows previews needs every request, so it should have no `paths`.
 - Void can't see a check for `/assets/` in the code of your middleware. Without `paths`, let these URLs through yourself. This works for an app whose code is in `src/` and `pages/`:
 
