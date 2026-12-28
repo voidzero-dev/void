@@ -621,7 +621,7 @@ You can pass a binding to this function: `readTheme(c.env.KV)`. The module only 
 
 `Request`, `Response`, `ReadableStream`, and other classes that browsers also have are the global types of your project. You can therefore pass the `body` of an R2 object to `new Response(object.body)`.
 
-`D1Database` and `D1Result` are also global, because the types of `drizzle-orm/d1` use them without an import.
+`D1Database` and `D1Result` are also global, because the types of `drizzle-orm/d1` use them without an import. The `Cloudflare` namespace is global too, so that you can add to `Cloudflare.Env`.
 
 ### Read `cf` from a request {#read-cf-from-a-request}
 
@@ -640,7 +640,7 @@ export const GET = defineHandler(async (c) => {
 
 ### Make all of Cloudflare's types global {#global-cloudflare-types}
 
-`void/cloudflare` can't provide `HTMLRewriter`, `WebSocketPair`, or the `webSocket` option of `Response`, because they are global values in the Workers runtime. To use them, install `@cloudflare/workers-types` and add it to `types`:
+`void/cloudflare` only has types. If you create an `HTMLRewriter` or a `WebSocketPair`, or return a `Response` with a `webSocket`, install `@cloudflare/workers-types` and add it to `types`:
 
 ```sh
 npm install --save-dev @cloudflare/workers-types
@@ -654,9 +654,9 @@ npm install --save-dev @cloudflare/workers-types
 }
 ```
 
-All of Cloudflare's types are then global in the whole project. This also changes the browser's `Element` type, and `element.append(child)` no longer type-checks. Use `element.appendChild(child)` instead.
+All of Cloudflare's types are then global in the whole project. The types in `void/cloudflare` become the same global types, so you can pass values between code that imports them and code that doesn't. This also changes the browser's `Element` type, and `element.append(child)` no longer type-checks. Use `element.appendChild(child)` instead.
 
-The package also needs `"skipLibCheck": true`. Void and the package both declare `D1Database`, `cf`, and modules such as `cloudflare:workers`, and TypeScript reports the duplicates in their declaration files. The same applies to the output of `wrangler types`.
+Also set `"skipLibCheck": true`. Void and the package both declare `D1Database`, and without this setting TypeScript reports the duplicate. The same goes for the output of `wrangler types`.
 
 ### Use Void without the `DOM` library {#without-the-dom-library}
 
@@ -670,16 +670,26 @@ Void, Hono, and Zod use the global types `Request`, `Response`, and `URL`. If yo
 }
 ```
 
-You can also [add `@cloudflare/workers-types`](#global-cloudflare-types) instead.
+Or [add `@cloudflare/workers-types` and turn on `skipLibCheck`](#global-cloudflare-types).
 
 ### Upgrade from Void 1.21 {#upgrade-to-imported-cloudflare-types}
 
-In Void 1.21 and earlier, an import from Void made all of Cloudflare's types global. After you upgrade:
+Void 1.21 and earlier made all of Cloudflare's types global. After you upgrade:
 
 1. Run `void prepare` to update the files in `.void/`.
 2. Run your type check. For each `Cannot find name` error about a Cloudflare type, such as `KVNamespace` or `WorkflowInstance`, import the type from `void/cloudflare`. The [lint rule `void/import-cloudflare-types`](../reference/lint-rules.md#import-cloudflare-types) adds these imports when you run `vp lint --fix`.
-3. If you use `HTMLRewriter`, `WebSocketPair`, or `webSocket`, [add `@cloudflare/workers-types`](#global-cloudflare-types).
+3. Check your own `.d.ts` files, such as `env.d.ts`. With `skipLibCheck`, TypeScript doesn't report a missing type there and uses `any`. Run `npx tsc --noEmit --skipLibCheck false` once, ignore the errors in `node_modules`, and add the missing imports.
 4. If your `lib` doesn't include `DOM`, [add it](#without-the-dom-library).
+5. Fix the other type errors:
+
+| Error                                                                                                        | Fix                                                         |
+| ------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------- |
+| `Cannot find name` for something you create, such as `HTMLRewriter`, `WebSocketPair`, or `FixedLengthStream` | [Add `@cloudflare/workers-types`](#global-cloudflare-types) |
+| `webSocket`, `serializeAttachment`, `accept`, `encodeBody`, or `scheduler.wait` doesn't exist                | [Add `@cloudflare/workers-types`](#global-cloudflare-types) |
+| `Cannot find namespace 'Rpc'`, or `Cloudflare` has no exported member                                        | Import `Rpc` or `Cloudflare` from `void/cloudflare`         |
+| `Expected 0 type arguments` for `response.json<User>()`                                                      | `const user: User = await response.json()`                  |
+
+`response.json()` and `request.json()` now return `any`, as they do in browsers. Before, they returned `unknown`. TypeScript doesn't report this. `c.req.json()` doesn't change.
 
 Only the types change. The built Worker is the same.
 

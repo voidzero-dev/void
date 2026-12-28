@@ -380,7 +380,7 @@ class PublicInputWalk {
   private isCopiedFromCloudflare(path: string | undefined): boolean {
     return (
       this.isBuiltDeclaration(path) &&
-      /\/dist\/cloudflare(?:-modules|-packages-[^/]+)?\.d\.m?ts$/.test(path ?? '')
+      /\/dist\/cloudflare(?:-modules|-own|-packages-[^/]+)?\.d\.m?ts$/.test(path ?? '')
     );
   }
 

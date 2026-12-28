@@ -4,9 +4,9 @@ import { defineConfig } from 'vite-plus';
 import packageJson from './package.json' with { type: 'json' };
 import { cloudflareTypesPlugin } from './scripts/cloudflare-types.ts';
 
-// These packages name Cloudflare's types as globals. The build copies the declarations that Void
-// exposes, so that `cloudflareTypesPlugin` imports those types there too. Their code stays external.
-const copiedDeclarations = ['@cloudflare/sandbox', '@cloudflare/config'];
+// This package names Cloudflare's types as globals. The build copies the declarations that Void
+// exposes, so that `cloudflareTypesPlugin` imports those types there too. Its code stays external.
+const copiedDeclarations = ['@cloudflare/sandbox'];
 
 export default defineConfig({
   pack: {
@@ -119,6 +119,8 @@ export default defineConfig({
     format: 'esm',
     dts: true,
     clean: true,
+    // The copied declarations import this without using it, and an app may not have Zod.
+    treeshake: { moduleSideEffects: [{ test: /^zod\/mini$/, sideEffects: false }] },
     outputOptions: {
       codeSplitting: {
         groups: [

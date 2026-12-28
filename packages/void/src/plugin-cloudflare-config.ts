@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { bindings, convertToWranglerConfig } from '@cloudflare/config';
 import type { CloudflareConfig, PluginConfig } from '@cloudflare/vite-plugin';
+import type { RawConfig } from '@cloudflare/workers-utils/config';
 import { resolve, dirname, basename, join } from 'pathslash';
 import { parse as parseToml } from 'smol-toml';
 import { migrateBuiltWranglerConfig } from './cli/cf-config-migrate.ts';
@@ -10,7 +11,7 @@ import type { QueueDefinition } from './queues/scan.ts';
 import { DEFAULT_WORKER_COMPAT_DATE } from './shared/browser-compat.ts';
 
 /** Void keeps its Wrangler-shaped public options independently of the upstream plugin. */
-export type WorkerConfig = ReturnType<typeof convertToWranglerConfig>;
+export type WorkerConfig = RawConfig;
 export type WorkerConfigFields = Record<string, unknown>;
 
 export type LocalQueueProducers = () => {

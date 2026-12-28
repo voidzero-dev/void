@@ -1,4 +1,4 @@
-import { mkdir, readdir, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { spawnAsync } from '../../../../test/child-process.ts';
@@ -60,11 +60,12 @@ async function typecheck(
       files: Object.keys(files),
     }),
   );
-  const { stdout, stderr } = await spawnAsync(
+  const { error, stdout, stderr } = await spawnAsync(
     process.execPath,
     [join(workspaceRoot, 'node_modules/tsrs/bin/tsrs'), '--project', root, '--pretty', 'false'],
-    { encoding: 'utf8' },
+    { encoding: 'utf8', timeout: 60_000 },
   );
+  expect(error).toBeUndefined();
   expect(stderr).toBe('');
   return stdout.split('\n').filter((line) => line.includes('error TS'));
 }
@@ -153,6 +154,55 @@ export const cached = fetch('https://example.com', { cf: { cacheTtl: 60 } });
 export const wrong = fetch('https://example.com', { cf: { cacheTtl: 'long' } });
 `;
 
+/** Calls that return an object with a `dispose` method. */
+const disposableCode = {
+  'rooms.ts': `
+import { DurableObject, RpcTarget, WorkerEntrypoint } from 'cloudflare:workers';
+export class Session extends RpcTarget { name() { return 'a'; } }
+export class Accounts extends WorkerEntrypoint { login() { return new Session(); } }
+export class Room extends DurableObject { join() { return new Session(); } }
+`,
+  'dispose.ts': `
+import type { DurableObjectNamespace, Fetcher, Workflow } from 'void/cloudflare';
+import type { Accounts, Room } from './rooms.ts';
+export async function run(accounts: Fetcher<Accounts>, rooms: DurableObjectNamespace<Room>, flow: Workflow) {
+  using session = await accounts.login();
+  (await rooms.getByName('x').join())[Symbol.dispose]();
+  using updates = await (await flow.get('x')).subscribe();
+  // @ts-expect-error the session is typed, not any
+  void session.missing;
+  return [await session.name(), updates];
+}
+`,
+};
+
+/** Passes Void's bindings to functions that take Cloudflare's global types. */
+const globalTypesCode = `
+import { WorkerEntrypoint, env } from 'cloudflare:workers';
+import { defineScheduled } from 'void/handler';
+import type * as Cloudflare from 'void/cloudflare';
+import type { Accounts, Room } from './rooms.ts';
+const track = (ctx: ExecutionContext) => ctx.waitUntil(Promise.resolve());
+export const job = defineScheduled((_controller, _env, ctx) => track(ctx));
+export class Tracker extends WorkerEntrypoint { go() { track(this.ctx); } }
+const page = (assets: Fetcher) => assets.fetch('https://example.com/index.html');
+export const home = () => page(env.ASSETS);
+const join = (rooms: DurableObjectNamespace<Room>) => rooms.getByName('x').join();
+const login = (accounts: Fetcher<Accounts>) => accounts.login();
+const start = (workflow: Workflow) => workflow.create();
+export const all = (
+  rooms: Cloudflare.DurableObjectNamespace<Room>,
+  accounts: Cloudflare.Fetcher<Accounts>,
+  workflow: Cloudflare.Workflow,
+) => [join(rooms), login(accounts), start(workflow)];
+// TypeScript can't finish comparing two copies of these.
+export const state = (value: Cloudflare.DurableObjectState): DurableObjectState => value;
+export const loader = (value: Cloudflare.WorkerLoader): WorkerLoader => value;
+export const handler = (value: ExportedHandler): Cloudflare.ExportedHandler => value;
+// @ts-expect-error the types are the app's own, not any
+export const wrong = (value: Cloudflare.KVNamespace): R2Bucket => value;
+`;
+
 const bindings = generateBindingTypes({
   cloudflare: { services: [{ binding: 'JOBS_API' }] },
 })!;
@@ -206,6 +256,14 @@ describe("Cloudflare's types in an app", () => {
     expect(await typecheck('app', app)).toEqual([]);
   });
 
+  it('lets an app dispose of RPC results and Workflow subscriptions', async () => {
+    expect(
+      await typecheck('dispose', disposableCode, {
+        lib: [...baseOptions.lib, 'ESNext.Disposable'],
+      }),
+    ).toEqual([]);
+  });
+
   it('makes only the D1 types that Drizzle uses global', async () => {
     const errors = await typecheck('globals', {
       'server.ts': `import type {} from 'void';\nimport type {} from 'void/db';\nexport type Named = [D1Database, D1Result, KVNamespace, ExecutionContext];\n`,
@@ -214,6 +272,39 @@ describe("Cloudflare's types in an app", () => {
       'KVNamespace',
       'ExecutionContext',
     ]);
+  });
+
+  it.each([
+    ["with the browser's types", ['ES2022', 'DOM', 'DOM.Iterable', 'ESNext.Disposable']],
+    ["without the browser's types", ['ES2022', 'ESNext.Disposable']],
+  ])("passes Void's values to Cloudflare's global types %s", async (name, lib) => {
+    const errors = await typecheck(
+      `global-types-${name.replaceAll(/\W/g, '-')}`,
+      { ...disposableCode, 'bindings.d.ts': bindings, 'global-types.ts': globalTypesCode },
+      {
+        lib,
+        types: ['void/env', join(workspaceRoot, 'node_modules/@cloudflare/workers-types')],
+      },
+    );
+    expect(errors).toEqual([]);
+  });
+
+  it('types an app whose global types come from an older @cloudflare/workers-types', async () => {
+    const globals = await readFile(
+      join(workspaceRoot, 'node_modules/@cloudflare/workers-types/index.d.ts'),
+      'utf8',
+    );
+    const errors = await typecheck('older-globals', {
+      'worker-configuration.d.ts': globals.replaceAll(/\bWorkerLoader\b/g, 'EarlierName'),
+      'worker.ts': `
+import type { KVNamespace as Store, WorkerLoader } from 'void/cloudflare';
+export const store = (value: Store): KVNamespace => value;
+export const load = (loader: WorkerLoader) => loader.get('name', () => { throw new Error(); });
+// @ts-expect-error Void has the type that the older version lacks
+export const wrong = (loader: WorkerLoader) => loader.missing;
+`,
+    });
+    expect(errors).toEqual([]);
   });
 
   it('gives an app the globals when it lists @cloudflare/workers-types', async () => {
@@ -291,7 +382,7 @@ export const GET = defineHandler((c) => {
       'server.ts': `import { HTMLRewriter } from 'void/cloudflare';\nexport const rewriter = new HTMLRewriter();\n`,
     });
     expect(errors).toHaveLength(1);
-    expect(errors[0]).toContain('TS1362');
+    expect(errors[0]).toContain('TS2693');
   });
 });
 
@@ -395,7 +486,9 @@ describe('shipped declarations', () => {
     ["with only Node's types", { lib: ['ES2022'], types: ['node'] }],
   ])("resolve Cloudflare's types %s", async (name, compilerOptions) => {
     const dist = join(workspaceRoot, 'packages/void/dist');
-    const files = [join(dist, 'cloudflare.d.mts'), join(dist, 'cloudflare-modules.d.ts')];
+    const files = ['cloudflare.d.mts', 'cloudflare-own.d.mts', 'cloudflare-modules.d.ts'].map(
+      (file) => join(dist, file),
+    );
     expect(
       await checkDeclarations(name.replaceAll(/\W/g, '-'), files, {
         types: [],
