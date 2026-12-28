@@ -69,7 +69,7 @@ The app's routes, middleware and files work the same on every subdomain. Read th
 import { defineMiddleware } from 'void';
 import { loadPreview } from '../lib/previews';
 
-// The second one is only for a project with a separate domain.
+// The second suffix is only for a project with a separate domain.
 // With `void dev`, subdomains end in `.localhost`.
 const SUFFIXES = import.meta.env.DEV
   ? ['.localhost']
