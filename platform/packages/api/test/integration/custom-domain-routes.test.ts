@@ -602,13 +602,13 @@ describe('removing the route', () => {
       if (method !== 'POST') {
         return undefined;
       }
-      answerRoutes = () => cfError('Internal error', 500);
-      await remove(body.id);
+      // The removal finds no route yet, because Cloudflare is still creating it.
+      answerRoutes = undefined;
+      expect(await remove(body.id)).toEqual({ ok: true });
       addRoute(ROUTE, ROUTER);
       return cfError('Internal error', 500);
     };
     await status(body.id);
-    answerRoutes = undefined;
     expect(routes.map(({ pattern }) => pattern)).toContain(ROUTE);
 
     await makeJobsDue();
