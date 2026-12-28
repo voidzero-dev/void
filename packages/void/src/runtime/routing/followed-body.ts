@@ -6,8 +6,11 @@ export type FollowedBody = { isSent: boolean };
 
 const compressedBodies = new WeakMap<ReadableStream, ReadableStream>();
 
-/** Hono's `compress()` pipes a body through a `CompressionStream`, which keeps what it says. */
-function followCompression(body: ReadableStream): void {
+/** Calls `act` with the stream that a body is piped into, as Hono's `compress()` does. */
+export function onPipeThrough(
+  body: ReadableStream,
+  act: (piped: ReadableStream, through: unknown) => void,
+): void {
   // oxlint-disable-next-line typescript/unbound-method -- Call the original with its receiver.
   const { pipeThrough } = body;
   Object.defineProperty(body, 'pipeThrough', {
@@ -15,9 +18,7 @@ function followCompression(body: ReadableStream): void {
     writable: true,
     value(this: ReadableStream, ...args: Parameters<ReadableStream['pipeThrough']>) {
       const piped = pipeThrough.apply(this, args);
-      if (args[0] instanceof CompressionStream) {
-        compressedBodies.set(piped, body);
-      }
+      act(piped, args[0]);
       return piped;
     },
   });
@@ -36,8 +37,14 @@ const hasSameBody = (one: Response, other: Response): boolean =>
  */
 export function followBody(c: Context, response: Response): FollowedBody {
   const body: FollowedBody = { isSent: false };
-  if (response.body) {
-    followCompression(response.body);
+  const { body: original } = response;
+  if (original) {
+    onPipeThrough(original, (piped, through) => {
+      // This one keeps what the body says.
+      if (through instanceof CompressionStream) {
+        compressedBodies.set(piped, original);
+      }
+    });
   }
   watchResponse(c, (assigned, before) => {
     body.isSent =

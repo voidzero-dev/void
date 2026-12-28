@@ -81,6 +81,7 @@ import type { AppCallEntry, DevAppCallEntry } from '../app-call/entry.ts';
 import { isRoutingRuleExempt } from './rule-exemption.ts';
 export { createErrorRenderer } from './errors.ts';
 import { sendRoutedFile, takeRoutedFile } from './files.ts';
+import { onPipeThrough } from './followed-body.ts';
 import { keepPageStore, keepRenderedPage } from './page-store.ts';
 export { createAppFiles, createFileServer } from './files.ts';
 
@@ -281,20 +282,12 @@ export function createRoutingRuntime(
     // Compression can transform the same body into a new stream.
     if (Object.isExtensible(body) && !trackedCopies.has(body)) {
       trackedCopies.add(body);
-      // oxlint-disable-next-line typescript/unbound-method -- Call the original with its receiver.
-      const pipeThrough = body.pipeThrough;
-      Object.defineProperty(body, 'pipeThrough', {
-        configurable: true,
-        writable: true,
-        value(this: ReadableStream, ...args: Parameters<ReadableStream['pipeThrough']>) {
-          const transformed = pipeThrough.apply(this, args);
-          const current = responseContext.getStore();
-          const source = current && bodyOrigins.get(current)?.get(this);
-          if (current && source) {
-            trackBody(current, transformed, source);
-          }
-          return transformed;
-        },
+      onPipeThrough(body, (piped) => {
+        const current = responseContext.getStore();
+        const source = current && bodyOrigins.get(current)?.get(body);
+        if (current && source) {
+          trackBody(current, piped, source);
+        }
       });
     }
   };
