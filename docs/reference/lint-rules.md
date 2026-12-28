@@ -16,13 +16,16 @@ export default defineConfig({
     jsPlugins: ['void/oxlint-plugin'],
     rules: {
       'void/import-cloudflare-types': 'error',
+      'void/no-shared-request-state': 'warn',
+      'void/no-server-import-in-page': 'warn',
+      'void/no-internals': 'warn',
     },
   },
   plugins: [voidPlugin()],
 });
 ```
 
-Run `vp lint` to see the problems, and `vp lint --fix` to fix them. If your app runs `oxlint` directly, add `jsPlugins` and `rules` to `.oxlintrc.json`.
+Run `vp lint` to see the problems. `vp lint --fix` fixes the ones that `void/import-cloudflare-types` reports. If your app runs `oxlint` directly, add `jsPlugins` and `rules` to `.oxlintrc.json`.
 
 ## `void/import-cloudflare-types` {#import-cloudflare-types}
 
@@ -48,3 +51,110 @@ Limitations:
 - The rule doesn't report a class that you use as a value, such as `new HTMLRewriter()`. To use it, [make all of Cloudflare's types global](../guide/type-safety.md#global-cloudflare-types).
 
 Turn the rule off if `types` in your `tsconfig.json` includes `@cloudflare/workers-types`, because its types are global.
+
+## `void/no-shared-request-state` {#no-shared-request-state}
+
+Reports a handler that keeps data from its request in a module variable. One Worker instance handles requests from many users, so the next request can read the data.
+
+```ts
+// Wrong: the next request can read this user.
+import { defineHandler } from 'void';
+import { getUser, type AuthUser } from 'void/auth';
+
+let user: AuthUser | null;
+
+export const loader = defineHandler(() => {
+  user = getUser();
+  return { name: user?.name };
+});
+```
+
+```ts
+// Right
+import { defineHandler, requestLocal } from 'void';
+import { getUser } from 'void/auth';
+
+const user = requestLocal(() => getUser());
+
+export const loader = defineHandler(() => {
+  return { name: user.get()?.name };
+});
+```
+
+The rule doesn't report a counter, a client that you create once, or data that is the same for all users. It also doesn't report a `Map` whose key comes from the request, such as `users.set(user.id, user)`.
+
+::: warning
+Code that the rule doesn't report can still share a user's data.
+:::
+
+The most serious case that the rule doesn't report is data that you load for one user:
+
+```ts
+// Also wrong, but not reported.
+let orders: Order[];
+
+export const loader = defineHandler(async () => {
+  orders = await listOrders(getUser()!.id);
+  return { orders };
+});
+```
+
+Here, the next request can read this user's orders. The rule doesn't report it because a shared cache looks the same.
+
+The rule also doesn't report:
+
+- A variable that a helper function assigns, or that you import from another file.
+- A value that you first store in a `let` variable, destructure, or put on `globalThis`.
+- Your own context variables, such as `c.get('team')`. The rule only knows `user` and `session`.
+- Loaders of another framework, and cron, queue, email, and WebSocket handlers.
+
+See [Request State](../guide/request-state.md).
+
+## `void/no-server-import-in-page` {#no-server-import-in-page}
+
+Reports a page, layout, or error page that imports a server-only module. A page also runs in the browser, where Void replaces the module with a placeholder that doesn't work.
+
+```tsx
+import { posts } from '@schema';
+// Wrong: pages/index.tsx
+import { db } from 'void/db';
+
+export default function Page() {
+  const rows = db.select().from(posts).all();
+}
+```
+
+```ts
+import { posts } from '@schema';
+// Right: pages/index.server.ts
+import { defineHandler, type InferProps } from 'void';
+import { db } from 'void/db';
+
+export type Props = InferProps<typeof loader>;
+
+export const loader = defineHandler(async () => ({ posts: await db.select().from(posts) }));
+```
+
+The rule reports `void/ai`, `void/db`, `void/email`, `void/email/testing`, `void/isr`, `void/kv`, `void/queues`, `void/sandbox`, and `void/storage`. For `void/apps`, `void/durable`, `void/flags`, `void/live`, and `void/workflows`, the build fails, so the rule doesn't report them.
+
+The rule doesn't report:
+
+- A component outside `pages/`, or a `_Component` file next to a page. An [island page](../guide/pages-routing/islands.md) can use them only on the server.
+- A page that contains `import.meta.env.SSR` or `onServerPrefetch`, because it can use the import only on the server.
+- Pages of other frameworks, such as Nuxt or Astro.
+
+## `void/no-internals` {#no-internals}
+
+Reports an import that Void exports only for its own packages, such as `void/_db` or `void/pages-client`, and a call to `Symbol.for()` with a key that starts with `void.`. A Void upgrade can change them without notice.
+
+```ts
+// Wrong
+import { db } from 'void/_db';
+```
+
+```ts
+// Right
+import { db } from 'void/db';
+```
+
+You can use every [documented import](./api.md#user-facing-imports). The rule doesn't report an import path that your code builds at runtime.
