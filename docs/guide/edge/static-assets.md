@@ -38,7 +38,7 @@ In development, your project's source files belong to Vite, so a script or image
 
 ## Hashed assets
 
-For example, Vite might write `assets/app-Ab3xK9.js`. The hash in the filename identifies its contents. Files in `build.assetsDir` (default `assets/`) get this header so browsers and the edge can keep them for a year.
+For example, Vite might write `assets/app-Ab3xK9.js`. The hash in the filename identifies its contents. Files with a hash in their name get this header so browsers and the edge can keep them for a year. The build writes them to `build.assetsDir` (default `assets/`).
 
 ```
 Cache-Control: public, max-age=31536000, immutable
@@ -59,11 +59,13 @@ export default defineConfig({
 
 With `build.assetsDir: ''`, hashed files sit beside your other files. They are still kept for a year, but a Void platform doesn't look for them in earlier versions.
 
+If you turn the hash off, such as with `entryFileNames: 'assets/[name].js'`, browsers ask for these files again on every visit, as for [other files](#non-hashed-assets). The same is true for files you put in `public/assets/`.
+
 Supported meta-frameworks use their own asset directories automatically.
 
 ### Void platform deployments
 
-A tab opened before a deploy may request a JavaScript chunk after the new version goes live. If the current deployment is missing that file, the platform serves its exact hashed URL from up to five recent deployments of the same project, provided the file was marked immutable and is still retained. The deployment that was just replaced is always one of them. A new version can change its bundles without immediately breaking those open tabs.
+A tab opened before a deploy may request a JavaScript chunk after the new version goes live. If the current deployment is missing that file, the platform serves its exact hashed URL from up to five recent deployments of the same project, provided the file was marked immutable and is still retained. The deployment that was just replaced is always one of them. This needs a build by Void, which records the files that have a hash. For another tool's build, the platform keeps everything in the assets directory except HTML for a year, but returns only files of the current deployment. A new version can change its bundles without immediately breaking those open tabs.
 
 A file of an earlier version keeps the headers it was deployed with. A header rule that you add in a later version doesn't change them, and doesn't stop the file from being found.
 

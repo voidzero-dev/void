@@ -1,14 +1,13 @@
 import { existsSync, readFileSync } from 'node:fs';
 import type { AppCallGate } from '@void/deploy-core';
 import { join } from 'pathslash';
-import { findBuildFolder } from '../app-files.ts';
 import { analyzeApplicationSync } from '../application-analysis.ts';
 import { analyzeApplication } from '../application-routing.ts';
 import {
   hasApiRoutes as routeScanHasApiRoutes,
   hasDocumentRoutes as routeScanHasDocumentRoutes,
 } from '../asset-routing.ts';
-import { readFingerprintedFiles } from '../client-asset-manifest.ts';
+import { readHashedAssetsPrefix } from '../client-asset-manifest.ts';
 import { isNodeTarget } from '../config.ts';
 import type { VoidConfig } from '../config.ts';
 import { collectRevalidate } from '../isr-config.ts';
@@ -193,15 +192,7 @@ export async function runFullDeploy(
   const distDir = resolveDistDir(root, fwPreset, frameworkBuildCmd);
   const workerDirName = resolveWorkerDirName(distDir, fwPreset, frameworkBuildCmd);
 
-  // The folder of the app's scripts. A build that Void didn't mark has Vite's default.
   const outputDir = join(distDir, 'client');
-  const marked = readFingerprintedFiles(outputDir);
-  const assetsPrefix =
-    marked.size > 0
-      ? findBuildFolder(
-          [...marked].map((path) => ({ path, source: path, fingerprinted: true })),
-        )?.slice(1, -1)
-      : 'assets';
 
   // Class A framework mode, detected by runDeploy.
   const isFrameworkMode = detected !== null && detected !== undefined;
@@ -333,7 +324,6 @@ export async function runFullDeploy(
         },
         true,
         gitMetadata,
-        assetsPrefix,
         headerRules,
         redirectRules,
         fallbackRules,
@@ -454,9 +444,7 @@ export async function runFullDeploy(
   // the needed ones from `assetPaths` and checks they still match.
   s.start('Checking for changes...');
   cliLog?.info('preflight_start', { dir: clientDir });
-  const { assetManifest, assetPaths } = await collectAndHashAssets(clientDir, onProgress, {
-    hashedAssetsPrefix: assetsPrefix,
-  });
+  const { assetManifest, assetPaths } = await collectAndHashAssets(clientDir, onProgress);
   const { needed, skipped } = await client.preflight(config.projectId, assetManifest, true);
   s.clear();
   cliLog?.info('preflight_end', {
@@ -518,7 +506,7 @@ export async function runFullDeploy(
       prerender: uniquePrerenderPaths,
       assetConfig,
       options: voidPackageOptions,
-      hashedAssetsPrefix: assetsPrefix,
+      hashedAssetsPrefix: readHashedAssetsPrefix(clientDir),
       headerRules,
       redirectRules,
       fallbackRules,

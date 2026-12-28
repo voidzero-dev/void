@@ -18,6 +18,7 @@ import {
   collectWorkerFiles,
   resolveSpaFallbackChain,
 } from '../../src/cli/package.ts';
+import { readHashedAssetsPrefix, recordClientBuildFiles } from '../../src/client-asset-manifest.ts';
 import type { InferredBindings } from '../../src/inference/walk.ts';
 
 const TMP = await packageFixturePath(import.meta.dirname, '.tmp-package-test');
@@ -555,14 +556,15 @@ describe('collectAndHashAssets', () => {
         ]),
       );
     };
-    // An output that Void didn't build: everything in the assets folder but HTML.
+    // An output that Void didn't build doesn't say.
     expect(await flags()).toEqual({
-      '/assets/a-1.js': [true, undefined],
-      '/assets/b-2.js': [true, true],
-      '/assets/page.html': [false, undefined],
-      '/robots.txt': [false, undefined],
+      '/assets/a-1.js': [undefined, undefined],
+      '/assets/b-2.js': [undefined, true],
+      '/assets/page.html': [undefined, undefined],
+      '/robots.txt': [undefined, undefined],
     });
-    // Void's build marks them itself.
+    expect(readHashedAssetsPrefix(TMP)).toBe('assets');
+    // An earlier version of Void marked them in the client manifest.
     await mkdir(join(TMP, '.vite'), { recursive: true });
     const manifest = { main: { file: 'assets/a-1.js', immutableFiles: ['assets/a-1.js'] } };
     await writeFile(join(TMP, '.vite/manifest.json'), JSON.stringify(manifest));
@@ -570,6 +572,17 @@ describe('collectAndHashAssets', () => {
       '/assets/a-1.js': [true, undefined],
       '/assets/b-2.js': [false, true],
     });
+    // The build's own record comes first, also when it lists none.
+    try {
+      recordClientBuildFiles(TMP, []);
+      expect(await flags()).toMatchObject({
+        '/assets/a-1.js': [false, undefined],
+        '/assets/b-2.js': [false, true],
+      });
+      expect(readHashedAssetsPrefix(TMP)).toBeUndefined();
+    } finally {
+      await rm(`${TMP}.fingerprinted.txt`, { force: true });
+    }
   });
 
   // The hasher reads 1.5 MiB at a time and streams only files larger than that.
@@ -599,7 +612,6 @@ describe('collectAndHashAssets', () => {
       md5: 'b1946ac92492d2347c6235b4d2611184',
       size: Buffer.from('hello\n').length,
       hash: 'dc6c72af24e164d6188743458a7da473',
-      fingerprinted: false,
     });
   });
 

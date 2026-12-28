@@ -14,7 +14,7 @@ import { decodeFilePath, matchPattern } from '@void/edge';
 import { hash as blake3hash, createHasher } from 'blake3-jit';
 import { extname, join, relative } from 'pathslash';
 import { needsApplicationDatabase } from '../application-features.ts';
-import { fingerprintedFileMatcher } from '../client-asset-manifest.ts';
+import { readClientBuildFiles } from '../client-asset-manifest.ts';
 import type { NotFoundHandling } from '../config.ts';
 import type { InferredBindings } from '../inference/walk.ts';
 import { buildMigrationPlanBundle } from '../migrations/plan.ts';
@@ -270,7 +270,7 @@ function checkWorkerJsAsset(relativePath: string, assetsIgnoreFilePresent: boole
 export async function collectAndHashAssets(
   dir: string,
   onProgress?: ProgressCallback,
-  opts: { ignorePatterns?: Array<string>; hashedAssetsPrefix?: string } = {},
+  opts: { ignorePatterns?: Array<string> } = {},
 ): Promise<{
   assetManifest: Record<string, DeployAssetManifestEntry>;
   /** Asset path (with a leading `/`) to the absolute file path it was hashed from. */
@@ -285,7 +285,7 @@ export async function collectAndHashAssets(
       opts.ignorePatterns,
     );
     const files = collectAssetFiles(dir, isIgnored);
-    const isFingerprinted = fingerprintedFileMatcher(dir, opts.hashedAssetsPrefix ?? 'assets');
+    const { fingerprinted } = readClientBuildFiles(dir);
     const revalidated = new Set<string>();
     parseHeadersFile(dir, revalidated);
     const isRevalidated = (path: string) =>
@@ -304,7 +304,7 @@ export async function collectAndHashAssets(
         size,
         // Deprecated v1 alias of `blake3` for consumers still reading `entry.hash`.
         hash: blake3,
-        fingerprinted: isFingerprinted(relativePath),
+        ...(fingerprinted && { fingerprinted: fingerprinted.has(relativePath) }),
         ...(isRevalidated(relativePath) && { revalidated: true }),
       };
       assetPaths.set(relativePath, filePath);

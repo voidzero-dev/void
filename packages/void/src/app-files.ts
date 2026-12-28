@@ -44,7 +44,9 @@ export function listPublicFiles(dir: string, prefix = '/'): Array<string> {
  * The folder that holds all of the build's scripts, such as `/assets/`. Undefined when that is the
  * root: with chunks named `docs/[hash].js`, `/docs/` belongs to the pages as well.
  */
-export function findBuildFolder(files: Iterable<AppFile>): string | undefined {
+export function findBuildFolder(
+  files: Iterable<Pick<AppFile, 'path' | 'fingerprinted'>>,
+): string | undefined {
   let common: Array<string> | undefined;
   for (const { path, fingerprinted } of files) {
     if (fingerprinted && /\.m?js$/.test(path)) {

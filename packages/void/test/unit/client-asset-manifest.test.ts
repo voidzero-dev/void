@@ -1,7 +1,7 @@
 import type { ClientManifest } from '@void/edge';
 import type { Rolldown } from 'vite';
 import { describe, expect, it } from 'vite-plus/test';
-import { markFingerprintedFiles } from '../../src/client-asset-manifest.ts';
+import { listFingerprintedFiles, markFingerprintedFiles } from '../../src/client-asset-manifest.ts';
 
 const MANIFEST = '.vite/manifest.json';
 
@@ -63,6 +63,16 @@ describe('markFingerprintedFiles', () => {
     const bundle = fakeBundle();
     delete bundle[MANIFEST];
     expect(markFingerprintedFiles(bundle, MANIFEST)).toEqual([]);
+  });
+
+  it('lists the fingerprinted files of a build that writes no manifest', () => {
+    expect(listFingerprintedFiles(fakeBundle())).toEqual([
+      'assets/main-abcdefgh.js',
+      'assets/covered-abcdefgh.js',
+      'assets/my file-abcdefgh.png',
+      'assets/main-12345678.css',
+      'assets/local-12345678.woff2',
+    ]);
   });
 
   it('preserves Vite fields when stamping a UTF-8 manifest asset', () => {

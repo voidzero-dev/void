@@ -33,6 +33,7 @@ import { buildStaticManifest, collectAndHashAssets, collectWorkerFiles } from '.
 import { detectPreset } from './cli/preset.ts';
 import { findStaticOutputProblem } from './cli/static-output.ts';
 import { resolveAppLiveBindingConfig } from './cli/wrangler.ts';
+import { readHashedAssetsPrefix } from './client-asset-manifest.ts';
 import { readConfig, isNodeTarget } from './config.ts';
 import { collectRevalidate } from './isr-config.ts';
 import { appCallTargets, frameworkAppCallsRefusal } from './router/app-callers.ts';
@@ -167,7 +168,7 @@ export async function prepareDeployArtifact(
       appType: preset.appType,
       alwaysUseHttps: config.routing?.alwaysUseHttps,
       subdomains: config.routing?.subdomains,
-      hashedAssetsPrefix: 'assets',
+      hashedAssetsPrefix: readHashedAssetsPrefix(preset.outputDir),
       notFound: config.routing?.notFound,
       ...rules,
     });

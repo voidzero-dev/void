@@ -213,7 +213,6 @@ export async function runFrameworkDeploy(
   cliLog?.info('preflight_start', { dir: assetsDir });
   const { assetManifest, assetPaths } = await collectAndHashAssets(assetsDir, onProgress, {
     ignorePatterns: frameworkAssetIgnorePatterns,
-    hashedAssetsPrefix: fwPreset.hashedAssetsPrefix,
   });
   const { needed, skipped } = await client.preflight(config.projectId, assetManifest, true);
   s.clear();

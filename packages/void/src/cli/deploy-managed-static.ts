@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import { readHashedAssetsPrefix } from '../client-asset-manifest.ts';
 import type { NotFoundHandling, RoutingConfig } from '../config.ts';
 import { collectPages } from '../isr-config.ts';
 import type { PageScanResult } from '../pages/types.ts';
@@ -69,7 +70,6 @@ export async function runStaticDeploy(
   preset: StaticPreset,
   skipBuild?: boolean,
   gitMetadata?: GitDeployMetadata,
-  hashedAssetsPrefix?: string,
   headerRules?: Array<HeaderRule>,
   redirectRules?: Array<DevRedirectRule>,
   fallbackRules?: Array<DevRedirectRule>,
@@ -161,7 +161,7 @@ export async function runStaticDeploy(
     appType: preset.appType,
     alwaysUseHttps: alwaysUseHttps ?? routing?.alwaysUseHttps,
     subdomains: Boolean(subdomains),
-    hashedAssetsPrefix: hashedAssetsPrefix ?? 'assets',
+    hashedAssetsPrefix: readHashedAssetsPrefix(preset.outputDir),
     headerRules,
     redirectRules,
     fallbackRules,

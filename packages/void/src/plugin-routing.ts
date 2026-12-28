@@ -45,8 +45,12 @@ import {
 import { lintRoutingPhases, mergeRoutingRules, writeCloudflareHeaders } from './cli/headers.ts';
 import { readProjectConfig } from './cli/project.ts';
 import type { AssetConfig } from './cli/types.ts';
-import { markFingerprintedFiles, readFingerprintedFiles } from './client-asset-manifest.ts';
-import type { ClientAsset } from './client-asset-manifest.ts';
+import {
+  listFingerprintedFiles,
+  markFingerprintedFiles,
+  readMarkedFiles,
+  recordClientBuildFiles,
+} from './client-asset-manifest.ts';
 import { planCloudflareFiles } from './cloudflare-files.ts';
 import { removeAuthTypesIfPresent, syncAuthTypesFile } from './codegen/auth-types.ts';
 import { findEnvFileForPaths } from './codegen/env-types.ts';
@@ -735,7 +739,7 @@ export function routingPlugin(
   }
 
   // Immutable files stamped into the current client build's manifest.
-  let clientAssets: Array<ClientAsset> = [];
+  let clientAssets: Array<string> = [];
   let clientManifestPath: string | undefined;
   let bundleFiles = new Set<string>();
 
@@ -860,9 +864,9 @@ export function routingPlugin(
     const isDeployed = (file: string) => !ignored.ignores(file);
     const copied = new Map(publicFiles().map((file) => [file.path, file]));
     // A `writeBundle` hook can change the manifest or a file after the build marked it.
-    const marked = readFingerprintedFiles(clientDir, clientManifestPath);
+    const marked = clientManifestPath && readMarkedFiles(clientDir, clientManifestPath);
     const fingerprinted = new Set(
-      clientAssets.map(({ file }) => `/${file}`).filter((path) => marked.has(path)),
+      clientAssets.map((file) => `/${file}`).filter((path) => !marked || marked.has(path)),
     );
     const ownsRoot = fileOwners().some(({ pattern }) => pattern === '/');
     const files: Array<AppFile> = [];
@@ -905,6 +909,10 @@ export function routingPlugin(
       throw new Error(conflict);
     }
     warnUncheckedFiles(files);
+    recordClientBuildFiles(
+      clientDir,
+      files.flatMap((file) => (file.fingerprinted ? [file.path] : [])),
+    );
     const rules = fileRules(clientDir);
     const list: AppFileList = {
       ...appFileList(files, findBuildFolder(files), rules, internal),
@@ -1393,8 +1401,8 @@ export function routingPlugin(
           bundleFiles = new Set(Object.keys(bundle));
           clientManifestPath = manifest === true ? '.vite/manifest.json' : manifest || undefined;
           clientAssets = clientManifestPath
-            ? markFingerprintedFiles(bundle, clientManifestPath)
-            : [];
+            ? markFingerprintedFiles(bundle, clientManifestPath).map(({ file }) => file)
+            : listFingerprintedFiles(bundle);
         }
       },
     },
