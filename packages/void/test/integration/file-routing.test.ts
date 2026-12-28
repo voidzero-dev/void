@@ -28,6 +28,7 @@ import {
   signedIn,
   singlePage,
   sockets,
+  staticSinglePage,
   trailingSlash,
   withPages,
   writeFileRoutingApp,
@@ -306,8 +307,27 @@ describe.each(['cloudflare', 'node'] as const)(
 
 describe.each(['cloudflare', 'node'] as const)('a path without a file on %s', (target) => {
   describe('in a single-page app', () => {
-    const { servers } = serveApp(target, singlePage.app);
-    checkCases(servers, singlePage.cases);
+    const app = serveApp(target, singlePage.app);
+    checkCases(app.servers, singlePage.cases);
+
+    // A Node.js build leaves the client of such an app to the app.
+    it.runIf(target === 'cloudflare')('keeps the scripts of a Web Worker for a year', async () => {
+      const base = app.servers.get('production')!;
+      const scripts = await readdir(join(app.root, 'dist/client/assets'));
+      expect(scripts.map((script) => script.split('-')[0]).sort()).toEqual(['count', 'index']);
+      for (const script of scripts) {
+        const response = await fetch(`${base}/assets/${script}`);
+        await response.text();
+        expect(response.headers.get('Cache-Control'), script).toBe(
+          'public, max-age=31536000, immutable',
+        );
+      }
+    });
+  });
+
+  describe('in a single-page app without routes', () => {
+    const { servers } = serveApp(target, staticSinglePage.app);
+    checkCases(servers, staticSinglePage.cases);
   });
 
   describe('in an app with pages', () => {
@@ -425,6 +445,32 @@ describe.each(['cloudflare', 'node'] as const)(
       const { servers } = serveApp(target, manyRules.app);
       checkCases(servers, manyRules.cases);
     });
+  },
+);
+
+it.each(['cloudflare', 'node'] as const)(
+  'stops a build for %s with a header rule that no URL matches',
+  async (target) => {
+    const fixture = await writeFileRoutingApp(target, {
+      files: {
+        'pages/index.tsx': page('home'),
+        'public/_headers': '/time/12:30\n  X-Rule: time\n',
+      },
+      routing: {},
+    });
+    try {
+      const build = await spawnAsync('vp', ['build'], {
+        cwd: fixture.root,
+        encoding: 'utf8',
+        timeout: 60_000,
+      });
+      expect(build.status).not.toBe(0);
+      expect(build.stdout + build.stderr).toContain(
+        '_headers line 1: "/time/12:30" is not a valid pattern.',
+      );
+    } finally {
+      await fixture.cleanup();
+    }
   },
 );
 

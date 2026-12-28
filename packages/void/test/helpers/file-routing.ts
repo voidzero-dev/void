@@ -96,7 +96,8 @@ const cases: Array<FileRoutingCase> = [
   { path: '/help', status: 307, location: '/help/' },
   { path: '/a%20b.txt', status: 200, body: 'file space' },
   { path: '/%40scope/pkg.txt', status: 200, body: 'file scope' },
-  { path: '/@scope/pkg.txt', status: 307, location: '/%40scope/pkg.txt' },
+  { path: '/%40scope/pkg.txt', status: 200, rule: 'scope' },
+  { path: '/@scope/pkg.txt', status: 307, location: '/%40scope/pkg.txt', rule: 'scope' },
   { path: '//robots.txt', status: 307, location: '/robots.txt' },
   { path: '/ROBOTS.TXT', status: 200, body: 'page any' },
   { path: '/long.txt', status: 200, body: 'file long', rule: LONG_HEADER },
@@ -504,6 +505,7 @@ export const mixed: FileRoutingTable = {
         '/terms': ['X-Rule: page'],
         '/long.txt': [`X-Rule: ${LONG_HEADER}`],
         '/help': ['X-Rule: moved'],
+        '/@scope/*': ['X-Rule: scope'],
         '/fresh.txt': ['Cache-Control: no-store'],
       },
       rewrites: {
@@ -530,6 +532,7 @@ export const trailingSlash: FileRoutingTable = {
     files: {
       'src/guard.ts': checks['src/guard.ts'],
       'pages/index.tsx': page('home'),
+      'pages/assets/gallery.tsx': page('gallery'),
       'pages/account/[name].tsx': page('account'),
       'pages/account/[name].server.ts': checks['pages/account/[name].server.ts'],
       'public/account/a.txt': 'file account',
@@ -542,6 +545,8 @@ export const trailingSlash: FileRoutingTable = {
     { path: '/account/ada', status: 301, location: '/account/ada/' },
     { path: '/account/ada/', status: 401 },
     { path: '/account/ada/', init: signedIn, status: 200, body: 'page account' },
+    { path: '/assets/gallery/', status: 200, body: 'page gallery' },
+    { path: '/assets/gallery', status: 301, location: '/assets/gallery/' },
     { path: '/logo.png', status: 404, cache: 'no-store' },
   ],
 };
@@ -552,7 +557,10 @@ export const singlePage: FileRoutingTable = {
       ...api,
       'index.html':
         '<!doctype html><title>shell</title><script type="module" src="/src/m.js"></script>',
-      'src/m.js': 'console.log(1);',
+      // The build puts a hash in the name of the Web Worker's script.
+      'src/m.js':
+        "new Worker(new URL('./count.js', import.meta.url), { type: 'module' });\nconsole.log(1);\n",
+      'src/count.js': 'postMessage(1);\n',
       'public/robots.txt': 'file robots',
     },
     nodeClient: {
@@ -564,7 +572,8 @@ export const singlePage: FileRoutingTable = {
       headers: {
         '/': ['X-Rule: home'],
         '/settings': ['X-Rule: page'],
-        '/*.js': ['Cache-Control: public, max-age=31536000, immutable'],
+        '/old-script.js': ['Cache-Control: public, max-age=31536000, immutable'],
+        '/assets/old.js': ['Cache-Control: public, max-age=31536000, immutable'],
       },
     },
   },
@@ -582,14 +591,47 @@ export const singlePage: FileRoutingTable = {
     ...refused,
   ],
 };
+/** The same without a route, so that no app runs on a platform. */
+export const staticSinglePage: FileRoutingTable = {
+  app: {
+    files: {
+      'index.html': singlePage.app.files['index.html'],
+      'src/m.js': 'console.log(1);',
+      'vite.config.ts': api['vite.config.ts'],
+    },
+    nodeClient: { 'index.html': '<title>shell</title>' },
+    output: 'static',
+    routing: {},
+  },
+  cases: [
+    ...missing('shell', 200),
+    ...refused,
+    { path: '/api/nope', status: 404, lacks: '<' },
+    {
+      path: '/api/nope',
+      init: { headers: { 'Sec-Fetch-Dest': 'document', Accept: 'text/html,*/*;q=0.8' } },
+      status: 200,
+      body: 'shell',
+    },
+  ],
+};
 export const withPages: FileRoutingTable = {
   app: {
-    files: { 'pages/index.tsx': page('home'), 'pages/_not-found.tsx': page('missing') },
+    files: {
+      'pages/index.tsx': page('home'),
+      'pages/_not-found.tsx': page('missing'),
+      'pages/assets/report.tsx': page('report'),
+    },
     routing: {
       headers: { '/*.js': ['Cache-Control: public, max-age=31536000, immutable'] },
     },
   },
-  cases: [...missing('page missing', 404), ...refused],
+  cases: [
+    { path: '/assets/report', status: 200, body: 'page report' },
+    { path: '/assets/report/', status: 301, location: '/assets/report' },
+    ...missing('page missing', 404),
+    ...refused,
+  ],
 };
 export const notFoundPage: FileRoutingTable = {
   app: {
