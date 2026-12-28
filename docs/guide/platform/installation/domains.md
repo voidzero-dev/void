@@ -185,11 +185,12 @@ Other DNS records, such as mail records, can stay. Void checks this again before
 
 **2. Add permissions to the platform's runtime token.** It needs these permissions for the domain:
 
-| Scope | Permission     | Access |
-| ----- | -------------- | ------ |
-| Zone  | Zone           | Read   |
-| Zone  | DNS            | Edit   |
-| Zone  | Workers Routes | Write  |
+| Scope | Permission           | Access |
+| ----- | -------------------- | ------ |
+| Zone  | Zone                 | Read   |
+| Zone  | DNS                  | Edit   |
+| Zone  | Workers Routes       | Write  |
+| Zone  | SSL and Certificates | Read   |
 
 Add a separate policy to the token and limit it to this domain. Don't change the token's existing policy. The token then has no DNS Edit permission for your application domain.
 
@@ -209,7 +210,9 @@ void platform domain add example-previews.dev --project previews
 
 Void configures Cloudflare Access and routing first. Then it creates the DNS records and Workers routes. If a step fails, the page shows the error. Choose **Continue** or run the command again. Void also tries the step again every hour.
 
-**4. Wait for the certificate.** Cloudflare can take up to 24 hours to issue it for a new domain. The setup is complete when the domain has passed an HTTPS check. Void requests the domain and one of its subdomains, and both must reach this platform. The admin page repeats the check while it is open. The command checks once. To finish later, open the page or run the command again.
+**4. Wait for the certificate.** Cloudflare can take up to 24 hours to issue it for a new domain. The setup is complete when the domain has passed an HTTPS check. Void requests the domain and one of its subdomains. Both must reach this platform directly, without a redirect. The admin page repeats the check while it is open. The command checks once. To finish later, open the page or run the command again.
+
+If the project is protected or has no deployment yet, the page and the command can't read the responses. Void then checks the domain's DNS records, Workers routes and certificates in Cloudflare instead. It can't read the domain's SSL/TLS encryption mode or rules. Make sure that the mode isn't **Off**, and that no rule redirects the domain or its subdomains.
 
 The domain is then **active**. Void doesn't repeat the check for an active domain.
 
@@ -237,7 +240,7 @@ The domain and its subdomains have the same protection as the project. For a pro
 
 If you use Default-Deny, the domain and all subdomains of a public project are outside Access. This includes subdomains you create yourself.
 
-A protected project with a separate domain can have up to 97 custom domains if its deployment has `routing.subdomains`. Otherwise it can have up to 98.
+A protected project with a separate domain can have up to 97 custom domains if its deployment has `routing.subdomains`. Otherwise it can have up to 98. If the Void installer configured Access, a public project with a separate domain can also have up to 98.
 
 ### Remove the Domain
 
@@ -249,7 +252,7 @@ void platform domain remove example-previews.dev
 
 The project is no longer served on the domain. Void then deletes the DNS records and Workers routes that it created. If this fails, Void tries again automatically. The domain stays in your Cloudflare account.
 
-If the old subdomains were redirected, they return 404 after the removal. The next deploy or rollback with `routing.subdomains` enables them again, after checking their certificate. To make sure that this check runs, Void removes `routing.subdomains` from the saved configuration of the live deployment. The [project's audit log](../administration/projects.md#project-audit-log) contains the ID of that deployment.
+If the old subdomains were redirected, they return 404 after the removal. The next deploy or rollback with `routing.subdomains` enables them again, after checking their certificate.
 
 If the domain was never active, the old subdomains keep working. There is one exception: they return 404 if a deployment enabled them after you assigned the domain.
 
