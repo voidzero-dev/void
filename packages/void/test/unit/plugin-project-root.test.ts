@@ -22,7 +22,7 @@ afterEach(async () => {
   await rm(workspace, { recursive: true, force: true });
 });
 
-const resolveApp = (root: string, plugins: Array<PluginOption>) =>
+const resolveApp = (root: string | undefined, plugins: Array<PluginOption>) =>
   resolveConfig({ root, plugins, configFile: false, logLevel: 'silent' }, 'serve');
 
 describe('voidPlugin root', () => {
@@ -35,8 +35,20 @@ describe('voidPlugin root', () => {
 
   it("fails when Vite's root is another folder", async () => {
     await expect(resolveApp(workspace, [voidPlugin({ root: app })])).rejects.toThrow(
-      `"root" is ${app}, but Vite's root is ${workspace}. Set the same folder in the Vite config`,
+      `"root" is ${app}, but Vite's root is ${workspace}. Vite needs the same folder, or one inside it.`,
     );
+  });
+
+  it("sets Vite's root when nothing else does", async () => {
+    const config = await resolveApp(undefined, [voidPlugin({ root: app })]);
+    expect(config.root).toBe(app);
+  });
+
+  it('accepts a Vite root inside the folder', async () => {
+    const inner = `${app}/app`;
+    await mkdir(inner);
+    const config = await resolveApp(inner, [voidPlugin({ root: app })]);
+    expect(config.root).toBe(inner);
   });
 
   it("accepts a link to Vite's root", async () => {

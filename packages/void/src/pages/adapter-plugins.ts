@@ -8,8 +8,8 @@ export const PROJECT_ROOT_API = 'voidProjectRoot';
  * Makes an adapter's plugins for the current folder, and again for the `root` of `voidPlugin()`.
  *
  * The app calls the adapter while Vite loads its config, so the adapter can't know that `root` yet.
- * `voidPlugin()` passes it on before any other `config` hook runs. The new plugins' hooks then
- * replace the ones that Vite already has in its list, so `create` has to return the same plugins
+ * `voidPlugin()` passes it on before the adapter's own `config` hooks run. The new plugins' hooks
+ * then replace the ones that Vite already has in its list, so `create` has to return the same plugins
  * in the same order for every folder.
  */
 export function createAdapterPlugins(

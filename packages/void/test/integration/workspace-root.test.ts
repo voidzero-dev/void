@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vite-plus/test';
 import { spawnAsync } from '../../../../test/child-process.ts';
@@ -88,12 +88,26 @@ async function vp(...args: Array<string>): Promise<string> {
 }
 
 /** The base URL of a server that `vp` starts from the workspace's folder. */
-async function serve(command: 'dev' | 'preview', app: string): Promise<string> {
+async function serve(
+  command: 'dev' | 'preview',
+  app: string,
+  ...options: Array<string>
+): Promise<string> {
   const { child, base } = await startServer(
     (port) =>
       spawnTestServer(
         process.execPath,
-        [VP, command, `apps/${app}`, '--host', '127.0.0.1', '--port', `${port}`, '--strictPort'],
+        [
+          VP,
+          command,
+          `apps/${app}`,
+          ...options,
+          '--host',
+          '127.0.0.1',
+          '--port',
+          `${port}`,
+          '--strictPort',
+        ],
         { cwd: workspace, env: { ...process.env, VOID_INSPECTOR_PORT: 'false' } },
       ),
     60_000,
@@ -191,6 +205,36 @@ describe('several apps in a workspace, started from its folder', () => {
 
   it.each(apps)('starts the dev server of the $name app', async ({ name }) => {
     await expectApp(await serve('dev', name), name);
+    await expectNoStrayFiles();
+  });
+
+  it('serves edited and new pages when `root` is a link to the app', async () => {
+    const link = join(workspace, 'link');
+    await symlink(join(workspace, 'apps', 'react'), link, 'junction');
+    onTestFinished(() => rm(link));
+    await write(
+      'apps/react/linked.config.ts',
+      [
+        "import { join } from 'node:path';",
+        "import { voidReact } from '@void/react/plugin';",
+        "import { voidPlugin } from 'void';",
+        '',
+        "export default { plugins: [voidPlugin({ root: join(import.meta.dirname, '../../link') }), voidReact()] };",
+        '',
+      ].join('\n'),
+    );
+    const base = await serve('dev', 'react', '--config', 'apps/react/linked.config.ts');
+    await expectApp(base, 'react');
+    onTestFinished(() => write('apps/react/pages/index.tsx', reactPage('react')));
+    await write('apps/react/pages/index.tsx', reactPage('edited'));
+    await write('apps/react/pages/added.tsx', reactPage('added'));
+    const text = async (path: string) => (await fetch(`${base}${path}`)).text();
+    await expect.poll(() => text('/added'), { timeout: 20_000 }).toContain('Page of added');
+    await expect.poll(() => text('/'), { timeout: 20_000 }).toContain('Page of edited');
+  });
+
+  it("builds an app from its Vite config's path", async () => {
+    await vp('build', '--config', 'apps/react/vite.config.ts');
     await expectNoStrayFiles();
   });
 

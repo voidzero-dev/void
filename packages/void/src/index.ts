@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { join, resolve } from 'pathslash';
 import pc from 'picocolors';
 import type { BuildEnvironment, BuildEnvironmentOptions, Plugin, Rolldown } from 'vite';
@@ -164,7 +164,7 @@ const SOLID_START_MODE_ERROR =
 type VoidPluginOptions = {
   /**
    * The app's folder, such as `import.meta.dirname`. Set it to run Vite or Vitest from another
-   * folder. It has to be Vite's `root` too. Defaults to the current folder.
+   * folder. It is also Vite's `root`, unless that is set. Defaults to the current folder.
    */
   root?: string | undefined;
   persistTo?: string | undefined;
@@ -178,7 +178,9 @@ export function voidPlugin(options?: VoidPluginOptions): Array<Plugin> {
   if (options?.root === undefined) {
     return createProjectPlugins(process.cwd(), options);
   }
-  const root = resolve(options.root);
+  // Vite's module ids and file events have the real path. A missing folder fails here, before
+  // the plugins create `.void/` in it.
+  const root = resolve(realpathSync.native(resolve(options.root)));
   return [projectRootPlugin(root), ...createProjectPlugins(root, options)];
 }
 

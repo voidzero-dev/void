@@ -1,6 +1,6 @@
-import { realpathSync } from 'node:fs';
 import type { Plugin, PluginOption } from 'vite';
 import { PROJECT_ROOT_API } from './pages/adapter-plugins.ts';
+import { isPathInside, realPathThroughMissing } from './path-inside.ts';
 
 type AdapterPlugin = Plugin<{ [PROJECT_ROOT_API]?: (root: string) => void } | undefined>;
 
@@ -13,26 +13,31 @@ async function flattenPlugins(option: PluginOption): Promise<Array<AdapterPlugin
   return plugin ? [plugin] : [];
 }
 
-/** Makes the page adapter use the `root` of `voidPlugin()`, and checks that Vite uses it too. */
+/**
+ * Makes Vite and the page adapter use the `root` of `voidPlugin()`, which is a real path.
+ *
+ * Vite's own root can be a folder inside it, such as the `app/` folder of Nuxt.
+ */
 export function projectRootPlugin(root: string): Plugin {
-  // Fails for a folder that doesn't exist, before the other plugins create `.void/` in it.
-  const realRoot = realpathSync.native(root);
   return {
     name: 'void:project-root',
     enforce: 'pre',
     config: {
       order: 'pre',
-      async handler({ plugins }) {
-        for (const plugin of await flattenPlugins(plugins)) {
+      async handler(config) {
+        for (const plugin of await flattenPlugins(config.plugins)) {
           plugin.api?.[PROJECT_ROOT_API]?.(root);
         }
+        // Vite keeps the drive letter and, with `preserveSymlinks`, the links of its root as typed.
+        return { root: config.root === undefined ? root : realPathThroughMissing(config.root) };
       },
     },
     configResolved(config) {
-      if (realpathSync.native(config.root) !== realRoot) {
+      if (!isPathInside(root, realPathThroughMissing(config.root))) {
         throw new Error(
           `voidPlugin: "root" is ${root}, but Vite's root is ${config.root}. ` +
-            'Set the same folder in the Vite config, such as `root: import.meta.dirname` beside `plugins`.',
+            'Vite needs the same folder, or one inside it. Set it where Vite gets its root: ' +
+            'the `root` of the Vite config, the folder in the command, or the `root` beside `extends` in `test.projects`.',
         );
       }
     },
