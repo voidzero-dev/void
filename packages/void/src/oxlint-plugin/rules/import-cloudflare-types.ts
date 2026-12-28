@@ -1,8 +1,7 @@
 import { readFileSync } from 'node:fs';
-import { dirname } from 'pathslash';
 import type { Context, ESTree, Rule } from 'vite-plus/lint/plugins';
 import { addTypeImport } from './add-type-import.ts';
-import { findInPackage, hasCloudflareGlobals, isModule, readOtherParts } from './app-types.ts';
+import { findInPackage, isModule, readOtherParts } from './app-types.ts';
 
 const SOURCE = 'void/cloudflare';
 /** With one of these, a new import can turn an expected error into an unused comment. */
@@ -36,6 +35,30 @@ function readCloudflareTypeNames(): CloudflareTypeNames {
   return cachedTypeNames;
 }
 
+/** Whether TypeScript reports no error in the line of `node`. */
+function isSuppressed(node: ESTree.Node, lines: Array<string>): boolean {
+  for (const line of lines.slice(0, node.loc.start.line - 1).reverse()) {
+    if (/@ts-(?:expect-error|ignore)/.test(line)) {
+      return true;
+    }
+    // The comment applies to the next line of code, so other comments can be in between.
+    if (!/^\s*(?:\/\/|\/?\*|\{\/\*|$)/.test(line)) {
+      return false;
+    }
+  }
+  return false;
+}
+
+/** Whether a name can come from another file, with a declaration of the same module or namespace. */
+function isInNamespace(node: ESTree.Node): boolean {
+  for (let parent = node.parent; parent; parent = parent.parent) {
+    if (parent.type === 'TSModuleDeclaration' && parent.kind !== 'global') {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Reports a Cloudflare type that is used as if it were global. It adds the import where that can't
  * break the file, and suggests it anywhere else.
@@ -57,12 +80,18 @@ export const importCloudflareTypesRule: Rule = {
             isTypeReference &&
             !used.has(name) &&
             (typeNames.distinct.has(name) || typeNames.ambiguous.has(name)) &&
-            !declared?.has(name)
+            !declared?.has(name) &&
+            !isInNamespace(identifier) &&
+            !isSuppressed(identifier, sourceCode.lines)
           ) {
             used.set(name, identifier);
           }
         }
-        if (used.size === 0 || hasCloudflareGlobals(dirname(filename))) {
+        if (used.size === 0 || /@ts-nocheck/.test(sourceCode.text)) {
+          return;
+        }
+        const own = findInPackage(filename, [...used.keys()]);
+        if (!own) {
           return;
         }
         const other = readOtherParts(filename, sourceCode.text);
@@ -72,12 +101,11 @@ export const importCloudflareTypesRule: Rule = {
           if (other && new RegExp(String.raw`\b${name}\b`).test(other.text)) {
             continue;
           }
-          const own = findInPackage(filename, name);
-          if (own !== 'global') {
+          if (own.get(name) !== 'global') {
             found.push({
               name,
               node,
-              isDistinct: typeNames.distinct.has(name) && own === undefined,
+              isDistinct: typeNames.distinct.has(name) && !own.has(name),
             });
           }
         }
@@ -95,7 +123,10 @@ export const importCloudflareTypesRule: Rule = {
           return;
         }
         const canFix =
-          !other?.hasScript && !CHECK_COMMENT.test(sourceCode.text + (other?.text ?? ''));
+          !other?.hasScript &&
+          // A CommonJS file can need an attribute to import a type from a module.
+          !filename.endsWith('.cts') &&
+          !CHECK_COMMENT.test(sourceCode.text + (other?.text ?? ''));
         for (const isDistinct of [true, false]) {
           const types = found.filter((type) => type.isDistinct === isDistinct);
           if (!types[0]) {
