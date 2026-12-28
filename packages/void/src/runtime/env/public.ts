@@ -36,7 +36,8 @@ import type { RuntimeEnv } from './raw.ts';
 import { getRuntimeEnv, isInternalBinding } from './runtime.ts';
 
 type AnyValidator = StandardSchemaV1<unknown, unknown>;
-type AnySchema = Record<string, AnyValidator>;
+/** What an app passes to `defineEnv()`: a validator for each key. */
+export type AppEnvSchema = Record<string, AnyValidator>;
 
 /** How one schema key validated against its raw value. */
 type KeyResult =
@@ -53,7 +54,7 @@ type EnvValidation = {
 };
 
 type EnvRegistryState = {
-  schema: AnySchema | null;
+  schema: AppEnvSchema | null;
   hasDefineEnvBeenCalled: boolean;
   /**
    * The latest validation of every schema key. An env with the same raw values reuses it, also
@@ -119,7 +120,7 @@ export interface ValidatedEnv {
   readonly [key: string]: unknown;
 }
 
-type InferEnv<S extends AnySchema> = {
+type InferEnv<S extends AppEnvSchema> = {
   readonly [K in keyof S]: StandardSchemaV1.InferOutput<S[K]>;
 };
 
@@ -134,7 +135,7 @@ type InferEnv<S extends AnySchema> = {
  * Re-export it from your `env.ts` if you prefer the explicit
  * `import { env } from "~/env"` pattern.
  */
-export function defineEnv<S extends AnySchema>(schema: S): InferEnv<S> {
+export function defineEnv<S extends AppEnvSchema>(schema: S): InferEnv<S> {
   registry.schema = schema;
   // Flip the presence flag once and leave it on — even if a future call
   // swaps in an empty schema, we still know defineEnv was declared.
@@ -216,7 +217,7 @@ function isReusable(validation: EnvValidation): boolean {
 }
 
 /** The raw value of each schema key that `readKey` would validate for this env. */
-function readSchemaInputs(schema: AnySchema, envValues: unknown): Map<string, unknown> {
+function readSchemaInputs(schema: AppEnvSchema, envValues: unknown): Map<string, unknown> {
   const values = (typeof envValues === 'object' && envValues !== null ? envValues : {}) as Record<
     string,
     unknown
@@ -249,7 +250,7 @@ function sameInputs(a: Map<string, unknown>, b: Map<string, unknown>): boolean {
  * issues of a key, or what its validator threw, become that key's result.
  */
 async function validateKeys(
-  schema: AnySchema,
+  schema: AppEnvSchema,
   inputs: Map<string, unknown>,
 ): Promise<Map<string, KeyResult>> {
   const unmask = isUnmaskActive();
@@ -314,8 +315,19 @@ function keepResults(rawEnv: unknown, results: Map<string, KeyResult>): void {
 }
 
 /** Internal: framework-only access to the registered schema (for plugin/CLI). */
-export function _getRegisteredSchema(): AnySchema | null {
+export function _getRegisteredSchema(): AppEnvSchema | null {
   return registry.schema;
+}
+
+/**
+ * Internal: the schema that `load` registers, or null when it doesn't call `defineEnv()`. The
+ * registry holds one schema, so callers run one `load` at a time.
+ */
+export async function _readSchemaFrom(load: () => Promise<void>): Promise<AppEnvSchema | null> {
+  // Each `defineEnv()` replaces the results, also when it registers the same schema again.
+  const { results } = registry;
+  await load();
+  return registry.results === results ? null : registry.schema;
 }
 
 /**
@@ -333,8 +345,8 @@ interface SchemaDefaults {
 }
 
 /**
- * Internal: extract `.default(value)` values from the registered schema as
- * stringified env values. Used for explicit build-time client fallbacks.
+ * Internal: extract `.default(value)` values from a schema as stringified env values. Used for
+ * explicit build-time client fallbacks.
  *
  * Detection is schema-agnostic: probe each validator with `undefined` and,
  * if it succeeds with a non-undefined value, that value is the default.
@@ -344,12 +356,12 @@ interface SchemaDefaults {
  *
  * Keys with no default — required keys and plain `.optional()` keys — are omitted.
  */
-export function _getSchemaDefaults(): SchemaDefaults {
+export function _getSchemaDefaults(schema: AppEnvSchema | null = registry.schema): SchemaDefaults {
   const defaults: Record<string, string> = {};
-  if (!registry.schema) {
+  if (!schema) {
     return defaults;
   }
-  for (const [key, validator] of Object.entries(registry.schema)) {
+  for (const [key, validator] of Object.entries(schema)) {
     let result: unknown;
     try {
       result = validator['~standard'].validate(undefined);
@@ -513,13 +525,20 @@ export type EnvValidationReport = {
 
 /**
  * Validate an env record (local dotenv, build inputs, or runtime bindings) against
- * the registered schema. Used by the dev plugin (warnings) and the deploy CLI
- * (hard error).
+ * the registered schema. The deploy CLI fails on what it reports.
  *
  * Async: awaits any validators that return a `Promise` (zod async refines,
  * arktype narrows, etc.). Callers already run in async contexts.
  */
 export async function validateAllEnv(
+  envValues: Record<string, unknown>,
+): Promise<EnvValidationReport> {
+  return _validateEnvWith(registry.schema, envValues);
+}
+
+/** Internal: `validateAllEnv` for the schema of one app, when the process can hold several apps. */
+export async function _validateEnvWith(
+  schema: AppEnvSchema | null,
   envValues: Record<string, unknown>,
 ): Promise<EnvValidationReport> {
   const report: EnvValidationReport = {
@@ -528,11 +547,11 @@ export async function validateAllEnv(
     invalid: [],
     values: new Map(),
   };
-  if (!registry.schema) {
+  if (!schema) {
     return report;
   }
   const unmask = isUnmaskActive();
-  for (const [key, validator] of Object.entries(registry.schema)) {
+  for (const [key, validator] of Object.entries(schema)) {
     const raw = envValues[key];
     const resultMaybe = validator['~standard'].validate(raw);
     const result = resultMaybe instanceof Promise ? await resultMaybe : resultMaybe;

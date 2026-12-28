@@ -60,6 +60,7 @@ import { emailDevInboxPlugin } from './plugin-email-dev-inbox.ts';
 import { envClientFoldPlugin } from './plugin-env-client-fold.ts';
 import { envClientGuardPlugin } from './plugin-env-client-guard.ts';
 import { envSchemaPlugin } from './plugin-env-schema.ts';
+import type { AppEnv } from './plugin-env-schema.ts';
 import type { EnvSchemaFacts } from './plugin-env-schema.ts';
 import {
   findTanStackStartPackage,
@@ -461,6 +462,7 @@ function createProjectPlugins(root: string, options?: VoidPluginOptions): Array<
       crons: [...new Set(jobs.flatMap((job) => job.crons))],
     };
   }
+  const appEnv: AppEnv = { schema: null };
   let envSchemaFacts: EnvSchemaFacts | undefined;
   let assetRouting: AssetRoutingPolicy;
   if (config.worker?.vars) {
@@ -901,7 +903,7 @@ function createProjectPlugins(root: string, options?: VoidPluginOptions): Array<
       createCloudflareBuiltinsExternalPlugin(),
       createDefaultWorkerEnvironmentPlugin(),
       envPlugin,
-      envSchemaPlugin(root, { onSchema: applyEnvSchema }),
+      envSchemaPlugin(root, appEnv, { onSchema: applyEnvSchema }),
       configRestartPlugin(root),
       serverRuntimeOptimizerPlugin,
       ...cloudflareWithModuleRules(cloudflareOptions),
@@ -1085,8 +1087,8 @@ function createProjectPlugins(root: string, options?: VoidPluginOptions): Array<
       bindingWatchPlugin,
       ...(bindings.needsEmail ? [emailDevInboxPlugin({ devTriggerToken })] : []),
       envPlugin,
-      envSchemaPlugin(root, { onSchema: applyEnvSchema }),
-      envClientGuardPlugin(root),
+      envSchemaPlugin(root, appEnv, { onSchema: applyEnvSchema }),
+      envClientGuardPlugin(root, appEnv),
       envClientFoldPlugin(),
       clientStubsPlugin,
       serverRuntimeOptimizerPlugin,
@@ -1202,7 +1204,7 @@ function createProjectPlugins(root: string, options?: VoidPluginOptions): Array<
       restartPlugin(),
       envPlugin,
       serverRuntimeOptimizerPlugin,
-      envSchemaPlugin(root),
+      envSchemaPlugin(root, appEnv),
       ...pagesDevCssAssetsPlugin(root, devTriggerToken),
       pagesRenderImportsPlugin(root, paths.pagesDir),
       pagesClientInput,
@@ -1380,8 +1382,8 @@ function createProjectPlugins(root: string, options?: VoidPluginOptions): Array<
     bindingWatchPlugin,
     ...(bindings.needsEmail ? [emailDevInboxPlugin({ devTriggerToken })] : []),
     envPlugin,
-    envSchemaPlugin(root, { onSchema: applyEnvSchema }),
-    envClientGuardPlugin(root),
+    envSchemaPlugin(root, appEnv, { onSchema: applyEnvSchema }),
+    envClientGuardPlugin(root, appEnv),
     envClientFoldPlugin(),
     clientStubsPlugin,
     serverRuntimeOptimizerPlugin,

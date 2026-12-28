@@ -221,6 +221,49 @@ describe('several apps in a workspace, started from its folder', () => {
     await expectNoStrayFiles();
   });
 
+  // Vitest starts the projects at the same time. Here, each waits until the other's env.ts has loaded.
+  it('gives each app the defaults of its own env.ts', async () => {
+    const names = ['react', 'vue'];
+    await Promise.all(
+      names.map(async (app) => {
+        const files = {
+          'vite.config.ts': (source: string) =>
+            source
+              .replace(
+                'export default defineConfig({',
+                [
+                  'const loaded = (globalThis.loadedEnvFiles ??= []);',
+                  'const waitForEveryApp = {',
+                  "  name: 'wait-for-every-app',",
+                  '  async config() {',
+                  `    loaded.push('${app}');`,
+                  `    while (loaded.length < ${names.length}) {`,
+                  '      await new Promise((resolve) => setTimeout(resolve, 5));',
+                  '    }',
+                  '  },',
+                  '};',
+                  '',
+                  'export default defineConfig({',
+                ].join('\n'),
+              )
+              .replace('import.meta.dirname })]', 'import.meta.dirname }), waitForEveryApp]'),
+          'env.ts': (source: string) =>
+            source.replace('string() }', `string(), VITE_APP: string().default('${app}') }`),
+          'src/app.test.ts': () =>
+            `import { expect, it } from 'vite-plus/test';\n\nit('has its default', () => expect(import.meta.env.VITE_APP).toBe('${app}'));\n`,
+        };
+        for (const [file, edit] of Object.entries(files)) {
+          const path = `apps/${app}/${file}`;
+          const source = await readFile(join(workspace, path), 'utf8');
+          onTestFinished(() => write(path, source));
+          await write(path, edit(source));
+        }
+      }),
+    );
+    const output = await vp('test', 'run', '--project', 'react', '--project', 'vue');
+    expect(stripVTControlCharacters(output)).toMatch(/Tests\s+2 passed/);
+  });
+
   it.each(apps)('starts the dev server of the $name app', async ({ name }) => {
     await expectApp(await serve('dev', name), name);
     await expectNoStrayFiles();

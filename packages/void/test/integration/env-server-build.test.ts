@@ -57,7 +57,7 @@ export async function render(values) {
         root,
         configFile: false,
         logLevel: 'silent',
-        plugins: [envSchemaPlugin(root)],
+        plugins: [envSchemaPlugin(root, { schema: null })],
         build: {
           ssr: join(root, 'entry.ts'),
           outDir: join(root, 'dist'),

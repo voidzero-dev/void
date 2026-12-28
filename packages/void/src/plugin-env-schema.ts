@@ -8,8 +8,8 @@ import { writeFileIfChanged } from './codegen/write-if-changed.ts';
 import { loadUserEnvFile } from './host/load-user-env.ts';
 import { voidLog, voidWarn } from './log.ts';
 import { afterServerReady } from './plugin-dev-config.ts';
-import { loadEnvPublic } from './plugin-env-client-guard.ts';
 import { onProjectChange } from './project/index.ts';
+import type { AppEnvSchema } from './runtime/env/public.ts';
 import { scanWranglerDotenvKeys } from './shared/dotenv.ts';
 import {
   findLegacyEnvFiles,
@@ -20,6 +20,12 @@ import {
   LOCAL_ENV_FILE,
   reservedEnvKeysMessage,
 } from './shared/env.ts';
+
+/**
+ * What an app's `env.ts` declares, for the plugins of that app. One Vite process can hold several
+ * apps, such as the projects of a Vitest workspace, whose hooks run at the same time.
+ */
+export type AppEnv = { schema: AppEnvSchema | null };
 
 export type EnvSchemaPluginOptions = {
   /**
@@ -132,15 +138,7 @@ function exactId(id: string): RegExp {
 const DEFINE_ENV_PATTERN =
   /^(?:globalThis\.)?(?:process\.env|import\.meta\.env)\.([A-Z_][A-Z0-9_]*)$/;
 
-async function warnOnDefineOverlap(define: Record<string, unknown>): Promise<void> {
-  const { _hasRegisteredSchema, _getRegisteredSchema } = await loadEnvPublic();
-  if (!_hasRegisteredSchema()) {
-    return;
-  }
-  const schema = _getRegisteredSchema();
-  if (!schema) {
-    return;
-  }
+function warnOnDefineOverlap(define: Record<string, unknown>, schema: AppEnvSchema): void {
   const overlaps: Array<{ defineKey: string; schemaKey: string }> = [];
   for (const defineKey of Object.keys(define)) {
     const match = DEFINE_ENV_PATTERN.exec(defineKey);
@@ -165,12 +163,8 @@ async function warnOnDefineOverlap(define: Record<string, unknown>): Promise<voi
   voidWarn(lines.join('\n'));
 }
 
-async function assertNoReservedSchemaKeys() {
-  const { _hasRegisteredSchema, _getRegisteredSchema } = await loadEnvPublic();
-  if (!_hasRegisteredSchema()) {
-    return;
-  }
-  const reserved = findReservedEnvKeys(Object.keys(_getRegisteredSchema() ?? {}));
+function assertNoReservedSchemaKeys(schema: AppEnvSchema) {
+  const reserved = findReservedEnvKeys(Object.keys(schema));
   if (reserved.length > 0) {
     throw new Error(reservedEnvKeysMessage('env.ts', reserved));
   }
@@ -178,7 +172,7 @@ async function assertNoReservedSchemaKeys() {
 
 /**
  * Vite plugin that auto-discovers `env.ts` at the project root and:
- *   - imports it (registering the user's schema via `defineEnv`)
+ *   - imports it and keeps the schema it passes to `defineEnv` in `appEnv`
  *   - generates `.void/env.d.ts` so `env.X` and `c.env.X` are typed
  *   - validates the local dev env (`.env` + process.env) and warns
  *     on missing/invalid required keys
@@ -187,7 +181,11 @@ async function assertNoReservedSchemaKeys() {
  * Hard errors are reserved for builds and deploys; dev keeps moving with warnings
  * so unrelated work isn't blocked by a stale local value.
  */
-export function envSchemaPlugin(root: string, options: EnvSchemaPluginOptions = {}): Plugin {
+export function envSchemaPlugin(
+  root: string,
+  appEnv: AppEnv,
+  options: EnvSchemaPluginOptions = {},
+): Plugin {
   const outDir = join(root, '.void');
   let envFile: string | null = null;
   // `config` finds the file again. The transform filter below keeps the ids found here: a hook
@@ -211,14 +209,10 @@ export function envSchemaPlugin(root: string, options: EnvSchemaPluginOptions = 
   const appliedClientDefaults = new Map<string, string>();
 
   async function emitSchemaFacts() {
-    if (!envFile || !options.onSchema) {
+    const { schema } = appEnv;
+    if (!schema || !options.onSchema) {
       return;
     }
-    const { _hasRegisteredSchema, _getRegisteredSchema } = await loadEnvPublic();
-    if (!_hasRegisteredSchema()) {
-      return;
-    }
-    const schema = _getRegisteredSchema() ?? {};
     const keys = Object.keys(schema);
     const clientKeys = keys.filter(isClientEnvKey);
     const clientKeySet = new Set(clientKeys);
@@ -248,7 +242,7 @@ export function envSchemaPlugin(root: string, options: EnvSchemaPluginOptions = 
       return;
     }
     try {
-      await loadUserEnvFile(envFile);
+      appEnv.schema = await loadUserEnvFile(envFile);
     } catch (err) {
       if (strict) {
         throw err;
@@ -258,15 +252,13 @@ export function envSchemaPlugin(root: string, options: EnvSchemaPluginOptions = 
   }
 
   async function validateAndWarn() {
-    if (!envFile) {
+    const { schema } = appEnv;
+    if (!schema) {
       return;
     }
-    const { _hasRegisteredSchema, validateAllEnv } = await loadEnvPublic();
-    if (!_hasRegisteredSchema()) {
-      return;
-    }
+    const { _validateEnvWith } = await import('./runtime/env/public.ts');
     const local = loadLocalEnv(root, { onWarn: (message) => voidWarn(message) });
-    const report = await validateAllEnv({ ...local, ...process.env });
+    const report = await _validateEnvWith(schema, { ...local, ...process.env });
     if (report.valid) {
       return;
     }
@@ -281,9 +273,6 @@ export function envSchemaPlugin(root: string, options: EnvSchemaPluginOptions = 
   }
 
   async function applyClientValuesToViteEnv(config: ResolvedConfig) {
-    if (!envFile) {
-      return;
-    }
     const configEnv = config.env ?? {};
 
     for (const [key, value] of appliedClientDefaults) {
@@ -293,13 +282,11 @@ export function envSchemaPlugin(root: string, options: EnvSchemaPluginOptions = 
     }
     appliedClientDefaults.clear();
 
-    const { _hasRegisteredSchema, _getRegisteredSchema, _getSchemaDefaults } =
-      await loadEnvPublic();
-    if (!_hasRegisteredSchema()) {
+    const { schema } = appEnv;
+    if (!schema) {
       return;
     }
-
-    const schema = _getRegisteredSchema() ?? {};
+    const { _getSchemaDefaults } = await import('./runtime/env/public.ts');
     const local = command === 'serve' ? loadLocalEnv(root) : {};
     const readable = { ...local, ...process.env };
     for (const key of Object.keys(schema)) {
@@ -312,7 +299,7 @@ export function envSchemaPlugin(root: string, options: EnvSchemaPluginOptions = 
       }
     }
 
-    for (const [key, value] of Object.entries(_getSchemaDefaults())) {
+    for (const [key, value] of Object.entries(_getSchemaDefaults(schema))) {
       if (!isClientEnvKey(key) || configEnv[key] !== undefined) {
         continue;
       }
@@ -355,7 +342,9 @@ export function envSchemaPlugin(root: string, options: EnvSchemaPluginOptions = 
       // secrets before the Cloudflare plugin resolves worker bindings.
       await importUserEnv(environment.command === 'build');
       await emitSchemaFacts();
-      await assertNoReservedSchemaKeys();
+      if (appEnv.schema) {
+        assertNoReservedSchemaKeys(appEnv.schema);
+      }
     },
     async configResolved(config) {
       command = config.command;
@@ -369,9 +358,9 @@ export function envSchemaPlugin(root: string, options: EnvSchemaPluginOptions = 
       }
       await applyClientValuesToViteEnv(config);
 
-      if (command === 'build' && envFile) {
-        const { validateAllEnv } = await loadEnvPublic();
-        const report = await validateAllEnv({ ...config.env, ...process.env });
+      if (command === 'build' && appEnv.schema) {
+        const { _validateEnvWith } = await import('./runtime/env/public.ts');
+        const report = await _validateEnvWith(appEnv.schema, { ...config.env, ...process.env });
         const missing = report.missing.filter(isClientEnvKey);
         const invalid = report.invalid.filter(({ key }) => isClientEnvKey(key));
         if (missing.length > 0 || invalid.length > 0) {
@@ -391,8 +380,8 @@ export function envSchemaPlugin(root: string, options: EnvSchemaPluginOptions = 
       // — define replaces source literals at build time; defineEnv types and
       // validates the runtime env — but using both for the same name causes
       // silent skew (client sees the define value, server sees .env / schema).
-      if (envFile && config.define) {
-        await warnOnDefineOverlap(config.define as Record<string, unknown>);
+      if (appEnv.schema && config.define) {
+        warnOnDefineOverlap(config.define as Record<string, unknown>, appEnv.schema);
       }
     },
     async configureServer(server) {

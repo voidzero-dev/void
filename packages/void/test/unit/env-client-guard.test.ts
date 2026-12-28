@@ -1,13 +1,14 @@
 import { rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { build } from 'vite';
-import { beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { beforeEach, describe, expect, it } from 'vite-plus/test';
 import { createPackageFixtureDir } from '../../../../test/fixture-dir.ts';
 import { envClientGuardPlugin } from '../../src/plugin-env-client-guard.ts';
+import type { AppEnv } from '../../src/plugin-env-schema.ts';
 import { string } from '../../src/runtime/env/helpers.ts';
-import { defineEnv } from '../../src/runtime/env/public.ts';
 
 const ROOT = '/project';
+const appEnv: AppEnv = { schema: null };
 type MessagePayload =
   | string
   | { message: string; loc?: { line: number; column: number; file: string } };
@@ -71,32 +72,12 @@ async function runTransform(
   code: string,
   id: string,
 ): Promise<{ threw: boolean; error?: Error }> {
-  const handler = getTransformHandler(envClientGuardPlugin(ROOT));
+  const handler = getTransformHandler(envClientGuardPlugin(ROOT, appEnv));
   try {
     await handler.call(ctx, code, id);
     return { threw: false };
   } catch (err) {
     return { threw: true, error: err as Error };
-  }
-}
-
-// Reset registered schema between tests.
-function resetSchema() {
-  defineEnv({});
-}
-
-// Force `_hasRegisteredSchema()` to return false by reaching into the
-// module's internals — simulates "no env.ts in project". The defineEnv
-// flag is one-way (can't be unset), so we mock the module instead for
-// the no-schema test.
-async function withNoSchema(fn: () => Promise<void>): Promise<void> {
-  const mod = await import('../../src/runtime/env/public.ts');
-  vi.spyOn(mod, '_hasRegisteredSchema').mockReturnValue(false);
-  vi.spyOn(mod, '_getRegisteredSchema').mockReturnValue(null);
-  try {
-    await fn();
-  } finally {
-    vi.restoreAllMocks();
   }
 }
 
@@ -109,7 +90,7 @@ describe('envClientGuardPlugin', () => {
     `import * as ns from 'void/env'; const local = (ns) => ns.env.SECRET;`,
     `import { env } from 'void/env'; class Local { constructor(private env: any) { console.log(env.SECRET); } }`,
   ])('accepts reads belonging to local bindings: %s', async (code) => {
-    defineEnv({ SECRET: string() });
+    appEnv.schema = { SECRET: string() };
     const ctx = makeContext();
     expect(await runTransform(ctx, code, `${ROOT}/src/page.ts`)).toEqual({ threw: false });
     expect(ctx.errors).toEqual([]);
@@ -117,7 +98,7 @@ describe('envClientGuardPlugin', () => {
   });
 
   it('still rejects an imported server key next to a shadowed read', async () => {
-    defineEnv({ SECRET: string() });
+    appEnv.schema = { SECRET: string() };
     const ctx = makeContext();
     const result = await runTransform(
       ctx,
@@ -129,11 +110,11 @@ describe('envClientGuardPlugin', () => {
   });
 
   beforeEach(() => {
-    resetSchema();
+    appEnv.schema = {};
   });
 
   it('errors when a server-only key is read in a client module', async () => {
-    defineEnv({ STRIPE_KEY: string() });
+    appEnv.schema = { STRIPE_KEY: string() };
     const ctx = makeContext('client');
     const result = await runTransform(
       ctx,
@@ -148,7 +129,7 @@ describe('envClientGuardPlugin', () => {
   });
 
   it('does not error when the key is VITE_-prefixed', async () => {
-    defineEnv({ VITE_TITLE: string() });
+    appEnv.schema = { VITE_TITLE: string() };
     const ctx = makeContext('client');
     const result = await runTransform(
       ctx,
@@ -161,7 +142,7 @@ describe('envClientGuardPlugin', () => {
   });
 
   it('catches renamed imports (`import { env as e }`)', async () => {
-    defineEnv({ STRIPE_KEY: string() });
+    appEnv.schema = { STRIPE_KEY: string() };
     const ctx = makeContext('client');
     const result = await runTransform(
       ctx,
@@ -173,7 +154,7 @@ describe('envClientGuardPlugin', () => {
   });
 
   it('catches namespace imports (`import * as voidEnv`)', async () => {
-    defineEnv({ STRIPE_KEY: string() });
+    appEnv.schema = { STRIPE_KEY: string() };
     const ctx = makeContext('client');
     const result = await runTransform(
       ctx,
@@ -185,7 +166,7 @@ describe('envClientGuardPlugin', () => {
   });
 
   it('passes through keys not present in the schema (could be a binding or typo)', async () => {
-    defineEnv({ STRIPE_KEY: string() });
+    appEnv.schema = { STRIPE_KEY: string() };
     const ctx = makeContext('client');
     const result = await runTransform(
       ctx,
@@ -198,7 +179,7 @@ describe('envClientGuardPlugin', () => {
   });
 
   it('warns (does not error) on computed access', async () => {
-    defineEnv({ STRIPE_KEY: string() });
+    appEnv.schema = { STRIPE_KEY: string() };
     const ctx = makeContext('client');
     const result = await runTransform(
       ctx,
@@ -212,21 +193,20 @@ describe('envClientGuardPlugin', () => {
   });
 
   it('is a no-op when no env schema is registered', async () => {
-    await withNoSchema(async () => {
-      const ctx = makeContext('client');
-      const result = await runTransform(
-        ctx,
-        `import { env } from "void/env";\nconsole.log(env.STRIPE_KEY);\n`,
-        `${ROOT}/src/page.ts`,
-      );
-      expect(result.threw).toBe(false);
-      expect(ctx.errors).toEqual([]);
-      expect(ctx.warnings).toEqual([]);
-    });
+    appEnv.schema = null;
+    const ctx = makeContext('client');
+    const result = await runTransform(
+      ctx,
+      `import { env } from "void/env";\nconsole.log(env.STRIPE_KEY);\n`,
+      `${ROOT}/src/page.ts`,
+    );
+    expect(result.threw).toBe(false);
+    expect(ctx.errors).toEqual([]);
+    expect(ctx.warnings).toEqual([]);
   });
 
   it('takes a fast path when the source has no `void/env` import', async () => {
-    defineEnv({ STRIPE_KEY: string() });
+    appEnv.schema = { STRIPE_KEY: string() };
     const ctx = makeContext('client');
     // env.STRIPE_KEY here is just an arbitrary identifier — there's no
     // void/env import to bind it to, so the guard should not trigger.
@@ -241,7 +221,7 @@ describe('envClientGuardPlugin', () => {
   });
 
   it('is a no-op for non-client environments (e.g. ssr / worker)', async () => {
-    defineEnv({ STRIPE_KEY: string() });
+    appEnv.schema = { STRIPE_KEY: string() };
     for (const envName of ['ssr', 'worker', 'rsc']) {
       const ctx = makeContext(envName);
       const result = await runTransform(
@@ -256,7 +236,7 @@ describe('envClientGuardPlugin', () => {
   });
 
   it('skips node_modules', async () => {
-    defineEnv({ STRIPE_KEY: string() });
+    appEnv.schema = { STRIPE_KEY: string() };
     const ctx = makeContext('client');
     const result = await runTransform(
       ctx,
@@ -268,7 +248,7 @@ describe('envClientGuardPlugin', () => {
   });
 
   it('reports file:line:col in error message', async () => {
-    defineEnv({ STRIPE_KEY: string() });
+    appEnv.schema = { STRIPE_KEY: string() };
     const ctx = makeContext('client');
     const code = [
       `import { env } from "void/env";`,
@@ -288,7 +268,7 @@ describe('envClientGuardPlugin', () => {
   });
 
   it('handles SFC virtual modules with `?vue&type=script&lang.ts` query', async () => {
-    defineEnv({ STRIPE_KEY: string() });
+    appEnv.schema = { STRIPE_KEY: string() };
     const ctx = makeContext('client');
     const result = await runTransform(
       ctx,
@@ -302,7 +282,7 @@ describe('envClientGuardPlugin', () => {
   // The tests above call the handler directly. The bundler tests the hook filter first, so
   // this build checks that a client module that reads `void/env` still reaches the handler.
   it('rejects a server-only key in a client build', async () => {
-    defineEnv({ SECRET: string() });
+    appEnv.schema = { SECRET: string() };
     const root = await createPackageFixtureDir(
       join(import.meta.dirname, '..', '..'),
       'void-env-guard-',
@@ -318,7 +298,7 @@ describe('envClientGuardPlugin', () => {
           root,
           configFile: false,
           logLevel: 'silent',
-          plugins: [envClientGuardPlugin(root)],
+          plugins: [envClientGuardPlugin(root, appEnv)],
           build: { write: false, rolldownOptions: { input: entry, external: ['void/env'] } },
         }),
       ).rejects.toThrow('Server-only env "SECRET" referenced from client code');

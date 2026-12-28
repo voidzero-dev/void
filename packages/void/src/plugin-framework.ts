@@ -26,6 +26,7 @@ import { drizzlePlugin } from './plugin-drizzle.ts';
 import { envClientFoldPlugin } from './plugin-env-client-fold.ts';
 import { envClientGuardPlugin } from './plugin-env-client-guard.ts';
 import { envSchemaPlugin } from './plugin-env-schema.ts';
+import type { AppEnv } from './plugin-env-schema.ts';
 import {
   analogDevTriggerInjectPlugin,
   astroDevTriggerInjectPlugin,
@@ -544,6 +545,7 @@ ${wrapped}
         }
       : undefined;
 
+  const appEnv: AppEnv = { schema: null };
   return [
     devTriggerSecretGuardPlugin(),
     // Nuxt runs Vite behind its own server and does not survive a restart that Vite starts.
@@ -567,8 +569,8 @@ ${wrapped}
     // apply equally to SvelteKit/Nuxt/Analog/Astro. We intentionally omit
     // envPlugin itself — it mutates workerConfig.vars for Void's own CF
     // build, which Class B/C frameworks don't go through.
-    envSchemaPlugin(root),
-    envClientGuardPlugin(root),
+    envSchemaPlugin(root, appEnv),
+    envClientGuardPlugin(root, appEnv),
     envClientFoldPlugin(),
     drizzlePlugin(root, false, dialect, {
       d1BindingName: bindingNames?.d1,

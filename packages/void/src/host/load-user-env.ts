@@ -9,17 +9,32 @@
  *
  * Side-effect contract: loading the file evaluates the user's `defineEnv`
  * call, which registers the schema in the singleton state in
- * `runtime/env/public.ts`. Callers read the result from there.
+ * `runtime/env/public.ts`. The CLI, which loads one app, reads it from there.
+ * A Vite process can hold several apps, such as the projects of a Vitest
+ * workspace, so the plugin keeps the schema that this returns.
  *
  * Node-only (lives under `host/`). Must not be imported from anything
  * that ships in worker bundles.
  */
 import { pathToFileURL } from 'node:url';
+import type { AppEnvSchema } from '../runtime/env/public.ts';
 import { aliasHint } from './alias-hint.ts';
 
 let loadCounter = 0;
+/** Files load one after another: `defineEnv` doesn't tell which file called it. */
+let lastLoad: Promise<unknown> = Promise.resolve();
 
-export async function loadUserEnvFile(envFile: string): Promise<void> {
+/** Loads an app's env.ts and returns its schema, or null when it doesn't call `defineEnv`. */
+export function loadUserEnvFile(envFile: string): Promise<AppEnvSchema | null> {
+  const load = lastLoad.then(async () => {
+    const { _readSchemaFrom } = await import('../runtime/env/public.ts');
+    return _readSchemaFrom(() => importEnvFile(envFile));
+  });
+  lastLoad = load.catch(() => undefined);
+  return load;
+}
+
+async function importEnvFile(envFile: string): Promise<void> {
   // Counter + timestamp so back-to-back HMR reloads in the same millisecond
   // still produce distinct URLs (Node's ESM loader caches by URL).
   const url = pathToFileURL(envFile).href + `?t=${Date.now()}-${++loadCounter}`;
