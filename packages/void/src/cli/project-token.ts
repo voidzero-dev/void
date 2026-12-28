@@ -50,16 +50,14 @@ function printIssued(
       ? `Token ${result.id} is valid until ${result.expiresAt.slice(0, 10)}.\n` +
           `Can    set the secrets of ${slug}\n` +
           'Can’t  read or delete them, or deploy'
-      : `Credential ${result.id} is valid until ${result.expiresAt}.`,
+      : `Token ${result.id} is valid until ${result.expiresAt}.`,
   );
   log.warn('Copy this token now. Void will not display it again.');
   console.log(`\nVOID_TOKEN=${result.token}\nVOID_API_URL=${apiUrl}\n`);
-  if (secrets) {
-    printSuccess('Project token created.');
-    return;
+  printSuccess('Project token created.');
+  if (!secrets) {
+    outro(`${slug} — project-scoped deploy access only`);
   }
-  printSuccess('Project deploy credential created.');
-  outro(`${slug} — project-scoped deploy access only`);
 }
 
 export async function runProjectTokenCommand(root: string, args: TokenArgs): Promise<void> {
