@@ -316,6 +316,18 @@ it('disables the other switches while a feature is checked', async () => {
   await expect.poll(() => featureSwitch('Images').isDisabled()).toBe(false);
 }, 30_000);
 
+it('shows the features read-only when a newer CLI saved the record', async () => {
+  await installed({ images: true }, { schemaVersion: 99 });
+  await page.goto(`${ORIGIN}/admin/features`);
+  await page.getByText('Unsupported platform installation schema version: 99.').waitFor();
+  await page.getByText('with the latest CLI').waitFor();
+  expect(await featureSwitch('Images').isChecked()).toBe(true);
+  expect(await featureSwitch('Vectorize').isChecked()).toBe(false);
+  expect(await featureSwitch('Images').isDisabled()).toBe(true);
+  expect(await featureSwitch('Vectorize').isDisabled()).toBe(true);
+  expect(pageErrors).toEqual([]);
+}, 30_000);
+
 it('shows Web Search as off while AI is off, and says what it needs', async () => {
   await installed({ ai: false, webSearch: true });
   await page.goto(`${ORIGIN}/admin/features`);

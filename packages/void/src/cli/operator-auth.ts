@@ -1,3 +1,4 @@
+import { quoteShellArgument } from './init-shell.ts';
 import { deleteKeyringPassword, readKeyringPassword, writeKeyringPassword } from './keyring.ts';
 import { OperatorClient, OperatorClientError } from './operator-client.ts';
 import {
@@ -38,6 +39,11 @@ export function resolveOperatorOrigin(connection = ''): string {
     );
   }
   return active.apiUrl;
+}
+
+/** The option that sends a printed command to the platform of the command that prints it. */
+export function connectionOption(connection: string): string {
+  return connection ? ` --connection ${quoteShellArgument(connection)}` : '';
 }
 
 export function readOperatorToken(origin: string): string {

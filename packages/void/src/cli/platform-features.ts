@@ -14,6 +14,7 @@ import type {
   PlatformDeploymentManifest,
   PlatformDiscoveryDocument,
   PlatformFeatureCommand,
+  PlatformInstallationManifest,
 } from '@void/platform';
 import type { PlatformRuntimeProtocol } from '@void/platform/installer';
 import type { CliInput } from './cli-command.ts';
@@ -99,11 +100,11 @@ export function assertPlatformRuntimeSupportsDeployment(
 }
 
 /**
- * Refuses a rollback target that lacks a protocol the installed `deployment` needs there. `source`
+ * Refuses a rollback target that lacks a protocol the installation needs there. `source`
  * is the installed runtime.
  */
 export function assertRollbackTargetSupportsDeployment(
-  deployment: PlatformDeploymentManifest,
+  { deployment, id }: Pick<PlatformInstallationManifest, 'deployment' | 'id'>,
   target: Readonly<Partial<Record<PlatformRuntimeProtocol, 1>>>,
   source: Readonly<Partial<Record<PlatformRuntimeProtocol, 1>>>,
 ): void {
@@ -116,7 +117,7 @@ export function assertRollbackTargetSupportsDeployment(
   );
   const turnOff =
     feature && source.featureSettings === 1
-      ? `The rollback target does not support ${PLATFORM_FEATURES[feature].title}. Turn it off with \`void platform feature ${platformFeatureSlug(feature)} off\`, then roll back.`
+      ? `The rollback target does not support ${PLATFORM_FEATURES[feature].title}. Turn it off with \`void platform feature ${platformFeatureSlug(feature)} off --connection ${id}\`, then roll back.`
       : unsupported.unsupported;
   throw new Error(`platform: ${unsupported.rollback ?? turnOff}`);
 }

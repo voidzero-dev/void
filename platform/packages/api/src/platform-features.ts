@@ -35,7 +35,7 @@ import { PlatformBusyError } from './cloudflare-read-budget.ts';
 import type { ReadBudget } from './cloudflare-read-budget.ts';
 import type { Db, DbOrTx } from './db.ts';
 import type { ApiEnv } from './env.ts';
-import { readInstallationRecord } from './installation-record.ts';
+import { readCapabilitiesInRecord, readInstallationRecord } from './installation-record.ts';
 import type { InstallationRecord } from './installation-record.ts';
 import { OperatorError, operatorBusyError, previewChangedError } from './operator/common.ts';
 import { hasSqlState } from './pg-errors.ts';
@@ -170,10 +170,10 @@ export type PlatformFeatureSettings = Readonly<{
 /** Whether projects can use each feature, in table order, and which ones do. */
 export async function readPlatformFeatureSettings(
   db: DbOrTx,
-  env: Pick<FeatureEnv, 'PLATFORM_INSTALLATION_ID'>,
+  env: Pick<FeatureEnv, 'PLATFORM_CAPABILITIES' | 'PLATFORM_INSTALLATION_ID'>,
 ): Promise<PlatformFeatureSettings> {
-  const { manifest } = await requireInstallationRecord(db, env);
-  const { capabilities } = manifest.deployment;
+  // Works for a record from a newer CLI too, whose other fields this version can't parse.
+  const capabilities = await readCapabilitiesInRecord(db, env);
   return {
     features: PLATFORM_SWITCH_FEATURES.map((name) => {
       const { partOf } = PLATFORM_FEATURES[name];
@@ -183,8 +183,16 @@ export async function readPlatformFeatureSettings(
         needs: partOf && !capabilities[partOf] ? partOf : null,
       };
     }),
-    readOnlyReason: platformFeaturesReadOnlyReason(manifest),
-    projects: await readPlatformFeatureProjects(db, manifest.deployment),
+    readOnlyReason: await requireInstallationRecord(db, env).then(
+      ({ manifest }) => platformFeaturesReadOnlyReason(manifest),
+      (error: unknown) => {
+        if (error instanceof OperatorError && error.code === 'invalid_installation') {
+          return error.message;
+        }
+        throw error;
+      },
+    ),
+    projects: await readPlatformFeatureProjects(db, { capabilities }),
   };
 }
 

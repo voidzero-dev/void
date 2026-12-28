@@ -2639,7 +2639,21 @@ describe('platform security commands', () => {
     quiet();
     serve([Response.json(body, { status: 501 })]);
     await expect(run('probe')).rejects.toThrow(
-      'Security audits are off. Run: void platform feature security-audits on',
+      /^Security audits are off\. Run: void platform feature security-audits on$/,
+    );
+
+    savePlatformConnection({
+      accountId: null,
+      apiUrl: 'https://two.example',
+      applicationDomain: null,
+      displayName: 'Two',
+      installationId: null,
+      kind: 'connected',
+      proxyUrl: null,
+    });
+    serve([Response.json(body, { status: 501 })]);
+    await expect(run('probe', '--connection', 'https://two.example')).rejects.toThrow(
+      'Run: void platform feature security-audits on --connection https://two.example',
     );
   });
 });

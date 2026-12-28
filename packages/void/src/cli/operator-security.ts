@@ -1,4 +1,5 @@
 import type { OperatorArgs } from './operator-args.ts';
+import { connectionOption } from './operator-auth.ts';
 import { OperatorClientError } from './operator-client.ts';
 import type { OperatorClient } from './operator-client.ts';
 import { dim, printSuccess } from './output.ts';
@@ -21,7 +22,7 @@ export type SecurityIo = {
 };
 
 /** The platform answers 501 `capability_unavailable` when security audits are off. */
-async function guarded<T>(run: () => Promise<T>): Promise<T> {
+async function guarded<T>(connection: string, run: () => Promise<T>): Promise<T> {
   try {
     return await run();
   } catch (error) {
@@ -32,7 +33,7 @@ async function guarded<T>(run: () => Promise<T>): Promise<T> {
     ) {
       // On a platform from before this command, it says how to upgrade.
       throw new OperatorClientError(
-        'Security audits are off. Run: void platform feature security-audits on',
+        `Security audits are off. Run: void platform feature security-audits on${connectionOption(connection)}`,
         error.code,
         error.status,
         error.details,
@@ -490,7 +491,7 @@ export async function runSecurityOperatorCommand(
   args: OperatorArgs,
   io: SecurityIo,
 ): Promise<void> {
-  await guarded(() =>
+  await guarded(args.connection, () =>
     args.method === 'POST' ? runMutation(client, origin, args, io) : runRead(client, args, io),
   );
 }

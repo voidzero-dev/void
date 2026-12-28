@@ -168,7 +168,7 @@ describe('platform post-success rollback', () => {
         manifest: { ...source.manifest, featureSettings: 1 },
       }),
     ).toThrow(
-      'does not support Images. Turn it off with `void platform feature images off`, then roll back.',
+      `does not support Images. Turn it off with \`void platform feature images off --connection ${installation.id}\`, then roll back.`,
     );
     expect(() =>
       assertPlatformRollbackCompatibility(
