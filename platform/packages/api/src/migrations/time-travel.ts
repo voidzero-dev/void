@@ -1,5 +1,6 @@
-import { apiPath, isD1Bookmark } from '@void/deploy-cloudflare/api';
+import { apiPath, CloudflareApiError, isD1Bookmark } from '@void/deploy-cloudflare/api';
 import type { CloudflareApiResult } from '@void/deploy-cloudflare/api';
+import { retry } from '@void/deploy-core/async';
 import { retryWithBackoff } from '../cf-api.ts';
 import { platformCloudflareApi } from '../cloudflare-client.ts';
 import {
@@ -12,7 +13,7 @@ import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { ensureTrackingTable, queryD1 } from './remote-runner.ts';
 
-type CloudflareCredentials = Pick<ApiEnv['Bindings'], 'CF_ACCOUNT_ID' | 'CF_API_TOKEN'>;
+export type CloudflareCredentials = Pick<ApiEnv['Bindings'], 'CF_ACCOUNT_ID' | 'CF_API_TOKEN'>;
 
 export type RestoreTarget = Readonly<{ bookmark: string }> | Readonly<{ timestamp: string }>;
 
@@ -25,11 +26,19 @@ export async function readD1Bookmark(
   env: CloudflareCredentials,
   databaseId: string,
 ): Promise<string> {
-  const { bookmark } = await platformCloudflareApi(env.CF_API_TOKEN, {
-    deadlineMs: BOOKMARK_TIMEOUT_MS,
-  }).request<CloudflareApiResult<'d1-time-travel-get-bookmark'>>(
-    'GET',
-    apiPath`/accounts/${env.CF_ACCOUNT_ID}/d1/database/${databaseId}/time_travel/bookmark`,
+  const api = platformCloudflareApi(env.CF_API_TOKEN, { deadlineMs: BOOKMARK_TIMEOUT_MS });
+  // Without a bookmark the deploy fails, so one bad answer shouldn't be the last word.
+  const { bookmark } = await retry(
+    () =>
+      api.request<CloudflareApiResult<'d1-time-travel-get-bookmark'>>(
+        'GET',
+        apiPath`/accounts/${env.CF_ACCOUNT_ID}/d1/database/${databaseId}/time_travel/bookmark`,
+      ),
+    {
+      delays: [500, 1000, 2000],
+      retryOn: (error) =>
+        error instanceof TypeError || (error instanceof CloudflareApiError && error.status >= 500),
+    },
   );
   if (!isD1Bookmark(bookmark)) {
     throw new Error('Cloudflare returned no valid D1 bookmark.');

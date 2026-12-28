@@ -1,4 +1,8 @@
-import { isD1Bookmark, isDefinitiveCloudflareRefusal } from '@void/deploy-cloudflare/api';
+import {
+  isD1Bookmark,
+  isDefinitiveCloudflareRefusal,
+  parseRestoreTime,
+} from '@void/deploy-cloudflare/api';
 import { isDestructiveSql, NON_ERROR_REQUEST_OUTCOMES, tokenizeSql } from '@void/deploy-core';
 import { readTextPrefix, retry, sleep } from '@void/deploy-core/async';
 import type { ProjectZeroTrustRouting } from '@void/edge';
@@ -73,13 +77,16 @@ import { parseAssetManifest } from '../deploy/serving-assets.ts';
 import { isDevBypass } from '../env.ts';
 import type { ApiEnv } from '../env.ts';
 import { projectAccess } from '../middleware/project-access.ts';
+import {
+  cancelDatabaseRestore,
+  finishDatabaseRestore,
+  leaveDatabaseRestore,
+  settleDatabaseRestore,
+  startDatabaseRestore,
+} from '../migrations/database-restore.ts';
 import { validateSubmittedExecutionPlans } from '../migrations/execution-plan.ts';
 import { ensureTrackingTable, queryD1, runRemoteMigrations } from '../migrations/remote-runner.ts';
-import {
-  readD1Bookmark,
-  reconcileRestoredMigrations,
-  restoreD1Database,
-} from '../migrations/time-travel.ts';
+import { readD1Bookmark, restoreD1Database } from '../migrations/time-travel.ts';
 import type { RestoreTarget } from '../migrations/time-travel.ts';
 import { getProjectDeploymentWorkerName } from '../naming.ts';
 import { LOG_ROW_GROUP_BY, runtimeLogsField } from '../observability/log-rows.ts';
@@ -328,6 +335,16 @@ function noD1Database(context: Context<ApiEnv>) {
   return apiError(context, 400, 'd1_database_not_found', 'This project has no D1 database.');
 }
 
+function databaseRestoring(context: Context<ApiEnv>, deployment: string) {
+  return apiError(
+    context,
+    409,
+    'deployment_in_progress',
+    'The database is being restored. Try again when that completes, or in 10 minutes if it stopped.',
+    { ok: false, deployment },
+  );
+}
+
 /** Cloudflare gave no bookmark to come back to, so the caller changed nothing. */
 function restorePointFailed(context: Context<ApiEnv>, error: unknown, unchanged: string) {
   return apiError(
@@ -339,6 +356,13 @@ function restorePointFailed(context: Context<ApiEnv>, error: unknown, unchanged:
   );
 }
 
+/** A restored database whose records the next deploy corrects. */
+function uncorrectedRecords(error: unknown) {
+  return {
+    migrationsError: apiErrorSentence(error instanceof Error ? error.message : String(error)),
+  };
+}
+
 /** The bookmark or time to restore, or undefined for anything else. */
 function parseRestoreTarget(body: unknown): RestoreTarget | undefined {
   const { bookmark, timestamp } = (body ?? {}) as Record<string, unknown>;
@@ -348,9 +372,8 @@ function parseRestoreTarget(body: unknown): RestoreTarget | undefined {
   if (isD1Bookmark(bookmark)) {
     return { bookmark };
   }
-  return typeof timestamp === 'string' && !Number.isNaN(Date.parse(timestamp))
-    ? { timestamp: new Date(timestamp).toISOString() }
-    : undefined;
+  const time = typeof timestamp === 'string' ? parseRestoreTime(timestamp) : undefined;
+  return time ? { timestamp: time } : undefined;
 }
 
 class DatabaseUrlPersistenceError extends Error {
@@ -1033,6 +1056,10 @@ const app = new Hono<ApiEnv>()
         const pendingOperation = await getPendingDeploymentOperation(tx, projectId);
         if (pendingOperation) {
           throw deploymentInProgress(pendingOperation.id);
+        }
+        const restore = await settleDatabaseRestore(tx, context.env, projectId);
+        if (restore) {
+          throw deploymentInProgress(restore);
         }
         const activeDeploy = await getActiveDeployment(tx, projectId);
         if (activeDeploy) {
@@ -2175,6 +2202,11 @@ const app = new Hono<ApiEnv>()
           return noD1Database(context);
         }
 
+        const restore = await settleDatabaseRestore(tx, context.env, projectId);
+        if (restore) {
+          return databaseRestoring(context, restore);
+        }
+
         // Filter to pending-only before validating destructive patterns
         const applied = await ensureTrackingTable(
           context.env.CF_ACCOUNT_ID,
@@ -2306,13 +2338,15 @@ const app = new Hono<ApiEnv>()
         context,
         400,
         'invalid_request',
-        'Send either a D1 `bookmark` or an ISO 8601 `timestamp`.',
+        'Send either a D1 `bookmark` or an ISO 8601 `timestamp` with Z or an offset.',
       );
     }
 
-    const restore = context.get('db').transaction(async (tx) => {
-      // The lock that migrations and deploys take, so none of them runs during the restore.
-      await tx.execute(drizzleSql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
+    // The restore outlives a transaction, so it holds a lease. Every deploy waits for the lease.
+    const lockProject = (tx: Db) =>
+      tx.execute(drizzleSql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
+    const started = await context.get('db').transaction(async (tx) => {
+      await lockProject(tx);
       const access = await requireProjectRouteCapability(context, projectId, 'configure', tx);
       if (access instanceof Response) {
         return access;
@@ -2320,77 +2354,137 @@ const app = new Hono<ApiEnv>()
       if (access.project.status === 'deleting') {
         return projectDeleting(context, 409);
       }
-      // A deploy that already migrated would go live on the older schema.
-      const running =
-        (await getPendingDeploymentOperation(tx, projectId)) ??
-        (await getActiveDeployment(tx, projectId));
-      if (running) {
+      const active = access.project.active_deployment_id
+        ? await getDeployment(tx, access.project.active_deployment_id)
+        : null;
+      const dialect = active?.manifest
+        ? (JSON.parse(active.manifest) as DeployManifest).migrations?.dialect
+        : undefined;
+      if (dialect === 'postgresql' || dialect === 'mysql') {
         return apiError(
           context,
-          409,
-          'deployment_in_progress',
-          'A deployment or rollback is in progress. Restore the database when it completes.',
-          { deployment: running.id },
+          400,
+          'd1_database_not_found',
+          `This project uses ${dialect === 'mysql' ? 'MySQL' : 'PostgreSQL'}. Only D1 databases can be restored.`,
         );
       }
       const database = (await getProjectResources(tx, projectId)).find((r) => r.type === 'd1');
       if (!database) {
         return noD1Database(context);
       }
+      // A deploy that already migrated would go live on the older schema.
+      const operation = await getPendingDeploymentOperation(tx, projectId);
+      const lease = operation
+        ? undefined
+        : await startDatabaseRestore(tx, projectId, database.cf_id);
+      if (!lease) {
+        const running = operation ?? (await getActiveDeployment(tx, projectId));
+        return apiError(
+          context,
+          409,
+          'deployment_in_progress',
+          'A deployment, rollback or restore is in progress. Restore the database when it completes. If a deployment stopped halfway, the platform ends it, usually within 90 minutes.',
+          { deployment: running?.id },
+        );
+      }
+      return { access, lease };
+    });
+    if (started instanceof Response) {
+      return started;
+    }
+    const { access, lease } = started;
+    const actor = userActor(context.get('user').id, access.role);
+    const restoredTo = 'bookmark' in target ? target.bookmark : target.timestamp;
 
-      // Known before the restore, so losing Cloudflare's answer doesn't lose the way back.
+    /** Records how the restore ended. A failure here leaves the lease for the next deploy. */
+    const finish = async (
+      outcome: 'restored' | 'refused' | 'unconfirmed',
+      previousBookmark: string,
+    ): Promise<{ applied?: ReadonlyArray<string>; migrationsError?: string }> => {
+      return context
+        .get('db')
+        .transaction(async (tx) => {
+          await lockProject(tx);
+          await recordProjectAuditEvent(tx, {
+            projectId,
+            actor,
+            action: 'database_restore_ended',
+            details: { restoredTo, previousBookmark, outcome },
+          });
+          if (outcome === 'unconfirmed') {
+            await leaveDatabaseRestore(tx, lease, 'unconfirmed');
+            return {};
+          }
+          if (outcome === 'refused') {
+            await cancelDatabaseRestore(tx, lease);
+            return {};
+          }
+          try {
+            // In a savepoint, so a failure here keeps the audit event.
+            return await tx.transaction(async (records) => ({
+              applied: await finishDatabaseRestore(records, context.env, projectId, lease),
+            }));
+          } catch (error) {
+            await leaveDatabaseRestore(tx, lease, 'finished');
+            return uncorrectedRecords(error);
+          }
+        })
+        .catch(uncorrectedRecords);
+    };
+
+    const restore = async (): Promise<Response> => {
+      // Saved before the restore, so losing Cloudflare's answer doesn't lose the undo bookmark.
       let previousBookmark: string;
       try {
-        previousBookmark = await readD1Bookmark(context.env, database.cf_id);
+        previousBookmark = await readD1Bookmark(context.env, lease.databaseId);
+        await recordProjectAuditEvent(context.get('db'), {
+          projectId,
+          actor,
+          action: 'database_restore_started',
+          details: { restoredTo, previousBookmark },
+        });
       } catch (error) {
+        await cancelDatabaseRestore(context.get('db'), lease);
         return restorePointFailed(context, error, 'The database was not restored.');
       }
-      let unconfirmed: string | undefined;
       try {
         previousBookmark =
-          (await restoreD1Database(context.env, database.cf_id, target)) ?? previousBookmark;
+          (await restoreD1Database(context.env, lease.databaseId, target)) ?? previousBookmark;
       } catch (error) {
         const reason = apiErrorSentence(error instanceof Error ? error.message : String(error));
+        if (error instanceof CloudflareApiError && error.status === 429) {
+          await finish('refused', previousBookmark);
+          return apiError(
+            context,
+            429,
+            'restore_rate_limited',
+            `Cloudflare refused the restore, because it allows 10 restores of a database in 10 minutes. Try again later. Cloudflare: ${reason}`,
+          );
+        }
         if (isDefinitiveCloudflareRefusal(error)) {
+          await finish('refused', previousBookmark);
           return apiError(context, 400, 'restore_refused', `Cloudflare refused: ${reason}`);
         }
-        unconfirmed = reason;
-      }
-
-      await recordProjectAuditEvent(tx, {
-        projectId,
-        actor: userActor(context.get('user').id, access.role),
-        action: 'database_restored',
-        details: {
-          restoredTo: 'bookmark' in target ? target.bookmark : target.timestamp,
-          previousBookmark,
-        },
-      });
-      // Also when the restore is unconfirmed: the records then match whatever the database has.
-      let applied: ReadonlyArray<string> | undefined;
-      let migrationsError: string | undefined;
-      try {
-        // In a savepoint, so a failure here keeps the audit event.
-        applied = await tx.transaction((records) =>
-          reconcileRestoredMigrations(records, context.env, projectId, database.cf_id),
-        );
-      } catch (error) {
-        migrationsError = apiErrorSentence(error instanceof Error ? error.message : String(error));
-      }
-      if (unconfirmed) {
+        await finish('unconfirmed', previousBookmark);
         return apiError(
           context,
           502,
           'restore_unconfirmed',
-          `Cloudflare did not confirm the restore, so it may have finished: ${unconfirmed} Check the data. You can run the same restore again.`,
+          `Cloudflare did not confirm the restore, so it may have finished: ${reason} Check the data. You can run the same restore again. A deploy has to wait up to 10 minutes.`,
           { previousBookmark },
         );
       }
-      return context.json({ ok: true, previousBookmark, applied, migrationsError });
-    });
-    // A CLI that disconnects must not leave the records behind the database.
-    await scheduleAfterResponse(context, restore);
-    return restore;
+      return context.json({
+        ok: true,
+        previousBookmark,
+        ...(await finish('restored', previousBookmark)),
+      });
+    };
+    // Cloudflare stops the Worker about 30 seconds after the client disconnects. A longer restore
+    // then leaves its lease behind, and the next deploy corrects the records.
+    const response = restore();
+    await scheduleAfterResponse(context, response);
+    return response;
   })
 
   // Rename migration records in a project's remote D1 database
@@ -2482,6 +2576,11 @@ const app = new Hono<ApiEnv>()
         const d1Resource = resources.find((r) => r.type === 'd1');
         if (!d1Resource) {
           return noD1Database(context);
+        }
+
+        const restore = await settleDatabaseRestore(tx, context.env, projectId);
+        if (restore) {
+          return databaseRestoring(context, restore);
         }
 
         // Ensure tracking table exists and upgrade legacy _migrations if needed.

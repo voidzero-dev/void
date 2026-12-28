@@ -479,8 +479,11 @@ export async function mayServeSubdomains(
     : await getLatestLiveDeployment(db, project.id);
   let switching = await getActiveDeployment(db, project.id);
   if (switching?.source === 'rollback-lease' && switching.manifest) {
-    const { targetDeploymentId } = JSON.parse(switching.manifest) as { targetDeploymentId: string };
-    switching = await getDeployment(db, targetDeploymentId);
+    const { targetDeploymentId } = JSON.parse(switching.manifest) as {
+      /** Null while a database restore holds the lease. */
+      targetDeploymentId: string | null;
+    };
+    switching = targetDeploymentId ? await getDeployment(db, targetDeploymentId) : null;
   } else if (switching?.status !== 'cutover' && switching?.status !== 'compensating') {
     switching = null;
   }

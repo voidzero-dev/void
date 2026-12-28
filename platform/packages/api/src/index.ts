@@ -86,6 +86,7 @@ import {
   isMaintenanceLoginCallback,
   isAdministratorCallback,
 } from './middleware/platform-maintenance.ts';
+import { settleStoppedDatabaseRestores } from './migrations/database-restore.ts';
 import {
   platformWelcomePage,
   platformInvitationPage,
@@ -954,6 +955,10 @@ async function runScheduledMaintenance(
     .catch((err: unknown) =>
       console.error('[scheduled] failed to clean up stale deployments:', err),
     );
+
+  await settleStoppedDatabaseRestores(db, env).catch((error: unknown) =>
+    console.error('[scheduled] failed to finish stopped database restores:', error),
+  );
 
   // Auto-fail GitHub Actions builds stuck ACTIVE far longer than any plan's
   // build timeout (see STALE_ACTIONS_BUILD_MAX_AGE_MINUTES).

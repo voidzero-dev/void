@@ -1,11 +1,13 @@
+import { copyFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { asc, eq } from 'drizzle-orm';
+import { and, asc, eq, sql } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vite-plus/test';
 import { getProjectMigrationNames } from '../../src/db.ts';
 import app from '../../src/index.ts';
+import { settleStoppedDatabaseRestores } from '../../src/migrations/database-restore.ts';
 import { isMigrationListApplied } from '../../src/migrations/time-travel.ts';
 import {
   deployments,
@@ -85,7 +87,10 @@ function timeTravelDatabase() {
       const bookmark = new URL(url).searchParams.get('bookmark');
       calls.push('restore');
       const previous = save();
-      sqlite = new DatabaseSync(join(folder, bookmark!));
+      // Open a copy, so later writes don't change the saved point.
+      const restored = join(folder, `restored-${++points}`);
+      copyFileSync(join(folder, bookmark!), restored);
+      sqlite = new DatabaseSync(restored);
       return cfSuccess({ previous_bookmark: previous });
     },
   };
@@ -135,6 +140,34 @@ async function addMember(projectId: string, role: 'reader' | 'collaborator') {
   return member;
 }
 
+const auditEvents = (projectId: string) =>
+  env.db
+    .select()
+    .from(projectAuditEvents)
+    .where(eq(projectAuditEvents.project_id, projectId))
+    .orderBy(asc(projectAuditEvents.created_at));
+
+/** Make the lease of a restore that stopped look as old as one that deploys no longer wait for. */
+const expireRestore = (projectId: string) =>
+  env.db
+    .update(deployments)
+    .set({ manifest: sql`jsonb_set(manifest::jsonb, '{expiresAt}', '0')::text` })
+    .where(and(eq(deployments.project_id, projectId), eq(deployments.source, 'rollback-lease')));
+
+/** Lose Cloudflare's first answer to a restore, which still happens. */
+function loseRestoreAnswer(database: ReturnType<typeof timeTravelDatabase>): void {
+  const { restoreD1 } = database.mocks;
+  let lost = false;
+  database.mocks.restoreD1 = async (url) => {
+    const answer = await restoreD1!(url);
+    if (lost) {
+      return answer;
+    }
+    lost = true;
+    return new Response('bad gateway', { status: 502 });
+  };
+}
+
 const USERS = { name: '001_users.sql', sql: 'CREATE TABLE users (id INTEGER)' };
 const POSTS = { name: '002_posts.sql', sql: 'CREATE TABLE posts (id INTEGER)' };
 
@@ -181,14 +214,15 @@ it('restores the database and the records of its migrations, and can be undone',
   expect(await getProjectMigrationNames(env.db, project.id)).toEqual([USERS.name]);
   const [live] = await env.db.select().from(deployments).where(eq(deployments.id, deployment.id));
   expect(JSON.parse(live.applied_migrations!)).toEqual([USERS.name]);
-  const [event] = await env.db
-    .select()
-    .from(projectAuditEvents)
-    .where(eq(projectAuditEvents.project_id, project.id));
-  expect(event).toMatchObject({
-    action: 'database_restored',
+  const [started, ended] = await auditEvents(project.id);
+  expect(started).toMatchObject({
+    action: 'database_restore_started',
     actor_user_id: user.id,
-    details: { restoredTo: restorePoint, previousBookmark: restored.previousBookmark },
+    details: { restoredTo: restorePoint, previousBookmark: expect.any(String) as string },
+  });
+  expect(ended).toMatchObject({
+    action: 'database_restore_ended',
+    details: { outcome: 'restored', previousBookmark: restored.previousBookmark },
   });
 
   const undo = await post('/database/restore', { bookmark: restored.previousBookmark });
@@ -211,6 +245,52 @@ it('keeps the new name of a migration renamed after the restored point', async (
   expect(await response.json()).toMatchObject({ applied: [renamed] });
   expect(database.names()).toEqual([renamed]);
   expect(await getProjectMigrationNames(env.db, project.id)).toEqual([renamed]);
+});
+
+it('keeps the last name of a migration renamed twice after the restored point', async () => {
+  const { post, migrate, database } = await setUp();
+  await migrate(USERS);
+  const { restorePoint } = await migrate(POSTS);
+  for (const [from, to] of [
+    [USERS.name, 'users.sql'],
+    ['users.sql', '20260101000000_users.sql'],
+  ]) {
+    expect((await post('/migrations/rename', { renames: [{ from, to }] })).status).toBe(200);
+  }
+
+  const response = await post('/database/restore', { bookmark: restorePoint });
+
+  expect(await response.json()).toMatchObject({ applied: ['20260101000000_users.sql'] });
+  expect(database.names()).toEqual(['20260101000000_users.sql']);
+});
+
+it('refuses to roll back to a deployment that needs a migration the restore removed', async () => {
+  const { project, post, migrate } = await setUp();
+  const newer = await createTestDeployment(env.db, project.id, 'live');
+  const live = await createTestDeployment(env.db, project.id, 'live');
+  await env.db
+    .update(deployments)
+    .set({
+      retained: true,
+      manifest: JSON.stringify({ version: 4, type: 'void' }),
+      applied_migrations: JSON.stringify([USERS.name, POSTS.name]),
+    })
+    .where(eq(deployments.id, newer.id));
+  await env.db
+    .update(projects)
+    .set({ active_deployment_id: live.id })
+    .where(eq(projects.id, project.id));
+  await migrate(USERS);
+  const { restorePoint } = await migrate(POSTS);
+  expect((await post('/database/restore', { bookmark: restorePoint })).status).toBe(200);
+
+  const response = await post('/rollback', { deploymentId: newer.id });
+
+  expect(response.status).toBe(409);
+  expect(await response.json()).toMatchObject({
+    error: 'rollback_migrations_missing',
+    missingMigrations: [POSTS.name],
+  });
 });
 
 it('releases the lock of a migration that ran at the restored time', async () => {
@@ -255,44 +335,129 @@ it.each([
   expect(database.calls).not.toContain('restore');
 });
 
-it.each([{}, { bookmark: '../x' }, { timestamp: 'soon' }, { bookmark: '0-1', timestamp: '2026' }])(
-  'refuses %j as a restore point',
-  async (body) => {
-    const { database, post } = await setUp();
-    expect((await post('/database/restore', body)).status).toBe(400);
-    expect(database.calls).toEqual([]);
+it.each([
+  {},
+  { bookmark: '../x' },
+  { timestamp: 'soon' },
+  { timestamp: '10/11/2026' },
+  { timestamp: '2026-10-16T09:30:00' },
+  { timestamp: '2026-02-30T00:00:00Z' },
+  { bookmark: '0-1', timestamp: '2026-10-16T09:30:00Z' },
+])('refuses %j as a restore point', async (body) => {
+  const { database, post } = await setUp();
+  expect((await post('/database/restore', body)).status).toBe(400);
+  expect(database.calls).toEqual([]);
+});
+
+it.each([
+  [400, 'restore_refused'],
+  [429, 'restore_rate_limited'],
+])(
+  'says when Cloudflare refuses a restore with %i, and lets deploys go on',
+  async (status, error) => {
+    const database = timeTravelDatabase();
+    database.mocks.restoreD1 = () => cfError('not now', status);
+    const { project, post, migrate } = await setUp(database);
+
+    const response = await post('/database/restore', { timestamp: '2020-01-01T00:00:00Z' });
+
+    expect(response.status).toBe(status);
+    expect(await response.json()).toMatchObject({ error });
+    expect((await auditEvents(project.id)).at(-1)?.details).toMatchObject({ outcome: 'refused' });
+    await migrate(USERS);
   },
 );
 
-it('says when Cloudflare refuses a restore, and records nothing', async () => {
-  const database = timeTravelDatabase();
-  database.mocks.restoreD1 = () => cfError('bookmark is too old', 400);
-  const { project, post } = await setUp(database);
+it('refuses to restore the D1 database of a project that uses PostgreSQL', async () => {
+  const { project, database, post } = await setUp();
+  const live = await createTestDeployment(env.db, project.id, 'live');
+  await env.db
+    .update(deployments)
+    .set({ manifest: JSON.stringify({ migrations: { dialect: 'postgresql' } }) })
+    .where(eq(deployments.id, live.id));
+  await env.db
+    .update(projects)
+    .set({ active_deployment_id: live.id })
+    .where(eq(projects.id, project.id));
 
-  const response = await post('/database/restore', { timestamp: '2020-01-01T00:00:00Z' });
+  const response = await post('/database/restore', { bookmark: '0000-1' });
 
   expect(response.status).toBe(400);
-  expect(await response.json()).toMatchObject({ error: 'restore_refused' });
-  expect(
-    await env.db
-      .select()
-      .from(projectAuditEvents)
-      .where(eq(projectAuditEvents.project_id, project.id)),
-  ).toEqual([]);
+  expect((await response.json<{ message: string }>()).message).toContain('PostgreSQL');
+  expect(database.calls).toEqual([]);
 });
 
-it('returns the way back when the answer to a restore is lost', async () => {
+it('reads the bookmark again after one failed answer', async () => {
+  const database = timeTravelDatabase();
+  const { readD1Bookmark } = database.mocks;
+  let failed = false;
+  database.mocks.readD1Bookmark = (...args) => {
+    if (failed) {
+      return readD1Bookmark!(...args);
+    }
+    failed = true;
+    return cfError('try again', 500);
+  };
+  const { migrate } = await setUp(database);
+  expect((await migrate(USERS)).restorePoint).toMatch(/^0000-/);
+});
+
+it('runs no migration while a restore runs', async () => {
   const database = timeTravelDatabase();
   const { restoreD1 } = database.mocks;
-  let lost = false;
+  const during: Array<number> = [];
+  const { post, migrate } = await setUp(database);
+  const { restorePoint } = await migrate(USERS);
   database.mocks.restoreD1 = async (url) => {
-    const answer = await restoreD1!(url);
-    if (lost) {
-      return answer;
+    for (const [path, body] of [
+      ['/migrations/apply', { migrations: [POSTS] }],
+      ['/migrations/rename', { renames: [{ from: USERS.name, to: 'users.sql' }] }],
+      ['/database/restore', { bookmark: restorePoint }],
+    ] as const) {
+      during.push((await post(path, body)).status);
     }
-    lost = true;
-    return new Response('bad gateway', { status: 502 });
+    return restoreD1!(url);
   };
+  mockCfApi(database.mocks);
+
+  expect((await post('/database/restore', { bookmark: restorePoint })).status).toBe(200);
+
+  expect(during).toEqual([409, 409, 409]);
+  await migrate(POSTS);
+});
+
+it.each(['the next migration', 'the hourly job'])(
+  'lets %s correct the records of a restore that stopped, so nothing runs twice',
+  async (who) => {
+    const database = timeTravelDatabase();
+    loseRestoreAnswer(database);
+    const { project, post, migrate } = await setUp(database);
+    const insert = {
+      name: '002_insert.sql',
+      sql: "CREATE TABLE plans (name TEXT); INSERT INTO plans VALUES ('free')",
+    };
+    await migrate(USERS, insert);
+    const { restorePoint } = await migrate(POSTS);
+    const renamed = { ...insert, name: '20260101000000_insert.sql' };
+    await post('/migrations/rename', { renames: [{ from: insert.name, to: renamed.name }] });
+    expect((await post('/database/restore', { bookmark: restorePoint })).status).toBe(502);
+    // Cloudflare may still be restoring.
+    expect((await post('/migrations/apply', { migrations: [renamed] })).status).toBe(409);
+
+    await expireRestore(project.id);
+    if (who === 'the hourly job') {
+      await settleStoppedDatabaseRestores(env.db, env);
+    }
+    const { applied } = await migrate(USERS, renamed, POSTS);
+
+    expect(applied).toEqual([POSTS.name]);
+    expect(database.names('plans')).toEqual(['free']);
+  },
+);
+
+it('returns the undo bookmark when the answer to a restore is lost', async () => {
+  const database = timeTravelDatabase();
+  loseRestoreAnswer(database);
   const { project, post, migrate } = await setUp(database);
   const { restorePoint } = await migrate(USERS);
 
@@ -301,14 +466,12 @@ it('returns the way back when the answer to a restore is lost', async () => {
   expect(response.status).toBe(502);
   const body = await response.json<{ error: string; previousBookmark: string }>();
   expect(body.error).toBe('restore_unconfirmed');
-  expect(await getProjectMigrationNames(env.db, project.id)).toEqual([]);
+  expect((await auditEvents(project.id)).at(-1)?.details).toMatchObject({
+    outcome: 'unconfirmed',
+    previousBookmark: body.previousBookmark,
+  });
   expect((await post('/database/restore', { bookmark: body.previousBookmark })).status).toBe(200);
   expect(await getProjectMigrationNames(env.db, project.id)).toEqual([USERS.name]);
-  const events = await env.db
-    .select({ action: projectAuditEvents.action })
-    .from(projectAuditEvents)
-    .orderBy(asc(projectAuditEvents.created_at));
-  expect(events).toHaveLength(2);
 });
 
 it('knows whether a database has every migration of a build', async () => {

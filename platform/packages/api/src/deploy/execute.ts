@@ -61,6 +61,7 @@ import {
 import type { ApiEnv } from '../env.ts';
 import type { InvocationBudget } from '../invocation-budget.ts';
 import { checkCliVersionOrRespond } from '../middleware/cli-version.ts';
+import { settleDatabaseRestore } from '../migrations/database-restore.ts';
 import { createDeployLogger } from '../observability/logger.ts';
 import type { DeployLogger } from '../observability/logger.ts';
 import {
@@ -1079,6 +1080,10 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
         throw new ConcurrentDeployError(unfinishedOperation.id);
       }
       const committedActiveDeploymentId = lockedProject.active_deployment_id;
+      const restore = await settleDatabaseRestore(tx, context.env, projectId);
+      if (restore) {
+        throw new ConcurrentDeployError(restore);
+      }
       let activeDeploy = await getActiveDeployment(tx, projectId);
       if (activeDeploy) {
         const operation = await getDeploymentOperation(tx, activeDeploy.id);

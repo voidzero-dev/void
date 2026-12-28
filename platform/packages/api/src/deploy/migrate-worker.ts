@@ -245,6 +245,9 @@ export async function migrateDeploymentWorker(input: {
     /**
      * A Worker rollback doesn't undo a migration, but D1 can go back to a bookmark from right
      * before it. Read it under the project lock, so no other migration comes in between.
+     *
+     * Auth tables that change without an app migration get no point: those changes only add tables
+     * and columns, so going back would discard data and fix nothing.
      */
     const saveRestorePoint = async (): Promise<void> => {
       // PostgreSQL and MySQL have no bookmark, and an app that uses them can have a D1 database too.

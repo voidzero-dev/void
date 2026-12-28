@@ -25,7 +25,7 @@ export {
   type CloudflarePaginationInit,
 } from './client.ts';
 export { hasActiveCertificateForHostname } from './certificates.ts';
-export { isD1Bookmark } from './d1-bookmark.ts';
+export { isD1Bookmark, parseRestoreTime } from './d1-bookmark.ts';
 export {
   cloudflareResponseError,
   readCloudflareEnvelope,

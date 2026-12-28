@@ -1,0 +1,193 @@
+import { and, eq, sql } from 'drizzle-orm';
+import { createDeployment, getActiveDeployment } from '../db.ts';
+import type { Db } from '../db.ts';
+import { deployments } from '../schema.ts';
+import type { Deployment } from '../types.ts';
+import { reconcileRestoredMigrations } from './time-travel.ts';
+import type { CloudflareCredentials } from './time-travel.ts';
+
+/** Longer than Cloudflare's answer and the corrections after it can take. */
+const RESTORE_LEASE_MS = 10 * 60 * 1000;
+
+/**
+ * A restore takes minutes, longer than a transaction can hold the project lock. It holds a
+ * rollback lease instead, which every deploy, rollback and deletion already waits for. A rollback
+ * can't take this one over, because it names no target deployment.
+ */
+type DatabaseRestoreLease = Readonly<{
+  version: 1;
+  targetDeploymentId: null;
+  /** `unconfirmed` once Cloudflare's answer was lost: the restore may still be running. */
+  state: 'restoring' | 'unconfirmed';
+  /** The Cloudflare ID of the D1 database. */
+  databaseId: string;
+  /** In milliseconds. From then on nothing runs, and only the records need correcting. */
+  expiresAt: number;
+}>;
+
+type HeldDatabaseRestore = Readonly<{ id: string; lease: DatabaseRestoreLease }>;
+
+function readRestoreLease(deployment: Deployment): DatabaseRestoreLease | undefined {
+  if (deployment.source !== 'rollback-lease' || !deployment.manifest) {
+    return undefined;
+  }
+  const lease = JSON.parse(deployment.manifest) as DatabaseRestoreLease | { state: string };
+  return 'databaseId' in lease ? lease : undefined;
+}
+
+async function heldRestore(tx: Db, projectId: string): Promise<HeldDatabaseRestore | undefined> {
+  const active = await getActiveDeployment(tx, projectId);
+  const lease = active ? readRestoreLease(active) : undefined;
+  return active && lease ? { id: active.id, lease } : undefined;
+}
+
+function restoreLease(
+  state: DatabaseRestoreLease['state'],
+  databaseId: string,
+  expiresAt = Date.now() + RESTORE_LEASE_MS,
+): string {
+  const lease: DatabaseRestoreLease = {
+    version: 1,
+    targetDeploymentId: null,
+    state,
+    databaseId,
+    expiresAt,
+  };
+  return JSON.stringify(lease);
+}
+
+/** The lease a restore holds. `adopted` when an earlier restore left the records uncorrected. */
+export type StartedDatabaseRestore = Readonly<{
+  id: string;
+  databaseId: string;
+  adopted: boolean;
+}>;
+
+/**
+ * Keep deploys out of the project, or take over the lease of a restore that stopped or that
+ * Cloudflare didn't confirm. Returns undefined while another deploy, rollback or restore runs.
+ * Call it under the project lock.
+ */
+export async function startDatabaseRestore(
+  tx: Db,
+  projectId: string,
+  databaseId: string,
+): Promise<StartedDatabaseRestore | undefined> {
+  const held = await heldRestore(tx, projectId);
+  if (held) {
+    if (held.lease.state === 'restoring' && Date.now() < held.lease.expiresAt) {
+      return undefined;
+    }
+    await tx
+      .update(deployments)
+      .set({ manifest: restoreLease('restoring', databaseId), updated_at: sql`now()` })
+      .where(eq(deployments.id, held.id));
+    return { id: held.id, databaseId, adopted: true };
+  }
+  if (await getActiveDeployment(tx, projectId)) {
+    return undefined;
+  }
+  const lease = restoreLease('restoring', databaseId);
+  return {
+    id: (await createDeployment(tx, projectId, lease, 'rollback-lease')).id,
+    databaseId,
+    adopted: false,
+  };
+}
+
+/**
+ * Leave the lease for `settleDatabaseRestore`, which corrects the records later. Deploys wait
+ * until an `unconfirmed` restore can't be running anymore, and not at all for a `finished` one.
+ */
+export async function leaveDatabaseRestore(
+  tx: Db,
+  { id, databaseId }: StartedDatabaseRestore,
+  outcome: 'unconfirmed' | 'finished',
+): Promise<void> {
+  const manifest = restoreLease(
+    'unconfirmed',
+    databaseId,
+    outcome === 'finished' ? Date.now() : undefined,
+  );
+  await tx
+    .update(deployments)
+    .set({ manifest, updated_at: sql`now()` })
+    .where(eq(deployments.id, id));
+}
+
+/** Let deploys go on after a restore that changed nothing. */
+export async function cancelDatabaseRestore(
+  tx: Db,
+  restore: StartedDatabaseRestore,
+): Promise<void> {
+  // The records of an earlier restore may still need correcting.
+  await (restore.adopted
+    ? leaveDatabaseRestore(tx, restore, 'finished')
+    : tx.delete(deployments).where(eq(deployments.id, restore.id)));
+}
+
+/** Correct the records after a restore and let deploys go on. Returns the applied migrations. */
+export async function finishDatabaseRestore(
+  tx: Db,
+  env: CloudflareCredentials,
+  projectId: string,
+  { id, databaseId }: Pick<StartedDatabaseRestore, 'id' | 'databaseId'>,
+): Promise<ReadonlyArray<string>> {
+  const applied = await reconcileRestoredMigrations(tx, env, projectId, databaseId);
+  await tx.delete(deployments).where(eq(deployments.id, id));
+  return applied;
+}
+
+/** Whether `deployment` is the lease of a restore that stopped, so nobody has to wait for it. */
+export function isStoppedDatabaseRestore(deployment: Deployment): boolean {
+  const lease = readRestoreLease(deployment);
+  return lease !== undefined && Date.now() >= lease.expiresAt;
+}
+
+/**
+ * Finish what a restore that stopped left behind: correct the platform's records and the renamed
+ * migrations, so that nothing runs a migration a second time. Returns the ID of a restore that
+ * may still be running, which the caller has to wait for. Call it under the project lock.
+ */
+export async function settleDatabaseRestore(
+  tx: Db,
+  env: CloudflareCredentials,
+  projectId: string,
+): Promise<string | undefined> {
+  const held = await heldRestore(tx, projectId);
+  if (!held || Date.now() < held.lease.expiresAt) {
+    return held?.id;
+  }
+  await finishDatabaseRestore(tx, env, projectId, {
+    id: held.id,
+    databaseId: held.lease.databaseId,
+  });
+  return undefined;
+}
+
+/** Finish the restores that stopped in projects that nobody deployed since. */
+export async function settleStoppedDatabaseRestores(
+  db: Db,
+  env: CloudflareCredentials,
+): Promise<void> {
+  const stopped = await db
+    .select({ projectId: deployments.project_id })
+    .from(deployments)
+    .where(
+      and(
+        eq(deployments.source, 'rollback-lease'),
+        sql`(${deployments.manifest}::jsonb ->> 'expiresAt')::bigint <= ${Date.now()}`,
+      ),
+    )
+    .limit(20);
+  for (const { projectId } of stopped) {
+    await db
+      .transaction(async (tx) => {
+        await tx.execute(sql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
+        await settleDatabaseRestore(tx, env, projectId);
+      })
+      .catch((error: unknown) =>
+        console.error(`[scheduled] could not finish the restore of project ${projectId}:`, error),
+      );
+  }
+}

@@ -1,4 +1,4 @@
-import { isD1Bookmark } from '@void/deploy-cloudflare/api';
+import { isD1Bookmark, parseRestoreTime } from '@void/deploy-cloudflare/api';
 import type { CliInput } from './cli-command.ts';
 import { parseCliArgs } from './cli-run.ts';
 import { voidCommand } from './commands.ts';
@@ -42,37 +42,6 @@ export type DbArgs =
       yes?: boolean;
     }
   | { action: 'rename-migrations' };
-
-/**
- * Read a restore time as a UTC ISO string. A time without a zone would depend on where the
- * command runs, `new Date` rolls impossible dates over (Feb 30 becomes Mar 2), and it keeps only
- * milliseconds, so all three are rejected instead of restoring to a moment the user did not write.
- */
-function parseRestoreTime(value: string): string | undefined {
-  const match =
-    /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,3})?)?(?:Z|([+-])(\d{2}):(\d{2}))$/i.exec(
-      value,
-    );
-  const time = new Date(value);
-  if (!match || Number.isNaN(time.getTime())) {
-    return undefined;
-  }
-  const offsetMinutes = match[7]
-    ? (match[7] === '-' ? -1 : 1) * (Number(match[8]) * 60 + Number(match[9]))
-    : 0;
-  const written = new Date(time.getTime() + offsetMinutes * 60_000);
-  const fields = [
-    written.getUTCFullYear(),
-    written.getUTCMonth() + 1,
-    written.getUTCDate(),
-    written.getUTCHours(),
-    written.getUTCMinutes(),
-    written.getUTCSeconds(),
-  ];
-  return fields.every((field, index) => field === Number(match[index + 1] ?? 0))
-    ? time.toISOString()
-    : undefined;
-}
 
 /** The options `void db` commands read; each command accepts only its own. */
 type DbValues = {
