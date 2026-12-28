@@ -258,7 +258,7 @@ async function settleProjectDomains(
 /**
  * What a client shows an administrator before a change to a project's domain. Every plan and status
  * has it as `state`, and the client sends it back as `expected` with the change. The change is only
- * made if nothing of it is different by then.
+ * made if nothing that the administrator saw is different by then.
  */
 export type ProjectDomainState = Readonly<{
   /** The ID of the project. */
@@ -276,18 +276,21 @@ function changedSinceReview(hostname: string): ProjectDomainError {
   return new ProjectDomainError(
     409,
     'preview_changed',
-    `The project or its domain ${hostname} changed after you reviewed this change. Nothing changed. Review it again.`,
+    `The project or its domain ${hostname} changed after you reviewed this change. Nothing changed.`,
   );
 }
 
-/** Call this with the locked project, in the transaction that makes the change. */
+/**
+ * Call this with the locked project, in the transaction that makes the change. `shown` is the current
+ * value of everything that the administrator saw before this change.
+ */
 function requireExpectedState(
   hostname: string,
   expected: ProjectDomainState | null,
-  current: ProjectDomainState,
+  shown: Partial<ProjectDomainState>,
 ): void {
-  const fields = Object.keys(current) as Array<keyof ProjectDomainState>;
-  if (fields.some((field) => expected?.[field] !== current[field])) {
+  const fields = Object.keys(shown) as Array<keyof ProjectDomainState>;
+  if (fields.some((field) => expected?.[field] !== shown[field])) {
     throw changedSinceReview(hostname);
   }
 }
@@ -956,7 +959,9 @@ async function closeProjectDomain(
     const { oldSubdomainsServed } = domain.zone_setup;
     // Before the change below, which can disable the subdomains of the live deployment.
     const described = await describeProject(env, tx, project);
-    requireExpectedState(hostname, expected, stateOf(described, domain));
+    // A removal doesn't show whether the project is protected.
+    const { protected: _protected, ...shown } = stateOf(described, domain);
+    requireExpectedState(hostname, expected, shown);
     await deleteDomain(tx, domain.id);
     await scheduleProjectDomainCleanup(tx, domain);
     await env.ROUTING.delete(domainRouteKey(hostname));

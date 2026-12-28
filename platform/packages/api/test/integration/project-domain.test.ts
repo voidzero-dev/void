@@ -1062,6 +1062,21 @@ describe('a change that no longer matches what the administrator confirmed', () 
     expect(await fixture.row()).toBeUndefined();
   });
 
+  it('removes a domain after the protection of its project changed', async () => {
+    const fixture = await platform();
+    const request = await operatorApi(fixture);
+    await fixture.give();
+    const { body: confirmed } = await request(REMOVE, { dryRun: true });
+    await fixture.protect(true);
+
+    expect(await request(REMOVE, { expected: confirmed.state })).toMatchObject({
+      status: 200,
+      body: { removedFrom: { slug: 'previews' } },
+    });
+
+    expect(await fixture.row()).toBeUndefined();
+  });
+
   it.each([
     ['assign', ADD, { hostname: OWN }],
     ['assign with null', ADD, { hostname: OWN, expected: null }],
