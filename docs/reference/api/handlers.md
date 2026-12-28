@@ -321,6 +321,8 @@ A stream that `fn` returns isn't part of the new request once `fn` has returned.
 
 Don't use it in middleware. With `beginRequest(() => next())`, the route wouldn't see who is signed in.
 
+If a package calls `beginRequest()` during a request in an app with an older version of Void, it throws without running `fn`. Upgrade `void` in the app.
+
 ```ts
 import { beginRequest } from 'void';
 import { sendReminders } from '../src/reminders';

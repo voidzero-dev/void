@@ -1,5 +1,4 @@
-import { currentRequestScope, ownedRequestLocal } from '../runtime/request-local.ts';
-import type { RequestLocal } from '../runtime/request-local.ts';
+import { currentRequestScope, sharedRequestLocal } from '../runtime/request-local.ts';
 
 /**
  * The nonce of the page this request renders, as a request local. A request local is keyed
@@ -7,10 +6,12 @@ import type { RequestLocal } from '../runtime/request-local.ts';
  * from the runtime's (Vite's SSR module runner beside the bundled runtime), so every copy
  * shares the one local under this `Symbol.for` key.
  */
-const PAGE_NONCE_SYMBOL: unique symbol = Symbol.for('void.pageNonce.v2');
-const shared = globalThis as { [PAGE_NONCE_SYMBOL]?: RequestLocal<string | undefined> };
-shared[PAGE_NONCE_SYMBOL] ??= ownedRequestLocal<string | undefined>('response', () => undefined);
-const pageNonceLocal: RequestLocal<string | undefined> = shared[PAGE_NONCE_SYMBOL];
+const pageNonceLocal = sharedRequestLocal<string | undefined>(
+  globalThis,
+  Symbol.for('void.pageNonce.v2'),
+  'response',
+  () => undefined,
+);
 
 /**
  * @internal Record the nonce the page renders with, for `useNonce()` on the server. A

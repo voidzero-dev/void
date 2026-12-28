@@ -1,5 +1,4 @@
-import { currentRequestScope, ownedRequestLocal } from '../runtime/request-local.ts';
-import type { RequestLocal } from '../runtime/request-local.ts';
+import { currentRequestScope, sharedRequestLocal } from '../runtime/request-local.ts';
 
 /**
  * Records the client modules a page render uses, so the page's HTML can link the CSS of the lazy
@@ -28,19 +27,17 @@ type ImportedModules = { loaded: Set<string>; inFlight: Map<string, Promise<unkn
  * module (Vite's SSR module runner beside the bundled runtime), so every copy shares this state
  * under `Symbol.for` keys.
  */
-const RENDER_MODULES_SYMBOL: unique symbol = Symbol.for('void.pageRenderModules.v2');
-const IMPORTED_MODULES_SYMBOL: unique symbol = Symbol.for('void.pageImportedModules.v1');
-const renderImportsGlobal = globalThis as {
-  [RENDER_MODULES_SYMBOL]?: RequestLocal<RenderModules | undefined>;
-  [IMPORTED_MODULES_SYMBOL]?: ImportedModules;
-};
-renderImportsGlobal[RENDER_MODULES_SYMBOL] ??= ownedRequestLocal<RenderModules | undefined>(
+const renderModulesLocal = sharedRequestLocal<RenderModules | undefined>(
+  globalThis,
+  Symbol.for('void.pageRenderModules.v2'),
   'response',
   () => undefined,
 );
+const IMPORTED_MODULES_SYMBOL: unique symbol = Symbol.for('void.pageImportedModules.v1');
+const renderImportsGlobal = globalThis as {
+  [IMPORTED_MODULES_SYMBOL]?: ImportedModules;
+};
 renderImportsGlobal[IMPORTED_MODULES_SYMBOL] ??= { loaded: new Set(), inFlight: new Map() };
-const renderModulesLocal: RequestLocal<RenderModules | undefined> =
-  renderImportsGlobal[RENDER_MODULES_SYMBOL];
 const importedModules: ImportedModules = renderImportsGlobal[IMPORTED_MODULES_SYMBOL];
 
 function currentRenderModules(): RenderModules | undefined {

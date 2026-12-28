@@ -5,33 +5,27 @@
 import type { MiddlewareHandler } from 'hono';
 import { matchPage } from '../../pages/match.ts';
 import type { CloudEnv } from '../handler/index.ts';
-import { ownedRequestLocal } from '../request-local.ts';
-import type { RequestLocal } from '../request-local.ts';
+import { sharedRequestLocal } from '../request-local.ts';
 import { sendsStaticAssetBody } from '../routing/static-asset-marker.ts';
 import { CSP_REPORT_PATH, cspHeader, resolveCspConfig } from './policy.ts';
 import type { CspConfig } from './policy.ts';
 import { createCspReportHandler } from './report.ts';
-
-type CspRequestState = {
-  /** One nonce per request, kept through rewrites and fallbacks, which re-enter the app with a new Hono context. */
-  nonce: RequestLocal<string>;
-  /** Policies this request's CSP steps sent, so a rewrite's outer pass knows the response has one. */
-  sent: RequestLocal<Set<string>>;
-};
 
 /**
  * On `globalThis` under a `Symbol.for` key, so a second copy of this module (Vite's SSR
  * module runner beside the bundled runtime) reads the same request's nonce.
  */
 const CSP_STATE_SYMBOL: unique symbol = Symbol.for('void.cspRequestState.v1');
-const shared = globalThis as { [CSP_STATE_SYMBOL]?: CspRequestState };
-shared[CSP_STATE_SYMBOL] ??= {
-  nonce: ownedRequestLocal('response', () =>
-    btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16)))),
-  ),
-  sent: ownedRequestLocal('response', () => new Set<string>()),
-};
-const { nonce: cspNonce, sent: sentPolicies }: CspRequestState = shared[CSP_STATE_SYMBOL];
+const cspState = ((globalThis as { [CSP_STATE_SYMBOL]?: object })[CSP_STATE_SYMBOL] ??= {});
+/**
+ * One nonce per request, kept through rewrites and fallbacks, which re-enter the app with a new
+ * Hono context.
+ */
+const cspNonce = sharedRequestLocal(cspState, 'nonce', 'response', () =>
+  btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16)))),
+);
+/** Policies this request's CSP steps sent, so a rewrite's outer pass knows the response has one. */
+const sentPolicies = sharedRequestLocal(cspState, 'sent', 'response', () => new Set<string>());
 
 export type CspMiddlewareOptions = {
   config: true | CspConfig;

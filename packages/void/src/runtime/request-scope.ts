@@ -13,7 +13,6 @@ import {
   outsideRequestError,
   REQUEST_SCOPE_SYMBOL,
   REQUEST_SERVER_API_SYMBOL,
-  requestResourcesOf,
 } from './request-local.ts';
 import type { RequestLocal, RequestScopeView, RequestServerApi } from './request-local.ts';
 import { isPrerender } from './routing/prerender-context.ts';
@@ -122,7 +121,7 @@ function createInnerScope(outer: RuntimeRequestScope | undefined): RuntimeReques
     sharesD1Session: false,
     sharesConnections: false,
     // Kept: the response being built.
-    responseResources: outer ? requestResourcesOf(outer, 'response') : new Map(),
+    responseResources: outer?.responseResources ?? new Map(),
     // Kept: the invocation. Whoever waits for its work, such as a test's `run()`, waits for this
     // request's too.
     host: outer?.host,

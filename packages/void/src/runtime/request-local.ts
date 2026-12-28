@@ -128,23 +128,48 @@ export function readRequestResource<T>(resources: RequestResources, key: object,
   return value;
 }
 
-/** @internal A request local that Void itself keeps. `owner` says what its value belongs to. */
-export function ownedRequestLocal<T>(owner: RequestValueOwner, init: () => T): RequestLocal<T> {
-  const local: RequestLocal<T> = {
+type OwnedRequestLocal<T> = RequestLocal<T> & { owner: RequestValueOwner };
+
+/** Gives `local` its methods. Its values are kept under `local` itself. */
+function defineRequestLocal<T>(
+  local: Partial<OwnedRequestLocal<T>>,
+  owner: RequestValueOwner,
+  init: () => T,
+): OwnedRequestLocal<T> {
+  return Object.assign(local, {
+    owner,
     get() {
       const scope = requireScope('requestLocal.get()');
       return readRequestResource(requestResourcesOf(scope, owner), local, init);
     },
-    set(value) {
+    set(value: T) {
       requestResourcesOf(requireScope('requestLocal.set()'), owner).set(local, value);
     },
-  };
-  return local;
+  });
+}
+
+/**
+ * @internal A request local that Void itself keeps at `holder[key]`, where every copy of Void finds
+ * it. `owner` says what its value belongs to.
+ *
+ * void 1.21 and older create one without an `owner`, whose methods find only what belongs to the
+ * `request`. This replaces the methods and keeps the object, since the copy that created it holds on
+ * to it.
+ */
+export function sharedRequestLocal<T>(
+  holder: object,
+  key: PropertyKey,
+  owner: RequestValueOwner,
+  init: () => T,
+): RequestLocal<T> {
+  const locals = holder as Record<PropertyKey, Partial<OwnedRequestLocal<T>> | undefined>;
+  const local = (locals[key] ??= {});
+  return local.owner ? (local as OwnedRequestLocal<T>) : defineRequestLocal(local, owner, init);
 }
 
 /** Create a value that lives for one request. Declare it once, at module scope. */
 export function requestLocal<T>(init: () => T): RequestLocal<T> {
-  return ownedRequestLocal('request', init);
+  return defineRequestLocal({}, 'request', init);
 }
 
 /**
@@ -154,10 +179,14 @@ export function requestLocal<T>(init: () => T): RequestLocal<T> {
  */
 export function beginRequest<T>(fn: () => T): T {
   const api = serverApi();
-  if (!api) {
+  const outer = currentRequestScope();
+  // A request that an older version opened doesn't say which values belong to its response, and that
+  // version keeps some under keys only it has. So they can't be carried over.
+  if (!api || (outer && !outer.responseResources)) {
     throw new Error(
       'beginRequest() needs a Void server runtime that supports it. A browser has none. On the ' +
-        'server, the app uses an older version of void than this code: upgrade void in the app.',
+        'server, an older version of void than this code runs the request: upgrade void in the app ' +
+        'and in packages that bring their own.',
     );
   }
   return api.begin(fn);
