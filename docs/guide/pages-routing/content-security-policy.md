@@ -250,6 +250,8 @@ A stylesheet or font on another host, from `head.link` or `useHead()`, needs its
 
 A nonce changes on every request, so it can't be cached. Pages with [`revalidate`](../edge/revalidation.md) or [edge prerendering](../edge/prerendering.md), including Markdown pages, render on every request under a policy, and `void build` lists them.
 
+Pages that your middleware gives no policy with `c.set('csp', false)` can still be cached, if it does so before `next()`. Only requests that also turn the policy off get the cached page.
+
 HTML served from assets, such as `output: 'static'` builds and `public/*.html`, has no nonce, so it gets no policy from `csp`, even when the request passes through the Worker. Send one with a [header rule](../edge/headers.md) that lists hashes if you need it.
 
 For a missing path, `pages/_not-found` and Void's default page get the request's nonce. Your own `public/404.html` has none, so its scripts don't run under the policy.

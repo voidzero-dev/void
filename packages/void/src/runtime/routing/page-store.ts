@@ -3,6 +3,7 @@ import { readHeaderList } from '@void/isr/core';
 import type { StoredPageStep } from '@void/isr/core';
 import type { Context } from 'hono';
 import { replaceContextMethod } from '../../pages/context-method.ts';
+import { requestNonce } from '../../pages/nonce.ts';
 import { followBody } from './followed-body.ts';
 import type { FollowedBody } from './followed-body.ts';
 
@@ -12,8 +13,11 @@ export type PageToAnswer = Readonly<{
   asked: Request;
   /** The visitor's URL, when a routing rule rewrote it. */
   originalUrl: URL | null;
-  /** The path of the page that answers. */
-  path: string;
+  /**
+   * Whether a copy with these headers is of the page that answers, and not HTML with the nonce of
+   * another request, which the policy of this one doesn't allow.
+   */
+  takesCopy: (copyHeaders: Headers) => boolean;
   render: () => Promise<RenderedPage>;
 }>;
 
@@ -73,13 +77,19 @@ export async function answerFromPageStore(
   askedPages.delete(request);
   const { asked, originalUrl, store } = page;
   const path = new URL(request.url).pathname;
+  const askedPath = new URL(asked.url).pathname;
+  // Without a policy, a nonce in the HTML does nothing.
+  const hasNonce = requestNonce(c) !== undefined && c.get('csp') !== false;
+  const usesNonce = (headers: Headers) =>
+    hasNonce && headers.get('content-type')?.toLowerCase().startsWith('text/html') === true;
   // Reading `c.res` instead would create Hono's response early.
   const fromMiddleware = c.newResponse(null).headers;
   let rendered: Response | undefined;
   const answer = await store({
     asked,
     originalUrl,
-    path,
+    takesCopy: (copy) =>
+      (copy.get(VoidHeader.PagePath.name) ?? askedPath) === path && !usesNonce(copy),
     render: async () => {
       // A `new Response()` that ignores the context doesn't get this, nor any header of middleware.
       c.header(VoidHeader.PageOverrides.name, EVERY_HEADER);
@@ -105,8 +115,11 @@ export async function answerFromPageStore(
       const copyHeaders = takesHeaders
         ? headersForCopy(fromMiddleware, rendered.headers, changes.seen)
         : new Headers([...rendered.headers, [VoidHeader.PageOverrides.name, EVERY_HEADER]]);
-      if (path !== new URL(asked.url).pathname) {
+      if (path !== askedPath) {
         copyHeaders.set(VoidHeader.PagePath.name, path);
+      }
+      if (usesNonce(rendered.headers)) {
+        copyHeaders.set('Cache-Control', 'private');
       }
       return { response: rendered, copyHeaders };
     },
@@ -252,13 +265,13 @@ export async function serveWithPageCache(
   const onSent: StoredPageStep['onSent'] = (act) => {
     finish = act;
   };
-  setPageStore(request, async ({ asked, originalUrl, path, render }) => {
+  setPageStore(request, async ({ asked, originalUrl, takesCopy, render }) => {
     const renderPage = async (): Promise<Response> => {
       rendered = await render();
       return rendered.response;
     };
     return (
-      (await answer(asked, { path, originalUrl, onSent, refresh }, renderPage)) ?? renderPage()
+      (await answer(asked, { takesCopy, originalUrl, onSent, refresh }, renderPage)) ?? renderPage()
     );
   });
   const sent = await serve(request);
@@ -283,8 +296,8 @@ export async function serveForPlatform(
     const asked = new Request(url, { headers, cf: request.cf });
     const page = new Response(request.body, { headers: readHeaderList(copy) });
     let isUsed = false;
-    setPageStore(asked, async ({ path, render }) => {
-      isUsed = (page.headers.get(VoidHeader.PagePath.name) ?? url.pathname) === path;
+    setPageStore(asked, async ({ takesCopy, render }) => {
+      isUsed = takesCopy(page.headers);
       return isUsed ? page : (await render()).response;
     });
     return withHeader(await serve(asked), VoidHeader.StoredPage.name, isUsed ? 'used' : 'unused');

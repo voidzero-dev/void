@@ -83,8 +83,8 @@ export type IsrCacheEntry = Readonly<{
  * Whether it may be stored depends on the response that was sent: middleware can say that it's private.
  */
 export type StoredPageStep = Readonly<{
-  /** The path of the page that answers. Middleware can have rewritten the request to it. */
-  path: string;
+  /** Whether this request can get a stored copy with these headers. */
+  takesCopy: (copyHeaders: Headers) => boolean;
   /** The visitor's URL, when a routing rule rewrote it. */
   originalUrl: URL | null;
   /**

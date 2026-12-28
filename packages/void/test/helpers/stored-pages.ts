@@ -318,6 +318,21 @@ export const GET = defineHandler((c) => {
 `,
     'middleware/14.response.ts': responseMiddleware,
     ...page('response/[edit]/[id]'),
+    // A visitor with a name gets the page without its policy.
+    'middleware/15.nonce.ts': `import { defineMiddleware } from 'void';
+export const paths = ['/nonce/**'];
+export default defineMiddleware(async (c, next) => {
+  const nonce = crypto.randomUUID().slice(0, 8);
+  c.set('secureHeadersNonce', nonce);
+  if (!c.req.header('X-Name')) {
+    c.header('Content-Security-Policy', "script-src 'nonce-" + nonce + "'");
+  } else if (c.req.path.startsWith('/nonce/off/')) {
+    c.set('csp', false);
+  }
+  await next();
+});
+`,
+    ...page('nonce/[kind]/[id]'),
     'routes/route-response/[edit]/[id].ts': `import { defineHandler } from 'void';
 export const GET = defineHandler((c) => c.html('<main>render ' + crypto.randomUUID() + '</main>'));
 `,
@@ -387,6 +402,29 @@ type StoredPageAnswer = Readonly<{
 
 /** The same visitors get the same pages and headers on every target. */
 export function checkStoredPages(findServer: () => FileRoutingServer): void {
+  it.each(['off', 'hidden'])(
+    'gives a page with a nonce only to the request that has it: policy %s for one visitor',
+    async (kind) => {
+      const path = `/nonce/${kind}/a`;
+      const expectOwnNonce = async () => {
+        const { body, headers } = await get(path);
+        const allowed = /'nonce-([^']+)'/.exec(headers.get('Content-Security-Policy') ?? '')?.[1];
+        expect(allowed).toBeTruthy();
+        expect(/<script[^>]* nonce="([^"]*)"/.exec(body)?.[1]).toBe(allowed);
+      };
+      if (kind === 'off') {
+        // Without a policy, the nonce in the page does nothing.
+        await storedAnswer(path, 'ada');
+      } else {
+        await get(path, 'ada');
+        expect((await get(path, 'ada')).store).toBeNull();
+      }
+      await expectOwnNonce();
+      await expectOwnNonce();
+      expect((await get(path, 'ada')).headers.get('Content-Security-Policy')).toBeNull();
+    },
+  );
+
   const get = async (
     path: string,
     name?: string,
