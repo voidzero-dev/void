@@ -114,8 +114,8 @@ const encoder = new TextEncoder();
 const pull = (id) => {
   let pulls = 0;
   return async (controller) => {
-    controller.enqueue(encoder.encode(pulls === 0 ? 'start\\n' : await note(id)));
-    if (++pulls === 3) controller.close();
+    if (pulls === 3) return controller.close();
+    controller.enqueue(encoder.encode(pulls++ === 0 ? 'start\\n' : await note(id)));
   };
 };
 async function* generate(id) {

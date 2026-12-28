@@ -4,7 +4,6 @@ import { appCallEntry, deliverInProcessAppCall } from '../../src/runtime/app-cal
 import { noteVerifiedAccessPerson, readAppCallScope } from '../../src/runtime/app-call/state.ts';
 import { DEV_ACCESS_EMAIL } from '../../src/runtime/auth/dispatch-access.ts';
 import { withRuntimeEnv } from '../../src/runtime/env/runtime.ts';
-import { serveNodeRequest } from '../../src/runtime/routing/index.ts';
 import { createWorkerFetch } from '../../src/runtime/routing/worker.ts';
 
 const incoming: DeliveredAppCall = { target: 'inbox', app: 'dashboard', depth: 2, person: null };
@@ -15,9 +14,8 @@ const person = { email: 'person@example.test', name: null, sub: null };
 type Handler = (request: Request) => Response;
 const ctx = { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext;
 
-/** Every entry that handles app calls: a Worker's, in dev and built, and a Node target's. */
-const entries: Array<[string, (request: Request, handler: Handler) => Promise<Response>]> = [
-  ...[undefined, 'token'].map((devAuth): (typeof entries)[number] => [
+const entries = [undefined, 'token'].map(
+  (devAuth): [string, (request: Request, handler: Handler) => Promise<Response>] => [
     devAuth ? 'the dev Worker' : 'a built Worker',
     (request, handler) =>
       createWorkerFetch({
@@ -31,13 +29,8 @@ const entries: Array<[string, (request: Request, handler: Handler) => Promise<Re
         internalRoute: async () => new Response(null, { status: 404 }),
         collectPrerenderPaths: async () => [],
       })(request, {}, ctx),
-  ]),
-  [
-    'a Node target',
-    (request, handler) =>
-      serveNodeRequest({ fetch: handler }, request, {}, undefined, appCallEntry),
   ],
-];
+);
 
 const encoder = new TextEncoder();
 
@@ -88,28 +81,6 @@ describe.each(entries)('a streamed response from %s', (_name, serve) => {
   it("returns the app's own response to any other visitor", async () => {
     const own = reportScope();
     expect(await serve(visit(), () => own)).toBe(own);
-  });
-
-  it('ends with a byte stream that closes without another part', async () => {
-    const parts = ['a', 'b'];
-    const response = await serve(
-      appCall(),
-      () =>
-        new Response(
-          new ReadableStream({
-            type: 'bytes',
-            pull(controller) {
-              const part = parts.shift();
-              if (part) {
-                controller.enqueue(encoder.encode(part));
-              } else {
-                controller.close();
-              }
-            },
-          }),
-        ),
-    );
-    expect(await response.text()).toBe('ab');
   });
 
   it('reads only what its reader asks for, and passes a cancel and its reason on', async () => {

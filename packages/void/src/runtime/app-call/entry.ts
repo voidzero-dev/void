@@ -21,7 +21,6 @@ import {
 } from '@void/edge/app-call';
 import type { DeliveredAppCall } from '@void/edge/app-call';
 import { devPerson } from '../auth/dispatch-access.ts';
-import { onWorkerd } from '../request-local.ts';
 import { recordAppCallScope } from './state.ts';
 import type { AppCallScope } from './state.ts';
 
@@ -103,10 +102,10 @@ export function answerAppCall(
 }
 
 /**
- * A body's length in bytes, where the runtime knows it. workerd shows it to `inspect()` only, and
- * sends it as `Content-Length`. The documented ways don't work: `Response.json()` sets no
- * `Content-Length` header to read, and reading ahead to see whether the body ends holds the headers
- * back until a stream's first part is ready.
+ * A body's length in bytes, if workerd knows it. workerd sends it as `Content-Length`, and has it
+ * only as an undocumented property, made for `console.log()`. The documented ways don't work:
+ * `Response.json()` sets no `Content-Length` header to read, and reading ahead to see whether the
+ * body ends holds the headers back until a stream's first part is ready.
  */
 function knownLength(body: ReadableStream<unknown>): unknown {
   const key = Object.getOwnPropertySymbols(ReadableStream.prototype).find(
@@ -115,22 +114,18 @@ function knownLength(body: ReadableStream<unknown>): unknown {
   return key && Object.getOwnPropertyDescriptor(ReadableStream.prototype, key)?.get?.call(body);
 }
 
-/** Reads `body` in larger parts than workerd's default of 4 KB, where it can. */
+/** Reads `body` in larger parts than workerd's default of 4 KB, if it's a byte stream. */
 function readParts(body: ReadableStream<unknown>) {
-  // Only on workerd: by the standard, such a read never ends when a byte stream just closes.
-  if (onWorkerd()) {
-    try {
-      const reader = body.getReader({ mode: 'byob' });
-      return {
-        read: () => reader.read(new Uint8Array(64 * 1024)),
-        cancel: (reason: unknown) => reader.cancel(reason),
-      };
-    } catch {
-      // Not a byte stream.
-    }
+  try {
+    const reader = body.getReader({ mode: 'byob' });
+    return {
+      read: () => reader.read(new Uint8Array(64 * 1024)),
+      cancel: (reason: unknown) => reader.cancel(reason),
+    };
+  } catch {
+    const reader = body.getReader();
+    return { read: () => reader.read(), cancel: (reason: unknown) => reader.cancel(reason) };
   }
-  const reader = body.getReader();
-  return { read: () => reader.read(), cancel: (reason: unknown) => reader.cancel(reason) };
 }
 
 /**
@@ -138,9 +133,10 @@ function readParts(body: ReadableStream<unknown>) {
  * the request's handler returned, outside the request, so a stream's `pull()` or an async generator
  * would find no caller there: its `callApp()` would start again at depth 0, and for no user.
  *
- * Returns the response as it is when there is no caller or user to keep, or when the body's length is
- * known. Such a body is data, and no app code runs while the server reads it. The exception is a
- * byte stream with workerd's own `expectedLength` option.
+ * Returns the response as it is when:
+ * - There is no caller or user to keep.
+ * - The body's length is known. Such a body is data, and no app code runs while the server reads it.
+ *   The exception is a byte stream with workerd's own `expectedLength` option.
  */
 export function keepAppCallScope(scope: AppCallScope, response: Response): Response {
   const { incoming, outgoing } = scope;
@@ -149,8 +145,8 @@ export function keepAppCallScope(scope: AppCallScope, response: Response): Respo
   if (!(incoming || user) || !body || response.webSocket || knownLength(body) !== undefined) {
     return response;
   }
-  // Not a pipe. Node.js reads its source outside the request after the first part, and workerd's
-  // `IdentityTransformStream` never calls the source's `cancel()`.
+  // Not a pipe through a `TransformStream`. When the reader leaves, that calls the source's
+  // `cancel()` outside the request, and an async generator's `finally` doesn't run.
   const inRequest = AsyncLocalStorage.snapshot();
   const parts = readParts(body);
   const kept = new ReadableStream(
