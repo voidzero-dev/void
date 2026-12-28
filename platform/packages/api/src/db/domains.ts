@@ -98,14 +98,24 @@ export async function getDomainByHostnameOrCfHostnameId(
   return row ?? null;
 }
 
+/** A domain in the API of a project, where every member can read it. */
+export type ShownDomain = Omit<Domain, 'cf_hostname_id' | 'zone_id' | 'zone_setup'> & {
+  /** The ID of the custom hostname. */
+  readonly cf_hostname_id?: string;
+  /** An administrator assigned the domain, so the project can't change it. */
+  readonly project_domain?: true;
+};
+
 /**
- * The domain as people see it. The row of a project's own domain is active from the start, because
- * its route is. Until it has answered over HTTPS, it is still pending for everyone else.
+ * The row of a project's own domain is active from the start, because its route is. Until it has
+ * answered over HTTPS, it is still pending for everyone else. Its zone ID and the last error of its
+ * setup, which can contain DNS records, are for administrators.
  */
-export function shownDomain(domain: Domain): Domain {
-  return domain.zone_setup && !domain.zone_setup.answeredAt
-    ? { ...domain, status: 'pending' }
-    : domain;
+export function shownDomain(domain: Domain): ShownDomain {
+  const { cf_hostname_id, zone_id: _zone, zone_setup, ...shown } = domain;
+  return zone_setup
+    ? { ...shown, project_domain: true, status: zone_setup.answeredAt ? shown.status : 'pending' }
+    : { ...shown, cf_hostname_id };
 }
 
 /** What a project's routes need to know about its own domain. */
