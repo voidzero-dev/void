@@ -9,8 +9,9 @@ it('does no work and uses no resource when the alarm fires with the capability o
     {},
     {
       get(_target, key) {
-        // A platform that isn't installed has no settings to read.
-        if (key === 'PLATFORM_INSTALLATION_ID') {
+        // A platform that isn't installed has no settings to read. Reading them returns this object
+        // from an async function, which looks for `then`.
+        if (key === 'PLATFORM_INSTALLATION_ID' || key === 'then') {
           return undefined;
         }
         if (key !== 'PLATFORM_CAPABILITIES') {

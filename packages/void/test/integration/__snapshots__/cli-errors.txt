@@ -24,18 +24,18 @@
 
 === void platform --json (exit 1)
 --- stderr
-{"error":"invalid_command","message":"platform: Usage: void platform <auth|user|project|zero-trust|security|deployment|build|bindings|signup|invitation|system|custom-domains|email|worker|config|list|use|status|discover|domain|install|upgrade|rollback|repair|disable|enable|uninstall>."}
+{"error":"invalid_command","message":"platform: Usage: void platform <auth|user|project|zero-trust|security|deployment|build|bindings|signup|invitation|system|feature|custom-domains|email|worker|config|list|use|status|discover|domain|install|upgrade|rollback|repair|disable|enable|uninstall>."}
 
 === void platform bogus-command (exit 1)
 --- stderr
 ■ platform: Usage: void platform 
   <auth|user|project|zero-trust|security|deployment|build|bindings|signup|invita
-  tion|system|custom-domains|email|worker|config|list|use|status|discover|domain
-  |install|upgrade|rollback|repair|disable|enable|uninstall>.
+  tion|system|feature|custom-domains|email|worker|config|list|use|status|discove
+  r|domain|install|upgrade|rollback|repair|disable|enable|uninstall>.
 
 === void platform bogus-command --json (exit 1)
 --- stderr
-{"error":"invalid_command","message":"platform: Usage: void platform <auth|user|project|zero-trust|security|deployment|build|bindings|signup|invitation|system|custom-domains|email|worker|config|list|use|status|discover|domain|install|upgrade|rollback|repair|disable|enable|uninstall>."}
+{"error":"invalid_command","message":"platform: Usage: void platform <auth|user|project|zero-trust|security|deployment|build|bindings|signup|invitation|system|feature|custom-domains|email|worker|config|list|use|status|discover|domain|install|upgrade|rollback|repair|disable|enable|uninstall>."}
 
 === void cloudflare --json (exit 1)
 --- stderr
@@ -575,6 +575,10 @@
 {"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
 
 === void platform system rotate-proxy-tokens --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform feature --bogus-option --json (exit 1)
 --- stderr
 {"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
 
