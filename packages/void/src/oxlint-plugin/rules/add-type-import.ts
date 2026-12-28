@@ -1,6 +1,6 @@
 import type { ESTree, Fix, Fixer, SourceCode } from 'vite-plus/lint/plugins';
 
-/** `certain` is false if the import could separate a comment from the code that it's for. */
+/** `certain` is false if other code is on the line of the import. */
 type ImportPosition = { offset: number; before: string; after: string; certain: boolean };
 
 type ImportFix = { fix: (fixer: Fixer) => Fix; certain: boolean };
@@ -20,7 +20,7 @@ function lineBelow(text: string, node: ESTree.Node, newline: string): ImportPosi
     offset: node.range[1] + (rest?.[0].length ?? 0),
     before: `${newline}${indentation}`,
     after: '',
-    certain: rest !== null && !rest[0].includes('@ts-'),
+    certain: rest !== null,
   };
 }
 
@@ -45,7 +45,7 @@ function lineAbove(sourceCode: SourceCode, node: ESTree.Node, newline: string): 
     offset,
     before: '',
     after: `${newline}${indentation.trim() ? '' : indentation}`,
-    certain: !text.slice(0, node.range[0]).includes('@ts-'),
+    certain: true,
   };
 }
 

@@ -16,19 +16,32 @@ const TYPES_FILE = 'cloudflare.d.mts';
  */
 const OWN_TYPES_FILE = 'cloudflare-own.d.mts';
 const OWN_TYPES_MODULE = './cloudflare-own.mjs';
+/** Only Void's own declarations can import it: `cloudflare:workers` exports values, and this file has none. */
+const OWN_TYPES_IMPORT = '#self/cloudflare-own';
 const MODULES_FILE = 'cloudflare-modules.d.ts';
 /** The names that `void/import-cloudflare-types` reports: those that aren't global in an app. */
 const NAMES_FILE = 'cloudflare-type-names.json';
 /** Node's types declare these as well, and no TypeScript library does. */
 const NODE_NAMES = new Set(['QuotaExceededError', 'QuotaExceededErrorOptions']);
-/** `drizzle-orm/d1` uses these as globals. Without them, `db.run()` returns `any`. */
-const DRIZZLE_GLOBALS = { D1Database: '', D1Result: '<T = unknown>' };
 /** `void/cloudflare` declares this namespace globally, so that an app can add to its `Env`. */
 const GLOBAL_NAMESPACE = 'Cloudflare';
 /** Cloudflare declares it empty, to merge with TypeScript's. In a module it would hide TypeScript's. */
 const MERGED_INTERFACE = 'Disposable';
 const MODULES_NAMESPACE = 'CloudflareWorkersModule';
 const OWN_CLASS_PREFIX = 'Cloudflare_';
+/**
+ * What these are in an app that has the browser's types: the browser's, so that a value of the app
+ * fits, with what only Cloudflare has.
+ */
+const BROWSER_FORMS = new Map([
+  ['Request', 'globalThis.Request & { readonly cf?: Cf | undefined }'],
+  [
+    'RequestInit',
+    `Omit<globalThis.RequestInit, 'cf'> & Omit<${OWN_CLASS_PREFIX}RequestInit<Cf>, Exclude<keyof globalThis.RequestInit, 'cf'>>`,
+  ],
+]);
+/** What `drizzle-orm/d1` uses as globals. Without them, `run()` returns `any`. */
+const DRIZZLE_GLOBALS = ['D1Database', 'D1PreparedStatement', 'D1Response', 'D1Result'];
 const IGNORED_GLOBALS =
   "// The app may have no global with the name in a line below @ts-ignore. The line then takes Void's type.";
 
@@ -51,8 +64,11 @@ function parseDeclarations(fileName: string, source: string): Array<SyntaxNode> 
   return statements.filter(isSyntaxNode);
 }
 
-function visit(node: SyntaxNode, enter: (node: SyntaxNode) => void): void {
-  enter(node);
+/** Calls `enter` with every node. It returns `false` to skip what is in the node. */
+function visit(node: SyntaxNode, enter: (node: SyntaxNode) => false | void): void {
+  if (enter(node) === false) {
+    return;
+  }
   for (const child of Object.values(node)) {
     if (Array.isArray(child)) {
       for (const item of child) {
@@ -104,10 +120,31 @@ function declaredNames(statement: SyntaxNode): Array<Declared> {
   return [{ node, name, value: isClass || isFunction, type: !isFunction }];
 }
 
-function typeParameterCount(node: SyntaxNode): number {
-  return isSyntaxNode(node.typeParameters)
-    ? (node.typeParameters.params as Array<unknown>).length
-    : 0;
+/** The type parameters of a declaration, with their defaults, on one line. */
+function typeParameterText(node: SyntaxNode | undefined, source: string): string {
+  const parameters = node?.typeParameters;
+  return isSyntaxNode(parameters)
+    ? source.slice(parameters.start, parameters.end).replaceAll(/\/\/[^\n]*|\s+/g, ' ')
+    : '';
+}
+
+function typeParameterNames(node: SyntaxNode | undefined): Array<string> {
+  const parameters = node?.typeParameters;
+  return isSyntaxNode(parameters)
+    ? (parameters.params as Array<SyntaxNode>).map(({ name }) => identifierName(name) ?? '')
+    : [];
+}
+
+/** The declaration of each name. One that is a class and an interface takes the same parameters. */
+function declarationsByName(declarations: Array<Declared>): Map<string, SyntaxNode> {
+  const byName = new Map<string, SyntaxNode>();
+  for (const { name, node } of declarations) {
+    const known = byName.get(name);
+    if (!known || typeParameterNames(node).length > typeParameterNames(known).length) {
+      byName.set(name, node);
+    }
+  }
+  return byName;
 }
 
 /** The names a declaration uses as types without declaring them itself. */
@@ -116,6 +153,13 @@ function usedTypeNames(nodes: Array<SyntaxNode>): Set<string> {
   const declared = new Set<string | undefined>();
   for (const root of nodes) {
     visit(root, (node) => {
+      // What `declare module 'name'` declares belongs to that module, not to this file.
+      if (node.type === 'TSModuleDeclaration' && (node.id as SyntaxNode).type === 'Literal') {
+        for (const name of usedTypeNames((node.body as SyntaxNode).body as Array<SyntaxNode>)) {
+          used.add(name);
+        }
+        return false;
+      }
       switch (node.type) {
         case 'TSTypeReference':
           used.add(leftmostName(node.typeName));
@@ -168,7 +212,7 @@ function readBrowserTypes(source: string): BrowserTypes {
     if (value) {
       classes.add(name);
     } else if (node.type === 'TSInterfaceDeclaration') {
-      arity.set(name, typeParameterCount(node));
+      arity.set(name, typeParameterNames(node).length);
     }
   }
   return { all, arity, classes };
@@ -243,18 +287,15 @@ export function generateCloudflareTypes(
   const { all, arity, classes } = readBrowserTypes(browser);
   const statements = parseDeclarations('index.ts', importable);
   const declarations = statements.flatMap(declaredNames);
-  const types = new Map<string, number>();
-  const values = new Set<string>();
-  for (const { node, name, value, type } of declarations) {
-    if (value) {
-      values.add(name);
-    }
-    if (type && name !== MERGED_INTERFACE) {
-      types.set(name, Math.max(types.get(name) ?? 0, typeParameterCount(node)));
-    }
-  }
+  const values = new Set(declarations.filter(({ value }) => value).map(({ name }) => name));
+  const types = declarationsByName(
+    declarations.filter(({ name, type }) => type && name !== MERGED_INTERFACE),
+  );
   const shared = new Set(
-    [...types.keys()].filter((name) => values.has(name) && classes.has(name) && arity.has(name)),
+    [...types.keys()].filter(
+      (name) =>
+        BROWSER_FORMS.has(name) || (values.has(name) && classes.has(name) && arity.has(name)),
+    ),
   );
 
   const queried = new Set<string | undefined>();
@@ -330,8 +371,16 @@ export function generateCloudflareTypes(
   }
 
   const aliases = [...shared].map((name) => {
+    const form = BROWSER_FORMS.get(name);
+    if (form) {
+      const node = types.get(name);
+      return [
+        '// @ts-ignore',
+        `type ${name}${typeParameterText(node, importable)} = typeof globalThis extends { Request: unknown } ? ${form} : ${OWN_CLASS_PREFIX}${name}${typeArguments(typeParameterNames(node))};`,
+      ].join('\n');
+    }
     const taken = arity.get(name) ?? 0;
-    const own = types.get(name) ?? 0;
+    const own = typeParameterNames(types.get(name)).length;
     const parameters = Array.from({ length: Math.max(taken, own) }, (_, index) => `T${index}`);
     return [
       '// @ts-ignore',
@@ -358,7 +407,7 @@ export function generateCloudflareTypes(
       `/// <reference path="./${MODULES_FILE}" />`,
       // Types only: a class such as HTMLRewriter exists in the Workers runtime, not in this module.
       `import type * as Own from '${OWN_TYPES_MODULE}';`,
-      `export { ${MODULES_NAMESPACE} } from '${OWN_TYPES_MODULE}';`,
+      `export type { ${MODULES_NAMESPACE} } from '${OWN_TYPES_MODULE}';`,
       // A type that isn't there is `any`. Only Cloudflare has this one. Without the brackets, the
       // missing name would make the whole condition `any`.
       '// @ts-ignore',
@@ -368,11 +417,12 @@ export function generateCloudflareTypes(
       '  namespace Cloudflare { interface Env {} interface GlobalProps {} }',
       // Browsers have none of these names, so declaring them doesn't change the browser's types.
       '  interface Request { readonly cf?: IncomingRequestCfProperties | undefined }',
-      '  interface RequestInit { cf?: RequestInitCfProperties | undefined }',
-      ...Object.entries(DRIZZLE_GLOBALS).map(
-        ([name, parameters]) =>
-          `  type ${name}${parameters} = import('${OWN_TYPES_MODULE}').${name}${parameters && '<T>'};`,
-      ),
+      // A request is also a valid init, so this takes the `cf` of a request too.
+      '  interface RequestInit { cf?: CfProperties | undefined }',
+      ...DRIZZLE_GLOBALS.map((name) => {
+        const node = types.get(name);
+        return `  type ${name}${typeParameterText(node, importable)} = import('${OWN_TYPES_MODULE}').${name}${typeArguments(typeParameterNames(node))};`;
+      }),
       '}',
       '',
     ].join('\n'),
@@ -393,7 +443,6 @@ function globalAliases(
   namespace = '',
 ): Array<string> {
   const output: Array<string> = [];
-  const byName = new Map<string, SyntaxNode>();
   for (const { name, node } of declarations) {
     // `Cloudflare` is an interface and a namespace.
     if (node.type === 'TSModuleDeclaration') {
@@ -405,26 +454,18 @@ function globalAliases(
         ...globalAliases(members, source, `${namespace}${name}.`),
         '}',
       );
-      continue;
-    }
-    const known = byName.get(name);
-    if (!known || typeParameterCount(node) > typeParameterCount(known)) {
-      byName.set(name, node);
     }
   }
-  for (const [name, node] of byName) {
+  const types = declarations.filter(({ node }) => node.type !== 'TSModuleDeclaration');
+  for (const [name, node] of declarationsByName(types)) {
     const path = `${namespace}${name}`;
-    const parameters = isSyntaxNode(node.typeParameters) ? node.typeParameters : undefined;
-    const names = ((parameters?.params ?? []) as Array<SyntaxNode>).map(
-      (parameter) => identifierName(parameter.name) ?? '',
-    );
-    const declared = parameters ? source.slice(parameters.start, parameters.end) : '';
+    const names = typeParameterNames(node);
     const global = `globalThis.${path}`;
     const own = `Own.${path}${typeArguments(names)}`;
     // An older version of Cloudflare's package may not have the name, which makes it `any`.
     const missing = `[0] extends [1 & ${global}${typeArguments(names.map(() => 'never'))}]`;
     output.push(
-      `export type ${name}${declared.replaceAll(/\/\/[^\n]*|\s+/g, ' ')} = HasGlobals extends false ? ${own}`,
+      `export type ${name}${typeParameterText(node, source)} = HasGlobals extends false ? ${own}`,
       // Only for this line, so that a mistake in the line above is still an error.
       '// @ts-ignore',
       `: ${missing} ? ${own} : ${global}${typeArguments(names)};`,
@@ -467,7 +508,6 @@ function moduleDeclarations(
     let text = globals.slice(statement.body.start + 1, statement.body.end);
     if (text.includes(assignment)) {
       // An ES module can't have an export assignment.
-      names.push(MODULES_NAMESPACE);
       text = text.replace(
         assignment,
         members.map((name) => `export import ${name} = ${MODULES_NAMESPACE}.${name};`).join('\n  '),
@@ -475,6 +515,9 @@ function moduleDeclarations(
     }
     output.push(
       `declare module ${JSON.stringify(statement.id.value)} {`,
+      ...(text.includes(` = ${MODULES_NAMESPACE}.`)
+        ? [`  import { ${MODULES_NAMESPACE} } from '${OWN_TYPES_IMPORT}';`]
+        : []),
       ...(names.length > 0 ? [`  import { ${names.join(', ')} } from 'void/cloudflare';`] : []),
       text.replace(/^\n/, ''),
     );
@@ -529,7 +572,7 @@ function readCloudflareTypes(): CloudflareTypeFiles {
       name !== GLOBAL_NAMESPACE &&
       !standard.has(name) &&
       !NODE_NAMES.has(name) &&
-      !(name in DRIZZLE_GLOBALS),
+      !DRIZZLE_GLOBALS.includes(name),
   );
   const isDistinct = (name: string) => generated.callable.has(name) && !/^[A-Z][a-z]+$/.test(name);
   return {

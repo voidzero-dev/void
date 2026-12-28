@@ -125,17 +125,24 @@ const fixes: Record<string, { before: string; after?: string }> = {
     after: `import type { KVNamespace, R2Bucket } from 'void/cloudflare';\nexport type Kv = KVNamespace;\n${useBucket}`,
   },
   'directive.tsx': {
-    before: `'use client';\n\n// @ts-expect-error a number\nexport const n: number = 'x';\n${useBucket}`,
-    after: `'use client';\n${bucketImport}\n// @ts-expect-error a number\nexport const n: number = 'x';\n${useBucket}`,
+    before: `'use client';\n\n// A comment about the bucket.\n${useBucket}`,
+    after: `'use client';\n${bucketImport}\n// A comment about the bucket.\n${useBucket}`,
   },
-  // A comment for the next line stays above that line.
+  // An import could move such a comment away from its error, or fix the error that it expects.
+  'expected-type.ts': {
+    before: `import { x } from './plain-value.ts';\nexport { x };\n// @ts-expect-error no import\n${useBucket}`,
+  },
+  'expected-type-existing.ts': {
+    before: `import type { KVNamespace } from 'void/cloudflare';\nexport type Kv = KVNamespace;\n// @ts-expect-error no import\n${useBucket}`,
+  },
+  'expected-later.ts': {
+    before: `${useBucket}// @ts-expect-error no import\n${useBucket.replace('f =', 'g =')}`,
+  },
   'expected-import.ts': {
     before: `// @ts-expect-error untyped\nimport thing from './untyped.js';\nexport { thing };\n${useBucket}`,
-    after: `// @ts-expect-error untyped\nimport thing from './untyped.js';\n${bucketImport}export { thing };\n${useBucket}`,
   },
   'ignored-import.ts': {
     before: `import { x } from './plain-value.ts';\n// @ts-ignore\nimport thing from './untyped.js';\n// @ts-expect-error a number\nexport const n: number = 'x';\nexport { thing, x };\n${useBucket}`,
-    after: `import { x } from './plain-value.ts';\n// @ts-ignore\nimport thing from './untyped.js';\n${bucketImport}// @ts-expect-error a number\nexport const n: number = 'x';\nexport { thing, x };\n${useBucket}`,
   },
   'expected-statement.ts': {
     before: `// A comment about the number.\n// @ts-expect-error a number\nexport const n: number = 'x';\n${useBucket}`,
@@ -181,8 +188,8 @@ const fixes: Record<string, { before: string; after?: string }> = {
   },
   'require.cts': {
     before:
-      "// @ts-expect-error untyped\nimport thing = require('./untyped.js');\nconst f = (bucket: R2Bucket) => [bucket, thing];\nexport = f;\n",
-    after: `// @ts-expect-error untyped\nimport thing = require('./untyped.js');\n${bucketImport}const f = (bucket: R2Bucket) => [bucket, thing];\nexport = f;\n`,
+      "import thing = require('./plain-value.ts');\nconst f = (bucket: R2Bucket) => [bucket, thing];\nexport = f;\n",
+    after: `import thing = require('./plain-value.ts');\n${bucketImport}const f = (bucket: R2Bucket) => [bucket, thing];\nexport = f;\n`,
   },
   'assignment.cts': {
     before: 'const g = (bucket: R2Bucket) => bucket;\nexport = g;\n',
@@ -280,8 +287,13 @@ describe('void/import-cloudflare-types', () => {
     const suggested = [
       'expected-below-import',
       'expected-gap',
+      'expected-import',
+      'expected-later',
       'expected-one-line',
       'expected-statement',
+      'expected-type',
+      'expected-type-existing',
+      'ignored-import',
       'one-line',
       'open-comment',
       'unchecked',
@@ -371,6 +383,69 @@ describe('void/import-cloudflare-types', () => {
       'packages/b/src/index.ts': 'export const f = (kv: KVNamespace) => kv;\n',
     });
     expect(reports).toEqual([]);
+  });
+
+  it('knows where a declaration is global', async () => {
+    const holder = (name: string) => `export const f = (value: ${name}) => value;\n`;
+    const files = {
+      // Global: an exported declaration, and a block in the declaration of another module.
+      'src/exported.ts':
+        'export {};\ndeclare global {\n  export interface RateLimit { tenant: string }\n  export type ExecutionContext = { user: string };\n}\n',
+      'src/nested.d.ts':
+        "declare module 'some-package' {\n  global {\n    interface WorkerLoader { mine: true }\n  }\n  interface DispatchNamespace { local: true }\n  export const a: 1;\n}\n",
+      'src/template.ts':
+        'const code = `\nimport a\n`;\ninterface SecretsStoreSecret { code: string }\n',
+      'src/Limits.vue':
+        '<script lang="ts">\nexport {};\ndeclare global { interface VectorizeIndex { mine: 1 } }\n</script>\n',
+      'src/broken.ts': 'interface AnalyticsEngineDataset {\n',
+      'src/uses/rate-limit.ts': `export const f = (value: RateLimit) => value.tenant;\n`,
+      'src/uses/context.ts': `export const f = (value: ExecutionContext) => value.user;\n`,
+      'src/uses/loader.ts': holder('WorkerLoader'),
+      'src/uses/secret.ts': holder('SecretsStoreSecret'),
+      'src/uses/vectorize.ts': holder('VectorizeIndex'),
+      'src/uses/analytics.ts': holder('AnalyticsEngineDataset'),
+      // Not global. The app has its own type with the name, so the import is only a suggestion.
+      'src/bucket.mts': 'interface R2Bucket { mine: true }\n',
+      'src/kv.ts': 'export interface KVNamespace { mine: true }\n',
+      'src/loader.d.mts': 'interface DurableObjectState { mine: true }\n',
+      'src/uses/bucket.ts': holder('R2Bucket'),
+      'src/uses/kv.ts': holder('KVNamespace'),
+      'src/uses/state.ts': holder('DurableObjectState'),
+      'src/uses/dispatch.ts': holder('DispatchNamespace'),
+      // A module by its name. An import doesn't change what is local to it.
+      'src/uses/named-module.mts': 'const f = (value: DurableObjectId) => value;\nvoid f;\n',
+      'src/routes/feed.ts/index.ts': 'export const a = 1;\n',
+    };
+    const { reports, read } = await lint('scopes', rules, files, { args: ['--fix'] });
+    const own = "or from your own code if you mean your app's type.";
+    expect(reports.filter((report) => !report.startsWith('src/broken.ts'))).toEqual([
+      `src/uses/bucket.ts: Import R2Bucket from 'void/cloudflare', ${own}`,
+      `src/uses/dispatch.ts: Import DispatchNamespace from 'void/cloudflare', ${own}`,
+      `src/uses/kv.ts: Import KVNamespace from 'void/cloudflare', ${own}`,
+    ]);
+    const module = 'src/uses/named-module.mts';
+    const fixed = `import type { DurableObjectId } from 'void/cloudflare';\n${files[module]}`;
+    for (const [file, source] of Object.entries(files)) {
+      expect(await read(file), file).toBe(file === module ? fixed : source);
+    }
+  });
+
+  it('knows the type parameters of a component', async () => {
+    const files = {
+      'src/Vue.vue':
+        '<script setup lang="ts" generic="Message, RateLimit extends { id: number }">\ndefineProps<{ message: Message; limit: RateLimit }>();\n</script>\n<template><p /></template>\n',
+      'src/Svelte.svelte':
+        '<script lang="ts" generics="Message, RateLimit extends { id: number }">\n  let { message, limit }: { message: Message; limit: RateLimit } = $props();\n</script>\n<p>{message}{limit.id}</p>\n',
+      'src/Other.vue':
+        '<script setup lang="ts" generic="T extends Array<string>">\ndefineProps<{ value: T; bucket: R2Bucket }>();\n</script>\n<template><p /></template>\n',
+    };
+    const { reports, read } = await lint('type-parameters', rules, files, { args: ['--fix'] });
+    expect(reports).toEqual([]);
+    expect(await read('src/Vue.vue')).toBe(files['src/Vue.vue']);
+    expect(await read('src/Svelte.svelte')).toBe(files['src/Svelte.svelte']);
+    expect(await read('src/Other.vue')).toBe(
+      files['src/Other.vue'].replace('defineProps', `${bucketImport}defineProps`),
+    );
   });
 
   it("looks for global types only in the file's own package", async () => {

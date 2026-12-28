@@ -43,9 +43,9 @@ import type { KVNamespace } from 'void/cloudflare';
 export function readTheme(settings: KVNamespace) {}
 ```
 
-`vp lint --fix` only adds a type that has methods or can be called, and whose name has more than one word. Examples are `KVNamespace`, `R2Bucket`, and `ExecutionContext`. Check the added imports. If your app has its own type with one of these names, such as `RateLimit`, import that one instead.
+`vp lint --fix` only adds a type that has methods or can be called, and whose name has more than one word. Examples are `KVNamespace`, `R2Bucket`, and `ExecutionContext`.
 
-Apps often have their own types with the other names, such as `Message` or `UserMessage`. The rule reports those too, and you choose:
+Apps often have their own types with the other names, such as `Message` or `UserMessage`. The rule reports those too, and you choose. It's the same if a TypeScript file of your app declares its own type with one of the longer names, such as `RateLimit`:
 
 - If you mean your app's type, import it from your own code.
 - If you mean Cloudflare's type, run `vp lint --fix-suggestions` to add the import. This accepts the suggestions of all rules, so check the result. If the file needs both kinds of imports, run the command twice. The first run adds only one of them.
@@ -53,10 +53,10 @@ Apps often have their own types with the other names, such as `Message` or `User
 The import is also only a suggestion where it could break the file:
 
 - In a Vue or Svelte component with two script blocks.
-- Next to a comment such as `@ts-expect-error`, which has to stay above its line.
+- In a file with a comment such as `@ts-expect-error` or `@ts-ignore`. The import could fix the error that the comment expects.
 - If the last import has other code on the same line.
 
-The two script blocks of a component share their imports. If both mention the type, the rule doesn't report it. Your type check still reports a missing import.
+The rule checks one script block of a component at a time. If the rest of the component also mentions the type, for example in the `generic` attribute, the rule doesn't report it. Your type check still reports a missing import.
 
 A file without imports and exports is a script, and its types are global. An import would make them local, so the rule doesn't fix these files. Write the import inside the type instead:
 
@@ -66,7 +66,7 @@ interface AppBindings {
 }
 ```
 
-The rule ignores a type if your app declares it in the same file, or as a global in the same package. The package is the folder with the nearest `package.json`. Globals can come from `declare global` or from a file without imports and exports, such as the output of `wrangler types`.
+The rule ignores a type if your app declares it in the same file, or as a global in the same package. The package is the folder with the nearest `package.json`. Globals can come from `declare global` or from a file without imports and exports, such as the output of `wrangler types`. The rule treats every `.ts` file without imports and exports as global, also if your `tsconfig.json` makes it a module. If it can't read a file that mentions the type, it doesn't report the type.
 
 The rule doesn't report a class that you use as a value, such as `new HTMLRewriter()`. To use it, [make all of Cloudflare's types global](../guide/type-safety.md#global-cloudflare-types).
 

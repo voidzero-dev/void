@@ -1,7 +1,83 @@
 import { currentHistoryEntry, historyPlaceState, startHistoryRun } from './history-entry.ts';
 import type { HistoryEntryPosition, HistoryPlace } from './history-entry.ts';
 
-type ScrollPosition = { x: number; y: number };
+/** Names an element whose scroll Void keeps with the window's: `<main data-void-scroll="main">`. */
+const SCROLL_ELEMENT_ATTRIBUTE = 'data-void-scroll';
+
+/** The window's position and those of the named elements, as `[name, left, top]`. */
+export type ScrollPosition = {
+  x: number;
+  y: number;
+  elements?: ReadonlyArray<readonly [name: string, left: number, top: number]> | undefined;
+};
+
+function namedScrollElements(): Array<readonly [name: string, element: Element]> {
+  return Array.from(
+    document.querySelectorAll(`[${SCROLL_ELEMENT_ATTRIBUTE}]`),
+    (element) => [element.getAttribute(SCROLL_ELEMENT_ATTRIBUTE) ?? '', element] as const,
+  );
+}
+
+function elementPositions(elements: ReturnType<typeof namedScrollElements>) {
+  return elements.map(([name, element]) => [name, element.scrollLeft, element.scrollTop] as const);
+}
+
+function currentPosition(): ScrollPosition {
+  const elements = elementPositions(namedScrollElements());
+  return {
+    x: window.scrollX,
+    y: window.scrollY,
+    ...(elements.length > 0 ? { elements } : {}),
+  };
+}
+
+/** Whether nothing Void restores has scrolled. */
+export function isUnscrolled(): boolean {
+  const { x, y, elements = [] } = currentPosition();
+  return x === 0 && y === 0 && elements.every(([, left, top]) => left === 0 && top === 0);
+}
+
+/**
+ * Moves the window and the named elements to a saved position. An element without one starts at
+ * the top. With `scroll-behavior: smooth` this would animate, and leaving meanwhile would save a
+ * place on the way.
+ */
+export function scrollToSaved({ x, y, elements = [] }: ScrollPosition): void {
+  window.scrollTo({ left: x, top: y, behavior: 'instant' });
+  const positions = new Map(elements.map(([name, left, top]) => [name, { left, top }]));
+  for (const [name, element] of namedScrollElements()) {
+    element.scrollTo({ left: 0, top: 0, ...positions.get(name), behavior: 'instant' });
+  }
+}
+
+export function scrollNamedElementsToTop(): void {
+  for (const [, element] of namedScrollElements()) {
+    element.scrollTo({ left: 0, top: 0 });
+  }
+}
+
+/**
+ * For a visit that keeps scroll. The window keeps its position whatever the next page renders,
+ * but an element the page replaces starts over. Call this right before the page renders. The
+ * returned function restores a new or renamed element using the saved history position
+ * when available, otherwise the position of the element it replaced.
+ */
+export function keepNamedElementScroll(saved?: ScrollPosition['elements']): () => void {
+  const departing = namedScrollElements();
+  const elements = new Map(departing.map(([name, element]) => [element, name]));
+  const positions = new Map(
+    (saved ?? elementPositions(departing)).map(([name, left, top]) => [name, { left, top }]),
+  );
+  return () => {
+    for (const [name, element] of namedScrollElements()) {
+      const position = positions.get(name);
+      if (position && elements.get(element) !== name) {
+        element.scrollTo({ ...position, behavior: 'instant' });
+      }
+    }
+  };
+}
+
 /**
  * A saved position, or 'reset' when restoration is off and the entry was shown before:
  * it scrolls to its hash target or the top, like a new visit. `null` means the entry has
@@ -100,11 +176,12 @@ export function createScrollRestoration(restore = true): ScrollRestoration {
       return position;
     }
     try {
-      const saved = readPosition(
-        JSON.parse(sessionStorage.getItem(STORAGE_PREFIX + key) || 'null'),
-      );
-      if (saved) {
-        return saved;
+      const saved = JSON.parse(
+        sessionStorage.getItem(STORAGE_PREFIX + key) || 'null',
+      ) as ScrollPosition | null;
+      const position = readPosition(saved);
+      if (position) {
+        return { ...position, elements: saved?.elements };
       }
     } catch {
       // Same-document restoration still works when session storage is unavailable.
@@ -124,13 +201,30 @@ export function createScrollRestoration(restore = true): ScrollRestoration {
     if (!restore || !ready || !renderedKey) {
       return;
     }
-    const position = { x: window.scrollX, y: window.scrollY };
+    const position = currentPosition();
     positions.set(renderedKey, position);
     try {
       sessionStorage.setItem(STORAGE_PREFIX + renderedKey, JSON.stringify(position));
     } catch {
       // Keep the in-memory position for the lifetime of this document.
     }
+  }
+
+  function returned(): void {
+    if (readKey(history.state) !== renderedKey) {
+      history.replaceState(
+        {
+          ...(history.state as HistoryState),
+          __voidScrollKey: renderedKey,
+          ...historyPlaceState(shownEntry.place ?? currentPlace),
+        },
+        '',
+      );
+    }
+    incomingKey = null;
+    incomingFragment = false;
+    currentPlace = shownEntry.place ?? currentPlace;
+    showCurrentEntry();
   }
 
   return {
@@ -211,27 +305,20 @@ export function createScrollRestoration(restore = true): ScrollRestoration {
       ready = true;
     },
 
-    returned(): void {
-      if (readKey(history.state) !== renderedKey) {
-        history.replaceState(
-          {
-            ...(history.state as HistoryState),
-            __voidScrollKey: renderedKey,
-            ...historyPlaceState(shownEntry.place ?? currentPlace),
-          },
-          '',
-        );
-      }
-      incomingKey = null;
-      incomingFragment = false;
-      currentPlace = shownEntry.place ?? currentPlace;
-      showCurrentEntry();
-    },
+    returned,
 
     pop(rawState: unknown): RestoredScroll {
       save();
       const state = rawState as HistoryState;
       let key = readKey(state);
+      const { key: shownKey } = shownEntry;
+      if (key === null && shownKey !== null && currentHistoryEntry().key === shownKey) {
+        // A link to the hash already in the address bar clears the state of the entry on screen.
+        // An entry the app added at the same address has another key. Browsers without the
+        // Navigation API can't tell the two apart, so both load the page there.
+        returned();
+        return null;
+      }
       const returning = key !== null;
       // A fresh fragment entry can arrive with no state or with the previous entry's
       // copied state. Give it its own identity before the adapter commits it.

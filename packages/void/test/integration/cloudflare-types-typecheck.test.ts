@@ -1,4 +1,4 @@
-import { mkdir, readFile, readdir, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, realpath, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
@@ -48,13 +48,15 @@ async function typecheck(
     await mkdir(dirname(join(root, file)), { recursive: true });
     await writeFile(join(root, file), source);
   }
-  // The app doesn't depend on Drizzle. Give it the copy that Void uses.
-  await mkdir(join(root, 'node_modules'));
-  await symlink(
-    join(workspaceRoot, 'packages/void/node_modules/drizzle-orm'),
-    join(root, 'node_modules/drizzle-orm'),
-    'junction',
-  );
+  // The app doesn't depend on these packages. Give it the copies that Void uses.
+  await mkdir(join(root, 'node_modules/@cloudflare'), { recursive: true });
+  for (const dependency of ['drizzle-orm', '@cloudflare/sandbox']) {
+    await symlink(
+      await realpath(join(workspaceRoot, 'packages/void/node_modules', dependency)),
+      join(root, 'node_modules', dependency),
+      'junction',
+    );
+  }
   await writeFile(
     join(root, 'tsconfig.json'),
     JSON.stringify({
@@ -159,6 +161,142 @@ export const wrongCountry = (request: Request): number | undefined => request.cf
 export const cached = fetch('https://example.com', { cf: { cacheTtl: 60 } });
 // @ts-expect-error the options are typed, not any
 export const wrong = fetch('https://example.com', { cf: { cacheTtl: 'long' } });
+`;
+
+/**
+ * Uses Cloudflare's types the way an app could when every Void entry loaded them as globals. The
+ * expected errors are the ones that such an app had.
+ */
+const publicTypesCode = `
+import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
+import * as Sandbox from '@cloudflare/sandbox';
+import { D1PreparedQuery, SQLiteD1Session } from 'drizzle-orm/d1';
+import { defineHandler, defineQueue } from 'void';
+import type { Container, D1Database, DurableObjectNamespace, DurableObjectState, ExportedHandler, Fetcher, MessageBatch, Queue, RequestInit as WorkerRequestInit } from 'void/cloudflare';
+import { DirectoryBackup, DirectoryBackupGateway, Files, S3Gateway, S3Mount } from 'void/sandbox';
+
+// Service bindings
+export const forward = defineHandler(async (c) => {
+  await c.env.JOBS_API.fetch(c.req.raw);
+  await c.env.JOBS_API.fetch(new URL('/index.html', c.req.url), c.req.raw);
+  await c.env.JOBS_API.fetch('https://example.com', { cache: 'force-cache', cf: { cacheTtl: 60 } });
+  await fetch(new URL('/index.html', c.req.url), c.req.raw);
+  await c.env.JOBS_API.fetch(new Request(c.req.raw, { headers: new Headers() }), { encodeResponseBody: 'manual' });
+  // @ts-expect-error a number of seconds
+  await c.env.JOBS_API.fetch('https://example.com', { cf: { cacheTtl: 'long' } });
+  // @ts-expect-error one of two words
+  await c.env.JOBS_API.fetch('https://example.com', { encodeResponseBody: 'later' });
+  // @ts-expect-error not an option
+  await c.env.JOBS_API.fetch('https://example.com', { missing: true });
+  // @ts-expect-error not a cache mode
+  await c.env.JOBS_API.fetch('https://example.com', { cache: 'sometimes' });
+  const response = await c.env.JOBS_API.fetch(c.req.raw);
+  // @ts-expect-error the response is typed
+  void response.missing;
+  return response;
+});
+export const init = (value: WorkerRequestInit<{ mine: 1 }>) => value.cf?.mine;
+// @ts-expect-error the cf options are the ones that the type names
+export const wrongInit = (value: WorkerRequestInit<{ mine: 1 }>) => value.cf?.other;
+class Accounts extends WorkerEntrypoint { login(name: string) { return name.length; } }
+export const login = async (accounts: Fetcher<Accounts>): Promise<number> => await accounts.login('a');
+// @ts-expect-error the argument is typed
+export const wrongLogin = (accounts: Fetcher<Accounts>) => accounts.login(1);
+
+// D1
+export async function prepared(query: D1PreparedQuery, session: SQLiteD1Session<any, any>, parameters: Parameters<typeof session.prepareQuery>) {
+  const changes: number = (await query.run()).meta.changes;
+  // @ts-expect-error the result is typed
+  void (await query.run()).missing;
+  // @ts-expect-error a number
+  const wrong: string = (await query.run()).meta.changes;
+  // @ts-expect-error the result is typed
+  void (await session.prepareQuery(...parameters).run()).missing;
+  // @ts-expect-error a number
+  const alsoWrong: string = (await session.prepareQuery(...parameters).run()).meta.changes;
+  return [changes, wrong, alsoWrong];
+}
+export const rows = async (database: D1Database) => {
+  const { results, meta } = await database.withSession('first-primary').prepare('select 1').bind(1).all<{ id: number }>();
+  // @ts-expect-error the row is typed
+  void results[0]?.missing;
+  return [results[0]?.id, meta.rows_read];
+};
+
+// Sandbox
+export const files = (value: Files): Sandbox.Files => value;
+export const originalFiles = (value: Sandbox.Files): Files => value;
+export const backup = (value: Sandbox.DirectoryBackup): DirectoryBackup => value;
+export const mount = (value: S3Mount): Sandbox.S3Mount => value;
+export const gateways: [typeof Sandbox.S3Gateway, typeof Sandbox.DirectoryBackupGateway] = [S3Gateway, DirectoryBackupGateway];
+export const open = (container: Container) => new Files(container).readFile('/a');
+// @ts-expect-error a container has exec()
+new Files({ exec: 1 });
+
+// Handlers
+export const handler: ExportedHandler<{}, { id: number }, { tenant: string }> = {
+  fetch(request, _env, ctx) {
+    ctx.waitUntil(Promise.resolve());
+    const tenant: string | undefined = request.cf?.hostMetadata?.tenant;
+    const country: string | undefined = request.cf?.country;
+    // @ts-expect-error the metadata is typed
+    void request.cf?.hostMetadata?.missing;
+    // @ts-expect-error the country is typed
+    const wrong: number | undefined = request.cf?.country;
+    return Response.json([tenant, country, wrong, request.headers.get('a')]);
+  },
+  queue(batch) {
+    for (const message of batch.messages) {
+      const id: number = message.body.id;
+      // @ts-expect-error the body is typed
+      void message.body.missing;
+      message.retry({ delaySeconds: id });
+    }
+  },
+  scheduled(controller) { void controller.cron.length; },
+  async email(message) { await message.forward('a@example.com', new Headers()); },
+};
+export const run = (request: Request) => handler.fetch?.(request as never, {}, {} as never);
+export const plain: ExportedHandler = { fetch: (request) => fetch(request) };
+
+// Durable Objects
+export class Room extends DurableObject {
+  join(name: string) { return this.ctx.storage.sql.exec<{ n: number }>('select 1 as n').one().n + name.length; }
+  override async fetch(request: Request) { return new Response(request.body); }
+  override async alarm() { await this.ctx.storage.setAlarm(Date.now()); }
+}
+export const room = async (rooms: DurableObjectNamespace<Room>, request: Request): Promise<number> => {
+  const stub = rooms.get(rooms.idFromName('a'), { locationHint: 'weur' });
+  await stub.fetch(request);
+  await stub.fetch(new URL('/index.html', request.url), request);
+  // @ts-expect-error the argument is typed
+  void stub.join(1);
+  // @ts-expect-error the hint is typed
+  rooms.get(rooms.idFromName('a'), { locationHint: 'moon' });
+  return await stub.join('a');
+};
+export const state = async (ctx: DurableObjectState) => {
+  const value = await ctx.storage.get<number>('a');
+  // @ts-expect-error a number
+  const wrong: string | undefined = value;
+  return [ctx.id.toString(), wrong];
+};
+
+// Queues
+export const send = async (queue: Queue<{ id: number }>) => {
+  await queue.send({ id: 1 }, { delaySeconds: 1 });
+  await queue.sendBatch([{ body: { id: 1 } }]);
+  // @ts-expect-error the body is typed
+  await queue.send({ id: 'a' });
+};
+export const receive = (batch: MessageBatch<{ id: number }>) => batch.messages.map((message) => message.body.id);
+export const consumer = defineQueue<{ id: number }>(async (batch) => {
+  for (const message of batch.messages) {
+    // @ts-expect-error the body is typed
+    void message.body.missing;
+    message.ack();
+  }
+});
 `;
 
 /** Calls that return an object with a `dispose` method. */
@@ -311,13 +449,37 @@ describe("Cloudflare's types in an app", () => {
     ).toEqual([]);
   });
 
+  it.each([
+    ['7', true, typescript7],
+    ['7', false, typescript7],
+    ['6', true, typescript6],
+  ])(
+    'types what an app could do with the global types, with TypeScript %s and skipLibCheck %s',
+    async (version, skipLibCheck, compiler) => {
+      const globals = join(workspaceRoot, 'node_modules/@cloudflare/workers-types');
+      const results = await Promise.all(
+        [['void/env'], ['void/env', globals]].map(async (types, index) => {
+          const name = `public-types-${version}-${skipLibCheck}-${index}`;
+          const errors = await typecheck(
+            name,
+            { 'app.ts': publicTypesCode, 'bindings.d.ts': bindings },
+            { skipLibCheck, types },
+            compiler,
+          );
+          return errors.filter((error) => error.includes(`.tmp-${name}/`));
+        }),
+      );
+      expect(results).toEqual([[], []]);
+    },
+  );
+
   it('makes only the D1 types that Drizzle uses global', async () => {
     const errors = await typecheck('globals', {
-      'server.ts': `import type {} from 'void';\nimport type {} from 'void/db';\nexport type Named = [D1Database, D1Result, KVNamespace, ExecutionContext];\n`,
+      'server.ts': `import type {} from 'void';\nimport type {} from 'void/db';\nexport type Named = [D1Database, D1PreparedStatement, D1Response, D1Result, D1ExecResult, KVNamespace];\n`,
     });
     expect(errors.map((error) => error.match(/'(\w+)'/)?.[1])).toEqual([
+      'D1ExecResult',
       'KVNamespace',
-      'ExecutionContext',
     ]);
   });
 
@@ -473,6 +635,18 @@ export const GET = defineHandler((c) => {
     expect(errors).toHaveLength(1);
     expect(errors[0]).toContain('TS2693');
   });
+
+  // `void/cloudflare` has only types, so an import of a value from it fails at run time.
+  it("refuses to use the namespace behind 'cloudflare:workers' as a value", async () => {
+    const errors = await typecheck('namespace-value', {
+      'server.ts': `import { CloudflareWorkersModule } from 'void/cloudflare';
+export class Room extends CloudflareWorkersModule.DurableObject {}
+export type Named = CloudflareWorkersModule.DurableObject;
+`,
+    });
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatch(/\(2,.*TS1362/);
+  });
 });
 
 // With skipLibCheck, a declaration that names an unknown type turns it into `any` in every app.
@@ -500,14 +674,14 @@ describe('shipped declarations', () => {
       [join(workspaceRoot, 'node_modules/tsrs/bin/tsrs'), '--project', root, '--pretty', 'false'],
       { encoding: 'utf8' },
     );
-    return stdout.split('\n').filter(
-      (line) =>
-        line.includes('error TS') &&
-        (!line.split('(')[0]?.includes('node_modules/') ||
-          (/Cannot find (?:name|namespace) /.test(line) &&
-            // Drizzle's internal session class names more D1 types. Apps don't see them.
-            !line.includes('/drizzle-orm/d1/session.d.ts'))),
-    );
+    return stdout
+      .split('\n')
+      .filter(
+        (line) =>
+          line.includes('error TS') &&
+          (!line.split('(')[0]?.includes('node_modules/') ||
+            /Cannot find (?:name|namespace) /.test(line)),
+      );
   }
 
   it('resolve every type they name', async () => {
