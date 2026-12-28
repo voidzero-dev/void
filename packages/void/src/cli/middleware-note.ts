@@ -1,8 +1,7 @@
 import { anyMiddlewareMatcher, EVERY_PATH, middlewarePathMatcher } from '@void/edge';
 import type { MiddlewarePathList } from '@void/edge';
 import { resolvePageTtl } from '@void/isr/core';
-import { findBuildFolder } from '../app-files.ts';
-import { readFingerprintedFiles } from '../client-asset-manifest.ts';
+import { readClientBuildFiles } from '../client-asset-manifest.ts';
 import type { VoidConfig } from '../config.ts';
 import { collectPages } from '../isr-config.ts';
 import type { ScanResult } from '../router/scan.ts';
@@ -99,13 +98,11 @@ export function noteMiddlewareStarts(options: {
   runsForStoredPages: boolean;
 }): string | undefined {
   const { clientDir, config, middleware, pages, runsForStoredPages } = options;
-  const builtFiles = [...readFingerprintedFiles(clientDir)];
+  const { buildFolder, fingerprinted = [] } = readClientBuildFiles(clientDir);
   return describeMiddlewareStarts({
     middleware: middleware.files,
-    builtFiles,
-    buildFolder: findBuildFolder(
-      builtFiles.map((path) => ({ path, source: path, fingerprinted: true })),
-    ),
+    builtFiles: [...fingerprinted],
+    buildFolder,
     storedPages: runsForStoredPages ? listStoredPages(pages, config) : [],
   });
 }

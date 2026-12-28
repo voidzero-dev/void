@@ -116,7 +116,7 @@ describe('createAppFileList', () => {
     expect(findBuildFolder([...paths.map(builtFile), publicFile('/x/y.js')])).toBe(folder);
   });
 
-  it("names the build's folder and the routes inside it", () => {
+  it("names the build's folder and both spellings of the routes inside it", () => {
     const list = createAppFileList({
       ...options,
       files: [...['/js/a-1.js', '/fonts/c-3.woff2'].map(builtFile), publicFile('/js/stable.js')],
@@ -127,7 +127,10 @@ describe('createAppFileList', () => {
       ],
       omitFingerprinted: true,
     });
-    expect(list.buildFolder).toEqual({ path: '/js/', patterns: ['/js/docs/:name'] });
+    expect(list.buildFolder).toEqual({
+      path: '/js/',
+      patterns: ['/js/docs/:name', '/js/docs/:name/'],
+    });
     // A file with a stable name can't be taken for a fingerprinted one that the list leaves out.
     expect(Object.keys(list.files)).toEqual(['/fonts/c-3.woff2', '/js/stable.js']);
   });

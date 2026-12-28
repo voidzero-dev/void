@@ -67,7 +67,7 @@ import {
 import type { DeployedFileRequest } from './deployed-file.ts';
 import type { Env } from './env.ts';
 import { createErrorResponse, createMaintenanceResponse } from './error-page.ts';
-import { applyHeaderRules } from './headers.ts';
+import { applyDeploymentHeaders, applyPageHeaders } from './headers.ts';
 import { extractSubdomainSlug } from './hostname.ts';
 import {
   readIsrCache,
@@ -77,7 +77,9 @@ import {
   isrCacheResponse,
   isrEdgeCacheKey,
   isrEdgeCacheKeyJson,
+  optsOutOfStore,
   pageToStore,
+  storedNowResponse,
   hasCurrentPagesJsonCachePolicy,
   hasCurrentSharedCachePolicy,
   hasSharedCacheOptOut,
@@ -129,7 +131,6 @@ type QueueRelayHeaders = {
   'x-void-internal'?: string;
 };
 
-const CLIENT_REVALIDATE_CACHE_CONTROL = 'public, max-age=0, must-revalidate';
 const PLATFORM_QUEUE_RETRY_DELAY_SECONDS = 300;
 // Batches of a project whose owner an administrator suspended wait here. Each
 // retry uses one of the queue's max_retries (3 unless the app sets maxRetries),
@@ -479,7 +480,13 @@ async function serveWfpAssetFallback(
 ): Promise<{ response: Response; pathname: string } | null> {
   const { assetManifestId, projectId } = routing;
   const index =
-    assetManifestId && (await openDeploymentAssetIndex(env, assetManifestId, projectId, timeoutMs));
+    assetManifestId &&
+    (await openDeploymentAssetIndex(
+      env,
+      assetManifestId,
+      projectId,
+      new StaticAssetBudget(timeoutMs),
+    ));
   if (!index) {
     return null;
   }
@@ -745,7 +752,8 @@ const dispatcher = {
     // Keep omission distinct from false so a future platform default can change
     // without overriding an application's explicit opt-out.
     // Only pages link to the build's files, and those already moved to HTTPS.
-    if ((routing.alwaysUseHttps ?? false) && !isBuildPath(routing, url.pathname)) {
+    const skipsHttps = routing.filesFirst === true && isBuildPath(routing, url.pathname);
+    if ((routing.alwaysUseHttps ?? false) && !skipsHttps) {
       const redirect = redirectToHttps(request);
       if (redirect) {
         return redirect;
@@ -819,7 +827,7 @@ const dispatcher = {
             env,
             deploymentId,
             routing.projectId,
-            2000,
+            new StaticAssetBudget(2000),
           );
           const asset = await assetIndex?.file(path);
           return asset
@@ -1148,7 +1156,7 @@ const dispatcher = {
             requestType = 'isr';
             // Middleware can also refuse or redirect after it called `next()`.
             onSent?.(isUsed && (answer.ok || answer.status === 304));
-            return meter(applyHeaderRules(answer, pathname, routing.headerRules));
+            return meter(applyPageHeaders(answer, pathname, routing));
           } catch (error) {
             if (error instanceof DispatchTimeoutError) {
               requestType = 'isr';
@@ -1420,15 +1428,8 @@ const dispatcher = {
               void page.body?.cancel();
             }
 
-            const clientHeaders = new Headers(workerResponse.headers);
-            clientHeaders.set('x-isr-cache', 'MISS');
-            clientHeaders.set('Cache-Control', CLIENT_REVALIDATE_CACHE_CONTROL);
-            const clientResponse = new Response(workerResponse.body, {
-              status: workerResponse.status,
-              headers: clientHeaders,
-            });
             return meter(
-              applyHeaderRules(clientResponse, pathname, routing.headerRules),
+              applyPageHeaders(storedNowResponse(workerResponse, page.headers), pathname, routing),
               workerResponseFailureKind,
             );
           }
@@ -1442,7 +1443,7 @@ const dispatcher = {
             ctx.waitUntil(purgePoisonedIsrEntry());
           }
           return meter(
-            applyHeaderRules(workerResponse, pathname, routing.headerRules),
+            applyPageHeaders(workerResponse, pathname, routing),
             workerResponseFailureKind,
           );
         }
@@ -1685,7 +1686,7 @@ const dispatcher = {
       }
 
       // `meter()` strips `x-void-page-data` with every other asserted response header.
-      let answer = applyHeaderRules(response, pathname, routing.headerRules);
+      let answer = applyDeploymentHeaders(response, pathname, routing);
       if (isMissingPath(response, appFirst, isBuildPath(routing, pathname))) {
         // The next deploy can add it, so no rule may make that last.
         answer = new Response(answer.body, answer);
@@ -2265,7 +2266,7 @@ async function revalidateInBackground(
       (isPageRedirect(response) ||
         (response.status === 200 &&
           (ttl === 0 ||
-            hasSharedCacheOptOut(response) ||
+            optsOutOfStore(response) ||
             // The page now sends a CSP nonce, so it renders live from here on.
             usesCspNonce(response.headers) ||
             (routing.type === 'framework' && !isHtmlResponse(response)))))

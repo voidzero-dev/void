@@ -11,7 +11,7 @@ import {
 import { stringify } from 'devalue';
 import type { Context } from 'hono';
 import type { HTTPException } from 'hono/http-exception';
-import { executeComposedHandler, getHandlerComposition } from '../runtime/handler/composition.ts';
+import { executeStorableHandler, getHandlerComposition } from '../runtime/handler/composition.ts';
 import type { HandlerLeaf, LoaderValidationOptions } from '../runtime/handler/composition.ts';
 import type { CloudBindings, CloudContext } from '../runtime/handler/index.ts';
 import { isConvertedResponse } from '../runtime/handler/response.ts';
@@ -874,7 +874,7 @@ function runPageHandler(
 ): Promise<Response> {
   const composition = getHandlerComposition(handler);
   return composition
-    ? executeComposedHandler(c, composition.middlewares, () => endpoint(composition.leaf))
+    ? executeStorableHandler(c, composition.middlewares, () => endpoint(composition.leaf))
     : endpoint((context) => handler(context));
 }
 

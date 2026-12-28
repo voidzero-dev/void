@@ -1,9 +1,10 @@
 import { existsSync } from 'node:fs';
+import { readHashedAssetsPrefix } from '../client-asset-manifest.ts';
 import type { NotFoundHandling, RoutingConfig } from '../config.ts';
 import { collectPages } from '../isr-config.ts';
 import type { PageScanResult } from '../pages/types.ts';
 import { buildEnv } from '../shared/untrusted-env.ts';
-import type { PlatformClient } from './client.ts';
+import type { PlatformClient, ProjectSubdomains } from './client.ts';
 import { buildOrExit, runDeployBuild } from './deploy-build.ts';
 import {
   mergeAndLintRoutingRules,
@@ -62,35 +63,46 @@ export function assembleVoidManifest(
   });
 }
 
+export type StaticDeployOptions = Readonly<{
+  skipBuild?: boolean;
+  gitMetadata?: GitDeployMetadata;
+  headerRules?: Array<HeaderRule>;
+  redirectRules?: Array<DevRedirectRule>;
+  fallbackRules?: Array<DevRedirectRule>;
+  /** Left out by `runFullDeploy`, which has already merged its rules. */
+  routing?: RoutingConfig;
+  cliLog?: CliLogger;
+  assertCloudflareBindingsProvided?: (manifest: DeployManifest) => void;
+  /** Wins over `routing.notFound`, for a deploy that leaves `routing` out. */
+  notFound?: NotFoundHandling;
+  alwaysUseHttps?: boolean;
+  /** The deploy's estimate, when `runFullDeploy` has already started it. */
+  progress?: DeployProgress;
+  /** Set when `routing.subdomains` is on. */
+  subdomains?: ProjectSubdomains;
+}>;
+
 export async function runStaticDeploy(
   root: string,
   config: ProjectConfig,
   client: PlatformClient,
   preset: StaticPreset,
-  skipBuild?: boolean,
-  gitMetadata?: GitDeployMetadata,
-  hashedAssetsPrefix?: string,
-  headerRules?: Array<HeaderRule>,
-  redirectRules?: Array<DevRedirectRule>,
-  fallbackRules?: Array<DevRedirectRule>,
-  routing?: RoutingConfig,
-  cliLog?: CliLogger,
-  assertCloudflareBindingsProvided?: (manifest: DeployManifest) => void,
-  /**
-   * Explicit `routing.notFound`. Normally carried by `routing`, but the
-   * "all pages prerendered -> static" redirect in `runFullDeploy` passes
-   * `routing: undefined` (its rules were already merged upstream), so that
-   * call site hands the value over directly. Wins over `routing.notFound`.
-   */
-  notFound?: NotFoundHandling,
-  alwaysUseHttps?: boolean,
-  /** The deploy's estimate, when `runFullDeploy` has already started it. */
-  progress: DeployProgress = DeployProgress.forProject(client.apiUrl, config.projectId, {
-    build: Boolean(preset.buildCommand) && !skipBuild,
-  }),
-  /** `*.<project>.<domain>`, when `routing.subdomains` is on. */
-  subdomains?: string,
+  options: StaticDeployOptions = {},
 ): Promise<void> {
+  const {
+    skipBuild,
+    gitMetadata,
+    routing,
+    cliLog,
+    assertCloudflareBindingsProvided,
+    notFound,
+    alwaysUseHttps,
+    progress = DeployProgress.forProject(client.apiUrl, config.projectId, {
+      build: Boolean(preset.buildCommand) && !skipBuild,
+    }),
+    subdomains,
+  } = options;
+  let { headerRules, redirectRules, fallbackRules } = options;
   const typeLabel = preset.appType === 'spa' ? 'Static SPA' : 'Static Site';
   cliLog?.info('deploy_mode', { mode: 'static', appType: preset.appType });
   // Before the build and preflight, so a refused layout sends the platform nothing.
@@ -161,7 +173,7 @@ export async function runStaticDeploy(
     appType: preset.appType,
     alwaysUseHttps: alwaysUseHttps ?? routing?.alwaysUseHttps,
     subdomains: Boolean(subdomains),
-    hashedAssetsPrefix: hashedAssetsPrefix ?? 'assets',
+    hashedAssetsPrefix: readHashedAssetsPrefix(preset.outputDir),
     headerRules,
     redirectRules,
     fallbackRules,
@@ -190,6 +202,7 @@ export async function runStaticDeploy(
   printDeploySummary(
     {
       subdomains,
+      certificateWarning: result.certificateWarning,
       typeLabel,
       assets: result.assets,
       unchangedAssets: skipped,

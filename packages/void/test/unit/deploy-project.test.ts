@@ -164,7 +164,7 @@ describe('resolveDeployWranglerCompat', () => {
     expect(await pathExists(join(root, 'void.json'))).toBe(false);
   });
 
-  it('upgrades auth deploy manifests to nodejs_compat even when root wrangler flags win', async () => {
+  it('preserves root Wrangler flags when upgrading framework deployments to nodejs_compat', async () => {
     const root = await mkdtemp(join(tmpdir(), 'void-test-'));
     tempDirs.push(root);
     await writeFile(
@@ -187,6 +187,7 @@ describe('resolveDeployWranglerCompat', () => {
     expect(
       resolveDeployWranglerCompat(root, { auth: { providers: ['email'] } }, buildDir, {
         authEnabled: true,
+        framework: true,
       }),
     ).toEqual({
       compatibilityDate: '2026-04-01',

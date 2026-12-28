@@ -3,6 +3,7 @@ import {
   compilePattern,
   replaceCachePolicy,
   hasProtectedPageActionContentType,
+  isApiPath,
   matchPatternCaptures,
   mergeQueryIntoLocation,
   middlewarePathMatcher,
@@ -44,7 +45,6 @@ import { convertReturnValue } from '../handler/response.ts';
 import { getRequestScope, openRequest } from '../request-scope.ts';
 import { ASSET_EXTENSIONS } from './assets.ts';
 import { markRouteResponse, markRuleCachePolicy } from './cache-policy-source.ts';
-import { isApiPath } from './page-resource.ts';
 import { markRouteHandler } from './pages.ts';
 import { toUrlString } from './route-url.ts';
 import { stripSegmentParams } from './segment-params.ts';
@@ -421,16 +421,14 @@ export function createRoutingRuntime(
   const rememberOriginal = (request: Request, c: Context): void => {
     originalUrls.set(request, originalUrls.get(c.req.raw) ?? new URL(c.req.url));
   };
-  const warn = (pattern: string, error: unknown, kind: 'header' | 'routing'): void => {
+  const warn = (pattern: string, error: unknown): void => {
     if (warnedPatterns.has(pattern)) {
       return;
     }
     warnedPatterns.add(pattern);
     const detail = error instanceof Error ? error.message : String(error);
     console.warn(
-      kind === 'routing'
-        ? `[void] skipping routing rule with invalid source ${JSON.stringify(pattern)}: ${detail}`
-        : `[void] failed to compile route pattern ${JSON.stringify(pattern)}: ${detail}`,
+      `[void] skipping routing rule with invalid source ${JSON.stringify(pattern)}: ${detail}`,
     );
   };
   // The first rule for this URL. Every matching rule answers, with a rewrite or a redirect.
@@ -443,7 +441,7 @@ export function createRoutingRuntime(
         compilePattern(rule.source);
       } catch (error) {
         if (report) {
-          warn(rule.source, error, 'routing');
+          warn(rule.source, error);
         }
         continue;
       }
@@ -804,13 +802,6 @@ export function createRoutingRuntime(
       }
       if (fallbackServed.has(c.req.raw)) {
         return;
-      }
-      for (const { pattern } of rules) {
-        try {
-          compilePattern(pattern);
-        } catch (error) {
-          warn(pattern, error, 'header');
-        }
       }
       const last = resolveHeaderRules(rules, new URL(c.req.url).pathname);
       if (last.size === 0) {

@@ -451,6 +451,23 @@ export function findPlatformConnections(
   );
 }
 
+/** The one saved platform `selector` names, without selecting it. */
+export function resolvePlatformConnection(
+  selector: string,
+  directory: string = platformRegistryDirectory(),
+  connections: ReadonlyArray<PlatformConnection> = listPlatformConnections(directory),
+): PlatformConnection {
+  const matches = findPlatformConnections(selector, directory, connections);
+  if (matches.length !== 1) {
+    throw new Error(
+      matches.length === 0
+        ? `platform: No installed or connected platform matches ${JSON.stringify(selector)}.`
+        : `platform: More than one platform matches ${JSON.stringify(selector)}. Use its id or URL.`,
+    );
+  }
+  return matches[0];
+}
+
 export function savePlatformConnection(
   input: Omit<PlatformConnection, 'id' | 'lastUsedAt'> & { lastUsedAt?: string },
   directory: string = platformRegistryDirectory(),
@@ -490,15 +507,10 @@ export function selectPlatformConnection(
 ): PlatformConnection {
   return withRegistryLock(directory, () => {
     const current = readRegistry(directory);
-    const matches = findPlatformConnections(selector, directory, current.connections);
-    if (matches.length !== 1) {
-      throw new Error(
-        matches.length === 0
-          ? `platform: No installed or connected platform matches ${JSON.stringify(selector)}.`
-          : `platform: More than one platform matches ${JSON.stringify(selector)}. Use its id or URL.`,
-      );
-    }
-    const selected = { ...matches[0], lastUsedAt: new Date().toISOString() };
+    const selected = {
+      ...resolvePlatformConnection(selector, directory, current.connections),
+      lastUsedAt: new Date().toISOString(),
+    };
     const connections = current.connections.map((entry) =>
       entry.id === selected.id ? selected : entry,
     );

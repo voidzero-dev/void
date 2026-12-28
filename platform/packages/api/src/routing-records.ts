@@ -38,6 +38,8 @@ export type RoutingEntry = Readonly<{
   version?: string;
   limits?: Record<string, number>;
   suspended?: string;
+  /** See `DeployManifest.filesFirst`. Absent for a deployment that keeps the earlier order. */
+  filesFirst?: boolean;
   hashedAssetsPrefix?: string;
   headerRules?: ReadonlyArray<HeaderRule>;
   // `redirectRules` fires pre-asset, `fallbackRules` fires post-asset.
@@ -197,9 +199,15 @@ function isRoutingEntry(value: Record<string, unknown>): value is RoutingEntry {
       'staticDeploymentId',
       'assetManifestId',
     ].every((key) => value[key] === undefined || typeof value[key] === 'string') &&
-    ['ssr', 'alwaysUseHttps', 'subdomains', 'privatePreview', 'hasCrons', 'callsApps'].every(
-      (key) => value[key] === undefined || typeof value[key] === 'boolean',
-    ) &&
+    [
+      'ssr',
+      'alwaysUseHttps',
+      'subdomains',
+      'filesFirst',
+      'privatePreview',
+      'hasCrons',
+      'callsApps',
+    ].every((key) => value[key] === undefined || typeof value[key] === 'boolean') &&
     (revalidate === undefined || typeof revalidate === 'number' || isNumberMap(revalidate)) &&
     (pages === undefined || (Array.isArray(pages) && pages.every(isPage))) &&
     (pageMiddleware === undefined ||

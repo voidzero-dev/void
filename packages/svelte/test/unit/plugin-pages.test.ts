@@ -42,6 +42,7 @@ function setupWatcher(plugin: PagesPluginHooks, logError = vi.fn(), invalidateMo
   const handlers = new Map<string, Array<(path: string) => Promise<void> | void>>();
   plugin.configureServer?.({
     watcher: {
+      options: {},
       on(event: string, handler: (path: string) => Promise<void> | void) {
         const eventHandlers = handlers.get(event) ?? [];
         eventHandlers.push(handler);

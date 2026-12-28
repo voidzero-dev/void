@@ -23,6 +23,7 @@ export default defineConfig({
 ## Rules
 
 - **Pattern keys** start with `/`, and a rule applies on every hostname. `*` matches any characters including `/`, and `:name` matches one path segment.
+- A name after `:` starts with a letter or `_`, and a pattern can use it once. The build stops at a rule such as `/time/12:30` or `/:id/:id`. To match a `:` or `*` in the URL, write `%3A` or `%2A`: `/time/12%3A30`.
 - A pattern matches the path that a file answers at. That is `/about` for `about.html`, so `/*.html` doesn't match it.
 - **Header values** use `Name: value` format. The value may contain colons.
 - All matching rules are merged. When multiple rules set the same header name, the **last match wins**.
@@ -32,13 +33,13 @@ export default defineConfig({
 
 ## Scope
 
-Header rules apply to static assets, SSR pages, and API responses, including hashed assets served from cache.
+Header rules apply to static assets, SSR pages, and API responses, also for hashed assets and [cached pages](./revalidation.md).
 
 On a Void platform, a file keeps the headers of the version it was deployed with, also when a page from before a deploy asks for a file that only [an earlier version](./static-assets.md#void-platform-deployments) has.
 
-On a Void platform, a rule can't change how a file's bytes are described: `Content-Encoding`, `Content-Length`, `Content-Range`, `Accept-Ranges`, and `Transfer-Encoding`.
+The rules on this page apply to apps deployed with this version of the CLI. After a platform upgrade, an app that was deployed with an earlier CLI works as before until you deploy it again: `:name` is literal text, `Cache-Control` rules don't apply to its files, and header rules don't apply to its cached pages.
 
-Header rules do not apply to ISR cache responses.
+On a Void platform, a rule can't change how a file's bytes are described: `Content-Encoding`, `Content-Length`, `Content-Range`, `Accept-Ranges`, and `Transfer-Encoding`.
 
 ### Cookie headers
 

@@ -55,7 +55,7 @@ On your own Cloudflare account, query them with the [SQL API](https://developers
 
 ## Void platform {#void-platform}
 
-A Void platform binds the same setting once its administrator [turns Analytics Engine on](/reference/cli/platform-installation#lifecycle-commands). Deploys to a platform without it fail before building.
+A Void platform binds the same setting once its administrator [turns Analytics Engine on](/reference/cli/platform-installation#lifecycle-commands). Deploys to a platform without it fail before building. [`void platform status`](/reference/cli/platform#platform-features) shows whether yours has it.
 
 **Your app can write events but can't read them.** Cloudflare has no way to read one dataset without access to every dataset in the account. If your app shows its own numbers, keep them in your [database](./database.md). An administrator can query your events with the SQL API. The dataset is named after your project's ID, such as `proj_a1b2c3d4e5f6_exports`.
 

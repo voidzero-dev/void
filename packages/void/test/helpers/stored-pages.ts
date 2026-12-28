@@ -1,4 +1,4 @@
-import { expect, it, vi } from 'vite-plus/test';
+import { describe, expect, it, vi } from 'vite-plus/test';
 import type { FileRoutingApp, FileRoutingServer } from './file-routing.ts';
 
 /** A page whose text changes each time it renders. */
@@ -17,6 +17,56 @@ function page(path: string, seconds = 60, handler?: string): Record<string, stri
   const up = '../'.repeat(path.split('/').length).slice(0, -1);
   return { [`pages/${path}.tsx`]: tsx, [`pages/${path}.server.ts`]: server.replace('%', up) };
 }
+
+/**
+ * What a page or route can do to a header that middleware set, by the header. Middleware sets `X-Policy`
+ * and the cookie to the visitor's name, and nothing for a visitor without one.
+ */
+const headerEdits: Record<string, { header: string; code: string; stored?: false }> = {
+  keep: { header: 'X-Policy', code: '' },
+  replace: { header: 'X-Policy', code: "c.header('X-Policy', 'page')" },
+  repeat: { header: 'X-Policy', code: "c.header('X-Policy', 'ada')" },
+  remove: { header: 'X-Policy', code: "c.header('X-Policy', undefined)" },
+  // A `new Response()` has the same value as middleware. It takes none from middleware.
+  own: { header: 'X-Policy', code: '' },
+  extend: { header: 'X-Policy', code: "c.header('X-Policy', 'ada, page')", stored: false },
+  append: {
+    header: 'X-Policy',
+    code: "c.header('X-Policy', 'page', { append: true })",
+    stored: false,
+  },
+  prepend: {
+    header: 'X-Policy',
+    code: "c.header('X-Policy', ['page', c.res.headers.get('X-Policy')].filter(Boolean).join(', '))",
+    stored: false,
+  },
+  'res-replace': { header: 'X-Policy', code: "c.res.headers.set('X-Policy', 'page')" },
+  'res-remove': { header: 'X-Policy', code: "c.res.headers.delete('X-Policy')" },
+  'res-append': {
+    header: 'X-Policy',
+    code: "c.res.headers.append('X-Policy', 'page')",
+    stored: false,
+  },
+  'cookie-keep': { header: 'Set-Cookie', code: '', stored: false },
+  'cookie-remove': { header: 'Set-Cookie', code: "c.header('Set-Cookie', undefined)" },
+  'cookie-res-remove': { header: 'Set-Cookie', code: "c.res.headers.delete('Set-Cookie')" },
+  'cache-keep': { header: 'Cache-Control', code: '' },
+  'cache-replace': {
+    header: 'Cache-Control',
+    code: "c.header('Cache-Control', 'public, max-age=9')",
+  },
+  'cache-remove': { header: 'Cache-Control', code: "c.header('Cache-Control', undefined)" },
+  'vary-keep': { header: 'Vary', code: '', stored: false },
+  'vary-remove': { header: 'Vary', code: "c.header('Vary', undefined)" },
+};
+
+const editHeaders = `(c) => {
+  switch (c.req.param('edit')) {
+${Object.entries(headerEdits)
+  .map(([edit, { code }]) => `    case '${edit}': ${code}; break;`)
+  .join('\n')}
+  }
+}`;
 
 /** Pages that are stored, behind every kind of middleware. */
 export const storedPagesApp: FileRoutingApp & { cloudflare: Record<string, unknown> } = {
@@ -81,6 +131,86 @@ export default defineMiddleware(async (c, next) => {
   else if (!c.req.header('X-Name')) c.res = c.redirect('/plain');
 });
 `,
+    'middleware/09.words.ts': `import { defineMiddleware } from 'void';
+export const paths = ['/words/**'];
+export default defineMiddleware(async (c, next) => {
+  c.header('Vary', 'Accept-Language');
+  await next();
+});
+`,
+    'middleware/10.locale.ts': `import { defineMiddleware } from 'void';
+export const paths = ['/locale/**', '/greeting/**'];
+export default defineMiddleware(async (c, next) => {
+  c.header('Set-Cookie', 'locale=en; Path=/');
+  await next();
+});
+`,
+    'middleware/11.visit.ts': `import { defineMiddleware } from 'void';
+export const paths = ['/visit/**'];
+export default defineMiddleware(async (c, next) => {
+  await next();
+  c.header('Set-Cookie', 'visit=' + crypto.randomUUID(), { append: true });
+});
+`,
+    'middleware/12.edits.ts': `import { defineMiddleware } from 'void';
+export const paths = ['/edits/**', '/route-edits/**'];
+export default defineMiddleware(async (c, next) => {
+  const name = c.req.header('X-Name');
+  const edit = c.req.path.split('/')[2];
+  if (name) {
+    if (edit.startsWith('cookie-')) c.header('Set-Cookie', 'name=' + name);
+    else if (edit.startsWith('cache-')) c.header('Cache-Control', 'public, max-age=6' + name.length);
+    else if (edit.startsWith('vary-')) c.header('Vary', 'X-Name');
+    else c.header('X-Policy', name);
+  }
+  c.header('X-Kept', name ?? 'nobody');
+  await next();
+  c.header('X-Late', name, { append: name === 'ada' });
+});
+`,
+    ...page(
+      'edits/[edit]/[first]',
+      60,
+      `(c) => {
+  (${editHeaders})(c);
+  c.header('X-Late', 'page');
+  return { id: crypto.randomUUID() };
+}`,
+    ),
+    'routes/route-edits/[edit]/[first].ts': `import { defineHandler } from 'void';
+export const GET = defineHandler((c) => {
+  (${editHeaders})(c);
+  c.header('X-Late', 'page');
+  const body = '<main>render ' + crypto.randomUUID() + '</main>';
+  return c.req.param('first').startsWith('raw')
+    ? new Response(body, {
+        headers: {
+          'Content-Type': 'text/html',
+          ...(c.req.param('edit') === 'own' && { 'X-Policy': 'ada' }),
+        },
+      })
+    : c.html(body);
+});
+`,
+    ...page(
+      'words/[id]',
+      60,
+      "(c) => ({ id: crypto.randomUUID() + ' in ' + c.req.header('Accept-Language') })",
+    ),
+    ...page(
+      'greeting/[id]',
+      60,
+      "(c) => (c.header('Set-Cookie', 'locale=de; Path=/'), { id: crypto.randomUUID() })",
+    ),
+    'routes/locale/[id].ts': `import { defineHandler } from 'void';
+export const GET = defineHandler((c) => {
+  c.header('Set-Cookie', 'locale=de; Path=/');
+  return c.text('hallo');
+});
+`,
+    ...page('visit/[id]'),
+    ...page('docs/[...slug]', 60, 'signedIn, () => ({ id: crypto.randomUUID() })'),
+    'public/docs/logo.txt': 'file logo',
     ...page('plain'),
     ...page('quiet/[id]', 1),
     ...page('closing/[id]', 1),
@@ -109,6 +239,7 @@ export const GET = defineHandler(signedIn, (c) => c.html('<main>render ' + crypt
   routing: {
     revalidate: {
       '/stamp/*': 60,
+      '/route-edits/*': 60,
       '/language': 60,
       '/greeted/*': 60,
       '/members/*': 60,
@@ -176,7 +307,12 @@ export function checkStoredPages(findServer: () => FileRoutingServer): void {
     const third = await get('/named/a');
     expect(third.headers.get('X-Before')).toBe('nobody');
     expect(third.headers.get('Cache-Control')).toBe('public, max-age=0, must-revalidate');
-    for (const name of ['Void-Page-Headers', 'Void-Stored-Page', 'Void-Page-Path']) {
+    for (const name of [
+      'Void-Page-Headers',
+      'Void-Stored-Page',
+      'Void-Page-Path',
+      'Void-Page-Overrides',
+    ]) {
       expect(third.headers.has(name), name).toBe(false);
     }
   });
@@ -205,6 +341,98 @@ export function checkStoredPages(findServer: () => FileRoutingServer): void {
     expect(other.headers.getSetCookie()).toEqual(['name=bob']);
     expect(other.headers.get('Cache-Control')).toContain('private');
     expect(other.render).toBe(stored.render);
+  });
+
+  /** Middleware runs for each visitor, so a stored page has the headers of one rendered for them. */
+  describe.each([
+    ['page', '/edits', 'c'],
+    ['route', '/route-edits', 'c'],
+    ['route that returns a Response', '/route-edits', 'raw'],
+  ])('headers that a %s changes', (_kind, folder, last) => {
+    const cases = Object.entries(headerEdits).flatMap(([edit, { code, header, stored }]) => {
+      const usesResponse = code.includes('c.res');
+      // Without `c.res`, Hono gives a `new Response()` no header of middleware.
+      const isStored = stored !== false || (last === 'raw' && !usesResponse);
+      return [
+        { edit, header, first: 'ada', stored: isStored },
+        // Middleware set nothing for the first visitor. Only `c.header()` shows what the page did.
+        ...(usesResponse ? [] : [{ edit, header, first: undefined, stored: true }]),
+      ];
+    });
+    it.each(cases)('$edit $header, first for $first', async ({ edit, first, header, stored }) => {
+      const path = `${folder}/${edit}/${last}-${first ?? 'nobody'}`;
+      /** `Cache-Control` is the store's own when middleware's isn't used. */
+      const read = ({ headers }: StoredPageAnswer): Array<string | null> =>
+        [header, 'X-Kept', 'X-Late'].map((name) => {
+          const value = headers.get(name);
+          return name === 'Cache-Control' && !value?.includes('max-age=6')
+            ? 'public, max-age=0, must-revalidate'
+            : value;
+        });
+      const visits = [await get(path, first), await get(path, first)];
+      if (stored) {
+        visits.push(await storedAnswer(path, first));
+      } else {
+        expect(visits.map(({ store }) => store)).toEqual([null, null]);
+      }
+      for (const answer of visits) {
+        const live = await get(path, first, { headers: { Cookie: 'a=b' } });
+        expect(live.store).toBeNull();
+        expect(read(answer)).toEqual(read(live));
+      }
+      for (const name of ['ada', 'bob', undefined]) {
+        const live = await get(path, name, { headers: { Cookie: 'a=b' } });
+        for (const visit of ['first', 'second']) {
+          expect(read(await get(path, name)), `${visit} visit of ${name}`).toEqual(read(live));
+        }
+      }
+    });
+  });
+
+  it('stores no page that depends on a header middleware names in Vary', async () => {
+    for (const language of ['en', 'de', 'en', 'de']) {
+      const answer = await get('/words/a', undefined, { headers: { 'Accept-Language': language } });
+      expect(answer.body).toContain(`in ${language}`);
+      expect(answer.store).toBeNull();
+      expect(answer.headers.get('Vary')).toContain('Accept-Language');
+    }
+  });
+
+  it.each(['/locale/a', '/greeting/a'])(
+    'lets the handler of %s replace a cookie that middleware set',
+    async (path) => {
+      for (let visit = 0; visit < 3; visit++) {
+        const { headers, status, store } = await get(path);
+        expect([status, store]).toEqual([200, null]);
+        expect(headers.getSetCookie()).toEqual(['locale=de; Path=/']);
+      }
+    },
+  );
+
+  it('stores no page that gets a cookie after it is rendered', async () => {
+    const [first, second] = [await get('/visit/a'), await get('/visit/a')];
+    expect([first.store, second.store]).toEqual([null, null]);
+    expect(second.render).not.toBe(first.render);
+    expect(second.headers.getSetCookie()).toHaveLength(1);
+    expect(second.headers.getSetCookie()).not.toEqual(first.headers.getSetCookie());
+  });
+
+  it("keeps a file behind a page's middleware out of the store", async () => {
+    expect((await get('/docs/logo.txt')).status).toBe(401);
+    const tags = new Set<string | null>();
+    for (let visit = 0; visit < 3; visit++) {
+      const { body, headers, store } = await get('/docs/logo.txt', 'ada');
+      expect([body, store]).toEqual(['file logo', null]);
+      expect(headers.get('X-Own')).toBe('ada');
+      tags.add(headers.get('ETag'));
+      const again = await get('/docs/logo.txt', 'ada', {
+        headers: { 'If-None-Match': headers.get('ETag') ?? '' },
+      });
+      expect([again.status, again.store]).toEqual([304, null]);
+    }
+    expect([...tags]).toEqual([expect.stringMatching(/^(W\/)?"/)]);
+    // The page itself is still stored.
+    expect((await storedAnswer('/docs/other', 'ada')).headers.get('X-Own')).toBe('ada');
   });
 
   it('stores no page that middleware makes private', async () => {

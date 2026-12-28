@@ -30,6 +30,7 @@ export {
   resolveRevalidateTtl,
   serializeHeaders,
   shouldBypassIsr,
+  storedNowResponse,
   SHARED_CACHE_POLICY_HEADER,
   SHARED_CACHE_POLICY_VERSION,
   markPagesJsonCachePolicy,
@@ -38,7 +39,12 @@ export {
   usesCspNonce,
 } from '@void/isr/core';
 export { isrCacheKey } from '@void/isr';
-export { isHtmlResponse, matchesLiteralPage, pageToStore } from '@voidcloud/api/stored-page';
+export {
+  isHtmlResponse,
+  matchesLiteralPage,
+  optsOutOfStore,
+  pageToStore,
+} from '@voidcloud/api/stored-page';
 export type { IsrCacheEntry } from '@void/isr/core';
 
 /**

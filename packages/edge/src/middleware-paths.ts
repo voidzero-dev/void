@@ -1,4 +1,4 @@
-import { decodeFilePath } from './deploy-files.ts';
+import { decodeFilePath } from './file-path.ts';
 import { matchSegmentPattern } from './pattern.ts';
 
 /** The `paths` of a middleware file. One without `paths` covers every path. */

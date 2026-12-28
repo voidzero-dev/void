@@ -193,18 +193,20 @@ describe('hashed assets of another recent deployment', () => {
     expect(await response.text()).toBe('old asset');
   });
 
+  // The list, the index, the build manifest and the file are read one after the other.
   it.each([
-    { app: 'static', routing: staticRouting('new') },
-    { app: 'worker', routing: workerRouting('new') },
+    { app: 'static', routing: staticRouting('new'), storageDelayMs: 300 },
+    { app: 'static', routing: staticRouting('new'), storageDelayMs: 900 },
+    { app: 'worker', routing: workerRouting('new'), storageDelayMs: 300 },
+    { app: 'worker', routing: workerRouting('new'), storageDelayMs: 900 },
   ])(
-    'finds the replaced $app deployment asset when nothing at this location is cached yet',
-    async ({ routing }) => {
+    'finds the replaced $app deployment asset when each read takes $storageDelayMs ms',
+    async ({ routing, storageDelayMs }) => {
       vi.useFakeTimers();
       try {
-        // The list, the index, the build manifest and the file: over a second in all.
-        const { env } = createEnv({ routing, storageDelayMs: 300 });
+        const { env } = createEnv({ routing, storageDelayMs });
         const pending = get(env, OLD_ASSET);
-        await vi.advanceTimersByTimeAsync(5000);
+        await vi.advanceTimersByTimeAsync(10_000);
         const response = await pending;
         expect(response.status).toBe(200);
         expect(await response.text()).toBe('old asset');
@@ -214,25 +216,33 @@ describe('hashed assets of another recent deployment', () => {
     },
   );
 
-  it('finds a file although the list of a version between hangs', async () => {
-    vi.useFakeTimers();
-    try {
-      const { env } = createEnv({
-        routing: workerRouting('new'),
-        recentDeployments: ['new', 'gone', 'old'],
-      });
-      const read = env.ROUTING.get.bind(env.ROUTING) as (key: string) => Promise<string | null>;
-      env.ROUTING.get = (async (key: string) =>
-        key === 'manifest:gone' ? new Promise(() => {}) : read(key)) as unknown as typeof read &
-        typeof env.ROUTING.get;
-      const pending = get(env, OLD_ASSET);
-      await vi.advanceTimersByTimeAsync(2000);
-      const response = await pending;
-      expect([response.status, await response.text()]).toEqual([200, 'old asset']);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+  it.each([
+    { hanging: ['gone'], waitsMs: 1000, answer: [200, 'old asset'] },
+    // Two in a row say that storage hangs, so the search doesn't wait for each version.
+    { hanging: ['gone', 'lost', 'last'], waitsMs: 2000, answer: [404, 'Not Found'] },
+  ])(
+    'answers after $waitsMs ms when the lists of $hanging hang',
+    async ({ hanging, waitsMs, answer }) => {
+      vi.useFakeTimers();
+      try {
+        const { env } = createEnv({
+          routing: workerRouting('new'),
+          recentDeployments: ['new', ...hanging, 'old'],
+        });
+        const read = env.ROUTING.get.bind(env.ROUTING) as (key: string) => Promise<string | null>;
+        env.ROUTING.get = (async (key: string) =>
+          hanging.some((id) => key === `manifest:${id}`)
+            ? new Promise(() => {})
+            : read(key)) as unknown as typeof read & typeof env.ROUTING.get;
+        const pending = get(env, OLD_ASSET);
+        await vi.advanceTimersByTimeAsync(waitsMs);
+        const response = await pending;
+        expect([response.status, await response.text()]).toEqual(answer);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it.each<Record<string, string>>([{}, { Cookie: 'session=1' }])(
     'serves a deployment whose cutover is in progress, until it fails, with %j',

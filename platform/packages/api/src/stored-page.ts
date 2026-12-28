@@ -1,7 +1,12 @@
 /** Which answers of an app a platform stores as pages. Dispatch and the API's prewarm share it. */
 import { anyMiddlewareMatcher, matchSegmentPattern, VoidHeader } from '@void/edge';
 import type { MiddlewarePathList } from '@void/edge';
-import { isSharedCacheableResponse, readHeaderList, resolvePathTtl } from '@void/isr/core';
+import {
+  hasSharedCacheOptOut,
+  isSharedCacheableResponse,
+  readHeaderList,
+  resolvePathTtl,
+} from '@void/isr/core';
 
 /**
  * An `/api` route. Its answer is for one caller, so it must never enter the shared page cache:
@@ -132,9 +137,24 @@ export function pageToStore(
   if (!app.pageMiddleware) {
     return answer;
   }
-  const own = answer.headers.get(VoidHeader.PageHeaders.name);
-  const page = { status: answer.status, headers: readHeaderList(own ?? '[]') };
-  return own !== null && isSharedCacheableResponse(new Response(null, page))
+  const headers = storedPageHeaders(answer);
+  const page = { status: answer.status, headers };
+  return headers && isSharedCacheableResponse(new Response(null, page))
     ? new Response(answer.clone().body, page)
     : null;
+}
+
+/** The headers that the app gives the copy of its page. */
+function storedPageHeaders(answer: Response): Headers | undefined {
+  const list = answer.headers.get(VoidHeader.PageHeaders.name);
+  return list === null ? undefined : readHeaderList(list);
+}
+
+/** Whether a page may no longer be shared, by its answer or by the headers for its copy. */
+export function optsOutOfStore(answer: Response): boolean {
+  const headers = storedPageHeaders(answer);
+  return (
+    hasSharedCacheOptOut(answer) ||
+    (headers !== undefined && hasSharedCacheOptOut(new Response(null, { headers })))
+  );
 }

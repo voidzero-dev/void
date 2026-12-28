@@ -44,6 +44,7 @@ export function definePagesPluginTests(
     const handlers = new Map<string, Array<(path: string) => Promise<void> | void>>();
     plugin.configureServer?.({
       watcher: {
+        options: {},
         on(event: string, handler: (path: string) => Promise<void> | void) {
           const eventHandlers = handlers.get(event) ?? [];
           eventHandlers.push(handler);

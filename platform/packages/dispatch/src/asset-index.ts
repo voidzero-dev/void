@@ -27,7 +27,8 @@ import type {
 import { readServingAssetManifest } from '@voidcloud/api/routing-records';
 import type { Env } from './env.ts';
 import type { AssetConfig } from './static.ts';
-import { DispatchTimeoutError, StaticAssetBudget, withDelayedHedge } from './with-timeout.ts';
+import { DispatchTimeoutError, withDelayedHedge } from './with-timeout.ts';
+import type { StaticAssetBudget } from './with-timeout.ts';
 
 export const STATIC_ASSET_HEDGE_DELAY_MS = 1000;
 // Shard and header keys are written once and never change.
@@ -338,7 +339,7 @@ class ShardedAssetIndex implements DeploymentAssetIndex {
 
 /**
  * Open a deployment's asset index, or null when it has none. Reading the
- * index and the shards a lookup needs share `timeoutMs`. Throws
+ * index and the shards a lookup needs share `budget`. Throws
  * `DispatchTimeoutError` or `StaticAssetReadError`, from here or from a lookup.
  *
  * `cacheTtl` applies to the `manifest:{deploymentId}` read, where KV also
@@ -349,15 +350,10 @@ export async function openDeploymentAssetIndex(
   env: Env,
   deploymentId: string,
   projectId: string,
-  timeoutMs: number,
+  budget: StaticAssetBudget,
   cacheTtl = 86_400,
 ): Promise<DeploymentAssetIndex | null> {
-  const reader: AssetIndexReader = {
-    env,
-    projectId,
-    deploymentId,
-    budget: new StaticAssetBudget(timeoutMs),
-  };
+  const reader: AssetIndexReader = { env, projectId, deploymentId, budget };
   let head: AssetIndexHead;
   try {
     head = await assetIndexCachesFor(env.ROUTING).heads.get(deploymentId, () =>

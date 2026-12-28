@@ -311,7 +311,7 @@ function redirectedUrls(
   const paths = rules.flatMap(({ pattern }) => {
     const path = decodeFilePath(pattern);
     const match =
-      !/[*:]/.test(path) &&
+      !/[*:]/.test(pattern) &&
       findDeployFile(names, path.split('/').map(encodeURIComponent).join('/'), htmlHandling);
     return match && 'redirect' in match ? [path] : [];
   });
@@ -468,11 +468,17 @@ export function planCloudflareFiles(options: {
   ];
   const unsayable = urls.filter(needsAppForHeaders);
   const named = new Set(urls.map(({ url }) => url));
-  const rules = planRulesForFiles(
-    urls.filter((entry) => !unsayable.includes(entry)),
-    pageRedirects(files, htmlHandling).filter((name) => !named.has(answeredPath(name, 'none'))),
-    headerRules,
+  const sayable = urls.filter((entry) => !unsayable.includes(entry));
+  const redirects = pageRedirects(files, htmlHandling).filter(
+    (name) => !named.has(answeredPath(name, 'none')),
   );
+  // The redirect from a file's plain name has the file's headers, unless that needs too many rules.
+  const spelled = sayable.flatMap((entry) =>
+    urlSpellings(entry.url).map((url) => ({ ...entry, url })),
+  );
+  const rules =
+    planRulesForFiles(spelled, redirects, headerRules) ??
+    planRulesForFiles(sayable, redirects, headerRules);
   const plan = (routedUrls: Array<string>) =>
     planAppFirstPaths({
       middleware: [

@@ -6,6 +6,7 @@ import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import {
+  apiSinglePage,
   buildFilePolicy,
   checked,
   checkFileRouting,
@@ -18,6 +19,7 @@ import {
   rewritten,
   singlePage,
   sockets,
+  staticSinglePage,
   trailingSlash,
   withPages,
   writeFileRoutingApp,
@@ -32,6 +34,8 @@ describe.each([
   ['files behind a route', checked],
   ['pages with trailingSlash', trailingSlash],
   ['a single-page app', singlePage],
+  ['a single-page app without routes', staticSinglePage],
+  ['a single-page app with an API', apiSinglePage],
   ['an app with a not-found page', withPages],
   ['an app with 404 pages', notFoundPage],
   ['middleware that leaves out paths', excluded],
@@ -72,7 +76,13 @@ describe.each([
           return response.headers.get('Content-Security-Policy');
         }),
       );
-      expect(policies[0]).toContain('sandbox');
+      // An app without built files has no folder that the platform answers for: its routes do.
+      if (deployed.sent.manifest.hashedAssetsPrefix) {
+        expect(policies[0]).toContain('sandbox');
+      } else {
+        expect(await readdir(join(fixture.root, 'dist/client/assets')).catch(() => [])).toEqual([]);
+        expect(policies[0]).toBeNull();
+      }
       expect(policies[1] ?? null).toBeNull();
     });
   });

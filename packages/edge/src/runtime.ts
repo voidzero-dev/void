@@ -1,9 +1,10 @@
 import { isRecord } from '@void/deploy-core';
 import type { AssetConfig, HeaderRule, RedirectRule } from '@void/deploy-core';
-import { decodeFilePath, isInFolder } from './deploy-files.ts';
+import { isInFolder } from './deploy-files.ts';
+import { decodeFilePath } from './file-path.ts';
 import { applyHeaderRules } from './headers.ts';
 import { redirectToHttps } from './https.ts';
-import { fetchMissingPathPage, requestsPage } from './missing-path.ts';
+import { fetchMissingPathPage, requestsMissingPage } from './missing-path.ts';
 import type { MissingPathPages } from './missing-path.ts';
 import { replaceCachePolicy } from './pages-protocol.ts';
 import { applyRoutingRules, mergeQueryIntoLocation, sendsNamedFile } from './routing-rules.ts';
@@ -93,7 +94,7 @@ export function createStaticEdgeHandler(config: StaticEdgeConfig): StaticEdgeHan
           }),
           effectiveUrl.pathname,
           config.headerRules,
-          { cookieIsolation: 'origin' },
+          { cookieIsolation: 'origin', matchesNames: true },
         );
       }
       if (route?.type === 'rewrite') {
@@ -122,7 +123,12 @@ export function createStaticEdgeHandler(config: StaticEdgeConfig): StaticEdgeHan
 
       const missing = response.status === 404;
       const missingBuildFile = missing && isBuildFile(effectiveUrl);
-      if (missing && !missingBuildFile && config.missingPath && requestsPage(effectiveRequest)) {
+      if (
+        missing &&
+        !missingBuildFile &&
+        config.missingPath &&
+        requestsMissingPage(effectiveRequest)
+      ) {
         response =
           (await fetchMissingPathPage(
             env.ASSETS,
@@ -133,6 +139,7 @@ export function createStaticEdgeHandler(config: StaticEdgeConfig): StaticEdgeHan
       }
       const answer = applyHeaderRules(response, effectiveUrl.pathname, config.headerRules, {
         cookieIsolation: 'origin',
+        matchesNames: true,
       });
       if (!missing) {
         return answer;

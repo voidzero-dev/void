@@ -123,14 +123,10 @@ export function createAppFiles(list: AppFileList, options: { dev?: boolean } = {
   const find = (pathname: string) => findDeployFile(list.files, pathname, htmlHandling);
   const isBuildFile = (pathname: string): boolean => {
     const path = decodeFilePath(pathname);
-    // A page's URL can have one more slash, which it answers or redirects.
-    const page = path.replace(/\/$/, '');
     return (
       buildFolder !== undefined &&
       isInFolder(path, buildFolder.path) &&
-      !buildFolder.patterns.some((pattern) =>
-        [page, `${page}/`].some((spelling) => matchSegmentPattern(pattern, spelling)),
-      )
+      !buildFolder.patterns.some((pattern) => matchSegmentPattern(pattern, path))
     );
   };
   const fileName = (match: DeployFileMatch): string | undefined => {
