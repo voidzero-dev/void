@@ -469,7 +469,7 @@ export function compileRouteTable(
   }
   const blockedExts = ASSET_EXTENSIONS.filter((e) => !usedExts.has(e));
   lines.push(
-    `const __routingRuntime = __createRoutingRuntime(app, ${JSON.stringify({ dev: options.dev === true, nodeTarget: options.nodeTarget === true, managedDispatch, ...(managedDispatch && options.fallbackRules?.length && { platformFallbackRules: stripOriginForProd(options.fallbackRules) }), blockedAssetExtensions: blockedExts, middlewareDiagnostic, ...(Object.keys(segmentParams).length > 0 && { segmentParams }) })});`,
+    `const __routingRuntime = __createRoutingRuntime(app, { ...${JSON.stringify({ dev: options.dev === true, nodeTarget: options.nodeTarget === true, managedDispatch, ...(managedDispatch && options.fallbackRules?.length && { platformFallbackRules: stripOriginForProd(options.fallbackRules) }), blockedAssetExtensions: blockedExts, middlewareDiagnostic, ...(Object.keys(segmentParams).length > 0 && { segmentParams }) })}, htmlHandling: __voidFileList.htmlHandling });`,
     'export const requestContext = __routingRuntime.requestContext;',
     'app.use(__routingRuntime.contextMiddleware);',
     'app.use(__routingRuntime.requestMiddleware);',

@@ -68,6 +68,22 @@ export function deployFileUrls(
   };
 }
 
+/** Where an HTML file that a rule names answers, which is the path that header rules are for. */
+export function namedFileUrl(
+  pathname: string,
+  htmlHandling?: AssetConfig['html_handling'],
+): string {
+  const file = decodeFilePath(pathname);
+  return deployFileUrls([file], htmlHandling)(file);
+}
+
+/**
+ * Whether a URL has the whole path of the file that it leads to, and so the file's fingerprint. After a
+ * rewrite, `/app/assets/one-1a2b.js` still has it and `/latest.js` doesn't.
+ */
+export const hasFilePath = (pathname: string, file: string): boolean =>
+  decodeFilePath(pathname).endsWith(file);
+
 function answeredName(path: string, htmlHandling: AssetConfig['html_handling']): string {
   if (htmlHandling === 'none' || !path.endsWith('.html')) {
     return path;

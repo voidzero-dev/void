@@ -57,9 +57,8 @@ export function markStaticAsset(
   return response;
 }
 
-/** The path whose header rules a request's answer gets. */
-export const headerRulePath = (c: Context): string =>
-  servedFile(c)?.path ?? new URL(c.req.url).pathname;
+/** Where the file that answers this request has its URL. */
+export const servedFilePath = (c: Context): string | undefined => servedFile(c)?.path;
 
 /** Records the file's headers again after a rule changed them. */
 export function updateStaticAsset(c: Context): void {

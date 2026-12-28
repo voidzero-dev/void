@@ -166,7 +166,7 @@ describe.each(stableNames)('stable URLs of fingerprinted files in %s', (_kind, a
     await fixture?.cleanup();
   });
 
-  it('are checked on every visit, unless a header rule says otherwise', async () => {
+  it('are checked on every visit, unless they have the fingerprint or a header rule', async () => {
     const scripts = await readdir(join(fixture.root, 'dist/client/assets'));
     await checkStableNames(scripts, deployed);
   });
