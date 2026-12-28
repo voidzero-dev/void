@@ -30,8 +30,9 @@ import { SectionStack } from './SectionStack.tsx';
 import { StatusBadge } from './StatusBadge.tsx';
 
 const TOKENS = 'https://dash.cloudflare.com/profile/api-tokens';
-/** How often an open page repeats the HTTPS check until it passes. */
+/** How often an open page repeats the HTTPS check. After each failed check, it waits twice as long. */
 const HTTPS_RETRY_MS = 15_000;
+const HTTPS_RETRY_MAX_MS = 5 * 60_000;
 const SESSION_EXPIRED = 'session_expired';
 const NO_RESPONSE = 'no_response';
 /** The domain was removed or replaced, for example in another tab. */
@@ -561,6 +562,7 @@ export function ProjectDomainSection({
       return;
     }
     let left = false;
+    let failures = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const check = async () => {
       const responses = await checkProjectDomainOverHttps(hostname);
@@ -597,7 +599,12 @@ export function ProjectDomainSection({
       }
       setWait(next);
       // This only runs while the domain still waits for the check: the effect ends with that step.
-      timer = setTimeout(() => void check(), HTTPS_RETRY_MS);
+      // Without a certificate, no request reaches the platform, so this doesn't wait longer.
+      failures = next.kind === 'failed' ? failures + 1 : 0;
+      timer = setTimeout(
+        () => void check(),
+        Math.min(HTTPS_RETRY_MS * 2 ** Math.max(failures - 1, 0), HTTPS_RETRY_MAX_MS),
+      );
     };
     void check();
     return () => {

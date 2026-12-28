@@ -545,6 +545,21 @@ export async function continueProjectDomain(
   responses: ProjectDomainCheckResponses | null = null,
   requests: CfFetchOptions = {},
 ): Promise<ProjectDomainStatus> {
+  const { domain, setup } = await getAssignment(db, hostname, assignment);
+  await runSetupStep(env, db, domain, setup, responses, requests);
+  const project = await getProject(db, domain.project_id);
+  const status = project && (await projectDomainStatus(env, db, project));
+  if (status?.state.assignment !== assignment) {
+    throw removedDuringStep(hostname);
+  }
+  return status;
+}
+
+async function getAssignment(
+  db: Db,
+  hostname: string,
+  assignment: string,
+): Promise<Readonly<{ domain: Domain; setup: ProjectDomainSetup }>> {
   const domain = await getDomainByHostname(db, hostname);
   if (!domain?.zone_setup) {
     throw new ProjectDomainError(
@@ -556,13 +571,31 @@ export async function continueProjectDomain(
   if (domain.id !== assignment) {
     throw changedSinceReview(hostname);
   }
-  await runSetupStep(env, db, domain, domain.zone_setup, responses, requests);
-  const project = await getProject(db, domain.project_id);
-  const status = project && (await projectDomainStatus(env, db, project));
-  if (status?.state.assignment !== assignment) {
-    throw removedDuringStep(hostname);
+  return { domain, setup: domain.zone_setup };
+}
+
+/**
+ * Whether `continueProjectDomain` would complete the setup with these responses. False if the setup
+ * doesn't wait for them. Throws the reason if the HTTPS check fails. Changes nothing.
+ */
+export async function projectDomainPassesCheck(
+  env: ApiEnv['Bindings'],
+  db: Db,
+  hostname: string,
+  assignment: string,
+  responses: ProjectDomainCheckResponses,
+): Promise<boolean> {
+  const { domain, setup } = await getAssignment(db, hostname, assignment);
+  if (setup.step !== 'https') {
+    return false;
   }
-  return status;
+  await requirePlatformResponses(env, db, domain, responses);
+  const project = await getProject(db, domain.project_id);
+  if (!project) {
+    return false;
+  }
+  await requireSettledProject(db, project);
+  return true;
 }
 
 async function runSetupStep(

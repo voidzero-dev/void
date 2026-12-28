@@ -386,6 +386,35 @@ describe('the admin page of a separate project domain', () => {
     }
   }, 60_000);
 
+  it('logs only the check that completes the setup, and waits longer after each failed check', async () => {
+    const { page, requests, section, answerWith } = await openProject();
+    await page.clock.install();
+    await assign(page);
+    await page.clock.pauseAt(new Date(Date.now() + 5000));
+    const entries = async () => (await env.db.select().from(operatorEvents)).length;
+    const before = await entries();
+    answerWith('other');
+    await page.clock.runFor(15_000);
+    await section.getByText("the response isn't from this Void platform").waitFor();
+
+    for (const seconds of [15, 30, 60, 120, 240, 300, 300]) {
+      const sent = requests.length;
+      await page.clock.runFor((seconds - 1) * 1000);
+      expect(requests).toHaveLength(sent);
+      const response = page.waitForResponse('**/domain/continue');
+      await page.clock.runFor(1000);
+      await (await response).finished();
+      // The page starts the next wait once it has read the response.
+      await page.waitForTimeout(100);
+    }
+    expect(await entries()).toBe(before);
+
+    answerWith('router');
+    await page.clock.runFor(300_000);
+    await section.getByText('active', { exact: true }).waitFor();
+    expect(await entries()).toBe(before + 1);
+  }, 60_000);
+
   it('shows where a setup stopped and goes on from there', async () => {
     const { zone, page, section } = await openProject();
     await review(page);

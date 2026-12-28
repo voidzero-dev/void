@@ -29,6 +29,7 @@ import { getPlatformDisplayName } from '../../platform-identity.ts';
 import {
   addProjectDomain,
   continueProjectDomain,
+  projectDomainPassesCheck,
   removeProjectDomain,
 } from '../../project-domain.ts';
 import { deliverInvitation } from '../../routes/project-team.ts';
@@ -344,10 +345,25 @@ app.post('/:id/domain/continue', (context) =>
     const { body, hostname } = await domainInput(context);
     const assignment = stringField(body, 'assignment');
     const responses = projectDomainCheckResponses(body);
+    const continueSetup = () =>
+      continueProjectDomain(context.env, context.get('db'), hostname, assignment, responses);
+    // An open page repeats the HTTPS check. Only the check that completes the setup is a change.
+    if (
+      responses &&
+      !(await projectDomainPassesCheck(
+        context.env,
+        context.get('db'),
+        hostname,
+        assignment,
+        responses,
+      ))
+    ) {
+      return context.json({ result: await continueSetup() });
+    }
     return auditedDomainChange(
       context,
       operatorAuditIntent(`project-domains/${hostname}/continue`),
-      () => continueProjectDomain(context.env, context.get('db'), hostname, assignment, responses),
+      continueSetup,
     );
   }),
 );
