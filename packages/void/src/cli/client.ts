@@ -959,11 +959,15 @@ export type ProjectSubdomains = {
 /**
  * HTTP client for the Void platform API.
  */
-type RollbackRequest = { deploymentId: string; allowDestructive?: Array<string> };
+type RollbackRequest = {
+  deploymentId: string;
+  allowDestructive?: Array<string>;
+  allowMissingMigrations?: Array<string>;
+};
 
 export class PlatformClient {
   private capabilitiesRequest: Promise<Record<string, unknown> | null> | undefined;
-  /** The platform's clock minus this computer's, known after `requireCapability`. */
+  /** The platform's clock minus this computer's, by its last answer. */
   clockSkewMs = 0;
   /** Set when preflight refused per-asset uploads, which only a segment platform does. */
   private assetSegmentsRequired = false;
@@ -1836,7 +1840,11 @@ export class PlatformClient {
   async rollback(
     projectId: string,
     deploymentId: string,
-    options?: { allowDestructive?: Array<string> },
+    options?: {
+      allowDestructive?: Array<string>;
+      /** An older platform ignores it, and never asks for it. */
+      allowMissingMigrations?: Array<string>;
+    },
   ): Promise<{
     ok: boolean;
     deploymentId?: string;
@@ -1849,6 +1857,9 @@ export class PlatformClient {
     };
     if (options?.allowDestructive && options.allowDestructive.length > 0) {
       body.allowDestructive = options.allowDestructive;
+    }
+    if (options?.allowMissingMigrations) {
+      body.allowMissingMigrations = options.allowMissingMigrations;
     }
     return this.json(`${this.baseUrl}/projects/${projectId}/rollback`, 'Rollback failed', {
       method: 'POST',

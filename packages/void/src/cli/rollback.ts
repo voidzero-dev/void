@@ -1,8 +1,9 @@
 import { getToken } from './auth.ts';
-import { PlatformClient } from './client.ts';
+import { parsePlatformErrorBody, PlatformApiError, PlatformClient } from './client.ts';
 import { outro, log, select, confirm, isCancel, cancel } from './interactive-prompts.ts';
 import { createSpinner, dim, formatCount, formatRelativeTime, printSuccess } from './output.ts';
 import { readDeploymentPlatform, readProjectConfig } from './project.ts';
+import type { DeployManifest } from './types.ts';
 
 export async function runRollbackCommand(
   root: string,
@@ -80,26 +81,40 @@ export async function runRollbackCommand(
   const currentMigrations: Array<string> = active?.applied_migrations
     ? (JSON.parse(active.applied_migrations) as Array<string>)
     : [];
-  const targetMigrations: Array<string> = target.applied_migrations
-    ? (JSON.parse(target.applied_migrations) as Array<string>)
-    : [];
-  const migrationDiff = currentMigrations.filter((m) => !targetMigrations.includes(m));
+  // A restore shortens the applied list of the deployment that was live, but not its build.
+  const targetMigrations = new Set([
+    ...(JSON.parse(target.applied_migrations ?? '[]') as Array<string>),
+    ...((JSON.parse(target.manifest ?? '{}') as Partial<DeployManifest>).migrations?.names ?? []),
+  ]);
+  const migrationDiff = currentMigrations.filter((m) => !targetMigrations.has(m));
   await confirmUnrevertedMigrations(migrationDiff, 'deployment', ` --project=${linked.slug}`);
 
-  const s = createSpinner();
-  s.start('Rolling back...');
-
-  let result: Awaited<ReturnType<PlatformClient['rollback']>>;
-  try {
-    // Echo the confirmed diff so the server can reject if `currentActive`
-    // drifted between our preflight and its in-lock re-read.
-    result = await client.rollback(linked.projectId, targetId, {
-      allowDestructive: migrationDiff.length > 0 ? migrationDiff : undefined,
-    });
-    s.stop('Rollback complete.');
-  } catch (err) {
-    s.stop('Rollback failed.');
-    throw err;
+  let allowMissingMigrations: Array<string> | undefined;
+  let result: Awaited<ReturnType<PlatformClient['rollback']>> | undefined;
+  while (!result) {
+    const s = createSpinner();
+    s.start('Rolling back...');
+    try {
+      // Echo the confirmed diff so the server can reject if `currentActive`
+      // drifted between our preflight and its in-lock re-read.
+      result = await client.rollback(linked.projectId, targetId, {
+        allowDestructive: migrationDiff.length > 0 ? migrationDiff : undefined,
+        allowMissingMigrations,
+      });
+      s.stop('Rollback complete.');
+    } catch (err) {
+      const missing =
+        err instanceof PlatformApiError && err.code === 'rollback_migrations_unconfirmed'
+          ? parsePlatformErrorBody(err.body)?.missingMigrations
+          : undefined;
+      if (!missing) {
+        s.stop('Rollback failed.');
+        throw err;
+      }
+      s.stop('The database may be too old for this deployment.');
+      await confirmMissingMigrations(missing);
+      allowMissingMigrations = missing;
+    }
   }
 
   if (!result.ok) {
@@ -227,6 +242,22 @@ async function confirmRollbackOrExit(): Promise<void> {
     cancel('Rollback cancelled.');
     process.exit(0);
   }
+}
+
+/** List migrations that the deployment may need and the database lacks, and ask. */
+async function confirmMissingMigrations(missing: ReadonlyArray<string>): Promise<void> {
+  log.warn(
+    `The database doesn't have ${formatCount(missing.length, 'migration')} that this deployment may need:`,
+  );
+  for (const migration of missing) {
+    log.message(`  ${dim('•')} ${migration}`);
+  }
+  log.message(
+    dim(
+      "The platform can't tell, because the deployment skipped its migrations or came from an older CLI. If its code uses them, it fails after the rollback.",
+    ),
+  );
+  await confirmRollbackOrExit();
 }
 
 /** List migrations the rollback will not revert and ask before continuing. */

@@ -13,6 +13,7 @@ type PlatformErrorPayload = {
   restorePoint?: string;
   /** The D1 bookmark that undoes a restore Cloudflare did not confirm. */
   previousBookmark?: string;
+  missingMigrations?: Array<string>;
 };
 
 /**
@@ -121,6 +122,10 @@ export function parsePlatformErrorBody(body: string): PlatformErrorPayload | nul
       if (typeof value === 'string') {
         result[key] = value;
       }
+    }
+    const { missingMigrations } = parsed as Record<string, unknown>;
+    if (Array.isArray(missingMigrations)) {
+      result.missingMigrations = missingMigrations.map(String);
     }
     return result;
   } catch {

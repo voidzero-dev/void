@@ -23,7 +23,8 @@ vi.mock('../../src/cli/project.ts', () => ({
   readProjectConfig: () => mockReadProjectConfig(),
 }));
 vi.mock('../../src/cli/auth.ts', () => ({ getToken: () => mockGetToken() }));
-vi.mock('../../src/cli/client.ts', () => ({
+vi.mock('../../src/cli/client.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/cli/client.ts')>()),
   PlatformClient: class {
     listDeployments = mockListDeployments;
     rollback = mockRollback;
@@ -36,7 +37,8 @@ vi.mock('../../src/cli/cloudflare-operations.ts', () => ({
   resolveCloudflareOperationContext: () => ({ workerName: 'app' }),
 }));
 
-const { log } = await import('@voidzero-dev/vite-plus-prompts');
+const { confirm, log } = await import('@voidzero-dev/vite-plus-prompts');
+const { PlatformApiError } = await import('../../src/cli/client.ts');
 const output = await import('../../src/cli/output.ts');
 const { runRollbackCommand } = await import('../../src/cli/rollback.ts');
 
@@ -196,6 +198,63 @@ describe('void project rollback on the Void platform', () => {
 
     // `void db restore` also follows VOID_PROJECT, which this rollback ignored.
     expect(messages()).toContain('`void db restore --project=app --bookmark <bookmark>`');
+  });
+
+  describe('when the platform is not sure that the database has every migration', () => {
+    beforeEach(() => {
+      mockRollback.mockRejectedValueOnce(
+        new PlatformApiError(
+          'Rollback failed',
+          409,
+          JSON.stringify({
+            error: 'rollback_migrations_unconfirmed',
+            message: 'Update the Void CLI.',
+            missingMigrations: ['002_posts.sql'],
+          }),
+        ),
+      );
+    });
+
+    it('asks, and confirms the exact migrations', async () => {
+      mockRollback.mockResolvedValueOnce({ ok: true });
+
+      await runRollbackCommand('/app', 'old');
+
+      expect(confirm).toHaveBeenCalledOnce();
+      expect(messages()).toContain('002_posts.sql');
+      expect(mockRollback.mock.calls.map((call): unknown => call[2])).toEqual([
+        {},
+        { allowMissingMigrations: ['002_posts.sql'] },
+      ]);
+      expect(output.printSuccess).toHaveBeenCalledWith('Rolled back to old.');
+    });
+
+    it('sends nothing more when the user declines', async () => {
+      vi.mocked(confirm).mockResolvedValueOnce(false);
+      await expect(runRollbackCommand('/app', 'old')).rejects.toThrow('process.exit:0');
+      expect(mockRollback).toHaveBeenCalledOnce();
+    });
+  });
+
+  it('does not ask about a migration that a restore took from the applied list', async () => {
+    mockListDeployments.mockResolvedValue({
+      activeDeploymentId: 'new',
+      deployments: [
+        { id: 'new', status: 'live', retained: true, applied_migrations: '["001_users.sql"]' },
+        {
+          id: 'old',
+          status: 'live',
+          retained: true,
+          applied_migrations: '[]',
+          manifest: JSON.stringify({ migrations: { names: ['001_users.sql'] } }),
+        },
+      ],
+    });
+    mockRollback.mockResolvedValueOnce({ ok: true });
+
+    await runRollbackCommand('/app', 'old');
+
+    expect(confirm).not.toHaveBeenCalled();
   });
 
   it('stops the spinner once and fails when the rollback request fails', async () => {
