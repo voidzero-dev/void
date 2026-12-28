@@ -1,5 +1,5 @@
 ---
-description: 'Turn parts of your Void platform on or off with void platform feature, see which permission each one needs, and what happens to apps that already use it.'
+description: 'Turn parts of your Void platform on or off in the admin dashboard or with void platform feature, see which permission each one needs, and what happens to apps that already use it.'
 outline: deep
 ---
 
@@ -7,18 +7,18 @@ outline: deep
 
 A platform administrator can turn features such as AI Search, Images and custom domains on or off for the whole platform. The change reaches every location within about a minute. Nothing is deployed and traffic doesn't pause.
 
-Suppose a team wants to use [Vectorize](/guide/vectorize#void-platform). First add **Account → Vectorize → Write** to the platform's runtime token in Cloudflare. The token's value stays the same, so you don't have to save it again. Then [sign in as an administrator](./access.md#signing-in) and run:
+Suppose a team wants to use [Vectorize](/guide/vectorize#void-platform). First add **Account → Vectorize → Write** to the platform's runtime token in Cloudflare. The token's value stays the same, so you don't have to save it again. Then [sign in as an administrator](./access.md#signing-in), open **Platform → Features** in the admin dashboard and use the switch. In a terminal, run:
 
 ```sh
 void platform feature vectorize on
 ```
 
-The command checks the permission, shows what the change means, and asks before it applies it. If the permission is missing, it says which one to add and changes nothing. The check can't tell Read from Write.
+Both check the permission, show what the change means, and ask before they apply it. If the permission is missing, they say which one to add and change nothing. The check can't tell Read from Write.
 
-[`void platform status`](/reference/cli/platform#platform-features) lists every feature. The CLI, the API and your apps' logs use the same message when an app needs a feature that is off:
+The page also shows the projects whose live version uses a feature, and the last three changes. [`void platform status`](/reference/cli/platform#platform-features) lists every feature. The CLI, the API and your apps' logs use the same message when an app needs a feature that is off:
 
 ```txt
-This app uses Vectorize, which is off on Example. A platform administrator can turn it on with `void platform feature vectorize on`.
+This app uses Vectorize, which is off on Example. A platform administrator can turn it on: https://api.example.com/admin/features
 ```
 
 ## Every feature {#list}
@@ -58,6 +58,8 @@ See which projects use a feature before you turn it off:
 ```sh
 void platform feature images off --plan
 ```
+
+In the admin dashboard, use the switch. For a feature that stops within about a minute, you type its name first when live projects use it. For Images, you also see how many images the platform made for each project this month.
 
 Turning a feature off deletes nothing. When it applies depends on the feature:
 

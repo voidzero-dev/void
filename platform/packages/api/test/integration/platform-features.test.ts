@@ -228,6 +228,10 @@ it('previews a change with the projects whose live version uses the feature', as
     .set({ active_deployment_id: live.id })
     .where(eq(projects.id, project.id));
 
+  answerCloudflare = (path) =>
+    path.endsWith('/analytics_engine/sql')
+      ? Response.json({ data: [{ project_id: project.id, images: '4120' }] })
+      : cfSuccess([]);
   expect(await setFeature('images', 'off', { dryRun: true })).toMatchObject({
     status: 200,
     body: {
@@ -235,7 +239,7 @@ it('previews a change with the projects whose live version uses the feature', as
       changed: true,
       title: 'Images',
       platform: { name: 'Example', domain: 'example.app' },
-      projects: [{ id: project.id, slug: 'web' }],
+      projects: [{ id: project.id, slug: 'web', images: 4120 }],
       whenOff: { applies: 'now' },
     },
   });

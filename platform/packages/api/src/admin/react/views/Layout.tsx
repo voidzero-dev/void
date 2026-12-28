@@ -22,6 +22,7 @@ import {
   ShieldAlert,
   ShieldLock,
   Terminal,
+  ToggleRight,
   Users,
 } from 'lucide-react';
 import { useContext, useEffect, useRef, useState } from 'react';
@@ -103,6 +104,7 @@ export function Layout({
       label: 'Platform',
       items: [
         ['Platform status', '/admin/status', Activity],
+        ...(selfHosted ? [['Features', '/admin/features', ToggleRight] as const] : []),
         ['Plans', '/admin/config/plans', SlidersHorizontal],
         ['Authentication', '/admin/config/auth', ShieldCheck],
         ['Email', '/admin/email', Mail],

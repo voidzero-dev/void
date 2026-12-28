@@ -31,6 +31,7 @@ import type { ApiEnv } from './env.ts';
 import { OperatorError, operatorBusyError } from './operator/common.ts';
 import { hasSqlState } from './pg-errors.ts';
 import { usesCustomDomainRoutes } from './provisioning/custom-domain-routes.ts';
+import { queryProjectImages } from './routes/usage.ts';
 import { assertPublicGateOff } from './security/public-gate.ts';
 
 type FeatureEnv = ApiEnv['Bindings'];
@@ -44,7 +45,13 @@ type InstallationRecord = Readonly<{
 export type PlatformFeatureChange = Readonly<{ name: PlatformCapabilityName; on: boolean }>;
 
 /** A project whose live version uses a feature. */
-export type PlatformFeatureProject = Readonly<{ id: string; slug: string; deployedAt: string }>;
+export type PlatformFeatureProject = Readonly<{
+  id: string;
+  slug: string;
+  deployedAt: string;
+  /** The images the platform made for it this month, when it is about to stop making them. */
+  images?: number | undefined;
+}>;
 
 export type PlatformFeatureChangeResult = Readonly<{
   /** False when the feature already was on or off. */
@@ -279,6 +286,10 @@ export async function previewPlatformFeature(
     await db.transaction((tx) => assertPublicGateOff(tx, env));
   }
   const { application, displayName } = manifest.deployment;
+  let projects = (await readPlatformFeatureProjects(db)).get(name) ?? [];
+  if (name === 'images' && !on && projects.length > 0) {
+    projects = await withImagesThisMonth(env, budget, projects);
+  }
   return {
     changed,
     platform: { name: displayName, domain: application.baseDomain },
@@ -289,8 +300,29 @@ export async function previewPlatformFeature(
         ),
       ),
     ],
-    projects: (await readPlatformFeatureProjects(db)).get(name) ?? [],
+    projects,
   };
+}
+
+/** Leaves out a count that Cloudflare doesn't have or doesn't answer with. The change works without. */
+async function withImagesThisMonth(
+  env: FeatureEnv,
+  budget: ReadBudget,
+  projects: ReadonlyArray<PlatformFeatureProject>,
+): Promise<ReadonlyArray<PlatformFeatureProject>> {
+  const now = new Date();
+  try {
+    const images = await queryProjectImages(
+      env,
+      projects.map(({ id }) => id),
+      new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth())),
+      budget,
+    );
+    return projects.map((project) => ({ ...project, images: images.get(project.id) }));
+  } catch (error) {
+    console.error('[features] counting images failed:', error);
+    return projects;
+  }
 }
 
 function assertFeaturesCanChange(manifest: PlatformInstallationManifest): void {

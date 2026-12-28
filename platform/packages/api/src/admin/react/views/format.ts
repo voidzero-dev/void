@@ -130,3 +130,42 @@ export function formatAiLoggingStatus(status: AiLoggingStatusDisplay | null): st
     : status.state;
   return `${status.effective} (${source}) — ${state}`;
 }
+
+const RELATIVE_TIME = new Intl.RelativeTimeFormat('en', { numeric: 'auto' });
+
+/** `20 minutes ago`, `yesterday` or `3 weeks ago`, or the date when that is long ago. */
+export function formatProjectAge(iso: string, tz: string | undefined): string {
+  return formatAge(iso, tz, 35);
+}
+
+/** `2 hours ago` or `yesterday`, or a date such as `12 Dec` after a week. */
+export function formatEventAge(iso: string, tz: string | undefined): string {
+  return formatAge(iso, tz, 7);
+}
+
+function formatAge(iso: string, timezone: string | undefined, dateAfterDays: number): string {
+  const tz = timezone ?? 'UTC';
+  const date = parseUtcDate(iso);
+  const minutes = Math.max(0, Math.floor((Date.now() - date.getTime()) / 60_000));
+  const days = calendarDay(new Date(), tz) - calendarDay(date, tz);
+  if (minutes < 1) {
+    return 'just now';
+  }
+  if (minutes < 60) {
+    return RELATIVE_TIME.format(-minutes, 'minute');
+  }
+  if (days < 1 || minutes < 6 * 60) {
+    return RELATIVE_TIME.format(-Math.floor(minutes / 60), 'hour');
+  }
+  if (days >= dateAfterDays) {
+    return date.toLocaleDateString('en-GB', { timeZone: tz, day: 'numeric', month: 'short' });
+  }
+  return days < 7
+    ? RELATIVE_TIME.format(-days, 'day')
+    : RELATIVE_TIME.format(-Math.floor(days / 7), 'week');
+}
+
+/** The number of the day in `tz`, so that `yesterday` means the day before today. */
+function calendarDay(date: Date, tz: string): number {
+  return Date.parse(date.toLocaleDateString('en-CA', { timeZone: tz })) / 86_400_000;
+}
