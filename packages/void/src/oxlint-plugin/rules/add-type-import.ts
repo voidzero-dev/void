@@ -1,13 +1,9 @@
 import type { ESTree, Fix, Fixer, SourceCode } from 'vite-plus/lint/plugins';
 
-/** `certain` is false if other code is on the line of the import. */
-type ImportPosition = { offset: number; before: string; after: string; certain: boolean };
-
-type ImportFix = { fix: (fixer: Fixer) => Fix; certain: boolean };
+type ImportPosition = { offset: number; before: string; after: string };
 
 /** Comments that have to come before all code, or that apply to more than the next line. */
-const FILE_COMMENT =
-  /^[/!]|@(?:ts-(?:no)?check|jsx|license|file)|(?:eslint|oxlint)-(?!disable-next-line)/;
+const FILE_COMMENT = /^[/!]|@(?:jsx|license|file)|(?:eslint|oxlint)-(?!disable-next-line)/;
 
 /** A new line below `node`. A comment at the end of the line stays there. */
 function lineBelow(text: string, node: ESTree.Node, newline: string): ImportPosition {
@@ -20,7 +16,6 @@ function lineBelow(text: string, node: ESTree.Node, newline: string): ImportPosi
     offset: node.range[1] + (rest?.[0].length ?? 0),
     before: `${newline}${indentation}`,
     after: '',
-    certain: rest !== null,
   };
 }
 
@@ -45,7 +40,6 @@ function lineAbove(sourceCode: SourceCode, node: ESTree.Node, newline: string): 
     offset,
     before: '',
     after: `${newline}${indentation.trim() ? '' : indentation}`,
-    certain: true,
   };
 }
 
@@ -54,7 +48,7 @@ export function addTypeImport(
   sourceCode: SourceCode,
   source: string,
   names: Array<string>,
-): ImportFix {
+): (fixer: Fixer) => Fix {
   const { text, ast } = sourceCode;
   const imports = ast.body.filter(
     (node) => node.type === 'ImportDeclaration' || node.type === 'TSImportEqualsDeclaration',
@@ -69,7 +63,7 @@ export function addTypeImport(
   if (existing && last) {
     const prefix = existing.importKind === 'type' ? '' : 'type ';
     const added = names.map((name) => `, ${prefix}${name}`).join('');
-    return { fix: (fixer) => fixer.insertTextAfter(last, added), certain: true };
+    return (fixer) => fixer.insertTextAfter(last, added);
   }
   const quote = declarations[0]?.source.raw?.startsWith('"') ? '"' : "'";
   const statement = `import type { ${names.join(', ')} } from ${quote}${source}${quote};`;
@@ -77,12 +71,8 @@ export function addTypeImport(
   // 'use client' has to stay the first statement.
   const directives = ast.body.filter((node) => 'directive' in node && node.directive);
   const previous = imports.at(-1) ?? directives.at(-1);
-  const { offset, before, after, certain } = previous
+  const { offset, before, after } = previous
     ? lineBelow(text, previous, newline)
     : lineAbove(sourceCode, ast.body[0] ?? ast, newline);
-  return {
-    fix: (fixer: Fixer) =>
-      fixer.insertTextAfterRange([offset, offset], `${before}${statement}${after}`),
-    certain,
-  };
+  return (fixer) => fixer.insertTextAfterRange([offset, offset], `${before}${statement}${after}`);
 }

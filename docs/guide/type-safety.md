@@ -679,10 +679,11 @@ Or [add `@cloudflare/workers-types` and turn on `skipLibCheck`](#global-cloudfla
 Void 1.21 and earlier made all of Cloudflare's types global. After you upgrade:
 
 1. Run `void prepare` to update the files in `.void/`.
-2. Run your type check. For each `Cannot find name` error about a Cloudflare type, such as `KVNamespace` or `WorkflowInstance`, import the type from `void/cloudflare`. The [lint rule `void/import-cloudflare-types`](../reference/lint-rules.md#import-cloudflare-types) adds most of these imports when you run `vp lint --fix`. It reports the others, such as `Message`, because your app may have its own type with that name. It reports nothing if [your `tsconfig.json` includes files or packages that it doesn't know](../reference/lint-rules.md#import-cloudflare-types-projects), for example in a Nuxt, SvelteKit or Astro app. Add the imports yourself there.
-3. Check your own `.d.ts` files, such as `env.d.ts`. With `skipLibCheck`, TypeScript doesn't report a missing type there and uses `any`. Run `npx tsc --noEmit --skipLibCheck false` once, ignore the errors in `node_modules`, and add the missing imports. If the file has no imports or exports, write `import('void/cloudflare').KVNamespace` instead. An import would make the file a module, and its declarations would no longer be global. The lint rule also checks `.d.ts` files.
-4. If your `lib` doesn't include `DOM`, [add it](#without-the-dom-library).
-5. Fix the other type errors:
+2. Turn on the [lint rule `void/import-cloudflare-types`](../reference/lint-rules.md#import-cloudflare-types) and run `vp lint --fix`. It imports the types whose name clearly belongs to Cloudflare, such as `KVNamespace`, `R2Bucket` and `DurableObjectNamespace`.
+3. Run your type check. TypeScript reports the other types, such as `ExecutionContext`, `Queue` and `WorkflowInstance`, with `Cannot find name 'ExecutionContext'`. Add the import yourself: `import type { ExecutionContext } from 'void/cloudflare'`.
+4. Check your own `.d.ts` files, such as `env.d.ts`. With `skipLibCheck`, TypeScript doesn't report a missing type there and uses `any`. Run `npx tsc --noEmit --skipLibCheck false` once, ignore the errors in `node_modules`, and add the missing imports. If the file has no imports or exports, write `import('void/cloudflare').KVNamespace` instead. An import would make the file a module, and its declarations would no longer be global.
+5. If your `lib` doesn't include `DOM`, [add it](#without-the-dom-library).
+6. Fix the other type errors:
 
 | Error                                                                                                        | Fix                                                         |
 | ------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------- |
