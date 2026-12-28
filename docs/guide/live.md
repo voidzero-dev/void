@@ -410,8 +410,9 @@ The client receives the status of a `5xx` response, but not its body. For a thro
 | Responds with `401` or `403`                     | `FORBIDDEN`      | `refused`  |
 | Responds with a `5xx`, or throws any other error | `INTERNAL_ERROR` | `retrying` |
 | Responds with another status                     | `BAD_REQUEST`    | `refused`  |
+| Returns any other value                          | `INTERNAL_ERROR` | `retrying` |
 
-`onSubscribe` responds with a status when it returns a `Response`, throws a `Response`, or throws Hono's `HTTPException`.
+`onSubscribe` responds with a status when it returns a `Response`, throws a `Response`, or throws Hono's `HTTPException`. An `HTTPException` must be thrown. Any other return value, such as a returned `HTTPException`, `null` or `false`, is an error. The client retries the topic, and Void logs the error.
 
 `ctx.user` is the signed-in user, or `null`. To allow only signed-in users, return a `401`:
 
@@ -419,7 +420,7 @@ The client receives the status of a `5xx` response, but not its body. For a thro
 if (!ctx.user) return new Response(null, { status: 401 });
 ```
 
-Each visible tab retries all its `retrying` topics together, after a random delay. The maximum delay doubles with each attempt, up to 30 seconds.
+Each visible tab retries all its `retrying` topics together, after a random delay. The maximum delay doubles with each attempt, up to 30 seconds. If the topics don't fit in one request, the client first subscribes to topics that haven't failed, and then retries the others in turn.
 
 #### Many Topics On One Page
 

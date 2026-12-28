@@ -2490,6 +2490,24 @@ async function flushMicrotasks(count = 10): Promise<void> {
   }
 }
 
+/** Checks that all throw or return the same value, as with a permission lookup they share. */
+function throwsShared(value: unknown): () => never {
+  return () => {
+    throw value;
+  };
+}
+
+function returnsShared(value: unknown): () => unknown {
+  return () => value;
+}
+
+/** Each check throws its own exception, with the one response they share. */
+function wrapsShared(res: Response): () => never {
+  return () => {
+    throw new HTTPException(403, { res });
+  };
+}
+
 describe('forwardLiveStream', () => {
   it('forwards only approved operations with their generation and restores every result in order', async () => {
     const operations = [
@@ -2581,6 +2599,80 @@ describe('forwardLiveStream', () => {
       ],
     });
   });
+
+  const denied = () => new Response('Ask an editor', { status: 403 });
+  it.each<[string, () => unknown, code: string]>([
+    ['throws a shared 403', throwsShared(new HTTPException(403, { res: denied() })), 'FORBIDDEN'],
+    [
+      'throws a shared 503',
+      throwsShared(new HTTPException(503, { res: denied() })),
+      'INTERNAL_ERROR',
+    ],
+    ['throws a shared Response', throwsShared(denied()), 'FORBIDDEN'],
+    ['returns a shared Response', returnsShared(denied()), 'FORBIDDEN'],
+    ['wraps a shared Response', wrapsShared(denied()), 'FORBIDDEN'],
+    [
+      'throws an error whose getResponse() returns an object',
+      throwsShared(Object.assign(new Error('denied'), { status: 403, getResponse: () => ({}) })),
+      'INTERNAL_ERROR',
+    ],
+    [
+      'throws an error whose getResponse() throws',
+      throwsShared(
+        Object.assign(new Error('denied'), {
+          status: 403,
+          getResponse() {
+            throw new Error('no response');
+          },
+        }),
+      ),
+      'INTERNAL_ERROR',
+    ],
+    ['throws an object without a prototype', throwsShared(Object.create(null)), 'INTERNAL_ERROR'],
+    ['throws undefined', throwsShared(undefined), 'INTERNAL_ERROR'],
+    ['returns an HTTPException', returnsShared(new HTTPException(403)), 'INTERNAL_ERROR'],
+    ['returns false', returnsShared(false), 'INTERNAL_ERROR'],
+    ['returns null', returnsShared(null), 'INTERNAL_ERROR'],
+  ])(
+    'forwards only the healthy topic when the check of two others %s',
+    async (_name, check, code) => {
+      const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+      onTestFinished(() => consoleError.mockRestore());
+      // Dev sends the message of a thrown error, which not every thrown value has.
+      __setLiveDev(true);
+      onTestFinished(() => __setLiveDev(false));
+      const forwarded: Array<string> = [];
+      const response = await forwardLiveStream(
+        jsonRequest('/live', {
+          connectionId: 'test-client-connection',
+          operations: ['a', 'b', 'open'].map((topic) => ({ kind: 'subscribe', id: topic, topic })),
+        }),
+        {
+          authorize: (topic) => (topic === 'open' ? undefined : (check() as Response)),
+          fetch: async (upstream) => {
+            const { connectionId, operations } = await upstream.json<{
+              connectionId: string;
+              operations: Array<{ id: string }>;
+            }>();
+            forwarded.push(...operations.map(({ id }) => id));
+            const results = operations.map(({ id }) => ({ ok: true, kind: 'subscribe', id }));
+            return Response.json({ accepted: true, connectionId, results });
+          },
+        },
+      );
+      expect(forwarded).toEqual(['open']);
+      const message = code === 'FORBIDDEN' ? 'Ask an editor' : expect.any(String);
+      expect(await response.json()).toMatchObject({
+        accepted: true,
+        results: [
+          { id: 'a', ok: false, error: { code, message } },
+          { id: 'b', ok: false, error: { code, message } },
+          { id: 'open', ok: true },
+        ],
+      });
+      expect(consoleError).toHaveBeenCalledTimes(code === 'INTERNAL_ERROR' ? 1 : 0);
+    },
+  );
 
   // In Node, canceling a clone waits for its original, which nobody reads.
   it('answers when a check returns a clone of a failed response', async () => {

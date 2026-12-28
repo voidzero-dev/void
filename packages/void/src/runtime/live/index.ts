@@ -169,9 +169,10 @@ export type LiveStreamOptions = {
   onConnect?: ((ctx: LiveConnectHookContext) => MaybePromise<Response | void>) | undefined;
   /**
    * Decides who can read each topic. Without it, any connection that passes the owner check can
-   * subscribe to any topic. Return or throw a `Response` or Hono's `HTTPException` to refuse
-   * one: with a 5xx, or if this fails, the client tries that topic again later, and any other
-   * status refuses it for good. The topics of one request are checked at the same time.
+   * subscribe to any topic. Return nothing to allow a topic. To refuse it, return or throw a
+   * `Response`, or throw Hono's `HTTPException`. After a 5xx, any other error or any other
+   * return value, the client tries that topic again later. Any other status refuses it for good.
+   * The topics of one request are checked at the same time.
    */
   onSubscribe?: ((ctx: LiveSubscribeHookContext) => MaybePromise<Response | void>) | undefined;
   limits?: { [Limit in keyof LiveLimits]?: LiveLimits[Limit] | undefined } | undefined;
@@ -595,16 +596,21 @@ async function dispatchControl(
   // Together, so a check that hangs until its timeout costs a request that time once, not once for
   // each topic. Every topic of the request waits for the slowest one.
   const failures: Array<{ topic: string; cause: unknown }> = [];
+  const shared = new Map<unknown, Promise<TopicDecision>>();
   const refusals = await Promise.all(
     body.operations.map(async (entry) => {
       if (!entry.ok || entry.operation.kind === 'unsubscribe') {
         return undefined;
       }
       const { operation } = entry;
-      return await checkSubscribe(
-        () => authorize(operation),
-        (cause) => failures.push({ topic: operation.topic, cause }),
-      );
+      const decision = await checkTopic(() => authorize(operation), shared);
+      if (decision.state === 'allowed') {
+        return undefined;
+      }
+      if (decision.state === 'failed') {
+        failures.push({ topic: operation.topic, cause: decision.cause });
+      }
+      return decision.error;
     }),
   );
   if (failures.length > 0) {
@@ -1004,55 +1010,86 @@ function errorToResponse(error: unknown): Response {
  * message and the caller logs the error. Dev keeps the real message.
  */
 function internalError(error: unknown): LiveControlError {
-  const message = error instanceof Error ? error.message : String(error);
-  return { code: 'INTERNAL_ERROR', message: liveDev ? message : 'live: internal error.' };
+  // Apps can throw anything, and `String()` throws for an object without a prototype.
+  const detail = error instanceof Error ? error.message : error;
+  const message = liveDev && typeof detail === 'string' ? detail : 'live: internal error.';
+  return { code: 'INTERNAL_ERROR', message };
+}
+
+/** What the app's check decided for one topic. The client tries a `failed` one again later. */
+type TopicDecision =
+  | { state: 'allowed' }
+  | { state: 'refused'; error: LiveControlError }
+  | { state: 'failed'; error: LiveControlError; cause: unknown };
+
+/**
+ * Runs the app's check for one topic. Only a check that returns nothing allows the topic. Topics
+ * of one request can share a response or a rejected promise, whose body can be read only once, so
+ * `decisions` keeps what each of those decided.
+ */
+async function checkTopic(
+  authorize: () => MaybePromise<Response | void>,
+  decisions: Map<unknown, Promise<TopicDecision>>,
+): Promise<TopicDecision> {
+  let outcome: unknown;
+  let thrown = false;
+  try {
+    outcome = await authorize();
+  } catch (error) {
+    outcome = error;
+    thrown = true;
+  }
+  if (outcome === undefined && !thrown) {
+    return { state: 'allowed' };
+  }
+  // Separate `HTTPException`s can also share the response they carry in `res`.
+  const source = (outcome as Partial<HTTPException> | null | undefined)?.res ?? outcome;
+  let decision = decisions.get(source);
+  if (!decision) {
+    decision = decideTopic(outcome, thrown);
+    decisions.set(source, decision);
+  }
+  return await decision;
+}
+
+/** Turns what a check returned or threw into a refusal, or a failure if it isn't a response. */
+async function decideTopic(outcome: unknown, thrown: boolean): Promise<TopicDecision> {
+  let response = outcome;
+  let cause = outcome;
+  if (!thrown) {
+    cause = new TypeError(
+      'live: a topic check must return a Response or nothing. Throw an HTTPException, do not return it.',
+    );
+  } else if (isHttpException(outcome)) {
+    try {
+      response = outcome.getResponse();
+    } catch (error) {
+      cause = error;
+    }
+  }
+  if (!(response instanceof Response)) {
+    return { state: 'failed', error: internalError(cause), cause };
+  }
+  if (response.status >= 500) {
+    // The body can contain internal details of a failed service, so it isn't read.
+    void response.body?.cancel().catch(() => {});
+    const message = `live: checking this topic failed with status ${response.status}.`;
+    return {
+      state: 'failed',
+      error: { code: 'INTERNAL_ERROR', message },
+      cause: thrown ? outcome : message,
+    };
+  }
+  return { state: 'refused', error: await responseToControlError(response) };
 }
 
 /**
- * Runs the app's check for one topic, and returns why the topic is refused, if it is. A check
- * that fails refuses its own topic only: the client retries it, and the request's other topics
- * go on. `onFailure` receives the reason, for the log.
+ * By shape, since the app may use another installed copy of Hono. A `UsageLimit` has no `status`:
+ * its 429 means a service is at its limit, not that the user may not read the topic.
  */
-async function checkSubscribe(
-  authorize: () => MaybePromise<Response | void>,
-  onFailure: (cause: unknown) => void,
-): Promise<LiveControlError | undefined> {
-  let decision: Response | void;
-  let thrown: unknown;
-  try {
-    decision = await authorize();
-  } catch (error) {
-    thrown = error;
-    decision = thrownResponse(error);
-    if (!decision) {
-      onFailure(error);
-      return internalError(error);
-    }
-  }
-  if (!(decision instanceof Response)) {
-    return undefined;
-  }
-  if (decision.status >= 500) {
-    // The body can contain internal details of a failed service, so it isn't read.
-    void decision.body?.cancel().catch(() => {});
-    const message = `live: checking this topic failed with status ${decision.status}.`;
-    onFailure(thrown ?? message);
-    return { code: 'INTERNAL_ERROR', message };
-  }
-  return await responseToControlError(decision);
-}
-
-/** The response an app threw instead of returning it, directly or in Hono's `HTTPException`. */
-function thrownResponse(error: unknown): Response | undefined {
-  if (error instanceof Response) {
-    return error;
-  }
-  // By shape, since the app may use another installed copy of Hono. A `UsageLimit` has no
-  // `status`: its 429 means a service is at its limit, not that the user may not read the topic.
+function isHttpException(error: unknown): error is HTTPException {
   const exception = error as Partial<HTTPException> | null | undefined;
-  return typeof exception?.getResponse === 'function' && typeof exception.status === 'number'
-    ? exception.getResponse()
-    : undefined;
+  return typeof exception?.getResponse === 'function' && typeof exception.status === 'number';
 }
 
 async function responseToControlError(response: Response): Promise<LiveControlError> {
