@@ -29,11 +29,12 @@ export function resolvesDeferredInline(c: Context): boolean {
   return isPagesPrefetch(c) || c.req.header(PAGES_PRERENDER_HEADER) === 'true';
 }
 
-function varyOn(c: Context, name: string): void {
+/** Adds a header's name to `Vary`. It appends, which a stored copy tells from an app's own value. */
+export function varyOn(c: Context, name: string): void {
   const vary = c.res.headers.get('Vary');
   const names = vary?.split(',').map((value) => value.trim().toLowerCase()) ?? [];
   if (!names.includes('*') && !names.includes(name.toLowerCase())) {
-    c.header('Vary', vary ? `${vary}, ${name}` : name);
+    c.header('Vary', name, { append: true });
   }
 }
 

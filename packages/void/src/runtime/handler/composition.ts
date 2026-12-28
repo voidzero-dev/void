@@ -16,6 +16,7 @@ export type HandlerComposition = { middlewares: Array<Middleware>; leaf: Handler
 
 const compositionKey = '__voidHandlerComposition';
 const ranMiddlewareKey = '__voidRanHandlerMiddleware';
+const routedCompositionKey = '__voidRoutedComposition';
 
 /** True once `defineHandler(middleware, handler)` middleware ran for this request. */
 export function ranHandlerMiddleware(c: CloudContext): boolean {
@@ -70,7 +71,10 @@ export async function executeComposedHandler(
   return c.res;
 }
 
-/** `executeComposedHandler()` for a page or route, whose last step can send a stored copy instead. */
+/**
+ * `executeComposedHandler()` for the page or route that answers the request, whose last step can send a
+ * stored copy instead.
+ */
 export function executeStorableHandler(
   c: CloudContext,
   middlewares: Array<Middleware>,
@@ -89,5 +93,33 @@ export function runStorableHandler(
   handler: unknown,
   run: () => Promise<Response>,
 ): Promise<Response> {
-  return getHandlerComposition(handler)?.middlewares.length ? run() : answerFromPageStore(c, run);
+  const composition = getHandlerComposition(handler);
+  if (!composition?.middlewares.length) {
+    return answerFromPageStore(c, run);
+  }
+  c.set(routedCompositionKey as never, composition as never);
+  return run();
+}
+
+/**
+ * Runs what `defineHandler(middleware..., handler)` returned. Only the handler of the route that answers
+ * can send a stored copy: middleware can call others, and theirs is another response.
+ */
+export function executeDefinedHandler(
+  c: CloudContext,
+  composition: HandlerComposition | undefined,
+  middlewares: Array<Middleware>,
+  handler: unknown,
+  endpoint: () => Promise<Response>,
+): Promise<Response> {
+  const isRouted = c.get(routedCompositionKey as never) === composition;
+  const nested = getHandlerComposition(handler);
+  if (isRouted && nested?.middlewares.length) {
+    // Its middleware runs before a stored copy too.
+    c.set(routedCompositionKey as never, nested as never);
+    return executeComposedHandler(c, middlewares, endpoint);
+  }
+  return isRouted
+    ? executeStorableHandler(c, middlewares, endpoint)
+    : executeComposedHandler(c, middlewares, endpoint);
 }

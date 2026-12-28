@@ -2,6 +2,7 @@ import { STORED_PAGE_PATH, VoidHeader } from '@void/edge';
 import { readHeaderList } from '@void/isr/core';
 import type { StoredPageStep } from '@void/isr/core';
 import type { Context } from 'hono';
+import { replaceContextMethod } from '../../pages/context-method.ts';
 
 /** What a page's last step tells the store that may have a copy of the page. */
 export type PageToAnswer = Readonly<{
@@ -65,30 +66,27 @@ export async function answerFromPageStore(
     render: async () => {
       // A `new Response()` that ignores the context doesn't get this, nor any header of middleware.
       c.header(VoidHeader.PageOverrides.name, EVERY_HEADER);
-      const calls = recordHeaderCalls(c);
+      const changes = recordHeaderChanges(c);
       try {
+        const own = await render();
         // Hono merges the headers here, as it would after this step. They are complete before any
         // middleware continues after `next()`.
-        c.res = await render();
+        c.res = own;
+        changes.finish(own);
       } catch (error) {
         c.header(VoidHeader.PageOverrides.name, undefined);
         throw error;
       } finally {
-        calls.stop();
+        changes.stop();
       }
       rendered = c.res;
       const takesHeaders = rendered.headers.has(VoidHeader.PageOverrides.name);
       if (takesHeaders) {
         rendered.headers.delete(VoidHeader.PageOverrides.name);
       }
-      const copyHeaders = headersForCopy(
-        takesHeaders ? fromMiddleware : new Headers(),
-        rendered.headers,
-        calls.seen,
-      );
-      if (!takesHeaders) {
-        copyHeaders.set(VoidHeader.PageOverrides.name, EVERY_HEADER);
-      }
+      const copyHeaders = takesHeaders
+        ? headersForCopy(fromMiddleware, rendered.headers, changes.seen)
+        : new Headers([...rendered.headers, [VoidHeader.PageOverrides.name, EVERY_HEADER]]);
       if (path !== new URL(asked.url).pathname) {
         copyHeaders.set(VoidHeader.PagePath.name, path);
       }
@@ -108,97 +106,102 @@ export async function answerFromPageStore(
 /** In a copy: the page takes no header of middleware. */
 const EVERY_HEADER = '*';
 
-/** What a page did with a header through `c.header()`. */
-type PageHeaderCall = 'set' | 'append';
+type PageHeaderChange = 'set' | 'append';
 
 /**
- * Records the headers that a page sets, removes or appends to with `c.header()`. The result alone
- * doesn't show it when middleware set the same value for this visitor, or sets the header only for
- * others.
+ * Records what a page does with each header: it sets or removes one, or it appends to one. The rendered
+ * headers alone don't show it when middleware set the same value for this visitor, or sets the header
+ * only for others.
  */
-function recordHeaderCalls(c: Context) {
-  const seen = new Map<string, PageHeaderCall>();
-  const { header } = c;
-  const replace = (value: Context['header']) =>
-    Object.defineProperty(c, 'header', { value, configurable: true, writable: true });
-  replace((name, value, options) => {
-    const key = name.toLowerCase();
-    // Void names its own headers in `Vary` on every page, after what is there.
-    const appends = options?.append || (key === 'vary' && value !== undefined);
-    seen.set(key, appends && seen.get(key) !== 'set' ? 'append' : 'set');
-    header(name, value, options);
-  });
-  return { seen, stop: () => replace(header) };
+function recordHeaderChanges(c: Context) {
+  const seen = new Map<string, PageHeaderChange>();
+  /** Responses with the `Content-Type` of middleware. Any other gives its own, without `c.header()`. */
+  const untyped = new WeakSet<Response>();
+  const { header, body, newResponse } = c;
+  const noteType = <M extends Context['body'] | Context['newResponse']>(create: M): M => {
+    const call = create as (...args: Array<unknown>) => Response;
+    return ((data: unknown, init?: ResponseInit | number, headers?: HeadersInit) => {
+      const response = call(data, init, headers);
+      const own = [typeof init === 'object' ? init.headers : undefined, headers];
+      if (!own.some((given) => new Headers(given).has('content-type'))) {
+        untyped.add(response);
+      }
+      return response;
+    }) as M;
+  };
+  const restore = [
+    replaceContextMethod(c, 'header', (name, value, options) => {
+      const key = name.toLowerCase();
+      seen.set(key, options?.append && seen.get(key) !== 'set' ? 'append' : 'set');
+      header(name, value, options);
+    }),
+    replaceContextMethod(c, 'body', noteType(body)),
+    replaceContextMethod(c, 'newResponse', noteType(newResponse)),
+  ];
+  return {
+    seen,
+    finish: (response: Response) => {
+      if (!untyped.has(response)) {
+        seen.set('content-type', 'set');
+      }
+    },
+    stop: () => {
+      for (const undo of restore) {
+        undo();
+      }
+    },
+  };
 }
 
 /**
- * What a page did to each header of middleware, for its copy:
- * - It kept the header. The copy leaves it out, since middleware sets it again for the next visitor.
- * - It replaced or removed the header. The copy lists the name, so that a hit doesn't add it again.
- * - It added to the value. A part of it is for this visitor, so the page can't be stored.
- *
- * When middleware set nothing for this visitor, the copy lists what the page appended to, with a `+`.
- * A hit then adds it to the value that middleware has for the next visitor.
+ * The headers of a page's copy, with the list of what the page changed. The copy leaves out what the
+ * page kept from middleware, which sets it again for the next visitor. A page that put a value for this
+ * visitor into its own can't be stored.
  */
 function headersForCopy(
   fromMiddleware: Headers,
   rendered: Headers,
-  calls: ReadonlyMap<string, PageHeaderCall>,
+  changes: ReadonlyMap<string, PageHeaderChange>,
 ): Headers {
   const headers = new Headers(rendered);
-  const overrides: Array<string> = [];
+  const changed: Array<string> = [];
   let isForOneVisitor = false;
-  for (const name of new Set([...fromMiddleware.keys(), ...calls.keys(), 'cache-control'])) {
+  for (const name of new Set([...fromMiddleware.keys(), ...rendered.keys(), ...changes.keys()])) {
     const before = fromMiddleware.get(name);
     const after = rendered.get(name);
-    // A page has a `Content-Type` of its own.
-    if (name === 'content-type') {
+    if (before === after && !changes.has(name)) {
+      headers.delete(name);
       continue;
     }
-    if (before === after && !calls.has(name)) {
-      headers.delete(name);
-    } else if (name === 'cache-control' || after === null || before === after) {
-      // A copy never has the page's `Cache-Control`, so only its name shows that the page set one.
-      overrides.push(name);
-    } else if (before === null) {
-      overrides.push(calls.get(name) === 'append' ? `+${name}` : name);
-    } else {
-      overrides.push(name);
-      isForOneVisitor ||= `, ${after}, `.includes(`, ${before}, `);
-    }
+    changed.push(before === null && changes.get(name) === 'append' ? `+${name}` : name);
+    isForOneVisitor ||=
+      before !== null &&
+      after !== null &&
+      before !== after &&
+      `, ${after}, `.includes(`, ${before}, `);
   }
   if (isForOneVisitor) {
     headers.set('Cache-Control', 'private');
   }
-  if (overrides.length > 0) {
-    headers.set(VoidHeader.PageOverrides.name, overrides.join(', '));
-  }
+  headers.set(VoidHeader.PageOverrides.name, changed.join(', '));
   return headers;
 }
 
-/** Adds what middleware set to a stored copy, except where the page replaced or removed it. */
+/**
+ * Makes the changes of a stored page to the headers that middleware set for this visitor, as rendering
+ * it would. The store adds headers of its own, which aren't in the list and give way to middleware's.
+ */
 function withMiddlewareHeaders(copy: Response, fromMiddleware: Headers): Response {
-  const headers = new Headers(copy.headers);
-  const overrides = headers.get(VoidHeader.PageOverrides.name)?.split(', ') ?? [];
-  headers.delete(VoidHeader.PageOverrides.name);
-  headers.delete(VoidHeader.PagePath.name);
-  for (const [name, value] of fromMiddleware) {
-    if (overrides.includes(EVERY_HEADER) || overrides.includes(name)) {
-      continue;
-    }
-    const own = headers.get(name);
-    if (name === 'set-cookie') {
+  const changed = new Set(copy.headers.get(VoidHeader.PageOverrides.name)?.split(', '));
+  const isReplaced = (name: string) => changed.has(EVERY_HEADER) || changed.has(name);
+  const headers = new Headers([...fromMiddleware].filter(([name]) => !isReplaced(name)));
+  for (const [name, value] of copy.headers) {
+    if (changed.has(`+${name}`) || !headers.has(name)) {
       headers.append(name, value);
-    } else if (own !== null && (name === 'vary' || overrides.includes(`+${name}`))) {
-      headers.set(name, `${value}, ${own}`);
-    } else if (
-      own === null ||
-      // The store's own policy says no more than that a browser has to ask again.
-      (name === 'cache-control' && headers.has(VoidHeader.IsrCache.name))
-    ) {
-      headers.set(name, value);
     }
   }
+  headers.delete(VoidHeader.PageOverrides.name);
+  headers.delete(VoidHeader.PagePath.name);
   return new Response(copy.body, { status: copy.status, headers });
 }
 

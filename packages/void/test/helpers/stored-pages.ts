@@ -58,6 +58,7 @@ const headerEdits: Record<string, { header: string; code: string; stored?: false
   'cache-remove': { header: 'Cache-Control', code: "c.header('Cache-Control', undefined)" },
   'vary-keep': { header: 'Vary', code: '', stored: false },
   'vary-remove': { header: 'Vary', code: "c.header('Vary', undefined)" },
+  'vary-replace': { header: 'Vary', code: "c.header('Vary', 'X-VoidPages')" },
 };
 
 const editHeaders = `(c) => {
@@ -202,6 +203,39 @@ export const GET = defineHandler((c) => {
       60,
       "(c) => (c.header('Set-Cookie', 'locale=de; Path=/'), { id: crypto.randomUUID() })",
     ),
+    // Middleware gives each visitor another type, which a route can remove from bytes of its own.
+    'middleware/13.type.ts': `import { defineMiddleware } from 'void';
+export const paths = ['/bytes/**'];
+export default defineMiddleware(async (c, next) => {
+  c.header('Content-Type', c.req.header('X-Name') === 'bob' ? 'text/html; charset=utf-16' : 'text/html');
+  await next();
+});
+`,
+    'routes/bytes/[edit]/[id].ts': `import { defineHandler } from 'void';
+export const GET = defineHandler((c) => {
+  if (c.req.param('edit') === 'remove') c.header('Content-Type', undefined);
+  return c.body(new TextEncoder().encode('<main>render ' + crypto.randomUUID() + '</main>'));
+});
+`,
+    // Middleware of a route that calls another handler, and a handler inside another one.
+    'src/helper.ts': `import { defineHandler } from 'void';
+export const pass = async (c, next) => next();
+export const helper = defineHandler(pass, (c) => c.html('<main>helper</main>'));
+`,
+    'routes/helped/[id].ts': `import { defineHandler } from 'void';
+import { helper } from '../../src/helper.ts';
+const ask = async (c, next) => {
+  await helper(c);
+  await next();
+};
+export const GET = defineHandler(ask, (c) => c.html('<main>render ' + crypto.randomUUID() + '</main>'));
+`,
+    'routes/nested/[id].ts': `import { defineHandler } from 'void';
+import { pass } from '../../src/helper.ts';
+import { signedIn } from '../../src/signed-in.ts';
+const page = (c) => c.html('<main>render ' + crypto.randomUUID() + '</main>');
+export const GET = defineHandler(pass, defineHandler(signedIn, page));
+`,
     'routes/locale/[id].ts': `import { defineHandler } from 'void';
 export const GET = defineHandler((c) => {
   c.header('Set-Cookie', 'locale=de; Path=/');
@@ -240,6 +274,9 @@ export const GET = defineHandler(signedIn, (c) => c.html('<main>render ' + crypt
     revalidate: {
       '/stamp/*': 60,
       '/route-edits/*': 60,
+      '/bytes/*': 60,
+      '/helped/*': 60,
+      '/nested/*': 60,
       '/language': 60,
       '/greeted/*': 60,
       '/members/*': 60,
@@ -441,7 +478,22 @@ export function checkStoredPages(findServer: () => FileRoutingServer): void {
     expect(renders[2].headers.get('Cache-Control')).toBe('private');
   });
 
-  it.each(['/gate/a', '/own/a', '/stamp/a'])(
+  it.each(['keep', 'remove'])('has the Content-Type of a rendered response: %s', async (edit) => {
+    const path = `/bytes/${edit}/a`;
+    for (const name of ['ada', 'ada', 'ada', 'bob', undefined]) {
+      const live = await get(path, name, { headers: { Cookie: 'a=b' } });
+      const answer = await get(path, name);
+      expect(answer.headers.get('Content-Type'), name).toBe(live.headers.get('Content-Type'));
+    }
+  });
+
+  it('stores the response of the route, not of a handler that its middleware calls', async () => {
+    const stored = await storedAnswer('/helped/a');
+    expect(stored.render).toBeDefined();
+    expect((await get('/helped/a')).body).toBe(stored.body);
+  });
+
+  it.each(['/gate/a', '/own/a', '/stamp/a', '/nested/a'])(
     'asks the check of %s before it sends the stored page',
     async (path) => {
       const stored = await storedAnswer(path, 'ada');
