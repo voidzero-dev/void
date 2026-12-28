@@ -705,7 +705,7 @@ describe('a domain that an administrator assigned to a project', () => {
       hostname: HOSTNAME,
       cf_hostname_id: 'zone-of-the-domain',
       status: 'active',
-      zone_setup: { step: 'https', error: null, activatedAt: null, oldSubdomainsServed: false },
+      zone_setup: { step: 'https', error: null, activatedAt: null },
     });
 
   it("gets no route in the platform's zone from the hourly job", async () => {
