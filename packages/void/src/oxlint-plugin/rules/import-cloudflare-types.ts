@@ -1,9 +1,11 @@
 import { readFileSync } from 'node:fs';
 import type { Context, ESTree, Rule } from 'vite-plus/lint/plugins';
 import { addTypeImport } from './add-type-import.ts';
-import { isGlobalInPackage, isModule, readOtherBlocks } from './app-types.ts';
+import { findInPackage, isModule, readOtherParts } from './app-types.ts';
 
 const SOURCE = 'void/cloudflare';
+/** With one of these, a new import can turn an expected error into an unused comment. */
+const CHECK_COMMENT = /@(?:ts|vue)-(?:expect-error|ignore|nocheck|check)/;
 
 /** What the scope manager adds to a reference in TypeScript code. */
 type TypeReference = { identifier: ESTree.IdentifierReference; isTypeReference?: boolean };
@@ -14,7 +16,7 @@ type TypeReference = { identifier: ESTree.IdentifierReference; isTypeReference?:
  */
 type CloudflareTypeNames = Record<'distinct' | 'ambiguous', ReadonlySet<string>>;
 
-type MissingType = { name: string; node: ESTree.Node };
+type MissingType = { name: string; node: ESTree.Node; isDistinct: boolean };
 
 function listNames(types: Array<MissingType>): string {
   return types.map(({ name }) => name).join(', ');
@@ -41,43 +43,49 @@ export const importCloudflareTypesRule: Rule = {
   meta: { type: 'problem', fixable: 'code', hasSuggestions: true },
   create(context: Context) {
     return {
-      'Program:exit'(program: ESTree.Program) {
+      'Program:exit'() {
         const { sourceCode, filename } = context;
         const { globalScope } = sourceCode.scopeManager;
         const typeNames = readCloudflareTypeNames();
         const declared = globalScope?.childScopes.find(({ type }) => type === 'module')?.set;
-        const missing = new Map<string, ESTree.Node>();
+        const used = new Map<string, ESTree.Node>();
         for (const { identifier, isTypeReference } of (globalScope?.through ??
           []) as Array<TypeReference>) {
           const { name } = identifier;
           if (
             isTypeReference &&
-            !missing.has(name) &&
+            !used.has(name) &&
             (typeNames.distinct.has(name) || typeNames.ambiguous.has(name)) &&
-            !declared?.has(name) &&
-            !isGlobalInPackage(filename, name)
+            !declared?.has(name)
           ) {
-            missing.set(name, identifier);
+            used.set(name, identifier);
           }
         }
-        if (missing.size === 0) {
+        if (used.size === 0) {
           return;
         }
-        const otherBlocks = readOtherBlocks(filename, sourceCode.text);
-        for (const name of missing.keys()) {
-          // The other block can import the type for this one too.
-          if (otherBlocks && new RegExp(String.raw`\b${name}\b`).test(otherBlocks)) {
-            missing.delete(name);
+        const other = readOtherParts(filename, sourceCode.text);
+        const found: Array<MissingType> = [];
+        for (const [name, node] of used) {
+          // Another part of the component can import or declare the type for this one.
+          if (other && new RegExp(String.raw`\b${name}\b`).test(other.text)) {
+            continue;
+          }
+          const own = findInPackage(filename, name);
+          if (own !== 'global') {
+            found.push({
+              name,
+              node,
+              isDistinct: typeNames.distinct.has(name) && own === undefined,
+            });
           }
         }
-        const found = [...missing]
-          .map(([name, node]) => ({ name, node }))
-          .sort((a, b) => a.name.localeCompare(b.name, 'en'));
+        found.sort((a, b) => a.name.localeCompare(b.name, 'en'));
         const [first, ...others] = found;
         if (!first) {
           return;
         }
-        if (!/\.(?:vue|svelte|astro)$/.test(filename) && !isModule(program)) {
+        if (!isModule(filename, sourceCode.text)) {
           const also = others.length > 0 ? `, and the same for ${listNames(others)}` : '';
           context.report({
             node: first.node,
@@ -85,8 +93,10 @@ export const importCloudflareTypesRule: Rule = {
           });
           return;
         }
-        for (const kind of ['distinct', 'ambiguous'] as const) {
-          const types = found.filter(({ name }) => typeNames[kind].has(name));
+        const canFix =
+          !other?.hasScript && !CHECK_COMMENT.test(sourceCode.text + (other?.text ?? ''));
+        for (const isDistinct of [true, false]) {
+          const types = found.filter((type) => type.isDistinct === isDistinct);
           if (!types[0]) {
             continue;
           }
@@ -96,14 +106,14 @@ export const importCloudflareTypesRule: Rule = {
             SOURCE,
             types.map(({ name }) => name),
           );
-          const isAutomatic = kind === 'distinct' && certain && otherBlocks === undefined;
           context.report({
             node: types[0].node,
-            message:
-              kind === 'distinct'
-                ? `${message}.`
-                : `${message}, or from your own code if you mean your app's type.`,
-            ...(isAutomatic ? { fix } : { suggest: [{ desc: `${message}.`, fix }] }),
+            message: isDistinct
+              ? `${message}.`
+              : `${message}, or from your own code if you mean your app's type.`,
+            ...(isDistinct && certain && canFix
+              ? { fix }
+              : { suggest: [{ desc: `${message}.`, fix }] }),
           });
         }
       },
