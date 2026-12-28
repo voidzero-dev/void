@@ -70,6 +70,16 @@ it("says what Cloudflare needs when it doesn't become active", async () => {
     ensureFallbackOrigin(rejected.api, ENV, { waitMs: 0, pollMs: 0 }),
   ).rejects.toMatchObject({ status: 409, message: expect.stringContaining(error) });
 
+  // The reason can come later than the answer to the change.
+  const later = zone(
+    null,
+    { origin: ORIGIN, status: 'initializing' },
+    { origin: ORIGIN, status: 'initializing', errors: [error] },
+  );
+  await expect(
+    ensureFallbackOrigin(later.api, ENV, { waitMs: 50, pollMs: 1 }),
+  ).rejects.toMatchObject({ status: 409, message: expect.stringContaining(error) });
+
   const slow = zone(null, { origin: ORIGIN, status: 'pending_deployment' });
   await expect(ensureFallbackOrigin(slow.api, ENV, { waitMs: 0, pollMs: 0 })).rejects.toMatchObject(
     { status: 409, message: expect.stringContaining('Try again') },

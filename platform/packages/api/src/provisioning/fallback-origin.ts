@@ -1,5 +1,6 @@
 import { apiPath, CloudflareApiError } from '@void/deploy-cloudflare/api';
 import type { CloudflareApi } from '@void/deploy-cloudflare/api';
+import { deadline, sleep } from '@void/deploy-core/async';
 import { readPlatformZone } from '@void/platform';
 import { SITE_DOMAIN } from '../constants.ts';
 import type { ApiEnv } from '../env.ts';
@@ -72,7 +73,6 @@ export async function ensureFallbackOrigin(
       'invalid_state',
     );
   }
-  const deadline = Date.now() + waitMs;
   if (!current) {
     current = toFallbackOrigin(
       await api.request<FallbackOriginResult>('PUT', fallbackOriginPath(env), {
@@ -80,19 +80,20 @@ export async function ensureFallbackOrigin(
       }),
     );
   }
+  using waiting = deadline(waitMs, { reason: () => notActiveError(target, current) });
   while (current?.status !== 'active') {
-    if (Date.now() >= deadline) {
-      throw new OperatorError(
-        409,
-        current && current.errors.length > 0
-          ? `Cloudflare can't use ${target} as the fallback origin yet: ${current.errors.join(' ')} Custom domains are still off.`
-          : `Cloudflare is still setting up ${target} as the fallback origin. Custom domains are still off. Try again in a minute.`,
-        'invalid_state',
-      );
-    }
-    await new Promise((resolve) => {
-      setTimeout(resolve, pollMs);
-    });
+    await sleep(pollMs, waiting);
     current = await readFallbackOrigin(api, env);
   }
+}
+
+/** Says what Cloudflare last answered about the fallback origin. */
+function notActiveError(target: string, current: FallbackOrigin | null): OperatorError {
+  return new OperatorError(
+    409,
+    current && current.errors.length > 0
+      ? `Cloudflare can't use ${target} as the fallback origin yet: ${current.errors.join(' ')} Custom domains are still off.`
+      : `Cloudflare is still setting up ${target} as the fallback origin. Custom domains are still off. Try again in a minute.`,
+    'invalid_state',
+  );
 }
