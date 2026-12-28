@@ -495,6 +495,32 @@ it('sets a missing fallback origin when custom domains are already on', async ()
   expect(pageErrors).toEqual([]);
 }, 30_000);
 
+it.each([
+  ['without a dedicated zone', { dedicated: false }, false, 1],
+  ['when the zone setting doesn’t say', {}, false, 1],
+  ['with a dedicated zone', { dedicated: true }, false, 0],
+  ['once custom domains are on', { dedicated: false }, true, 0],
+])(
+  'says to update the CLI in the last step: %s',
+  async (_name, zone, customDomains, count) => {
+    env = { ...env, PLATFORM_ZONE: JSON.stringify({ name: 'example.app', ...zone }) };
+    await installed({ customDomains });
+    answerCloudflare = readyZone(() =>
+      cfSuccess({ origin: 'cname.example.app', status: 'active' }),
+    );
+    await page.goto(`${ORIGIN}/admin/features/custom-domains`);
+    await lastStep().getByText('as the fallback origin, waits until').waitFor();
+    const paragraphs = await lastStep().getByRole('paragraph').allTextContents();
+    const line =
+      'First update the Void CLI of everyone who manages this platform, and of every CI job that does. In older versions, void platform upgrade, repair, enable and rollback fail once custom domains are on.';
+    expect(paragraphs.filter((text) => text === line)).toHaveLength(count);
+    // It comes before what the switch does.
+    expect(paragraphs[count]).toContain('as the fallback origin, waits until');
+    expect(pageErrors).toEqual([]);
+  },
+  30_000,
+);
+
 it('doesn’t turn custom domains on again from a page that still shows them as on', async () => {
   await installed({ customDomains: true });
   let wasSet = false;

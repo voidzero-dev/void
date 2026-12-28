@@ -297,6 +297,14 @@ export function CustomDomainsSetupPage({ path, platformName, username }: AdminPa
                 </span>
               }
             >
+              {!feature.on && setup.customDomainRoutes && (
+                <p>
+                  First update the Void CLI of everyone who manages this platform, and of every CI
+                  job that does. In older versions, <code>void platform upgrade</code>,{' '}
+                  <code>repair</code>, <code>enable</code> and <code>rollback</code> fail once
+                  custom domains are on.
+                </p>
+              )}
               <p>
                 Void sets <code>{target}</code> as the fallback origin, waits until Cloudflare says
                 it’s active, then turns the feature on. If the zone already has another fallback

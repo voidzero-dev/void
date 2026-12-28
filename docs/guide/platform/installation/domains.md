@@ -83,7 +83,7 @@ A platform administrator does these steps once, in this order. `example.app` sta
    void platform feature custom-domains on
    ```
 
-You can also do steps 1, 2, 3 and 5 in the admin dashboard, under **Platform → Features → Custom domains**. The page shows which ones are done, and links to the Cloudflare page for each one that isn't. It doesn't mention step 4.
+You can also follow these steps in the admin dashboard, under **Platform → Features → Custom domains**. The page shows which of steps 1, 2, 3 and 5 are done, and links to the Cloudflare page for each of the first three that isn't. On a platform installed without `--dedicated-zone`, its last step also says to update the CLI first. Void can't check that.
 
 To turn on custom domains during installation, pass `--custom-domains` to `void platform install`. Its link for creating the runtime token includes both permissions. Installing doesn't set the fallback origin. Before anyone adds a domain, do steps 2 and 3, then run `void platform feature custom-domains on`.
 
