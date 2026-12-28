@@ -1,3 +1,4 @@
+import { resolvePathTtl } from '@void/isr/core';
 import type { VoidConfig } from './config.ts';
 import type { PageDefinition, PageScanResult } from './pages/types.ts';
 
@@ -82,6 +83,18 @@ function resolvePageBuildTtl(
     return revalidateConfig > 0 ? revalidateConfig : 0;
   }
   return undefined;
+}
+
+/**
+ * Whether the edge cache keeps a page's HTML. A path in the `routing.revalidate` map that covers
+ * only some URLs of a page with parameters doesn't count.
+ */
+export function isEdgeCachedPage(page: PageDefinition, routing: VoidConfig['routing']): boolean {
+  if (routing?.isr === false) {
+    return false;
+  }
+  const revalidate = routing?.revalidate;
+  return (resolvePageBuildTtl(page, revalidate) ?? resolvePathTtl(revalidate, page.pattern)) > 0;
 }
 
 /**

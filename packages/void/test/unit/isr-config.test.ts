@@ -1,7 +1,12 @@
 import { resolvePathTtl } from '@void/isr/runtime';
 import { describe, expect, it } from 'vite-plus/test';
 import type { VoidConfig } from '../../src/config.ts';
-import { collectPages, collectRevalidate, hasRevalidate } from '../../src/isr-config.ts';
+import {
+  collectPages,
+  collectRevalidate,
+  hasRevalidate,
+  isEdgeCachedPage,
+} from '../../src/isr-config.ts';
 import { makePage, makeScan } from '../helpers/page-scan.ts';
 
 describe('hasRevalidate', () => {
@@ -27,6 +32,20 @@ describe('hasRevalidate', () => {
 function configWith(revalidate: number | Record<string, number> | undefined): VoidConfig {
   return revalidate === undefined ? {} : { routing: { revalidate } };
 }
+
+describe('isEdgeCachedPage', () => {
+  it.each([
+    ['a page with its own cache time', makePage('/a', 60), undefined, true],
+    ['a page without one', makePage('/a'), undefined, false],
+    ['a page under a number', makePage('/a'), { revalidate: 60 }, true],
+    ['a page that opts out', makePage('/a', 0), { revalidate: 60 }, false],
+    ['a page a path covers', makePage('/blog/:slug'), { revalidate: { '/blog/*': 60 } }, true],
+    ['a page no path covers', makePage('/a'), { revalidate: { '/blog/*': 60 } }, false],
+    ['an app without ISR', makePage('/a', 60), { isr: false }, false],
+  ])('%s', (_name, page, routing, cached) => {
+    expect(isEdgeCachedPage(page, routing)).toBe(cached);
+  });
+});
 
 describe('collectRevalidate', () => {
   it('disables every page policy when routing.isr is false', () => {

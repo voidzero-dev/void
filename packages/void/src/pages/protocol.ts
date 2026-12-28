@@ -120,6 +120,8 @@ type BoundaryHeadHandler = (c: CloudContext, props: { error: PageError }) => Hea
 type PageRequestContext = Context | CloudContext;
 type PageRenderOptions = {
   renderMode?: PageRenderMode | undefined;
+  /** Whether the edge cache keeps the page's HTML and sends it to every visitor. */
+  edgeCached?: boolean | undefined;
   /** Dev server build: rejected deferred props keep their raw error message. */
   dev?: boolean | undefined;
   /**
@@ -155,8 +157,8 @@ type AssetTags = {
   /**
    * Stylesheet tags for the lazy components the render has loaded so far, once they finish
    * loading and rendering, leaving out what `css` and earlier calls include. A renderer adds them
-   * to the head after it renders. One whose render can fail partway passes `stopped`, which
-   * resolves on failure and ends the wait.
+   * to the head after it renders. One that sends the head before it finishes rendering passes
+   * `stopped`, which resolves once the render is done and ends the wait.
    */
   renderedCss?: ((stopped?: Promise<unknown>) => Promise<string>) | undefined;
 };
@@ -403,12 +405,13 @@ async function renderPageHtml(
   renderMode: PageRenderMode,
   renderFn: RenderPageWithMetadata,
   getAssetTags: GetAssetTags,
+  edgeCached?: boolean,
 ): Promise<{ html: PageRenderResult; assetTags: AssetTags }> {
   const nonce = requestNonce(c);
   if (nonce) {
     setPageNonce(nonce);
   }
-  const readRenderModules = recordPageRenderModules();
+  const readRenderModules = recordPageRenderModules(edgeCached);
   const assetTags = prepareAssetTags(
     await getAssetTags(c.req.raw, c.env, componentId, nonce),
     nonce,
@@ -1231,6 +1234,7 @@ async function runPageGet(
           renderMode,
           renderFn,
           getAssetTags,
+          options?.edgeCached,
         );
 
         if (!hasDeferred) {
