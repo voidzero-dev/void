@@ -66,14 +66,13 @@ export async function runProjectTokenCommand(root: string, args: TokenArgs): Pro
   }
   const { client, projectId, slug } = await resolveTarget(root, args);
   if (args.action === 'create') {
-    if (args.secrets) {
-      await client.requireSecretsTokenSupport();
-    }
-    const result = await client.createProjectToken(projectId, {
+    const input = {
       ...(args.name ? { name: args.name } : {}),
-      ...(args.secrets ? { scopes: ['secrets'] } : {}),
       ...(args.expiresInDays ? { expiresInDays: args.expiresInDays } : {}),
-    });
+    };
+    const result = args.secrets
+      ? await client.createSecretsToken({ projectId, slug }, input)
+      : await client.createProjectToken(projectId, input);
     printIssued(args, result, client.apiUrl, slug);
   } else if (args.action === 'renew') {
     printIssued(

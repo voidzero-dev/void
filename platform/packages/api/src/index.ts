@@ -601,8 +601,6 @@ const app = new Hono<ApiEnv>()
       rateLimits: true,
       // Manifest v19.
       appCallSockets: true,
-      // `scopes: ['secrets']` creates a project token that can only set secrets.
-      secretsTokens: true,
       // flagship, images, artifacts and workersAi: one field per PLATFORM_FEATURES deployCapability.
       ...deployCapabilities(context.env),
       migrationProtocolVersion: 2,

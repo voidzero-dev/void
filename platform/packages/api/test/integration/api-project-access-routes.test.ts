@@ -235,6 +235,7 @@ describe('project route membership capabilities', () => {
       for (const [method, suffix] of [
         ['GET', '/tokens'],
         ['POST', '/tokens'],
+        ['POST', '/tokens/secrets'],
         ['POST', '/tokens/existing-credential/renew'],
         ['DELETE', '/tokens/existing-credential'],
       ]) {

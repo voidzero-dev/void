@@ -486,6 +486,9 @@ type ProjectInvitationDelivery = {
   status: 'sent' | 'not_configured' | 'rate_limited' | 'failed';
 };
 
+/** Tells the platform that this CLI shows what each project token can do. */
+const KNOWN_TOKEN_SCOPES = 'scopes=deploy,secrets';
+
 export type ProjectDeployCredentialResponse = {
   id: string;
   name: string;
@@ -520,7 +523,6 @@ export type PlatformCapability =
   | 'rateLimits'
   | 'sandboxImages'
   | 'sandboxSizes'
-  | 'secretsTokens'
   | 'workersAi'
   | 'd1ReadReplication'
   | 'flagship'
@@ -1134,14 +1136,6 @@ export class PlatformClient {
     }
   }
 
-  /** Older platforms ignore the requested scope and would create a token that deploys. */
-  async requireSecretsTokenSupport(): Promise<void> {
-    await this.requireCapability(
-      'secretsTokens',
-      'project: This Void platform cannot create a token that only sets secrets, so no token was created. Ask its administrator to upgrade with `void platform upgrade`.',
-    );
-  }
-
   async requireFlagsSupport(): Promise<void> {
     await this.requireCapability(
       'flagship',
@@ -1337,7 +1331,7 @@ export class PlatformClient {
 
   async listProjectTokens(projectId: string): Promise<Array<ProjectDeployCredentialResponse>> {
     return this.json(
-      `${this.baseUrl}/projects/${projectId}/tokens`,
+      `${this.baseUrl}/projects/${projectId}/tokens?${KNOWN_TOKEN_SCOPES}`,
       'Failed to list project tokens',
       {
         permission: 'owner',
@@ -1637,7 +1631,7 @@ export class PlatformClient {
 
   async createProjectToken(
     projectId: string,
-    input: { name?: string; scopes?: ReadonlyArray<'secrets'>; expiresInDays?: number },
+    input: { name?: string; expiresInDays?: number },
   ): Promise<IssuedProjectDeployCredentialResponse> {
     return this.json(
       `${this.baseUrl}/projects/${projectId}/tokens`,
@@ -1647,6 +1641,51 @@ export class PlatformClient {
         body: input,
         permission: 'owner',
       },
+    );
+  }
+
+  /** Older platforms don't have this route. On the one above they would create a deploy token. */
+  async createSecretsToken(
+    { projectId, slug }: Readonly<{ projectId: string; slug: string }>,
+    input: { name?: string; expiresInDays?: number },
+  ): Promise<IssuedProjectDeployCredentialResponse> {
+    let issued: IssuedProjectDeployCredentialResponse;
+    try {
+      issued = await this.json(
+        `${this.baseUrl}/projects/${projectId}/tokens/secrets`,
+        'Failed to create project token',
+        { method: 'POST', body: input, permission: 'owner' },
+      );
+    } catch (error) {
+      if (
+        error instanceof PlatformApiError &&
+        error.status === 404 &&
+        error.code !== 'project_not_found'
+      ) {
+        throw new Error(
+          nameInstallationToUpgrade(
+            'project: This Void platform cannot create a token that only sets secrets, so no token was created. Ask its administrator to upgrade with `void platform upgrade`.',
+            await this.platformProbe(),
+          ),
+          { cause: error },
+        );
+      }
+      throw error;
+    }
+    if (issued.scopes?.length === 1 && issued.scopes[0] === 'secrets') {
+      return issued;
+    }
+    const wrongToken = 'project: The platform created a token that can do more than set secrets.';
+    try {
+      await this.revokeProjectToken(projectId, issued.id);
+    } catch (error) {
+      throw new Error(
+        `${wrongToken} Void could not revoke it. Revoke it now with \`void project token revoke ${issued.id} --project ${slug}\`.`,
+        { cause: error },
+      );
+    }
+    throw new Error(
+      `${wrongToken} Void revoked it. Ask the platform's administrator to upgrade with \`void platform upgrade\`, then run the command again.`,
     );
   }
 
@@ -1690,7 +1729,7 @@ export class PlatformClient {
     expiresInDays?: number,
   ): Promise<IssuedProjectDeployCredentialResponse> {
     return this.json(
-      `${this.baseUrl}/projects/${projectId}/tokens/${encodeURIComponent(credentialId)}/renew`,
+      `${this.baseUrl}/projects/${projectId}/tokens/${encodeURIComponent(credentialId)}/renew?${KNOWN_TOKEN_SCOPES}`,
       'Failed to renew project token',
       { method: 'POST', body: expiresInDays ? { expiresInDays } : {}, permission: 'owner' },
     );

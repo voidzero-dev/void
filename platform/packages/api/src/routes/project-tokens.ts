@@ -26,14 +26,12 @@ function parseExpiryDays(value: unknown): number {
   return Number(days);
 }
 
-/** A token can deploy or set secrets, never both. CLIs before `--secrets` send no `scopes`. */
-function parseTokenKind(scopes: unknown): ProjectTokenKind {
-  const scope: unknown =
-    scopes === undefined ? 'deploy' : Array.isArray(scopes) && scopes.length === 1 && scopes[0];
-  if (scope !== 'deploy' && scope !== 'secrets') {
-    throw new Error('scopes must be ["deploy"] or ["secrets"]');
-  }
-  return scope === 'secrets' ? 'secrets' : 'ci';
+/**
+ * Whether the caller knows that a token can do something else than deploy, which it says with
+ * `?scopes=deploy,secrets`. Older CLIs call every token they list or renew a deploy token.
+ */
+function knowsSecretsTokens(context: Context<ApiEnv>): boolean {
+  return context.req.query('scopes')?.split(',').includes('secrets') ?? false;
 }
 
 const DEFAULT_TOKEN_NAMES: Readonly<Record<ProjectTokenKind, string>> = {
@@ -102,7 +100,7 @@ function credentialNotFound(context: Context<ApiEnv>) {
   );
 }
 
-/** `parseTokenKind`, `parseName` and `parseExpiryDays` throw an Error whose message says what to fix. */
+/** `parseName` and `parseExpiryDays` throw an Error whose message says what to fix. */
 function invalidTokenRequest(context: Context<ApiEnv>, error: unknown) {
   return apiError(
     context,
@@ -138,7 +136,10 @@ app.get('/:projectId/tokens', async (context) => {
     .where(
       and(
         eq(projectCredentials.project_id, project.id),
-        inArray(projectCredentials.kind, PROJECT_TOKEN_KINDS),
+        inArray(
+          projectCredentials.kind,
+          knowsSecretsTokens(context) ? PROJECT_TOKEN_KINDS : ['ci'],
+        ),
       ),
     )
     .orderBy(desc(projectCredentials.created_at))
@@ -146,15 +147,25 @@ app.get('/:projectId/tokens', async (context) => {
   return context.json(rows.map(publicCredential));
 });
 
-app.post('/:projectId/tokens', async (context) => {
-  const projectId = context.req.param('projectId');
-  type ProjectTokenInput = { name?: unknown; scopes?: unknown; expiresInDays?: unknown };
+app.post('/:projectId/tokens', (context) =>
+  createProjectToken(context, context.req.param('projectId'), 'ci'),
+);
+
+// A route of its own, because older platforms would create a deploy token on the one above.
+app.post('/:projectId/tokens/secrets', (context) =>
+  createProjectToken(context, context.req.param('projectId'), 'secrets'),
+);
+
+async function createProjectToken(
+  context: Context<ApiEnv>,
+  projectId: string,
+  kind: ProjectTokenKind,
+) {
+  type ProjectTokenInput = { name?: unknown; expiresInDays?: unknown };
   const body = await context.req.json<ProjectTokenInput>().catch<ProjectTokenInput>(() => ({}));
-  let kind: ProjectTokenKind;
   let name: string;
   let days: number;
   try {
-    kind = parseTokenKind(body.scopes);
     name = parseName(body.name, kind);
     days = parseExpiryDays(body.expiresInDays);
   } catch (error) {
@@ -190,7 +201,7 @@ app.post('/:projectId/tokens', async (context) => {
     return projectNotFound(context);
   }
   return context.json({ ...publicCredential(row), token }, 201);
-});
+}
 
 app.post('/:projectId/tokens/:credentialId/renew', async (context) => {
   const projectId = context.req.param('projectId');
@@ -232,6 +243,9 @@ app.post('/:projectId/tokens/:credentialId/renew', async (context) => {
     if (!current) {
       return null;
     }
+    if (current.kind === 'secrets' && !knowsSecretsTokens(context)) {
+      return 'cli-outdated' as const;
+    }
     await transaction
       .update(projectCredentials)
       .set({ revoked_at: new Date().toISOString() })
@@ -255,6 +269,14 @@ app.post('/:projectId/tokens/:credentialId/renew', async (context) => {
   }
   if (result === 'project-deleting') {
     return projectDeleting(context, 409, 'Wait for deletion to finish and select another project.');
+  }
+  if (result === 'cli-outdated') {
+    return apiError(
+      context,
+      426,
+      'cli_outdated',
+      'This version of the void CLI cannot renew a token that sets secrets. The token still works. Update the `void` package, then run the command again.',
+    );
   }
   if (!result) {
     return credentialNotFound(context);
