@@ -13,8 +13,6 @@ export default defineConfig({
       'src/database-provider.ts',
       'src/edge.ts',
       'src/oxlint-plugin/index.ts',
-      // The lint plugin loads it only for an app that sets `sourceDir`.
-      'src/project-paths.ts',
       'src/runtime/handler/index.ts',
       'src/runtime/handler/response.ts',
       'src/runtime/app-call/apps.ts',

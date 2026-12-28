@@ -19,8 +19,8 @@ const BUILT_SCRIPT = /(?:^|[/\\])dist[/\\].*\.[cm]?jsx?$/;
 /** By path. An editor keeps the plugin running, so a file is read again after a change. */
 const sourceFiles = new Map<string, SourceFile>();
 
-/** Loaded only for an app that uses the name of a Cloudflare type without an import. */
-function parse(path: string, source: string): ReturnType<Module['parseSync']> {
+/** Loads Vite, so a rule only calls it for a file that it could report. */
+export function parse(path: string, source: string): ReturnType<Module['parseSync']> {
   const { parseSync } = createRequire(import.meta.url)('vite') as Module;
   return parseSync(path, source);
 }
@@ -39,7 +39,7 @@ export function isModule(
   );
 }
 
-function findPackageRoot(directory: string): string | undefined {
+export function findPackageRoot(directory: string): string | undefined {
   if (existsSync(join(directory, 'package.json'))) {
     return directory;
   }

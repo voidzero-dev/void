@@ -1,5 +1,10 @@
-import type { Rule } from 'vite-plus/lint/plugins';
-import { visitImports } from './import-source.ts';
+import type { ESTree, Rule } from 'vite-plus/lint/plugins';
+
+type ImportNode =
+  | ESTree.ImportDeclaration
+  | ESTree.ExportNamedDeclaration
+  | ESTree.ExportAllDeclaration
+  | ESTree.ImportExpression;
 
 const ADAPTER = 'your adapter, such as @void/react';
 
@@ -30,14 +35,21 @@ export const noInternalsRule: Rule = {
     if (/[/\\]\.void[/\\]/.test(context.filename)) {
       return {};
     }
-    return visitImports(context, (_context, { node, specifier }) => {
-      if (INTERNAL_ENTRIES.has(specifier) || specifier.startsWith('void/_')) {
+    const visit = ({ source }: ImportNode) => {
+      const specifier = source?.type === 'Literal' ? String(source.value) : '';
+      if (source && (INTERNAL_ENTRIES.has(specifier) || specifier.startsWith('void/_'))) {
         const instead = INTERNAL_ENTRIES.get(specifier);
         context.report({
-          node,
+          node: source,
           message: `'${specifier}' is internal to Void, and an upgrade can change it without notice.${instead ? ` Import from ${instead} instead.` : ''}`,
         });
       }
-    });
+    };
+    return {
+      ImportDeclaration: visit,
+      ExportNamedDeclaration: visit,
+      ExportAllDeclaration: visit,
+      ImportExpression: visit,
+    };
   },
 };

@@ -1,114 +1,146 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import { parse as parseJson } from 'jsonc-parser';
 import { basename, dirname, join, toSlash } from 'pathslash';
-import type { Rule } from 'vite-plus/lint/plugins';
+import type { Context, ESTree, Rule } from 'vite-plus/lint/plugins';
 import { CLIENT_STUBS } from '../../client-stubs.ts';
-import { visitImports } from './import-source.ts';
+import { asAstProgram, isIdentifier } from '../../shared/ast.ts';
+import type { AstNode } from '../../shared/ast.ts';
+import { staticLiteral, unwrapStaticExpression } from '../../shared/static-exports.ts';
+import { findPackageRoot, parse, readOtherParts } from './app-types.ts';
+import { TEST_FILE } from './test-file.ts';
 
-const pagesFolders = new Map<string, string | undefined>();
+/** What the scope manager adds to a reference in TypeScript code. */
+type TypeReference = { identifier: ESTree.Node; isTypeReference?: boolean };
 
-/** The folder with the app's pages, or nothing if that isn't certain. */
-function readPagesFolder(root: string): string | undefined {
-  const isConfigured = ['void.config.ts', 'void.json']
-    .map((name) => join(root, name))
-    .some((file) => existsSync(file) && readFileSync(file, 'utf8').includes('sourceDir'));
-  if (!isConfigured) {
-    return join(root, 'pages');
+/** Code for the server only can use the entry, and the build removes it from the browser's copy. */
+const SERVER_CHECK =
+  /\b(?:SSR|BROWSER|isServer|onServerPrefetch|window|document|navigator|process)\b/;
+/** The placeholders of these work in the browser, so that a page can check for the error. */
+const BROWSER_ERRORS = new Set(['SandboxLimitError', 'SandboxUnavailableError']);
+
+/** The folder that `sourceDir` sets, or nothing if only running the config can tell. */
+function readSourceFolder(root: string): string | undefined {
+  const legacyConfig = join(root, 'void.json');
+  if (existsSync(legacyConfig)) {
+    const { sourceDir = '' } = parseJson(readFileSync(legacyConfig, 'utf8')) as {
+      sourceDir?: string;
+    };
+    return sourceDir;
   }
-  // Loaded only here, because it runs the config.
-  const { resolvePagesDir } = createRequire(import.meta.url)(
-    '#self/project-paths',
-  ) as typeof import('../../project-paths.ts');
-  try {
-    return resolvePagesDir(root);
-  } catch {
+  const config = join(root, 'void.config.ts');
+  if (!existsSync(config)) {
+    return '';
+  }
+  const { body } = asAstProgram(parse(config, readFileSync(config, 'utf8')).program);
+  const exported = body?.find(({ type }) => type === 'ExportDefaultDeclaration');
+  let value = unwrapStaticExpression(exported?.declaration as AstNode | undefined);
+  if (value?.type === 'CallExpression') {
+    value = unwrapStaticExpression((value.arguments as Array<AstNode>)[0]);
+  }
+  if (value?.type !== 'ObjectExpression') {
     return undefined;
   }
-}
-
-/** The pages of the app around `directory`. Another framework's pages/ has its own rules. */
-function findPagesFolder(directory: string): string | undefined {
-  if (!pagesFolders.has(directory)) {
-    const manifest = join(directory, 'package.json');
-    const parent = dirname(directory);
-    let folder: string | undefined;
-    if (existsSync(manifest)) {
-      const { dependencies, devDependencies } = JSON.parse(
-        readFileSync(manifest, 'utf8'),
-      ) as Record<'dependencies' | 'devDependencies', Record<string, string> | undefined>;
-      const usesPages = Object.keys({ ...dependencies, ...devDependencies }).some((name) =>
-        /^@void\/(?:react|vue|svelte|solid)$/.test(name),
-      );
-      folder = usesPages ? readPagesFolder(directory) : undefined;
-    } else if (parent !== directory) {
-      folder = findPagesFolder(parent);
+  let folder: ReturnType<typeof staticLiteral> = '';
+  for (const property of value.properties as Array<AstNode>) {
+    if (property.type !== 'Property' || property.computed) {
+      return undefined;
     }
-    pagesFolders.set(directory, folder);
+    const key = property.key as AstNode;
+    if ((isIdentifier(key) ? key.name : staticLiteral(key)) === 'sourceDir') {
+      folder = staticLiteral(property.value as AstNode);
+    }
   }
-  return pagesFolders.get(directory);
+  return typeof folder === 'string' ? folder : undefined;
 }
 
-/**
- * Whether Void loads the file in the browser as a page, a layout or an error page. Loaders and
- * actions are in `.server` files. An island page and the `_Name` components beside it can be
- * server-only.
- */
-function isBrowserPage(filename: string): boolean {
-  const file = toSlash(filename);
-  if (!/\.(?:tsx|jsx|vue|svelte)$/.test(file) || /\.(?:server|island)\.\w+$/.test(file)) {
-    return false;
-  }
-  const folder = findPagesFolder(dirname(file));
-  return (
-    folder !== undefined &&
-    file.startsWith(`${folder}/`) &&
-    file
-      .slice(folder.length + 1)
-      .split('/')
-      .every((part) => !part.startsWith('_') || /^_(?:layouts$|(?:error|not-found)\.)/.test(part))
+/** Whether the app uses Void Pages. Another framework's pages/ has its own rules. */
+function usesPages(root: string): boolean {
+  const { dependencies, devDependencies } = JSON.parse(
+    readFileSync(join(root, 'package.json'), 'utf8'),
+  ) as Record<'dependencies' | 'devDependencies', Record<string, string> | undefined>;
+  return Object.keys({ ...dependencies, ...devDependencies }).some((name) =>
+    /^@void\/(?:react|vue|svelte|solid)$/.test(name),
   );
 }
 
-/** What the file is, and where it can get data from the server instead. */
-function describePage(filename: string) {
-  const file = toSlash(filename);
-  const isLayout = /\/(?:layout\.\w|_layouts\/)/.test(file);
-  if (isLayout || /\/_(?:error|not-found)\./.test(file)) {
-    return {
-      kind: isLayout ? 'layout' : 'error page',
-      instead: 'Load the data in middleware, and read it with useShared().',
-    };
+/**
+ * Whether Void loads the file in the browser as a page. A layout, an error page and a `_Name`
+ * component can be for island pages, which use them only on the server.
+ */
+function isBrowserPage(file: string): boolean {
+  const root = findPackageRoot(dirname(file));
+  if (root === undefined || !usesPages(root)) {
+    return false;
   }
-  const page = basename(file).replace(/\.\w+$/, '');
-  return {
-    kind: 'page',
-    instead: `Use it in ${page}.server.ts, and pass the result as a prop.`,
-  };
+  const sourceFolder = readSourceFolder(root);
+  const folder = sourceFolder === undefined ? undefined : `${join(root, sourceFolder, 'pages')}/`;
+  return (
+    folder !== undefined &&
+    file.startsWith(folder) &&
+    !/(?:^|\/)(?:_|layout\.\w+$)/.test(file.slice(folder.length))
+  );
 }
 
-/** Reports a page that imports an entry that the client build replaces with a stand-in. */
+/** Whether the code uses an import as a value. The build removes one that it uses only as types. */
+function usesValue(context: Context, node: ESTree.ImportDeclaration): boolean {
+  const { sourceCode, filename } = context;
+  const other = readOtherParts(filename, sourceCode.text);
+  return sourceCode.getDeclaredVariables(node).some(({ name, defs, references }) => {
+    const specifier = defs[0]?.node;
+    if (
+      specifier?.type === 'ImportSpecifier' &&
+      specifier.imported.type === 'Identifier' &&
+      BROWSER_ERRORS.has(specifier.imported.name)
+    ) {
+      return false;
+    }
+    if (references.length === 0) {
+      // The template of a component can use it. Another script block can use it as a type.
+      return (
+        other !== undefined &&
+        !other.hasScript &&
+        new RegExp(String.raw`\b${name}\b`).test(other.text)
+      );
+    }
+    return (references as Array<TypeReference>).some(({ identifier, isTypeReference }) => {
+      let parent = identifier.parent;
+      while (parent?.type === 'TSQualifiedName') {
+        ({ parent } = parent);
+      }
+      return !isTypeReference && parent?.type !== 'TSTypeQuery';
+    });
+  });
+}
+
+/** Reports a page that imports an entry that the client build replaces with a placeholder. */
 export const noServerImportInPageRule: Rule = {
   meta: { type: 'problem' },
   create(context) {
-    if (!isBrowserPage(context.filename)) {
-      return {};
-    }
-    // Code for the server only can use the entry, and the build removes it from the browser's copy.
+    const file = toSlash(context.filename);
     if (
-      /import\.meta\.env\.SSR|onServerPrefetch|typeof (?:window|document)\b/.test(
-        context.sourceCode.text,
-      )
+      !/\.(?:tsx|jsx|vue|svelte)$/.test(file) ||
+      /\.(?:server|island)\.\w+$/.test(file) ||
+      TEST_FILE.test(file)
     ) {
       return {};
     }
-    const { kind, instead } = describePage(context.filename);
-    return visitImports(context, (_context, { node, specifier, typeOnly }) => {
-      if (!typeOnly && CLIENT_STUBS.has(specifier)) {
-        context.report({
-          node,
-          message: `This ${kind} also runs in the browser, where '${specifier}' doesn't work. ${instead}`,
-        });
-      }
-    });
+    return {
+      ImportDeclaration(node) {
+        const specifier = node.source.value;
+        if (
+          node.importKind !== 'type' &&
+          CLIENT_STUBS.has(specifier) &&
+          usesValue(context, node) &&
+          !SERVER_CHECK.test(context.sourceCode.text) &&
+          isBrowserPage(file)
+        ) {
+          const page = basename(file).replace(/\.\w+$/, '');
+          context.report({
+            node: node.source,
+            message: `This page also runs in the browser, where '${specifier}' doesn't work. Use it in ${page}.server.ts, and pass the result as a prop.`,
+          });
+        }
+      },
+    };
   },
 };
