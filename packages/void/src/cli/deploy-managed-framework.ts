@@ -5,7 +5,7 @@ import type { VoidConfig } from '../config.ts';
 import { collectRevalidate } from '../isr-config.ts';
 import type { DetectedFramework } from '../plugin-inference.ts';
 import { buildEnv } from '../shared/untrusted-env.ts';
-import type { PlatformClient } from './client.ts';
+import type { PlatformClient, ProjectSubdomains } from './client.ts';
 import { buildOrExit, runDeployBuild } from './deploy-build.ts';
 import { assertDeploySchemaDriftFree } from './deploy-drift.ts';
 import {
@@ -54,8 +54,8 @@ export async function runFrameworkDeploy(
   cliLog?: CliLogger,
   skipMigrations?: boolean,
   assertCloudflareBindingsProvided?: (manifest: DeployManifest) => void,
-  /** `*.<project>.<domain>`, when `routing.subdomains` is on. */
-  subdomains?: string,
+  /** Set when `routing.subdomains` is on. */
+  subdomains?: ProjectSubdomains,
 ): Promise<void> {
   log.info(`${detected.name} framework deploy`);
   cliLog?.info('deploy_mode', { mode: 'framework', framework: detected.name });
@@ -194,7 +194,10 @@ export async function runFrameworkDeploy(
 
   // Read compat settings from the original workerDir: bundleEntry() may move
   // actualWorkerDir to a temporary output without the generated wrangler.json.
-  const wranglerCompat = resolveDeployWranglerCompat(root, voidConfig, workerDir, { dialect });
+  const wranglerCompat = resolveDeployWranglerCompat(root, voidConfig, workerDir, {
+    dialect,
+    framework: true,
+  });
 
   const revalidate = collectRevalidate(voidConfig, null);
   const prerender = voidConfig.routing?.isr === false ? undefined : voidConfig.routing?.prerender;
@@ -295,6 +298,7 @@ export async function runFrameworkDeploy(
   printDeploySummary(
     {
       subdomains,
+      certificateWarning: result.certificateWarning,
       workers: result.workers,
       assets: result.assets,
       unchangedAssets: skipped,

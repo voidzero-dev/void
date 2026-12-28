@@ -4,7 +4,7 @@ import {
   FLAGS_BINDING,
   MIGRATION_CLASSIFIER_VERSION,
   validateManifestShape,
-  isSandboxRegistryImage,
+  isSandboxPlatformImage,
   isWorkerManifestWithFlags,
   sandboxSizeLimitError,
 } from '@void/deploy-core';
@@ -509,11 +509,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       'Managed Sandboxes require an updated Void runtime. Upgrade void, rebuild the app, and deploy again.',
     );
   }
-  if (
-    incomingManifest.sandbox &&
-    incomingManifest.sandbox.image !== 'cloudflare/debian-trixie' &&
-    !isSandboxRegistryImage(incomingManifest.sandbox.image)
-  ) {
+  if (incomingManifest.sandbox && !isSandboxPlatformImage(incomingManifest.sandbox.image)) {
     return deployRejected(
       context,
       400,
@@ -864,12 +860,14 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
     }
   }
   // Admission decides. The queued run checks protection again under the cutover lock.
+  let certificateWarning = execution?.operation.payload.certificateWarning;
   if (incomingManifest.subdomains && !execution) {
     const inspected = await inspectProjectSubdomains(context.env, context.get('db'), project);
     if ('refusal' in inspected) {
       const { status, code, message } = inspected.refusal;
       return deployRejected(context, status, code, message);
     }
+    certificateWarning = inspected.certificateWarning;
   }
   if (workerInput && uploadPrefix !== null && !storeInput) {
     const uploadProblem = await uploadedWorkerInputProblem(
@@ -1482,6 +1480,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
           input_prefix: stagedInput.prefix,
           payload: {
             ...stagedInput.input,
+            ...(certificateWarning && { certificateWarning }),
             ...((incomingManifest.apps || incomingManifest.callers) && {
               appCallProjects: appCallProjectIds(manifestWithAppCallProjects),
             }),
@@ -1725,6 +1724,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
     });
   return await runDeploymentPipeline({
     context,
+    certificateWarning,
     owner: precheckResult.owner,
     preDeployment,
     logger,

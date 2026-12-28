@@ -95,7 +95,8 @@
 │  plans, or limits                                                            │
 │  void platform list                 List installed and connected platforms   │
 │  void platform use [id]             Select the default Void platform         │
-│  void platform status [id]          Inspect a platform and its health        │
+│  void platform status [id]          Inspect a platform, its health and its   │
+│  optional features                                                           │
 │  void platform discover             Recover installations from a Cloudflare  │
 │   account                                                                    │
 │  void platform domain [command]     Add an application domain to a           │
@@ -568,7 +569,8 @@ https://void.cloud
 │  plans, or limits                                                            │
 │  list                               List installed and connected platforms   │
 │  use [id]                           Select the default Void platform         │
-│  status [id]                        Inspect a platform and its health        │
+│  status [id]                        Inspect a platform, its health and its   │
+│  optional features                                                           │
 │  discover                           Recover installations from a Cloudflare  │
 │   account                                                                    │
 │  domain [command]                   Add an application domain to a           │
@@ -4153,14 +4155,15 @@ https://void.cloud
 --- stdout
 ╭─void platform status─────────────────────────────────────────────────────────╮
 │                                                                              │
-│  Inspect a platform and its health.                                          │
+│  Inspect a platform, its health and its optional features.                   │
 │                                                                              │
 │  Usage                                                                       │
-│    void platform status [id] [--check]                                       │
+│    void platform status [id] [--check] [--json]                              │
 │                                                                              │
 │  Options                                                                     │
 │  --check                            Also check the saved installation in     │
 │  Cloudflare, such as signup grants that still name GitHub usernames          │
+│  --json                             Print structured output                  │
 │                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 
@@ -4376,7 +4379,8 @@ https://void.cloud
 ╭─void platform rollback───────────────────────────────────────────────────────╮
 │                                                                              │
 │  Restore a compatible earlier runtime without reversing database             │
-│  migrations.                                                                 │
+│  migrations. If apps on the platform use Sandboxes, first read               │
+│  https://void.cloud/guide/platform/installation/maintenance#sandboxes        │
 │                                                                              │
 │  Usage                                                                       │
 │    void platform rollback [id] --runtime <earlier-path> [options]            │

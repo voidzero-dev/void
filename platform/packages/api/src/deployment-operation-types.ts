@@ -8,6 +8,7 @@ export type DeploymentInput = {
   originalSources?: { key: string; digest: string; size: number };
   credentialId?: string;
   oauthApproval?: string;
+  certificateWarning?: string;
   /** The project ID each slug in `apps` and `callers` had when the deploy was accepted. */
   appCallProjects?: Record<string, string>;
 };

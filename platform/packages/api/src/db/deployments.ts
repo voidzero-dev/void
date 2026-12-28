@@ -91,12 +91,14 @@ export async function updateDeploymentManifest(
     commitUrl?: string | null;
     gitRef?: string | null;
     repositoryUrl?: string | null;
+    admissionProtocol?: number;
   },
 ): Promise<Deployment> {
   const [row] = await db
     .update(deployments)
     .set({
       manifest,
+      admission_protocol: metadata?.admissionProtocol,
       source,
       commit,
       repository_url: metadata?.repositoryUrl ?? null,
