@@ -44,7 +44,7 @@ async function heldRestore(tx: Db, projectId: string): Promise<HeldDatabaseResto
 function restoreLease(
   state: DatabaseRestoreLease['state'],
   databaseId: string,
-  expiresAt = Date.now() + RESTORE_LEASE_MS,
+  expiresAt: number,
 ): string {
   const lease: DatabaseRestoreLease = {
     version: 1,
@@ -56,11 +56,15 @@ function restoreLease(
   return JSON.stringify(lease);
 }
 
-/** The lease a restore holds. `adopted` when an earlier restore left the records uncorrected. */
+/** The lease a restore holds. */
 export type StartedDatabaseRestore = Readonly<{
   id: string;
   databaseId: string;
-  adopted: boolean;
+  /**
+   * Set when an earlier restore left the records uncorrected, and may have finished: until when it
+   * can still be running.
+   */
+  earlierExpiresAt?: number;
 }>;
 
 /**
@@ -80,50 +84,50 @@ export async function startDatabaseRestore(
     }
     await tx
       .update(deployments)
-      .set({ manifest: restoreLease('restoring', databaseId), updated_at: sql`now()` })
+      .set({
+        manifest: restoreLease('restoring', databaseId, Date.now() + RESTORE_LEASE_MS),
+        updated_at: sql`now()`,
+      })
       .where(eq(deployments.id, held.id));
-    return { id: held.id, databaseId, adopted: true };
+    return { id: held.id, databaseId, earlierExpiresAt: held.lease.expiresAt };
   }
   if (await getActiveDeployment(tx, projectId)) {
     return undefined;
   }
-  const lease = restoreLease('restoring', databaseId);
+  const lease = restoreLease('restoring', databaseId, Date.now() + RESTORE_LEASE_MS);
   return {
     id: (await createDeployment(tx, projectId, lease, 'rollback-lease')).id,
     databaseId,
-    adopted: false,
   };
 }
 
 /**
  * Leave the lease for `settleDatabaseRestore`, which corrects the records later. Deploys wait
- * until an `unconfirmed` restore can't be running anymore, and not at all for a `finished` one.
+ * until `expiresAt`: by default until an unconfirmed restore can't be running anymore.
  */
 export async function leaveDatabaseRestore(
   tx: Db,
   { id, databaseId }: StartedDatabaseRestore,
-  outcome: 'unconfirmed' | 'finished',
+  expiresAt = Date.now() + RESTORE_LEASE_MS,
 ): Promise<void> {
-  const manifest = restoreLease(
-    'unconfirmed',
-    databaseId,
-    outcome === 'finished' ? Date.now() : undefined,
-  );
   await tx
     .update(deployments)
-    .set({ manifest, updated_at: sql`now()` })
+    .set({
+      manifest: restoreLease('unconfirmed', databaseId, expiresAt),
+      updated_at: sql`now()`,
+    })
     .where(eq(deployments.id, id));
 }
 
-/** Let deploys go on after a restore that changed nothing. */
+/** Put back what `startDatabaseRestore` found, after a restore that changed nothing. */
 export async function cancelDatabaseRestore(
   tx: Db,
   restore: StartedDatabaseRestore,
 ): Promise<void> {
-  // The records of an earlier restore may still need correcting.
-  await (restore.adopted
-    ? leaveDatabaseRestore(tx, restore, 'finished')
-    : tx.delete(deployments).where(eq(deployments.id, restore.id)));
+  // The earlier restore may still be running, whatever happened to this one.
+  await (restore.earlierExpiresAt === undefined
+    ? tx.delete(deployments).where(eq(deployments.id, restore.id))
+    : leaveDatabaseRestore(tx, restore, restore.earlierExpiresAt));
 }
 
 /** Correct the records after a restore and let deploys go on. Returns the applied migrations. */

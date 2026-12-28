@@ -2399,6 +2399,11 @@ const app = new Hono<ApiEnv>()
     const { access, lease } = started;
     const actor = userActor(context.get('user').id, access.role);
     const restoredTo = 'bookmark' in target ? target.bookmark : target.timestamp;
+    // This restore can change nothing, while the one it took over from did.
+    const earlierRestore =
+      lease.earlierExpiresAt === undefined
+        ? ''
+        : ' An earlier restore may have finished, so check the data.';
 
     /** Records how the restore ended. A failure here leaves the lease for the next deploy. */
     const finish = async (
@@ -2416,7 +2421,7 @@ const app = new Hono<ApiEnv>()
             details: { restoredTo, previousBookmark, outcome },
           });
           if (outcome === 'unconfirmed') {
-            await leaveDatabaseRestore(tx, lease, 'unconfirmed');
+            await leaveDatabaseRestore(tx, lease);
             return {};
           }
           if (outcome === 'refused') {
@@ -2429,7 +2434,8 @@ const app = new Hono<ApiEnv>()
               applied: await finishDatabaseRestore(records, context.env, projectId, lease),
             }));
           } catch (error) {
-            await leaveDatabaseRestore(tx, lease, 'finished');
+            // This restore ended, so the next deploy can correct the records.
+            await leaveDatabaseRestore(tx, lease, Date.now());
             return uncorrectedRecords(error);
           }
         })
@@ -2449,7 +2455,11 @@ const app = new Hono<ApiEnv>()
         });
       } catch (error) {
         await cancelDatabaseRestore(context.get('db'), lease);
-        return restorePointFailed(context, error, 'The database was not restored.');
+        return restorePointFailed(
+          context,
+          error,
+          `This request did not restore the database.${earlierRestore}`,
+        );
       }
       try {
         previousBookmark =
@@ -2462,12 +2472,17 @@ const app = new Hono<ApiEnv>()
             context,
             429,
             'restore_rate_limited',
-            `Cloudflare refused the restore, because it allows 10 restores of a database in 10 minutes. Try again later. Cloudflare: ${reason}`,
+            `Cloudflare refused the restore, because it allows 10 restores of a database in 10 minutes. Try again later. Cloudflare: ${reason}${earlierRestore}`,
           );
         }
         if (isDefinitiveCloudflareRefusal(error)) {
           await finish('refused', previousBookmark);
-          return apiError(context, 400, 'restore_refused', `Cloudflare refused: ${reason}`);
+          return apiError(
+            context,
+            400,
+            'restore_refused',
+            `Cloudflare refused: ${reason}${earlierRestore}`,
+          );
         }
         await finish('unconfirmed', previousBookmark);
         return apiError(

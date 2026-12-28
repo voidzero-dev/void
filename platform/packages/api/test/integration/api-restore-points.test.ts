@@ -455,6 +455,37 @@ it.each(['the next migration', 'the hourly job'])(
   },
 );
 
+it.each([
+  ['a rate limit', 429, { restoreD1: () => cfError('not now', 429) }],
+  ['a refusal', 400, { restoreD1: () => cfError('bookmark expired', 400) }],
+  ['no bookmark', 502, { readD1Bookmark: () => cfError('not now', 403) }],
+] satisfies Array<[string, number, Partial<CfApiMocks>]>)(
+  'keeps deploys waiting for an unconfirmed restore after a retry gets %s',
+  async (_, status, refusal) => {
+    const database = timeTravelDatabase();
+    loseRestoreAnswer(database);
+    const { project, post, migrate } = await setUp(database);
+    await migrate(USERS);
+    const { restorePoint } = await migrate(POSTS);
+    expect((await post('/database/restore', { bookmark: restorePoint })).status).toBe(502);
+
+    mockCfApi({ ...database.mocks, ...refusal });
+    const retry = await post('/database/restore', { bookmark: restorePoint });
+    expect(retry.status).toBe(status);
+
+    // The first restore may still be running.
+    mockCfApi(database.mocks);
+    expect((await post('/migrations/apply', { migrations: [POSTS] })).status).toBe(409);
+    // The first restore did happen, so it can't say that the database is unchanged.
+    expect((await retry.json<{ message: string }>()).message).toContain(
+      'An earlier restore may have finished, so check the data.',
+    );
+
+    await expireRestore(project.id);
+    expect((await migrate(USERS, POSTS)).applied).toEqual([POSTS.name]);
+  },
+);
+
 it('returns the undo bookmark when the answer to a restore is lost', async () => {
   const database = timeTravelDatabase();
   loseRestoreAnswer(database);
