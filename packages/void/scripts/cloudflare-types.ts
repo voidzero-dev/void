@@ -9,8 +9,11 @@ import { parseSync } from 'vite';
 // body still fits in a `new Response()`. An app without the browser's types gets Cloudflare's own.
 
 const TYPES_FILE = 'cloudflare.d.mts';
-const TYPES_MODULE = 'cloudflare.mjs';
+const OWN_TYPES_FILE = 'cloudflare-own.d.mts';
+const OWN_TYPES_MODULE = './cloudflare-own.mjs';
 const MODULES_FILE = 'cloudflare-modules.d.ts';
+/** Cloudflare declares it empty, to merge with TypeScript's. In a module it would hide TypeScript's. */
+const MERGED_INTERFACE = 'Disposable';
 const MODULES_NAMESPACE = 'CloudflareWorkersModule';
 const OWN_CLASS_PREFIX = 'Cloudflare_';
 
@@ -163,6 +166,8 @@ function typeArguments(names: Array<string>): string {
 type CloudflareTypes = {
   /** `cloudflare.d.mts`, the types behind `void/cloudflare`. */
   types: string;
+  /** `cloudflare-own.d.mts`, Void's copy for an app without Cloudflare's global types. */
+  own: string;
   /** `cloudflare-modules.d.ts`, which declares `cloudflare:workers` and the other modules. */
   modules: string;
   /** The names to import: what only Cloudflare has. */
@@ -183,7 +188,7 @@ export function generateCloudflareTypes(
     if (value) {
       values.add(name);
     }
-    if (type) {
+    if (type && name !== MERGED_INTERFACE) {
       types.set(name, Math.max(types.get(name) ?? 0, typeParameterCount(node)));
     }
   }
@@ -206,7 +211,10 @@ export function generateCloudflareTypes(
     if (!first) {
       continue;
     }
-    if (first.node.type === 'TSDeclareFunction' && !queried.has(first.name)) {
+    if (
+      first.name === MERGED_INTERFACE ||
+      (first.node.type === 'TSDeclareFunction' && !queried.has(first.name))
+    ) {
       edits.push({ start: statement.start, end: statement.end, text: '' });
       continue;
     }
@@ -224,7 +232,8 @@ export function generateCloudflareTypes(
               ? [node.id]
               : [];
       for (const name of names) {
-        if (isSyntaxNode(name) && shared.has(identifierName(name) ?? '')) {
+        const identifier = identifierName(name) ?? '';
+        if (isSyntaxNode(name) && shared.has(identifier)) {
           edits.push({ start: name.start, end: name.start, text: OWN_CLASS_PREFIX });
         }
       }
@@ -270,28 +279,93 @@ export function generateCloudflareTypes(
   });
   const exported = [...types.keys()].filter((name) => name !== MODULES_NAMESPACE);
 
+  const aliased = declarations.filter(({ name }) => exported.includes(name));
+
   return {
-    types: [
-      `/// <reference path="./${MODULES_FILE}" />`,
+    own: [
       source.trimEnd(),
+      '// @ts-ignore An app may have no such global.',
+      `type ${MERGED_INTERFACE} = SymbolConstructor extends { readonly dispose: unknown } ? globalThis.${MERGED_INTERFACE} : {};`,
       '// The classes that browsers have too.',
       ...aliases,
+      `export type { ${exported.join(', ')} };`,
+      '',
+    ].join('\n'),
+    types: [
+      `/// <reference path="./${MODULES_FILE}" />`,
+      // Types only: a class such as HTMLRewriter exists in the Workers runtime, not in this module.
+      `import type * as Own from '${OWN_TYPES_MODULE}';`,
+      `export { ${MODULES_NAMESPACE} } from '${OWN_TYPES_MODULE}';`,
+      // A type that isn't there is `any`. Only Cloudflare has this one. Without the brackets, the
+      // missing name would make the whole condition `any`.
+      '// @ts-ignore An app may have no such global.',
+      'type HasGlobals = [0] extends [1 & globalThis.FixedLengthStream] ? false : true;',
+      ...globalAliases(aliased, importable),
       'declare global {',
       '  namespace Cloudflare { interface Env {} interface GlobalProps {} }',
       // Browsers have none of these names, so declaring them doesn't change the browser's types.
       '  interface Request { readonly cf?: IncomingRequestCfProperties | undefined }',
       '  interface RequestInit { cf?: RequestInitCfProperties | undefined }',
       // `drizzle-orm/d1` uses these two as globals. Without them, `db.run()` returns `any`.
-      `  type D1Database = import('./${TYPES_MODULE}').D1Database;`,
-      `  type D1Result<T = unknown> = import('./${TYPES_MODULE}').D1Result<T>;`,
+      `  type D1Database = import('${OWN_TYPES_MODULE}').D1Database;`,
+      `  type D1Result<T = unknown> = import('${OWN_TYPES_MODULE}').D1Result<T>;`,
       '}',
-      // Types only: a class such as HTMLRewriter exists in the Workers runtime, not in this module.
-      `export type { ${exported.join(', ')} };`,
       '',
     ].join('\n'),
     modules: moduleDeclarations(globals, new Set(types.keys()), namespaceMembers(statements)),
     names: new Set(exported.filter((name) => !all.has(name))),
   };
+}
+
+/**
+ * Aliases that are the app's own global types if it has Cloudflare's, from `@cloudflare/workers-types`
+ * or `wrangler types`, and Void's copy if not. With two copies of a type such as
+ * `DurableObjectNamespace`, TypeScript would compare them member by member, which it can't finish.
+ */
+function globalAliases(
+  declarations: Array<Declared>,
+  source: string,
+  namespace = '',
+): Array<string> {
+  const output: Array<string> = [];
+  const byName = new Map<string, SyntaxNode>();
+  for (const { name, node } of declarations) {
+    // `Cloudflare` is an interface and a namespace.
+    if (node.type === 'TSModuleDeclaration') {
+      const members = ((node.body as SyntaxNode).body as Array<SyntaxNode>)
+        .flatMap(declaredNames)
+        .filter(({ type }) => type);
+      output.push(
+        `export declare namespace ${name} {`,
+        ...globalAliases(members, source, `${namespace}${name}.`),
+        '}',
+      );
+      continue;
+    }
+    const known = byName.get(name);
+    if (!known || typeParameterCount(node) > typeParameterCount(known)) {
+      byName.set(name, node);
+    }
+  }
+  for (const [name, node] of byName) {
+    const path = `${namespace}${name}`;
+    const parameters = isSyntaxNode(node.typeParameters) ? node.typeParameters : undefined;
+    const names = ((parameters?.params ?? []) as Array<SyntaxNode>).map(
+      (parameter) => identifierName(parameter.name) ?? '',
+    );
+    const declared = parameters ? source.slice(parameters.start, parameters.end) : '';
+    const global = `globalThis.${path}`;
+    const own = `Own.${path}${typeArguments(names)}`;
+    // An older version of Cloudflare's package may not have the name, which makes it `any`.
+    const missing = `[0] extends [1 & ${global}${typeArguments(names.map(() => 'never'))}]`;
+    output.push(
+      `export type ${name}${declared.replaceAll(/\/\/[^\n]*|\s+/g, ' ')} = HasGlobals extends false ? ${own}`,
+      // Only for this line, so that a mistake in the line above is still an error.
+      '// @ts-ignore An app may have no such global.',
+      `: ${missing} ? ${own} : ${global}${typeArguments(names)};`,
+    );
+  }
+  return output;
 }
 
 /** What `cloudflare:workers` exports. */
@@ -310,6 +384,11 @@ function moduleDeclarations(
   members: Array<string>,
 ): string {
   const output = ['// Types of the modules that the Workers runtime provides.'];
+  const assignment = `export = ${MODULES_NAMESPACE};`;
+  if (!globals.includes(assignment)) {
+    // Without it, everything that `cloudflare:workers` exports would be `any`.
+    throw new Error(`@cloudflare/workers-types no longer has "${assignment}".`);
+  }
   for (const statement of parseDeclarations('index.d.ts', globals)) {
     if (statement.type !== 'TSModuleDeclaration' || !isSyntaxNode(statement.id)) {
       continue;
@@ -321,7 +400,6 @@ function moduleDeclarations(
       types.has(name),
     );
     let text = globals.slice(statement.body.start + 1, statement.body.end);
-    const assignment = `export = ${MODULES_NAMESPACE};`;
     if (text.includes(assignment)) {
       // An ES module can't have an export assignment.
       names.push(MODULES_NAMESPACE);
@@ -390,7 +468,7 @@ export function cloudflareTypesPlugin(): CloudflareTypesPlugin {
       if (outputs.length === 0) {
         return;
       }
-      const { types, modules, names } = readCloudflareTypes();
+      const { types, own, modules, names } = readCloudflareTypes();
       for (const output of outputs) {
         if (output.type === 'asset') {
           output.source = importCloudflareTypes(
@@ -403,6 +481,7 @@ export function cloudflareTypesPlugin(): CloudflareTypesPlugin {
         }
       }
       this.emitFile({ type: 'asset', fileName: TYPES_FILE, source: types });
+      this.emitFile({ type: 'asset', fileName: OWN_TYPES_FILE, source: own });
       this.emitFile({ type: 'asset', fileName: MODULES_FILE, source: modules });
     },
   };
