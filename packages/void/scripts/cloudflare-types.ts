@@ -19,12 +19,14 @@ const OWN_TYPES_MODULE = './cloudflare-own.mjs';
 /** Only Void's own declarations can import it: `cloudflare:workers` exports values, and this file has none. */
 const OWN_TYPES_IMPORT = '#self/cloudflare-own';
 const MODULES_FILE = 'cloudflare-modules.d.ts';
-/** The names that `void/import-cloudflare-types` reports: those that aren't global in an app. */
+/** The names that `void/import-cloudflare-types` reports. */
 const NAMES_FILE = 'cloudflare-type-names.json';
-/** Node's types declare these as well, and no TypeScript library does. */
-const NODE_NAMES = new Set(['QuotaExceededError', 'QuotaExceededErrorOptions']);
-/** `void/cloudflare` declares this namespace globally, so that an app can add to its `Env`. */
-const GLOBAL_NAMESPACE = 'Cloudflare';
+/**
+ * A global type with one of these names is Cloudflare's, so importing it can't break an app. Leave
+ * out a name that another runtime, a library or an app could use, such as `HTMLRewriter`.
+ */
+const CLOUDFLARE_NAME =
+  /^(?:(?:AnalyticsEngine|D1|DurableObject|Hyperdrive|IncomingRequestCf|KVNamespace|R2|Vectorize|WorkerLoader)|(?:CfProperties|ForwardableEmailMessage)$)/;
 /** Cloudflare declares it empty, to merge with TypeScript's. In a module it would hide TypeScript's. */
 const MERGED_INTERFACE = 'Disposable';
 const MODULES_NAMESPACE = 'CloudflareWorkersModule';
@@ -37,7 +39,7 @@ const BROWSER_FORMS = new Map([
   ['Request', 'globalThis.Request & { readonly cf?: Cf | undefined }'],
   [
     'RequestInit',
-    `Omit<globalThis.RequestInit, 'cf'> & Omit<${OWN_CLASS_PREFIX}RequestInit<Cf>, Exclude<keyof globalThis.RequestInit, 'cf'>>`,
+    `Omit<globalThis.RequestInit, 'cf'> & Omit<${OWN_CLASS_PREFIX}RequestInit<Cf>, keyof globalThis.RequestInit> & { cf?: Cf | undefined }`,
   ],
 ]);
 /** What `drizzle-orm/d1` uses as globals. Without them, `run()` returns `any`. */
@@ -231,53 +233,7 @@ type CloudflareTypes = {
   modules: string;
   /** The names to import: what only Cloudflare has. */
   names: ReadonlySet<string>;
-  /** The names of functions, and of objects with a method. */
-  callable: ReadonlySet<string>;
 };
-
-function isReference(node: SyntaxNode, names: ReadonlySet<string>): boolean {
-  return names.has(leftmostName(node.typeName ?? node.expression) ?? '');
-}
-
-function callableNames(declarations: Array<Declared>): ReadonlySet<string> {
-  const callable = new Set<string>();
-  for (const { name, node } of declarations) {
-    if (isSyntaxNode(node.typeAnnotation) && node.typeAnnotation.type === 'TSFunctionType') {
-      callable.add(name);
-    }
-  }
-  const functions = new Set(callable);
-  const isMethod = (member: SyntaxNode): boolean => {
-    if (member.type === 'TSPropertySignature' && isSyntaxNode(member.typeAnnotation)) {
-      const type = member.typeAnnotation.typeAnnotation as SyntaxNode;
-      return type.type === 'TSFunctionType' || isReference(type, functions);
-    }
-    return member.type === 'TSMethodSignature' || member.kind === 'method';
-  };
-  const isCallable = (type: SyntaxNode): boolean =>
-    type.type === 'TSIntersectionType'
-      ? (type.types as Array<SyntaxNode>).some(isCallable)
-      : type.type === 'TSTypeLiteral'
-        ? (type.members as Array<SyntaxNode>).some(isMethod)
-        : isReference(type, callable);
-  // Again until nothing changes, because a type can extend one that comes later.
-  for (let size = -1; size !== callable.size;) {
-    size = callable.size;
-    for (const { name, node } of declarations) {
-      const { typeAnnotation, body, superClass } = node;
-      const parents = (node.extends ?? []) as Array<SyntaxNode>;
-      if (
-        (isSyntaxNode(typeAnnotation) && isCallable(typeAnnotation)) ||
-        (isSyntaxNode(body) && (body.body as Array<SyntaxNode>).some(isMethod)) ||
-        parents.some(isCallable) ||
-        callable.has(leftmostName(superClass) ?? '')
-      ) {
-        callable.add(name);
-      }
-    }
-  }
-  return callable;
-}
 
 export function generateCloudflareTypes(
   importable: string,
@@ -428,7 +384,6 @@ export function generateCloudflareTypes(
     ].join('\n'),
     modules: moduleDeclarations(globals, new Set(types.keys()), namespaceMembers(statements)),
     names: new Set(exported.filter((name) => !all.has(name))),
-    callable: callableNames(declarations),
   };
 }
 
@@ -541,47 +496,18 @@ export function importCloudflareTypes(
   return `import type { ${used.join(', ')} } from '${path.startsWith('.') ? path : `./${path}`}';\n${source}`;
 }
 
-/**
- * The names for `void/import-cloudflare-types`. Apps often have types of their own with a name of one
- * word, such as `Message`, or for plain data, such as `UserMessage`. The rule doesn't import those
- * unless you ask for it.
- */
-type ReportedNames = { distinct: Array<string>; ambiguous: Array<string> };
-type CloudflareTypeFiles = CloudflareTypes & { reported: ReportedNames };
-
-function readCloudflareTypes(): CloudflareTypeFiles {
+function readCloudflareTypes(): CloudflareTypes {
   const { resolve } = createRequire(import.meta.url);
   const typesPackage = dirname(resolve('@cloudflare/workers-types/package.json'));
   const compiler = createRequire(resolve('typescript/package.json'));
   const library = dirname(
     compiler.resolve(`@typescript/typescript-${process.platform}-${process.arch}/package.json`),
   );
-  const readLibrary = (name: string) => readFileSync(join(library, `lib/lib.${name}.d.ts`), 'utf8');
-  const generated = generateCloudflareTypes(
+  return generateCloudflareTypes(
     readFileSync(join(typesPackage, 'index.ts'), 'utf8'),
     readFileSync(join(typesPackage, 'index.d.ts'), 'utf8'),
-    readLibrary('dom'),
+    readFileSync(join(library, 'lib/lib.dom.d.ts'), 'utf8'),
   );
-  const standard = new Set(
-    parseDeclarations('lib.webworker.d.ts', readLibrary('webworker'))
-      .flatMap(declaredNames)
-      .map(({ name }) => name),
-  );
-  const reported = [...generated.names].filter(
-    (name) =>
-      name !== GLOBAL_NAMESPACE &&
-      !standard.has(name) &&
-      !NODE_NAMES.has(name) &&
-      !DRIZZLE_GLOBALS.includes(name),
-  );
-  const isDistinct = (name: string) => generated.callable.has(name) && !/^[A-Z][a-z]+$/.test(name);
-  return {
-    ...generated,
-    reported: {
-      distinct: reported.filter(isDistinct),
-      ambiguous: reported.filter((name) => !isDistinct(name)),
-    },
-  };
 }
 
 type CloudflareTypesPlugin = {
@@ -605,7 +531,10 @@ export function cloudflareTypesPlugin(): CloudflareTypesPlugin {
       if (outputs.length === 0) {
         return;
       }
-      const { types, own, modules, names, reported } = readCloudflareTypes();
+      const { types, own, modules, names } = readCloudflareTypes();
+      const reported = [...names].filter(
+        (name) => CLOUDFLARE_NAME.test(name) && !DRIZZLE_GLOBALS.includes(name),
+      );
       for (const output of outputs) {
         if (output.type === 'asset') {
           output.source = importCloudflareTypes(

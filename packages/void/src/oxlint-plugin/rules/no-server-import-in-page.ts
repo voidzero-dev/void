@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { parse as parseJson } from 'jsonc-parser';
 import { basename, dirname, join, toSlash } from 'pathslash';
 import type { Context, ESTree, Rule } from 'vite-plus/lint/plugins';
@@ -6,7 +7,7 @@ import { CLIENT_STUBS } from '../../client-stubs.ts';
 import { asAstProgram, isIdentifier } from '../../shared/ast.ts';
 import type { AstNode } from '../../shared/ast.ts';
 import { staticLiteral, unwrapStaticExpression } from '../../shared/static-exports.ts';
-import { findPackageRoot, parse, readOtherParts } from './app-types.ts';
+import { findPackageRoot, readOtherParts } from './app-files.ts';
 import { TEST_FILE } from './test-file.ts';
 
 /** What the scope manager adds to a reference in TypeScript code. */
@@ -14,7 +15,7 @@ type TypeReference = { identifier: ESTree.Node; isTypeReference?: boolean };
 
 /** Code for the server only can use the entry, and the build removes it from the browser's copy. */
 const SERVER_CHECK =
-  /\b(?:SSR|BROWSER|isServer|onServerPrefetch|window|document|navigator|process)\b/;
+  /\b(?:SSR|BROWSER|isServer|onServerPrefetch|globalThis|window|document|navigator|localStorage|process)\b/;
 /** The placeholders of these work in the browser, so that a page can check for the error. */
 const BROWSER_ERRORS = new Set(['SandboxLimitError', 'SandboxUnavailableError']);
 
@@ -31,7 +32,9 @@ function readSourceFolder(root: string): string | undefined {
   if (!existsSync(config)) {
     return '';
   }
-  const { body } = asAstProgram(parse(config, readFileSync(config, 'utf8')).program);
+  // Loaded only for a page that imports an entry for the server.
+  const { parseSync } = createRequire(import.meta.url)('vite') as typeof import('vite');
+  const { body } = asAstProgram(parseSync(config, readFileSync(config, 'utf8')).program);
   const exported = body?.find(({ type }) => type === 'ExportDefaultDeclaration');
   let value = unwrapStaticExpression(exported?.declaration as AstNode | undefined);
   if (value?.type === 'CallExpression') {
@@ -84,7 +87,8 @@ function isBrowserPage(file: string): boolean {
 /** Whether the code uses an import as a value. The build removes one that it uses only as types. */
 function usesValue(context: Context, node: ESTree.ImportDeclaration): boolean {
   const { sourceCode, filename } = context;
-  const other = readOtherParts(filename, sourceCode.text);
+  const otherParts = readOtherParts(filename, sourceCode.text);
+  const hasOtherScript = otherParts.split('<script').length > 2;
   return sourceCode.getDeclaredVariables(node).some(({ name, defs, references }) => {
     const specifier = defs[0]?.node;
     if (
@@ -96,11 +100,7 @@ function usesValue(context: Context, node: ESTree.ImportDeclaration): boolean {
     }
     if (references.length === 0) {
       // The template of a component can use it. Another script block can use it as a type.
-      return (
-        other !== undefined &&
-        !other.hasScript &&
-        new RegExp(String.raw`\b${name}\b`).test(other.text)
-      );
+      return !hasOtherScript && new RegExp(String.raw`\b${name}\b`).test(otherParts);
     }
     return (references as Array<TypeReference>).some(({ identifier, isTypeReference }) => {
       let parent = identifier.parent;
