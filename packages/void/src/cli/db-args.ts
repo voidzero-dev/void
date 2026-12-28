@@ -111,7 +111,7 @@ export function toDbArgs(input: CliInput): DbArgs {
       if (bookmark && !timestamp) {
         if (!isD1Bookmark(bookmark)) {
           throw new Error(
-            'db: --bookmark must be a D1 restore point printed by `void deploy`, for example 00000085-0000024c-00004ef2.',
+            'db: --bookmark must be a D1 restore point printed by `void deploy` or `void db migrate --remote`, for example 00000085-0000024c-00004ef2.',
           );
         }
         return { action, target: { bookmark }, platform, yes: values.yes };

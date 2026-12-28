@@ -963,6 +963,8 @@ type RollbackRequest = { deploymentId: string; allowDestructive?: Array<string> 
 
 export class PlatformClient {
   private capabilitiesRequest: Promise<Record<string, unknown> | null> | undefined;
+  /** The platform's clock minus this computer's, known after `requireCapability`. */
+  clockSkewMs = 0;
   /** Set when preflight refused per-asset uploads, which only a segment platform does. */
   private assetSegmentsRequired = false;
   private readonly baseUrl: string;
@@ -1058,6 +1060,10 @@ export class PlatformClient {
       const response = await this.request(`${this.baseUrl}/capabilities`, {
         signal: AbortSignal.timeout(15_000),
       });
+      const date = response.headers.get('date');
+      if (date) {
+        this.clockSkewMs = Date.parse(date) - Date.now();
+      }
       if (response.status === 404) {
         await response.body?.cancel();
         return null;

@@ -266,7 +266,7 @@ describe('parseDbArgs', () => {
     [['--timestamp', '2026-10-16T09:30:00.123456Z'], 'at most millisecond precision'],
     [['--platform', 'void', '--bookmark', '00000085-0000024c'], '--platform must be cloudflare'],
     [['--bookmark=--dry-run'], '--bookmark must be a D1 restore point'],
-    [['--bookmark', 'not-hex'], '--bookmark must be a D1 restore point'],
+    [['--bookmark', 'not-hex'], 'printed by `void deploy` or `void db migrate --remote`'],
     [['--remote', '--bookmark', '00000085-0000024c'], "Unknown option '--remote'"],
   ])('rejects restore %j', (args, message) => {
     expect(() => parseDbArgs(['restore', ...args])).toThrow(message);

@@ -1938,6 +1938,11 @@ async function openCloudflareRestore(
   };
 }
 
+/** For a message that goes on after it. The platform's messages end in a period, Cloudflare's don't. */
+function withoutPeriod(message: string): string {
+  return message.replace(/\.$/, '');
+}
+
 async function openPlatformRestore(root: string): Promise<RestorableDatabase> {
   const project = readProjectConfig(root);
   if (!project) {
@@ -1959,7 +1964,8 @@ async function openPlatformRestore(root: string): Promise<RestorableDatabase> {
     label: `the D1 database of project ${project.slug}`,
     platformFlag: '',
     restore: async (target) => {
-      const requestedAt = new Date().toISOString();
+      // Cloudflare reads the time by its own clock, which this computer's may not match.
+      const requestedAt = new Date(Date.now() + client.clockSkewMs).toISOString();
       const restored = await client
         .restoreDatabase(project.projectId, target)
         .catch((error: unknown) => {
@@ -1970,7 +1976,7 @@ async function openPlatformRestore(root: string): Promise<RestorableDatabase> {
               error.code === 'restore_unconfirmed')
             ? error
             : new Error(
-                `db: The platform did not confirm the restore, so it may have finished: ${getErrorMessage(error)}. Check the data before you run it again.\n` +
+                `db: The platform did not confirm the restore, so it may have finished: ${withoutPeriod(getErrorMessage(error))}. Check the data before you run it again.\n` +
                   `To undo it, run \`void db restore --timestamp=${requestedAt}\`. A platform administrator can also read the exact bookmark in the project's audit log.`,
                 { cause: error },
               );
@@ -2074,7 +2080,7 @@ async function runRestore(
     }
   } catch (error) {
     log.warn(
-      `Could not read the applied migrations after the restore: ${getErrorMessage(error)}. ` +
+      `Could not read the applied migrations after the restore: ${withoutPeriod(getErrorMessage(error))}. ` +
         (platformFlag
           ? `The next \`void deploy${platformFlag}\` applies any migration the restore rewound.`
           : 'Run `void db status` to check them.'),

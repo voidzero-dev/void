@@ -870,6 +870,9 @@ describe('void db restore', () => {
 
   describe('of a Void platform project', () => {
     /** Answers `/capabilities` and the restore. Returns the restore requests. */
+    // Years behind this computer's clock.
+    const platformTime = new Date('2020-02-03T04:05:06Z');
+
     function stubRestorePlatform(capabilities: object, restored: () => Response): Array<unknown> {
       const requests: Array<unknown> = [];
       vi.stubGlobal(
@@ -877,7 +880,7 @@ describe('void db restore', () => {
         withPlatformDiscovery(async (input: RequestInfo | URL, init?: RequestInit) => {
           const url = input instanceof Request ? input.url : String(input);
           if (url === `${PLATFORM_URL}/capabilities`) {
-            return Response.json(capabilities);
+            return Response.json(capabilities, { headers: { date: platformTime.toUTCString() } });
           }
           expect(url).toBe(`${PLATFORM_URL}/projects/project_1/database/restore`);
           requests.push(JSON.parse(String(init?.body)));
@@ -949,12 +952,28 @@ describe('void db restore', () => {
 
         const failure = runDbCommand(root, { action: 'restore', target: { bookmark }, yes: true });
         await expect(failure).rejects.toThrow('it may have finished');
-        await expect(failure).rejects.toThrow(
-          /void db restore --timestamp=\d{4}-\d\d-\d\dT[\d:.]+Z/,
-        );
+        await expect(failure).rejects.toThrow('void db restore --timestamp=2020-02-03T04:0');
+        await expect(failure).rejects.not.toThrow('..');
         await expect(failure).rejects.not.toThrow('Restore points expire');
       },
     );
+
+    it('says why it cannot list the migrations after the restore', async () => {
+      const root = await linkedProject();
+      stubRestorePlatform({ databaseRestore: true }, () =>
+        Response.json({
+          ok: true,
+          previousBookmark: previous,
+          migrationsError: 'Connection terminated unexpectedly. Deploys wait up to 10 minutes.',
+        }),
+      );
+
+      await runDbCommand(root, { action: 'restore', target: { bookmark }, yes: true });
+
+      expect(mockLog.warn).toHaveBeenCalledWith(
+        'Could not read the applied migrations after the restore: Connection terminated unexpectedly. Deploys wait up to 10 minutes. Run `void db status` to check them.',
+      );
+    });
 
     it('still names the undo command when Cloudflare did not confirm the restore', async () => {
       const root = await linkedProject();
