@@ -16,7 +16,6 @@ import {
 import type { readConfig } from './config.ts';
 import { getDatabaseCasing } from './config.ts';
 import { findDependencyClosure, findVoidDependentPackages } from './installed-packages.ts';
-import { localDataMatcher } from './local-d1.ts';
 import type { resolveLocalD1Target } from './local-d1.ts';
 import { voidLog } from './log.ts';
 import { bindingRuntimePlugin } from './plugin-binding-runtime.ts';
@@ -254,17 +253,6 @@ export function createFrameworkPlugins(input: {
     if (synced) {
       voidLog('Synced bindings to Cloudflare config');
     }
-  };
-
-  const localDataWatchPlugin: Plugin = {
-    name: 'void:local-data-watch',
-    apply: 'serve',
-    config(userConfig) {
-      // `null` turns the watcher off, as in the server Astro starts to generate types.
-      if (userConfig.server?.watch !== null) {
-        return { server: { watch: { ignored: [localDataMatcher(frameworkPersistRoot)] } } };
-      }
-    },
   };
 
   const wranglerSyncPlugin: Plugin = {
@@ -548,7 +536,6 @@ ${wrapped}
     createCloudflareBuiltinsExternalPlugin(),
     wranglerCompatPlugin,
     wranglerSyncPlugin,
-    localDataWatchPlugin,
     ...(nuxtVite8WebSocketCompatPlugin ? [nuxtVite8WebSocketCompatPlugin] : []),
     ...(astroServerEntryPlugin ? [astroServerEntryPlugin] : []),
     ...(astroPublicEnvPlugin ? [astroPublicEnvPlugin] : []),
