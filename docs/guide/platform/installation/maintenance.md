@@ -251,11 +251,33 @@ If the upgrade reports a permission error, look for the credential name. Void ch
 - **Management token.** Set `CLOUDFLARE_API_TOKEN` to a valid management token scoped to the installation’s account, then retry. It overrides the saved token.
 - **Runtime token.** With browser login, Void uses the runtime token for AI Gateway. Set `VOID_PLATFORM_RUNTIME_CLOUDFLARE_API_TOKEN` to replace the token saved on this machine. You can also use a management token with **Account → AI Gateway → Edit** in `CLOUDFLARE_API_TOKEN` to switch from browser login.
 
-Some upgrades pause application traffic until the new version passes health checks. If a command fails while traffic is paused:
+Some upgrades pause application traffic until the new version passes health checks. If such an upgrade fails, Void restores the previous Workers and checks their health. If they pass, Void resumes traffic on the previous version. Apps can take up to a minute to respond again. The error says whether apps are online:
+
+```txt
+Apps are online on version 1.21.0.
+
+After you fix the error, run:
+void platform upgrade <id>
+```
+
+New deployments fail until you run the upgrade again and it succeeds.
+
+Traffic stays paused, and the error says why, when:
+
+- Void cannot restore a Worker, or the previous version fails its health check.
+- The upgrade creates a Worker or replaces credentials.
+- The upgrade changes the sign-in protocol, or starts to set up sign-in or app access.
+- The database needs protection for Sandboxes that the previous version does not have.
+- The new version is already deployed, for example when the last health check fails.
+- Traffic was already paused before the command, by `void platform disable` or by an earlier command that did not finish.
+
+To finish the upgrade, whether apps are online or offline:
 
 1. Run `void platform status <id>` to see the saved progress.
 2. Fix the reported problem.
-3. Run the printed resume command with the same runtime. Traffic resumes when it succeeds.
+3. Run the printed resume command with the same runtime. Traffic resumes when it succeeds. A disabled platform stays paused until you run `void platform enable <id>`.
+
+`void platform repair` and `void platform rollback` do the same when they fail. If you stop a command, or it loses its connection, run it again.
 
 An upgrade that first installs the security scan scheduler pauses traffic while Cloudflare creates its Durable Object class. If the upgrade stops after that point, resume with the same runtime. Cloudflare can no longer activate an older API Worker that lacks the class.
 
@@ -304,7 +326,7 @@ Set `VOID_PLATFORM_R2_ACCESS_KEY_ID` and `VOID_PLATFORM_R2_SECRET_ACCESS_KEY` to
 only the secret changed. Void checks the R2 pair against the assets bucket before it changes the
 platform.
 
-Database migrations only move forward. Void checks compatibility before upgrading and tells you if an intermediate release is needed. If deployment fails, it attempts to restore the previous Workers against the compatible database schema. Retrying does not repeat completed migrations.
+Database migrations only move forward. Void checks compatibility before upgrading and tells you if an intermediate release is needed. If deployment fails, it attempts to restore the previous Workers against the compatible database schema, and [resumes traffic](#upgrade-the-platform) if they are healthy. Retrying does not repeat completed migrations.
 
 After a successful upgrade, you can restore a declared-compatible earlier runtime without reversing migrations. If apps on the platform use Sandboxes, see [Rolling back a platform with Sandboxes](#sandboxes) first.
 

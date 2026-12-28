@@ -148,7 +148,7 @@ The CLI uses its packaged runtime by default. To select a [custom build](https:/
 
 Platform migrations only move forward. Void checks compatibility before updating the database and tells you if an intermediate release is needed.
 
-An upgrade completes after the new Workers pass health checks. If rollout fails, Void attempts to restore the previous Workers. Retrying does not repeat completed migrations.
+An upgrade completes after the new Workers pass health checks. If rollout fails, Void attempts to restore the previous Workers and [resumes traffic](../../guide/platform/installation/maintenance.md#upgrade-the-platform) if they are healthy. Retrying does not repeat completed migrations.
 
 For rollback, pass the earlier runtime directory with `--runtime`. If the installed version is a custom build, also supply its files with `--from-runtime`. Rollback refuses a runtime that would remove a safety guarantee the installation has, such as dispatch deleting forged [`Void-` headers](../headers.md#trust-levels); roll forward instead.
 
