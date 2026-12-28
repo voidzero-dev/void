@@ -672,7 +672,7 @@ async function runGenerate(root: string, dialect: DatabaseDialect): Promise<void
     } catch (cause) {
       const directory = sourceRelative('db/migrations');
       throw new Error(
-        `db: Drizzle can't continue from the snapshots in ${directory}/meta/, so it wrote no migration. Its message above says why.\n\n${mergedMigrationsHint(directory)}`,
+        `db: Drizzle can't read or continue from the files in ${directory}/meta/, so it wrote no migration. Its message above says why.\n\n${mergedMigrationsHint(directory)}`,
         { cause },
       );
     }

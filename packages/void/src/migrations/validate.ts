@@ -106,6 +106,8 @@ export function assertJournalCoherence(
           ...drizzleArtifacts.map((p) => `  - ${p}`),
           '',
           'This is a partial drizzle-kit state. Restore _journal.json from version control, or delete the orphaned metadata files above if you intended to revert to hand-written migrations.',
+          '',
+          mergedMigrationsHint(dir),
         ].join('\n'),
       );
     }

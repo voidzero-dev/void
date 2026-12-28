@@ -362,7 +362,10 @@ describe('void db drizzle-kit subprocesses', () => {
 
     const config = JSON.parse(await readFile(join(root, '.void', 'drizzle.config.json'), 'utf8'));
     expect(config.schema).toBe('./.void/better-auth-schema.ts');
-    expect(mockExecFileSync).toHaveBeenCalled();
+    expect(mockExecFileSync.mock.calls).toEqual([
+      [process.execPath, expect.arrayContaining(['generate']), expect.anything()],
+      [process.execPath, expect.arrayContaining(['check']), expect.anything()],
+    ]);
   });
 
   it('resolves function-based Better Auth schemas with local env values', async () => {

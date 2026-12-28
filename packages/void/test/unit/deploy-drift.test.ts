@@ -257,7 +257,8 @@ describe('hasDeploySchemaDrift', { timeout: driftTestTimeout }, () => {
 
     const message = getDeploySchemaDriftMessage(root);
     expect(message).toBe(
-      'Missing Drizzle metadata in db/migrations/.\nSee https://void.cloud/guide/database#hand-written-migrations',
+      'Missing Drizzle metadata in db/migrations/.\nSee https://void.cloud/guide/database#hand-written-migrations\n' +
+        "If you merged or rebased a branch, or didn't commit everything in db/migrations/, follow https://void.cloud/guide/database#merged-migrations first.",
     );
   });
 

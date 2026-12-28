@@ -144,6 +144,7 @@ export function getDeploySchemaDriftMessage(root: string): string {
     return [
       `Missing Drizzle metadata in ${dir}.`,
       'See https://void.cloud/guide/database#hand-written-migrations',
+      mergedMigrationsHint(relative(root, migrationsDir)),
     ].join('\n');
   }
 
