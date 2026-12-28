@@ -16,7 +16,6 @@ import { executeAuditedMutation, operatorAuditIntent } from '../../operator/audi
 import { OperatorError, stringField } from '../../operator/common.ts';
 import {
   expectedDomainState,
-  expectedRemovalState,
   projectDomainCheckResponses,
   projectDomainOperatorError,
 } from '../../operator/project-domain-routes.ts';
@@ -355,7 +354,7 @@ app.post('/:id/domain/continue', (context) =>
 app.post('/:id/domain/remove', (context) =>
   respondToDomainSection(context, async () => {
     const { body, hostname } = await domainInput(context);
-    const expected = expectedRemovalState(body);
+    const expected = expectedDomainState(body);
     return auditedDomainChange(
       context,
       operatorAuditIntent(`project-domains/${hostname}/remove`),

@@ -10,7 +10,7 @@ import {
   vi,
 } from 'vite-plus/test';
 import { getProjectDomain } from '../../src/db.ts';
-import { domains } from '../../src/schema.ts';
+import { domains, projectCleanupJobs } from '../../src/schema.ts';
 import { clearTables, createTestProject, setupEnv, teardownEnv } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
 import {
@@ -18,6 +18,7 @@ import {
   endOrWait,
   FROM_PLATFORM,
   operatorDomains,
+  randomWait,
   removeOnOlderPlatform,
   unlockedDeletions,
 } from './project-domain-fixture.ts';
@@ -102,6 +103,35 @@ describe('work for an assignment that ended', () => {
 
       expect(traffic(fixture)).toEqual(COMPLETE);
       expect(await fixture.route(`domain:${OWN}`)).toMatchObject({ projectId: docs.id });
+    },
+  );
+
+  // PGlite runs one transaction at a time, so only PostgreSQL shows a missing lock or a deadlock.
+  it.runIf(Boolean(process.env.VOID_TEST_DATABASE_URL)).each(['remove', 'deleteProject'] as const)(
+    'deletes nothing of a new assignment that starts at the same time: %s',
+    async (end) => {
+      for (let round = 0; round < 8; round += 1) {
+        const fixture = await platform({ zeroTrust: false, latency: randomWait });
+        await createTestProject(env.db, fixture.user.id, 'docs');
+        await fixture.assign('previews');
+        const assignAgain = async () => {
+          // Until the first assignment ended, the domain is in use.
+          for (;;) {
+            try {
+              return await fixture.assign('docs');
+            } catch {
+              await randomWait();
+            }
+          }
+        };
+
+        await Promise.all([fixture[end](), assignAgain()]);
+        await fixture.cleanUp();
+
+        expect(traffic(fixture)).toEqual(COMPLETE);
+        await clearTables(env.db);
+        await env.ROUTING.delete(`domain:${OWN}`);
+      }
     },
   );
 
@@ -225,6 +255,11 @@ describe('two responses that the client could not read', () => {
       change: ({ zone }) => Object.assign(zone, { certificate: [OWN] }),
       repaired: false,
     },
+    {
+      but: 'the SSL/TLS mode is Off',
+      change: ({ zone }) => Object.assign(zone, { ssl: 'off' }),
+      repaired: false,
+    },
   ])('do not start the redirects when $but', async ({ change, repaired }) => {
     const fixture = await platform();
     await fixture.protect(true);
@@ -249,14 +284,110 @@ describe('two responses that the client could not read', () => {
     }
   });
 
-  it('are enough when everything at Cloudflare is right', async () => {
+  it.each([true, false])(
+    'are enough when everything at Cloudflare is right (the token can read the SSL/TLS mode: %s)',
+    async (readsMode) => {
+      const fixture = await platform();
+      if (!readsMode) {
+        fixture.zone.denied.add('settings');
+      }
+      await fixture.protect(true);
+      await fixture.deploy(true);
+      const assignment = await fixture.assign('previews', { confirms: false });
+
+      expect(await fixture.confirmAssignment(assignment, UNREADABLE)).toMatchObject({
+        status: 200,
+      });
+      expect((await fixture.route())?.projectDomain?.redirectsOldSubdomains).toBe(true);
+    },
+  );
+
+  it('say how to turn on HTTPS when the SSL/TLS mode is Off', async () => {
     const fixture = await platform();
     await fixture.protect(true);
-    await fixture.deploy(true);
     const assignment = await fixture.assign('previews', { confirms: false });
+    fixture.zone.ssl = 'off';
 
-    expect(await fixture.confirmAssignment(assignment, UNREADABLE)).toMatchObject({ status: 200 });
-    expect((await fixture.route())?.projectDomain?.redirectsOldSubdomains).toBe(true);
+    expect(await fixture.confirmAssignment(assignment, UNREADABLE)).toMatchObject({
+      body: {
+        message:
+          "The SSL/TLS encryption mode of example-previews.dev is Off in Cloudflare, so the domain doesn't work over HTTPS. Choose another mode, such as Full (strict), then check again.",
+      },
+    });
+  });
+});
+
+describe('the cleanup job of a domain that the token lost its access to', () => {
+  const jobs = () =>
+    env.db.select({ error: projectCleanupJobs.last_error }).from(projectCleanupJobs);
+
+  it.each(['remove', 'deleteProject'] as const)(
+    'ends when the DNS records and routes were deleted before: %s',
+    async (end) => {
+      const fixture = await platform({ zeroTrust: false });
+      await fixture.assign('previews');
+      await fixture[end]();
+      expect(traffic(fixture)).toEqual({ records: [], routes: [] });
+      expect(await jobs()).toHaveLength(1);
+      fixture.zone.hidden = true;
+
+      await fixture.cleanUp();
+
+      expect(await jobs()).toEqual([]);
+    },
+  );
+
+  it.each([
+    { zone: 'was replaced', change: { id: 'b'.repeat(32), otherZone: 403 } },
+    { zone: 'is gone', change: { hidden: true } },
+  ])('ends and logs it when the zone $zone', async ({ change }) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const fixture = await platform({ zeroTrust: false });
+    await fixture.assign('previews');
+    fixture.zone.denied.add('routes');
+    await fixture.remove();
+    Object.assign(fixture.zone, change);
+
+    await fixture.cleanUp();
+
+    expect(await jobs()).toEqual([]);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('Its cleanup ended.'));
+  });
+
+  it.each([
+    { still: 'sees the zone', change: {} },
+    { still: 'may see the paused zone', change: { paused: true, status: 'pending' } },
+  ])('goes on while the token $still', async ({ change }) => {
+    const fixture = await platform({ zeroTrust: false });
+    await fixture.assign('previews');
+    fixture.zone.denied.add('routes');
+    Object.assign(fixture.zone, change);
+    await fixture.remove();
+
+    await fixture.cleanUp();
+    expect(await jobs()).toEqual([
+      { error: expect.stringContaining('missing permissions for example-previews.dev') },
+    ]);
+
+    fixture.zone.denied.clear();
+    await fixture.cleanUp();
+    expect(await jobs()).toEqual([]);
+    expect(traffic(fixture)).toEqual({ records: [], routes: [] });
+  });
+
+  it('goes on after a new assignment of the zone ended too', async () => {
+    const fixture = await platform({ zeroTrust: false });
+    await fixture.assign('previews');
+    await fixture.remove();
+    await fixture.assign('previews');
+    fixture.zone.denied.add('routes');
+    await fixture.remove();
+
+    await fixture.cleanUp();
+
+    // The first assignment has nothing left. The second one does.
+    expect(await jobs()).toHaveLength(1);
+    expect(traffic(fixture)).toEqual(COMPLETE);
   });
 });
 

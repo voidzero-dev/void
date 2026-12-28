@@ -402,7 +402,11 @@ async function executeDueCleanupJob(
       cleanUpRemovedProjectDomain(
         env,
         db,
-        { projectId: job.project_id, zone: jobZone(job) },
+        {
+          projectId: job.project_id,
+          zone: jobZone(job),
+          trafficDeleted: job.payload.trafficDeleted !== undefined,
+        },
         domainRequests.options,
       ),
     );

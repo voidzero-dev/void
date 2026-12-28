@@ -9,7 +9,11 @@ import type { SQL } from 'drizzle-orm';
 import { platformCloudflareApi } from './cloudflare-client.ts';
 import type { Db, DbOrTx, ProjectCleanupJobInput } from './db.ts';
 import type { ApiEnv } from './env.ts';
-import { domainHasRecords, missingPermissions } from './project-domain-error.ts';
+import {
+  domainHasRecords,
+  missingPermissions,
+  ProjectDomainError,
+} from './project-domain-error.ts';
 import type { ProjectDomainConflict, ProjectDomainPermission } from './project-domain-error.ts';
 import type { CfFetchOptions } from './provisioning/cloudflare-api.ts';
 import { isCloudflareDenied, isRateLimit, RouterRoutes } from './provisioning/router-routes.ts';
@@ -22,8 +26,8 @@ export type ProjectDomainZone = Readonly<{ id: string; name: string }>;
 /** The permissions that the runtime token needs for a project domain. */
 export const PROJECT_DOMAIN_PERMISSIONS: ReadonlyArray<ProjectDomainPermission> = [
   'Zone Read',
-  'DNS Edit',
-  'Workers Routes Write',
+  'DNS Write',
+  'Workers Routes Edit',
   'SSL and Certificates Read',
 ];
 
@@ -76,6 +80,14 @@ const sendsToCloudflare = (record: DnsRecord): boolean =>
 const recordHostnames = (hostname: string) => [hostname, `*.${hostname}`];
 const routePatterns = (hostname: string) => [`${hostname}/*`, `*.${hostname}/*`];
 
+/** The zones with this name in the platform's account that the token has access to. */
+async function listZones(env: TrafficEnv, hostname: string, requests: CfFetchOptions = {}) {
+  const zones = await platformCloudflareApi(env.CF_API_TOKEN, { requests }).request<
+    ReadonlyArray<{ id: string; name: string; status: string; paused?: boolean }>
+  >('GET', '/zones', { query: { 'account.id': env.CF_ACCOUNT_ID, name: hostname } });
+  return zones.filter(({ name }) => name === hostname);
+}
+
 /**
  * The active zone of the platform's account with exactly this name, or null. While a zone is paused,
  * Cloudflare only answers its DNS queries, so no request reaches a Worker.
@@ -85,12 +97,8 @@ export async function findProjectDomainZone(
   hostname: string,
 ): Promise<ProjectDomainZone | null> {
   try {
-    const zones = await platformCloudflareApi(env.CF_API_TOKEN).request<
-      ReadonlyArray<{ id: string; name: string; status: string; paused?: boolean }>
-    >('GET', '/zones', { query: { 'account.id': env.CF_ACCOUNT_ID, name: hostname } });
-    const zone = zones.find(
-      ({ name, status, paused }) => name === hostname && status === 'active' && !paused,
-    );
+    const zones = await listZones(env, hostname);
+    const zone = zones.find(({ status, paused }) => status === 'active' && !paused);
     return zone ? { id: zone.id, name: zone.name } : null;
   } catch (error) {
     if (isCloudflareDenied(error)) {
@@ -133,8 +141,8 @@ export async function requireProjectDomainPermissions(
   ]);
   if (dns || routes || certificates) {
     throw missingPermissions(zone.name, [
-      ...(dns ? (['DNS Edit'] as const) : []),
-      ...(routes ? (['Workers Routes Write'] as const) : []),
+      ...(dns ? (['DNS Write'] as const) : []),
+      ...(routes ? (['Workers Routes Edit'] as const) : []),
       ...(certificates ? (['SSL and Certificates Read'] as const) : []),
     ]);
   }
@@ -154,7 +162,7 @@ async function permitted<T>(
 }
 
 function listRecords(api: CloudflareApi, zone: ProjectDomainZone): Promise<Array<DnsRecord>> {
-  return permitted(zone.name, 'DNS Edit', () =>
+  return permitted(zone.name, 'DNS Write', () =>
     api.paginate<DnsRecord>(apiPath`/zones/${zone.id}/dns_records`, {
       perPage: 100,
       maxPages: 50,
@@ -177,13 +185,16 @@ export async function inspectProjectDomainTraffic(
   conflicts: ReadonlyArray<ProjectDomainConflict>;
 }> {
   const api = platformCloudflareApi(env.CF_API_TOKEN, { requests });
-  const [records, existingRoutes, workers] = await Promise.all([
+  const [records, existingRoutes, workerDomains] = await Promise.all([
     listRecords(api, zone),
-    permitted(zone.name, 'Workers Routes Write', () => routes.list()),
-    api.paginate<WorkerDomain>(apiPath`/accounts/${env.CF_ACCOUNT_ID}/workers/domains`, {
-      perPage: 100,
-      maxPages: 50,
-    }),
+    permitted(zone.name, 'Workers Routes Edit', () => routes.list()),
+    // A Worker's custom domain also has a DNS record, which doesn't say that it belongs to a Worker.
+    // This list has no pages.
+    api.request<ReadonlyArray<WorkerDomain>>(
+      'GET',
+      apiPath`/accounts/${env.CF_ACCOUNT_ID}/workers/domains`,
+      { query: { zone_id: zone.id } },
+    ),
   ]);
   const hostnames = recordHostnames(zone.name);
   const patterns = routePatterns(zone.name);
@@ -203,10 +214,6 @@ export async function inspectProjectDomainTraffic(
     const record = ours.get(name);
     return !record || !sendsToCloudflare(record);
   });
-  // A Worker's custom domain also has a DNS record, which doesn't say that it belongs to a Worker.
-  const workerDomains = workers.filter(
-    ({ hostname }) => hostname === zone.name || hostname.endsWith(`.${zone.name}`),
-  );
   const servesHostname = (record: DnsRecord) =>
     record.proxied === true ||
     (hostnames.includes(record.name) && ['A', 'AAAA', 'CNAME'].includes(record.type));
@@ -261,6 +268,32 @@ async function isAssigned(tx: Db, assignment: SQL | undefined): Promise<boolean>
 }
 
 /**
+ * Throw if the zone's SSL/TLS mode is Off, because then the domain doesn't work over HTTPS. Void
+ * doesn't require a permission to read the mode, so this ignores a token that can't.
+ */
+async function requireEncryption(env: TrafficEnv, zone: ProjectDomainZone): Promise<void> {
+  try {
+    const { value } = await platformCloudflareApi(env.CF_API_TOKEN).request<{ value: string }>(
+      'GET',
+      apiPath`/zones/${zone.id}/settings/ssl`,
+    );
+    if (value !== 'off') {
+      return;
+    }
+  } catch (error) {
+    if (isCloudflareDenied(error)) {
+      return;
+    }
+    throw error;
+  }
+  throw new ProjectDomainError(
+    409,
+    'https_check_failed',
+    `The SSL/TLS encryption mode of ${zone.name} is Off in Cloudflare, so the domain doesn't work over HTTPS. Choose another mode, such as Full (strict), then check again.`,
+  );
+}
+
+/**
  * Whether the DNS records, the Workers routes and the certificate send the domain and its subdomains
  * to this platform over HTTPS. Only a response that says so is a better proof, and a client can't
  * always read one.
@@ -283,7 +316,11 @@ export async function projectDomainTrafficIsReady(
       recordHostnames(zone.name).map((name) => hasActiveCertificateForHostname(api, zone.id, name)),
     ),
   );
-  return certificates.every(Boolean);
+  if (!certificates.every(Boolean)) {
+    return false;
+  }
+  await requireEncryption(env, zone);
+  return true;
 }
 
 /**
@@ -341,12 +378,12 @@ async function createMissing(
   const api = platformCloudflareApi(env.CF_API_TOKEN, { requests });
   for (const { kind, name } of creates) {
     if (kind === 'route') {
-      await permitted(zone.name, 'Workers Routes Write', () => routes.create(name));
+      await permitted(zone.name, 'Workers Routes Edit', () => routes.create(name));
       continue;
     }
     const json = { ...RECORD_FIELDS, name, ttl: 1, comment: recordComment(env) };
     const changed = changedRecords.get(name);
-    await permitted(zone.name, 'DNS Edit', () =>
+    await permitted(zone.name, 'DNS Write', () =>
       changed
         ? api.request('PUT', apiPath`/zones/${zone.id}/dns_records/${changed}`, { json })
         : api.request('POST', apiPath`/zones/${zone.id}/dns_records`, { json }),
@@ -373,7 +410,8 @@ export type DeletedProjectDomainTraffic = Readonly<{ routes: number; records: nu
  * Delete the routes and DNS records that this installation created for the domain, and nothing else.
  * Every removal and every cleanup job deletes them here. If a project has the domain, this deletes
  * nothing and returns null. The domain of a project that is being deleted no longer counts, and
- * neither does an assignment of another zone with the same hostname.
+ * neither does an assignment of another zone with the same hostname. The cleanup jobs of all earlier
+ * assignments of this zone then know that nothing is left.
  */
 export async function deleteProjectDomainTraffic(
   env: TrafficEnv,
@@ -387,8 +425,54 @@ export async function deleteProjectDomainTraffic(
       tx,
       and(eq(domains.hostname, zone.name), eq(domains.cf_hostname_id, zone.id)),
     );
-    return assigned ? null : deleteTraffic(env, zone, requests);
+    if (assigned) {
+      return null;
+    }
+    const deleted = await deleteTraffic(env, zone, requests);
+    await tx
+      .update(projectCleanupJobs)
+      .set({ payload: sql`${projectCleanupJobs.payload} || '{"trafficDeleted":"yes"}'::jsonb` })
+      .where(
+        and(
+          eq(projectCleanupJobs.kind, 'project-domain'),
+          sql`${projectCleanupJobs.payload} @> ${JSON.stringify({ hostname: zone.name, zoneId: zone.id })}::jsonb`,
+        ),
+      );
+    return deleted;
   });
+}
+
+/**
+ * The deletion in the cleanup job of an assignment that ended. The platform's token can have lost its
+ * access to the domain by then. The job ends if an earlier deletion succeeded (`trafficDeleted`), or
+ * if the token no longer sees the zone, because then no later run can delete anything.
+ */
+export async function finishProjectDomainTraffic(
+  env: TrafficEnv,
+  db: Db,
+  { zone, trafficDeleted }: Readonly<{ zone: ProjectDomainZone; trafficDeleted: boolean }>,
+  requests: CfFetchOptions,
+): Promise<void> {
+  try {
+    await deleteProjectDomainTraffic(env, db, zone, requests);
+  } catch (error) {
+    if (!(error instanceof ProjectDomainError && error.code === 'permission_missing')) {
+      throw error;
+    }
+    if (trafficDeleted) {
+      return;
+    }
+    // Any failure of this request says nothing about the zone, so the job stays.
+    const zones = await listZones(env, zone.name, requests).catch(() => {
+      throw error;
+    });
+    if (zones.some(({ id }) => id === zone.id)) {
+      throw error;
+    }
+    console.warn(
+      `[project-domain] The platform's token has no access to the zone ${zone.id} of ${zone.name} any more. Its cleanup ended. If the zone still exists, delete Void's DNS records and Workers routes in Cloudflare.`,
+    );
+  }
 }
 
 async function deleteTraffic(
@@ -398,15 +482,13 @@ async function deleteTraffic(
 ): Promise<DeletedProjectDomainTraffic> {
   const api = platformCloudflareApi(env.CF_API_TOKEN, { requests });
   const routes = new RouterRoutes(env, zone.id, requests);
-  const patterns = await permitted(zone.name, 'Workers Routes Write', async () => {
+  const patterns = await permitted(zone.name, 'Workers Routes Edit', async () => {
     const existing = await routes.list();
     return routePatterns(zone.name).filter((pattern) => routes.goesToRouter(existing.get(pattern)));
   }).catch(emptyIfZoneIsMissing);
   let deletedRoutes = 0;
   for (const pattern of patterns) {
-    const deleted = await permitted(zone.name, 'Workers Routes Write', () =>
-      routes.delete(pattern),
-    );
+    const deleted = await permitted(zone.name, 'Workers Routes Edit', () => routes.delete(pattern));
     deletedRoutes += deleted ? 1 : 0;
   }
   const records = (await listRecords(api, zone).catch(emptyIfZoneIsMissing)).filter(
@@ -414,7 +496,7 @@ async function deleteTraffic(
       record.comment === recordComment(env) && recordHostnames(zone.name).includes(record.name),
   );
   for (const { id } of records) {
-    await permitted(zone.name, 'DNS Edit', () =>
+    await permitted(zone.name, 'DNS Write', () =>
       api.request('DELETE', apiPath`/zones/${zone.id}/dns_records/${id}`),
     ).catch(ignoreMissing);
   }

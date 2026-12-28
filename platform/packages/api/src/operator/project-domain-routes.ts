@@ -53,10 +53,6 @@ export function expectedDomainState(body: Record<string, unknown>): ProjectDomai
   return body.expected as ProjectDomainState;
 }
 
-/** The plan of a removal has no `state` if no project has the domain. */
-export const expectedRemovalState = (body: Record<string, unknown>): ProjectDomainState | null =>
-  body.expected === null ? null : expectedDomainState(body);
-
 /** The caller's HTTPS check, or null without one. */
 export function projectDomainCheckResponses(
   body: Record<string, unknown>,
@@ -140,7 +136,7 @@ projectDomainOperatorRoutes.post('/project-domains/:hostname/remove', async (con
       context.env,
       context.get('db'),
       hostname,
-      expectedRemovalState(body),
+      expectedDomainState(body),
       context.get('user').id,
     ),
   );

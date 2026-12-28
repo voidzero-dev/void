@@ -38,6 +38,7 @@ import {
   endOrWait,
   FROM_PLATFORM,
   operatorApi,
+  randomWait,
   runHourly,
   unlockedDeletions,
 } from './project-domain-fixture.ts';
@@ -82,10 +83,9 @@ describe('assigning a domain to a project', () => {
     fixture.steps.length = 0;
 
     expect(await fixture.plan()).toEqual({
-      project: { id: fixture.project.id, slug: 'previews', protected: false },
+      project: { id: fixture.project.id, slug: 'previews' },
       hostname: OWN,
       oldSubdomains: NAMES,
-      subdomains: true,
       creates: [
         { kind: 'dns-record', name: OWN },
         { kind: 'dns-record', name: OWN_NAMES },
@@ -403,7 +403,7 @@ describe('errors before anything changes', () => {
       status: 409,
       code: 'zone_not_found',
       message:
-        "example-previews.dev is not an active domain in the platform's Cloudflare account, or the platform's runtime token has no access to it. Add the domain to the account. If Cloudflare is paused for the domain, turn it on again. Then give the token these permissions for the domain: Zone Read, DNS Edit, Workers Routes Write, SSL and Certificates Read.",
+        "example-previews.dev is not an active domain in the platform's Cloudflare account, or the platform's runtime token has no access to it. Add the domain to the account. If Cloudflare is paused for the domain, turn it on again. Then give the token these permissions for the domain: Zone Read, DNS Write, Workers Routes Edit, SSL and Certificates Read.",
     };
     expect(await refusal(fixture)).toMatchObject(expected);
 
@@ -413,11 +413,11 @@ describe('errors before anything changes', () => {
   });
 
   it.each([
-    [['dns'], ['DNS Edit']],
-    [['routes'], ['Workers Routes Write']],
+    [['dns'], ['DNS Write']],
+    [['routes'], ['Workers Routes Edit']],
     [
       ['dns', 'routes'],
-      ['DNS Edit', 'Workers Routes Write'],
+      ['DNS Write', 'Workers Routes Edit'],
     ],
   ] as const)('names the missing permission: %j', async (denied, permissions) => {
     const fixture = await platform();
@@ -431,19 +431,55 @@ describe('errors before anything changes', () => {
   });
 
   it.each([
-    ['a rate limit', 429],
-    ['a failure', 503],
-    ['no answer', null],
-  ])('does not call %s a missing permission', async (_name, broken) => {
-    const fixture = await platform();
-    fixture.zone.broken = broken;
+    {
+      broken: 429,
+      body: { success: false, errors: [{ code: 971, message: 'Please wait' }] },
+      headers: { 'Retry-After': '120' },
+      cause: "Cloudflare limits the platform's requests right now",
+      wait: ' in about 2 minutes',
+    },
+    {
+      broken: 429,
+      body: { success: false, errors: [] },
+      cause: "Cloudflare limits the platform's requests right now",
+      wait: ' in about 5 minutes',
+    },
+    {
+      broken: 500,
+      body: { success: false, errors: [] },
+      cause: 'Cloudflare returned HTTP 500',
+      wait: '',
+    },
+    {
+      broken: 503,
+      body: { success: false, errors: [{ code: 1, message: 'Unavailable.' }] },
+      cause: 'Cloudflare returned HTTP 503: Unavailable',
+      wait: '',
+    },
+    { broken: null, body: {}, cause: 'no answer', wait: '' },
+  ])(
+    'says why Cloudflare could not be asked: $broken $cause',
+    async ({ broken, body, headers, cause, wait }) => {
+      const fixture = await platform();
+      fixture.zone.broken = broken;
+      fixture.zone.brokenResponse = { body, headers };
 
-    expect(await refusal(fixture)).toMatchObject({
-      status: 503,
-      code: 'check_failed',
-      message:
-        "example-previews.dev couldn't be checked because a Cloudflare API request failed. Nothing changed. Try again.",
-    });
+      expect(await refusal(fixture)).toMatchObject({
+        status: 503,
+        code: 'check_failed',
+        message: `example-previews.dev couldn't be checked: ${cause}. Nothing changed. Try again${wait}.`,
+      });
+    },
+  );
+
+  it('asks only for the Worker domains of the zone, because Cloudflare has no pages for them', async () => {
+    const fixture = await platform();
+    fixture.zone.workersElsewhere = Array.from({ length: 120 }, (_, index) => ({
+      hostname: `worker-${index}.example.org`,
+      service: 'other',
+    }));
+
+    expect((await fixture.plan()).creates).toHaveLength(4);
   });
 
   it('lists the records that already serve the domain, and ignores mail', async () => {
@@ -501,12 +537,6 @@ describe('errors before anything changes', () => {
         actorUserId: null,
       }),
     ).rejects.toMatchObject({ code: 'domain_in_use' });
-    // Removing it must not touch the platform's routes either.
-    await expect(
-      removeProjectDomain(fixture.bindings, env.db, hostname, null, null),
-    ).rejects.toMatchObject({
-      code: 'domain_in_use',
-    });
   });
 
   it('keeps one project for a domain and one domain for a project', async () => {
@@ -608,7 +638,7 @@ describe('a setup that stops halfway', () => {
           await fixture.settle();
         } else {
           // The same text on the open page and after a reload.
-          const message = `This step failed: injected ${applied ? 'lost answer' : 'failure'}. The completed steps are saved. Choose Continue, or run the command again.`;
+          const message = `This step failed: injected ${applied ? 'lost answer' : 'failure'}. The completed steps are saved. The platform tries this step again every hour.`;
           await expect(fixture.settle()).rejects.toThrow(message);
           expect((await fixture.row())?.zone_setup).toMatchObject({ step: 'dns', error: message });
         }
@@ -642,6 +672,28 @@ describe('a setup that stops halfway', () => {
     expect(fixture.zone.records).toHaveLength(2);
     expect(fixture.zone.routes).toHaveLength(2);
   });
+
+  // PGlite runs one transaction at a time, so only PostgreSQL shows a missing lock or a deadlock.
+  it.runIf(Boolean(process.env.VOID_TEST_DATABASE_URL))(
+    'gives the domain to one of two projects that ask for it at the same time',
+    async () => {
+      for (let round = 0; round < 8; round += 1) {
+        const fixture = await platform({ zeroTrust: false, latency: randomWait });
+        await createTestProject(env.db, fixture.user.id, 'docs');
+
+        const added = await Promise.allSettled([fixture.add('previews'), fixture.add('docs')]);
+
+        expect(added.map(({ status }) => status).sort()).toEqual(['fulfilled', 'rejected']);
+        expect(added.find(({ status }) => status === 'rejected')).toMatchObject({
+          reason: { code: 'domain_in_use' },
+        });
+        await Promise.allSettled([fixture.settle(), fixture.settle()]);
+        expect(fixture.zone.records).toHaveLength(2);
+        expect(fixture.zone.routes).toHaveLength(2);
+        await clearTables(env.db);
+      }
+    },
+  );
 
   it('keeps the first step when Access fails, before any DNS', async () => {
     const fixture = await platform();
@@ -884,7 +936,7 @@ describe('a change that no longer matches what the administrator confirmed', () 
     await fixture.add();
     await fixture.settle();
     const { body: confirmed } = await request(REMOVE, { dryRun: true });
-    expect(confirmed).toMatchObject({ oldSubdomainsServed: true });
+    expect(confirmed.state).toMatchObject({ oldSubdomainsServed: true });
     await fixture.confirm();
 
     expect(await request(REMOVE, { expected: confirmed.state })).toMatchObject(changed);
@@ -897,7 +949,7 @@ describe('a change that no longer matches what the administrator confirmed', () 
     const request = await operatorApi(env, fixture);
     await fixture.deploy(false);
     const { body: confirmed } = await request(ADD, { hostname: OWN, dryRun: true });
-    expect(confirmed).toMatchObject({ subdomains: false });
+    expect(confirmed.state).toMatchObject({ subdomains: false });
     await fixture.deploy(true);
 
     const plan = { hostname: OWN, expected: confirmed.state };
@@ -907,7 +959,7 @@ describe('a change that no longer matches what the administrator confirmed', () 
     const { body: again } = await request(ADD, { hostname: OWN, dryRun: true });
     expect(await request(ADD, { hostname: OWN, expected: again.state })).toMatchObject({
       status: 200,
-      body: { subdomains: true, state: { assignment: expect.any(String) } },
+      body: { state: { assignment: expect.any(String), subdomains: true } },
     });
   });
 
@@ -942,6 +994,7 @@ describe('a change that no longer matches what the administrator confirmed', () 
     ['assign', ADD, { hostname: OWN }],
     ['assign with null', ADD, { hostname: OWN, expected: null }],
     ['remove', REMOVE, {}],
+    ['remove with null', REMOVE, { expected: null }],
     ['continue', CONTINUE, {}],
   ])('needs to know what was confirmed: %s', async (_name, path, body) => {
     const fixture = await platform({ zeroTrust: false });
@@ -953,7 +1006,7 @@ describe('a change that no longer matches what the administrator confirmed', () 
     });
   });
 
-  it('finishes a removal whose response was lost', async () => {
+  it('says that no project has the domain when a removal runs again', async () => {
     const fixture = await platform({ zeroTrust: false });
     const request = await operatorApi(env, fixture);
     await fixture.give();
@@ -961,10 +1014,12 @@ describe('a change that no longer matches what the administrator confirmed', () 
     const removal = { expected: confirmed.state };
 
     expect(await request(REMOVE, removal)).toMatchObject({ status: 200 });
-    expect(await request(REMOVE, removal)).toMatchObject({
-      status: 200,
-      body: { removedFrom: null },
-    });
+    for (const again of [removal, { dryRun: true }]) {
+      expect(await request(REMOVE, again)).toMatchObject({
+        status: 404,
+        body: { error: 'domain_not_found', message: 'No project uses example-previews.dev.' },
+      });
+    }
   });
 });
 
@@ -1061,7 +1116,7 @@ it('accepts a space after the domain in every request of the operator API', asyn
     dryRun: true,
   });
   await request('projects/previews/domain', { hostname: `${OWN} `, expected: plan.state });
-  const { assignment } = (await planProjectDomainRemoval(fixture.bindings, env.db, OWN)).state!;
+  const { assignment } = (await planProjectDomainRemoval(fixture.bindings, env.db, OWN)).state;
 
   expect(await request(`${path}/continue`, { assignment })).toMatchObject({
     status: 200,
@@ -1181,7 +1236,7 @@ describe('a domain that changed at Cloudflare', () => {
 
     await expect(fixture.next()).rejects.toMatchObject({
       code: 'permission_missing',
-      details: { permissions: ['Workers Routes Write'] },
+      details: { permissions: ['Workers Routes Edit'] },
     });
   });
 });
@@ -1436,17 +1491,6 @@ describe('removing the domain', () => {
     expect((await fixture.route())?.subdomains).toBe(true);
   });
 
-  it('does not ask to add a domain that the account does not have', async () => {
-    const fixture = await platform({ zeroTrust: false });
-
-    await expect(
-      removeProjectDomain(fixture.bindings, env.db, 'example-other.dev', null, null),
-    ).rejects.toMatchObject({
-      code: 'zone_not_found',
-      message: expect.not.stringContaining('Add the domain'),
-    });
-  });
-
   it('stops serving both, cleans up, and keeps what is not ours', async () => {
     const fixture = await platform();
     await fixture.deploy(true);
@@ -1456,7 +1500,7 @@ describe('removing the domain', () => {
 
     expect(await fixture.remove()).toEqual({
       hostname: OWN,
-      removedFrom: { id: fixture.project.id, slug: 'previews', protected: false },
+      removedFrom: { id: fixture.project.id, slug: 'previews' },
       oldSubdomains: NAMES,
       oldSubdomainsServed: false,
       deleted: { routes: 2, records: 2 },
@@ -1621,7 +1665,7 @@ describe('a deleted project', () => {
     expect(fixture.zone.routes).toEqual([]);
   });
 
-  it('leaves nothing that the command cannot remove', async () => {
+  it('leaves what Cloudflare refused to the cleanup job', async () => {
     const fixture = await platform({ zeroTrust: false });
     await fixture.give();
     fixture.zone.denied.add('dns').add('routes');
@@ -1629,11 +1673,45 @@ describe('a deleted project', () => {
     expect(fixture.zone.records).toHaveLength(2);
 
     fixture.zone.denied.clear();
-    expect(await fixture.remove()).toMatchObject({
-      removedFrom: null,
-      deleted: { routes: 2, records: 2 },
-    });
+    await fixture.cleanUp();
+
+    expect(fixture.zone.records).toEqual([]);
+    expect(fixture.zone.routes).toEqual([]);
+    expect(await env.db.select().from(projectCleanupJobs)).toEqual([]);
   });
+
+  it.each([true, false])(
+    'loses its domain when its deletion stopped halfway (Zero Trust: %s)',
+    async (zeroTrust) => {
+      const fixture = await platform({ zeroTrust });
+      await fixture.deploy(true);
+      await fixture.give();
+      const remove = env.ROUTING.delete.bind(env.ROUTING);
+      const spy = vi.spyOn(env.ROUTING, 'delete').mockImplementation(async (key) => {
+        if (key === `domain:${OWN}`) {
+          throw new TypeError('injected failure');
+        }
+        await remove(key);
+      });
+      expect((await fixture.deleteProject()).status).toBe(500);
+      spy.mockRestore();
+      expect(await fixture.route()).toBeNull();
+
+      expect(await fixture.remove()).toEqual({
+        hostname: OWN,
+        removedFrom: { id: fixture.project.id, slug: 'previews' },
+        oldSubdomains: null,
+        oldSubdomainsServed: false,
+        deleted: { routes: 2, records: 2 },
+        unfinished: [],
+      });
+
+      expect(await fixture.route()).toBeNull();
+      expect(await fixture.route(`domain:${OWN}`)).toBeNull();
+      expect((await fixture.deleteProject()).status).toBe(200);
+      expect(fixture.atAccess(OWN)).toBe('none');
+    },
+  );
 });
 
 describe('the domain in the project API', () => {
