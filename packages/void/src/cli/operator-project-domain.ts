@@ -126,19 +126,26 @@ async function finishOverHttps(
     return 'Cloudflare is still issuing the certificate. This can take up to 24 hours for a new domain.';
   }
   try {
-    await request(
+    const { setup } = await request<ProjectDomainProgress>(
       client,
       args,
       `/project-domains/${encodeURIComponent(hostname)}/continue`,
       result,
     );
-    return null;
+    return setup.step === 'done' ? null : 'The setup started again while this command ran.';
   } catch (error) {
     if (error instanceof OperatorClientError && error.code === 'https_check_failed') {
       return text(error.message);
     }
     throw error;
   }
+}
+
+/** What to deploy before the old subdomains are redirected, or null if none will be. */
+function appPreparation(plan: ProjectDomainPlan): string | null {
+  return plan.oldSubdomains && plan.subdomains && !plan.active
+    ? `If the app reads the subdomain from the hostname, first deploy a version that accepts both \`${plan.oldSubdomains.slice(1)}\` and \`.${plan.hostname}\`.`
+    : null;
 }
 
 const SUBDOMAINS_DISABLED =
@@ -159,8 +166,9 @@ async function addProjectDomain(client: OperatorClient, args: OperatorArgs): Pro
     path,
     { hostname, dryRun: true },
   );
+  const preparation = appPreparation(preview);
   if (args.json && args.plan) {
-    console.log(JSON.stringify(preview, null, 2));
+    console.log(JSON.stringify({ ...preview, preparation }, null, 2));
     return;
   }
   if (!args.json) {
@@ -172,6 +180,9 @@ async function addProjectDomain(client: OperatorClient, args: OperatorArgs): Pro
           ? 'The old subdomains are redirected.'
           : 'The old subdomains are redirected once the new domain works over HTTPS.',
     );
+    if (preparation) {
+      log.info(text(preparation));
+    }
   }
   if (args.plan) {
     return;
@@ -205,7 +216,13 @@ async function addProjectDomain(client: OperatorClient, args: OperatorArgs): Pro
   const needsCheck = progress?.setup.step === 'https';
   const waiting = needsCheck ? await finishOverHttps(client, args, hostname) : null;
   if (args.json) {
-    console.log(JSON.stringify({ ...preview, dryRun: false, active: !waiting, waiting }, null, 2));
+    console.log(
+      JSON.stringify(
+        { ...preview, preparation, dryRun: false, active: !waiting, waiting },
+        null,
+        2,
+      ),
+    );
     return;
   }
   if (waiting) {

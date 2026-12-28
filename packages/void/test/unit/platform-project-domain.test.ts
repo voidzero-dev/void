@@ -2,7 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vite-plus/test';
 import { printCliError } from '../../src/cli/cli-run.ts';
 import { runDomainCommand } from '../../src/cli/domain.ts';
 import { runOperatorCommand } from '../../src/cli/operator-cmd.ts';
@@ -102,6 +102,21 @@ function servePlatform(
   });
 }
 
+/** The command only asks for a confirmation in a terminal. */
+function useTerminal(): void {
+  for (const stream of [process.stdin, process.stderr]) {
+    const original = Object.getOwnPropertyDescriptor(stream, 'isTTY');
+    Object.defineProperty(stream, 'isTTY', { configurable: true, value: true });
+    onTestFinished(() => {
+      if (original) {
+        Object.defineProperty(stream, 'isTTY', original);
+      } else {
+        delete (stream as { isTTY?: boolean }).isTTY;
+      }
+    });
+  }
+}
+
 const run = (...args: Array<string>) => runOperatorCommand(parseOperatorArgs(['domain', ...args]));
 const printed = () =>
   stripVTControlCharacters(output)
@@ -126,6 +141,87 @@ describe('void platform domain add', () => {
     expect(printed()).toContain(`Hostnames ${DOMAIN} *.${DOMAIN}`);
     expect(printed()).toContain(`Redirects *.previews.example.app → *.${DOMAIN}`);
     expect(printed()).toContain(`create Workers route *.${DOMAIN}/*`);
+  });
+
+  describe('an app that reads the subdomain from the hostname', () => {
+    const PREPARATION =
+      'If the app reads the subdomain from the hostname, first deploy a version that accepts both `.previews.example.app` and `.example-previews.dev`.';
+    const redirected = { ...PLAN, subdomains: true };
+
+    it('is named before the confirmation', async () => {
+      useTerminal();
+      const asked = vi
+        .spyOn(await import('../../src/cli/interactive-prompts.ts'), 'confirm')
+        .mockImplementation(async () => {
+          output += '<confirmation>';
+          return false;
+        });
+      servePlatform({ '/projects/previews/domain': () => Response.json(redirected) });
+
+      await run('add', DOMAIN, '--project', 'previews');
+
+      expect(asked).toHaveBeenCalledOnce();
+      expect(printed().split('<confirmation>')[0]).toContain(PREPARATION);
+      expect(requests).toEqual(['/projects/previews/domain (plan)']);
+    });
+
+    it('is named with --plan and with --json', async () => {
+      servePlatform({
+        '/projects/previews/domain': () => Response.json(redirected),
+        [`/project-domains/${DOMAIN}/continue`]: setupSteps('dns', 'https', 'done'),
+      });
+      const add = (...flags: Array<string>) =>
+        run('add', DOMAIN, '--project', 'previews', ...flags);
+
+      await add('--plan');
+      expect(printed()).toContain(PREPARATION);
+
+      output = '';
+      await add('--plan', '--json');
+      expect(JSON.parse(output)).toMatchObject({ dryRun: true, preparation: PREPARATION });
+
+      output = '';
+      await add('--yes', '--json');
+      expect(JSON.parse(output)).toMatchObject({ dryRun: false, preparation: PREPARATION });
+    });
+
+    it.each([
+      ['the project has no old subdomains', { ...redirected, oldSubdomains: null }],
+      ['subdomains are disabled', PLAN],
+      ['the old subdomains are already redirected', { ...redirected, active: true }],
+    ])("isn't named if %s", async (_name, plan) => {
+      servePlatform({ '/projects/previews/domain': () => Response.json(plan) });
+
+      await run('add', DOMAIN, '--project', 'previews', '--plan');
+      expect(printed()).not.toContain('first deploy');
+
+      output = '';
+      await run('add', DOMAIN, '--project', 'previews', '--plan', '--json');
+      expect(JSON.parse(output)).toMatchObject({ preparation: null });
+    });
+  });
+
+  it("doesn't report success if the setup started again during the HTTPS check", async () => {
+    const plan = { ...PLAN, subdomains: true };
+    servePlatform({
+      '/projects/previews/domain': () => Response.json(plan),
+      [`/project-domains/${DOMAIN}/continue`]: setupSteps(
+        ...(['dns', 'https', 'dns', 'dns', 'https', 'dns'] as const),
+      ),
+    });
+
+    await run('add', DOMAIN, '--project', 'previews', '--yes');
+    expect(printed()).toContain(
+      'The setup started again while this command ran. The old subdomains keep working until then. Run the same command again to finish.',
+    );
+    expect(printed()).not.toContain('HTTPS check');
+
+    output = '';
+    await run('add', DOMAIN, '--project', 'previews', '--yes', '--json');
+    expect(JSON.parse(output)).toMatchObject({
+      active: false,
+      waiting: 'The setup started again while this command ran.',
+    });
   });
 
   it('runs one step after the other, then hands on what the domain says over HTTPS', async () => {
