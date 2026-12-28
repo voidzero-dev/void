@@ -40,26 +40,30 @@ async function runProject(input: CliInput): Promise<void> {
 }
 
 const tokenCommand = defineCommand({
-  description: 'Manage project-scoped CI deploy credentials',
-  summary: 'Manage revocable, project-scoped credentials for CI deploys.',
+  description: 'Manage project tokens for CI',
+  summary: 'Manage revocable tokens for CI that deploy one project or set its secrets.',
   subcommands: {
     create: defineCommand({
-      description: 'Create a CI deploy credential',
+      description: 'Create a token that can only deploy, or only set secrets',
       options: {
         ...projectOption,
-        name: { type: 'string', value: '<label>', description: 'Credential label' },
+        name: { type: 'string', value: '<label>', description: 'Token label' },
+        secrets: {
+          type: 'boolean',
+          description: 'The token can only set secrets, not deploy',
+        },
         ...expiresInOption,
         ...jsonOption,
       },
       run: runProject,
     }),
     list: defineCommand({
-      description: 'List CI deploy credentials',
+      description: 'List project tokens and what each can do',
       options: projectJsonOptions,
       run: runProject,
     }),
     renew: defineCommand({
-      description: 'Replace a credential with a new token; the old one stops working',
+      description: 'Replace a token with a new one; the old one stops working',
       args: ['<credential-id>'],
       options: {
         ...projectOption,
@@ -69,7 +73,7 @@ const tokenCommand = defineCommand({
       run: runProject,
     }),
     revoke: defineCommand({
-      description: 'Revoke a credential now',
+      description: 'Revoke a token now',
       args: ['<credential-id>'],
       options: projectJsonOptions,
       run: runProject,
@@ -78,9 +82,13 @@ const tokenCommand = defineCommand({
   examples: [
     [
       'void project token create --name github-actions --expires-in 30',
-      'Create a CI deploy credential',
+      'Create a token that deploys from CI',
     ],
-    ['void project token revoke <id>', 'Revoke a credential now'],
+    [
+      'void project token create --name secrets-job --secrets --expires-in 90',
+      'Create a token that sets secrets from CI',
+    ],
+    ['void project token revoke <id>', 'Revoke a token now'],
   ],
 });
 

@@ -489,6 +489,8 @@ type ProjectInvitationDelivery = {
 export type ProjectDeployCredentialResponse = {
   id: string;
   name: string;
+  /** What the token can do. Absent on older platforms, whose tokens all deploy. */
+  scopes?: ReadonlyArray<string>;
   createdAt: string;
   expiresAt: string;
   revokedAt: string | null;
@@ -518,6 +520,7 @@ export type PlatformCapability =
   | 'rateLimits'
   | 'sandboxImages'
   | 'sandboxSizes'
+  | 'secretsTokens'
   | 'workersAi'
   | 'd1ReadReplication'
   | 'flagship'
@@ -964,6 +967,8 @@ export class PlatformClient {
   private capabilitiesRequest: Promise<Record<string, unknown> | null> | undefined;
   /** Set when preflight refused per-asset uploads, which only a segment platform does. */
   private assetSegmentsRequired = false;
+  /** Whether the token acts for one project, such as one from `void project token create`. */
+  readonly hasProjectToken: boolean;
   private readonly baseUrl: string;
   private readonly authHeaders: Record<string, string>;
   private readonly accessHeaders: Record<string, string>;
@@ -990,6 +995,7 @@ export class PlatformClient {
     this.apiUrl = this.baseUrl;
     ensurePlatformAccessToken(this.baseUrl);
     this.accessHeaders = cfAccessHeaders(process.env, this.baseUrl);
+    this.hasProjectToken = token.startsWith('void_p_');
     this.authHeaders = {
       Authorization: `Bearer ${token}`,
       ...(VOID_CLI_VERSION !== null && { 'X-Void-CLI-Version': VOID_CLI_VERSION }),
@@ -1126,6 +1132,14 @@ export class PlatformClient {
       }
       throw error;
     }
+  }
+
+  /** Older platforms ignore the requested scope and would create a token that deploys. */
+  async requireSecretsTokenSupport(): Promise<void> {
+    await this.requireCapability(
+      'secretsTokens',
+      'project: This Void platform cannot create a token that only sets secrets, so no token was created. Ask its administrator to upgrade with `void platform upgrade`.',
+    );
   }
 
   async requireFlagsSupport(): Promise<void> {
@@ -1623,7 +1637,7 @@ export class PlatformClient {
 
   async createProjectToken(
     projectId: string,
-    input: { name?: string; expiresInDays?: number },
+    input: { name?: string; scopes?: ReadonlyArray<'secrets'>; expiresInDays?: number },
   ): Promise<IssuedProjectDeployCredentialResponse> {
     return this.json(
       `${this.baseUrl}/projects/${projectId}/tokens`,
@@ -2461,12 +2475,26 @@ export class PlatformClient {
     });
   }
 
-  async setSecret(projectId: string, name: string, value: string): Promise<SecretResponse> {
-    return this.json(
-      `${this.baseUrl}/projects/${projectId}/secrets/${encodeURIComponent(name)}`,
-      'Failed to set secret',
-      { method: 'PUT', body: { value }, permission: 'configure' },
-    );
+  /** `project` is the project's ID, or its slug with a project token. */
+  async setSecret(project: string, name: string, value: string): Promise<SecretResponse> {
+    try {
+      return await this.json(
+        `${this.baseUrl}/projects/${encodeURIComponent(project)}/secrets/${encodeURIComponent(name)}`,
+        'Failed to set secret',
+        { method: 'PUT', body: { value }, permission: 'configure' },
+      );
+    } catch (error) {
+      if (
+        this.hasProjectToken &&
+        error instanceof PlatformApiError &&
+        (error.status === 401 || error.status === 403)
+      ) {
+        // The platform's sentence says what the token can do, and who can replace it.
+        const message = platformErrorMessage(parsePlatformErrorBody(error.body));
+        error.message = message ? `secret: ${message}` : error.message;
+      }
+      throw error;
+    }
   }
 
   async setFlag(
