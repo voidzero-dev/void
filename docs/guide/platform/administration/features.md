@@ -13,7 +13,7 @@ Suppose a team wants to use [Vectorize](/guide/vectorize#void-platform). First a
 void platform feature vectorize on
 ```
 
-The command checks the permission, shows what the change means, and asks before it applies it. If the permission is missing, it says which one to add and changes nothing. The check can't tell Read from Write.
+The command checks the permission, shows what the change means, and asks before it applies it. If the permission is missing, it says which one to add and changes nothing. The check can't tell Read from Write, so check in Cloudflare that Vectorize is **Write**.
 
 [`void platform status`](/reference/cli/platform#platform-features) lists every feature. The CLI, the API and your apps' logs use the same message when an app needs a feature that is off:
 
@@ -39,7 +39,7 @@ Cloudflare charges the platform's account for what projects use. Unless the tabl
 | `sandbox`          | Account → Containers → Edit and Account → Cloudchamber → Edit                                  | [Sandboxes](/guide/sandboxes). Plans set limits. Needs Workers Paid. On after an installation.                                                                                                               |
 | `dynamic-workers`  | None                                                                                           | [Dynamic Workers](/guide/dynamic-workers#void-platform). Needs Workers Paid, which includes 1,000 a month. The [outbound network policy](./operations.md#outbound-network-policy) checks their requests too. |
 | `security-audits`  | Account → Containers → Edit and Account → Cloudchamber → Edit                                  | A review of each deploy. It scans nothing until you [choose a scan mode](./security-audits.md).                                                                                                              |
-| `custom-domains`   | Zone → SSL and Certificates → Edit and, without a dedicated zone, Zone → Workers Routes → Edit | [Their own domains](../installation/domains.md#project-custom-domains). Needs a few steps in Cloudflare first.                                                                                               |
+| `custom-domains`   | Zone → SSL and Certificates → Edit and, without a dedicated zone, Zone → Workers Routes → Edit | [Domains of their own](../installation/domains.md#project-custom-domains). Needs a few steps in Cloudflare first.                                                                                            |
 
 [Email](../installation/credentials.md#enable-email) needs a mail domain and a mail Worker, so an upgrade sets it up. It can't be turned off. Sign-in methods are part of the platform's [authentication configuration](/reference/cli/platform-config).
 
@@ -59,6 +59,8 @@ See which projects use a feature before you turn it off:
 void platform feature images off --plan
 ```
 
+`Used by` lists the projects whose live version uses the feature, and for custom domains the projects that have one. Void doesn't know which projects search the web.
+
 Turning a feature off deletes nothing. When it applies depends on the feature:
 
 | Applies                                     | Features                                                                                           |
@@ -66,6 +68,10 @@ Turning a feature off deletes nothing. When it applies depends on the feature:
 | Within about a minute                       | `ai`, `web-search`, `images`, `sandbox`, `security-audits`                                         |
 | At the next deploy or rollback that uses it | `ai-search`, `vectorize`, `media`, `analytics-engine`, `pipelines`, `artifacts`, `dynamic-workers` |
 | To new domains only                         | `custom-domains`                                                                                   |
+
+With `ai` off, `web-search` doesn't work either. AI Search can still use a gateway.
+
+With `sandbox` off, no new sandbox starts. Running sandboxes continue, and snapshots stay.
 
 In the second group, live apps keep using the feature until they're deployed again. Cloudflare keeps billing the indexes, files and repositories they have. Keep the token's permission, because the platform needs it to delete them with their project.
 
@@ -83,4 +89,4 @@ With `custom-domains` off, existing domains keep working, and projects can still
 
 If a platform is too old for `void platform feature`, the command says how to upgrade it.
 
-Every change, also one that failed, is in `void platform system events`.
+Every change, also one that failed, is in `void platform system events`. A command that finds the feature already on or off logs nothing.

@@ -58,6 +58,7 @@ export {
   platformFeatureOffMessage,
   platformFeatureSlug,
   platformFeatureTokenChecks,
+  platformFeatureWorks,
   mapPlatformCapabilities,
   platformRuntimeTokenPermissions,
   unsupportedPlatformRuntimeRequirement,

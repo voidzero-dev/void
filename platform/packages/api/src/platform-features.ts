@@ -112,27 +112,7 @@ export function platformFeaturesReadOnlyReason({
     : "Features can't change until the last platform command has finished. Run `void platform status` to see what is left.";
 }
 
-export type PlatformFeatureSettings = Readonly<{
-  features: ReadonlyArray<Readonly<{ name: PlatformCapabilityName; on: boolean }>>;
-  readOnlyReason: string | null;
-}>;
-
-/** Every feature with its saved setting, in table order. */
-export async function readPlatformFeatureSettings(
-  db: DbOrTx,
-  env: Pick<FeatureEnv, 'PLATFORM_INSTALLATION_ID'>,
-): Promise<PlatformFeatureSettings> {
-  const { manifest } = await readInstallationRecord(db, env);
-  return {
-    features: PLATFORM_SWITCH_FEATURES.map((name) => ({
-      name,
-      on: manifest.deployment.capabilities[name] === true,
-    })),
-    readOnlyReason: platformFeaturesReadOnlyReason(manifest),
-  };
-}
-
-/** The projects whose live version uses each feature that a deploy asks for. */
+/** The projects whose live version uses each feature, except Web Search, which nothing records. */
 export async function readPlatformFeatureProjects(
   db: DbOrTx,
 ): Promise<ReadonlyMap<PlatformCapabilityName, ReadonlyArray<PlatformFeatureProject>>> {
@@ -142,18 +122,21 @@ export async function readPlatformFeatureProjects(
     deployed_at: string;
     bindings: unknown;
     sandbox: boolean;
+    custom_domain: boolean;
   }>(sql`
     SELECT projects.id, projects.slug,
       to_char(deployments.created_at, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS deployed_at,
       deployments.manifest::jsonb -> 'bindings' AS bindings,
-      deployments.manifest::jsonb ? 'sandbox' AS sandbox
+      deployments.manifest::jsonb ? 'sandbox' AS sandbox,
+      EXISTS (SELECT 1 FROM domains WHERE domains.project_id = projects.id) AS custom_domain
     FROM projects
     JOIN deployments ON deployments.id = projects.active_deployment_id
     WHERE projects.status = 'active' AND deployments.manifest IS NOT NULL
     ORDER BY deployments.created_at DESC
   `);
   const users = new Map<PlatformCapabilityName, Array<PlatformFeatureProject>>();
-  for (const { id, slug, deployed_at: deployedAt, bindings, sandbox } of live.rows) {
+  for (const row of live.rows) {
+    const { id, slug, deployed_at: deployedAt, bindings, sandbox } = row;
     const used = isRecord(bindings) ? bindings : {};
     for (const name of PLATFORM_SWITCH_FEATURES) {
       const { deployBinding } = PLATFORM_FEATURES[name];
@@ -162,12 +145,33 @@ export async function readPlatformFeatureProjects(
           ? sandbox
           : deployBinding !== undefined && used[deployBinding] !== undefined;
       // `void/ai` calls the platform's proxy without a binding in the app's configuration.
-      if (uses || (name === 'ai' && used.ai === true)) {
+      if (
+        uses ||
+        (name === 'ai' && used.ai === true) ||
+        (name === 'customDomains' && row.custom_domain)
+      ) {
         users.set(name, [...(users.get(name) ?? []), { id, slug, deployedAt }]);
       }
     }
   }
   return users;
+}
+
+/** Throws when the feature is a part of one that is off, so turning it on would do nothing. */
+function assertFeatureWouldWork(
+  { deployment }: PlatformInstallationManifest,
+  { name, on }: PlatformFeatureChange,
+): void {
+  const { title, partOf } = PLATFORM_FEATURES[name];
+  if (on && partOf && !deployment.capabilities[partOf]) {
+    const needed = PLATFORM_FEATURES[partOf].title;
+    throw new OperatorError(
+      409,
+      `${title} is a part of ${needed}, which is off. Turn on ${needed} first.`,
+      'invalid_state',
+      { requires: platformFeatureSlug(partOf) },
+    );
+  }
 }
 
 /** Throws unless the platform can turn the feature on: what it needs first, then its token. */
@@ -177,13 +181,6 @@ async function assertFeatureCanTurnOn(
   { deployment }: PlatformInstallationManifest,
   name: PlatformCapabilityName,
 ): Promise<void> {
-  if (name === 'webSearch' && !deployment.capabilities.ai) {
-    throw new OperatorError(
-      409,
-      'Web Search is a part of AI, which is off. Turn on AI first: `void platform feature ai on`.',
-      'invalid_state',
-    );
-  }
   if (name === 'customDomains' && !deployment.application.zoneName) {
     throw new OperatorError(
       409,
@@ -272,6 +269,7 @@ export async function previewPlatformFeature(
 > {
   const { manifest } = await readInstallationRecord(db, env);
   assertFeaturesCanChange(manifest);
+  assertFeatureWouldWork(manifest, { name, on });
   const changed = (manifest.deployment.capabilities[name] === true) !== on;
   if (changed && on) {
     await assertFeatureCanTurnOn(env, budget, manifest, name);
@@ -334,6 +332,7 @@ export async function changePlatformFeature(
     // A new statement reads what the previous holder of the lock saved.
     const { manifest } = await readInstallationRecord(tx, env);
     assertFeaturesCanChange(manifest);
+    assertFeatureWouldWork(manifest, { name, on });
     if ((manifest.deployment.capabilities[name] === true) === on) {
       return false;
     }
