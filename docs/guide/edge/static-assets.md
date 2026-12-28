@@ -44,6 +44,8 @@ For example, Vite might write `assets/app-Ab3xK9.js`. The hash in the filename i
 Cache-Control: public, max-age=31536000, immutable
 ```
 
+A URL without the hash that a [rewrite or fallback](./rewrites.md) leads to such a file, such as `/latest.js`, isn't kept. Browsers ask for it again on every visit, so they get the file of your next deploy. A `Cache-Control` rule in [`routing.headers`](./headers.md) for the file takes precedence.
+
 To change the directory for hashed assets, set `build.assetsDir`:
 
 ```ts

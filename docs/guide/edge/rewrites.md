@@ -98,6 +98,8 @@ The visitor gets the response that a request for the destination would get, incl
 
 An SPA sends its `index.html` when no fallback matches.
 
+A missing file in the build's own folder, such as `/assets/old.js`, is a `404` even if a fallback matches it. A browser would otherwise get a page in place of a script.
+
 ## `_redirects` file
 
 You can also place rules in Vite's `publicDir`, which defaults to `public/`:

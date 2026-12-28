@@ -344,6 +344,11 @@ export const revalidate = 60;
 export const loader = defineHandler((c) => ({ id: crypto.randomUUID(), language: 'in ' + c.req.param('id') }));
 `,
     ...page('own/[id]', 60, 'signedIn, () => ({ id: crypto.randomUUID() })'),
+    'routes/folder/_middleware.ts': `export { signedIn as default } from '../../src/signed-in.ts';
+`,
+    'routes/folder/[id].ts': `import { defineHandler } from 'void';
+export const GET = defineHandler((c) => c.html('<main>render ' + crypto.randomUUID() + '</main>'));
+`,
     'routes/stamp/[id].ts': `import { defineHandler } from 'void';
 import { signedIn } from '../../src/signed-in.ts';
 export const GET = defineHandler(signedIn, (c) => c.html('<main>render ' + crypto.randomUUID() + '</main>'));
@@ -352,6 +357,7 @@ export const GET = defineHandler(signedIn, (c) => c.html('<main>render ' + crypt
   routing: {
     revalidate: {
       '/stamp/*': 60,
+      '/folder/*': 60,
       '/route-edits/*': 60,
       '/route-response/*': 60,
       '/bytes/*': 60,
@@ -609,7 +615,7 @@ export function checkStoredPages(findServer: () => FileRoutingServer): void {
     expect((await get('/helped/a')).body).toBe(stored.body);
   });
 
-  it.each(['/gate/a', '/own/a', '/stamp/a', '/nested/a'])(
+  it.each(['/gate/a', '/own/a', '/stamp/a', '/nested/a', '/folder/a'])(
     'asks the check of %s before it sends the stored page',
     async (path) => {
       const stored = await storedAnswer(path, 'ada');
