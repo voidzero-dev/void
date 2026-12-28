@@ -18,6 +18,7 @@ import {
   endOrWait,
   FROM_PLATFORM,
   operatorDomains,
+  randomWait,
   removeOnOlderPlatform,
   unlockedDeletions,
 } from './project-domain-fixture.ts';
@@ -102,6 +103,35 @@ describe('work for an assignment that ended', () => {
 
       expect(traffic(fixture)).toEqual(COMPLETE);
       expect(await fixture.route(`domain:${OWN}`)).toMatchObject({ projectId: docs.id });
+    },
+  );
+
+  // PGlite runs one transaction at a time, so only PostgreSQL shows a missing lock or a deadlock.
+  it.runIf(Boolean(process.env.VOID_TEST_DATABASE_URL)).each(['remove', 'deleteProject'] as const)(
+    'deletes nothing of a new assignment that starts at the same time: %s',
+    async (end) => {
+      for (let round = 0; round < 8; round += 1) {
+        const fixture = await platform({ zeroTrust: false, latency: randomWait });
+        await createTestProject(env.db, fixture.user.id, 'docs');
+        await fixture.assign('previews');
+        const assignAgain = async () => {
+          // Until the first assignment ended, the domain is in use.
+          for (;;) {
+            try {
+              return await fixture.assign('docs');
+            } catch {
+              await randomWait();
+            }
+          }
+        };
+
+        await Promise.all([fixture[end](), assignAgain()]);
+        await fixture.cleanUp();
+
+        expect(traffic(fixture)).toEqual(COMPLETE);
+        await clearTables(env.db);
+        await env.ROUTING.delete(`domain:${OWN}`);
+      }
     },
   );
 

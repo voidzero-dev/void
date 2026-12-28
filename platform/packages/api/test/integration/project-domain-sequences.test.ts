@@ -25,6 +25,7 @@ import {
   endOrWait,
   FROM_PLATFORM,
   operatorDomains,
+  randomWait,
   removeOnOlderPlatform,
   runHourly,
   unlockedDeletions,
@@ -230,6 +231,9 @@ function randomSteps(seed: number, count: number): ReadonlyArray<Step> {
   });
 }
 
+/** PGlite runs one transaction at a time. On PostgreSQL, operations at the same time overlap. */
+const latency = process.env.VOID_TEST_DATABASE_URL ? randomWait : undefined;
+
 let env: TestEnv;
 
 beforeAll(async () => {
@@ -255,7 +259,10 @@ async function realPlatform() {
   for (const key of [...PROJECTS, ...HOSTNAMES.map((hostname) => `domain:${hostname}`)]) {
     await env.ROUTING.delete(key);
   }
-  const fixture = await createProjectDomainPlatform(env, { otherHostnames: ['example-docs.dev'] });
+  const fixture = await createProjectDomainPlatform(env, {
+    otherHostnames: ['example-docs.dev'],
+    latency,
+  });
   const operator = await operatorDomains(env, fixture);
   const bytes = new TextEncoder().encode('page');
   const stage = (projectId: string) =>

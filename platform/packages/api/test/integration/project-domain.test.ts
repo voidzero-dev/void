@@ -38,6 +38,7 @@ import {
   endOrWait,
   FROM_PLATFORM,
   operatorApi,
+  randomWait,
   runHourly,
   unlockedDeletions,
 } from './project-domain-fixture.ts';
@@ -642,6 +643,28 @@ describe('a setup that stops halfway', () => {
     expect(fixture.zone.records).toHaveLength(2);
     expect(fixture.zone.routes).toHaveLength(2);
   });
+
+  // PGlite runs one transaction at a time, so only PostgreSQL shows a missing lock or a deadlock.
+  it.runIf(Boolean(process.env.VOID_TEST_DATABASE_URL))(
+    'gives the domain to one of two projects that ask for it at the same time',
+    async () => {
+      for (let round = 0; round < 8; round += 1) {
+        const fixture = await platform({ zeroTrust: false, latency: randomWait });
+        await createTestProject(env.db, fixture.user.id, 'docs');
+
+        const added = await Promise.allSettled([fixture.add('previews'), fixture.add('docs')]);
+
+        expect(added.map(({ status }) => status).sort()).toEqual(['fulfilled', 'rejected']);
+        expect(added.find(({ status }) => status === 'rejected')).toMatchObject({
+          reason: { code: 'domain_in_use' },
+        });
+        await Promise.allSettled([fixture.settle(), fixture.settle()]);
+        expect(fixture.zone.records).toHaveLength(2);
+        expect(fixture.zone.routes).toHaveLength(2);
+        await clearTables(env.db);
+      }
+    },
+  );
 
   it('keeps the first step when Access fails, before any DNS', async () => {
     const fixture = await platform();

@@ -62,6 +62,12 @@ export async function endOrWait(work: Promise<unknown>, most = 1000): Promise<vo
 
 const openTransactions = new Set<Db>();
 
+/** A few milliseconds, for `latency`. */
+export const randomWait = () =>
+  new Promise((resolve) => {
+    setTimeout(resolve, Math.random() * 8);
+  });
+
 /** Deletions of a DNS record or route that didn't hold the lock of its domain. */
 export const unlockedDeletions: Array<string> = [];
 
@@ -86,16 +92,18 @@ function watchDeletions(db: Db) {
     );
   }
   return async (hostname: string, path: string) => {
-    for (const tx of open) {
-      const { rows } = await tx.execute(
-        sql`SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid()
-          AND ((classid::bigint << 32) | objid::bigint) = hashtextextended(${`void:project-domain:${hostname}`}, 0)`,
-      );
-      if (rows.length > 0) {
-        return;
-      }
+    // PGlite answers nothing outside of its one transaction. On PostgreSQL, another transaction can
+    // wait for this lock, so it can't answer.
+    const [transaction] = open;
+    const reader = process.env.VOID_TEST_DATABASE_URL ? db : transaction;
+    const held = await reader?.execute(
+      sql`SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND granted
+        AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+        AND ((classid::bigint << 32) | objid::bigint) = hashtextextended(${`void:project-domain:${hostname}`}, 0)`,
+    );
+    if (!held?.rows.length) {
+      unlockedDeletions.push(path);
     }
-    unlockedDeletions.push(path);
   };
 }
 
@@ -105,6 +113,8 @@ export async function createProjectDomainPlatform(
   options: Partial<Parameters<typeof createSubdomainPlatform>[1]> & {
     /** More domains that are zones of the account. */
     otherHostnames?: ReadonlyArray<string>;
+    /** Waits before each response of Cloudflare, so requests at the same time overlap. */
+    latency?: () => Promise<unknown>;
   } = {},
 ) {
   const zone = cloudflareZone();
@@ -118,11 +128,12 @@ export async function createProjectDomainPlatform(
     ...options,
     certificate: () => certificate?.(),
     async cloudflare(url, init) {
+      await options.latency?.();
       const [hostname, zone] =
         [...zones].find(([name, { id }]) =>
           url.pathname.endsWith('/zones')
             ? url.searchParams.get('name') === name
-            : url.pathname.includes(`/zones/${id}/`),
+            : url.pathname.includes(`/zones/${id}/`) || url.searchParams.get('zone_id') === id,
         ) ?? [...zones][0];
       const { interrupt, interruptAt } = zone;
       const deletes = interruptAt === 'delete';
