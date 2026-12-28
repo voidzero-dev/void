@@ -1416,6 +1416,28 @@ describe('platform installation planning', () => {
         options,
       ),
     ).rejects.toThrow('can intercept requests');
+    // A project's custom domain has its route in the application zone, whatever zone it is in.
+    await expect(
+      createPlatformInstallPlan(
+        {
+          ...bound,
+          findZoneForHostname: async () => ({ ...activeZone, id: 'other-zone' }),
+          listWorkerRoutes: async (zoneId) =>
+            zoneId === activeZone.id
+              ? [
+                  {
+                    id: 'route',
+                    pattern: `${hostname}/*`,
+                    script: existing.deployment.resources.dispatchWorker,
+                  },
+                ]
+              : [],
+        },
+        next,
+        owned,
+        options,
+      ),
+    ).rejects.toThrow(`void domain delete ${hostname}`);
     const plan = await createPlatformInstallPlan(bound, next, owned, options);
     expect(plan.apiUrl).toBe('https://example.app');
     expect(plan.installationId).toBe(owned.id);

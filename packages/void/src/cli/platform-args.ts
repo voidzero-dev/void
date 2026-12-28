@@ -289,7 +289,7 @@ function toPlatformInstallArgs(input: CliInput): Extract<PlatformArgs, { subcomm
   }
   if (customDomains && workersDev) {
     throw new Error(
-      'platform: --custom-domains needs an application domain; it cannot be combined with --workers-dev.',
+      "platform: --custom-domains can't be used with --workers-dev. Pass --application-domain instead.",
     );
   }
   return {

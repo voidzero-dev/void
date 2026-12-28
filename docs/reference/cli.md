@@ -2544,7 +2544,7 @@ void platform install [options]
 | `--zone <domain>`                         | Cloudflare zone containing the app domain                                                                                                               |
 | `--dedicated-zone`                        | Allow zone-wide application catch-all routes                                                                                                            |
 | `--no-dedicated-zone`                     | Skip zone-wide application catch-all routes                                                                                                             |
-| `--custom-domains`                        | Let projects add their own domains (needs an application domain)                                                                                        |
+| `--custom-domains`                        | Let projects use their own domains. Not available with --workers-dev                                                                                    |
 | `--security-audits`                       | Allow security audits. Needs Cloudflare Containers and Workers AI; it turns nothing on until an administrator sets a scan mode                          |
 | `--images`                                | Let projects bind Cloudflare Images, metered by plan                                                                                                    |
 | `--artifacts`                             | Give each project its own Cloudflare Artifacts namespace. Needs Account → Artifacts → Write on the runtime token                                        |

@@ -30,7 +30,7 @@ const runtime = {
 const installFeatureOptions = {
   'custom-domains': {
     type: 'boolean',
-    description: 'Let projects add their own domains (needs an application domain)',
+    description: 'Let projects use their own domains. Not available with --workers-dev',
   },
   'security-audits': {
     type: 'boolean',

@@ -4270,8 +4270,8 @@ https://void.cloud
 │  routes                                                                      │
 │  --no-dedicated-zone                Skip zone-wide application catch-all     │
 │  routes                                                                      │
-│  --custom-domains                   Let projects add their own domains       │
-│  (needs an application domain)                                               │
+│  --custom-domains                   Let projects use their own domains. Not  │
+│   available with --workers-dev                                               │
 │  --security-audits                  Allow security audits. Needs Cloudflare  │
 │   Containers and Workers AI; it turns nothing on until an administrator      │
 │  sets a scan mode                                                            │

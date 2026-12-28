@@ -157,7 +157,7 @@ describe('platform args', () => {
       { customDomains: true, dedicatedZone: false },
     );
     expect(() => parsePlatformArgs(['install', '--custom-domains', '--workers-dev'])).toThrow(
-      'needs an application domain',
+      "--custom-domains can't be used with --workers-dev",
     );
   });
   it('turns on Cloudflare Images only in install, upgrade, and repair', () => {
