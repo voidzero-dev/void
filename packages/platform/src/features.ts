@@ -485,7 +485,7 @@ export const PLATFORM_DEPLOYMENT_SETTINGS: Readonly<
     runtime: {
       protocol: 'customDomainRoutes',
       unsupported:
-        'Custom domains are on, but this runtime does not create Workers routes for them. Choose a newer runtime.',
+        'Custom domains are on, but this runtime does not create Workers routes for them. Choose a newer runtime. If the platform was rolled back, this ends the rollback.',
       rollback: null,
     },
   },

@@ -284,7 +284,9 @@ This section applies to platforms installed without `--dedicated-zone` that have
 - A domain that is added after the rollback works only with a proxied DNS record.
 - A domain that is deleted after the rollback leaves its route in the zone. Delete the route `<domain>/*` in Cloudflare. If someone adds the domain again later, Void uses the route.
 
-After the rollback, `void platform repair` and `enable` fail with `this runtime does not create Workers routes`. Run `void platform upgrade` to continue. After the upgrade, Void creates the missing routes, up to 100 each hour.
+After the rollback, `void platform repair` and `enable` can't use the older runtime. With `--runtime <older>`, they fail with `this runtime does not create Workers routes`. Without `--runtime`, they install the runtime of your CLI, which ends the rollback, as `void platform upgrade` does.
+
+Once a runtime that creates these routes is installed again, Void creates the missing ones, for up to 100 domains each hour.
 
 #### Rolling back a platform with Sandboxes {#sandboxes}
 
