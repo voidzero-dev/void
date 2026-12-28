@@ -64,6 +64,9 @@ export function recordAppCallScope(scope: AppCallScope): void {
 export function noteVerifiedAccessPerson(person: AppCallPerson): void {
   const outgoing = readAppCallScope()?.outgoing;
   if (outgoing && 'person' in outgoing) {
-    outgoing.person ??= person;
+    // The current entry keeps the first verified person, ahead of its dev fallback.
+    if (outgoing.endsAt !== undefined || !outgoing.person) {
+      outgoing.person = person;
+    }
   }
 }

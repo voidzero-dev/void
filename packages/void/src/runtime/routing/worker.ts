@@ -462,7 +462,7 @@ export function createWorkerFetch(
   // scope through `isPrerender()`, because user-facing `c.env` hides it.
   return async (request, env, ctx) => {
     // Before the boundary deletes the headers that say so (record 0105).
-    const entered = options.appCalls?.enter(request, env, options.devAppCall);
+    const entered = options.appCalls?.enter(request, env, options.devAppCall, !!options.devAuth);
     if (entered instanceof Response) {
       return entered;
     }

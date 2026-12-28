@@ -9,6 +9,7 @@ const incoming = { target: 'inbox', app: 'dashboard', depth: 2, person: null };
 const loadOld = () => import('../fixtures/void-1.21-app-call.ts');
 const loadCurrent = async () => ({
   ...(await import('../../src/runtime/app-call/state.ts')),
+  ...(await import('../../src/runtime/app-call/entry.ts')),
   ...(await import('../../src/runtime/app-call/caller.ts')),
   ...(await import('../../src/runtime/app-call/send.ts')),
   ...(await import('../../src/runtime/env/runtime.ts')),
@@ -33,6 +34,46 @@ describe.each(['older', 'newer'])('with the %s version loaded first', (first) =>
     const current = await loadCurrent();
     return { old: await loadOld(), current };
   }
+
+  it.each([false, true])(
+    'bounds the older sender’s person to the request (dev: %s)',
+    async (dev) => {
+      const { old, current } = await load();
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(0);
+      if (dev) {
+        Reflect.set(globalThis, Symbol.for('void.devAccessEmail.v1'), 'dev@example.test');
+      }
+      try {
+        current.withRuntimeEnv({}, () => {
+          const entry = current.enterAppCall(
+            new Request('https://dashboard.test'),
+            {},
+            undefined,
+            dev,
+          );
+          if (entry instanceof Response) {
+            throw new Error('Unexpected refusal');
+          }
+          current.recordAppCallScope(entry.scope);
+          const read = () => {
+            const outgoing = old.readAppCallScope()?.outgoing;
+            return outgoing && 'person' in outgoing ? outgoing.person : null;
+          };
+          if (dev) {
+            expect(read()?.email).toBe('dev@example.test');
+          }
+          current.noteVerifiedAccessPerson(person);
+          clock.mockReturnValue(59_999);
+          expect(read()).toEqual(person);
+          clock.mockReturnValue(60_000);
+          expect(read()).toBeNull();
+        });
+      } finally {
+        clock.mockRestore();
+        Reflect.deleteProperty(globalThis, Symbol.for('void.devAccessEmail.v1'));
+      }
+    },
+  );
 
   it('shows the older version the app call that this one recorded', async () => {
     const { old, current } = await load();

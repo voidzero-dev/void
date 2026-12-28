@@ -19,7 +19,7 @@ import {
   PERSON_GRANT_TTL_SECONDS,
   readAppCallHeaders,
 } from '@void/edge/app-call';
-import type { DeliveredAppCall } from '@void/edge/app-call';
+import type { AppCallPerson, DeliveredAppCall } from '@void/edge/app-call';
 import { devPerson } from '../auth/dispatch-access.ts';
 import { recordAppCallScope } from './state.ts';
 import type { AppCallScope } from './state.ts';
@@ -58,6 +58,7 @@ export function enterAppCall(
   request: Request,
   env: Record<string, unknown>,
   enterDev: DevAppCallEntry | undefined,
+  dev = false,
 ): EnteredAppCall | Response {
   const inProcess = inProcessCalls().get(request);
   if (inProcess) {
@@ -74,7 +75,19 @@ export function enterAppCall(
   if (devCall) {
     return devCall;
   }
-  const outgoing = { person: null, endsAt: Date.now() + PERSON_GRANT_TTL_SECONDS * 1000 };
+  // Bundled 1.21 senders read person directly, without checking endsAt or falling back
+  // to the dev user once they see this outgoing scope.
+  const endsAt = Date.now() + PERSON_GRANT_TTL_SECONDS * 1000;
+  let verified: AppCallPerson | null = null;
+  const outgoing = {
+    endsAt,
+    get person() {
+      return Date.now() < endsAt ? (verified ?? (dev ? devPerson() : null)) : null;
+    },
+    set person(person: AppCallPerson | null) {
+      verified ??= person;
+    },
+  };
   return { scope: { incoming: null, outgoing }, request };
 }
 
