@@ -785,6 +785,25 @@ it.each([
   },
 );
 
+it.each([
+  ['installation', { schemaVersion: 99 }],
+  ['deployment', { deployment: { ...installation({}).deployment, schemaVersion: 99 } }],
+])('says to upgrade when a newer CLI saved the %s settings', async (part, newer) => {
+  await installed();
+  await saveRecord({ ...(await savedRecord()), ...newer });
+  const before = await savedRecord();
+  for (const options of [{ dryRun: true }, {}]) {
+    const { status, body } = await setFeature('images', 'on', options);
+    expect(status).toBe(409);
+    expect(body).toMatchObject({
+      error: 'invalid_installation',
+      message: expect.stringContaining(`Unsupported platform ${part} schema version: 99.`),
+    });
+    expect(body.message).toContain('run `void platform upgrade` with the latest CLI');
+  }
+  expect(await savedRecord()).toEqual(before);
+});
+
 it('scans a deploy when a newer CLI saved a record that this version cannot read in full', async () => {
   await installed({ sandbox: true, securityAudits: true });
   await saveRecord({ ...(await savedRecord()), schemaVersion: 99 });

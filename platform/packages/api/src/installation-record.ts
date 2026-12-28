@@ -10,6 +10,7 @@ import { getPlatformCapabilities } from './capabilities.ts';
 import type { DbOrTx } from './db.ts';
 import type { ApiEnv } from './env.ts';
 import { capabilitiesWithSettings } from './feature-settings.ts';
+import { OperatorError } from './operator/common.ts';
 
 export type InstallationRecord = Readonly<{
   /** As saved: a newer CLI can have added fields that this version doesn't know. */
@@ -17,7 +18,10 @@ export type InstallationRecord = Readonly<{
   manifest: PlatformInstallationManifest;
 }>;
 
-/** The installation record in PostgreSQL, which has the settings that the Workers get a copy of. */
+/**
+ * The installation record in PostgreSQL, which has the settings that the Workers get a copy of. A
+ * newer CLI can save one that this version can't parse, during an upgrade or before a rollback.
+ */
 export async function readInstallationRecord(
   db: DbOrTx,
   installationId: string,
@@ -27,7 +31,18 @@ export async function readInstallationRecord(
     WHERE singleton = true AND installation_id = ${installationId}
   `);
   const saved = rows.rows[0]?.lifecycle_manifest;
-  return isRecord(saved) ? { saved, manifest: parsePlatformInstallationManifest(saved) } : null;
+  if (!isRecord(saved)) {
+    return null;
+  }
+  try {
+    return { saved, manifest: parsePlatformInstallationManifest(saved) };
+  } catch (error) {
+    throw new OperatorError(
+      409,
+      `Features can't change here, because this platform's version can't read its installation record: ${(error as Error).message} A newer Void CLI probably saved it. If an upgrade is running, try again when it finishes. Otherwise, run \`void platform upgrade\` with the latest CLI.`,
+      'invalid_installation',
+    );
+  }
 }
 
 type InstallationRecordEnv = Pick<
