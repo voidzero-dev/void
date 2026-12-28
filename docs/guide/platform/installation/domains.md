@@ -214,7 +214,7 @@ Void configures Cloudflare Access and routing first. Then it creates the DNS rec
 
 If the project is protected or has no deployment yet, the page and the command can't read the responses. Void then checks the domain's DNS records, Workers routes and certificates in Cloudflare instead. It can't read the domain's SSL/TLS encryption mode or rules. Make sure that the mode isn't **Off**, and that no rule redirects the domain or its subdomains.
 
-The domain is then **active**. Void doesn't repeat the check for an active domain.
+The domain is then **active**. Void doesn't repeat the check for an active domain. If someone changes or deletes its DNS records or Workers routes later, run `void platform domain add` again to restore them.
 
 If the live deployment doesn't have `routing.subdomains`, only the domain itself works. To enable the subdomains, set `routing.subdomains` and deploy the project.
 
