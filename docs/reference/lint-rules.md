@@ -25,7 +25,7 @@ export default defineConfig({
 });
 ```
 
-Run `vp lint` to see the problems. `vp lint --fix` fixes the ones that `void/import-cloudflare-types` reports. If your app runs `oxlint` directly, add `jsPlugins` and `rules` to `.oxlintrc.json`.
+Run `vp lint` to see the problems. `vp lint --fix` fixes most of the ones that `void/import-cloudflare-types` reports. If your app runs `oxlint` directly, add `jsPlugins` and `rules` to `.oxlintrc.json`.
 
 ## `void/import-cloudflare-types` {#import-cloudflare-types}
 
@@ -112,7 +112,7 @@ The rule reports these for the whole user or session, and for the fields `id`, `
 
 It knows the user and session from `getUser()`, `requireAuth()`, and `getSession()` in `void/auth`, and from `c.var` and `c.get()` in a Void handler.
 
-It also reports a user that you set and clear without an `await` in between, and a user ID that you only keep to compare or count. No other request reads these. If you do this on purpose, write `// oxlint-disable-next-line void/no-shared-request-state` above the line.
+It also reports a user that you set and clear without an `await` in between, which no other request can read. If you do this on purpose, write `// oxlint-disable-next-line void/no-shared-request-state` above the line.
 
 ::: warning
 Code that the rule doesn't report can still share a user's data.
@@ -136,6 +136,7 @@ Here, the next request can read this user's orders. The rule can't tell this fro
 
 The rule also doesn't report:
 
+- A variable that no code reads, or only compares with `===` or `!==`, such as the ID of the last user. A field of an object, such as `last.id`, is still reported.
 - A user inside a new object, array, or string, such as `last = { user }` or `users.push(user)`.
 - A value that you first store in a `let` variable, put on `globalThis`, or assign to a variable from another file.
 - Vue, Svelte, and Astro components. Each one has its own variables.
@@ -176,7 +177,7 @@ The rule doesn't report:
 
 - An import that the page only uses as a type, because the build removes it.
 - An `import()`, because code usually checks where it runs before it loads a module.
-- A page that mentions `import.meta.env.SSR`, `isServer`, `BROWSER`, `window`, `document`, `navigator`, `localStorage`, `globalThis`, `process`, or `onServerPrefetch`. It can use the import only on the server.
+- A page that can check where it runs, because it can use the import only on the server. The rule looks for `typeof name === 'undefined'`, for `window`, `document`, `navigator`, `localStorage`, `globalThis`, and `process`, and for any name that contains `server`, `browser`, `client`, or `ssr`. Such a name can also have another meaning, such as `queryClient`, and the rule then misses the page.
 - `SandboxLimitError` and `SandboxUnavailableError` from `void/sandbox`. You can use them in the browser to check an error.
 - Layouts and error pages. If all of your pages are [island pages](../guide/pages-routing/islands.md), these run only on the server. If not, they also run in the browser, and need their data from [middleware](../guide/pages-routing/layouts.md#shared-data).
 - A component outside `pages/`, or a `_Component` file next to a page. An island page can use them only on the server.

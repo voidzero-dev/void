@@ -105,6 +105,20 @@ function signedInField(name: unknown): string | undefined {
   return name === 'user' || name === 'session' ? name : undefined;
 }
 
+/** Whether code can use what is in the variable. To compare it doesn't show it to anyone. */
+function isUsed({ defs, references }: Variable): boolean {
+  return (
+    defs[0]?.parent?.parent?.type === 'ExportNamedDeclaration' ||
+    references.some((reference) => {
+      const { parent } = reference.identifier;
+      return (
+        reference.isRead() &&
+        !(parent?.type === 'BinaryExpression' && /^[!=]==?$/.test(parent.operator))
+      );
+    })
+  );
+}
+
 /** Whether `path` leads to the whole user or session, or to a field that says who the user is. */
 function isPersonal(path: Array<string>): boolean {
   const [field, ...others] = signedInField(path[0]) ? path.slice(1) : path;
@@ -226,6 +240,7 @@ export const noSharedRequestStateRule: Rule = {
         !variable ||
         definition?.type !== 'Variable' ||
         definition.node.type !== 'VariableDeclarator' ||
+        !isUsed(variable) ||
         (variable.scope.type !== 'module' && variable.scope.type !== 'global')
       ) {
         return undefined;

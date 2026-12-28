@@ -13,9 +13,12 @@ import { TEST_FILE } from './test-file.ts';
 /** What the scope manager adds to a reference in TypeScript code. */
 type TypeReference = { identifier: ESTree.Node; isTypeReference?: boolean };
 
-/** Code for the server only can use the entry, and the build removes it from the browser's copy. */
-const SERVER_CHECK =
-  /\b(?:SSR|BROWSER|isServer|onServerPrefetch|globalThis|window|document|navigator|localStorage|process)\b/;
+/** What code can check to use the import only on the server. The build removes it for the browser. */
+const RUNTIME_CHECK =
+  /\btypeof\s+[\w.]+\s*[!=]==?\s*["'`]undefined|\b(?:globalThis|window|document|navigator|localStorage|process)\b/;
+/** Also a part of a name, such as `onServer` or `inBrowser`, because an app can name its own check. */
+const RUNTIME_NAME = /server|browser|client|ssr/i;
+const QUOTED_TEXT = /(["'])(?:\\.|(?!\1)[^\\\n])*\1/g;
 /** The placeholders of these work in the browser, so that a page can check for the error. */
 const BROWSER_ERRORS = new Set(['SandboxLimitError', 'SandboxUnavailableError']);
 
@@ -84,6 +87,11 @@ function isBrowserPage(file: string): boolean {
   );
 }
 
+/** Whether the code can check where it runs. The path of an import, such as `./index.server`, doesn't. */
+function checksRuntime(text: string): boolean {
+  return RUNTIME_CHECK.test(text) || RUNTIME_NAME.test(text.replaceAll(QUOTED_TEXT, ''));
+}
+
 /** Whether the code uses an import as a value. The build removes one that it uses only as types. */
 function usesValue(context: Context, node: ESTree.ImportDeclaration): boolean {
   const { sourceCode, filename } = context;
@@ -131,7 +139,7 @@ export const noServerImportInPageRule: Rule = {
           node.importKind !== 'type' &&
           CLIENT_STUBS.has(specifier) &&
           usesValue(context, node) &&
-          !SERVER_CHECK.test(context.sourceCode.text) &&
+          !checksRuntime(context.sourceCode.text) &&
           isBrowserPage(file)
         ) {
           const page = basename(file).replace(/\.\w+$/, '');

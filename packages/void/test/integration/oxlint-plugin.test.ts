@@ -528,6 +528,12 @@ describe('void/no-shared-request-state', () => {
         "const state = { last: null };\nexport const GET = defineHandler(async () => { state['last'] = await getSession(); });",
       destructured:
         'let id;\nexport const GET = defineHandler((c) => { const { user: { id: userId } } = c.var; id = userId; });',
+      'cleared-after-await':
+        'let user;\nexport const GET = defineHandler(async () => { user = getUser(); await render(); user = null; });',
+      'cleared-elsewhere':
+        'let user;\nexport const GET = defineHandler(() => { user = getUser(); });\nexport const POST = defineHandler(() => { user = null; });',
+      extended:
+        'let user;\nexport const GET = defineHandler(() => { user = getUser(); user = { ...user, seen: true }; });',
       'session-field':
         'let email;\nexport const GET = defineHandler(async () => { email = (await getSession())?.user.email; });',
       'context-image':
@@ -539,7 +545,11 @@ describe('void/no-shared-request-state', () => {
       'state-wrong',
       rules,
       Object.fromEntries(
-        Object.entries(wrong).map(([name, source]) => [`routes/${name}.ts`, handlers + source]),
+        Object.entries(wrong).map(([name, source]) => [
+          `routes/${name}.ts`,
+          // Another request can only read a variable that the file uses.
+          `${handlers}${source}\nexport const read = () => ${/(?:let|const) (\w+)/.exec(source)?.[1]};`,
+        ]),
       ),
     );
     expect(reports.map((report) => report.split(':')[0])).toEqual(
@@ -553,6 +563,17 @@ describe('void/no-shared-request-state', () => {
     expect(reports.join('\n')).toContain(
       "'state' is shared by all requests, so the next one can read the signed-in session.",
     );
+  });
+
+  it('warns about a variable that only another file reads', async () => {
+    const { reports } = await lint('state-exported', rules, {
+      'routes/declared.ts': `${handlers}export let user;\nexport const GET = defineHandler(() => { user = getUser(); });\n`,
+      'routes/listed.ts': `${handlers}let user;\nexport const GET = defineHandler(() => { user = getUser(); });\nexport { user };\n`,
+    });
+    expect(reports.map((report) => report.split(':')[0])).toEqual([
+      'routes/declared.ts',
+      'routes/listed.ts',
+    ]);
   });
 
   it('warns about the signed-in user, and not about other data of the request', async () => {
@@ -646,6 +667,10 @@ export const POST = defineHandler.withValidator({})(async (c, { body }) => {
         'let lastBody;\nexport const POST = defineHandler(async (c) => { if (import.meta.env.DEV) lastBody = await c.req.json(); });',
       'signed-in':
         'let seen = false;\nconst roles = { admin: false };\nexport const GET = defineHandler(() => { seen ||= getUser() !== null; if (getUser()?.role === "admin") roles.admin = true; });',
+      compared:
+        'let lastId;\nlet switches = 0;\nexport const GET = defineHandler(() => { const { id } = getUser(); if (lastId !== id) switches++; lastId = id; return { switches }; });',
+      'write-only':
+        'let lastId;\nexport const GET = defineHandler(() => { lastId = getUser().id; });',
       verified:
         'let verified = false;\nexport const GET = defineHandler(() => { verified ||= getUser().emailVerified; });',
       newest:
@@ -691,6 +716,8 @@ describe('void/no-server-import-in-page', () => {
     const { reports } = await lint('pages-wrong', rules, {
       'pages/index.tsx': useDb,
       'pages/shop/cart.jsx': useDb,
+      // These strings say nothing about where the code runs.
+      'pages/shop/strings.tsx': `'use client';\nimport type { Props } from './strings.server';\n${useDb}`,
       'pages/shop/sandbox.tsx':
         "import { sandbox, SandboxLimitError } from 'void/sandbox';\nexport default () => [sandbox, SandboxLimitError];\n",
       'pages/about.vue':
@@ -705,6 +732,7 @@ describe('void/no-server-import-in-page', () => {
       `pages/index.tsx: This page also runs in the browser, where 'void/db' doesn't work. ${loader('index')}`,
       `pages/shop/cart.jsx: This page also runs in the browser, where 'void/db' doesn't work. ${loader('cart')}`,
       `pages/shop/sandbox.tsx: This page also runs in the browser, where 'void/sandbox' doesn't work. ${loader('sandbox')}`,
+      `pages/shop/strings.tsx: This page also runs in the browser, where 'void/db' doesn't work. ${loader('strings')}`,
     ]);
   });
 
@@ -735,6 +763,14 @@ describe('void/no-server-import-in-page', () => {
         "import { kv } from 'void/kv';\nimport 'void/db';\nexport default () => null;\n",
       'pages/dynamic.tsx': "export const load = async () => await import('void/kv');\n",
       'pages/window.tsx': `${useDb}export const isBrowser = 'window' in globalThis;\n`,
+      'pages/on-server.tsx':
+        "import { kv } from 'void/kv';\nimport { onServer } from '../src/env';\nexport default () => { if (onServer) void kv.get('x'); return null; };\n",
+      'pages/in-browser.tsx':
+        "import { kv } from 'void/kv';\nimport { inBrowser } from '../src/env';\nexport const theme = inBrowser ? null : kv.get('theme');\n",
+      'pages/runtime.tsx':
+        "import { kv } from 'void/kv';\nimport { runtime } from '../src/env';\nexport const theme = runtime.server && kv.get('theme');\n",
+      'pages/location.tsx':
+        "import { kv } from 'void/kv';\nexport default () => <p>Don't {typeof location === 'undefined' ? String(kv.get('x')) : ''}</p>;\n",
       'pages/storage.tsx':
         "import { kv } from 'void/kv';\nexport const theme = typeof localStorage === 'undefined' ? kv.get('theme') : null;\n",
       'pages/global.tsx':
