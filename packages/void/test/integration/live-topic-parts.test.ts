@@ -115,6 +115,11 @@ async function decide(request, topic) {
       getResponse() { throw new Error('no response'); },
     });
   }
+  if (topic === 'read') {
+    const res = new Response('Ask an editor');
+    await res.text();
+    throw new HTTPException(403, { res });
+  }
   if (topic === 'returned') return new HTTPException(403);
   if (topic === 'false') return false;
 }
@@ -482,6 +487,8 @@ export const DELETE = defineHandler(async (c) => {
       ['getResponse() throws', ['broken'], 'INTERNAL_ERROR', 'live: internal error.'],
       ['an HTTPException is returned', ['returned'], 'INTERNAL_ERROR', 'live: internal error.'],
       ['false is returned', ['false'], 'INTERNAL_ERROR', 'live: internal error.'],
+      // The text is gone, so the client gets the default message.
+      ['the response was read', ['read'], 'FORBIDDEN', 'Forbidden'],
       ['two share a 403', ['shared-403:a', 'shared-403:b'], 'FORBIDDEN', 'Ask an editor'],
       ['two share a 503', ['shared-503:a', 'shared-503:b'], 'INTERNAL_ERROR', unavailable],
     ])('subscribes only to the healthy topic when %s', async (_case, topics, code, message) => {

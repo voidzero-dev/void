@@ -1069,10 +1069,13 @@ async function decideThrown(
   if (!isHttpException(error)) {
     return failedCheck(error);
   }
-  // Another exception can have the same `res`. `getResponse()` fails once its body is read.
-  const sharedBody = bodies.get(error.res);
-  if (sharedBody) {
-    return await decideResponse({ status: error.status, statusText: '' }, sharedBody, error);
+  // Not `getResponse()`: it fails once the body of `res` is read, and exceptions can share a `res`.
+  if (error.res instanceof Response) {
+    return await decideResponse(
+      { status: error.status, statusText: '' },
+      readBody(error.res, bodies),
+      error,
+    );
   }
   let response: unknown;
   try {
@@ -1083,11 +1086,7 @@ async function decideThrown(
   if (!(response instanceof Response)) {
     return failedCheck(error);
   }
-  const body = readBody(response, bodies);
-  if (error.res) {
-    bodies.set(error.res, body);
-  }
-  return await decideResponse(response, body, error);
+  return await decideResponse(response, readBody(response, bodies), error);
 }
 
 /** Reads it even for a 5xx, whose text isn't used: an unread body keeps its connection open. */

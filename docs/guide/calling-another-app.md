@@ -281,7 +281,7 @@ export const live = defineLiveStream({
         `/api/can-read?topic=${encodeURIComponent(record[1])}`,
       );
       if (res.ok) return;
-      // 403: the reader isn't allowed. The browser client retries after any other status.
+      // 403: the reader isn't allowed. Report anything else as a 503, so the client retries.
       if (res.status !== 403) return new Response(null, { status: 503 });
     }
     return new Response('Forbidden', { status: 403 });
@@ -289,7 +289,7 @@ export const live = defineLiveStream({
 });
 ```
 
-The dashboard allows the inbox the whole type in its stream's `onSubscribe`, with `ctx.topic.startsWith('Person:')`, and answers `/api/can-read` from `getAccessIdentity()` in a route whose `allowApps` names the inbox. That route returns `403` when the reader isn't allowed to read the record. After any other error, the browser client [retries the topic](./live.md#retry-when-onsubscribe-fails). Allowing a type trusts the inbox with every record of it, as listing an app in `allowApps` trusts it on a route.
+The dashboard allows the inbox the whole type in its stream's `onSubscribe`, with `ctx.topic.startsWith('Person:')`, and answers `/api/can-read` from `getAccessIdentity()` in a route whose `allowApps` names the inbox. That route returns `403` when the reader isn't allowed to read the record. The inbox reports any other status as a `503`, so the browser client [retries the topic](./live.md#retry-when-onsubscribe-fails). Allowing a type trusts the inbox with every record of it, as listing an app in `allowApps` trusts it on a route.
 
 ### Revocation, Limits and Cost
 

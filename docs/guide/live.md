@@ -390,7 +390,7 @@ export const live = defineLiveStream({
       signal: AbortSignal.timeout(2000),
     });
     if (response.ok) return;
-    // 403: the reader isn't allowed. The client retries after any other status, such as a 429.
+    // 403: the reader isn't allowed. Report anything else as a 503, so the client retries.
     return new Response(null, { status: response.status === 403 ? 403 : 503 });
   },
 });

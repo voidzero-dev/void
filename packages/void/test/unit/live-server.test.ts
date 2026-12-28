@@ -2712,6 +2712,50 @@ describe('forwardLiveStream', () => {
     });
   });
 
+  it.each([
+    [401, 'FORBIDDEN'],
+    [403, 'FORBIDDEN'],
+    [404, 'BAD_REQUEST'],
+  ] as const)(
+    'refuses a topic after an HTTPException with %i whose response was already read',
+    async (status, code) => {
+      const authorize = async () => {
+        const res = new Response('Ask an editor');
+        await res.text();
+        throw new HTTPException(status, { res });
+      };
+      const response = await forwardLiveStream(
+        jsonRequest('/live', {
+          connectionId: 'test-client-connection',
+          operations: [{ kind: 'subscribe', id: 'a', topic: 'a' }],
+        }),
+        { authorize, fetch: vi.fn() },
+      );
+      expect(await response.json()).toMatchObject({ results: [{ id: 'a', error: { code } }] });
+    },
+  );
+
+  it('refuses a topic in each request that throws the same HTTPException', async () => {
+    const denied = new HTTPException(403, { res: new Response('Ask an editor') });
+    for (const id of ['first', 'second']) {
+      const response = await forwardLiveStream(
+        jsonRequest('/live', {
+          connectionId: 'test-client-connection',
+          operations: [{ kind: 'subscribe', id, topic: id }],
+        }),
+        {
+          authorize() {
+            throw denied;
+          },
+          fetch: vi.fn(),
+        },
+      );
+      expect(await response.json()).toMatchObject({
+        results: [{ id, error: { code: 'FORBIDDEN' } }],
+      });
+    }
+  });
+
   it('refuses a topic whose check throws an HTTPException that another check returned', async () => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
     onTestFinished(() => consoleError.mockRestore());
