@@ -1376,8 +1376,7 @@ function compilePageRoutes(
       page.renderMode === 'island' && pages.islandClientEntryId
         ? 'getIslandsAssetTags'
         : 'getPagesAssetTags';
-    // A page with a CSP nonce is never stored, and neither is a page in dev.
-    const edgeCached = !options.dev && !options.csp && options.isEdgeCachedPage?.(page);
+    const edgeCached = !options.dev && options.isEdgeCachedPage?.(page);
     const trailingCatchAll = options.trailingSlash && page.catchAll;
     const pattern = honoRoutePath(pageRoutePattern(page, options));
     const catchAllParam = page.pattern.match(/:([^/{}]+)\{\.\+\}\/$/)?.[1];

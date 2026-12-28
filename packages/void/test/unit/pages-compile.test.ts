@@ -140,6 +140,10 @@ describe('Pages metadata wiring', () => {
     expect(compile({ ...testOptions, dev: false, isEdgeCachedPage })).toContain(
       'renderOptions: {"renderMode":"server","edgeCached":true} }',
     );
+    // Middleware can turn `csp` off for a page, which the edge cache then keeps.
+    expect(compile({ ...testOptions, dev: false, csp: true, isEdgeCachedPage })).toContain(
+      '"edgeCached":true',
+    );
     expect(compile({ ...testOptions, isEdgeCachedPage })).not.toContain('edgeCached');
   });
   it('emits HTTP error recovery for pages without configuration or named actions', () => {

@@ -411,7 +411,8 @@ async function renderPageHtml(
   if (nonce) {
     setPageNonce(nonce);
   }
-  const readRenderModules = recordPageRenderModules(edgeCached);
+  // The edge cache never keeps a page with a nonce.
+  const readRenderModules = recordPageRenderModules(edgeCached && !nonce);
   const assetTags = prepareAssetTags(
     await getAssetTags(c.req.raw, c.env, componentId, nonce),
     nonce,

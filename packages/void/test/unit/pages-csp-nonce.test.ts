@@ -1,4 +1,9 @@
-import { describe, expect, it } from 'vite-plus/test';
+import { describe, expect, it, vi } from 'vite-plus/test';
+import {
+  createLazyImports,
+  loadLazyComponent,
+  recordLazyReached,
+} from '../../src/pages/render-imports.ts';
 import { createClientAssetTags } from '../../src/runtime/routing/assets.ts';
 import { renderDefaultNotFoundPage } from '../../src/runtime/routing/error-pages/index.ts';
 import { createErrorRenderer } from '../../src/runtime/routing/errors.ts';
@@ -86,6 +91,44 @@ describe('secureHeaders nonce', () => {
     const html = await response.text();
     expect(html).toContain('/@react-refresh');
     expectNonced(html, cspNonce(response));
+  });
+
+  it('keeps the short wait for lazy components on a page the edge cache would keep', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      const { app } = createCspApp();
+      app.get(
+        '/',
+        createPageGetHandler({
+          componentId: 'index',
+          load: async () => ({ loader: () => ({}) }),
+          render: async (_page, assetTags) => {
+            const component = createLazyImports();
+            void loadLazyComponent(component, async () => await new Promise(() => {}));
+            recordLazyReached(component);
+            await assetTags.renderedCss?.();
+            return 'sent';
+          },
+          assets: async () => ({
+            css: '',
+            preloads: '',
+            body: '',
+            importedCss: async () => ({ css: '' }),
+          }),
+          headConfig: null,
+          renderOptions: { renderMode: 'server', edgeCached: true },
+        }),
+      );
+      const response = Promise.resolve(app.request('/', HTML));
+      await vi.advanceTimersByTimeAsync(1500);
+      const sent = vi.fn();
+      void response.then(sent);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sent).toHaveBeenCalledOnce();
+      expect(await (await response).text()).toContain('sent');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('reaches the preamble and head scripts of a client-only page', async () => {
