@@ -333,6 +333,17 @@ describe('computeRollup', () => {
       'active',
       'Live.',
     ],
+    [
+      'active when an active domain has lost its route',
+      {
+        status: 'active',
+        cf_status: 'active',
+        ssl_status: 'active',
+        route_problem: 'example.com is full.',
+      },
+      'active',
+      'Live.',
+    ],
     ['pending fallback when no signals', {}, 'pending', pending],
     [
       'active gated on ssl_status — pre-rollout platform during cert renewal',
@@ -409,6 +420,36 @@ describe('domainStatus --verbose', () => {
     expect(statusNote).not.toContain('SSL Status:');
     expect(statusNote).not.toContain('Details:');
     expect(statusNote).not.toContain('  Status:      pending');
+  });
+});
+
+describe('domainStatus of a domain without a Workers route', () => {
+  it.each([
+    [
+      'active',
+      ['Status:   active — Live.', 'Workers route: example.com has 1,000 Workers routes.'],
+    ],
+    ['pending', ['Status:   awaiting_platform — example.com has 1,000 Workers routes.']],
+  ])('shows the reason once when it is %s', async (status, lines) => {
+    mockListDomains.mockResolvedValue([{ id: 'dom_1', hostname: 'foo.example.com', status }]);
+    mockGetDomainStatus.mockResolvedValue({
+      id: 'dom_1',
+      project_id: 'proj_default',
+      hostname: 'foo.example.com',
+      cf_hostname_id: 'cf_1',
+      status,
+      created_at: 'now',
+      ssl_status: 'active',
+      cf_status: 'active',
+      route_problem: 'example.com has 1,000 Workers routes.',
+    });
+
+    await runDomainCommand(root, { subcommand: 'status', hostname: 'foo.example.com' });
+
+    expect(String(mockNote.mock.calls[0][0]).split('\n')).toEqual([
+      'Hostname: foo.example.com',
+      ...lines,
+    ]);
   });
 });
 

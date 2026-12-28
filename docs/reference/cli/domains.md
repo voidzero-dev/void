@@ -41,6 +41,6 @@ List all custom domains. Hosted projects show active/pending state from the plat
 void domain status <hostname> [--project <name>] [--verbose]
 ```
 
-Show domain verification and TLS certificate status, including DNS records to configure and any required action. Domains activate automatically once verification and certificate issuance finish. `awaiting_platform` means that the platform [couldn't create the domain's Workers route](../../guide/platform/installation/domains.md#add-a-project-domain). Send the message to a platform administrator. `Certificate error` shows why Cloudflare can't issue or renew the certificate. A domain that already works keeps working while its current certificate is valid.
+Show domain verification and TLS certificate status, including DNS records to configure and any required action. Domains activate automatically once verification and certificate issuance finish. `awaiting_platform` means that the platform [couldn't create the domain's Workers route](../../guide/platform/installation/domains.md#add-a-project-domain). Send the message to a platform administrator. For an `active` domain that has lost its route, the reason is on a second line, after `Workers route:`. `Certificate error` shows why Cloudflare can't issue or renew the certificate. A domain that already works keeps working while its current certificate is valid.
 
 On direct Cloudflare, status shows whether the route is configured in `void.config.ts`. Check certificate issuance in the Cloudflare dashboard. The `--project` option applies to hosted projects.

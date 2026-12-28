@@ -175,7 +175,9 @@ export function computeRollup(status: DomainStatusResponse): RolledUpStatus {
     };
   }
 
-  if (status.route_problem) {
+  // An active domain without a route still works behind a proxied DNS record, so it stays `active`
+  // and `void domain status` shows the reason on a line of its own.
+  if (status.route_problem && status.status !== 'active') {
     return { state: 'awaiting_platform', diagnostic: status.route_problem };
   }
 
@@ -238,6 +240,9 @@ async function domainStatus(
   const rollupLines = [
     `Hostname: ${status.hostname}`,
     `Status:   ${rollup.state} — ${rollup.diagnostic}`,
+    ...(status.route_problem && rollup.diagnostic !== status.route_problem
+      ? [`Workers route: ${status.route_problem}`]
+      : []),
     ...(status.certificate_errors ?? []).map((error) => `Certificate error: ${error}`),
   ];
 
