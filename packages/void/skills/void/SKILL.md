@@ -45,7 +45,8 @@ Choose the relevant page under that docs root.
   Direct Cloudflare and Void platform deploys default `text/*` assets, including `.txt` and `.md`, to UTF-8.
 - To scope a global middleware file to a path or section, export a literal `paths` array. See `guide/server-routing.md#protecting-a-pages-section`.
 - For tests, read `guide/testing.md`. Import `createTestEnv()` from `void/testing` for functions
-  that need local bindings or a test user. For HTTP requests through middleware, routes,
+  that need local bindings or a test user. Pass a fake binding in `vars` to test without the
+  local one. For HTTP requests through middleware, routes,
   pages or Better Auth, run `vp build` first and use `createTestApp()` from `void/testing`.
   Use a Cloudflare Worker build, including Pages with prerendering. Supply required values
   in `vars`, including a test `DATABASE_URL` for PostgreSQL or MySQL. Read `app.url` and

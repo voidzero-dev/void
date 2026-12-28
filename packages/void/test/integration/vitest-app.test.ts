@@ -17,10 +17,14 @@ const appTestEnv = Object.fromEntries(
   ),
 );
 
-async function runAppTests(root: string, args: Array<string> = []) {
+async function runAppTests(
+  root: string,
+  args: Array<string> = [],
+  env: Record<string, string> = {},
+) {
   const child = spawn('vp', ['test', 'run', ...args], {
     cwd: root,
-    env: appTestEnv,
+    env: { ...appTestEnv, ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let output = '';
@@ -155,6 +159,53 @@ it('sets the user for one run', async () => {
     expect(code, output).toBe(0);
     expect(output).toContain('3 passed');
     expect(await pathExists(join(playground.root, '.void/v3'))).toBe(false);
+  });
+
+  it('serves a fake database from void/testing without starting Miniflare', async () => {
+    await writeTest(
+      playground.root,
+      `import { expect, it } from 'vite-plus/test';
+import { users } from '@schema';
+import { getUser } from 'void/auth';
+import { db } from 'void/db';
+import { createTestEnv } from 'void/testing';
+
+it('reads the fake as a signed-in user', async () => {
+  const statement = {
+    bind: () => statement,
+    raw: async () => [[1, 'Fake', 'fake@example.com', null]],
+  };
+  const DB = { prepare: () => statement, withSession: () => DB };
+  await using t = await createTestEnv({ vars: { DB } });
+  const user = {
+    id: 'u1',
+    name: 'Ada',
+    email: 'ada@example.com',
+    emailVerified: true,
+    image: null,
+    createdAt: new Date(0),
+    updatedAt: new Date(0),
+  };
+  const result = await t.run(
+    async () => ({ user: getUser()?.id, rows: await db.select().from(users) }),
+    { user },
+  );
+  expect(result).toEqual({
+    user: 'u1',
+    rows: [{ id: 1, name: 'Fake', email: 'fake@example.com', createdAt: null }],
+  });
+});
+`,
+      'fake-database.test.ts',
+    );
+
+    // Miniflare can't start with this path, so the test fails if Void tries to.
+    const { code, output } = await runAppTests(playground.root, ['tests/fake-database.test.ts'], {
+      MINIFLARE_WORKERD_PATH: join(playground.root, 'miniflare-must-not-start'),
+    });
+
+    expect(code, output).toBe(0);
+    expect(output).toContain('1 passed');
   });
 });
 
