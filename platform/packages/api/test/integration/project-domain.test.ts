@@ -1164,6 +1164,27 @@ describe('the HTTPS check', () => {
   });
 });
 
+it('accepts a space after the domain in every request of the operator API', async () => {
+  const fixture = await platform({ zeroTrust: false });
+  const request = await operatorApi(fixture);
+  const path = `project-domains/${encodeURIComponent(`${OWN} `)}`;
+
+  const { body: plan } = await request('projects/previews/domain', {
+    hostname: `${OWN} `,
+    dryRun: true,
+  });
+  await request('projects/previews/domain', { hostname: `${OWN} `, expected: plan.state });
+  const { assignment } = (await planProjectDomainRemoval(fixture.bindings, env.db, OWN)).state!;
+
+  expect(await request(`${path}/continue`, { assignment })).toMatchObject({
+    status: 200,
+    body: { domain: { hostname: OWN, setup: { step: 'dns' } } },
+  });
+  expect(await request(`${path}/remove`, { dryRun: true })).toMatchObject({
+    body: { target: { hostname: OWN }, removedFrom: { slug: 'previews' } },
+  });
+});
+
 describe('the HTTPS check of the operator API', () => {
   it.each([{ status: 'ok' }, 'ok', null, []])(
     'says that another server answers with JSON: %j',

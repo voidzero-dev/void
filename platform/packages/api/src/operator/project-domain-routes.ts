@@ -1,5 +1,6 @@
 import type { ProjectDomainCheckResponse, ProjectDomainCheckResponses } from '@void/platform';
 import { Hono } from 'hono';
+import type { Context } from 'hono';
 import { getProject, getProjectBySlug } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { ProjectDomainError } from '../project-domain-error.ts';
@@ -36,6 +37,9 @@ export function projectDomainOperatorError(error: unknown): OperatorError {
 
 const hostnameField = (body: Record<string, unknown>) =>
   stringField(body, 'hostname', { maxLength: 253 }).toLowerCase();
+
+const hostnameParam = (context: Context<ApiEnv, '/project-domains/:hostname/*'>) =>
+  context.req.param('hostname').trim().toLowerCase();
 
 /** The `state` that the administrator confirmed. The change compares each field with its own. */
 export function expectedDomainState(body: Record<string, unknown>): ProjectDomainState | null {
@@ -110,14 +114,14 @@ projectDomainOperatorRoutes.post('/project-domains/:hostname/continue', async (c
     domain: await continueProjectDomain(
       context.env,
       context.get('db'),
-      context.req.param('hostname').toLowerCase(),
+      hostnameParam(context),
       stringField(body, 'assignment'),
       projectDomainCheckResponses(body),
     ),
   });
 });
 projectDomainOperatorRoutes.post('/project-domains/:hostname/remove', async (context) => {
-  const hostname = context.req.param('hostname').toLowerCase();
+  const hostname = hostnameParam(context);
   const body = await readBody(context);
   if (dryRun(body)) {
     return context.json(
