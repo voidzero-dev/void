@@ -1637,7 +1637,7 @@ describe('void db rename-migrations', () => {
     const originalJournalBytes = await readFile(journalPathOnDisk);
 
     const failure = runDbCommand(root, { action: 'rename-migrations' });
-    await expect(failure).rejects.toThrow("don't match each other");
+    await expect(failure).rejects.toThrow('Migration drift detected');
     await expect(failure).rejects.toThrow('db/migrations/0002_second.sql');
 
     const filesAfter = (await readdir(migrationsDir)).filter((f) => f.endsWith('.sql')).sort();

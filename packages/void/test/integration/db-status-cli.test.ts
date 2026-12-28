@@ -1,7 +1,7 @@
-import { cp, mkdir, readFile, readdir, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vite-plus/test';
+import { afterEach, beforeEach, describe, expect, it } from 'vite-plus/test';
 import { spawnAsync } from '../../../../test/child-process.ts';
 import { createPackageFixtureDir } from '../../../../test/fixture-dir.ts';
 import { pathExists } from '../../../../test/path-exists.ts';
@@ -9,15 +9,13 @@ import { pathExists } from '../../../../test/path-exists.ts';
 const packageRoot = join(import.meta.dirname, '../..');
 let root: string;
 
-async function createApp(): Promise<void> {
+beforeEach(async () => {
   root = await createPackageFixtureDir(packageRoot, 'db-status-cli-');
   await mkdir(join(root, 'db'), { recursive: true });
   await mkdir(join(root, 'node_modules'));
   await symlink(packageRoot, join(root, 'node_modules/void'), 'junction');
   await writeFile(join(root, 'package.json'), '{"type":"module"}');
-}
-
-beforeEach(createApp);
+});
 
 afterEach(async () => {
   await rm(root, { recursive: true, force: true });
@@ -127,6 +125,27 @@ describe('void db status', { timeout: 90_000 }, () => {
     expect(status.status).toBe(1);
   });
 
+  it('accepts a last migration that has no snapshot', async () => {
+    await writeSchema('sqlite', ['name']);
+    expect((await runVoid('db', 'generate')).status).toBe(0);
+    // Written by hand, with an entry in the journal, as the guide says.
+    const journalPath = join(migrationsDir(), 'meta/_journal.json');
+    const journal = JSON.parse(await readFile(journalPath, 'utf8')) as {
+      entries: Array<{ idx: number; tag: string }>;
+    };
+    journal.entries.push({ ...journal.entries[0], idx: 1, tag: '20990101000000_admin' });
+    await writeFile(journalPath, JSON.stringify(journal));
+    await writeFile(
+      join(migrationsDir(), '20990101000000_admin.sql'),
+      "INSERT INTO users (name) VALUES ('admin');",
+    );
+
+    const status = await runVoid('db', 'status');
+
+    expect(status.output).toContain('2 migrations');
+    expect(status.status).toBe(0);
+  });
+
   it('names auth.ts when it needs a variable', async () => {
     await writeFile(
       join(root, 'auth.ts'),
@@ -218,127 +237,72 @@ ${await readFile(schema, 'utf8')}`,
 });
 
 describe.each(['sqlite', 'pg'] as const)(
-  '%s: migrations after a git merge',
+  '%s: migrations from two branches',
   { timeout: 120_000 },
   (dialect) => {
-    /** main adds `email`. The branch `feature` adds `phone`, then `zip`. */
-    let repository: string;
+    const GUIDE = 'https://void.cloud/guide/database#merged-migrations';
 
-    beforeAll(async () => {
-      await createApp();
-      repository = root;
+    async function commitMigration(...columns: Array<string>): Promise<void> {
+      await writeSchema(dialect, columns);
+      await waitForNextMigrationName();
+      expect((await runVoid('db', 'generate')).status).toBe(0);
+      await git('add', '--all');
+      await git('commit', '--quiet', '--message', columns.join());
+    }
+
+    /** main adds `email` and the branch adds `phone`. The merge stops at a conflict. */
+    beforeEach(async () => {
       await git('init', '--quiet', '--initial-branch=main');
       await writeFile(join(root, '.gitignore'), 'node_modules\n.void\n');
-      const commitMigration = async (...columns: Array<string>) => {
-        await writeSchema(dialect, columns);
-        await waitForNextMigrationName();
-        expect((await runVoid('db', 'generate')).status).toBe(0);
-        await git('add', '--all');
-        await git('commit', '--quiet', '--message', columns.join());
-      };
       await commitMigration('name');
       await git('branch', 'feature');
       await commitMigration('name', 'email');
       await git('switch', '--quiet', 'feature');
       await commitMigration('name', 'phone');
-      await commitMigration('name', 'phone', 'zip');
+      await expect(git('merge', 'main')).rejects.toThrow('CONFLICT');
+      await writeSchema(dialect, ['name', 'email', 'phone']);
     }, 120_000);
 
-    afterAll(async () => {
-      await rm(repository, { recursive: true, force: true });
-    });
+    it('stops at both snapshots, and the steps in the guide fix it', async () => {
+      const readJournal = async (branch: string) =>
+        JSON.parse(await git('show', `${branch}:db/migrations/meta/_journal.json`)) as {
+          entries: Array<object>;
+        };
+      const journal = await readJournal('feature');
+      journal.entries.push((await readJournal('main')).entries[1]);
+      await writeFile(join(migrationsDir(), 'meta/_journal.json'), JSON.stringify(journal));
+      const before = await readMigrations();
 
-    beforeEach(async () => {
-      await cp(join(repository, '.git'), join(root, '.git'), { recursive: true });
-      await git('reset', '--quiet', '--hard');
-    });
+      for (const command of ['db status', 'db generate', 'gen migration custom']) {
+        const stopped = await runVoid(...command.split(' '));
+        expect(stopped.output).toContain('is a collision');
+        expect(stopped.output).toContain(GUIDE);
+        expect(stopped.status).toBe(1);
+      }
+      expect(await readMigrations()).toEqual(before);
 
-    /** Each column once, so no change is written twice, and no change is lost. */
-    async function expectRepaired(...columns: Array<string>) {
+      await rm(migrationsDir(), { recursive: true });
+      await git('restore', '--source=MERGE_HEAD', '-SW', '--', 'db/migrations');
+      await waitForNextMigrationName();
+      expect((await runVoid('db', 'generate')).status).toBe(0);
       const sql = Object.entries(await readMigrations())
         .filter(([file]) => file.endsWith('.sql'))
         .map(([, content]) => content)
         .join('\n');
-      expect(sql.match(/["`](?:name|email|phone|zip)["`]/g)?.sort()).toEqual(
-        columns.map((column) => (dialect === 'pg' ? `"${column}"` : `\`${column}\``)).sort(),
-      );
+      expect(sql.match(/(?<=["`])(?:name|email|phone)(?=["`])/g)).toEqual([
+        'name',
+        'email',
+        'phone',
+      ]);
+      expect((await runVoid('db', 'status')).status).toBe(0);
+    });
+
+    it('names the guide for conflict markers in the journal', async () => {
       const status = await runVoid('db', 'status');
-      expect(status.output).not.toContain("don't match");
-      expect(status.status).toBe(0);
-    }
 
-    it.each(['both sides', 'our side', 'their side', 'conflict markers'] as const)(
-      'the printed steps work when the journal has %s',
-      async (resolution) => {
-        const merge = await git('merge', 'main').catch((error: unknown) => error);
-        expect(merge).toBeInstanceOf(Error);
-        await writeSchema(dialect, ['name', 'email', 'phone', 'zip']);
-        if (resolution === 'both sides') {
-          const readEntries = async (branch: string) =>
-            JSON.parse(await git('show', `${branch}:db/migrations/meta/_journal.json`)) as {
-              entries: Array<object>;
-            };
-          const ours = await readEntries('feature');
-          const theirs = await readEntries('main');
-          ours.entries.push(theirs.entries[1]);
-          await writeFile(join(migrationsDir(), 'meta/_journal.json'), JSON.stringify(ours));
-        } else if (resolution !== 'conflict markers') {
-          const side = resolution === 'our side' ? '--ours' : '--theirs';
-          await git('checkout', side, '--', 'db/migrations/meta/_journal.json');
-        }
-        if (resolution === 'our side') {
-          await git('add', '--all');
-          await git('commit', '--quiet', '--message', 'merge');
-        }
-        if (resolution === 'their side') {
-          // From a `void db generate` that was never committed.
-          await writeFile(join(migrationsDir(), '20990101000000_left.sql'), 'SELECT 1;');
-        }
-
-        const before = await readMigrations();
-        const status = await runVoid('db', 'status');
-        expect(status.output).toContain('If you merged branches');
-        expect(status.status).toBe(1);
-        const generate = await runVoid('db', 'generate');
-        expect(generate.output).toContain('If you merged branches');
-        expect(generate.status).toBe(1);
-        const custom = await runVoid('gen', 'migration', 'custom');
-        expect(custom.output).toContain('If you merged branches');
-        expect(custom.status).toBe(1);
-        expect(await readMigrations()).toEqual(before);
-
-        await rm(migrationsDir(), { recursive: true });
-        const [, printed] = /`git (restore [^`]+)`/.exec(status.output)!;
-        await git(...printed.replace('<main branch>', 'main').split(' '));
-        await waitForNextMigrationName();
-        expect((await runVoid('db', 'generate')).status).toBe(0);
-        await expectRepaired('name', 'email', 'phone', 'zip');
-      },
-    );
-
-    it.each([
-      ['the journal and the snapshot', true],
-      ['the snapshot', false],
-    ])('names a new migration committed without %s', async (_, journalForgotten) => {
-      const newest = (await readdir(migrationsDir()))
-        .filter((file) => file.endsWith('.sql'))
-        .at(-1)!;
-      await rm(join(migrationsDir(), `meta/${newest.split('_')[0]}_snapshot.json`));
-      if (journalForgotten) {
-        await git('restore', '--source=HEAD~1', '--', 'db/migrations/meta/_journal.json');
-      }
-
-      const status = await runVoid('db', 'status');
-      expect(status.output).toContain(newest);
-      expect(status.output).toContain('commit everything in db/migrations/');
-      expect(status.output).not.toContain('Schema drift');
+      expect(status.output).toContain('Failed to parse db/migrations/meta/_journal.json');
+      expect(status.output).toContain(GUIDE);
       expect(status.status).toBe(1);
-      const before = await readMigrations();
-      expect((await runVoid('db', 'generate')).status).toBe(1);
-      expect(await readMigrations()).toEqual(before);
-
-      await git('restore', '--', 'db/migrations');
-      await expectRepaired('name', 'phone', 'zip');
     });
   },
 );

@@ -1046,7 +1046,7 @@ describe('gen migration', () => {
 
     expect(errors).toContain('20260412171331_initial');
     expect(errors).toContain('20260412171331_snapshot.json');
-    expect(errors).toContain('is missing');
+    expect(errors).toContain('missing under meta/');
     expect(await listSql(migrationsDir)).toEqual(['20260412171331_initial.sql']);
     expect(await pathExists(unrelatedPath)).toBe(true);
   });

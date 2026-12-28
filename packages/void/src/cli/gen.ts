@@ -14,7 +14,7 @@ import { readConfig, getDatabaseDialect } from '../config.ts';
 import type { DatabaseDialect } from '../config.ts';
 import { PLACEHOLDER_DB_URL, writeDrizzleConfig } from '../drizzle/config.ts';
 import { snapshotDrizzleOutputs } from '../drizzle/generate.ts';
-import { collectMigrations, readJournal } from '../migrations/collect.ts';
+import { collectMigrations, mergedMigrationsHint, readJournal } from '../migrations/collect.ts';
 import { assertJournalCoherence } from '../migrations/validate.ts';
 import { readProjectPaths, resolveProjectPaths } from '../project-paths.ts';
 import { hasOwnKey } from '../shared/has-own-key.ts';
@@ -567,9 +567,7 @@ function runMigration(root: string, name: string): void {
   // before the bundle check so a leftover migrations.js without a journal
   // gets the partial-state recovery advice.
   const currentMigrations = collectMigrations(migrationsDir);
-  assertJournalCoherence(migrationsDir, currentMigrations, paths.sourceRelative, {
-    snapshots: true,
-  });
+  assertJournalCoherence(migrationsDir, currentMigrations, paths.sourceRelative);
 
   // Bundled mode needs a matching `m000N` import in migrations.js for every
   // journal entry, and only drizzle-kit can regenerate that file.
@@ -588,7 +586,20 @@ function runMigration(root: string, name: string): void {
   // snapshots the current schema, so the next `void db generate` does not
   // re-emit DDL that the custom migration already applies.
   const existingJournal = readJournal(migrationsDir, paths.sourceRelative);
-  if (existingJournal && existingJournal.entries.length > 0) {
+  const lastEntry = existingJournal?.entries.at(-1);
+  if (existingJournal && lastEntry) {
+    const metaDir = join(migrationsDir, 'meta');
+    // Use the snapshot named by the last journal tag, not the newest file in
+    // meta/, which may be a stale leftover.
+    const lastSnapshotPrefix = lastEntry.tag.split('_')[0];
+    const prevSnapshotPath = join(metaDir, `${lastSnapshotPrefix}_snapshot.json`);
+    if (!existsSync(prevSnapshotPath)) {
+      throw new Error(
+        `${dir}/meta/_journal.json's last entry is \`${lastEntry.tag}\` but the matching snapshot \`${lastSnapshotPrefix}_snapshot.json\` is missing under meta/.\n` +
+          'Restore the snapshot from version control, or regenerate migrations with `void db generate` before running `void gen migration`.',
+      );
+    }
+
     const rollBack = snapshotDrizzleOutputs(migrationsDir);
     const sqlFilesBefore = new Set(readdirSync(migrationsDir).filter((f) => f.endsWith('.sql')));
 
@@ -651,9 +662,12 @@ function runMigration(root: string, name: string): void {
     const newSqlFile = readdirSync(migrationsDir)
       .filter((f) => f.endsWith('.sql'))
       .find((f) => !sqlFilesBefore.has(f));
-    if (newSqlFile) {
-      log.step(`Created ${dir}/${newSqlFile}`);
+    if (!newSqlFile) {
+      throw new Error(
+        `drizzle-kit wrote no migration:\n${result.stdout.trim()}\n\n${mergedMigrationsHint(dir)}`,
+      );
     }
+    log.step(`Created ${dir}/${newSqlFile}`);
 
     printSuccess('Migration created and journal updated.');
     return;

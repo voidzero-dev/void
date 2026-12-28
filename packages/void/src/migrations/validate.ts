@@ -1,8 +1,8 @@
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import { hasStandalonePragma, isDestructiveSql } from '@void/deploy-core';
 import type { DestructiveSqlDialect } from '@void/deploy-core';
 import { join } from 'pathslash';
-import { describeMergeRepair, readJournal, stripSqlExt } from './collect.ts';
+import { mergedMigrationsHint, readJournal, stripSqlExt } from './collect.ts';
 import { DESTRUCTIVE_PRAGMA } from './plan.ts';
 
 export type MigrationFile = {
@@ -70,51 +70,6 @@ export function listDrizzleArtifacts(
   return out;
 }
 
-/** drizzle-kit names a snapshot after the part of the tag before the first underscore. */
-const snapshotFile = (tag: string) => `${tag.split('_')[0]}_snapshot.json`;
-
-/**
- * The files in `meta/` that break Drizzle's chain. drizzle-kit reads every snapshot in the folder,
- * not only those in the journal, and compares the schema with the newest one.
- */
-function listSnapshotMismatches(
-  migrationsDir: string,
-  directory: string,
-  tags: ReadonlyArray<string>,
-): Array<string> {
-  const metaDir = join(migrationsDir, 'meta');
-  const known = new Set(tags.map(snapshotFile));
-  const files = readdirSync(metaDir).filter((file) => file.endsWith('_snapshot.json'));
-  const mismatches = files
-    .filter((file) => !known.has(file))
-    .map((file) => `${directory}/meta/${file} has no entry in _journal.json`);
-
-  // Only the last one: hand-written migrations have no snapshots before it.
-  const last = tags.at(-1);
-  if (last !== undefined && !files.includes(snapshotFile(last))) {
-    mismatches.push(`${directory}/meta/${snapshotFile(last)} is missing, for ${last}.sql`);
-  }
-
-  const parents = new Map<string, string>();
-  for (const file of files) {
-    let prevId: string;
-    try {
-      prevId = (JSON.parse(readFileSync(join(metaDir, file), 'utf8')) as { prevId: string }).prevId;
-    } catch {
-      mismatches.push(`${directory}/meta/${file} is not valid JSON`);
-      continue;
-    }
-    const sibling = parents.get(prevId);
-    if (sibling) {
-      mismatches.push(
-        `${directory}/meta/${sibling} and ${file} both follow the same earlier migration`,
-      );
-    }
-    parents.set(prevId, file);
-  }
-  return mismatches;
-}
-
 /**
  * Assert that every `.sql` file under `migrationsDir` has a matching entry
  * in `meta/_journal.json`, and vice versa.
@@ -127,9 +82,6 @@ function listSnapshotMismatches(
  * tracked by filename in `_void_migrations`. They cannot run
  * `void db generate`, so the check is skipped for them.
  *
- * `snapshots` also checks the snapshots in `meta/`, for callers that run drizzle-kit. Applying
- * migrations doesn't read them.
- *
  * `sourceRelative` (`ProjectPaths.sourceRelative`) adds the configured
  * `sourceDir` to the paths in error messages.
  */
@@ -137,7 +89,6 @@ export function assertJournalCoherence(
   migrationsDir: string,
   collected: Array<{ name: string; sql: string }>,
   sourceRelative: (path: string) => string = (path) => path,
-  { snapshots = false }: { snapshots?: boolean } = {},
 ): void {
   const dir = sourceRelative('db/migrations');
   const journal = readJournal(migrationsDir, sourceRelative);
@@ -207,7 +158,7 @@ export function assertJournalCoherence(
         `${dir}/meta/_journal.json has no entries, but drizzle-kit metadata is still present:`,
         ...drizzleArtifacts.map((p) => `  - ${p}`),
         '',
-        'This is a partial drizzle-kit state. Restore _journal.json from version control, or delete the orphaned metadata files above if you intended to revert to hand-written migrations.',
+        'This is a partial drizzle-kit state. Restore _journal.json from version control (or run `void db generate`), or delete the orphaned metadata files above if you intended to revert to hand-written migrations.',
       ].join('\n'),
     );
   }
@@ -235,31 +186,38 @@ export function assertJournalCoherence(
   const journalTags = new Set(journal.entries.map((e) => e.tag));
   const collectedTags = new Set(collected.map((m) => stripSqlExt(m.name)));
 
-  const orphans = collected.filter((m) => !journalTags.has(stripSqlExt(m.name)));
-  const mismatches = [
-    ...orphans.map((m) => `${dir}/${m.name} has no entry in _journal.json`),
-    ...journal.entries
-      .filter((e) => !collectedTags.has(e.tag))
-      .map((e) => `${dir}/${e.tag}.sql is missing, but _journal.json has an entry for it`),
-    ...(snapshots ? listSnapshotMismatches(migrationsDir, dir, [...journalTags]) : []),
-  ];
-  if (mismatches.length === 0) {
+  const orphans = collected.flatMap((m) => {
+    const name = m.name;
+    return !journalTags.has(stripSqlExt(name)) ? [name] : [];
+  });
+  const missing = journal.entries
+    .filter((e) => !collectedTags.has(e.tag))
+    .map((e) => `${e.tag}.sql`);
+
+  if (orphans.length === 0 && missing.length === 0) {
     return;
   }
-  throw new Error(
-    [
-      `The files in ${dir}/ don't match each other:`,
-      ...mismatches.map((mismatch) => `  - ${mismatch}`),
+
+  const lines: Array<string> = [
+    `Migration drift detected between ${dir}/ and ${dir}/meta/_journal.json.`,
+  ];
+  if (orphans.length > 0) {
+    lines.push('', 'These files exist on disk but are not tracked in _journal.json:');
+    for (const f of orphans) {
+      lines.push(`  - ${dir}/${f}`);
+    }
+    lines.push(
       '',
-      `If you forgot to commit something, commit everything in ${dir}/.`,
-      '',
-      ...describeMergeRepair(dir),
-      ...(orphans.length > 0
-        ? [
-            '',
-            'If you wrote a SQL file yourself, delete it, run `void gen migration <name>`, and put your SQL in the file that creates.',
-          ]
-        : []),
-    ].join('\n'),
-  );
+      `Delete the orphan file(s), or move their contents into \`${sourceRelative('db/schema.ts')}\` and re-run \`void db generate\`.`,
+    );
+  }
+  if (missing.length > 0) {
+    lines.push('', 'These entries are in _journal.json but the matching file is missing:');
+    for (const f of missing) {
+      lines.push(`  - ${dir}/${f}`);
+    }
+    lines.push('', 'Restore the missing file(s) from version control, or regenerate migrations.');
+  }
+  lines.push('', mergedMigrationsHint(dir));
+  throw new Error(lines.join('\n'));
 }

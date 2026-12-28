@@ -29,6 +29,7 @@ import type { LocalD1Target } from '../local-d1.ts';
 import {
   assertFlatMigrationLayout,
   collectMigrations,
+  mergedMigrationsHint,
   readJournal,
   stripSqlExt,
   writeJournal,
@@ -647,10 +648,6 @@ function printSqliteGenerationReport(root: string, report: SqliteGenerationRepor
 async function runGenerate(root: string, dialect: DatabaseDialect): Promise<void> {
   const { prepareProject } = await import('../codegen/prepare.ts');
   const { PLACEHOLDER_DB_URL, writeDrizzleConfig } = await import('../drizzle/config.ts');
-  const { migrationsDir, sourceRelative } = readProjectPaths(root);
-  assertJournalCoherence(migrationsDir, collectMigrations(migrationsDir), sourceRelative, {
-    snapshots: true,
-  });
 
   // Generate the auth schema, then include those tables in Drizzle Kit's schema input. This makes
   // Better Auth tables ordinary, reviewable migration SQL instead of a deploy-time
@@ -662,25 +659,33 @@ async function runGenerate(root: string, dialect: DatabaseDialect): Promise<void
   const configPath = writeDrizzleConfig(root, PLACEHOLDER_DB_URL[dialect], dialect, {
     additionalSchemas,
   });
+  const { migrationsDir, sourceRelative } = readProjectPaths(root);
+  const generate = () => {
+    runDrizzleKit(root, ['generate', '--config', configPath]);
+    // For snapshots it can't continue from, `generate` prints why and exits with 0. `check` finds
+    // the same problems and exits with 1.
+    try {
+      execFileSync(process.execPath, [drizzleKitBin, 'check', '--config', configPath], {
+        cwd: root,
+        stdio: 'ignore',
+      });
+    } catch (cause) {
+      const directory = sourceRelative('db/migrations');
+      throw new Error(
+        `db: Drizzle can't continue from the snapshots in ${directory}/meta/, so it wrote no migration. Its message above says why.\n\n${mergedMigrationsHint(directory)}`,
+        { cause },
+      );
+    }
+  };
+
   if (dialect === 'sqlite') {
     const { generateValidatedSqliteMigrations } = await import('../drizzle/generate.ts');
     const { readSchemaSqliteTriggers } = await import('../drizzle/schema-triggers.ts');
-    const report = await generateValidatedSqliteMigrations(
-      migrationsDir,
-      () => runDrizzleKit(root, ['generate', '--config', configPath]),
-      {
-        declared: () => readSchemaSqliteTriggers(root),
-        generateCustom: () =>
-          runDrizzleKit(root, [
-            'generate',
-            '--config',
-            configPath,
-            '--custom',
-            '--name',
-            'triggers',
-          ]),
-      },
-    );
+    const report = await generateValidatedSqliteMigrations(migrationsDir, generate, {
+      declared: () => readSchemaSqliteTriggers(root),
+      generateCustom: () =>
+        runDrizzleKit(root, ['generate', '--config', configPath, '--custom', '--name', 'triggers']),
+    });
     printSqliteGenerationReport(root, report);
     if (report.triggers.some((change) => change.kind === 'removed')) {
       log.warn(
@@ -688,7 +693,7 @@ async function runGenerate(root: string, dialect: DatabaseDialect): Promise<void
       );
     }
   } else {
-    runDrizzleKit(root, ['generate', '--config', configPath]);
+    generate();
   }
   printSuccess('Migration generation complete.');
 }
