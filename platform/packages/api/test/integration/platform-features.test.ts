@@ -398,6 +398,39 @@ it.each([
   },
 );
 
+it('publishes a change in an hourly run whose custom domains hit the limit on requests', async () => {
+  await installed({ customDomains: true, images: true });
+  env.CF_ZONE_ID = 'zone';
+  const { project } = await liveProject('web', { bindings: {} });
+  await env.db.insert(domains).values(
+    Array.from({ length: 301 }, (_, index) => ({
+      id: `dom_${String(index).padStart(3, '0')}`,
+      project_id: project.id,
+      hostname: `www${index}.example.com`,
+      cf_hostname_id: `hostname-${index}`,
+      status: 'pending' as const,
+    })),
+  );
+  vi.spyOn(env.ROUTING, 'put').mockRejectedValueOnce(new Error('KV is down'));
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  expect(await setFeature('images', 'off')).toMatchObject({
+    status: 200,
+    body: { changed: true, published: false },
+  });
+
+  requests = [];
+  otherIsolate();
+  await runCron('0 * * * *');
+  expect(requests.filter((path) => path.includes('/custom_hostnames/')).length).toBeLessThanOrEqual(
+    300,
+  );
+  expect(warn).toHaveBeenCalledWith(
+    expect.stringContaining('hourly custom domain maintenance ended early'),
+  );
+  expect(await publishedCapabilities()).toMatchObject({ images: false });
+});
+
 it('keeps both of two changes made at once', async () => {
   await installed();
   const results = await Promise.all([setFeature('images', 'on'), setFeature('media', 'on')]);
