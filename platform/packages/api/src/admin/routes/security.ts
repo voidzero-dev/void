@@ -1,3 +1,4 @@
+import { platformFeatureOffMessage } from '@void/platform';
 import {
   SECURITY_MODEL_IDS,
   SECURITY_PROVIDER_NOTICE_VERSION,
@@ -48,7 +49,7 @@ function requireCapability(context: Pick<AdminContext, 'env'>): void {
   if (!getPlatformCapabilities(context.env).securityAudits) {
     throw new OperatorError(
       501,
-      'This Void platform does not enable security audits. Run: void platform upgrade --security-audits',
+      platformFeatureOffMessage('securityAudits', context.env.PLATFORM_INSTALLATION_ID),
       'capability_unavailable',
     );
   }

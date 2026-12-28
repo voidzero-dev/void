@@ -7,6 +7,7 @@ import {
   PLATFORM_DISABLED_VALUE,
   PLATFORM_FEATURES,
   PLATFORM_R2_OWNERSHIP_MARKER_KEY,
+  platformCustomDomainZone,
   recordInstallationResource,
   recordInstallationStep,
   setInstallationDesiredState,
@@ -568,7 +569,10 @@ export async function runInstalledPlatformCommand(
         allowUnverifiedAiGateway: args.plan,
       }),
     );
-    assertPlatformRuntimeSupportsDeployment(plan.deployment, runtime.manifest);
+    // `assertPlatformRollbackCompatibility` checked a rollback's runtime.
+    if (args.subcommand !== 'rollback') {
+      assertPlatformRuntimeSupportsDeployment(plan.deployment, runtime.manifest);
+    }
     markPhase('plan');
     note(
       formatPlatformInstallPlan(plan, manifest.deployment),
@@ -751,6 +755,7 @@ export async function runInstalledPlatformCommand(
           artifacts: plan.deployment.capabilities.artifacts === true,
           credential,
           customDomains: plan.deployment.capabilities.customDomains,
+          customDomainRoutes: platformCustomDomainZone(plan.deployment) !== null,
           ...(emailZoneId ? { emailZoneId } : {}),
           zoneId: plan.zone?.id ?? null,
         },

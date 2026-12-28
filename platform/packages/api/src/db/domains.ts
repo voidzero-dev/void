@@ -219,6 +219,15 @@ export async function getPendingDomainsNewerThan(
     .limit(limit);
 }
 
+export async function getActiveDomainHostnames(db: Db): Promise<ReadonlyArray<string>> {
+  const rows = await db
+    .select({ hostname: domains.hostname })
+    .from(domains)
+    .where(eq(domains.status, 'active'))
+    .orderBy(asc(domains.created_at));
+  return rows.map(({ hostname }) => hostname);
+}
+
 export async function updateDomainStatus(
   db: Db,
   id: string,

@@ -652,7 +652,8 @@ describe('POST /projects/:id/domains', () => {
     expect(res.status).toBe(400);
     expect(await res.json()).toEqual({
       error: 'invalid_hostname',
-      message: 'Custom domains cannot be void.app subdomains.',
+      message:
+        'bad.void.app is a subdomain of void.app, which this platform uses. Choose a domain outside void.app.',
     });
   });
 
@@ -691,7 +692,8 @@ describe('POST /projects/:id/domains', () => {
     expect(rejected.status).toBe(400);
     expect(await rejected.json()).toEqual({
       error: 'invalid_hostname',
-      message: 'Custom domains cannot be apps.example.com subdomains.',
+      message:
+        'bad.apps.example.com is a subdomain of apps.example.com, which this platform uses. Choose a domain outside apps.example.com.',
     });
 
     const added = await addDomain('www.example.com');
@@ -1714,8 +1716,10 @@ describe('DELETE /projects/:id/domains/:domainId', () => {
     expect(res.status).toBe(200);
     const body = await res.json<{ ok: boolean; warnings: Array<string> }>();
     expect(body.ok).toBe(true);
-    expect(body.warnings).toHaveLength(1);
-    expect(body.warnings[0]).toContain('CF API down');
+    // Cloudflare's own message is only in the API's log.
+    expect(body.warnings).toEqual([
+      'The domain was deleted, but Cloudflare still has the custom hostname cf-fail.example.com. A platform administrator can delete it in Cloudflare.',
+    ]);
 
     const [row] = await env.db.select().from(domains).where(eq(domains.id, 'dom_cf_fail'));
     expect(row).toBeUndefined();

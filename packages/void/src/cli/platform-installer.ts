@@ -243,7 +243,10 @@ export async function installPlatform(
   const resolvedRuntime = dependencies.runtime ?? resolvePlatformRuntime();
   const runtimeDirectory = resolvedRuntime.directory;
   const runtime = resolvedRuntime.manifest;
-  assertPlatformRuntimeSupportsDeployment(plan.deployment, runtime);
+  // `assertPlatformRollbackCompatibility` checked a rollback's runtime.
+  if (dependencies.operation !== 'rollback') {
+    assertPlatformRuntimeSupportsDeployment(plan.deployment, runtime);
+  }
   const hasEmailGatewayArtifact = runtime.artifacts.emailGateway !== undefined;
   if (
     existing?.steps.some((step) => step.key === 'private-previews-initialized:v1') &&

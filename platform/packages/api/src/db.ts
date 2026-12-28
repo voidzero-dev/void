@@ -134,6 +134,7 @@ export {
   getPendingDomainsOlderThan,
   getPendingDomains,
   getPendingDomainsNewerThan,
+  getActiveDomainHostnames,
   updateDomainStatus,
   updateDomainVerificationData,
   deleteDomain,

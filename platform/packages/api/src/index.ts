@@ -109,8 +109,13 @@ import {
   deleteCustomHostname,
   getCustomHostname,
 } from './provisioning/cloudflare-api.ts';
+import {
+  createMissingCustomDomainRoutes,
+  queueCustomDomainRouteDeletion,
+} from './provisioning/custom-domain-routes.ts';
 import { reconcileEmailDestinationCleanups } from './provisioning/email-destination-cleanup.ts';
 import { refreshPipelineStorageKeys } from './provisioning/pipelines.ts';
+import { RouterRoutes } from './provisioning/router-routes.ts';
 import { retrySandboxControllerCleanup } from './provisioning/sandbox-controller.ts';
 import { reconcileProxyTokenRotations } from './proxy-token-rotation.ts';
 import { oidcRoutes } from './routes/auth-oidc.ts';
@@ -1103,6 +1108,9 @@ async function runScheduledMaintenance(
     await cleanupStalePendingDomains(env, db, controller.scheduledTime).catch((err: unknown) =>
       console.error('[scheduled] failed to clean up stale pending domains:', err),
     );
+    await createMissingCustomDomainRoutes(env, db).catch((err: unknown) =>
+      console.error('[scheduled] failed to create missing custom domain routes:', err),
+    );
   }
 
   // Usage rollover: one budgeted slice. A pass that does not fit keeps the
@@ -1148,6 +1156,7 @@ async function reconcilePendingDomains(
     owners.filter((u) => isAdminSuspended(u.suspended_reason)).map((u) => u.id),
   );
 
+  const routes = new RouterRoutes(env, env.CF_ZONE_ID);
   let activated = 0;
   for (const domain of pending) {
     const project = projectMap.get(domain.project_id);
@@ -1165,9 +1174,12 @@ async function reconcilePendingDomains(
       continue;
     }
     try {
-      const result = await tryActivateDomain(env, db, domain, project, { retriggerDcv });
+      const result = await tryActivateDomain(env, db, domain, project, { retriggerDcv, routes });
       if (result.activated) {
         activated += 1;
+      }
+      if (result.routeProblem) {
+        console.warn(`[scheduled] ${domain.hostname} stays pending: ${result.routeProblem}`);
       }
     } catch (err) {
       console.error('[scheduled] failed to reconcile pending domain ' + domain.hostname + ':', err);
@@ -1201,6 +1213,7 @@ async function cleanupPendingDomainUnderProjectFence(
     await env.ROUTING.delete(domainRouteKey(domain.hostname)).catch(() => {});
     await markProjectCustomDomainsChanged(tx, domain.project_id);
     await deleteDomain(tx, domain.id);
+    await queueCustomDomainRouteDeletion(env, tx, domain);
     return true;
   });
 }
@@ -1224,6 +1237,7 @@ export async function cleanupStalePendingDomains(
     return;
   }
 
+  const routes = new RouterRoutes(env, env.CF_ZONE_ID);
   let cleaned = 0;
   for (const domain of stale) {
     // The `stale` snapshot can be racy: a user may finish DNS on day 8, or a
@@ -1275,7 +1289,7 @@ export async function cleanupStalePendingDomains(
         continue;
       }
       try {
-        await tryActivateDomain(env, db, domain, project);
+        await tryActivateDomain(env, db, domain, project, { routes });
       } catch (err) {
         console.error(
           `[scheduled] failed to activate verified stale domain ${domain.hostname}:`,

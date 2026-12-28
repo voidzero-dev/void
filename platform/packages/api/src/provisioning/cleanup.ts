@@ -31,6 +31,7 @@ import {
   deleteProjectEmailDestinations,
   getActiveDeployment,
   getPendingDeploymentOperation,
+  getDomainByHostname,
   getDomainsByProjectId,
   getProject,
   getProjectDomain,
@@ -90,10 +91,12 @@ import {
   findContainerApplication,
   perDeployContainerApplicationName,
 } from './containers.ts';
+import { queueCustomDomainRouteDeletion, syncCustomDomainRoute } from './custom-domain-routes.ts';
 import { deleteManagedDurableObject, finishDurableObjectDeletion } from './durable-objects.ts';
 import { runEmailDestinationCleanup } from './email-destination-cleanup.ts';
 import { deleteProjectPipeline } from './pipelines.ts';
 import { RESOURCE_DRIVERS } from './resource-drivers.ts';
+import { RouterRoutes } from './router-routes.ts';
 import { deleteSandboxController, isManagedSandbox } from './sandbox-controller.ts';
 import { deleteManagedWorkflow } from './workflows.ts';
 
@@ -167,6 +170,7 @@ const RETRYABLE_CLEANUP_JOB_KINDS = [
   'routing-key',
   'routing-put',
   'cron',
+  'custom-domain-route',
   'custom-hostname',
   'project-ingress',
   'project-domain',
@@ -351,11 +355,11 @@ async function executeDueCleanupJob(
   db: Db,
   env: ApiEnv['Bindings'],
   job: ProjectCleanupJobInput,
+  routes: RouterRoutes,
 ): Promise<UnfinishedCleanupJob | 'removed' | undefined> {
   if (job.kind === 'durable-object-storage') {
     // It deletes its row under the project lock. A class can be added back and deleted again, so
-    // by now the same target may hold a newer deletion. The other kinds name something that never
-    // comes back once deleted, such as one deployment or a deleted project's resource.
+    // by now the same target may hold a newer deletion.
     await finishDurableObjectDeletion(env, db, job.project_id, jobValue(job, 'cfId'));
     return 'removed';
   }
@@ -369,6 +373,14 @@ async function executeDueCleanupJob(
   }
   if (job.kind === 'retired-deployment') {
     await runRetiredDeploymentCleanup(env, db, job.project_id, jobValue(job, 'deploymentId'));
+    return;
+  }
+  if (job.kind === 'custom-domain-route') {
+    // When a project has the domain again, activation and the hourly job create its route.
+    const hostname = jobValue(job, 'hostname');
+    if (!(await getDomainByHostname(db, hostname))) {
+      await syncCustomDomainRoute(env, db, routes, hostname);
+    }
     return;
   }
   return executeCleanupJob(env, job);
@@ -1085,6 +1097,7 @@ export async function reconcileProjectCleanupJobs(
   db: Db,
   env: ApiEnv['Bindings'],
 ): Promise<boolean> {
+  const routes = new RouterRoutes(env, env.CF_ZONE_ID);
   const due = await db
     .select()
     .from(projectCleanupJobs)
@@ -1127,11 +1140,12 @@ export async function reconcileProjectCleanupJobs(
     async (job) => {
       // A later invocation can observe the same due snapshot. Claim without
       // holding a database transaction open across provider I/O.
+      const claimedUntil = new Date(Date.now() + 15 * 60_000).toISOString();
       const claimed = await db
         .update(projectCleanupJobs)
         .set({
           attempts: drizzleSql`${projectCleanupJobs.attempts} + 1`,
-          next_attempt_at: new Date(Date.now() + 15 * 60_000).toISOString(),
+          next_attempt_at: claimedUntil,
         })
         .where(
           and(
@@ -1144,7 +1158,7 @@ export async function reconcileProjectCleanupJobs(
         return;
       }
       try {
-        const unfinished = await executeDueCleanupJob(db, env, job);
+        const unfinished = await executeDueCleanupJob(db, env, job, routes);
         if (unfinished === 'removed') {
           return;
         }
@@ -1161,7 +1175,16 @@ export async function reconcileProjectCleanupJobs(
           continues ||= unfinished.retryInSeconds === 0;
           return;
         }
-        await db.delete(projectCleanupJobs).where(eq(projectCleanupJobs.target, job.target));
+        // A domain can be added and deleted again while its job runs. That deletion sets a new
+        // time on the same row, so the row stays for it.
+        await db
+          .delete(projectCleanupJobs)
+          .where(
+            and(
+              eq(projectCleanupJobs.target, job.target),
+              eq(projectCleanupJobs.next_attempt_at, claimedUntil),
+            ),
+          );
         continues ||= job === steppedJob && nextSteppedJob !== undefined;
       } catch (error) {
         const message = (error instanceof Error ? error.message : String(error))
@@ -1300,6 +1323,11 @@ export async function teardownProject(
   // retried teardown must never leave a routed public project without its
   // bypass or a protected one without its exact application.
   await cleanupProjectZeroTrust(context.env, context.get('db'), projectId);
+  // A project that is being deleted gets no new domains, so these are all of them.
+  const domains = await getDomainsByProjectId(context.get('db'), projectId);
+  for (const domain of domains) {
+    await queueCustomDomainRouteDeletion(context.env, context.get('db'), domain);
+  }
   // deleteProjectCascade re-terminalizes under the project lock to catch a build
   // that raced in after step 1 committed (build creation takes the same lock),
   // and returns both that build and every resource row it deleted.
@@ -1309,6 +1337,13 @@ export async function teardownProject(
     cleanedCfIds,
   );
   await cancelContainerBuildDos(context.env, cancelledBuilds, 'project deleted');
+  const routes = new RouterRoutes(context.env, context.env.CF_ZONE_ID);
+  for (const { hostname } of domains) {
+    await syncCustomDomainRoute(context.env, context.get('db'), routes, hostname).catch(
+      (error: unknown) =>
+        console.warn(`[project-cleanup] the queued job deletes the route of ${hostname}:`, error),
+    );
+  }
   // Close the orphan-on-concurrent-create window: delete the CF object behind any
   // resource whose row was created AFTER the best-effort snapshot above (so its
   // cf_id isn't in `cleanedCfIds`) and just cascade-deleted. Normally empty.
