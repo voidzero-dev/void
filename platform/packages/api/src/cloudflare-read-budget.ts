@@ -25,8 +25,8 @@
  *   rate-limited one.
  * - Background readers (domain reconcile, token rotation, UsageCounter) stay
  *   outside this budget and live in the 900-unit reserve. They do not report their
- *   429s. The scheduled work on custom domains has its own limit for each run
- *   (`provisioning/custom-domain-maintenance.ts`).
+ *   429s. The scheduled work on domains has its own limit for each run
+ *   (`provisioning/domain-request-limit.ts`).
  *
  * State lives in one fixed-name instance of `SandboxConcurrencyCounter`
  * (`platform:` names cannot collide with its `account:<userId>` names). When

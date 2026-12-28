@@ -107,9 +107,9 @@ export class RouterRoutes {
     if (!listed) {
       return undefined;
     }
-    let current: WorkerRoute | undefined;
+    let current: Partial<WorkerRoute> | null;
     try {
-      current = await this.#request<WorkerRoute>(
+      current = await this.#request(
         'GET',
         apiPath`/zones/${this.#zoneId}/workers/routes/${listed.id}`,
       );
@@ -117,11 +117,18 @@ export class RouterRoutes {
       if (!(error instanceof CloudflareApiError && error.status === 404)) {
         throw error;
       }
+      routes.delete(pattern);
+      return undefined;
     }
+    // Without these, it is unknown whether the route is the platform's, so its cleanup has to stay.
+    if (typeof current?.pattern !== 'string' || typeof current.script !== 'string') {
+      throw new Error(
+        `Cloudflare returned the route for ${pattern} without its pattern or Worker.`,
+      );
+    }
+    const { pattern: currentPattern, script } = current;
     routes.delete(pattern);
-    if (current) {
-      routes.set(current.pattern, current);
-    }
+    routes.set(currentPattern, { id: listed.id, pattern: currentPattern, script });
     return routes.get(pattern);
   }
 

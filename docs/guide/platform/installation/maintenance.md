@@ -286,7 +286,7 @@ This section applies to platforms installed without `--dedicated-zone` that have
 
 After the rollback, `void platform repair` and `enable` can't use the older runtime. With `--runtime <older>`, they fail with `this runtime does not create Workers routes`. Without `--runtime`, they install the runtime of your CLI, which ends the rollback, as `void platform upgrade` does.
 
-Once a runtime that creates these routes is installed again, Void creates the missing ones, for up to 100 domains each hour.
+Once a runtime that creates these routes is installed again, Void creates the missing ones. It [looks for them every hour](./domains.md#custom-domain-routes).
 
 #### Rolling back a platform with Sandboxes {#sandboxes}
 
