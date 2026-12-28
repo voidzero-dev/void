@@ -572,27 +572,44 @@ async function finishSandboxSnapshotDelete(
   { id, snapshotId, userId }: DeletableSandboxSnapshot,
   signal: AbortSignal,
 ): Promise<'not-asked' | 'asked' | 'unavailable'> {
+  const row = eq(sandboxSnapshots.id, id);
+  const retryLater = (rows: SQL) =>
+    db
+      .update(sandboxSnapshots)
+      .set({
+        delete_after: sql`GREATEST(${sandboxSnapshots.delete_after}, now() + ${DELETE_RETRY})`,
+      })
+      .where(and(eq(sandboxSnapshots.state, 'deleting'), rows));
+  if (snapshotId !== null && userId !== null) {
+    try {
+      if (await isSandboxSnapshotInUse(env, userId, snapshotId, signal)) {
+        await retryLater(row);
+        return 'not-asked';
+      }
+    } catch (error) {
+      console.error('Sandbox run counter failed; the sweep retries its deletes', { userId, error });
+      // The account's other deletes would wait for its counter too, while other accounts wait for
+      // their turn.
+      const owned = db
+        .select({ id: projects.id })
+        .from(projects)
+        .where(eq(projects.user_id, userId));
+      await retryLater(inArray(sandboxSnapshots.project_id, owned));
+      return 'not-asked';
+    }
+  }
   let deleted = snapshotId === null;
   let outcome: 'not-asked' | 'asked' | 'unavailable' = 'not-asked';
-  try {
-    if (
-      snapshotId !== null &&
-      !(userId !== null && (await isSandboxSnapshotInUse(env, userId, snapshotId, signal)))
-    ) {
-      outcome = 'asked';
+  if (snapshotId !== null) {
+    outcome = 'asked';
+    try {
       deleted = await deleteCloudflareSnapshot(env, snapshotId, signal);
+    } catch (error) {
+      console.error('Sandbox snapshot delete failed; the sweep retries it', { snapshotId, error });
+      outcome = isCloudflareUnavailable(error) ? 'unavailable' : outcome;
     }
-  } catch (error) {
-    console.error('Sandbox snapshot delete failed; the sweep retries it', { snapshotId, error });
-    // Asked, or the account's run counter failed, which says nothing about the others.
-    outcome = outcome === 'asked' && isCloudflareUnavailable(error) ? 'unavailable' : outcome;
   }
-  await (deleted
-    ? db.delete(sandboxSnapshots).where(eq(sandboxSnapshots.id, id))
-    : db
-        .update(sandboxSnapshots)
-        .set({ delete_after: sql`now() + ${DELETE_RETRY}` })
-        .where(eq(sandboxSnapshots.id, id)));
+  await (deleted ? db.delete(sandboxSnapshots).where(row) : retryLater(row));
   return outcome;
 }
 

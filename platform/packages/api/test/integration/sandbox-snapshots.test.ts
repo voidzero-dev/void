@@ -1018,7 +1018,8 @@ describe('Sandbox snapshots built on others', () => {
   it("goes on with other accounts when one run counter doesn't answer", async () => {
     const [silent, other] = [await owner('silent'), await owner('other')];
     vi.spyOn(console, 'error').mockImplementation(() => {});
-    await deleting(silent, 'silent', 5, 60);
+    // Five seconds for each would take all of the sweep's two minutes.
+    await deleting(silent, 'silent', 24, 60);
     await deleting(other, 'other', 2, 0);
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     env.SANDBOX_CONCURRENCY_COUNTER = {
@@ -1036,7 +1037,7 @@ describe('Sandbox snapshots built on others', () => {
     const deleted = snapshotApi();
     await sweepSandboxSnapshots(env.db, env);
     expect([...deleted].sort()).toEqual(['other-0', 'other-1']);
-    expect(Object.keys(await states())).toHaveLength(5);
+    expect(Object.keys(await states())).toHaveLength(24);
   });
 
   it('asks which snapshots are in use right before each delete', async () => {
