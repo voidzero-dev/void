@@ -68,12 +68,25 @@ void test('stops a release without upgrade notes, or with notes a platform would
   };
   try {
     assert.deepEqual(read(notes), notes);
-    assert.throws(() => read({ new: [], fixed: [], afterwards: [] }), /at least one note/);
-    assert.throws(() => read({ ...notes, changed: [] }), /Unknown field/);
-    assert.throws(() => read({ new: notes.new, fixed: [] }), /afterwards/);
+    assert.throws(
+      () => read({ new: [], fixed: [], afterwards: [] }),
+      /notes\.json: expected at least one note/,
+    );
+    assert.throws(() => read({ ...notes, changed: [] }), /notes\.json: changed: /);
+    assert.throws(() => read({ new: notes.new, fixed: [] }), /notes\.json: afterwards: /);
+    assert.throws(
+      () => read({ ...notes, new: [{ ...notes.new[0], since: '1.0.0' }] }),
+      /notes\.json: new\.0\.since: /,
+    );
+    assert.throws(
+      () => read({ ...notes, fixed: [notes.fixed[0], { title: '', description: 'Lost.' }] }),
+      /notes\.json: fixed\.1\.title: Expected some text/,
+    );
+    writeFileSync(file, '{');
+    assert.throws(() => upgradeNotes(file), /notes\.json: .*JSON/);
     assert.throws(
       () => read({ ...notes, fixed: [{ ...notes.fixed[0], when: 'sandboxes' }] }),
-      /Unknown "when" for "missing request logs"/,
+      /notes\.json: unknown "when" for "missing request logs"/,
     );
   } finally {
     rmSync(dir, { recursive: true, force: true });

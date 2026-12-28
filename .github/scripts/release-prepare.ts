@@ -169,18 +169,22 @@ export function upgradeNotes(file: string | undefined): PlatformReleaseNotes {
     'Expected --notes <file>: a JSON file that says what the release changes for a platform. ' +
       'See platform/meta/operations.md#write-the-upgrade-notes',
   );
-  const input = json(file);
-  const notes = parsePlatformReleaseNotes(input);
-  assert.deepEqual(input, notes, 'Unknown field in ' + file);
-  const all = [...notes.new, ...notes.fixed, ...notes.afterwards];
-  assert(all.length, 'Expected at least one note in ' + file);
-  for (const { title, when } of all) {
-    assert(
-      when === undefined || (PLATFORM_CAPABILITY_NAMES as ReadonlyArray<string>).includes(when),
-      'Unknown "when" for "' + title + '". Use one of ' + PLATFORM_CAPABILITY_NAMES.join(', '),
-    );
+  try {
+    const notes = parsePlatformReleaseNotes(json(file));
+    const all = [...notes.new, ...notes.fixed, ...notes.afterwards];
+    assert(all.length, 'expected at least one note');
+    for (const { title, when } of all) {
+      assert(
+        when === undefined || (PLATFORM_CAPABILITY_NAMES as ReadonlyArray<string>).includes(when),
+        'unknown "when" for "' + title + '". Use one of ' + PLATFORM_CAPABILITY_NAMES.join(', '),
+      );
+    }
+    return notes;
+  } catch (error) {
+    throw new Error('Invalid upgrade notes in ' + file + ': ' + (error as Error).message, {
+      cause: error,
+    });
   }
-  return notes;
 }
 
 function upgradeRecord(notes: PlatformReleaseNotes): PlatformReleaseUpgrade {

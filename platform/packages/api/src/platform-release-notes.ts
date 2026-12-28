@@ -1,4 +1,16 @@
-import { array, minLength, object, optional, parse, pipe, record, string } from 'valibot';
+import {
+  array,
+  check,
+  getDotPath,
+  minLength,
+  object,
+  optional,
+  pipe,
+  record,
+  safeParse,
+  strictObject,
+  string,
+} from 'valibot';
 import type { GenericSchema } from 'valibot';
 
 export type PlatformReleaseNote = Readonly<{
@@ -25,21 +37,36 @@ export type PlatformReleaseUpgrade = PlatformReleaseNotes &
     upgradesFrom: Readonly<Record<string, ReadonlyArray<string>>>;
   }>;
 
-const noteList = array(
-  object({
-    title: pipe(string(), minLength(1)),
-    description: pipe(string(), minLength(1)),
-    when: optional(string()),
-  }),
+/** PostgreSQL can't save a NUL character or half of a surrogate pair in JSON. */
+const text = pipe(
+  string(),
+  check((value) => !value.includes('\0') && !/\p{Surrogate}/u.test(value), 'Invalid character'),
 );
-const notes = object({ new: noteList, fixed: noteList, afterwards: noteList });
+const shownText = pipe(text, minLength(1, 'Expected some text'));
+const note = { title: shownText, description: shownText, when: optional(text) };
 
+/** Ignores fields that it doesn't know, because a later version may add some. */
+const publishedNotes = array(object(note));
 export const platformReleaseUpgradeSchema: GenericSchema<unknown, PlatformReleaseUpgrade> = object({
-  ...notes.entries,
-  schemaDigest: string(),
-  upgradesFrom: record(string(), array(string())),
+  new: publishedNotes,
+  fixed: publishedNotes,
+  afterwards: publishedNotes,
+  schemaDigest: text,
+  upgradesFrom: record(text, array(text)),
 });
 
+const writtenNotes = array(strictObject(note));
+const notesFile = strictObject({
+  new: writtenNotes,
+  fixed: writtenNotes,
+  afterwards: writtenNotes,
+});
+
+/** Reads what the release author wrote, and names the field that is wrong. */
 export function parsePlatformReleaseNotes(value: unknown): PlatformReleaseNotes {
-  return parse(notes, value);
+  const { success, output, issues } = safeParse(notesFile, value);
+  if (!success) {
+    throw new Error(`${getDotPath(issues[0]) ?? 'the file'}: ${issues[0].message}`);
+  }
+  return output;
 }

@@ -60,8 +60,9 @@ publication, rollout and npm authentication. A rehearsal never authorizes shippi
    the run through npm verification. If interrupted, inspect the printed SHA and resume with
    the appropriate step below. Do not prepare a second candidate just to retry.
 3. For preparation alone, run `node .github/scripts/release.ts prepare X.Y.Z --notes <file>`
-   on clean, up-to-date main. This publishes any needed scanner images and pushes a candidate
-   to main. Draft the notes while CI, staging and the full packed tests run.
+   on clean, up-to-date main. The upgrade notes must exist before this command. It publishes any
+   needed scanner images and pushes a candidate to main. Draft the release notes while CI,
+   staging and the full packed tests run.
 4. Watch the main push runs and app checks for the printed SHA. Inspect failures before
    retrying jobs. Use `node .github/scripts/release.ts ready SHA` to confirm the candidate.
    Stop here unless the user has authorized shipping. New source changes require a fresh
