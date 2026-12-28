@@ -6,7 +6,7 @@ import {
 import type { PlatformInstallationManifest } from '@void/platform';
 import { sql } from 'drizzle-orm';
 import { chromium } from 'playwright';
-import type { Browser } from 'playwright';
+import type { Browser, Page } from 'playwright';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vite-plus/test';
 import { app, FAST_CRON, scheduled } from '../../src/index.ts';
 import { routeAdminToApp } from './admin-browser.ts';
@@ -667,6 +667,147 @@ it('follows an upgrade on an open status page, from the old version to the new o
   } finally {
     await context.close();
   }
+}, 30_000);
+
+/** `/admin/status.json` has the first two fields, and the page's own data the others. */
+type StatusAnswer = {
+  platformVersion?: string | null;
+  checkpoint: { operation: Record<string, string> | null };
+  props: { version?: { platformVersion: string } | null };
+  shared: { newVersion?: object };
+};
+type ChangeAnswer = (path: string, body: StatusAnswer) => void;
+
+/**
+ * An open status page of a 1.21.1 platform. `answer` changes what the platform under it sends as
+ * JSON, and `refreshes` has the version in each answer to the page's own request for its data.
+ */
+async function openStatusPage(
+  run: (tab: {
+    page: Page;
+    refreshes: Array<string | null>;
+    poll(): Promise<void>;
+    answer(change: ChangeAnswer): void;
+  }) => Promise<void>,
+) {
+  const context = await browser.newContext();
+  let change: ChangeAnswer = () => {};
+  const refreshes: Array<string | null> = [];
+  try {
+    await context.addCookies([
+      { name: 'admin_token', value: admin.adminJwt, url: 'http://localhost' },
+    ]);
+    const page = await context.newPage();
+    await routeAdminToApp(page, () => env);
+    await page.goto('http://localhost/admin/status');
+    await page.getByRole('button', { name: 'Check now' }).waitFor();
+    await page.route('**/admin/status*', async (route) => {
+      const url = route.request().url();
+      const response = await app.fetch(
+        new Request(url, { headers: await route.request().allHeaders() }),
+        env,
+      );
+      const body = await response.json<StatusAnswer>();
+      const path = new URL(url).pathname;
+      change(path, body);
+      if (path === '/admin/status') {
+        refreshes.push(body.props.version?.platformVersion ?? null);
+      }
+      await route.fulfill({ json: body, headers: Object.fromEntries(response.headers) });
+    });
+    await run({
+      page,
+      refreshes,
+      answer: (next) => {
+        change = next;
+      },
+      async poll() {
+        const answered = page.waitForResponse('**/admin/status.json');
+        await page.getByRole('button', { name: 'Refresh status' }).click();
+        await (await answered).finished();
+        // Long enough for several requests of a page that keeps asking.
+        await page.waitForTimeout(500);
+      },
+    });
+  } finally {
+    await context.close();
+  }
+}
+
+it('loads an open status page once after a rollback to a release without version checks', async () => {
+  await openStatusPage(async ({ page, refreshes, poll, answer }) => {
+    answer((path, body) => {
+      if (path === '/admin/status.json') {
+        delete body.platformVersion;
+      } else {
+        delete body.props.version;
+        delete body.shared.newVersion;
+      }
+    });
+    await poll();
+    await poll();
+    await poll();
+    expect(refreshes).toEqual([null]);
+    expect(await page.getByText('Traffic enabled', { exact: true }).first().isVisible()).toBe(true);
+    expect(await page.getByRole('button', { name: 'Check now' }).count()).toBe(0);
+  });
+}, 30_000);
+
+it('loads an open status page once when maintenance starts and once when it ends', async () => {
+  await openStatusPage(async ({ page, refreshes, poll }) => {
+    const running = env;
+    env = { ...env, PLATFORM_TRAFFIC_STATE: 'staging' } as TestEnv;
+    await poll();
+    await poll();
+    expect(refreshes).toEqual([null]);
+    env = running;
+    await poll();
+    await poll();
+    expect(refreshes).toEqual([null, '1.21.1']);
+    expect(await page.getByRole('button', { name: 'Check now' }).count()).toBe(1);
+  });
+}, 30_000);
+
+it('loads an open status page once when its data keeps disagreeing with the live status', async () => {
+  await openStatusPage(async ({ page, refreshes, poll, answer }) => {
+    answer((path, body) => {
+      if (path === '/admin/status.json') {
+        body.platformVersion = '1.22.0';
+      }
+    });
+    await poll();
+    await poll();
+    await poll();
+    expect(refreshes).toEqual(['1.21.1']);
+    // 1.21.1 doesn't run anymore, and what the page knows is about 1.21.1.
+    expect(await page.locator('.void-platform-status-heading .void-versions').count()).toBe(0);
+    expect(await page.getByRole('button', { name: 'Check now' }).count()).toBe(0);
+  });
+}, 30_000);
+
+it('names an operation of a newer release on an open status page', async () => {
+  await openStatusPage(async ({ page, poll, answer }) => {
+    answer((path, body) => {
+      if (path === '/admin/status.json') {
+        const at = '2026-12-28T06:00:00.000Z';
+        body.checkpoint.operation = {
+          id: 'operation',
+          action: 'move',
+          fromVersion: '1.21.1',
+          toVersion: '1.99.0',
+          phase: 'copying',
+          startedAt: at,
+          updatedAt: at,
+        };
+      }
+    });
+    await poll();
+    const summary = page.getByRole('list', { name: 'Installation and traffic' });
+    expect(await summary.getByRole('listitem').first().innerText()).toBe(
+      'Operation\nOperation in progress',
+    );
+    expect(await page.locator('#platform-operation-heading').innerText()).toBe('Operation');
+  });
 }, 30_000);
 
 /** The name of the control that has the focus. Runs in the browser. */

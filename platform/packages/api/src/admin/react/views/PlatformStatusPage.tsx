@@ -4,7 +4,7 @@ import { Button } from '@nkzw/design';
 import type { PlatformLifecycleOperation } from '@void/platform';
 import { useRouter } from '@void/react';
 import { Activity, Check, Clock, Minus, Pause, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { PlatformStatusSnapshot } from '../../platform-status.ts';
 import type { PlatformVersionStatus } from '../../platform-upgrade.ts';
 import { formatDateTime } from './format.ts';
@@ -20,6 +20,7 @@ import { SectionStack } from './SectionStack.tsx';
 import { LastCheckedTime, StatusCard } from './StatusCard.tsx';
 import type { StatusCardState } from './StatusCard.tsx';
 
+// After an upgrade, an open page can get a phase or an action that only the new release knows.
 const PHASE_LABELS: Record<PlatformLifecycleOperation['phase'], string> = {
   preparing: 'Preparing the platform',
   deploying: 'Deploying services',
@@ -107,14 +108,18 @@ export function PlatformStatusPage({
   }, [refresh]);
 
   // The version line, the notice and the arrow in the navigation come with the page. They change
-  // when maintenance starts, and when it ends with another version.
+  // when maintenance starts, and when it ends with another version. Each change that the poll sees
+  // loads them once, because the page's answer can keep differing from the poll's.
   const router = useRouter();
-  const pageVersion = version?.platformVersion ?? null;
+  // After a rollback, a release from before the version checks sends no version.
+  const liveVersion = current?.platformVersion ?? null;
+  const lastVersion = useRef(version?.platformVersion ?? null);
   useEffect(() => {
-    if (current && current.platformVersion !== pageVersion) {
+    if (current && liveVersion !== lastVersion.current) {
+      lastVersion.current = liveVersion;
       void router.refresh();
     }
-  }, [current, pageVersion, router]);
+  }, [current, liveVersion, router]);
 
   const operation = current?.checkpoint?.operation;
   const waiting =
@@ -131,10 +136,11 @@ export function PlatformStatusPage({
   const phaseLabel = failed
     ? 'Operation needs attention'
     : operation
-      ? PHASE_LABELS[operation.phase]
+      ? (PHASE_LABELS[operation.phase] ?? 'Operation in progress')
       : current?.checkpoint
         ? `Installation ${current.checkpoint.status}`
         : 'Installation status unavailable';
+  const actionLabel = operation ? (ACTION_LABELS[operation.action] ?? 'Operation') : 'Installation';
   const lifecycleState: StatusCardState = failed
     ? 'error'
     : waiting
@@ -165,8 +171,8 @@ export function PlatformStatusPage({
           : lifecycleState === 'loading'
             ? Activity
             : Minus;
-  // Writes fail while the platform is paused, so the page only follows the operation then.
-  const shownVersion = current?.traffic === 'paused' ? null : version;
+  // A paused platform has no version here. Writes fail then, so the page only follows the operation.
+  const shownVersion = current && version?.platformVersion !== liveVersion ? null : version;
   const TrafficIcon = !current ? Minus : current.traffic === 'paused' ? Pause : Check;
 
   return (
@@ -222,9 +228,7 @@ export function PlatformStatusPage({
                   <LifecycleIcon size={16} />
                 </span>
                 <span>
-                  <span className="void-platform-status-summary-label">
-                    {operation ? ACTION_LABELS[operation.action] : 'Installation'}
-                  </span>
+                  <span className="void-platform-status-summary-label">{actionLabel}</span>
                   <strong>{phaseLabel}</strong>
                 </span>
               </li>
@@ -288,9 +292,7 @@ export function PlatformStatusPage({
           <div className="void-platform-status-grid">
             {current?.checkpoint && (
               <SectionStack aria-labelledby="platform-operation-heading">
-                <h3 id="platform-operation-heading">
-                  {operation ? ACTION_LABELS[operation.action] : 'Installation'}
-                </h3>
+                <h3 id="platform-operation-heading">{actionLabel}</h3>
                 {operation ? (
                   <>
                     <p className="void-platform-status-version">
