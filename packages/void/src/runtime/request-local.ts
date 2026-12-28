@@ -34,30 +34,19 @@ export function onWorkerd(): boolean {
   );
 }
 
-/** @internal Per-request values, by key. */
+/** @internal What every copy of this module reads from the current scope. */
 export type RequestResources = Map<object, unknown>;
-
-/**
- * @internal What a per-request value belongs to, which decides whether `beginRequest()` starts
- * without it:
- *
- * - `request`: who sent the request, and what was opened for it, such as the signed-in user.
- *   `beginRequest()` starts without it. The app's own request locals are such values.
- * - `response`: the HTTP response being built, such as the CSP nonce. `beginRequest()` keeps it,
- *   since its function can still render or rewrite that response.
- */
-export type RequestValueOwner = 'request' | 'response';
 
 /** @internal What every copy of this module uses from the current scope. */
 export type RequestScopeView = {
-  /** The values that belong to the `request`. */
   resources: RequestResources;
-  /** The values that belong to the `response`. An older version's scope has them in `resources`. */
-  responseResources?: RequestResources | undefined;
+  /**
+   * Whether app code started this request with `beginRequest()`. Missing when Void started it, also
+   * an older version of Void.
+   */
+  startedByApp?: true;
   /** Tracks `promise` for this request and hands it to the entry point's `waitUntil`. */
   waitUntil(promise: Promise<unknown>): void;
-  /** Adds what a request begun inside this one keeps of it to that request's `resources`. */
-  passOn?: ((inner: RequestResources) => void) | undefined;
 };
 
 type ScopeStore = { getStore(): RequestScopeView | undefined };
@@ -70,6 +59,7 @@ export const REQUEST_SERVER_API_SYMBOL: unique symbol = Symbol.for('void.request
 
 /** @internal What `request-scope.ts` does for this module, which can't import it. */
 export type RequestServerApi = {
+  /** Runs `fn` as a new, empty request. */
   begin<T>(fn: () => T): T;
   /** Keeps `promise` running where no request is. Only Cloudflare can, so only workerd has it. */
   waitUntil?: ((promise: Promise<unknown>) => void) | undefined;
@@ -91,27 +81,17 @@ export function outsideRequestError(caller: string): Error {
   );
 }
 
-/** @internal The current request, or `undefined` outside one. */
-export function currentRequestScope(): RequestScopeView | undefined {
+function currentScope(): RequestScopeView | undefined {
   return (globalThis as { [REQUEST_SCOPE_SYMBOL]?: ScopeStore })[REQUEST_SCOPE_SYMBOL]?.getStore();
 }
 
-/** @internal The values of `scope` that belong to `owner`. */
-export function requestResourcesOf(
-  scope: RequestScopeView,
-  owner: RequestValueOwner,
-): RequestResources {
-  return owner === 'response' ? (scope.responseResources ?? scope.resources) : scope.resources;
-}
-
-/** @internal This request's values that belong to `owner`, or `undefined` outside a request. */
-export function currentRequestResources(owner: RequestValueOwner): RequestResources | undefined {
-  const scope = currentRequestScope();
-  return scope && requestResourcesOf(scope, owner);
+/** @internal This request's resources, or `undefined` outside a request. */
+export function currentRequestResources(): RequestResources | undefined {
+  return currentScope()?.resources;
 }
 
 function requireScope(caller: string): RequestScopeView {
-  const scope = currentRequestScope();
+  const scope = currentScope();
   if (!scope) {
     throw outsideRequestError(caller);
   }
@@ -128,65 +108,35 @@ export function readRequestResource<T>(resources: RequestResources, key: object,
   return value;
 }
 
-type OwnedRequestLocal<T> = RequestLocal<T> & { owner: RequestValueOwner };
-
-/** Gives `local` its methods. Its values are kept under `local` itself. */
-function defineRequestLocal<T>(
-  local: Partial<OwnedRequestLocal<T>>,
-  owner: RequestValueOwner,
-  init: () => T,
-): OwnedRequestLocal<T> {
-  return Object.assign(local, {
-    owner,
-    get() {
-      const scope = requireScope('requestLocal.get()');
-      return readRequestResource(requestResourcesOf(scope, owner), local, init);
-    },
-    set(value: T) {
-      requestResourcesOf(requireScope('requestLocal.set()'), owner).set(local, value);
-    },
-  });
-}
-
-/**
- * @internal A request local that Void itself keeps at `holder[key]`, where every copy of Void finds
- * it. `owner` says what its value belongs to.
- *
- * void 1.21 and older create one without an `owner`, whose methods find only what belongs to the
- * `request`. This replaces the methods and keeps the object, since the copy that created it holds on
- * to it.
- */
-export function sharedRequestLocal<T>(
-  holder: object,
-  key: PropertyKey,
-  owner: RequestValueOwner,
-  init: () => T,
-): RequestLocal<T> {
-  const locals = holder as Record<PropertyKey, Partial<OwnedRequestLocal<T>> | undefined>;
-  const local = (locals[key] ??= {});
-  return local.owner ? (local as OwnedRequestLocal<T>) : defineRequestLocal(local, owner, init);
-}
-
 /** Create a value that lives for one request. Declare it once, at module scope. */
 export function requestLocal<T>(init: () => T): RequestLocal<T> {
-  return defineRequestLocal({}, 'request', init);
+  const local: RequestLocal<T> = {
+    get() {
+      return readRequestResource(requireScope('requestLocal.get()').resources, local, init);
+    },
+    set(value) {
+      requireScope('requestLocal.set()').resources.set(local, value);
+    },
+  };
+  return local;
 }
 
 /**
- * Runs `fn` as a new request, also inside another one, and returns what it returns. Void begins a
- * request for each call it handles itself. Use this where it doesn't, such as in a native Durable
- * Object class, to use `requestLocal()` there.
+ * Runs `fn` in a request and returns what it returns. In a request that Void started, that is the
+ * same request. Anywhere else, such as in a native Durable Object class, `fn` gets a new, empty one,
+ * also inside another `beginRequest()` there: an object can open a WebSocket in one and begin one for
+ * each message, while the first still runs.
  */
 export function beginRequest<T>(fn: () => T): T {
+  const scope = currentScope();
+  if (scope && !scope.startedByApp) {
+    return fn();
+  }
   const api = serverApi();
-  const outer = currentRequestScope();
-  // A request that an older version opened doesn't say which values belong to its response, and that
-  // version keeps some under keys only it has. So they can't be carried over.
-  if (!api || (outer && !outer.responseResources)) {
+  if (!api) {
     throw new Error(
       'beginRequest() needs a Void server runtime that supports it. A browser has none. On the ' +
-        'server, an older version of void than this code runs the request: upgrade void in the app ' +
-        'and in packages that bring their own.',
+        'server, the app uses an older version of void than this code: upgrade void in the app.',
     );
   }
   return api.begin(fn);
@@ -199,7 +149,7 @@ export function beginRequest<T>(fn: () => T): T {
  * it throws outside a request.
  */
 export function waitUntil(promise: Promise<unknown>): void {
-  const keeper = currentRequestScope() ?? serverApi();
+  const keeper = currentScope() ?? serverApi();
   if (!keeper?.waitUntil) {
     throw outsideRequestError('waitUntil()');
   }

@@ -8,7 +8,6 @@ import type { ScanResult } from '../../src/router/scan.ts';
 import { createCspMiddleware } from '../../src/runtime/csp/middleware.ts';
 import type { CspMiddlewareOptions } from '../../src/runtime/csp/middleware.ts';
 import type { CloudEnv } from '../../src/runtime/handler/index.ts';
-import { beginRequest } from '../../src/runtime/request-local.ts';
 import { openRequest } from '../../src/runtime/request-scope.ts';
 import { createRoutingRuntime } from '../../src/runtime/routing/index.ts';
 import type { RoutingContext } from '../../src/runtime/routing/index.ts';
@@ -53,12 +52,9 @@ describe('CSP step', () => {
     expect(nonceOf(second.headers.get('content-security-policy'))).not.toBe(nonceOf(policy));
   });
 
-  it.each([
-    ['a rewrite', (rewrite: () => Promise<Response>) => rewrite()],
-    ['a rewrite in beginRequest()', (rewrite: () => Promise<Response>) => beginRequest(rewrite)],
-  ])('keeps the nonce through %s and sends the header once', async (_name, run) => {
+  it('keeps the nonce through a rewrite and sends the header once', async () => {
     const app = createApp();
-    app.get('/old', (c) => run(async () => (c as unknown as RoutingContext).rewrite('/new')));
+    app.get('/old', (c) => (c as unknown as RoutingContext).rewrite('/new'));
     app.get('/new', (c) => c.html(`${HTML}<p>${c.get('secureHeadersNonce') as string}</p>`));
     const response = await request(app, '/old');
     const policy = response.headers.get('content-security-policy');

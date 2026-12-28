@@ -205,8 +205,8 @@ describe.each(['postgresql', 'mysql'] as const)('void/db %s across requests', (d
   it('closes the connection of each query in beginRequest() after it', async () => {
     const { db, users, request } = await loadDb(dialect, url);
 
-    const { most, rows } = await request(() =>
-      beginRequest(async () => {
+    const { most, rows } = await beginRequest(() =>
+      request(async () => {
         let most = 0;
         for (let query = 0; query < 20; query++) {
           await db.select().from(users);

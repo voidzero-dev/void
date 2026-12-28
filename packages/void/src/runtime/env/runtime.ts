@@ -24,7 +24,9 @@ export { onWorkerd };
 
 /**
  * @internal Reuse a resource only within the current runtime request. Database clients pass
- * `outsideScope`, which also applies in a request that doesn't share connections.
+ * `outsideScope`. It also applies in a request that `beginRequest()` started, whose code may enter a
+ * Durable Object's critical section: a query there on a connection opened before it never gets its
+ * answer.
  */
 export function getRuntimeRequestResource<T>(
   key: object,
@@ -32,7 +34,7 @@ export function getRuntimeRequestResource<T>(
   outsideScope?: () => T,
 ): T {
   const scope = getRequestScope();
-  if (outsideScope && (!scope || scope.sharesConnections === false)) {
+  if (outsideScope && (!scope || scope.startedByApp)) {
     return outsideScope();
   }
   if (!scope) {

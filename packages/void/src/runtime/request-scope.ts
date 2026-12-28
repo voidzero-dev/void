@@ -32,24 +32,12 @@ export type RuntimeRequestScope = RequestScopeView & {
    * `db/session.ts` is the only reader.
    */
   sharesD1Session: boolean;
-  /**
-   * `void/db` keeps one connection pool for the request. False in `beginRequest()`, whose code may
-   * enter a Durable Object's critical section: a query there on a connection opened before it
-   * never gets its answer. Missing in a scope that an older version of Void opened, which shares
-   * them.
-   */
-  sharesConnections?: boolean | undefined;
   /** The entry point's own `waitUntil`, where it has one. */
   host: WaitUntilHost | undefined;
   /** `waitUntil()` work that hasn't settled, so tests and prerendering can wait for it. */
   background: Set<Promise<void>>;
   /** Receives `waitUntil()` failures instead of the log. `void/testing` collects them. */
-  onBackgroundError?: ((error: unknown) => void) | undefined;
-};
-
-/** Every field of the scope, the optional ones too. */
-type CompleteRequestScope = {
-  [Field in keyof Required<RuntimeRequestScope>]: RuntimeRequestScope[Field];
+  onBackgroundError?: (error: unknown) => void;
 };
 
 // Every copy of this module and of `request-local.ts` shares one store, under the key
@@ -99,9 +87,7 @@ function createScope(
 ): RuntimeRequestScope {
   const scope: RuntimeRequestScope = {
     resources: new Map(),
-    responseResources: new Map(),
     sharesD1Session,
-    sharesConnections: true,
     host,
     background: new Set(),
     waitUntil: (promise) => trackBackgroundWork(scope, promise),
@@ -109,38 +95,9 @@ function createScope(
   return scope;
 }
 
-/**
- * The scope `beginRequest()` opens inside `outer`. The type lists every field, so a new one doesn't
- * compile until it is decided here. A value in a request's resources decides with its
- * `RequestValueOwner`.
- */
-function createInnerScope(outer: RuntimeRequestScope | undefined): RuntimeRequestScope {
-  const scope: CompleteRequestScope = {
-    // Dropped: who sent the request, and what was opened for it.
-    resources: new Map(),
-    sharesD1Session: false,
-    sharesConnections: false,
-    // Kept: the response being built.
-    responseResources: outer?.responseResources ?? new Map(),
-    // Kept: the invocation. Whoever waits for its work, such as a test's `run()`, waits for this
-    // request's too.
-    host: outer?.host,
-    background: outer?.background ?? new Set(),
-    onBackgroundError: outer?.onBackgroundError,
-    waitUntil: (promise) => trackBackgroundWork(scope, promise),
-    // Kept, and applied below: what an optional feature carries over, such as an app call's depth.
-    passOn: outer?.passOn,
-  };
-  scope.passOn?.(scope.resources);
-  return scope;
-}
-
-function beginNewRequest<T>(fn: () => T): T {
-  return requestScopeStorage.run(createInnerScope(requestScopeStorage.getStore()), fn);
-}
-
 const serverApi: RequestServerApi = (shared[REQUEST_SERVER_API_SYMBOL] ??= {
-  begin: beginNewRequest,
+  begin: (fn) =>
+    requestScopeStorage.run({ ...createScope(false, undefined), startedByApp: true }, fn),
 });
 
 if (onWorkerd()) {

@@ -1,5 +1,4 @@
-/** This version of Void beside an older one that a dependency loads. */
-import { Hono } from 'hono';
+/** This version of Void beside an older one, which the app or a dependency brings. */
 import { beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 
 const loadOld = () => import('../fixtures/void-1.21-request.ts');
@@ -8,9 +7,6 @@ const loadNew = async () => ({
   ...(await import('../../src/runtime/auth/index.ts')),
   ...(await import('../../src/runtime/env/runtime.ts')),
   ...(await import('../../src/runtime/request-local.ts')),
-  ...(await import('../../src/runtime/csp/middleware.ts')),
-  ...(await import('../../src/pages/page-nonce.ts')),
-  ...(await import('../../src/pages/render-imports.ts')),
 });
 
 beforeEach(() => {
@@ -34,14 +30,24 @@ it("keeps to what the app's older version can do when only that one runs the ser
   old.openRequest(
     () => {
       visits.set(1);
-      expect(visits.get()).toBe(1);
       waitUntil(work);
-      expect(() => beginRequest(() => {})).toThrow('upgrade void in the app');
+      expect(beginRequest(() => visits.get())).toBe(1);
     },
     (promise) => void kept.push(promise),
   );
   expect(kept).toEqual([work]);
   expect(() => waitUntil(work)).toThrow('waitUntil() ran outside a request');
+  expect(() => beginRequest(() => {})).toThrow('upgrade void in the app');
+});
+
+it('leaves the signed-in user of an app on void 1.16 alone', async () => {
+  const old = await import('../fixtures/void-1.16-request.ts');
+  const current = await loadNew();
+  old.openRequestAs('ada@example.test', (getUser) => {
+    expect(getUser()).toBe('ada@example.test');
+    expect(current.getUser()).toBeNull();
+    expect(current.beginRequest(getUser)).toBe('ada@example.test');
+  });
 });
 
 describe.each(['older', 'newer'])('with the %s version loaded first', (first) => {
@@ -65,12 +71,13 @@ describe.each(['older', 'newer'])('with the %s version loaded first', (first) =>
       createdAt: new Date(0),
       updatedAt: new Date(0),
     };
-    const seen = await env.run(() => [old.getUser()?.email, current.getUser()?.email], { user });
+    const read = () => [old.getUser()?.email, current.getUser()?.email];
+    const seen = await env.run(() => [...read(), ...current.beginRequest(read)], { user });
     await env.dispose();
-    expect(seen).toEqual([user.email, user.email]);
+    expect(seen).toEqual([user.email, user.email, user.email, user.email]);
   });
 
-  it('works in a request the older version began, except for beginRequest()', async () => {
+  it('runs beginRequest() in a request that the older version began', async () => {
     const { old, current } = await load();
     const key = {};
     const visits = current.requestLocal(() => ({ count: 0 }));
@@ -82,43 +89,15 @@ describe.each(['older', 'newer'])('with the %s version loaded first', (first) =>
       );
     old.openRequest(() => {
       visits.get().count++;
-      expect(visits.get().count).toBe(1);
-      expect(pool()).toBe(pool());
-      // It would lose what the older version keeps for the response and the app call.
-      const work = vi.fn(() => {});
-      expect(() => current.beginRequest(work)).toThrow('upgrade void in the app');
-      expect(work).not.toHaveBeenCalled();
+      const outer = pool();
+      current.beginRequest(() => {
+        expect(visits.get().count).toBe(1);
+        expect(pool()).toBe(outer);
+      });
     });
-    // No request to lose anything of, such as in a native Durable Object class.
-    expect(current.beginRequest(() => visits.get().count)).toBe(0);
-  });
-
-  it('keeps the page for both versions in beginRequest()', async () => {
-    const { old, current } = await load();
-    await current.withRuntimeEnv({}, async () => {
-      current.setPageNonce('n1');
-      const readModules = current.recordPageRenderModules();
-      current.beginRequest(() =>
-        current.beginRequest(() => {
-          expect([current.pageNonce(), old.pageNonce()]).toEqual(['n1', 'n1']);
-          void current.recordRenderImport('src/Panel.tsx', Promise.resolve());
-          void old.recordRenderImport('src/OldPanel.tsx', Promise.resolve());
-        }),
-      );
-      expect(await readModules()).toEqual(['src/Panel.tsx', 'src/OldPanel.tsx']);
+    current.beginRequest(() => {
+      expect(visits.get().count).toBe(0);
+      expect(pool()).not.toBe(pool());
     });
-  });
-
-  it('keeps the policy and its nonce for both versions in beginRequest()', async () => {
-    const { old, current } = await load();
-    const app = new Hono();
-    app.use(current.createCspMiddleware({ config: true }) as never);
-    app.get('/page', (c) => c.html(old.policyNonce()));
-    app.get('/', () => current.beginRequest(() => app.request('/page')));
-    const response = await current.withRuntimeEnv({}, () => app.request('/'));
-    const policy = response.headers.get('content-security-policy');
-    const nonce = await response.text();
-    expect(policy?.split(', ')).toHaveLength(1);
-    expect(new Set(policy?.match(/'nonce-[^']+'/g))).toEqual(new Set([`'nonce-${nonce}'`]));
   });
 });

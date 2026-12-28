@@ -1,4 +1,5 @@
-import { currentRequestScope, sharedRequestLocal } from '../runtime/request-local.ts';
+import { currentRequestResources, requestLocal } from '../runtime/request-local.ts';
+import type { RequestLocal } from '../runtime/request-local.ts';
 
 /**
  * The nonce of the page this request renders, as a request local. A request local is keyed
@@ -6,12 +7,10 @@ import { currentRequestScope, sharedRequestLocal } from '../runtime/request-loca
  * from the runtime's (Vite's SSR module runner beside the bundled runtime), so every copy
  * shares the one local under this `Symbol.for` key.
  */
-const pageNonceLocal = sharedRequestLocal<string | undefined>(
-  globalThis,
-  Symbol.for('void.pageNonce.v2'),
-  'response',
-  () => undefined,
-);
+const PAGE_NONCE_SYMBOL: unique symbol = Symbol.for('void.pageNonce.v2');
+const shared = globalThis as { [PAGE_NONCE_SYMBOL]?: RequestLocal<string | undefined> };
+shared[PAGE_NONCE_SYMBOL] ??= requestLocal<string | undefined>(() => undefined);
+const pageNonceLocal: RequestLocal<string | undefined> = shared[PAGE_NONCE_SYMBOL];
 
 /**
  * @internal Record the nonce the page renders with, for `useNonce()` on the server. A
@@ -31,7 +30,7 @@ export function setPageNonce(nonce: string): void {
  */
 export function pageNonce(): string | undefined {
   if (typeof document === 'undefined') {
-    return currentRequestScope() ? pageNonceLocal.get() : undefined;
+    return currentRequestResources() ? pageNonceLocal.get() : undefined;
   }
   return document.querySelector<HTMLMetaElement>('meta[property=csp-nonce]')?.nonce || undefined;
 }

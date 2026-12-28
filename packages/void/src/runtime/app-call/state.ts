@@ -4,7 +4,7 @@
  * carry. The entry records both before app code runs.
  */
 import type { AppCallPerson, DeliveredAppCall } from '@void/edge/app-call';
-import { currentRequestResources, currentRequestScope } from '../request-local.ts';
+import { currentRequestResources } from '../request-local.ts';
 
 export type AppCallScope = {
   /** The app call this request is, or `null` for a browser request, cron or queue. */
@@ -43,7 +43,7 @@ function appCallScopeKey(): object {
 
 /** This request's app-call state, or `undefined` where the routed app isn't handling one. */
 export function readAppCallScope(): AppCallScope | undefined {
-  return currentRequestResources('request')?.get(appCallScopeKey()) as AppCallScope | undefined;
+  return currentRequestResources()?.get(appCallScopeKey()) as AppCallScope | undefined;
 }
 
 /**
@@ -53,19 +53,7 @@ export function readAppCallScope(): AppCallScope | undefined {
  * the app has answered.
  */
 export function recordAppCallScope(scope: AppCallScope): void {
-  const request = currentRequestScope();
-  request?.resources.set(appCallScopeKey(), scope);
-  const { incoming } = scope;
-  if (request && incoming) {
-    // `beginRequest()` in an app call is still that call, so its own calls count towards the depth
-    // limit, but for nobody. It reads `scope` then, since the route gate decides after this.
-    request.passOn = (inner) =>
-      inner.set(appCallScopeKey(), {
-        ...scope,
-        incoming: { ...incoming, person: null },
-        outgoing: null,
-      } satisfies AppCallScope);
-  }
+  currentRequestResources()?.set(appCallScopeKey(), scope);
 }
 
 /**
