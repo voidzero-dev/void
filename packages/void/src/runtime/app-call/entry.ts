@@ -146,32 +146,35 @@ function readParts(body: ReadableStream<unknown>) {
  * the request's handler returned, outside the request, so a stream's `pull()` or an async generator
  * would find no caller there: its `callApp()` would start again at depth 0, and for no user.
  *
- * Returns the response as it is when:
- * - There is no caller or user to keep.
- * - The body's length is known. Such a body is data, and no app code runs while the server reads it.
- *   The exception is a byte stream with workerd's own `expectedLength` option.
- * - It has a `Content-Encoding`. workerd passes on a compressed body unread, but decompresses one
- *   that is read, which fails for a part of a file.
+ * Dev also keeps request-local state for anonymous visitors. Leave partial compressed files
+ * untouched because workerd would try to decompress an incomplete stream on read.
  */
-export function keepAppCallScope(scope: AppCallScope, response: Response): Response {
+export function keepAppCallScope(scope: AppCallScope, response: Response, dev = false): Response {
   const { incoming, outgoing } = scope;
-  const user = outgoing && ('grant' in outgoing || (outgoing.person ?? devPerson()));
+  const user = outgoing && ('grant' in outgoing || outgoing.person);
   const { body } = response;
+  if (!body || response.webSocket || !(dev || incoming || user)) {
+    return response;
+  }
+  const encoding = response.headers.get('content-encoding');
   if (
-    !(incoming || user) ||
-    !body ||
-    response.webSocket ||
-    response.headers.has('content-encoding') ||
-    knownLength(body) !== undefined
+    encoding &&
+    encoding.toLowerCase() !== 'identity' &&
+    (response.status === 206 || response.headers.has('content-range'))
   ) {
     return response;
   }
+  // A stream can have an expected length and still run user code in pull().
+  const length = knownLength(body);
   // Not a pipe through a `TransformStream`. When the reader leaves, that calls the source's
   // `cancel()` outside the request, and an async generator's `finally` doesn't run.
   const inRequest = AsyncLocalStorage.snapshot();
   const parts = readParts(body);
   const kept = new ReadableStream(
     {
+      ...(typeof length === 'bigint' || typeof length === 'number'
+        ? { expectedLength: Number(length) }
+        : {}),
       pull: (controller) =>
         inRequest(async () => {
           const { done, value } = await parts.read();

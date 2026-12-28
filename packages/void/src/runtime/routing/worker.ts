@@ -399,7 +399,9 @@ export function createWorkerFetch(
               await options.app.fetch(req, userEnv, ctx),
               (page) => options.app.fetch(page, userEnv, ctx),
             );
-            return (appCall && options.appCalls?.keep(appCall, response)) ?? response;
+            return (
+              (appCall && options.appCalls?.keep(appCall, response, !!options.devAuth)) ?? response
+            );
           };
           // An app call reaches only the routed app, whose route gate decides (record 0105).
           if (appCall?.incoming) {

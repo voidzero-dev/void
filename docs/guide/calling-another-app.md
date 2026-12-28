@@ -447,7 +447,7 @@ try {
 }
 ```
 
-Calls nest at most 4 deep: an app called by an app called by an app can't call a fifth. Calls that a response makes while it streams count too, for example in a `ReadableStream`'s `pull()` or in an async generator. Those two don't count in a response that sets a `Content-Encoding` header without compressing the body itself. Each call counts as a request to the inbox against its plan, and as one subrequest for the dashboard.
+Calls nest at most 4 deep: an app called by an app called by an app can't call a fifth. Calls that a response makes while it streams count too, for example in a `ReadableStream`'s `pull()` or in an async generator. Void passes partial compressed responses through unread, so calls made while streaming those responses don't count toward the limit. Each call counts as a request to the inbox against its plan, and as one subrequest for the dashboard.
 
 ## Local Development
 

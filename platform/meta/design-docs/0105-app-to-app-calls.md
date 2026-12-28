@@ -836,8 +836,8 @@ which Workers Free includes:
   The callee's runtime takes it before app code, and the SDK sends it on every app call made in
   that request. The server reads a streamed response after the handler returned, outside the
   request's async context, so the runtime wraps that body and reads it inside the request. Calls
-  from a stream's `pull()` or an async generator then carry the counter too. It leaves a body with a
-  `Content-Encoding` header alone, because workerd would decompress it. Dispatch refuses a call
+  from a stream's `pull()` or an async generator then carry the counter too. It passes a partial compressed
+  response through unread because workerd can't decompress part of a file. Dispatch refuses a call
   past depth 4 with `refused`. A caller can drop the counter only by bypassing the SDK. That protects
   against accidental loops, not deliberate ones, and metering bounds a deliberate loop like any other
   traffic. Workers' own limit on nested subrequests is [open](#open-questions).

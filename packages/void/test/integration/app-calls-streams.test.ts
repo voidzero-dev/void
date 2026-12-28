@@ -98,6 +98,19 @@ export const GET = defineHandler((c) =>
 
 const backFiles: Record<string, string> = {
   ...sharedFiles('front'),
+  'routes/api/pull.ts': `import { defineHandler, getCaller } from 'void';
+export const allowApps = ['front'];
+export const GET = defineHandler((c) => {
+  const encoding = c.req.query('encoding');
+  return new Response(new ReadableStream({
+    ...(encoding ? {} : { expectedLength: 5 }),
+    pull(controller) {
+      controller.enqueue(new TextEncoder().encode(getCaller()?.app ?? 'empty'));
+      controller.close();
+    },
+  }, { highWaterMark: 0 }), { headers: encoding ? { 'Content-Encoding': encoding } : {} });
+});
+`,
   // What a stream sees each time it runs: who called, and how many calls in a row it can start. It
   // waits for `/api/release`, which the test calls once it has read the first part of the body.
   'src/note.ts': `import { getCaller } from 'void';
@@ -398,6 +411,17 @@ describe('a response that streams in an app call', () => {
     const text = await (await call('/api/loop?left=9')).text();
     expect(text).toBe('called called called called refused');
   });
+
+  it.each(['', 'identity', 'gzip'])(
+    'keeps the caller in pull with encoding "%s"',
+    async (encoding) => {
+      const response = await call('/api/pull?encoding=' + encoding);
+      expect(await response.text()).toBe('front');
+      if (!encoding) {
+        expect(response.headers.get('content-length')).toBe('5');
+      }
+    },
+  );
 
   it('keeps the Content-Length of a body whose length is known', async () => {
     const response = await call('/api/json');
