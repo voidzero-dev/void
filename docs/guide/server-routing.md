@@ -145,6 +145,36 @@ Return values are automatically converted:
 - **`null`/`undefined`** → `204 No Content`
 - **`Response`** → returned as-is
 
+A status, header or cookie that you set on `c` applies to the converted response, except `Content-Type`, which follows the value. Return a `Response` to change it. To answer with `201 Created`:
+
+```ts
+// routes/api/users/index.ts
+import { users } from '@schema';
+import { defineHandler } from 'void';
+import { db } from 'void/db';
+
+export const POST = defineHandler(async (c) => {
+  const { name } = await c.req.json<{ name: string }>();
+  await db.insert(users).values({ name });
+  c.status(201);
+  return { created: true };
+});
+```
+
+`null` and `undefined` always answer `204`. Any other value after `c.status(204)`, `205` or `304` answers `500`, because those statuses can't have a body.
+
+For an error, return `c.json()` with its status:
+
+```ts
+if (!name) {
+  return c.json({ error: 'Name is required' }, 400);
+}
+```
+
+The [typed client](./typed-fetch.md#error-handling) throws a `FetchError` for a `4xx` or `5xx` status, also when you set it with `c.status()`. A `3xx` status doesn't throw: a browser follows its `Location`, and a call on the server returns the value. The response type of a call includes the values a handler returns, but not a `Response`. With `c.json()` for errors, the type is only what a successful call returns, here `{ created: boolean }`.
+
+A handler with middleware or validators returns a `Response` when another handler calls it, so the caller's `c.status()` doesn't apply to that result. Move the shared code to a plain function and call that from both handlers.
+
 ## Validation
 
 `defineHandler.withValidator()` adds input validation for `body`, `query`, and `params`. The recommended approach is to derive validators from your [Drizzle schema](./database.md#schema-derived-validators), which keeps validation in sync with the database.
@@ -362,7 +392,7 @@ On Cloudflare, guards also run before a WebSocket upgrade or an ordinary request
 
 Directory middleware runs when Void handles a route, including when a host strips a mount prefix first. Requests answered earlier skip it. For example, Vite can answer a CORS preflight. [Files answer before routes](./edge/static-assets.md#who-answers-a-url), but when a route in the directory matches a file's URL, the directory's middleware runs first. Reserved endpoints also have their own handlers.
 
-Keep private content out of public files and [prerendered output](./edge/prerendering.md). Set `routing.isr: false` or use an effective ISR TTL of zero for protected URLs and any rewrite sources that serve them. [ISR](./edge/revalidation.md) also applies to eligible HTTP routes and can answer before middleware runs.
+Keep private content out of public files and [prerendered output](./edge/prerendering.md). Directory middleware also runs before a [cached response](./edge/revalidation.md#middleware-and-cached-pages) of a route, but every visitor it lets through gets the same copy. If the response depends on who asks, set the header `x-revalidate: 0` on it.
 
 ### Per-route middleware
 

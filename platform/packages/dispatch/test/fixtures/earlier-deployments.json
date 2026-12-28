@@ -1,0 +1,3500 @@
+{
+  "a static site": {
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 9\ncontent-type: text/html; charset=utf-8\netag: \"96e358f17292a55a4d03905f927722205ba82eed320202262225291b14671b6c\"\nx-hosted-by: void.cloud\n\nhome page": [
+      "GET /",
+      "GET / again",
+      "GET signed in /",
+      "HEAD /",
+      "GET part /",
+      "GET part signed in /",
+      "GET /index.html",
+      "GET /index.html again",
+      "GET signed in /index.html",
+      "HEAD /index.html",
+      "GET part /index.html",
+      "GET part signed in /index.html"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 10\ncontent-type: text/html; charset=utf-8\netag: \"ad01dd218464ea108a7ec6775cb1cbded10efd250e4af5144317469b16916ce2\"\nx-hosted-by: void.cloud\n\nabout page": [
+      "GET /about",
+      "GET /about again",
+      "GET signed in /about",
+      "HEAD /about",
+      "GET part /about",
+      "GET part signed in /about",
+      "GET /about.html",
+      "GET /about.html again",
+      "GET signed in /about.html",
+      "HEAD /about.html",
+      "GET part /about.html",
+      "GET part signed in /about.html"
+    ],
+    "404\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 12\ncontent-type: text/html; charset=utf-8\netag: \"b1072f169a3091478473b504089aecd562c3ba4a9c2c83cb8e925b48d352cc89\"\nx-hosted-by: void.cloud\n\nmissing page": [
+      "GET /about/",
+      "GET /about/ again",
+      "GET signed in /about/",
+      "HEAD /about/",
+      "GET part /about/",
+      "GET part signed in /about/",
+      "GET /docs/none",
+      "GET /docs/none again",
+      "GET signed in /docs/none",
+      "HEAD /docs/none",
+      "GET part /docs/none",
+      "GET part signed in /docs/none",
+      "GET /%72obots.txt",
+      "GET /%72obots.txt again",
+      "GET signed in /%72obots.txt",
+      "HEAD /%72obots.txt",
+      "GET part /%72obots.txt",
+      "GET part signed in /%72obots.txt",
+      "GET /none",
+      "GET /none again",
+      "GET signed in /none",
+      "HEAD /none",
+      "GET part /none",
+      "GET part signed in /none",
+      "GET /none.js",
+      "GET /none.js again",
+      "GET signed in /none.js",
+      "HEAD /none.js",
+      "GET part /none.js",
+      "GET part signed in /none.js",
+      "GET /api/none",
+      "GET /api/none again",
+      "GET signed in /api/none",
+      "HEAD /api/none",
+      "GET part /api/none",
+      "GET part signed in /api/none",
+      "GET /.vite/manifest.json",
+      "GET /.vite/manifest.json again",
+      "GET signed in /.vite/manifest.json",
+      "HEAD /.vite/manifest.json",
+      "GET part /.vite/manifest.json",
+      "GET part signed in /.vite/manifest.json",
+      "GET signed in /assets/",
+      "HEAD /assets/",
+      "GET part /assets/",
+      "GET part signed in /assets/",
+      "GET signed in /assets/v1%2520doc.txt",
+      "HEAD /assets/v1%2520doc.txt",
+      "GET part /assets/v1%2520doc.txt",
+      "GET part signed in /assets/v1%2520doc.txt",
+      "HEAD /assets/old-9z.js",
+      "GET signed in /assets/removed.json",
+      "HEAD /assets/removed.json",
+      "GET part /assets/removed.json",
+      "GET part signed in /assets/removed.json",
+      "GET signed in /assets/none.js",
+      "HEAD /assets/none.js",
+      "GET part /assets/none.js",
+      "GET part signed in /assets/none.js",
+      "GET signed in /assets/none",
+      "HEAD /assets/none",
+      "GET part /assets/none",
+      "GET part signed in /assets/none",
+      "GET signed in /assets/current",
+      "HEAD /assets/current",
+      "GET part /assets/current",
+      "GET part signed in /assets/current",
+      "GET /latest.js",
+      "GET /latest.js again",
+      "GET signed in /latest.js",
+      "HEAD /latest.js",
+      "GET part /latest.js",
+      "GET part signed in /latest.js",
+      "GET /shop/none",
+      "GET /shop/none again",
+      "GET signed in /shop/none",
+      "HEAD /shop/none",
+      "GET part /shop/none",
+      "GET part signed in /shop/none",
+      "GET /rewritten.js",
+      "GET /rewritten.js again",
+      "GET signed in /rewritten.js",
+      "HEAD /rewritten.js",
+      "GET part /rewritten.js",
+      "GET part signed in /rewritten.js",
+      "GET /rewritten-name",
+      "GET /rewritten-name again",
+      "GET signed in /rewritten-name",
+      "HEAD /rewritten-name",
+      "GET part /rewritten-name",
+      "GET part signed in /rewritten-name",
+      "GET /moved?a=1",
+      "GET /moved?a=1 again",
+      "GET signed in /moved?a=1",
+      "HEAD /moved?a=1",
+      "GET part /moved?a=1",
+      "GET part signed in /moved?a=1"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 26\ncontent-type: application/octet-stream\netag: \"b7e95e20c43109f50a3dd256a0766fb359e8fdf4101c4db960f667aafa14cc87\"\nx-hosted-by: void.cloud\n\nboth, without an extension": [
+      "GET /both",
+      "GET /both again",
+      "GET signed in /both",
+      "HEAD /both",
+      "GET part /both",
+      "GET part signed in /both"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 14\ncontent-type: text/html; charset=utf-8\netag: \"995a06047809bc1d3ea9d9a24b3df383abdeea08897f38718a20b1765c1a51f7\"\nx-hosted-by: void.cloud\n\nboth, the page": [
+      "GET /both.html",
+      "GET /both.html again",
+      "GET signed in /both.html",
+      "HEAD /both.html",
+      "GET part /both.html",
+      "GET part signed in /both.html"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 9\ncontent-type: text/html; charset=utf-8\netag: \"93dd6dbd16a99b9216be352b97fe94186627d5d1087d74b6d0fea78f73d7c67c\"\nx-hosted-by: void.cloud\n\ndocs page": [
+      "GET /docs",
+      "GET /docs again",
+      "GET signed in /docs",
+      "HEAD /docs",
+      "GET part /docs",
+      "GET part signed in /docs",
+      "GET /docs/",
+      "GET /docs/ again",
+      "GET signed in /docs/",
+      "HEAD /docs/",
+      "GET part /docs/",
+      "GET part signed in /docs/"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 6\ncontent-type: text/plain; charset=utf-8\netag: \"15c89ec4e6cc0afd927cbaba7c4abc7b0ce42af8a942fff1885a7d6ed72d7fcf\"\nx-hosted-by: void.cloud\n\nrobots": [
+      "GET /robots.txt",
+      "GET /robots.txt again",
+      "GET signed in /robots.txt",
+      "HEAD /robots.txt",
+      "GET part /robots.txt",
+      "GET part signed in /robots.txt"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 0\ncontent-type: text/plain; charset=utf-8\netag: \"811c9dc5811c9dc4811c9dc7811c9dc6811c9dc1811c9dc0811c9dc3811c9dc2\"\nx-hosted-by: void.cloud\n\n": [
+      "GET /empty.txt",
+      "GET /empty.txt again",
+      "GET signed in /empty.txt",
+      "HEAD /empty.txt",
+      "GET part /empty.txt",
+      "GET part signed in /empty.txt"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 7\ncontent-type: application/octet-stream\netag: \"083e3344af49b18f6236282ec8473599e26256a80d6e35434f8c0c92add93f8d\"\nx-hosted-by: void.cloud\n\nlicense": [
+      "GET /LICENSE",
+      "GET /LICENSE again",
+      "GET signed in /LICENSE",
+      "HEAD /LICENSE",
+      "GET part /LICENSE",
+      "GET part signed in /LICENSE"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 17\ncontent-type: text/plain; charset=utf-8\netag: \"4812b99fcad1c03c2ead4ff5b26e23da527a7a739acd4bc0c451fee99f87ecae\"\nx-hosted-by: void.cloud\n\nname with a space": [
+      "GET /a%20b.txt",
+      "GET /a%20b.txt again",
+      "GET signed in /a%20b.txt",
+      "HEAD /a%20b.txt",
+      "GET part /a%20b.txt",
+      "GET part signed in /a%20b.txt"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 19\ncontent-type: text/plain; charset=utf-8\netag: \"16bf379550d19116052cfa9b9f6b79e4acc48a611a584722bf11e3a7330698e0\"\nx-hosted-by: void.cloud\n\nname with an accent": [
+      "GET /caf%C3%A9.txt",
+      "GET /caf%C3%A9.txt again",
+      "GET signed in /caf%C3%A9.txt",
+      "HEAD /caf%C3%A9.txt",
+      "GET part /caf%C3%A9.txt",
+      "GET part signed in /caf%C3%A9.txt"
+    ],
+    "404\ncontent-type: text/html; charset=utf-8\nx-hosted-by: void.cloud\n\n1943 bytes 37911ad7606f0e8432abf895297b86ba9551dfd33390a7d0d3b6ff6152747bb6": [
+      "GET /assets/",
+      "GET /assets/ again",
+      "GET /assets/guide",
+      "GET /assets/guide again",
+      "GET /assets/none",
+      "GET /assets/none again",
+      "GET /assets/current",
+      "GET /assets/current again"
+    ],
+    "200\ncache-control: public, max-age=31536000, immutable\ncontent-length: 14\ncontent-type: text/javascript; charset=utf-8\netag: \"f5c2837dbcd48814dffedf7b996c15c281091cd18ab3fc48535e117f5b8641b6\"\nx-hosted-by: void.cloud\n\ncurrent script": [
+      "GET /assets/app-1a2b.js",
+      "GET /assets/app-1a2b.js again",
+      "GET /assets/app-1a2b.js?v=1",
+      "GET /assets/app-1a2b.js?v=1 again"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 14\ncontent-type: text/javascript; charset=utf-8\netag: \"f5c2837dbcd48814dffedf7b996c15c281091cd18ab3fc48535e117f5b8641b6\"\nx-hosted-by: void.cloud\n\ncurrent script": [
+      "GET signed in /assets/app-1a2b.js",
+      "HEAD /assets/app-1a2b.js",
+      "GET part /assets/app-1a2b.js",
+      "GET part signed in /assets/app-1a2b.js",
+      "GET signed in /assets/app-1a2b.js?v=1",
+      "HEAD /assets/app-1a2b.js?v=1",
+      "GET part /assets/app-1a2b.js?v=1",
+      "GET part signed in /assets/app-1a2b.js?v=1"
+    ],
+    "200\ncache-control: public, max-age=31536000, immutable\ncontent-length: 17\ncontent-type: application/json\netag: \"a3e6438e1b18fe051a243130b2562d5fd280c872ce27c389e4a216143fcc5973\"\nx-hosted-by: void.cloud\n\n{\"public\":\"file\"}": [
+      "GET /assets/config.json",
+      "GET /assets/config.json again"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 17\ncontent-type: application/json\netag: \"a3e6438e1b18fe051a243130b2562d5fd280c872ce27c389e4a216143fcc5973\"\nx-hosted-by: void.cloud\n\n{\"public\":\"file\"}": [
+      "GET signed in /assets/config.json",
+      "HEAD /assets/config.json",
+      "GET part /assets/config.json",
+      "GET part signed in /assets/config.json"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 25\ncontent-type: text/html; charset=utf-8\netag: \"393eff79913bc4c63a90d7df1ab2fcec5d5cb98d3665a0da0c55e47338982b60\"\nx-hosted-by: void.cloud\n\npage in the assets folder": [
+      "GET signed in /assets/guide",
+      "HEAD /assets/guide",
+      "GET part /assets/guide",
+      "GET part signed in /assets/guide",
+      "GET /assets/guide.html",
+      "GET /assets/guide.html again",
+      "GET signed in /assets/guide.html",
+      "HEAD /assets/guide.html",
+      "GET part /assets/guide.html",
+      "GET part signed in /assets/guide.html"
+    ],
+    "200\ncache-control: public, max-age=31536000, immutable\ncontent-length: 24\ncontent-type: text/plain; charset=utf-8\netag: \"5cd1d55113994988034fca6bb44a90d20d972405797b76acf525239fc298fac6\"\nx-hosted-by: void.cloud\n\nname with a percent sign": [
+      "GET /assets/v1%20doc.txt",
+      "GET /assets/v1%20doc.txt again"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 24\ncontent-type: text/plain; charset=utf-8\netag: \"5cd1d55113994988034fca6bb44a90d20d972405797b76acf525239fc298fac6\"\nx-hosted-by: void.cloud\n\nname with a percent sign": [
+      "GET signed in /assets/v1%20doc.txt",
+      "HEAD /assets/v1%20doc.txt",
+      "GET part /assets/v1%20doc.txt",
+      "GET part signed in /assets/v1%20doc.txt"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-hosted-by: void.cloud\n\nNot Found": [
+      "GET /assets/v1%2520doc.txt",
+      "GET /assets/v1%2520doc.txt again",
+      "GET /assets/removed.json",
+      "GET /assets/removed.json again",
+      "GET /assets/none.js",
+      "GET /assets/none.js again"
+    ],
+    "200\ncache-control: public, max-age=31536000, immutable\ncontent-length: 33\ncontent-type: text/javascript; charset=utf-8\netag: \"91e0accc63a0374350559fcede659b65217fe3b85a0b01df1635c16abac27d01\"\nx-hosted-by: void.cloud\n\nscript of the previous deployment": [
+      "GET /assets/old-9z.js",
+      "GET /assets/old-9z.js again",
+      "GET signed in /assets/old-9z.js",
+      "GET part /assets/old-9z.js",
+      "GET part signed in /assets/old-9z.js"
+    ]
+  },
+  "a static site with rules": {
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 9\ncontent-type: text/html; charset=utf-8\netag: \"96e358f17292a55a4d03905f927722205ba82eed320202262225291b14671b6c\"\nlink: </hero.png>; rel=preload\nx-every: 1\nx-hosted-by: void.cloud\n\nhome page": [
+      "GET /",
+      "GET / again",
+      "GET signed in /",
+      "HEAD /",
+      "GET part /",
+      "GET part signed in /"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 9\ncontent-type: text/html; charset=utf-8\netag: \"96e358f17292a55a4d03905f927722205ba82eed320202262225291b14671b6c\"\nx-every: 1\nx-hosted-by: void.cloud\n\nhome page": [
+      "GET /index.html",
+      "GET /index.html again",
+      "GET signed in /index.html",
+      "HEAD /index.html",
+      "GET part /index.html",
+      "GET part signed in /index.html"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 10\ncontent-type: text/html; charset=utf-8\netag: \"ad01dd218464ea108a7ec6775cb1cbded10efd250e4af5144317469b16916ce2\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: about\n\nabout page": [
+      "GET /about",
+      "GET /about again",
+      "GET signed in /about",
+      "HEAD /about",
+      "GET part /about",
+      "GET part signed in /about"
+    ],
+    "404\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 12\ncontent-type: text/html; charset=utf-8\netag: \"b1072f169a3091478473b504089aecd562c3ba4a9c2c83cb8e925b48d352cc89\"\nx-every: 1\nx-hosted-by: void.cloud\n\nmissing page": [
+      "GET /about/",
+      "GET /about/ again",
+      "GET signed in /about/",
+      "HEAD /about/",
+      "GET part /about/",
+      "GET part signed in /about/",
+      "GET /docs/none",
+      "GET /docs/none again",
+      "GET signed in /docs/none",
+      "HEAD /docs/none",
+      "GET part /docs/none",
+      "GET part signed in /docs/none",
+      "GET /%72obots.txt",
+      "GET /%72obots.txt again",
+      "GET signed in /%72obots.txt",
+      "HEAD /%72obots.txt",
+      "GET part /%72obots.txt",
+      "GET part signed in /%72obots.txt",
+      "GET /none",
+      "GET /none again",
+      "GET signed in /none",
+      "HEAD /none",
+      "GET part /none",
+      "GET part signed in /none",
+      "GET /none.js",
+      "GET /none.js again",
+      "GET signed in /none.js",
+      "HEAD /none.js",
+      "GET part /none.js",
+      "GET part signed in /none.js",
+      "GET /api/none",
+      "GET /api/none again",
+      "GET signed in /api/none",
+      "HEAD /api/none",
+      "GET part /api/none",
+      "GET part signed in /api/none",
+      "GET /.vite/manifest.json",
+      "GET /.vite/manifest.json again",
+      "GET signed in /.vite/manifest.json",
+      "HEAD /.vite/manifest.json",
+      "GET part /.vite/manifest.json",
+      "GET part signed in /.vite/manifest.json"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 10\ncontent-type: text/html; charset=utf-8\netag: \"ad01dd218464ea108a7ec6775cb1cbded10efd250e4af5144317469b16916ce2\"\nx-every: 1\nx-hosted-by: void.cloud\n\nabout page": [
+      "GET /about.html",
+      "GET /about.html again",
+      "GET signed in /about.html",
+      "HEAD /about.html",
+      "GET part /about.html",
+      "GET part signed in /about.html",
+      "GET /shop/none",
+      "GET /shop/none again",
+      "GET signed in /shop/none",
+      "HEAD /shop/none",
+      "GET part /shop/none",
+      "GET part signed in /shop/none"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 26\ncontent-type: application/octet-stream\netag: \"b7e95e20c43109f50a3dd256a0766fb359e8fdf4101c4db960f667aafa14cc87\"\nx-every: 1\nx-hosted-by: void.cloud\n\nboth, without an extension": [
+      "GET /both",
+      "GET /both again",
+      "GET signed in /both",
+      "HEAD /both",
+      "GET part /both",
+      "GET part signed in /both"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 14\ncontent-type: text/html; charset=utf-8\netag: \"995a06047809bc1d3ea9d9a24b3df383abdeea08897f38718a20b1765c1a51f7\"\nx-every: 1\nx-hosted-by: void.cloud\n\nboth, the page": [
+      "GET /both.html",
+      "GET /both.html again",
+      "GET signed in /both.html",
+      "HEAD /both.html",
+      "GET part /both.html",
+      "GET part signed in /both.html"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 9\ncontent-type: text/html; charset=utf-8\netag: \"93dd6dbd16a99b9216be352b97fe94186627d5d1087d74b6d0fea78f73d7c67c\"\nx-every: 1\nx-hosted-by: void.cloud\n\ndocs page": [
+      "GET /docs",
+      "GET /docs again",
+      "GET signed in /docs",
+      "HEAD /docs",
+      "GET part /docs",
+      "GET part signed in /docs",
+      "GET /docs/",
+      "GET /docs/ again",
+      "GET signed in /docs/",
+      "HEAD /docs/",
+      "GET part /docs/",
+      "GET part signed in /docs/"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 6\ncontent-type: text/plain; charset=utf-8\netag: \"15c89ec4e6cc0afd927cbaba7c4abc7b0ce42af8a942fff1885a7d6ed72d7fcf\"\nx-every: 1\nx-hosted-by: void.cloud\n\nrobots": [
+      "GET /robots.txt",
+      "GET /robots.txt again",
+      "GET signed in /robots.txt",
+      "HEAD /robots.txt",
+      "GET part /robots.txt",
+      "GET part signed in /robots.txt",
+      "GET signed in /assets/current",
+      "HEAD /assets/current",
+      "GET part /assets/current",
+      "GET part signed in /assets/current"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 0\ncontent-type: text/plain; charset=utf-8\netag: \"811c9dc5811c9dc4811c9dc7811c9dc6811c9dc1811c9dc0811c9dc3811c9dc2\"\nx-every: 1\nx-hosted-by: void.cloud\n\n": [
+      "GET /empty.txt",
+      "GET /empty.txt again",
+      "GET signed in /empty.txt",
+      "HEAD /empty.txt",
+      "GET part /empty.txt",
+      "GET part signed in /empty.txt"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 7\ncontent-type: application/octet-stream\netag: \"083e3344af49b18f6236282ec8473599e26256a80d6e35434f8c0c92add93f8d\"\nx-every: 1\nx-hosted-by: void.cloud\n\nlicense": [
+      "GET /LICENSE",
+      "GET /LICENSE again",
+      "GET signed in /LICENSE",
+      "HEAD /LICENSE",
+      "GET part /LICENSE",
+      "GET part signed in /LICENSE"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 17\ncontent-type: text/plain; charset=utf-8\netag: \"4812b99fcad1c03c2ead4ff5b26e23da527a7a739acd4bc0c451fee99f87ecae\"\nx-every: 1\nx-hosted-by: void.cloud\n\nname with a space": [
+      "GET /a%20b.txt",
+      "GET /a%20b.txt again",
+      "GET signed in /a%20b.txt",
+      "HEAD /a%20b.txt",
+      "GET part /a%20b.txt",
+      "GET part signed in /a%20b.txt",
+      "GET /rewritten-name",
+      "GET /rewritten-name again",
+      "GET signed in /rewritten-name",
+      "HEAD /rewritten-name",
+      "GET part /rewritten-name",
+      "GET part signed in /rewritten-name"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 19\ncontent-type: text/plain; charset=utf-8\netag: \"16bf379550d19116052cfa9b9f6b79e4acc48a611a584722bf11e3a7330698e0\"\nx-every: 1\nx-hosted-by: void.cloud\n\nname with an accent": [
+      "GET /caf%C3%A9.txt",
+      "GET /caf%C3%A9.txt again",
+      "GET signed in /caf%C3%A9.txt",
+      "HEAD /caf%C3%A9.txt",
+      "GET part /caf%C3%A9.txt",
+      "GET part signed in /caf%C3%A9.txt"
+    ],
+    "404\ncontent-type: text/html; charset=utf-8\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\n1943 bytes 37911ad7606f0e8432abf895297b86ba9551dfd33390a7d0d3b6ff6152747bb6": [
+      "GET /assets/",
+      "GET /assets/ again",
+      "GET /assets/guide",
+      "GET /assets/guide again",
+      "GET /assets/none",
+      "GET /assets/none again",
+      "GET /assets/current",
+      "GET /assets/current again"
+    ],
+    "404\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 12\ncontent-type: text/html; charset=utf-8\netag: \"b1072f169a3091478473b504089aecd562c3ba4a9c2c83cb8e925b48d352cc89\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nmissing page": [
+      "GET signed in /assets/",
+      "HEAD /assets/",
+      "GET part /assets/",
+      "GET part signed in /assets/",
+      "GET signed in /assets/v1%2520doc.txt",
+      "HEAD /assets/v1%2520doc.txt",
+      "GET part /assets/v1%2520doc.txt",
+      "GET part signed in /assets/v1%2520doc.txt",
+      "HEAD /assets/old-9z.js",
+      "GET signed in /assets/removed.json",
+      "HEAD /assets/removed.json",
+      "GET part /assets/removed.json",
+      "GET part signed in /assets/removed.json",
+      "GET signed in /assets/none.js",
+      "HEAD /assets/none.js",
+      "GET part /assets/none.js",
+      "GET part signed in /assets/none.js",
+      "GET signed in /assets/none",
+      "HEAD /assets/none",
+      "GET part /assets/none",
+      "GET part signed in /assets/none"
+    ],
+    "200\ncache-control: public, max-age=31536000, immutable\ncontent-length: 14\ncontent-type: text/javascript; charset=utf-8\netag: \"f5c2837dbcd48814dffedf7b996c15c281091cd18ab3fc48535e117f5b8641b6\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\ncurrent script": [
+      "GET /assets/app-1a2b.js",
+      "GET /assets/app-1a2b.js again",
+      "GET /assets/app-1a2b.js?v=1",
+      "GET /assets/app-1a2b.js?v=1 again",
+      "GET /rewritten.js",
+      "GET /rewritten.js again"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 14\ncontent-type: text/javascript; charset=utf-8\netag: \"f5c2837dbcd48814dffedf7b996c15c281091cd18ab3fc48535e117f5b8641b6\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\ncurrent script": [
+      "GET signed in /assets/app-1a2b.js",
+      "HEAD /assets/app-1a2b.js",
+      "GET part /assets/app-1a2b.js",
+      "GET part signed in /assets/app-1a2b.js",
+      "GET signed in /assets/app-1a2b.js?v=1",
+      "HEAD /assets/app-1a2b.js?v=1",
+      "GET part /assets/app-1a2b.js?v=1",
+      "GET part signed in /assets/app-1a2b.js?v=1",
+      "GET /latest.js",
+      "GET /latest.js again",
+      "GET signed in /latest.js",
+      "HEAD /latest.js",
+      "GET part /latest.js",
+      "GET part signed in /latest.js",
+      "GET signed in /rewritten.js",
+      "HEAD /rewritten.js",
+      "GET part /rewritten.js",
+      "GET part signed in /rewritten.js"
+    ],
+    "200\ncache-control: public, max-age=31536000, immutable\ncontent-length: 17\ncontent-type: application/json\netag: \"a3e6438e1b18fe051a243130b2562d5fd280c872ce27c389e4a216143fcc5973\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\n{\"public\":\"file\"}": [
+      "GET /assets/config.json",
+      "GET /assets/config.json again"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 17\ncontent-type: application/json\netag: \"a3e6438e1b18fe051a243130b2562d5fd280c872ce27c389e4a216143fcc5973\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\n{\"public\":\"file\"}": [
+      "GET signed in /assets/config.json",
+      "HEAD /assets/config.json",
+      "GET part /assets/config.json",
+      "GET part signed in /assets/config.json"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 25\ncontent-type: text/html; charset=utf-8\netag: \"393eff79913bc4c63a90d7df1ab2fcec5d5cb98d3665a0da0c55e47338982b60\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\npage in the assets folder": [
+      "GET signed in /assets/guide",
+      "HEAD /assets/guide",
+      "GET part /assets/guide",
+      "GET part signed in /assets/guide",
+      "GET /assets/guide.html",
+      "GET /assets/guide.html again",
+      "GET signed in /assets/guide.html",
+      "HEAD /assets/guide.html",
+      "GET part /assets/guide.html",
+      "GET part signed in /assets/guide.html"
+    ],
+    "200\ncache-control: public, max-age=31536000, immutable\ncontent-length: 24\ncontent-type: text/plain; charset=utf-8\netag: \"5cd1d55113994988034fca6bb44a90d20d972405797b76acf525239fc298fac6\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nname with a percent sign": [
+      "GET /assets/v1%20doc.txt",
+      "GET /assets/v1%20doc.txt again"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 24\ncontent-type: text/plain; charset=utf-8\netag: \"5cd1d55113994988034fca6bb44a90d20d972405797b76acf525239fc298fac6\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nname with a percent sign": [
+      "GET signed in /assets/v1%20doc.txt",
+      "HEAD /assets/v1%20doc.txt",
+      "GET part /assets/v1%20doc.txt",
+      "GET part signed in /assets/v1%20doc.txt"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nNot Found": [
+      "GET /assets/v1%2520doc.txt",
+      "GET /assets/v1%2520doc.txt again",
+      "GET /assets/removed.json",
+      "GET /assets/removed.json again",
+      "GET /assets/none.js",
+      "GET /assets/none.js again"
+    ],
+    "200\ncache-control: public, max-age=31536000, immutable\ncontent-length: 33\ncontent-type: text/javascript; charset=utf-8\netag: \"91e0accc63a0374350559fcede659b65217fe3b85a0b01df1635c16abac27d01\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nscript of the previous deployment": [
+      "GET /assets/old-9z.js",
+      "GET /assets/old-9z.js again"
+    ],
+    "200\ncache-control: no-store\ncontent-length: 33\ncontent-type: text/javascript; charset=utf-8\netag: \"91e0accc63a0374350559fcede659b65217fe3b85a0b01df1635c16abac27d01\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nscript of the previous deployment": [
+      "GET signed in /assets/old-9z.js",
+      "GET part /assets/old-9z.js",
+      "GET part signed in /assets/old-9z.js"
+    ],
+    "301\nlocation: /about?a=1\nx-hosted-by: void.cloud\n\n": [
+      "GET /moved?a=1",
+      "GET /moved?a=1 again",
+      "GET signed in /moved?a=1",
+      "HEAD /moved?a=1",
+      "GET part /moved?a=1",
+      "GET part signed in /moved?a=1"
+    ]
+  },
+  "a static site without a 404 page": {
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 9\ncontent-type: text/html; charset=utf-8\netag: \"96e358f17292a55a4d03905f927722205ba82eed320202262225291b14671b6c\"\nx-hosted-by: void.cloud\n\nhome page": [
+      "GET /",
+      "GET / again",
+      "GET signed in /",
+      "HEAD /",
+      "GET part /",
+      "GET part signed in /",
+      "GET /index.html",
+      "GET /index.html again",
+      "GET signed in /index.html",
+      "HEAD /index.html",
+      "GET part /index.html",
+      "GET part signed in /index.html"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 10\ncontent-type: text/html; charset=utf-8\netag: \"ad01dd218464ea108a7ec6775cb1cbded10efd250e4af5144317469b16916ce2\"\nx-hosted-by: void.cloud\n\nabout page": [
+      "GET /about",
+      "GET /about again",
+      "GET signed in /about",
+      "HEAD /about",
+      "GET part /about",
+      "GET part signed in /about",
+      "GET /about.html",
+      "GET /about.html again",
+      "GET signed in /about.html",
+      "HEAD /about.html",
+      "GET part /about.html",
+      "GET part signed in /about.html"
+    ],
+    "404\ncontent-type: text/html; charset=utf-8\nx-hosted-by: void.cloud\n\n1943 bytes 37911ad7606f0e8432abf895297b86ba9551dfd33390a7d0d3b6ff6152747bb6": [
+      "GET /about/",
+      "GET /about/ again",
+      "GET signed in /about/",
+      "GET part /about/",
+      "GET part signed in /about/",
+      "GET /docs/none",
+      "GET /docs/none again",
+      "GET signed in /docs/none",
+      "GET part /docs/none",
+      "GET part signed in /docs/none",
+      "GET /none",
+      "GET /none again",
+      "GET signed in /none",
+      "GET part /none",
+      "GET part signed in /none",
+      "GET /assets/",
+      "GET /assets/ again",
+      "GET signed in /assets/",
+      "GET part /assets/",
+      "GET part signed in /assets/",
+      "GET /assets/guide",
+      "GET /assets/guide again",
+      "GET /assets/none",
+      "GET /assets/none again",
+      "GET signed in /assets/none",
+      "GET part /assets/none",
+      "GET part signed in /assets/none",
+      "GET /assets/current",
+      "GET /assets/current again",
+      "GET signed in /assets/current",
+      "GET part /assets/current",
+      "GET part signed in /assets/current",
+      "GET /shop/none",
+      "GET /shop/none again",
+      "GET signed in /shop/none",
+      "GET part /shop/none",
+      "GET part signed in /shop/none",
+      "GET /rewritten-name",
+      "GET /rewritten-name again",
+      "GET signed in /rewritten-name",
+      "GET part /rewritten-name",
+      "GET part signed in /rewritten-name",
+      "GET /moved?a=1",
+      "GET /moved?a=1 again",
+      "GET signed in /moved?a=1",
+      "GET part /moved?a=1",
+      "GET part signed in /moved?a=1"
+    ],
+    "404\ncontent-type: text/html; charset=utf-8\nx-hosted-by: void.cloud\n\n": [
+      "HEAD /about/",
+      "HEAD /docs/none",
+      "HEAD /none",
+      "HEAD /assets/",
+      "HEAD /assets/none",
+      "HEAD /assets/current",
+      "HEAD /shop/none",
+      "HEAD /rewritten-name",
+      "HEAD /moved?a=1"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 26\ncontent-type: application/octet-stream\netag: \"b7e95e20c43109f50a3dd256a0766fb359e8fdf4101c4db960f667aafa14cc87\"\nx-hosted-by: void.cloud\n\nboth, without an extension": [
+      "GET /both",
+      "GET /both again",
+      "GET signed in /both",
+      "HEAD /both",
+      "GET part /both",
+      "GET part signed in /both"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 14\ncontent-type: text/html; charset=utf-8\netag: \"995a06047809bc1d3ea9d9a24b3df383abdeea08897f38718a20b1765c1a51f7\"\nx-hosted-by: void.cloud\n\nboth, the page": [
+      "GET /both.html",
+      "GET /both.html again",
+      "GET signed in /both.html",
+      "HEAD /both.html",
+      "GET part /both.html",
+      "GET part signed in /both.html"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 9\ncontent-type: text/html; charset=utf-8\netag: \"93dd6dbd16a99b9216be352b97fe94186627d5d1087d74b6d0fea78f73d7c67c\"\nx-hosted-by: void.cloud\n\ndocs page": [
+      "GET /docs",
+      "GET /docs again",
+      "GET signed in /docs",
+      "HEAD /docs",
+      "GET part /docs",
+      "GET part signed in /docs",
+      "GET /docs/",
+      "GET /docs/ again",
+      "GET signed in /docs/",
+      "HEAD /docs/",
+      "GET part /docs/",
+      "GET part signed in /docs/"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 6\ncontent-type: text/plain; charset=utf-8\netag: \"15c89ec4e6cc0afd927cbaba7c4abc7b0ce42af8a942fff1885a7d6ed72d7fcf\"\nx-hosted-by: void.cloud\n\nrobots": [
+      "GET /robots.txt",
+      "GET /robots.txt again",
+      "GET signed in /robots.txt",
+      "HEAD /robots.txt",
+      "GET part /robots.txt",
+      "GET part signed in /robots.txt"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 0\ncontent-type: text/plain; charset=utf-8\netag: \"811c9dc5811c9dc4811c9dc7811c9dc6811c9dc1811c9dc0811c9dc3811c9dc2\"\nx-hosted-by: void.cloud\n\n": [
+      "GET /empty.txt",
+      "GET /empty.txt again",
+      "GET signed in /empty.txt",
+      "HEAD /empty.txt",
+      "GET part /empty.txt",
+      "GET part signed in /empty.txt"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 7\ncontent-type: application/octet-stream\netag: \"083e3344af49b18f6236282ec8473599e26256a80d6e35434f8c0c92add93f8d\"\nx-hosted-by: void.cloud\n\nlicense": [
+      "GET /LICENSE",
+      "GET /LICENSE again",
+      "GET signed in /LICENSE",
+      "HEAD /LICENSE",
+      "GET part /LICENSE",
+      "GET part signed in /LICENSE"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 17\ncontent-type: text/plain; charset=utf-8\netag: \"4812b99fcad1c03c2ead4ff5b26e23da527a7a739acd4bc0c451fee99f87ecae\"\nx-hosted-by: void.cloud\n\nname with a space": [
+      "GET /a%20b.txt",
+      "GET /a%20b.txt again",
+      "GET signed in /a%20b.txt",
+      "HEAD /a%20b.txt",
+      "GET part /a%20b.txt",
+      "GET part signed in /a%20b.txt"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 19\ncontent-type: text/plain; charset=utf-8\netag: \"16bf379550d19116052cfa9b9f6b79e4acc48a611a584722bf11e3a7330698e0\"\nx-hosted-by: void.cloud\n\nname with an accent": [
+      "GET /caf%C3%A9.txt",
+      "GET /caf%C3%A9.txt again",
+      "GET signed in /caf%C3%A9.txt",
+      "HEAD /caf%C3%A9.txt",
+      "GET part /caf%C3%A9.txt",
+      "GET part signed in /caf%C3%A9.txt"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-hosted-by: void.cloud\n\nNot Found": [
+      "GET /%72obots.txt",
+      "GET /%72obots.txt again",
+      "GET signed in /%72obots.txt",
+      "HEAD /%72obots.txt",
+      "GET part /%72obots.txt",
+      "GET part signed in /%72obots.txt",
+      "GET /none.js",
+      "GET /none.js again",
+      "GET signed in /none.js",
+      "HEAD /none.js",
+      "GET part /none.js",
+      "GET part signed in /none.js",
+      "GET /api/none",
+      "GET /api/none again",
+      "GET signed in /api/none",
+      "HEAD /api/none",
+      "GET part /api/none",
+      "GET part signed in /api/none",
+      "GET /.vite/manifest.json",
+      "GET /.vite/manifest.json again",
+      "GET signed in /.vite/manifest.json",
+      "HEAD /.vite/manifest.json",
+      "GET part /.vite/manifest.json",
+      "GET part signed in /.vite/manifest.json",
+      "GET /assets/v1%2520doc.txt",
+      "GET /assets/v1%2520doc.txt again",
+      "GET signed in /assets/v1%2520doc.txt",
+      "HEAD /assets/v1%2520doc.txt",
+      "GET part /assets/v1%2520doc.txt",
+      "GET part signed in /assets/v1%2520doc.txt",
+      "HEAD /assets/old-9z.js",
+      "GET /assets/removed.json",
+      "GET /assets/removed.json again",
+      "GET signed in /assets/removed.json",
+      "HEAD /assets/removed.json",
+      "GET part /assets/removed.json",
+      "GET part signed in /assets/removed.json",
+      "GET /assets/none.js",
+      "GET /assets/none.js again",
+      "GET signed in /assets/none.js",
+      "HEAD /assets/none.js",
+      "GET part /assets/none.js",
+      "GET part signed in /assets/none.js",
+      "GET /latest.js",
+      "GET /latest.js again",
+      "GET signed in /latest.js",
+      "HEAD /latest.js",
+      "GET part /latest.js",
+      "GET part signed in /latest.js",
+      "GET /rewritten.js",
+      "GET /rewritten.js again",
+      "GET signed in /rewritten.js",
+      "HEAD /rewritten.js",
+      "GET part /rewritten.js",
+      "GET part signed in /rewritten.js"
+    ],
+    "200\ncache-control: public, max-age=31536000, immutable\ncontent-length: 14\ncontent-type: text/javascript; charset=utf-8\netag: \"f5c2837dbcd48814dffedf7b996c15c281091cd18ab3fc48535e117f5b8641b6\"\nx-hosted-by: void.cloud\n\ncurrent script": [
+      "GET /assets/app-1a2b.js",
+      "GET /assets/app-1a2b.js again",
+      "GET /assets/app-1a2b.js?v=1",
+      "GET /assets/app-1a2b.js?v=1 again"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 14\ncontent-type: text/javascript; charset=utf-8\netag: \"f5c2837dbcd48814dffedf7b996c15c281091cd18ab3fc48535e117f5b8641b6\"\nx-hosted-by: void.cloud\n\ncurrent script": [
+      "GET signed in /assets/app-1a2b.js",
+      "HEAD /assets/app-1a2b.js",
+      "GET part /assets/app-1a2b.js",
+      "GET part signed in /assets/app-1a2b.js",
+      "GET signed in /assets/app-1a2b.js?v=1",
+      "HEAD /assets/app-1a2b.js?v=1",
+      "GET part /assets/app-1a2b.js?v=1",
+      "GET part signed in /assets/app-1a2b.js?v=1"
+    ],
+    "200\ncache-control: public, max-age=31536000, immutable\ncontent-length: 17\ncontent-type: application/json\netag: \"a3e6438e1b18fe051a243130b2562d5fd280c872ce27c389e4a216143fcc5973\"\nx-hosted-by: void.cloud\n\n{\"public\":\"file\"}": [
+      "GET /assets/config.json",
+      "GET /assets/config.json again"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 17\ncontent-type: application/json\netag: \"a3e6438e1b18fe051a243130b2562d5fd280c872ce27c389e4a216143fcc5973\"\nx-hosted-by: void.cloud\n\n{\"public\":\"file\"}": [
+      "GET signed in /assets/config.json",
+      "HEAD /assets/config.json",
+      "GET part /assets/config.json",
+      "GET part signed in /assets/config.json"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 25\ncontent-type: text/html; charset=utf-8\netag: \"393eff79913bc4c63a90d7df1ab2fcec5d5cb98d3665a0da0c55e47338982b60\"\nx-hosted-by: void.cloud\n\npage in the assets folder": [
+      "GET signed in /assets/guide",
+      "HEAD /assets/guide",
+      "GET part /assets/guide",
+      "GET part signed in /assets/guide",
+      "GET /assets/guide.html",
+      "GET /assets/guide.html again",
+      "GET signed in /assets/guide.html",
+      "HEAD /assets/guide.html",
+      "GET part /assets/guide.html",
+      "GET part signed in /assets/guide.html"
+    ],
+    "200\ncache-control: public, max-age=31536000, immutable\ncontent-length: 24\ncontent-type: text/plain; charset=utf-8\netag: \"5cd1d55113994988034fca6bb44a90d20d972405797b76acf525239fc298fac6\"\nx-hosted-by: void.cloud\n\nname with a percent sign": [
+      "GET /assets/v1%20doc.txt",
+      "GET /assets/v1%20doc.txt again"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 24\ncontent-type: text/plain; charset=utf-8\netag: \"5cd1d55113994988034fca6bb44a90d20d972405797b76acf525239fc298fac6\"\nx-hosted-by: void.cloud\n\nname with a percent sign": [
+      "GET signed in /assets/v1%20doc.txt",
+      "HEAD /assets/v1%20doc.txt",
+      "GET part /assets/v1%20doc.txt",
+      "GET part signed in /assets/v1%20doc.txt"
+    ],
+    "200\ncache-control: public, max-age=31536000, immutable\ncontent-length: 33\ncontent-type: text/javascript; charset=utf-8\netag: \"91e0accc63a0374350559fcede659b65217fe3b85a0b01df1635c16abac27d01\"\nx-hosted-by: void.cloud\n\nscript of the previous deployment": [
+      "GET /assets/old-9z.js",
+      "GET /assets/old-9z.js again",
+      "GET signed in /assets/old-9z.js",
+      "GET part /assets/old-9z.js",
+      "GET part signed in /assets/old-9z.js"
+    ]
+  },
+  "a single-page app": {
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 9\ncontent-type: text/html; charset=utf-8\netag: \"96e358f17292a55a4d03905f927722205ba82eed320202262225291b14671b6c\"\nx-hosted-by: void.cloud\n\nhome page": [
+      "GET /",
+      "GET / again",
+      "GET signed in /",
+      "HEAD /",
+      "GET part /",
+      "GET part signed in /",
+      "GET /index.html",
+      "GET /index.html again",
+      "GET signed in /index.html",
+      "HEAD /index.html",
+      "GET part /index.html",
+      "GET part signed in /index.html",
+      "GET /about/",
+      "GET /about/ again",
+      "GET signed in /about/",
+      "HEAD /about/",
+      "GET part /about/",
+      "GET part signed in /about/",
+      "GET /docs/none",
+      "GET /docs/none again",
+      "GET signed in /docs/none",
+      "HEAD /docs/none",
+      "GET part /docs/none",
+      "GET part signed in /docs/none",
+      "GET /%72obots.txt",
+      "GET /%72obots.txt again",
+      "GET signed in /%72obots.txt",
+      "HEAD /%72obots.txt",
+      "GET part /%72obots.txt",
+      "GET part signed in /%72obots.txt",
+      "GET /none",
+      "GET /none again",
+      "GET signed in /none",
+      "HEAD /none",
+      "GET part /none",
+      "GET part signed in /none",
+      "GET /none.js",
+      "GET /none.js again",
+      "GET signed in /none.js",
+      "HEAD /none.js",
+      "GET part /none.js",
+      "GET part signed in /none.js",
+      "GET /api/none",
+      "GET /api/none again",
+      "GET signed in /api/none",
+      "HEAD /api/none",
+      "GET part /api/none",
+      "GET part signed in /api/none",
+      "GET /.vite/manifest.json",
+      "GET /.vite/manifest.json again",
+      "GET signed in /.vite/manifest.json",
+      "HEAD /.vite/manifest.json",
+      "GET part /.vite/manifest.json",
+      "GET part signed in /.vite/manifest.json",
+      "GET signed in /assets/",
+      "HEAD /assets/",
+      "GET part /assets/",
+      "GET part signed in /assets/",
+      "GET signed in /assets/v1%2520doc.txt",
+      "HEAD /assets/v1%2520doc.txt",
+      "GET part /assets/v1%2520doc.txt",
+      "GET part signed in /assets/v1%2520doc.txt",
+      "HEAD /assets/old-9z.js",
+      "GET signed in /assets/removed.json",
+      "HEAD /assets/removed.json",
+      "GET part /assets/removed.json",
+      "GET part signed in /assets/removed.json",
+      "GET signed in /assets/none.js",
+      "HEAD /assets/none.js",
+      "GET part /assets/none.js",
+      "GET part signed in /assets/none.js",
+      "GET signed in /assets/none",
+      "HEAD /assets/none",
+      "GET part /assets/none",
+      "GET part signed in /assets/none",
+      "GET signed in /assets/current",
+      "HEAD /assets/current",
+      "GET part /assets/current",
+      "GET part signed in /assets/current",
+      "GET /latest.js",
+      "GET /latest.js again",
+      "GET signed in /latest.js",
+      "HEAD /latest.js",
+      "GET part /latest.js",
+      "GET part signed in /latest.js",
+      "GET /shop/none",
+      "GET /shop/none again",
+      "GET signed in /shop/none",
+      "HEAD /shop/none",
+      "GET part /shop/none",
+      "GET part signed in /shop/none",
+      "GET /rewritten.js",
+      "GET /rewritten.js again",
+      "GET signed in /rewritten.js",
+      "HEAD /rewritten.js",
+      "GET part /rewritten.js",
+      "GET part signed in /rewritten.js",
+      "GET /rewritten-name",
+      "GET /rewritten-name again",
+      "GET signed in /rewritten-name",
+      "HEAD /rewritten-name",
+      "GET part /rewritten-name",
+      "GET part signed in /rewritten-name",
+      "GET /moved?a=1",
+      "GET /moved?a=1 again",
+      "GET signed in /moved?a=1",
+      "HEAD /moved?a=1",
+      "GET part /moved?a=1",
+      "GET part signed in /moved?a=1"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 10\ncontent-type: text/html; charset=utf-8\netag: \"ad01dd218464ea108a7ec6775cb1cbded10efd250e4af5144317469b16916ce2\"\nx-hosted-by: void.cloud\n\nabout page": [
+      "GET /about",
+      "GET /about again",
+      "GET signed in /about",
+      "HEAD /about",
+      "GET part /about",
+      "GET part signed in /about",
+      "GET /about.html",
+      "GET /about.html again",
+      "GET signed in /about.html",
+      "HEAD /about.html",
+      "GET part /about.html",
+      "GET part signed in /about.html"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 26\ncontent-type: application/octet-stream\netag: \"b7e95e20c43109f50a3dd256a0766fb359e8fdf4101c4db960f667aafa14cc87\"\nx-hosted-by: void.cloud\n\nboth, without an extension": [
+      "GET /both",
+      "GET /both again",
+      "GET signed in /both",
+      "HEAD /both",
+      "GET part /both",
+      "GET part signed in /both"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 14\ncontent-type: text/html; charset=utf-8\netag: \"995a06047809bc1d3ea9d9a24b3df383abdeea08897f38718a20b1765c1a51f7\"\nx-hosted-by: void.cloud\n\nboth, the page": [
+      "GET /both.html",
+      "GET /both.html again",
+      "GET signed in /both.html",
+      "HEAD /both.html",
+      "GET part /both.html",
+      "GET part signed in /both.html"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 9\ncontent-type: text/html; charset=utf-8\netag: \"93dd6dbd16a99b9216be352b97fe94186627d5d1087d74b6d0fea78f73d7c67c\"\nx-hosted-by: void.cloud\n\ndocs page": [
+      "GET /docs",
+      "GET /docs again",
+      "GET signed in /docs",
+      "HEAD /docs",
+      "GET part /docs",
+      "GET part signed in /docs",
+      "GET /docs/",
+      "GET /docs/ again",
+      "GET signed in /docs/",
+      "HEAD /docs/",
+      "GET part /docs/",
+      "GET part signed in /docs/"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 6\ncontent-type: text/plain; charset=utf-8\netag: \"15c89ec4e6cc0afd927cbaba7c4abc7b0ce42af8a942fff1885a7d6ed72d7fcf\"\nx-hosted-by: void.cloud\n\nrobots": [
+      "GET /robots.txt",
+      "GET /robots.txt again",
+      "GET signed in /robots.txt",
+      "HEAD /robots.txt",
+      "GET part /robots.txt",
+      "GET part signed in /robots.txt"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 0\ncontent-type: text/plain; charset=utf-8\netag: \"811c9dc5811c9dc4811c9dc7811c9dc6811c9dc1811c9dc0811c9dc3811c9dc2\"\nx-hosted-by: void.cloud\n\n": [
+      "GET /empty.txt",
+      "GET /empty.txt again",
+      "GET signed in /empty.txt",
+      "HEAD /empty.txt",
+      "GET part /empty.txt",
+      "GET part signed in /empty.txt"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 7\ncontent-type: application/octet-stream\netag: \"083e3344af49b18f6236282ec8473599e26256a80d6e35434f8c0c92add93f8d\"\nx-hosted-by: void.cloud\n\nlicense": [
+      "GET /LICENSE",
+      "GET /LICENSE again",
+      "GET signed in /LICENSE",
+      "HEAD /LICENSE",
+      "GET part /LICENSE",
+      "GET part signed in /LICENSE"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 17\ncontent-type: text/plain; charset=utf-8\netag: \"4812b99fcad1c03c2ead4ff5b26e23da527a7a739acd4bc0c451fee99f87ecae\"\nx-hosted-by: void.cloud\n\nname with a space": [
+      "GET /a%20b.txt",
+      "GET /a%20b.txt again",
+      "GET signed in /a%20b.txt",
+      "HEAD /a%20b.txt",
+      "GET part /a%20b.txt",
+      "GET part signed in /a%20b.txt"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 19\ncontent-type: text/plain; charset=utf-8\netag: \"16bf379550d19116052cfa9b9f6b79e4acc48a611a584722bf11e3a7330698e0\"\nx-hosted-by: void.cloud\n\nname with an accent": [
+      "GET /caf%C3%A9.txt",
+      "GET /caf%C3%A9.txt again",
+      "GET signed in /caf%C3%A9.txt",
+      "HEAD /caf%C3%A9.txt",
+      "GET part /caf%C3%A9.txt",
+      "GET part signed in /caf%C3%A9.txt"
+    ],
+    "404\ncontent-type: text/html; charset=utf-8\nx-hosted-by: void.cloud\n\n1943 bytes 37911ad7606f0e8432abf895297b86ba9551dfd33390a7d0d3b6ff6152747bb6": [
+      "GET /assets/",
+      "GET /assets/ again",
+      "GET /assets/guide",
+      "GET /assets/guide again",
+      "GET /assets/none",
+      "GET /assets/none again",
+      "GET /assets/current",
+      "GET /assets/current again"
+    ],
+    "200\ncache-control: public, max-age=31536000, immutable\ncontent-length: 14\ncontent-type: text/javascript; charset=utf-8\netag: \"f5c2837dbcd48814dffedf7b996c15c281091cd18ab3fc48535e117f5b8641b6\"\nx-hosted-by: void.cloud\n\ncurrent script": [
+      "GET /assets/app-1a2b.js",
+      "GET /assets/app-1a2b.js again",
+      "GET /assets/app-1a2b.js?v=1",
+      "GET /assets/app-1a2b.js?v=1 again"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 14\ncontent-type: text/javascript; charset=utf-8\netag: \"f5c2837dbcd48814dffedf7b996c15c281091cd18ab3fc48535e117f5b8641b6\"\nx-hosted-by: void.cloud\n\ncurrent script": [
+      "GET signed in /assets/app-1a2b.js",
+      "HEAD /assets/app-1a2b.js",
+      "GET part /assets/app-1a2b.js",
+      "GET part signed in /assets/app-1a2b.js",
+      "GET signed in /assets/app-1a2b.js?v=1",
+      "HEAD /assets/app-1a2b.js?v=1",
+      "GET part /assets/app-1a2b.js?v=1",
+      "GET part signed in /assets/app-1a2b.js?v=1"
+    ],
+    "200\ncache-control: public, max-age=31536000, immutable\ncontent-length: 17\ncontent-type: application/json\netag: \"a3e6438e1b18fe051a243130b2562d5fd280c872ce27c389e4a216143fcc5973\"\nx-hosted-by: void.cloud\n\n{\"public\":\"file\"}": [
+      "GET /assets/config.json",
+      "GET /assets/config.json again"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 17\ncontent-type: application/json\netag: \"a3e6438e1b18fe051a243130b2562d5fd280c872ce27c389e4a216143fcc5973\"\nx-hosted-by: void.cloud\n\n{\"public\":\"file\"}": [
+      "GET signed in /assets/config.json",
+      "HEAD /assets/config.json",
+      "GET part /assets/config.json",
+      "GET part signed in /assets/config.json"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 25\ncontent-type: text/html; charset=utf-8\netag: \"393eff79913bc4c63a90d7df1ab2fcec5d5cb98d3665a0da0c55e47338982b60\"\nx-hosted-by: void.cloud\n\npage in the assets folder": [
+      "GET signed in /assets/guide",
+      "HEAD /assets/guide",
+      "GET part /assets/guide",
+      "GET part signed in /assets/guide",
+      "GET /assets/guide.html",
+      "GET /assets/guide.html again",
+      "GET signed in /assets/guide.html",
+      "HEAD /assets/guide.html",
+      "GET part /assets/guide.html",
+      "GET part signed in /assets/guide.html"
+    ],
+    "200\ncache-control: public, max-age=31536000, immutable\ncontent-length: 24\ncontent-type: text/plain; charset=utf-8\netag: \"5cd1d55113994988034fca6bb44a90d20d972405797b76acf525239fc298fac6\"\nx-hosted-by: void.cloud\n\nname with a percent sign": [
+      "GET /assets/v1%20doc.txt",
+      "GET /assets/v1%20doc.txt again"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 24\ncontent-type: text/plain; charset=utf-8\netag: \"5cd1d55113994988034fca6bb44a90d20d972405797b76acf525239fc298fac6\"\nx-hosted-by: void.cloud\n\nname with a percent sign": [
+      "GET signed in /assets/v1%20doc.txt",
+      "HEAD /assets/v1%20doc.txt",
+      "GET part /assets/v1%20doc.txt",
+      "GET part signed in /assets/v1%20doc.txt"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-hosted-by: void.cloud\n\nNot Found": [
+      "GET /assets/v1%2520doc.txt",
+      "GET /assets/v1%2520doc.txt again",
+      "GET /assets/removed.json",
+      "GET /assets/removed.json again",
+      "GET /assets/none.js",
+      "GET /assets/none.js again"
+    ],
+    "200\ncache-control: public, max-age=31536000, immutable\ncontent-length: 33\ncontent-type: text/javascript; charset=utf-8\netag: \"91e0accc63a0374350559fcede659b65217fe3b85a0b01df1635c16abac27d01\"\nx-hosted-by: void.cloud\n\nscript of the previous deployment": [
+      "GET /assets/old-9z.js",
+      "GET /assets/old-9z.js again",
+      "GET signed in /assets/old-9z.js",
+      "GET part /assets/old-9z.js",
+      "GET part signed in /assets/old-9z.js"
+    ]
+  },
+  "a single-page app with rules": {
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 9\ncontent-type: text/html; charset=utf-8\netag: \"96e358f17292a55a4d03905f927722205ba82eed320202262225291b14671b6c\"\nlink: </hero.png>; rel=preload\nx-every: 1\nx-hosted-by: void.cloud\n\nhome page": [
+      "GET /",
+      "GET / again",
+      "GET signed in /",
+      "HEAD /",
+      "GET part /",
+      "GET part signed in /"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 9\ncontent-type: text/html; charset=utf-8\netag: \"96e358f17292a55a4d03905f927722205ba82eed320202262225291b14671b6c\"\nx-every: 1\nx-hosted-by: void.cloud\n\nhome page": [
+      "GET /index.html",
+      "GET /index.html again",
+      "GET signed in /index.html",
+      "HEAD /index.html",
+      "GET part /index.html",
+      "GET part signed in /index.html",
+      "GET /about/",
+      "GET /about/ again",
+      "GET signed in /about/",
+      "HEAD /about/",
+      "GET part /about/",
+      "GET part signed in /about/",
+      "GET /docs/none",
+      "GET /docs/none again",
+      "GET signed in /docs/none",
+      "HEAD /docs/none",
+      "GET part /docs/none",
+      "GET part signed in /docs/none",
+      "GET /%72obots.txt",
+      "GET /%72obots.txt again",
+      "GET signed in /%72obots.txt",
+      "HEAD /%72obots.txt",
+      "GET part /%72obots.txt",
+      "GET part signed in /%72obots.txt",
+      "GET /none",
+      "GET /none again",
+      "GET signed in /none",
+      "HEAD /none",
+      "GET part /none",
+      "GET part signed in /none",
+      "GET /none.js",
+      "GET /none.js again",
+      "GET signed in /none.js",
+      "HEAD /none.js",
+      "GET part /none.js",
+      "GET part signed in /none.js",
+      "GET /api/none",
+      "GET /api/none again",
+      "GET signed in /api/none",
+      "HEAD /api/none",
+      "GET part /api/none",
+      "GET part signed in /api/none",
+      "GET /.vite/manifest.json",
+      "GET /.vite/manifest.json again",
+      "GET signed in /.vite/manifest.json",
+      "HEAD /.vite/manifest.json",
+      "GET part /.vite/manifest.json",
+      "GET part signed in /.vite/manifest.json",
+      "GET /latest.js",
+      "GET /latest.js again",
+      "GET signed in /latest.js",
+      "HEAD /latest.js",
+      "GET part /latest.js",
+      "GET part signed in /latest.js",
+      "GET /shop/none",
+      "GET /shop/none again",
+      "GET signed in /shop/none",
+      "HEAD /shop/none",
+      "GET part /shop/none",
+      "GET part signed in /shop/none"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 10\ncontent-type: text/html; charset=utf-8\netag: \"ad01dd218464ea108a7ec6775cb1cbded10efd250e4af5144317469b16916ce2\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: about\n\nabout page": [
+      "GET /about",
+      "GET /about again",
+      "GET signed in /about",
+      "HEAD /about",
+      "GET part /about",
+      "GET part signed in /about"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 10\ncontent-type: text/html; charset=utf-8\netag: \"ad01dd218464ea108a7ec6775cb1cbded10efd250e4af5144317469b16916ce2\"\nx-every: 1\nx-hosted-by: void.cloud\n\nabout page": [
+      "GET /about.html",
+      "GET /about.html again",
+      "GET signed in /about.html",
+      "HEAD /about.html",
+      "GET part /about.html",
+      "GET part signed in /about.html"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 26\ncontent-type: application/octet-stream\netag: \"b7e95e20c43109f50a3dd256a0766fb359e8fdf4101c4db960f667aafa14cc87\"\nx-every: 1\nx-hosted-by: void.cloud\n\nboth, without an extension": [
+      "GET /both",
+      "GET /both again",
+      "GET signed in /both",
+      "HEAD /both",
+      "GET part /both",
+      "GET part signed in /both"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 14\ncontent-type: text/html; charset=utf-8\netag: \"995a06047809bc1d3ea9d9a24b3df383abdeea08897f38718a20b1765c1a51f7\"\nx-every: 1\nx-hosted-by: void.cloud\n\nboth, the page": [
+      "GET /both.html",
+      "GET /both.html again",
+      "GET signed in /both.html",
+      "HEAD /both.html",
+      "GET part /both.html",
+      "GET part signed in /both.html"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 9\ncontent-type: text/html; charset=utf-8\netag: \"93dd6dbd16a99b9216be352b97fe94186627d5d1087d74b6d0fea78f73d7c67c\"\nx-every: 1\nx-hosted-by: void.cloud\n\ndocs page": [
+      "GET /docs",
+      "GET /docs again",
+      "GET signed in /docs",
+      "HEAD /docs",
+      "GET part /docs",
+      "GET part signed in /docs",
+      "GET /docs/",
+      "GET /docs/ again",
+      "GET signed in /docs/",
+      "HEAD /docs/",
+      "GET part /docs/",
+      "GET part signed in /docs/"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 6\ncontent-type: text/plain; charset=utf-8\netag: \"15c89ec4e6cc0afd927cbaba7c4abc7b0ce42af8a942fff1885a7d6ed72d7fcf\"\nx-every: 1\nx-hosted-by: void.cloud\n\nrobots": [
+      "GET /robots.txt",
+      "GET /robots.txt again",
+      "GET signed in /robots.txt",
+      "HEAD /robots.txt",
+      "GET part /robots.txt",
+      "GET part signed in /robots.txt"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 0\ncontent-type: text/plain; charset=utf-8\netag: \"811c9dc5811c9dc4811c9dc7811c9dc6811c9dc1811c9dc0811c9dc3811c9dc2\"\nx-every: 1\nx-hosted-by: void.cloud\n\n": [
+      "GET /empty.txt",
+      "GET /empty.txt again",
+      "GET signed in /empty.txt",
+      "HEAD /empty.txt",
+      "GET part /empty.txt",
+      "GET part signed in /empty.txt"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 7\ncontent-type: application/octet-stream\netag: \"083e3344af49b18f6236282ec8473599e26256a80d6e35434f8c0c92add93f8d\"\nx-every: 1\nx-hosted-by: void.cloud\n\nlicense": [
+      "GET /LICENSE",
+      "GET /LICENSE again",
+      "GET signed in /LICENSE",
+      "HEAD /LICENSE",
+      "GET part /LICENSE",
+      "GET part signed in /LICENSE"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 17\ncontent-type: text/plain; charset=utf-8\netag: \"4812b99fcad1c03c2ead4ff5b26e23da527a7a739acd4bc0c451fee99f87ecae\"\nx-every: 1\nx-hosted-by: void.cloud\n\nname with a space": [
+      "GET /a%20b.txt",
+      "GET /a%20b.txt again",
+      "GET signed in /a%20b.txt",
+      "HEAD /a%20b.txt",
+      "GET part /a%20b.txt",
+      "GET part signed in /a%20b.txt",
+      "GET /rewritten-name",
+      "GET /rewritten-name again",
+      "GET signed in /rewritten-name",
+      "HEAD /rewritten-name",
+      "GET part /rewritten-name",
+      "GET part signed in /rewritten-name"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 19\ncontent-type: text/plain; charset=utf-8\netag: \"16bf379550d19116052cfa9b9f6b79e4acc48a611a584722bf11e3a7330698e0\"\nx-every: 1\nx-hosted-by: void.cloud\n\nname with an accent": [
+      "GET /caf%C3%A9.txt",
+      "GET /caf%C3%A9.txt again",
+      "GET signed in /caf%C3%A9.txt",
+      "HEAD /caf%C3%A9.txt",
+      "GET part /caf%C3%A9.txt",
+      "GET part signed in /caf%C3%A9.txt"
+    ],
+    "404\ncontent-type: text/html; charset=utf-8\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\n1943 bytes 37911ad7606f0e8432abf895297b86ba9551dfd33390a7d0d3b6ff6152747bb6": [
+      "GET /assets/",
+      "GET /assets/ again",
+      "GET /assets/guide",
+      "GET /assets/guide again",
+      "GET /assets/none",
+      "GET /assets/none again",
+      "GET /assets/current",
+      "GET /assets/current again"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 9\ncontent-type: text/html; charset=utf-8\netag: \"96e358f17292a55a4d03905f927722205ba82eed320202262225291b14671b6c\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nhome page": [
+      "GET signed in /assets/",
+      "HEAD /assets/",
+      "GET part /assets/",
+      "GET part signed in /assets/",
+      "GET signed in /assets/v1%2520doc.txt",
+      "HEAD /assets/v1%2520doc.txt",
+      "GET part /assets/v1%2520doc.txt",
+      "GET part signed in /assets/v1%2520doc.txt",
+      "HEAD /assets/old-9z.js",
+      "GET signed in /assets/removed.json",
+      "HEAD /assets/removed.json",
+      "GET part /assets/removed.json",
+      "GET part signed in /assets/removed.json",
+      "GET signed in /assets/none.js",
+      "HEAD /assets/none.js",
+      "GET part /assets/none.js",
+      "GET part signed in /assets/none.js",
+      "GET signed in /assets/none",
+      "HEAD /assets/none",
+      "GET part /assets/none",
+      "GET part signed in /assets/none",
+      "GET signed in /assets/current",
+      "HEAD /assets/current",
+      "GET part /assets/current",
+      "GET part signed in /assets/current"
+    ],
+    "200\ncache-control: public, max-age=31536000, immutable\ncontent-length: 14\ncontent-type: text/javascript; charset=utf-8\netag: \"f5c2837dbcd48814dffedf7b996c15c281091cd18ab3fc48535e117f5b8641b6\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\ncurrent script": [
+      "GET /assets/app-1a2b.js",
+      "GET /assets/app-1a2b.js again",
+      "GET /assets/app-1a2b.js?v=1",
+      "GET /assets/app-1a2b.js?v=1 again",
+      "GET /rewritten.js",
+      "GET /rewritten.js again"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 14\ncontent-type: text/javascript; charset=utf-8\netag: \"f5c2837dbcd48814dffedf7b996c15c281091cd18ab3fc48535e117f5b8641b6\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\ncurrent script": [
+      "GET signed in /assets/app-1a2b.js",
+      "HEAD /assets/app-1a2b.js",
+      "GET part /assets/app-1a2b.js",
+      "GET part signed in /assets/app-1a2b.js",
+      "GET signed in /assets/app-1a2b.js?v=1",
+      "HEAD /assets/app-1a2b.js?v=1",
+      "GET part /assets/app-1a2b.js?v=1",
+      "GET part signed in /assets/app-1a2b.js?v=1",
+      "GET signed in /rewritten.js",
+      "HEAD /rewritten.js",
+      "GET part /rewritten.js",
+      "GET part signed in /rewritten.js"
+    ],
+    "200\ncache-control: public, max-age=31536000, immutable\ncontent-length: 17\ncontent-type: application/json\netag: \"a3e6438e1b18fe051a243130b2562d5fd280c872ce27c389e4a216143fcc5973\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\n{\"public\":\"file\"}": [
+      "GET /assets/config.json",
+      "GET /assets/config.json again"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 17\ncontent-type: application/json\netag: \"a3e6438e1b18fe051a243130b2562d5fd280c872ce27c389e4a216143fcc5973\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\n{\"public\":\"file\"}": [
+      "GET signed in /assets/config.json",
+      "HEAD /assets/config.json",
+      "GET part /assets/config.json",
+      "GET part signed in /assets/config.json"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 25\ncontent-type: text/html; charset=utf-8\netag: \"393eff79913bc4c63a90d7df1ab2fcec5d5cb98d3665a0da0c55e47338982b60\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\npage in the assets folder": [
+      "GET signed in /assets/guide",
+      "HEAD /assets/guide",
+      "GET part /assets/guide",
+      "GET part signed in /assets/guide",
+      "GET /assets/guide.html",
+      "GET /assets/guide.html again",
+      "GET signed in /assets/guide.html",
+      "HEAD /assets/guide.html",
+      "GET part /assets/guide.html",
+      "GET part signed in /assets/guide.html"
+    ],
+    "200\ncache-control: public, max-age=31536000, immutable\ncontent-length: 24\ncontent-type: text/plain; charset=utf-8\netag: \"5cd1d55113994988034fca6bb44a90d20d972405797b76acf525239fc298fac6\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nname with a percent sign": [
+      "GET /assets/v1%20doc.txt",
+      "GET /assets/v1%20doc.txt again"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 24\ncontent-type: text/plain; charset=utf-8\netag: \"5cd1d55113994988034fca6bb44a90d20d972405797b76acf525239fc298fac6\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nname with a percent sign": [
+      "GET signed in /assets/v1%20doc.txt",
+      "HEAD /assets/v1%20doc.txt",
+      "GET part /assets/v1%20doc.txt",
+      "GET part signed in /assets/v1%20doc.txt"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nNot Found": [
+      "GET /assets/v1%2520doc.txt",
+      "GET /assets/v1%2520doc.txt again",
+      "GET /assets/removed.json",
+      "GET /assets/removed.json again",
+      "GET /assets/none.js",
+      "GET /assets/none.js again"
+    ],
+    "200\ncache-control: public, max-age=31536000, immutable\ncontent-length: 33\ncontent-type: text/javascript; charset=utf-8\netag: \"91e0accc63a0374350559fcede659b65217fe3b85a0b01df1635c16abac27d01\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nscript of the previous deployment": [
+      "GET /assets/old-9z.js",
+      "GET /assets/old-9z.js again"
+    ],
+    "200\ncache-control: no-store\ncontent-length: 33\ncontent-type: text/javascript; charset=utf-8\netag: \"91e0accc63a0374350559fcede659b65217fe3b85a0b01df1635c16abac27d01\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nscript of the previous deployment": [
+      "GET signed in /assets/old-9z.js",
+      "GET part /assets/old-9z.js",
+      "GET part signed in /assets/old-9z.js"
+    ],
+    "301\nlocation: /about?a=1\nx-hosted-by: void.cloud\n\n": [
+      "GET /moved?a=1",
+      "GET /moved?a=1 again",
+      "GET signed in /moved?a=1",
+      "HEAD /moved?a=1",
+      "GET part /moved?a=1",
+      "GET part signed in /moved?a=1"
+    ]
+  },
+  "an app with a Worker": {
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: text/html\netag: \"96e358f17292a55a4d03905f927722205ba82eed320202262225291b14671b6c\"\nx-hosted-by: void.cloud\n\nhome page": [
+      "GET /",
+      "GET / again",
+      "GET signed in /",
+      "HEAD /",
+      "GET part /",
+      "GET part signed in /",
+      "GET /index.html",
+      "GET /index.html again",
+      "GET signed in /index.html",
+      "HEAD /index.html",
+      "GET part /index.html",
+      "GET part signed in /index.html"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: text/html\netag: \"ad01dd218464ea108a7ec6775cb1cbded10efd250e4af5144317469b16916ce2\"\nx-hosted-by: void.cloud\n\nabout page": [
+      "GET /about",
+      "GET /about again",
+      "GET signed in /about",
+      "HEAD /about",
+      "GET part /about",
+      "GET part signed in /about",
+      "GET /about.html",
+      "GET /about.html again",
+      "GET signed in /about.html",
+      "HEAD /about.html",
+      "GET part /about.html",
+      "GET part signed in /about.html"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-hosted-by: void.cloud\n\nthe app has nothing here": [
+      "GET /about/",
+      "GET /about/ again",
+      "GET signed in /about/",
+      "HEAD /about/",
+      "GET part /about/",
+      "GET part signed in /about/",
+      "GET /docs",
+      "GET /docs again",
+      "GET signed in /docs",
+      "HEAD /docs",
+      "GET part /docs",
+      "GET part signed in /docs",
+      "GET /docs/none",
+      "GET /docs/none again",
+      "GET signed in /docs/none",
+      "HEAD /docs/none",
+      "GET part /docs/none",
+      "GET part signed in /docs/none",
+      "GET /a%20b.txt",
+      "GET /a%20b.txt again",
+      "GET signed in /a%20b.txt",
+      "HEAD /a%20b.txt",
+      "GET part /a%20b.txt",
+      "GET part signed in /a%20b.txt",
+      "GET /caf%C3%A9.txt",
+      "GET /caf%C3%A9.txt again",
+      "GET signed in /caf%C3%A9.txt",
+      "HEAD /caf%C3%A9.txt",
+      "GET part /caf%C3%A9.txt",
+      "GET part signed in /caf%C3%A9.txt",
+      "GET /%72obots.txt",
+      "GET /%72obots.txt again",
+      "GET signed in /%72obots.txt",
+      "HEAD /%72obots.txt",
+      "GET part /%72obots.txt",
+      "GET part signed in /%72obots.txt",
+      "GET /none",
+      "GET /none again",
+      "GET signed in /none",
+      "HEAD /none",
+      "GET part /none",
+      "GET part signed in /none",
+      "GET /none.js",
+      "GET /none.js again",
+      "GET signed in /none.js",
+      "HEAD /none.js",
+      "GET part /none.js",
+      "GET part signed in /none.js",
+      "GET /api/none",
+      "GET /api/none again",
+      "GET signed in /api/none",
+      "HEAD /api/none",
+      "GET part /api/none",
+      "GET part signed in /api/none",
+      "GET /.vite/manifest.json",
+      "GET /.vite/manifest.json again",
+      "GET signed in /.vite/manifest.json",
+      "HEAD /.vite/manifest.json",
+      "GET part /.vite/manifest.json",
+      "GET part signed in /.vite/manifest.json",
+      "GET /assets/",
+      "GET /assets/ again",
+      "GET signed in /assets/",
+      "HEAD /assets/",
+      "GET part /assets/",
+      "GET part signed in /assets/",
+      "GET /assets/v1%2520doc.txt",
+      "GET /assets/v1%2520doc.txt again",
+      "GET signed in /assets/v1%2520doc.txt",
+      "HEAD /assets/v1%2520doc.txt",
+      "GET part /assets/v1%2520doc.txt",
+      "GET part signed in /assets/v1%2520doc.txt",
+      "HEAD /assets/old-9z.js",
+      "GET /assets/removed.json",
+      "GET /assets/removed.json again",
+      "GET signed in /assets/removed.json",
+      "HEAD /assets/removed.json",
+      "GET part /assets/removed.json",
+      "GET part signed in /assets/removed.json",
+      "GET /assets/none.js",
+      "GET /assets/none.js again",
+      "GET signed in /assets/none.js",
+      "HEAD /assets/none.js",
+      "GET part /assets/none.js",
+      "GET part signed in /assets/none.js",
+      "GET /assets/none",
+      "GET /assets/none again",
+      "GET signed in /assets/none",
+      "HEAD /assets/none",
+      "GET part /assets/none",
+      "GET part signed in /assets/none",
+      "GET /assets/current",
+      "GET /assets/current again",
+      "GET signed in /assets/current",
+      "HEAD /assets/current",
+      "GET part /assets/current",
+      "GET part signed in /assets/current",
+      "GET /latest.js",
+      "GET /latest.js again",
+      "GET signed in /latest.js",
+      "HEAD /latest.js",
+      "GET part /latest.js",
+      "GET part signed in /latest.js",
+      "GET /shop/none",
+      "GET /shop/none again",
+      "GET signed in /shop/none",
+      "HEAD /shop/none",
+      "GET part /shop/none",
+      "GET part signed in /shop/none",
+      "GET /rewritten.js",
+      "GET /rewritten.js again",
+      "GET signed in /rewritten.js",
+      "HEAD /rewritten.js",
+      "GET part /rewritten.js",
+      "GET part signed in /rewritten.js",
+      "GET /rewritten-name",
+      "GET /rewritten-name again",
+      "GET signed in /rewritten-name",
+      "HEAD /rewritten-name",
+      "GET part /rewritten-name",
+      "GET part signed in /rewritten-name",
+      "GET /moved?a=1",
+      "GET /moved?a=1 again",
+      "GET signed in /moved?a=1",
+      "HEAD /moved?a=1",
+      "GET part /moved?a=1",
+      "GET part signed in /moved?a=1"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: application/octet-stream\netag: \"b7e95e20c43109f50a3dd256a0766fb359e8fdf4101c4db960f667aafa14cc87\"\nx-hosted-by: void.cloud\n\nboth, without an extension": [
+      "GET /both",
+      "GET /both again",
+      "GET signed in /both",
+      "HEAD /both",
+      "GET part /both",
+      "GET part signed in /both"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: text/html\netag: \"995a06047809bc1d3ea9d9a24b3df383abdeea08897f38718a20b1765c1a51f7\"\nx-hosted-by: void.cloud\n\nboth, the page": [
+      "GET /both.html",
+      "GET /both.html again",
+      "GET signed in /both.html",
+      "HEAD /both.html",
+      "GET part /both.html",
+      "GET part signed in /both.html"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: text/html\netag: \"93dd6dbd16a99b9216be352b97fe94186627d5d1087d74b6d0fea78f73d7c67c\"\nx-hosted-by: void.cloud\n\ndocs page": [
+      "GET /docs/",
+      "GET /docs/ again",
+      "GET signed in /docs/",
+      "HEAD /docs/",
+      "GET part /docs/",
+      "GET part signed in /docs/"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: application/octet-stream\netag: \"15c89ec4e6cc0afd927cbaba7c4abc7b0ce42af8a942fff1885a7d6ed72d7fcf\"\nx-hosted-by: void.cloud\n\nrobots": [
+      "GET /robots.txt",
+      "GET /robots.txt again",
+      "GET signed in /robots.txt",
+      "HEAD /robots.txt",
+      "GET part /robots.txt",
+      "GET part signed in /robots.txt"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: application/octet-stream\netag: \"811c9dc5811c9dc4811c9dc7811c9dc6811c9dc1811c9dc0811c9dc3811c9dc2\"\nx-hosted-by: void.cloud\n\n": [
+      "GET /empty.txt",
+      "GET /empty.txt again",
+      "GET signed in /empty.txt",
+      "HEAD /empty.txt",
+      "GET part /empty.txt",
+      "GET part signed in /empty.txt"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: application/octet-stream\netag: \"083e3344af49b18f6236282ec8473599e26256a80d6e35434f8c0c92add93f8d\"\nx-hosted-by: void.cloud\n\nlicense": [
+      "GET /LICENSE",
+      "GET /LICENSE again",
+      "GET signed in /LICENSE",
+      "HEAD /LICENSE",
+      "GET part /LICENSE",
+      "GET part signed in /LICENSE"
+    ],
+    "200\ncache-control: public, max-age=31536000, immutable\ncontent-type: application/octet-stream\netag: \"f5c2837dbcd48814dffedf7b996c15c281091cd18ab3fc48535e117f5b8641b6\"\nx-hosted-by: void.cloud\n\ncurrent script": [
+      "GET /assets/app-1a2b.js",
+      "GET /assets/app-1a2b.js again",
+      "GET /assets/app-1a2b.js?v=1",
+      "GET /assets/app-1a2b.js?v=1 again"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: application/octet-stream\netag: \"f5c2837dbcd48814dffedf7b996c15c281091cd18ab3fc48535e117f5b8641b6\"\nx-hosted-by: void.cloud\n\ncurrent script": [
+      "GET signed in /assets/app-1a2b.js",
+      "HEAD /assets/app-1a2b.js",
+      "GET part /assets/app-1a2b.js",
+      "GET part signed in /assets/app-1a2b.js",
+      "GET signed in /assets/app-1a2b.js?v=1",
+      "HEAD /assets/app-1a2b.js?v=1",
+      "GET part /assets/app-1a2b.js?v=1",
+      "GET part signed in /assets/app-1a2b.js?v=1"
+    ],
+    "200\ncache-control: public, max-age=31536000, immutable\ncontent-type: application/octet-stream\netag: \"a3e6438e1b18fe051a243130b2562d5fd280c872ce27c389e4a216143fcc5973\"\nx-hosted-by: void.cloud\n\n{\"public\":\"file\"}": [
+      "GET /assets/config.json",
+      "GET /assets/config.json again"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: application/octet-stream\netag: \"a3e6438e1b18fe051a243130b2562d5fd280c872ce27c389e4a216143fcc5973\"\nx-hosted-by: void.cloud\n\n{\"public\":\"file\"}": [
+      "GET signed in /assets/config.json",
+      "HEAD /assets/config.json",
+      "GET part /assets/config.json",
+      "GET part signed in /assets/config.json"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: text/html\netag: \"393eff79913bc4c63a90d7df1ab2fcec5d5cb98d3665a0da0c55e47338982b60\"\nx-hosted-by: void.cloud\n\npage in the assets folder": [
+      "GET /assets/guide",
+      "GET /assets/guide again",
+      "GET signed in /assets/guide",
+      "HEAD /assets/guide",
+      "GET part /assets/guide",
+      "GET part signed in /assets/guide",
+      "GET /assets/guide.html",
+      "GET /assets/guide.html again",
+      "GET signed in /assets/guide.html",
+      "HEAD /assets/guide.html",
+      "GET part /assets/guide.html",
+      "GET part signed in /assets/guide.html"
+    ],
+    "200\ncache-control: public, max-age=31536000, immutable\ncontent-type: application/octet-stream\netag: \"5cd1d55113994988034fca6bb44a90d20d972405797b76acf525239fc298fac6\"\nx-hosted-by: void.cloud\n\nname with a percent sign": [
+      "GET /assets/v1%20doc.txt",
+      "GET /assets/v1%20doc.txt again"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: application/octet-stream\netag: \"5cd1d55113994988034fca6bb44a90d20d972405797b76acf525239fc298fac6\"\nx-hosted-by: void.cloud\n\nname with a percent sign": [
+      "GET signed in /assets/v1%20doc.txt",
+      "HEAD /assets/v1%20doc.txt",
+      "GET part /assets/v1%20doc.txt",
+      "GET part signed in /assets/v1%20doc.txt"
+    ],
+    "200\ncache-control: public, max-age=31536000, immutable\ncontent-length: 33\ncontent-type: text/javascript; charset=utf-8\netag: \"91e0accc63a0374350559fcede659b65217fe3b85a0b01df1635c16abac27d01\"\nx-hosted-by: void.cloud\n\nscript of the previous deployment": [
+      "GET /assets/old-9z.js",
+      "GET /assets/old-9z.js again",
+      "GET signed in /assets/old-9z.js",
+      "GET part /assets/old-9z.js",
+      "GET part signed in /assets/old-9z.js"
+    ],
+    "200\ncontent-type: application/xml\nx-hosted-by: void.cloud\n\nfeed of the app": [
+      "GET /feed.xml",
+      "GET /feed.xml again",
+      "GET signed in /feed.xml",
+      "HEAD /feed.xml",
+      "GET part /feed.xml",
+      "GET part signed in /feed.xml"
+    ]
+  },
+  "an app with a Worker and rules": {
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: text/html\netag: \"96e358f17292a55a4d03905f927722205ba82eed320202262225291b14671b6c\"\nlink: </hero.png>; rel=preload\nx-every: 1\nx-hosted-by: void.cloud\n\nhome page": [
+      "GET /",
+      "GET / again",
+      "GET signed in /",
+      "HEAD /",
+      "GET part /",
+      "GET part signed in /"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: text/html\netag: \"96e358f17292a55a4d03905f927722205ba82eed320202262225291b14671b6c\"\nx-every: 1\nx-hosted-by: void.cloud\n\nhome page": [
+      "GET /index.html",
+      "GET /index.html again",
+      "GET signed in /index.html",
+      "HEAD /index.html",
+      "GET part /index.html",
+      "GET part signed in /index.html"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: text/html\netag: \"ad01dd218464ea108a7ec6775cb1cbded10efd250e4af5144317469b16916ce2\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: about\n\nabout page": [
+      "GET /about",
+      "GET /about again",
+      "GET signed in /about",
+      "HEAD /about",
+      "GET part /about",
+      "GET part signed in /about"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\n\nthe app has nothing here": [
+      "GET /about/",
+      "GET /about/ again",
+      "GET signed in /about/",
+      "HEAD /about/",
+      "GET part /about/",
+      "GET part signed in /about/",
+      "GET /docs",
+      "GET /docs again",
+      "GET signed in /docs",
+      "HEAD /docs",
+      "GET part /docs",
+      "GET part signed in /docs",
+      "GET /docs/none",
+      "GET /docs/none again",
+      "GET signed in /docs/none",
+      "HEAD /docs/none",
+      "GET part /docs/none",
+      "GET part signed in /docs/none",
+      "GET /a%20b.txt",
+      "GET /a%20b.txt again",
+      "GET signed in /a%20b.txt",
+      "HEAD /a%20b.txt",
+      "GET part /a%20b.txt",
+      "GET part signed in /a%20b.txt",
+      "GET /caf%C3%A9.txt",
+      "GET /caf%C3%A9.txt again",
+      "GET signed in /caf%C3%A9.txt",
+      "HEAD /caf%C3%A9.txt",
+      "GET part /caf%C3%A9.txt",
+      "GET part signed in /caf%C3%A9.txt",
+      "GET /%72obots.txt",
+      "GET /%72obots.txt again",
+      "GET signed in /%72obots.txt",
+      "HEAD /%72obots.txt",
+      "GET part /%72obots.txt",
+      "GET part signed in /%72obots.txt",
+      "GET /none",
+      "GET /none again",
+      "GET signed in /none",
+      "HEAD /none",
+      "GET part /none",
+      "GET part signed in /none",
+      "GET /none.js",
+      "GET /none.js again",
+      "GET signed in /none.js",
+      "HEAD /none.js",
+      "GET part /none.js",
+      "GET part signed in /none.js",
+      "GET /api/none",
+      "GET /api/none again",
+      "GET signed in /api/none",
+      "HEAD /api/none",
+      "GET part /api/none",
+      "GET part signed in /api/none",
+      "GET /.vite/manifest.json",
+      "GET /.vite/manifest.json again",
+      "GET signed in /.vite/manifest.json",
+      "HEAD /.vite/manifest.json",
+      "GET part /.vite/manifest.json",
+      "GET part signed in /.vite/manifest.json",
+      "GET /rewritten-name",
+      "GET /rewritten-name again",
+      "GET signed in /rewritten-name",
+      "HEAD /rewritten-name",
+      "GET part /rewritten-name",
+      "GET part signed in /rewritten-name"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: text/html\netag: \"ad01dd218464ea108a7ec6775cb1cbded10efd250e4af5144317469b16916ce2\"\nx-every: 1\nx-hosted-by: void.cloud\n\nabout page": [
+      "GET /about.html",
+      "GET /about.html again",
+      "GET signed in /about.html",
+      "HEAD /about.html",
+      "GET part /about.html",
+      "GET part signed in /about.html",
+      "GET /shop/none",
+      "GET /shop/none again",
+      "GET signed in /shop/none",
+      "HEAD /shop/none",
+      "GET part /shop/none",
+      "GET part signed in /shop/none"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: application/octet-stream\netag: \"b7e95e20c43109f50a3dd256a0766fb359e8fdf4101c4db960f667aafa14cc87\"\nx-every: 1\nx-hosted-by: void.cloud\n\nboth, without an extension": [
+      "GET /both",
+      "GET /both again",
+      "GET signed in /both",
+      "HEAD /both",
+      "GET part /both",
+      "GET part signed in /both"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: text/html\netag: \"995a06047809bc1d3ea9d9a24b3df383abdeea08897f38718a20b1765c1a51f7\"\nx-every: 1\nx-hosted-by: void.cloud\n\nboth, the page": [
+      "GET /both.html",
+      "GET /both.html again",
+      "GET signed in /both.html",
+      "HEAD /both.html",
+      "GET part /both.html",
+      "GET part signed in /both.html"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: text/html\netag: \"93dd6dbd16a99b9216be352b97fe94186627d5d1087d74b6d0fea78f73d7c67c\"\nx-every: 1\nx-hosted-by: void.cloud\n\ndocs page": [
+      "GET /docs/",
+      "GET /docs/ again",
+      "GET signed in /docs/",
+      "HEAD /docs/",
+      "GET part /docs/",
+      "GET part signed in /docs/"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: application/octet-stream\netag: \"15c89ec4e6cc0afd927cbaba7c4abc7b0ce42af8a942fff1885a7d6ed72d7fcf\"\nx-every: 1\nx-hosted-by: void.cloud\n\nrobots": [
+      "GET /robots.txt",
+      "GET /robots.txt again"
+    ],
+    "200\ncache-control: public, max-age=60\ncontent-type: application/octet-stream\netag: \"15c89ec4e6cc0afd927cbaba7c4abc7b0ce42af8a942fff1885a7d6ed72d7fcf\"\nx-every: 1\nx-hosted-by: void.cloud\n\nrobots": [
+      "GET signed in /robots.txt",
+      "HEAD /robots.txt",
+      "GET part /robots.txt",
+      "GET part signed in /robots.txt",
+      "GET signed in /assets/current",
+      "HEAD /assets/current",
+      "GET part /assets/current",
+      "GET part signed in /assets/current"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: application/octet-stream\netag: \"811c9dc5811c9dc4811c9dc7811c9dc6811c9dc1811c9dc0811c9dc3811c9dc2\"\nx-every: 1\nx-hosted-by: void.cloud\n\n": [
+      "GET /empty.txt",
+      "GET /empty.txt again",
+      "GET signed in /empty.txt",
+      "HEAD /empty.txt",
+      "GET part /empty.txt",
+      "GET part signed in /empty.txt"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: application/octet-stream\netag: \"083e3344af49b18f6236282ec8473599e26256a80d6e35434f8c0c92add93f8d\"\nx-every: 1\nx-hosted-by: void.cloud\n\nlicense": [
+      "GET /LICENSE",
+      "GET /LICENSE again",
+      "GET signed in /LICENSE",
+      "HEAD /LICENSE",
+      "GET part /LICENSE",
+      "GET part signed in /LICENSE"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nthe app has nothing here": [
+      "GET /assets/",
+      "GET /assets/ again",
+      "GET /assets/v1%2520doc.txt",
+      "GET /assets/v1%2520doc.txt again",
+      "GET /assets/removed.json",
+      "GET /assets/removed.json again",
+      "GET /assets/none.js",
+      "GET /assets/none.js again",
+      "GET /assets/none",
+      "GET /assets/none again",
+      "GET /assets/current",
+      "GET /assets/current again"
+    ],
+    "404\ncache-control: no-store\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nthe app has nothing here": [
+      "GET signed in /assets/",
+      "HEAD /assets/",
+      "GET part /assets/",
+      "GET part signed in /assets/",
+      "GET signed in /assets/v1%2520doc.txt",
+      "HEAD /assets/v1%2520doc.txt",
+      "GET part /assets/v1%2520doc.txt",
+      "GET part signed in /assets/v1%2520doc.txt",
+      "HEAD /assets/old-9z.js",
+      "GET signed in /assets/removed.json",
+      "HEAD /assets/removed.json",
+      "GET part /assets/removed.json",
+      "GET part signed in /assets/removed.json",
+      "GET signed in /assets/none.js",
+      "HEAD /assets/none.js",
+      "GET part /assets/none.js",
+      "GET part signed in /assets/none.js",
+      "GET signed in /assets/none",
+      "HEAD /assets/none",
+      "GET part /assets/none",
+      "GET part signed in /assets/none"
+    ],
+    "200\ncache-control: public, max-age=31536000, immutable\ncontent-type: application/octet-stream\netag: \"f5c2837dbcd48814dffedf7b996c15c281091cd18ab3fc48535e117f5b8641b6\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\ncurrent script": [
+      "GET /assets/app-1a2b.js",
+      "GET /assets/app-1a2b.js again",
+      "GET /assets/app-1a2b.js?v=1",
+      "GET /assets/app-1a2b.js?v=1 again",
+      "GET /rewritten.js",
+      "GET /rewritten.js again"
+    ],
+    "200\ncache-control: no-store\ncontent-type: application/octet-stream\netag: \"f5c2837dbcd48814dffedf7b996c15c281091cd18ab3fc48535e117f5b8641b6\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\ncurrent script": [
+      "GET signed in /assets/app-1a2b.js",
+      "HEAD /assets/app-1a2b.js",
+      "GET part /assets/app-1a2b.js",
+      "GET part signed in /assets/app-1a2b.js",
+      "GET signed in /assets/app-1a2b.js?v=1",
+      "HEAD /assets/app-1a2b.js?v=1",
+      "GET part /assets/app-1a2b.js?v=1",
+      "GET part signed in /assets/app-1a2b.js?v=1",
+      "GET /latest.js",
+      "GET /latest.js again",
+      "GET signed in /latest.js",
+      "HEAD /latest.js",
+      "GET part /latest.js",
+      "GET part signed in /latest.js",
+      "GET signed in /rewritten.js",
+      "HEAD /rewritten.js",
+      "GET part /rewritten.js",
+      "GET part signed in /rewritten.js"
+    ],
+    "200\ncache-control: public, max-age=31536000, immutable\ncontent-type: application/octet-stream\netag: \"a3e6438e1b18fe051a243130b2562d5fd280c872ce27c389e4a216143fcc5973\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\n{\"public\":\"file\"}": [
+      "GET /assets/config.json",
+      "GET /assets/config.json again"
+    ],
+    "200\ncache-control: no-store\ncontent-type: application/octet-stream\netag: \"a3e6438e1b18fe051a243130b2562d5fd280c872ce27c389e4a216143fcc5973\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\n{\"public\":\"file\"}": [
+      "GET signed in /assets/config.json",
+      "HEAD /assets/config.json",
+      "GET part /assets/config.json",
+      "GET part signed in /assets/config.json"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: text/html\netag: \"393eff79913bc4c63a90d7df1ab2fcec5d5cb98d3665a0da0c55e47338982b60\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\npage in the assets folder": [
+      "GET /assets/guide",
+      "GET /assets/guide again",
+      "GET /assets/guide.html",
+      "GET /assets/guide.html again"
+    ],
+    "200\ncache-control: no-store\ncontent-type: text/html\netag: \"393eff79913bc4c63a90d7df1ab2fcec5d5cb98d3665a0da0c55e47338982b60\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\npage in the assets folder": [
+      "GET signed in /assets/guide",
+      "HEAD /assets/guide",
+      "GET part /assets/guide",
+      "GET part signed in /assets/guide",
+      "GET signed in /assets/guide.html",
+      "HEAD /assets/guide.html",
+      "GET part /assets/guide.html",
+      "GET part signed in /assets/guide.html"
+    ],
+    "200\ncache-control: public, max-age=31536000, immutable\ncontent-type: application/octet-stream\netag: \"5cd1d55113994988034fca6bb44a90d20d972405797b76acf525239fc298fac6\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nname with a percent sign": [
+      "GET /assets/v1%20doc.txt",
+      "GET /assets/v1%20doc.txt again"
+    ],
+    "200\ncache-control: no-store\ncontent-type: application/octet-stream\netag: \"5cd1d55113994988034fca6bb44a90d20d972405797b76acf525239fc298fac6\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nname with a percent sign": [
+      "GET signed in /assets/v1%20doc.txt",
+      "HEAD /assets/v1%20doc.txt",
+      "GET part /assets/v1%20doc.txt",
+      "GET part signed in /assets/v1%20doc.txt"
+    ],
+    "200\ncache-control: public, max-age=31536000, immutable\ncontent-length: 33\ncontent-type: text/javascript; charset=utf-8\netag: \"91e0accc63a0374350559fcede659b65217fe3b85a0b01df1635c16abac27d01\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nscript of the previous deployment": [
+      "GET /assets/old-9z.js",
+      "GET /assets/old-9z.js again"
+    ],
+    "200\ncache-control: no-store\ncontent-length: 33\ncontent-type: text/javascript; charset=utf-8\netag: \"91e0accc63a0374350559fcede659b65217fe3b85a0b01df1635c16abac27d01\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nscript of the previous deployment": [
+      "GET signed in /assets/old-9z.js",
+      "GET part /assets/old-9z.js",
+      "GET part signed in /assets/old-9z.js"
+    ],
+    "301\nlocation: /about?a=1\nx-hosted-by: void.cloud\n\n": [
+      "GET /moved?a=1",
+      "GET /moved?a=1 again",
+      "GET signed in /moved?a=1",
+      "HEAD /moved?a=1",
+      "GET part /moved?a=1",
+      "GET part signed in /moved?a=1"
+    ],
+    "200\ncontent-type: application/xml\nx-every: 1\nx-hosted-by: void.cloud\n\nfeed of the app": [
+      "GET /feed.xml",
+      "GET /feed.xml again",
+      "GET signed in /feed.xml",
+      "HEAD /feed.xml",
+      "GET part /feed.xml",
+      "GET part signed in /feed.xml"
+    ]
+  },
+  "an app whose Worker sees every request first": {
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: text/html\netag: \"96e358f17292a55a4d03905f927722205ba82eed320202262225291b14671b6c\"\nlink: </hero.png>; rel=preload\nx-every: 1\nx-hosted-by: void.cloud\n\nhome page": [
+      "GET /",
+      "GET / again",
+      "GET signed in /",
+      "HEAD /",
+      "GET part /",
+      "GET part signed in /"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: text/html\netag: \"96e358f17292a55a4d03905f927722205ba82eed320202262225291b14671b6c\"\nx-every: 1\nx-hosted-by: void.cloud\n\nhome page": [
+      "GET /index.html",
+      "GET /index.html again",
+      "GET signed in /index.html",
+      "HEAD /index.html",
+      "GET part /index.html",
+      "GET part signed in /index.html"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: text/html\netag: \"ad01dd218464ea108a7ec6775cb1cbded10efd250e4af5144317469b16916ce2\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: about\n\nabout page": [
+      "GET /about",
+      "GET /about again",
+      "GET signed in /about",
+      "HEAD /about",
+      "GET part /about",
+      "GET part signed in /about"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\n\nthe app has nothing here": [
+      "GET /about/",
+      "GET /about/ again",
+      "GET signed in /about/",
+      "HEAD /about/",
+      "GET part /about/",
+      "GET part signed in /about/",
+      "GET /docs",
+      "GET /docs again",
+      "GET signed in /docs",
+      "HEAD /docs",
+      "GET part /docs",
+      "GET part signed in /docs",
+      "GET /docs/none",
+      "GET /docs/none again",
+      "GET signed in /docs/none",
+      "HEAD /docs/none",
+      "GET part /docs/none",
+      "GET part signed in /docs/none",
+      "GET /a%20b.txt",
+      "GET /a%20b.txt again",
+      "GET signed in /a%20b.txt",
+      "HEAD /a%20b.txt",
+      "GET part /a%20b.txt",
+      "GET part signed in /a%20b.txt",
+      "GET /caf%C3%A9.txt",
+      "GET /caf%C3%A9.txt again",
+      "GET signed in /caf%C3%A9.txt",
+      "HEAD /caf%C3%A9.txt",
+      "GET part /caf%C3%A9.txt",
+      "GET part signed in /caf%C3%A9.txt",
+      "GET /%72obots.txt",
+      "GET /%72obots.txt again",
+      "GET signed in /%72obots.txt",
+      "HEAD /%72obots.txt",
+      "GET part /%72obots.txt",
+      "GET part signed in /%72obots.txt",
+      "GET /none",
+      "GET /none again",
+      "GET signed in /none",
+      "HEAD /none",
+      "GET part /none",
+      "GET part signed in /none",
+      "GET /none.js",
+      "GET /none.js again",
+      "GET signed in /none.js",
+      "HEAD /none.js",
+      "GET part /none.js",
+      "GET part signed in /none.js",
+      "GET /api/none",
+      "GET /api/none again",
+      "GET signed in /api/none",
+      "HEAD /api/none",
+      "GET part /api/none",
+      "GET part signed in /api/none",
+      "GET /.vite/manifest.json",
+      "GET /.vite/manifest.json again",
+      "GET signed in /.vite/manifest.json",
+      "HEAD /.vite/manifest.json",
+      "GET part /.vite/manifest.json",
+      "GET part signed in /.vite/manifest.json",
+      "GET /rewritten.js",
+      "GET /rewritten.js again",
+      "GET signed in /rewritten.js",
+      "HEAD /rewritten.js",
+      "GET part /rewritten.js",
+      "GET part signed in /rewritten.js",
+      "GET /rewritten-name",
+      "GET /rewritten-name again",
+      "GET signed in /rewritten-name",
+      "HEAD /rewritten-name",
+      "GET part /rewritten-name",
+      "GET part signed in /rewritten-name",
+      "GET /moved?a=1",
+      "GET /moved?a=1 again",
+      "GET signed in /moved?a=1",
+      "HEAD /moved?a=1",
+      "GET part /moved?a=1",
+      "GET part signed in /moved?a=1"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: text/html\netag: \"ad01dd218464ea108a7ec6775cb1cbded10efd250e4af5144317469b16916ce2\"\nx-every: 1\nx-hosted-by: void.cloud\n\nabout page": [
+      "GET /about.html",
+      "GET /about.html again",
+      "GET signed in /about.html",
+      "HEAD /about.html",
+      "GET part /about.html",
+      "GET part signed in /about.html",
+      "GET /shop/none",
+      "GET /shop/none again",
+      "GET signed in /shop/none",
+      "HEAD /shop/none",
+      "GET part /shop/none",
+      "GET part signed in /shop/none"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: application/octet-stream\netag: \"b7e95e20c43109f50a3dd256a0766fb359e8fdf4101c4db960f667aafa14cc87\"\nx-every: 1\nx-hosted-by: void.cloud\n\nboth, without an extension": [
+      "GET /both",
+      "GET /both again",
+      "GET signed in /both",
+      "HEAD /both",
+      "GET part /both",
+      "GET part signed in /both"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: text/html\netag: \"995a06047809bc1d3ea9d9a24b3df383abdeea08897f38718a20b1765c1a51f7\"\nx-every: 1\nx-hosted-by: void.cloud\n\nboth, the page": [
+      "GET /both.html",
+      "GET /both.html again",
+      "GET signed in /both.html",
+      "HEAD /both.html",
+      "GET part /both.html",
+      "GET part signed in /both.html"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: text/html\netag: \"93dd6dbd16a99b9216be352b97fe94186627d5d1087d74b6d0fea78f73d7c67c\"\nx-every: 1\nx-hosted-by: void.cloud\n\ndocs page": [
+      "GET /docs/",
+      "GET /docs/ again",
+      "GET signed in /docs/",
+      "HEAD /docs/",
+      "GET part /docs/",
+      "GET part signed in /docs/"
+    ],
+    "200\ncache-control: public, max-age=60\ncontent-type: application/octet-stream\netag: \"15c89ec4e6cc0afd927cbaba7c4abc7b0ce42af8a942fff1885a7d6ed72d7fcf\"\nx-every: 1\nx-hosted-by: void.cloud\n\nrobots": [
+      "GET /robots.txt",
+      "GET /robots.txt again",
+      "GET signed in /robots.txt",
+      "HEAD /robots.txt",
+      "GET part /robots.txt",
+      "GET part signed in /robots.txt",
+      "GET /assets/current",
+      "GET /assets/current again",
+      "GET signed in /assets/current",
+      "HEAD /assets/current",
+      "GET part /assets/current",
+      "GET part signed in /assets/current"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: application/octet-stream\netag: \"811c9dc5811c9dc4811c9dc7811c9dc6811c9dc1811c9dc0811c9dc3811c9dc2\"\nx-every: 1\nx-hosted-by: void.cloud\n\n": [
+      "GET /empty.txt",
+      "GET /empty.txt again",
+      "GET signed in /empty.txt",
+      "HEAD /empty.txt",
+      "GET part /empty.txt",
+      "GET part signed in /empty.txt"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: application/octet-stream\netag: \"083e3344af49b18f6236282ec8473599e26256a80d6e35434f8c0c92add93f8d\"\nx-every: 1\nx-hosted-by: void.cloud\n\nlicense": [
+      "GET /LICENSE",
+      "GET /LICENSE again",
+      "GET signed in /LICENSE",
+      "HEAD /LICENSE",
+      "GET part /LICENSE",
+      "GET part signed in /LICENSE"
+    ],
+    "404\ncache-control: no-store\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nthe app has nothing here": [
+      "GET /assets/",
+      "GET /assets/ again",
+      "GET signed in /assets/",
+      "HEAD /assets/",
+      "GET part /assets/",
+      "GET part signed in /assets/",
+      "GET /assets/v1%2520doc.txt",
+      "GET /assets/v1%2520doc.txt again",
+      "GET signed in /assets/v1%2520doc.txt",
+      "HEAD /assets/v1%2520doc.txt",
+      "GET part /assets/v1%2520doc.txt",
+      "GET part signed in /assets/v1%2520doc.txt",
+      "HEAD /assets/old-9z.js",
+      "GET /assets/removed.json",
+      "GET /assets/removed.json again",
+      "GET signed in /assets/removed.json",
+      "HEAD /assets/removed.json",
+      "GET part /assets/removed.json",
+      "GET part signed in /assets/removed.json",
+      "GET /assets/none.js",
+      "GET /assets/none.js again",
+      "GET signed in /assets/none.js",
+      "HEAD /assets/none.js",
+      "GET part /assets/none.js",
+      "GET part signed in /assets/none.js",
+      "GET /assets/none",
+      "GET /assets/none again",
+      "GET signed in /assets/none",
+      "HEAD /assets/none",
+      "GET part /assets/none",
+      "GET part signed in /assets/none"
+    ],
+    "200\ncache-control: no-store\ncontent-type: application/octet-stream\netag: \"f5c2837dbcd48814dffedf7b996c15c281091cd18ab3fc48535e117f5b8641b6\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\ncurrent script": [
+      "GET /assets/app-1a2b.js",
+      "GET /assets/app-1a2b.js again",
+      "GET signed in /assets/app-1a2b.js",
+      "HEAD /assets/app-1a2b.js",
+      "GET part /assets/app-1a2b.js",
+      "GET part signed in /assets/app-1a2b.js",
+      "GET /assets/app-1a2b.js?v=1",
+      "GET /assets/app-1a2b.js?v=1 again",
+      "GET signed in /assets/app-1a2b.js?v=1",
+      "HEAD /assets/app-1a2b.js?v=1",
+      "GET part /assets/app-1a2b.js?v=1",
+      "GET part signed in /assets/app-1a2b.js?v=1",
+      "GET /latest.js",
+      "GET /latest.js again",
+      "GET signed in /latest.js",
+      "HEAD /latest.js",
+      "GET part /latest.js",
+      "GET part signed in /latest.js"
+    ],
+    "200\ncache-control: no-store\ncontent-type: application/octet-stream\netag: \"a3e6438e1b18fe051a243130b2562d5fd280c872ce27c389e4a216143fcc5973\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\n{\"public\":\"file\"}": [
+      "GET /assets/config.json",
+      "GET /assets/config.json again",
+      "GET signed in /assets/config.json",
+      "HEAD /assets/config.json",
+      "GET part /assets/config.json",
+      "GET part signed in /assets/config.json"
+    ],
+    "200\ncache-control: no-store\ncontent-type: text/html\netag: \"393eff79913bc4c63a90d7df1ab2fcec5d5cb98d3665a0da0c55e47338982b60\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\npage in the assets folder": [
+      "GET /assets/guide",
+      "GET /assets/guide again",
+      "GET signed in /assets/guide",
+      "HEAD /assets/guide",
+      "GET part /assets/guide",
+      "GET part signed in /assets/guide",
+      "GET /assets/guide.html",
+      "GET /assets/guide.html again",
+      "GET signed in /assets/guide.html",
+      "HEAD /assets/guide.html",
+      "GET part /assets/guide.html",
+      "GET part signed in /assets/guide.html"
+    ],
+    "200\ncache-control: no-store\ncontent-type: application/octet-stream\netag: \"5cd1d55113994988034fca6bb44a90d20d972405797b76acf525239fc298fac6\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nname with a percent sign": [
+      "GET /assets/v1%20doc.txt",
+      "GET /assets/v1%20doc.txt again",
+      "GET signed in /assets/v1%20doc.txt",
+      "HEAD /assets/v1%20doc.txt",
+      "GET part /assets/v1%20doc.txt",
+      "GET part signed in /assets/v1%20doc.txt"
+    ],
+    "200\ncache-control: private, no-store\ncontent-length: 33\ncontent-type: text/javascript; charset=utf-8\netag: \"91e0accc63a0374350559fcede659b65217fe3b85a0b01df1635c16abac27d01\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nscript of the previous deployment": [
+      "GET /assets/old-9z.js",
+      "GET /assets/old-9z.js again",
+      "GET signed in /assets/old-9z.js",
+      "GET part /assets/old-9z.js",
+      "GET part signed in /assets/old-9z.js"
+    ],
+    "200\ncontent-type: application/xml\nx-every: 1\nx-hosted-by: void.cloud\n\nfeed of the app": [
+      "GET /feed.xml",
+      "GET /feed.xml again",
+      "GET signed in /feed.xml",
+      "HEAD /feed.xml",
+      "GET part /feed.xml",
+      "GET part signed in /feed.xml"
+    ]
+  },
+  "cached pages, at /news": {
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: text/html; charset=utf-8\nx-hosted-by: void.cloud\nx-isr-cache: MISS\nx-page: news\n\n<p>1</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":1}</script>": [
+      "1 GET /news"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: text/html; charset=utf-8\nx-hosted-by: void.cloud\nx-isr-cache: HIT\nx-page: news\n\n<p>1</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":1}</script>": [
+      "2 GET /news",
+      "8 GET /news",
+      "9 GET, 61 seconds later /news",
+      "10 GET /news"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nx-every: 1\nx-hosted-by: void.cloud\nx-page: news\n\n<p>2</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":2}</script>": [
+      "3 GET signed in /news"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nx-every: 1\nx-hosted-by: void.cloud\nx-page: news\n\n<p>3</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":3}</script>": [
+      "4 HEAD /news"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nx-every: 1\nx-hosted-by: void.cloud\nx-page: news\n\n<p>4</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":4}</script>": [
+      "5 GET part /news"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: application/json\nvary: X-VoidPages, X-VoidPages-Version\nx-hosted-by: void.cloud\nx-isr-cache: HIT\nx-voidpages-version: 2\nx-voidpages: true\n\n{\"n\":1}": [
+      "6 GET data /news"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nx-every: 1\nx-hosted-by: void.cloud\nx-page: news\n\n<p>5</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":5}</script>": [
+      "7 POST /news"
+    ]
+  },
+  "cached pages, at /news.xml": {
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: text/html; charset=utf-8\nx-hosted-by: void.cloud\nx-isr-cache: MISS\n\n<p>1</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":1}</script>": [
+      "1 GET /news.xml"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: text/html; charset=utf-8\nx-hosted-by: void.cloud\nx-isr-cache: HIT\n\n<p>1</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":1}</script>": [
+      "2 GET /news.xml",
+      "8 GET /news.xml",
+      "9 GET, 61 seconds later /news.xml",
+      "10 GET /news.xml"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nx-every: 1\nx-hosted-by: void.cloud\n\n<p>2</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":2}</script>": [
+      "3 GET signed in /news.xml"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nx-every: 1\nx-hosted-by: void.cloud\n\n<p>3</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":3}</script>": [
+      "4 HEAD /news.xml"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nx-every: 1\nx-hosted-by: void.cloud\n\n<p>4</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":4}</script>": [
+      "5 GET part /news.xml"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: application/json\nvary: X-VoidPages, X-VoidPages-Version\nx-hosted-by: void.cloud\nx-isr-cache: HIT\nx-voidpages-version: 2\nx-voidpages: true\n\n{\"n\":1}": [
+      "6 GET data /news.xml"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nx-every: 1\nx-hosted-by: void.cloud\n\n<p>5</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":5}</script>": [
+      "7 POST /news.xml"
+    ]
+  },
+  "cached pages, at /own-policy": {
+    "200\ncache-control: private\ncontent-type: text/html; charset=utf-8\nx-hosted-by: void.cloud\n\n<p>1</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":1}</script>": [
+      "1 GET /own-policy"
+    ],
+    "200\ncache-control: private\ncontent-type: text/html; charset=utf-8\nx-hosted-by: void.cloud\n\n<p>2</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":2}</script>": [
+      "2 GET /own-policy"
+    ],
+    "200\ncache-control: private\ncontent-type: text/html; charset=utf-8\nx-every: 1\nx-hosted-by: void.cloud\n\n<p>3</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":3}</script>": [
+      "3 GET signed in /own-policy"
+    ],
+    "200\ncache-control: private\ncontent-type: text/html; charset=utf-8\nx-every: 1\nx-hosted-by: void.cloud\n\n<p>4</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":4}</script>": [
+      "4 HEAD /own-policy"
+    ],
+    "200\ncache-control: private\ncontent-type: text/html; charset=utf-8\nx-every: 1\nx-hosted-by: void.cloud\n\n<p>5</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":5}</script>": [
+      "5 GET part /own-policy"
+    ],
+    "200\ncache-control: private\ncontent-type: text/html; charset=utf-8\nx-every: 1\nx-hosted-by: void.cloud\n\n<p>6</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":6}</script>": [
+      "6 GET data /own-policy"
+    ],
+    "200\ncache-control: private\ncontent-type: text/html; charset=utf-8\nx-every: 1\nx-hosted-by: void.cloud\n\n<p>7</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":7}</script>": [
+      "7 POST /own-policy"
+    ],
+    "200\ncache-control: private\ncontent-type: text/html; charset=utf-8\nx-hosted-by: void.cloud\n\n<p>8</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":8}</script>": [
+      "8 GET /own-policy"
+    ],
+    "200\ncache-control: private\ncontent-type: text/html; charset=utf-8\nx-hosted-by: void.cloud\n\n<p>9</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":9}</script>": [
+      "9 GET, 61 seconds later /own-policy"
+    ],
+    "200\ncache-control: private\ncontent-type: text/html; charset=utf-8\nx-hosted-by: void.cloud\n\n82 bytes 7d945d76fb92ce237e13b0f09e3db0adf5d6e0ea30c803676d0dade401376b11": [
+      "10 GET /own-policy"
+    ]
+  },
+  "cached pages, at /own-cookie": {
+    "200\ncontent-type: text/html; charset=utf-8\nset-cookie: visit=1\nx-hosted-by: void.cloud\n\n<p>1</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":1}</script>": [
+      "1 GET /own-cookie"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nset-cookie: visit=1\nx-hosted-by: void.cloud\n\n<p>2</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":2}</script>": [
+      "2 GET /own-cookie"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nset-cookie: visit=1\nx-every: 1\nx-hosted-by: void.cloud\n\n<p>3</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":3}</script>": [
+      "3 GET signed in /own-cookie"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nset-cookie: visit=1\nx-every: 1\nx-hosted-by: void.cloud\n\n<p>4</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":4}</script>": [
+      "4 HEAD /own-cookie"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nset-cookie: visit=1\nx-every: 1\nx-hosted-by: void.cloud\n\n<p>5</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":5}</script>": [
+      "5 GET part /own-cookie"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nset-cookie: visit=1\nx-every: 1\nx-hosted-by: void.cloud\n\n<p>6</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":6}</script>": [
+      "6 GET data /own-cookie"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nset-cookie: visit=1\nx-every: 1\nx-hosted-by: void.cloud\n\n<p>7</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":7}</script>": [
+      "7 POST /own-cookie"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nset-cookie: visit=1\nx-hosted-by: void.cloud\n\n<p>8</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":8}</script>": [
+      "8 GET /own-cookie"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nset-cookie: visit=1\nx-hosted-by: void.cloud\n\n<p>9</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":9}</script>": [
+      "9 GET, 61 seconds later /own-cookie"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nset-cookie: visit=1\nx-hosted-by: void.cloud\n\n82 bytes 7d945d76fb92ce237e13b0f09e3db0adf5d6e0ea30c803676d0dade401376b11": [
+      "10 GET /own-cookie"
+    ]
+  },
+  "cached pages, at /languages": {
+    "200\ncontent-type: text/html; charset=utf-8\nvary: Accept-Language\nx-hosted-by: void.cloud\n\n<p>1</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":1}</script>": [
+      "1 GET /languages"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nvary: Accept-Language\nx-hosted-by: void.cloud\n\n<p>2</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":2}</script>": [
+      "2 GET /languages"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nvary: Accept-Language\nx-every: 1\nx-hosted-by: void.cloud\n\n<p>3</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":3}</script>": [
+      "3 GET signed in /languages"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nvary: Accept-Language\nx-every: 1\nx-hosted-by: void.cloud\n\n<p>4</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":4}</script>": [
+      "4 HEAD /languages"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nvary: Accept-Language\nx-every: 1\nx-hosted-by: void.cloud\n\n<p>5</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":5}</script>": [
+      "5 GET part /languages"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nvary: Accept-Language\nx-every: 1\nx-hosted-by: void.cloud\n\n<p>6</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":6}</script>": [
+      "6 GET data /languages"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nvary: Accept-Language\nx-every: 1\nx-hosted-by: void.cloud\n\n<p>7</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":7}</script>": [
+      "7 POST /languages"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nvary: Accept-Language\nx-hosted-by: void.cloud\n\n<p>8</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":8}</script>": [
+      "8 GET /languages"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nvary: Accept-Language\nx-hosted-by: void.cloud\n\n<p>9</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":9}</script>": [
+      "9 GET, 61 seconds later /languages"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nvary: Accept-Language\nx-hosted-by: void.cloud\n\n82 bytes 7d945d76fb92ce237e13b0f09e3db0adf5d6e0ea30c803676d0dade401376b11": [
+      "10 GET /languages"
+    ]
+  },
+  "cached pages, at /moved": {
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: text/html; charset=utf-8\nx-hosted-by: void.cloud\nx-isr-cache: MISS\nx-page: news\n\n<p>1</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":1}</script>": [
+      "1 GET /moved"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: text/html; charset=utf-8\nx-hosted-by: void.cloud\nx-isr-cache: HIT\nx-page: news\n\n<p>1</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":1}</script>": [
+      "2 GET /moved",
+      "8 GET /moved",
+      "9 GET, 61 seconds later /moved",
+      "10 GET /moved"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nx-every: 1\nx-hosted-by: void.cloud\nx-page: news\n\n<p>2</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":2}</script>": [
+      "3 GET signed in /moved"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nx-every: 1\nx-hosted-by: void.cloud\nx-page: news\n\n<p>3</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":3}</script>": [
+      "4 HEAD /moved"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nx-every: 1\nx-hosted-by: void.cloud\nx-page: news\n\n<p>4</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":4}</script>": [
+      "5 GET part /moved"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: application/json\nvary: X-VoidPages, X-VoidPages-Version\nx-hosted-by: void.cloud\nx-isr-cache: HIT\nx-voidpages-version: 2\nx-voidpages: true\n\n{\"n\":1}": [
+      "6 GET data /moved"
+    ],
+    "200\ncontent-type: text/html; charset=utf-8\nx-every: 1\nx-hosted-by: void.cloud\nx-page: news\n\n<p>5</p><script id=\"__VOID_PAGE_DATA__\" type=\"application/json\">{\"n\":5}</script>": [
+      "7 POST /moved"
+    ]
+  },
+  "cached pages, at /latest": {
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-hosted-by: void.cloud\n\nmissing 1": [
+      "1 GET /latest"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-hosted-by: void.cloud\n\nmissing 2": [
+      "2 GET /latest"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\n\nmissing 3": [
+      "3 GET signed in /latest"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\n\nmissing 4": [
+      "4 HEAD /latest"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\n\nmissing 5": [
+      "5 GET part /latest"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\n\nmissing 6": [
+      "6 GET data /latest"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\n\nmissing 7": [
+      "7 POST /latest"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-hosted-by: void.cloud\n\nmissing 8": [
+      "8 GET /latest"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-hosted-by: void.cloud\n\nmissing 9": [
+      "9 GET, 61 seconds later /latest"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-hosted-by: void.cloud\n\nmissing 10": [
+      "10 GET /latest"
+    ]
+  },
+  "cached pages, at /none": {
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-hosted-by: void.cloud\n\nmissing 1": [
+      "1 GET /none"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-hosted-by: void.cloud\n\nmissing 2": [
+      "2 GET /none"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\n\nmissing 3": [
+      "3 GET signed in /none"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\n\nmissing 4": [
+      "4 HEAD /none"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\n\nmissing 5": [
+      "5 GET part /none"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\n\nmissing 6": [
+      "6 GET data /none"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\n\nmissing 7": [
+      "7 POST /none"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-hosted-by: void.cloud\n\nmissing 8": [
+      "8 GET /none"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-hosted-by: void.cloud\n\nmissing 9": [
+      "9 GET, 61 seconds later /none"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-hosted-by: void.cloud\n\nmissing 10": [
+      "10 GET /none"
+    ]
+  },
+  "a static site with rules, when every read takes 150 ms": {
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 6\ncontent-type: text/plain; charset=utf-8\netag: \"15c89ec4e6cc0afd927cbaba7c4abc7b0ce42af8a942fff1885a7d6ed72d7fcf\"\nx-every: 1\nx-hosted-by: void.cloud\n\nrobots": [
+      "GET /robots.txt",
+      "GET /robots.txt again",
+      "GET signed in /robots.txt",
+      "GET signed in /assets/current"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 10\ncontent-type: text/html; charset=utf-8\netag: \"ad01dd218464ea108a7ec6775cb1cbded10efd250e4af5144317469b16916ce2\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: about\n\nabout page": [
+      "GET /about",
+      "GET /about again",
+      "GET signed in /about"
+    ],
+    "404\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 12\ncontent-type: text/html; charset=utf-8\netag: \"b1072f169a3091478473b504089aecd562c3ba4a9c2c83cb8e925b48d352cc89\"\nx-every: 1\nx-hosted-by: void.cloud\n\nmissing page": [
+      "GET /none",
+      "GET /none again",
+      "GET signed in /none"
+    ],
+    "200\ncache-control: public, max-age=31536000, immutable\ncontent-length: 14\ncontent-type: text/javascript; charset=utf-8\netag: \"f5c2837dbcd48814dffedf7b996c15c281091cd18ab3fc48535e117f5b8641b6\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\ncurrent script": [
+      "GET /assets/app-1a2b.js",
+      "GET /assets/app-1a2b.js again"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 14\ncontent-type: text/javascript; charset=utf-8\netag: \"f5c2837dbcd48814dffedf7b996c15c281091cd18ab3fc48535e117f5b8641b6\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\ncurrent script": [
+      "GET signed in /assets/app-1a2b.js",
+      "GET /latest.js",
+      "GET /latest.js again",
+      "GET signed in /latest.js"
+    ],
+    "200\ncache-control: public, max-age=31536000, immutable\ncontent-length: 33\ncontent-type: text/javascript; charset=utf-8\netag: \"91e0accc63a0374350559fcede659b65217fe3b85a0b01df1635c16abac27d01\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nscript of the previous deployment": [
+      "GET /assets/old-9z.js",
+      "GET /assets/old-9z.js again"
+    ],
+    "200\ncache-control: no-store\ncontent-length: 33\ncontent-type: text/javascript; charset=utf-8\netag: \"91e0accc63a0374350559fcede659b65217fe3b85a0b01df1635c16abac27d01\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nscript of the previous deployment": [
+      "GET signed in /assets/old-9z.js"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nNot Found": [
+      "GET /assets/none.js",
+      "GET /assets/none.js again"
+    ],
+    "404\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 12\ncontent-type: text/html; charset=utf-8\netag: \"b1072f169a3091478473b504089aecd562c3ba4a9c2c83cb8e925b48d352cc89\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nmissing page": [
+      "GET signed in /assets/none.js"
+    ],
+    "404\ncontent-type: text/html; charset=utf-8\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\n1943 bytes 37911ad7606f0e8432abf895297b86ba9551dfd33390a7d0d3b6ff6152747bb6": [
+      "GET /assets/current",
+      "GET /assets/current again"
+    ]
+  },
+  "a static site with rules, when every read takes 400 ms": {
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 6\ncontent-type: text/plain; charset=utf-8\netag: \"15c89ec4e6cc0afd927cbaba7c4abc7b0ce42af8a942fff1885a7d6ed72d7fcf\"\nx-every: 1\nx-hosted-by: void.cloud\n\nrobots": [
+      "GET /robots.txt",
+      "GET /robots.txt again",
+      "GET signed in /robots.txt",
+      "GET signed in /assets/current"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 10\ncontent-type: text/html; charset=utf-8\netag: \"ad01dd218464ea108a7ec6775cb1cbded10efd250e4af5144317469b16916ce2\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: about\n\nabout page": [
+      "GET /about",
+      "GET /about again",
+      "GET signed in /about"
+    ],
+    "404\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 12\ncontent-type: text/html; charset=utf-8\netag: \"b1072f169a3091478473b504089aecd562c3ba4a9c2c83cb8e925b48d352cc89\"\nx-every: 1\nx-hosted-by: void.cloud\n\nmissing page": [
+      "GET /none",
+      "GET /none again",
+      "GET signed in /none"
+    ],
+    "200\ncache-control: public, max-age=31536000, immutable\ncontent-length: 14\ncontent-type: text/javascript; charset=utf-8\netag: \"f5c2837dbcd48814dffedf7b996c15c281091cd18ab3fc48535e117f5b8641b6\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\ncurrent script": [
+      "GET /assets/app-1a2b.js",
+      "GET /assets/app-1a2b.js again"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 14\ncontent-type: text/javascript; charset=utf-8\netag: \"f5c2837dbcd48814dffedf7b996c15c281091cd18ab3fc48535e117f5b8641b6\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\ncurrent script": [
+      "GET signed in /assets/app-1a2b.js",
+      "GET /latest.js",
+      "GET /latest.js again",
+      "GET signed in /latest.js"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nNot Found": [
+      "GET /assets/old-9z.js",
+      "GET /assets/old-9z.js again",
+      "GET /assets/none.js",
+      "GET /assets/none.js again"
+    ],
+    "404\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 12\ncontent-type: text/html; charset=utf-8\netag: \"b1072f169a3091478473b504089aecd562c3ba4a9c2c83cb8e925b48d352cc89\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nmissing page": [
+      "GET signed in /assets/old-9z.js",
+      "GET signed in /assets/none.js"
+    ],
+    "404\ncontent-type: text/html; charset=utf-8\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\n1943 bytes 37911ad7606f0e8432abf895297b86ba9551dfd33390a7d0d3b6ff6152747bb6": [
+      "GET /assets/current",
+      "GET /assets/current again"
+    ]
+  },
+  "a static site with rules, when the lists of files fail": {
+    "503\nretry-after: 5\nx-hosted-by: void.cloud\nx-void-storage-error: static-asset-read\n\n": [
+      "GET /robots.txt",
+      "GET /robots.txt again",
+      "GET signed in /robots.txt",
+      "GET /about",
+      "GET /about again",
+      "GET signed in /about",
+      "GET /none",
+      "GET /none again",
+      "GET signed in /none",
+      "GET /assets/app-1a2b.js",
+      "GET /assets/app-1a2b.js again",
+      "GET signed in /assets/app-1a2b.js",
+      "GET /assets/old-9z.js",
+      "GET /assets/old-9z.js again",
+      "GET signed in /assets/old-9z.js",
+      "GET /assets/none.js",
+      "GET /assets/none.js again",
+      "GET signed in /assets/none.js",
+      "GET /assets/current",
+      "GET /assets/current again",
+      "GET signed in /assets/current",
+      "GET /latest.js",
+      "GET /latest.js again",
+      "GET signed in /latest.js"
+    ]
+  },
+  "a static site with rules, when the lists of files hang": {
+    "503\nretry-after: 5\nx-hosted-by: void.cloud\nx-void-timeout: static-asset\n\n": [
+      "GET /robots.txt",
+      "GET /robots.txt again",
+      "GET signed in /robots.txt",
+      "GET /about",
+      "GET /about again",
+      "GET signed in /about",
+      "GET /none",
+      "GET /none again",
+      "GET signed in /none",
+      "GET /assets/app-1a2b.js",
+      "GET /assets/app-1a2b.js again",
+      "GET signed in /assets/app-1a2b.js",
+      "GET /assets/old-9z.js",
+      "GET /assets/old-9z.js again",
+      "GET signed in /assets/old-9z.js",
+      "GET /assets/none.js",
+      "GET /assets/none.js again",
+      "GET signed in /assets/none.js",
+      "GET /assets/current",
+      "GET /assets/current again",
+      "GET signed in /assets/current",
+      "GET /latest.js",
+      "GET /latest.js again",
+      "GET signed in /latest.js"
+    ]
+  },
+  "a static site with rules, when the bytes fail": {
+    "503\nretry-after: 5\nx-hosted-by: void.cloud\nx-void-storage-error: static-asset-read\n\n": [
+      "GET /robots.txt",
+      "GET /robots.txt again",
+      "GET signed in /robots.txt",
+      "GET /about",
+      "GET /about again",
+      "GET signed in /about",
+      "GET /assets/app-1a2b.js",
+      "GET /assets/app-1a2b.js again",
+      "GET signed in /assets/app-1a2b.js",
+      "GET signed in /assets/current",
+      "GET /latest.js",
+      "GET /latest.js again",
+      "GET signed in /latest.js"
+    ],
+    "404\ncontent-type: text/html; charset=utf-8\nx-hosted-by: void.cloud\n\n1943 bytes 37911ad7606f0e8432abf895297b86ba9551dfd33390a7d0d3b6ff6152747bb6": [
+      "GET /none",
+      "GET /none again",
+      "GET signed in /none"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nNot Found": [
+      "GET /assets/old-9z.js",
+      "GET /assets/old-9z.js again",
+      "GET /assets/none.js",
+      "GET /assets/none.js again"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-hosted-by: void.cloud\n\nNot Found": [
+      "GET signed in /assets/old-9z.js",
+      "GET signed in /assets/none.js"
+    ],
+    "404\ncontent-type: text/html; charset=utf-8\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\n1943 bytes 37911ad7606f0e8432abf895297b86ba9551dfd33390a7d0d3b6ff6152747bb6": [
+      "GET /assets/current",
+      "GET /assets/current again"
+    ]
+  },
+  "a static site with rules, when the bytes hang": {
+    "503\nretry-after: 5\nx-hosted-by: void.cloud\nx-void-timeout: static-asset\n\n": [
+      "GET /robots.txt",
+      "GET /robots.txt again",
+      "GET signed in /robots.txt",
+      "GET /about",
+      "GET /about again",
+      "GET signed in /about",
+      "GET /assets/app-1a2b.js",
+      "GET /assets/app-1a2b.js again",
+      "GET signed in /assets/app-1a2b.js",
+      "GET signed in /assets/current",
+      "GET /latest.js",
+      "GET /latest.js again",
+      "GET signed in /latest.js"
+    ],
+    "404\nx-hosted-by: void.cloud\nx-void-timeout: static-asset\n\n": [
+      "GET /none",
+      "GET /none again",
+      "GET signed in /none",
+      "GET signed in /assets/old-9z.js",
+      "GET signed in /assets/none.js"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nNot Found": [
+      "GET /assets/old-9z.js",
+      "GET /assets/old-9z.js again",
+      "GET /assets/none.js",
+      "GET /assets/none.js again"
+    ],
+    "404\ncontent-type: text/html; charset=utf-8\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\n1943 bytes 37911ad7606f0e8432abf895297b86ba9551dfd33390a7d0d3b6ff6152747bb6": [
+      "GET /assets/current",
+      "GET /assets/current again"
+    ]
+  },
+  "a static site with rules, when the recent deployments fail": {
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 6\ncontent-type: text/plain; charset=utf-8\netag: \"15c89ec4e6cc0afd927cbaba7c4abc7b0ce42af8a942fff1885a7d6ed72d7fcf\"\nx-every: 1\nx-hosted-by: void.cloud\n\nrobots": [
+      "GET /robots.txt",
+      "GET /robots.txt again",
+      "GET signed in /robots.txt",
+      "GET signed in /assets/current"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 10\ncontent-type: text/html; charset=utf-8\netag: \"ad01dd218464ea108a7ec6775cb1cbded10efd250e4af5144317469b16916ce2\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: about\n\nabout page": [
+      "GET /about",
+      "GET /about again",
+      "GET signed in /about"
+    ],
+    "404\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 12\ncontent-type: text/html; charset=utf-8\netag: \"b1072f169a3091478473b504089aecd562c3ba4a9c2c83cb8e925b48d352cc89\"\nx-every: 1\nx-hosted-by: void.cloud\n\nmissing page": [
+      "GET /none",
+      "GET /none again",
+      "GET signed in /none"
+    ],
+    "200\ncache-control: public, max-age=31536000, immutable\ncontent-length: 14\ncontent-type: text/javascript; charset=utf-8\netag: \"f5c2837dbcd48814dffedf7b996c15c281091cd18ab3fc48535e117f5b8641b6\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\ncurrent script": [
+      "GET /assets/app-1a2b.js",
+      "GET /assets/app-1a2b.js again"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 14\ncontent-type: text/javascript; charset=utf-8\netag: \"f5c2837dbcd48814dffedf7b996c15c281091cd18ab3fc48535e117f5b8641b6\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\ncurrent script": [
+      "GET signed in /assets/app-1a2b.js",
+      "GET /latest.js",
+      "GET /latest.js again",
+      "GET signed in /latest.js"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nNot Found": [
+      "GET /assets/old-9z.js",
+      "GET /assets/old-9z.js again",
+      "GET /assets/none.js",
+      "GET /assets/none.js again"
+    ],
+    "404\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 12\ncontent-type: text/html; charset=utf-8\netag: \"b1072f169a3091478473b504089aecd562c3ba4a9c2c83cb8e925b48d352cc89\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nmissing page": [
+      "GET signed in /assets/old-9z.js",
+      "GET signed in /assets/none.js"
+    ],
+    "404\ncontent-type: text/html; charset=utf-8\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\n1943 bytes 37911ad7606f0e8432abf895297b86ba9551dfd33390a7d0d3b6ff6152747bb6": [
+      "GET /assets/current",
+      "GET /assets/current again"
+    ]
+  },
+  "a static site with rules, when the recent deployments hang": {
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 6\ncontent-type: text/plain; charset=utf-8\netag: \"15c89ec4e6cc0afd927cbaba7c4abc7b0ce42af8a942fff1885a7d6ed72d7fcf\"\nx-every: 1\nx-hosted-by: void.cloud\n\nrobots": [
+      "GET /robots.txt",
+      "GET /robots.txt again",
+      "GET signed in /robots.txt",
+      "GET signed in /assets/current"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 10\ncontent-type: text/html; charset=utf-8\netag: \"ad01dd218464ea108a7ec6775cb1cbded10efd250e4af5144317469b16916ce2\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: about\n\nabout page": [
+      "GET /about",
+      "GET /about again",
+      "GET signed in /about"
+    ],
+    "404\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 12\ncontent-type: text/html; charset=utf-8\netag: \"b1072f169a3091478473b504089aecd562c3ba4a9c2c83cb8e925b48d352cc89\"\nx-every: 1\nx-hosted-by: void.cloud\n\nmissing page": [
+      "GET /none",
+      "GET /none again",
+      "GET signed in /none"
+    ],
+    "200\ncache-control: public, max-age=31536000, immutable\ncontent-length: 14\ncontent-type: text/javascript; charset=utf-8\netag: \"f5c2837dbcd48814dffedf7b996c15c281091cd18ab3fc48535e117f5b8641b6\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\ncurrent script": [
+      "GET /assets/app-1a2b.js",
+      "GET /assets/app-1a2b.js again"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 14\ncontent-type: text/javascript; charset=utf-8\netag: \"f5c2837dbcd48814dffedf7b996c15c281091cd18ab3fc48535e117f5b8641b6\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\ncurrent script": [
+      "GET signed in /assets/app-1a2b.js",
+      "GET /latest.js",
+      "GET /latest.js again",
+      "GET signed in /latest.js"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nNot Found": [
+      "GET /assets/old-9z.js",
+      "GET /assets/old-9z.js again",
+      "GET /assets/none.js",
+      "GET /assets/none.js again"
+    ],
+    "404\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 12\ncontent-type: text/html; charset=utf-8\netag: \"b1072f169a3091478473b504089aecd562c3ba4a9c2c83cb8e925b48d352cc89\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nmissing page": [
+      "GET signed in /assets/old-9z.js",
+      "GET signed in /assets/none.js"
+    ],
+    "404\ncontent-type: text/html; charset=utf-8\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\n1943 bytes 37911ad7606f0e8432abf895297b86ba9551dfd33390a7d0d3b6ff6152747bb6": [
+      "GET /assets/current",
+      "GET /assets/current again"
+    ]
+  },
+  "a static site with rules, when the previous list fails": {
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 6\ncontent-type: text/plain; charset=utf-8\netag: \"15c89ec4e6cc0afd927cbaba7c4abc7b0ce42af8a942fff1885a7d6ed72d7fcf\"\nx-every: 1\nx-hosted-by: void.cloud\n\nrobots": [
+      "GET /robots.txt",
+      "GET /robots.txt again",
+      "GET signed in /robots.txt",
+      "GET signed in /assets/current"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 10\ncontent-type: text/html; charset=utf-8\netag: \"ad01dd218464ea108a7ec6775cb1cbded10efd250e4af5144317469b16916ce2\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: about\n\nabout page": [
+      "GET /about",
+      "GET /about again",
+      "GET signed in /about"
+    ],
+    "404\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 12\ncontent-type: text/html; charset=utf-8\netag: \"b1072f169a3091478473b504089aecd562c3ba4a9c2c83cb8e925b48d352cc89\"\nx-every: 1\nx-hosted-by: void.cloud\n\nmissing page": [
+      "GET /none",
+      "GET /none again",
+      "GET signed in /none"
+    ],
+    "200\ncache-control: public, max-age=31536000, immutable\ncontent-length: 14\ncontent-type: text/javascript; charset=utf-8\netag: \"f5c2837dbcd48814dffedf7b996c15c281091cd18ab3fc48535e117f5b8641b6\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\ncurrent script": [
+      "GET /assets/app-1a2b.js",
+      "GET /assets/app-1a2b.js again"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 14\ncontent-type: text/javascript; charset=utf-8\netag: \"f5c2837dbcd48814dffedf7b996c15c281091cd18ab3fc48535e117f5b8641b6\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\ncurrent script": [
+      "GET signed in /assets/app-1a2b.js",
+      "GET /latest.js",
+      "GET /latest.js again",
+      "GET signed in /latest.js"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nNot Found": [
+      "GET /assets/old-9z.js",
+      "GET /assets/old-9z.js again",
+      "GET /assets/none.js",
+      "GET /assets/none.js again"
+    ],
+    "404\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 12\ncontent-type: text/html; charset=utf-8\netag: \"b1072f169a3091478473b504089aecd562c3ba4a9c2c83cb8e925b48d352cc89\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nmissing page": [
+      "GET signed in /assets/old-9z.js",
+      "GET signed in /assets/none.js"
+    ],
+    "404\ncontent-type: text/html; charset=utf-8\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\n1943 bytes 37911ad7606f0e8432abf895297b86ba9551dfd33390a7d0d3b6ff6152747bb6": [
+      "GET /assets/current",
+      "GET /assets/current again"
+    ]
+  },
+  "a single-page app with rules, when every read takes 150 ms": {
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 6\ncontent-type: text/plain; charset=utf-8\netag: \"15c89ec4e6cc0afd927cbaba7c4abc7b0ce42af8a942fff1885a7d6ed72d7fcf\"\nx-every: 1\nx-hosted-by: void.cloud\n\nrobots": [
+      "GET /robots.txt",
+      "GET /robots.txt again",
+      "GET signed in /robots.txt"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 10\ncontent-type: text/html; charset=utf-8\netag: \"ad01dd218464ea108a7ec6775cb1cbded10efd250e4af5144317469b16916ce2\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: about\n\nabout page": [
+      "GET /about",
+      "GET /about again",
+      "GET signed in /about"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 9\ncontent-type: text/html; charset=utf-8\netag: \"96e358f17292a55a4d03905f927722205ba82eed320202262225291b14671b6c\"\nx-every: 1\nx-hosted-by: void.cloud\n\nhome page": [
+      "GET /none",
+      "GET /none again",
+      "GET signed in /none",
+      "GET /latest.js",
+      "GET /latest.js again",
+      "GET signed in /latest.js"
+    ],
+    "200\ncache-control: public, max-age=31536000, immutable\ncontent-length: 14\ncontent-type: text/javascript; charset=utf-8\netag: \"f5c2837dbcd48814dffedf7b996c15c281091cd18ab3fc48535e117f5b8641b6\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\ncurrent script": [
+      "GET /assets/app-1a2b.js",
+      "GET /assets/app-1a2b.js again"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 14\ncontent-type: text/javascript; charset=utf-8\netag: \"f5c2837dbcd48814dffedf7b996c15c281091cd18ab3fc48535e117f5b8641b6\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\ncurrent script": [
+      "GET signed in /assets/app-1a2b.js"
+    ],
+    "200\ncache-control: public, max-age=31536000, immutable\ncontent-length: 33\ncontent-type: text/javascript; charset=utf-8\netag: \"91e0accc63a0374350559fcede659b65217fe3b85a0b01df1635c16abac27d01\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nscript of the previous deployment": [
+      "GET /assets/old-9z.js",
+      "GET /assets/old-9z.js again"
+    ],
+    "200\ncache-control: no-store\ncontent-length: 33\ncontent-type: text/javascript; charset=utf-8\netag: \"91e0accc63a0374350559fcede659b65217fe3b85a0b01df1635c16abac27d01\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nscript of the previous deployment": [
+      "GET signed in /assets/old-9z.js"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nNot Found": [
+      "GET /assets/none.js",
+      "GET /assets/none.js again"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 9\ncontent-type: text/html; charset=utf-8\netag: \"96e358f17292a55a4d03905f927722205ba82eed320202262225291b14671b6c\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nhome page": [
+      "GET signed in /assets/none.js",
+      "GET signed in /assets/current"
+    ],
+    "404\ncontent-type: text/html; charset=utf-8\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\n1943 bytes 37911ad7606f0e8432abf895297b86ba9551dfd33390a7d0d3b6ff6152747bb6": [
+      "GET /assets/current",
+      "GET /assets/current again"
+    ]
+  },
+  "a single-page app with rules, when every read takes 400 ms": {
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 6\ncontent-type: text/plain; charset=utf-8\netag: \"15c89ec4e6cc0afd927cbaba7c4abc7b0ce42af8a942fff1885a7d6ed72d7fcf\"\nx-every: 1\nx-hosted-by: void.cloud\n\nrobots": [
+      "GET /robots.txt",
+      "GET /robots.txt again",
+      "GET signed in /robots.txt"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 10\ncontent-type: text/html; charset=utf-8\netag: \"ad01dd218464ea108a7ec6775cb1cbded10efd250e4af5144317469b16916ce2\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: about\n\nabout page": [
+      "GET /about",
+      "GET /about again",
+      "GET signed in /about"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 9\ncontent-type: text/html; charset=utf-8\netag: \"96e358f17292a55a4d03905f927722205ba82eed320202262225291b14671b6c\"\nx-every: 1\nx-hosted-by: void.cloud\n\nhome page": [
+      "GET /none",
+      "GET /none again",
+      "GET signed in /none",
+      "GET /latest.js",
+      "GET /latest.js again",
+      "GET signed in /latest.js"
+    ],
+    "200\ncache-control: public, max-age=31536000, immutable\ncontent-length: 14\ncontent-type: text/javascript; charset=utf-8\netag: \"f5c2837dbcd48814dffedf7b996c15c281091cd18ab3fc48535e117f5b8641b6\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\ncurrent script": [
+      "GET /assets/app-1a2b.js",
+      "GET /assets/app-1a2b.js again"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 14\ncontent-type: text/javascript; charset=utf-8\netag: \"f5c2837dbcd48814dffedf7b996c15c281091cd18ab3fc48535e117f5b8641b6\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\ncurrent script": [
+      "GET signed in /assets/app-1a2b.js"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nNot Found": [
+      "GET /assets/old-9z.js",
+      "GET /assets/old-9z.js again",
+      "GET /assets/none.js",
+      "GET /assets/none.js again"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 9\ncontent-type: text/html; charset=utf-8\netag: \"96e358f17292a55a4d03905f927722205ba82eed320202262225291b14671b6c\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nhome page": [
+      "GET signed in /assets/old-9z.js",
+      "GET signed in /assets/none.js",
+      "GET signed in /assets/current"
+    ],
+    "404\ncontent-type: text/html; charset=utf-8\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\n1943 bytes 37911ad7606f0e8432abf895297b86ba9551dfd33390a7d0d3b6ff6152747bb6": [
+      "GET /assets/current",
+      "GET /assets/current again"
+    ]
+  },
+  "a single-page app with rules, when the lists of files fail": {
+    "503\nretry-after: 5\nx-hosted-by: void.cloud\nx-void-storage-error: static-asset-read\n\n": [
+      "GET /robots.txt",
+      "GET /robots.txt again",
+      "GET signed in /robots.txt",
+      "GET /about",
+      "GET /about again",
+      "GET signed in /about",
+      "GET /none",
+      "GET /none again",
+      "GET signed in /none",
+      "GET /assets/app-1a2b.js",
+      "GET /assets/app-1a2b.js again",
+      "GET signed in /assets/app-1a2b.js",
+      "GET /assets/old-9z.js",
+      "GET /assets/old-9z.js again",
+      "GET signed in /assets/old-9z.js",
+      "GET /assets/none.js",
+      "GET /assets/none.js again",
+      "GET signed in /assets/none.js",
+      "GET /assets/current",
+      "GET /assets/current again",
+      "GET signed in /assets/current",
+      "GET /latest.js",
+      "GET /latest.js again",
+      "GET signed in /latest.js"
+    ]
+  },
+  "a single-page app with rules, when the lists of files hang": {
+    "503\nretry-after: 5\nx-hosted-by: void.cloud\nx-void-timeout: static-asset\n\n": [
+      "GET /robots.txt",
+      "GET /robots.txt again",
+      "GET signed in /robots.txt",
+      "GET /about",
+      "GET /about again",
+      "GET signed in /about",
+      "GET /none",
+      "GET /none again",
+      "GET signed in /none",
+      "GET /assets/app-1a2b.js",
+      "GET /assets/app-1a2b.js again",
+      "GET signed in /assets/app-1a2b.js",
+      "GET /assets/old-9z.js",
+      "GET /assets/old-9z.js again",
+      "GET signed in /assets/old-9z.js",
+      "GET /assets/none.js",
+      "GET /assets/none.js again",
+      "GET signed in /assets/none.js",
+      "GET /assets/current",
+      "GET /assets/current again",
+      "GET signed in /assets/current",
+      "GET /latest.js",
+      "GET /latest.js again",
+      "GET signed in /latest.js"
+    ]
+  },
+  "a single-page app with rules, when the bytes fail": {
+    "503\nretry-after: 5\nx-hosted-by: void.cloud\nx-void-storage-error: static-asset-read\n\n": [
+      "GET /robots.txt",
+      "GET /robots.txt again",
+      "GET signed in /robots.txt",
+      "GET /about",
+      "GET /about again",
+      "GET signed in /about",
+      "GET /none",
+      "GET /none again",
+      "GET signed in /none",
+      "GET /assets/app-1a2b.js",
+      "GET /assets/app-1a2b.js again",
+      "GET signed in /assets/app-1a2b.js",
+      "GET signed in /assets/old-9z.js",
+      "GET signed in /assets/none.js",
+      "GET signed in /assets/current",
+      "GET /latest.js",
+      "GET /latest.js again",
+      "GET signed in /latest.js"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nNot Found": [
+      "GET /assets/old-9z.js",
+      "GET /assets/old-9z.js again",
+      "GET /assets/none.js",
+      "GET /assets/none.js again"
+    ],
+    "404\ncontent-type: text/html; charset=utf-8\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\n1943 bytes 37911ad7606f0e8432abf895297b86ba9551dfd33390a7d0d3b6ff6152747bb6": [
+      "GET /assets/current",
+      "GET /assets/current again"
+    ]
+  },
+  "a single-page app with rules, when the bytes hang": {
+    "503\nretry-after: 5\nx-hosted-by: void.cloud\nx-void-timeout: static-asset\n\n": [
+      "GET /robots.txt",
+      "GET /robots.txt again",
+      "GET signed in /robots.txt",
+      "GET /about",
+      "GET /about again",
+      "GET signed in /about",
+      "GET /none",
+      "GET /none again",
+      "GET signed in /none",
+      "GET /assets/app-1a2b.js",
+      "GET /assets/app-1a2b.js again",
+      "GET signed in /assets/app-1a2b.js",
+      "GET signed in /assets/old-9z.js",
+      "GET signed in /assets/none.js",
+      "GET signed in /assets/current",
+      "GET /latest.js",
+      "GET /latest.js again",
+      "GET signed in /latest.js"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nNot Found": [
+      "GET /assets/old-9z.js",
+      "GET /assets/old-9z.js again",
+      "GET /assets/none.js",
+      "GET /assets/none.js again"
+    ],
+    "404\ncontent-type: text/html; charset=utf-8\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\n1943 bytes 37911ad7606f0e8432abf895297b86ba9551dfd33390a7d0d3b6ff6152747bb6": [
+      "GET /assets/current",
+      "GET /assets/current again"
+    ]
+  },
+  "a single-page app with rules, when the recent deployments fail": {
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 6\ncontent-type: text/plain; charset=utf-8\netag: \"15c89ec4e6cc0afd927cbaba7c4abc7b0ce42af8a942fff1885a7d6ed72d7fcf\"\nx-every: 1\nx-hosted-by: void.cloud\n\nrobots": [
+      "GET /robots.txt",
+      "GET /robots.txt again",
+      "GET signed in /robots.txt"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 10\ncontent-type: text/html; charset=utf-8\netag: \"ad01dd218464ea108a7ec6775cb1cbded10efd250e4af5144317469b16916ce2\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: about\n\nabout page": [
+      "GET /about",
+      "GET /about again",
+      "GET signed in /about"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 9\ncontent-type: text/html; charset=utf-8\netag: \"96e358f17292a55a4d03905f927722205ba82eed320202262225291b14671b6c\"\nx-every: 1\nx-hosted-by: void.cloud\n\nhome page": [
+      "GET /none",
+      "GET /none again",
+      "GET signed in /none",
+      "GET /latest.js",
+      "GET /latest.js again",
+      "GET signed in /latest.js"
+    ],
+    "200\ncache-control: public, max-age=31536000, immutable\ncontent-length: 14\ncontent-type: text/javascript; charset=utf-8\netag: \"f5c2837dbcd48814dffedf7b996c15c281091cd18ab3fc48535e117f5b8641b6\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\ncurrent script": [
+      "GET /assets/app-1a2b.js",
+      "GET /assets/app-1a2b.js again"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 14\ncontent-type: text/javascript; charset=utf-8\netag: \"f5c2837dbcd48814dffedf7b996c15c281091cd18ab3fc48535e117f5b8641b6\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\ncurrent script": [
+      "GET signed in /assets/app-1a2b.js"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nNot Found": [
+      "GET /assets/old-9z.js",
+      "GET /assets/old-9z.js again",
+      "GET /assets/none.js",
+      "GET /assets/none.js again"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 9\ncontent-type: text/html; charset=utf-8\netag: \"96e358f17292a55a4d03905f927722205ba82eed320202262225291b14671b6c\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nhome page": [
+      "GET signed in /assets/old-9z.js",
+      "GET signed in /assets/none.js",
+      "GET signed in /assets/current"
+    ],
+    "404\ncontent-type: text/html; charset=utf-8\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\n1943 bytes 37911ad7606f0e8432abf895297b86ba9551dfd33390a7d0d3b6ff6152747bb6": [
+      "GET /assets/current",
+      "GET /assets/current again"
+    ]
+  },
+  "a single-page app with rules, when the recent deployments hang": {
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 6\ncontent-type: text/plain; charset=utf-8\netag: \"15c89ec4e6cc0afd927cbaba7c4abc7b0ce42af8a942fff1885a7d6ed72d7fcf\"\nx-every: 1\nx-hosted-by: void.cloud\n\nrobots": [
+      "GET /robots.txt",
+      "GET /robots.txt again",
+      "GET signed in /robots.txt"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 10\ncontent-type: text/html; charset=utf-8\netag: \"ad01dd218464ea108a7ec6775cb1cbded10efd250e4af5144317469b16916ce2\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: about\n\nabout page": [
+      "GET /about",
+      "GET /about again",
+      "GET signed in /about"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 9\ncontent-type: text/html; charset=utf-8\netag: \"96e358f17292a55a4d03905f927722205ba82eed320202262225291b14671b6c\"\nx-every: 1\nx-hosted-by: void.cloud\n\nhome page": [
+      "GET /none",
+      "GET /none again",
+      "GET signed in /none",
+      "GET /latest.js",
+      "GET /latest.js again",
+      "GET signed in /latest.js"
+    ],
+    "200\ncache-control: public, max-age=31536000, immutable\ncontent-length: 14\ncontent-type: text/javascript; charset=utf-8\netag: \"f5c2837dbcd48814dffedf7b996c15c281091cd18ab3fc48535e117f5b8641b6\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\ncurrent script": [
+      "GET /assets/app-1a2b.js",
+      "GET /assets/app-1a2b.js again"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 14\ncontent-type: text/javascript; charset=utf-8\netag: \"f5c2837dbcd48814dffedf7b996c15c281091cd18ab3fc48535e117f5b8641b6\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\ncurrent script": [
+      "GET signed in /assets/app-1a2b.js"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nNot Found": [
+      "GET /assets/old-9z.js",
+      "GET /assets/old-9z.js again",
+      "GET /assets/none.js",
+      "GET /assets/none.js again"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 9\ncontent-type: text/html; charset=utf-8\netag: \"96e358f17292a55a4d03905f927722205ba82eed320202262225291b14671b6c\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nhome page": [
+      "GET signed in /assets/old-9z.js",
+      "GET signed in /assets/none.js",
+      "GET signed in /assets/current"
+    ],
+    "404\ncontent-type: text/html; charset=utf-8\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\n1943 bytes 37911ad7606f0e8432abf895297b86ba9551dfd33390a7d0d3b6ff6152747bb6": [
+      "GET /assets/current",
+      "GET /assets/current again"
+    ]
+  },
+  "a single-page app with rules, when the previous list fails": {
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 6\ncontent-type: text/plain; charset=utf-8\netag: \"15c89ec4e6cc0afd927cbaba7c4abc7b0ce42af8a942fff1885a7d6ed72d7fcf\"\nx-every: 1\nx-hosted-by: void.cloud\n\nrobots": [
+      "GET /robots.txt",
+      "GET /robots.txt again",
+      "GET signed in /robots.txt"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 10\ncontent-type: text/html; charset=utf-8\netag: \"ad01dd218464ea108a7ec6775cb1cbded10efd250e4af5144317469b16916ce2\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: about\n\nabout page": [
+      "GET /about",
+      "GET /about again",
+      "GET signed in /about"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 9\ncontent-type: text/html; charset=utf-8\netag: \"96e358f17292a55a4d03905f927722205ba82eed320202262225291b14671b6c\"\nx-every: 1\nx-hosted-by: void.cloud\n\nhome page": [
+      "GET /none",
+      "GET /none again",
+      "GET signed in /none",
+      "GET /latest.js",
+      "GET /latest.js again",
+      "GET signed in /latest.js"
+    ],
+    "200\ncache-control: public, max-age=31536000, immutable\ncontent-length: 14\ncontent-type: text/javascript; charset=utf-8\netag: \"f5c2837dbcd48814dffedf7b996c15c281091cd18ab3fc48535e117f5b8641b6\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\ncurrent script": [
+      "GET /assets/app-1a2b.js",
+      "GET /assets/app-1a2b.js again"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 14\ncontent-type: text/javascript; charset=utf-8\netag: \"f5c2837dbcd48814dffedf7b996c15c281091cd18ab3fc48535e117f5b8641b6\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\ncurrent script": [
+      "GET signed in /assets/app-1a2b.js"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nNot Found": [
+      "GET /assets/old-9z.js",
+      "GET /assets/old-9z.js again",
+      "GET /assets/none.js",
+      "GET /assets/none.js again"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-length: 9\ncontent-type: text/html; charset=utf-8\netag: \"96e358f17292a55a4d03905f927722205ba82eed320202262225291b14671b6c\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nhome page": [
+      "GET signed in /assets/old-9z.js",
+      "GET signed in /assets/none.js",
+      "GET signed in /assets/current"
+    ],
+    "404\ncontent-type: text/html; charset=utf-8\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\n1943 bytes 37911ad7606f0e8432abf895297b86ba9551dfd33390a7d0d3b6ff6152747bb6": [
+      "GET /assets/current",
+      "GET /assets/current again"
+    ]
+  },
+  "an app with a Worker and rules, when every read takes 150 ms": {
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: application/octet-stream\netag: \"15c89ec4e6cc0afd927cbaba7c4abc7b0ce42af8a942fff1885a7d6ed72d7fcf\"\nx-every: 1\nx-hosted-by: void.cloud\n\nrobots": [
+      "GET /robots.txt",
+      "GET /robots.txt again"
+    ],
+    "200\ncache-control: public, max-age=60\ncontent-type: application/octet-stream\netag: \"15c89ec4e6cc0afd927cbaba7c4abc7b0ce42af8a942fff1885a7d6ed72d7fcf\"\nx-every: 1\nx-hosted-by: void.cloud\n\nrobots": [
+      "GET signed in /robots.txt",
+      "GET signed in /assets/current"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: text/html\netag: \"ad01dd218464ea108a7ec6775cb1cbded10efd250e4af5144317469b16916ce2\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: about\n\nabout page": [
+      "GET /about",
+      "GET /about again",
+      "GET signed in /about"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\n\nthe app has nothing here": [
+      "GET /none",
+      "GET /none again",
+      "GET signed in /none"
+    ],
+    "200\ncache-control: public, max-age=31536000, immutable\ncontent-type: application/octet-stream\netag: \"f5c2837dbcd48814dffedf7b996c15c281091cd18ab3fc48535e117f5b8641b6\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\ncurrent script": [
+      "GET /assets/app-1a2b.js",
+      "GET /assets/app-1a2b.js again"
+    ],
+    "200\ncache-control: no-store\ncontent-type: application/octet-stream\netag: \"f5c2837dbcd48814dffedf7b996c15c281091cd18ab3fc48535e117f5b8641b6\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\ncurrent script": [
+      "GET signed in /assets/app-1a2b.js",
+      "GET /latest.js",
+      "GET /latest.js again",
+      "GET signed in /latest.js"
+    ],
+    "200\ncache-control: public, max-age=31536000, immutable\ncontent-length: 33\ncontent-type: text/javascript; charset=utf-8\netag: \"91e0accc63a0374350559fcede659b65217fe3b85a0b01df1635c16abac27d01\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nscript of the previous deployment": [
+      "GET /assets/old-9z.js",
+      "GET /assets/old-9z.js again"
+    ],
+    "200\ncache-control: no-store\ncontent-length: 33\ncontent-type: text/javascript; charset=utf-8\netag: \"91e0accc63a0374350559fcede659b65217fe3b85a0b01df1635c16abac27d01\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nscript of the previous deployment": [
+      "GET signed in /assets/old-9z.js"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nthe app has nothing here": [
+      "GET /assets/none.js",
+      "GET /assets/none.js again",
+      "GET /assets/current",
+      "GET /assets/current again"
+    ],
+    "404\ncache-control: no-store\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nthe app has nothing here": [
+      "GET signed in /assets/none.js"
+    ]
+  },
+  "an app with a Worker and rules, when every read takes 400 ms": {
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: application/octet-stream\netag: \"15c89ec4e6cc0afd927cbaba7c4abc7b0ce42af8a942fff1885a7d6ed72d7fcf\"\nx-every: 1\nx-hosted-by: void.cloud\n\nrobots": [
+      "GET /robots.txt",
+      "GET /robots.txt again"
+    ],
+    "200\ncache-control: public, max-age=60\ncontent-type: application/octet-stream\netag: \"15c89ec4e6cc0afd927cbaba7c4abc7b0ce42af8a942fff1885a7d6ed72d7fcf\"\nx-every: 1\nx-hosted-by: void.cloud\n\nrobots": [
+      "GET signed in /robots.txt",
+      "GET signed in /assets/current"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: text/html\netag: \"ad01dd218464ea108a7ec6775cb1cbded10efd250e4af5144317469b16916ce2\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: about\n\nabout page": [
+      "GET /about",
+      "GET /about again",
+      "GET signed in /about"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\n\nthe app has nothing here": [
+      "GET /none",
+      "GET /none again",
+      "GET signed in /none"
+    ],
+    "200\ncache-control: public, max-age=31536000, immutable\ncontent-type: application/octet-stream\netag: \"f5c2837dbcd48814dffedf7b996c15c281091cd18ab3fc48535e117f5b8641b6\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\ncurrent script": [
+      "GET /assets/app-1a2b.js",
+      "GET /assets/app-1a2b.js again"
+    ],
+    "200\ncache-control: no-store\ncontent-type: application/octet-stream\netag: \"f5c2837dbcd48814dffedf7b996c15c281091cd18ab3fc48535e117f5b8641b6\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\ncurrent script": [
+      "GET signed in /assets/app-1a2b.js",
+      "GET /latest.js",
+      "GET /latest.js again",
+      "GET signed in /latest.js"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nthe app has nothing here": [
+      "GET /assets/old-9z.js",
+      "GET /assets/old-9z.js again",
+      "GET /assets/none.js",
+      "GET /assets/none.js again",
+      "GET /assets/current",
+      "GET /assets/current again"
+    ],
+    "404\ncache-control: no-store\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nthe app has nothing here": [
+      "GET signed in /assets/old-9z.js",
+      "GET signed in /assets/none.js"
+    ]
+  },
+  "an app with a Worker and rules, when the lists of files fail": {
+    "200\ncache-control: public, max-age=60\ncontent-type: application/octet-stream\netag: \"15c89ec4e6cc0afd927cbaba7c4abc7b0ce42af8a942fff1885a7d6ed72d7fcf\"\nx-every: 1\nx-hosted-by: void.cloud\n\nrobots": [
+      "GET /robots.txt",
+      "GET /robots.txt again",
+      "GET signed in /robots.txt",
+      "GET signed in /assets/current"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: text/html\netag: \"ad01dd218464ea108a7ec6775cb1cbded10efd250e4af5144317469b16916ce2\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: about\n\nabout page": [
+      "GET /about",
+      "GET /about again",
+      "GET signed in /about"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\n\nthe app has nothing here": [
+      "GET /none",
+      "GET /none again",
+      "GET signed in /none"
+    ],
+    "200\ncache-control: public, max-age=31536000, immutable\ncontent-type: application/octet-stream\netag: \"f5c2837dbcd48814dffedf7b996c15c281091cd18ab3fc48535e117f5b8641b6\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\ncurrent script": [
+      "GET /assets/app-1a2b.js",
+      "GET /assets/app-1a2b.js again"
+    ],
+    "200\ncache-control: no-store\ncontent-type: application/octet-stream\netag: \"f5c2837dbcd48814dffedf7b996c15c281091cd18ab3fc48535e117f5b8641b6\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\ncurrent script": [
+      "GET signed in /assets/app-1a2b.js",
+      "GET /latest.js",
+      "GET /latest.js again",
+      "GET signed in /latest.js"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nthe app has nothing here": [
+      "GET /assets/old-9z.js",
+      "GET /assets/old-9z.js again",
+      "GET /assets/none.js",
+      "GET /assets/none.js again",
+      "GET /assets/current",
+      "GET /assets/current again"
+    ],
+    "404\ncache-control: no-store\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nthe app has nothing here": [
+      "GET signed in /assets/old-9z.js",
+      "GET signed in /assets/none.js"
+    ]
+  },
+  "an app with a Worker and rules, when the lists of files hang": {
+    "200\ncache-control: public, max-age=60\ncontent-type: application/octet-stream\netag: \"15c89ec4e6cc0afd927cbaba7c4abc7b0ce42af8a942fff1885a7d6ed72d7fcf\"\nx-every: 1\nx-hosted-by: void.cloud\n\nrobots": [
+      "GET /robots.txt",
+      "GET /robots.txt again",
+      "GET signed in /robots.txt",
+      "GET signed in /assets/current"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: text/html\netag: \"ad01dd218464ea108a7ec6775cb1cbded10efd250e4af5144317469b16916ce2\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: about\n\nabout page": [
+      "GET /about",
+      "GET /about again",
+      "GET signed in /about"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\n\nthe app has nothing here": [
+      "GET /none",
+      "GET /none again",
+      "GET signed in /none"
+    ],
+    "200\ncache-control: public, max-age=31536000, immutable\ncontent-type: application/octet-stream\netag: \"f5c2837dbcd48814dffedf7b996c15c281091cd18ab3fc48535e117f5b8641b6\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\ncurrent script": [
+      "GET /assets/app-1a2b.js",
+      "GET /assets/app-1a2b.js again"
+    ],
+    "200\ncache-control: no-store\ncontent-type: application/octet-stream\netag: \"f5c2837dbcd48814dffedf7b996c15c281091cd18ab3fc48535e117f5b8641b6\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\ncurrent script": [
+      "GET signed in /assets/app-1a2b.js",
+      "GET /latest.js",
+      "GET /latest.js again",
+      "GET signed in /latest.js"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nthe app has nothing here": [
+      "GET /assets/old-9z.js",
+      "GET /assets/old-9z.js again",
+      "GET /assets/none.js",
+      "GET /assets/none.js again",
+      "GET /assets/current",
+      "GET /assets/current again"
+    ],
+    "404\ncache-control: no-store\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nthe app has nothing here": [
+      "GET signed in /assets/old-9z.js",
+      "GET signed in /assets/none.js"
+    ]
+  },
+  "an app with a Worker and rules, when the bytes fail": {
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: application/octet-stream\netag: \"15c89ec4e6cc0afd927cbaba7c4abc7b0ce42af8a942fff1885a7d6ed72d7fcf\"\nx-every: 1\nx-hosted-by: void.cloud\n\nrobots": [
+      "GET /robots.txt",
+      "GET /robots.txt again"
+    ],
+    "200\ncache-control: public, max-age=60\ncontent-type: application/octet-stream\netag: \"15c89ec4e6cc0afd927cbaba7c4abc7b0ce42af8a942fff1885a7d6ed72d7fcf\"\nx-every: 1\nx-hosted-by: void.cloud\n\nrobots": [
+      "GET signed in /robots.txt",
+      "GET signed in /assets/current"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: text/html\netag: \"ad01dd218464ea108a7ec6775cb1cbded10efd250e4af5144317469b16916ce2\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: about\n\nabout page": [
+      "GET /about",
+      "GET /about again",
+      "GET signed in /about"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\n\nthe app has nothing here": [
+      "GET /none",
+      "GET /none again",
+      "GET signed in /none"
+    ],
+    "200\ncache-control: public, max-age=31536000, immutable\ncontent-type: application/octet-stream\netag: \"f5c2837dbcd48814dffedf7b996c15c281091cd18ab3fc48535e117f5b8641b6\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\ncurrent script": [
+      "GET /assets/app-1a2b.js",
+      "GET /assets/app-1a2b.js again"
+    ],
+    "200\ncache-control: no-store\ncontent-type: application/octet-stream\netag: \"f5c2837dbcd48814dffedf7b996c15c281091cd18ab3fc48535e117f5b8641b6\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\ncurrent script": [
+      "GET signed in /assets/app-1a2b.js",
+      "GET /latest.js",
+      "GET /latest.js again",
+      "GET signed in /latest.js"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nthe app has nothing here": [
+      "GET /assets/old-9z.js",
+      "GET /assets/old-9z.js again",
+      "GET /assets/none.js",
+      "GET /assets/none.js again",
+      "GET /assets/current",
+      "GET /assets/current again"
+    ],
+    "404\ncache-control: no-store\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nthe app has nothing here": [
+      "GET signed in /assets/old-9z.js",
+      "GET signed in /assets/none.js"
+    ]
+  },
+  "an app with a Worker and rules, when the bytes hang": {
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: application/octet-stream\netag: \"15c89ec4e6cc0afd927cbaba7c4abc7b0ce42af8a942fff1885a7d6ed72d7fcf\"\nx-every: 1\nx-hosted-by: void.cloud\n\nrobots": [
+      "GET /robots.txt",
+      "GET /robots.txt again"
+    ],
+    "200\ncache-control: public, max-age=60\ncontent-type: application/octet-stream\netag: \"15c89ec4e6cc0afd927cbaba7c4abc7b0ce42af8a942fff1885a7d6ed72d7fcf\"\nx-every: 1\nx-hosted-by: void.cloud\n\nrobots": [
+      "GET signed in /robots.txt",
+      "GET signed in /assets/current"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: text/html\netag: \"ad01dd218464ea108a7ec6775cb1cbded10efd250e4af5144317469b16916ce2\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: about\n\nabout page": [
+      "GET /about",
+      "GET /about again",
+      "GET signed in /about"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\n\nthe app has nothing here": [
+      "GET /none",
+      "GET /none again",
+      "GET signed in /none"
+    ],
+    "200\ncache-control: public, max-age=31536000, immutable\ncontent-type: application/octet-stream\netag: \"f5c2837dbcd48814dffedf7b996c15c281091cd18ab3fc48535e117f5b8641b6\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\ncurrent script": [
+      "GET /assets/app-1a2b.js",
+      "GET /assets/app-1a2b.js again"
+    ],
+    "200\ncache-control: no-store\ncontent-type: application/octet-stream\netag: \"f5c2837dbcd48814dffedf7b996c15c281091cd18ab3fc48535e117f5b8641b6\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\ncurrent script": [
+      "GET signed in /assets/app-1a2b.js",
+      "GET /latest.js",
+      "GET /latest.js again",
+      "GET signed in /latest.js"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nthe app has nothing here": [
+      "GET /assets/old-9z.js",
+      "GET /assets/old-9z.js again",
+      "GET /assets/none.js",
+      "GET /assets/none.js again",
+      "GET /assets/current",
+      "GET /assets/current again"
+    ],
+    "404\ncache-control: no-store\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nthe app has nothing here": [
+      "GET signed in /assets/old-9z.js",
+      "GET signed in /assets/none.js"
+    ]
+  },
+  "an app with a Worker and rules, when the recent deployments fail": {
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: application/octet-stream\netag: \"15c89ec4e6cc0afd927cbaba7c4abc7b0ce42af8a942fff1885a7d6ed72d7fcf\"\nx-every: 1\nx-hosted-by: void.cloud\n\nrobots": [
+      "GET /robots.txt",
+      "GET /robots.txt again"
+    ],
+    "200\ncache-control: public, max-age=60\ncontent-type: application/octet-stream\netag: \"15c89ec4e6cc0afd927cbaba7c4abc7b0ce42af8a942fff1885a7d6ed72d7fcf\"\nx-every: 1\nx-hosted-by: void.cloud\n\nrobots": [
+      "GET signed in /robots.txt",
+      "GET signed in /assets/current"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: text/html\netag: \"ad01dd218464ea108a7ec6775cb1cbded10efd250e4af5144317469b16916ce2\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: about\n\nabout page": [
+      "GET /about",
+      "GET /about again",
+      "GET signed in /about"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\n\nthe app has nothing here": [
+      "GET /none",
+      "GET /none again",
+      "GET signed in /none"
+    ],
+    "200\ncache-control: public, max-age=31536000, immutable\ncontent-type: application/octet-stream\netag: \"f5c2837dbcd48814dffedf7b996c15c281091cd18ab3fc48535e117f5b8641b6\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\ncurrent script": [
+      "GET /assets/app-1a2b.js",
+      "GET /assets/app-1a2b.js again"
+    ],
+    "200\ncache-control: no-store\ncontent-type: application/octet-stream\netag: \"f5c2837dbcd48814dffedf7b996c15c281091cd18ab3fc48535e117f5b8641b6\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\ncurrent script": [
+      "GET signed in /assets/app-1a2b.js",
+      "GET /latest.js",
+      "GET /latest.js again",
+      "GET signed in /latest.js"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nthe app has nothing here": [
+      "GET /assets/old-9z.js",
+      "GET /assets/old-9z.js again",
+      "GET /assets/none.js",
+      "GET /assets/none.js again",
+      "GET /assets/current",
+      "GET /assets/current again"
+    ],
+    "404\ncache-control: no-store\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nthe app has nothing here": [
+      "GET signed in /assets/old-9z.js",
+      "GET signed in /assets/none.js"
+    ]
+  },
+  "an app with a Worker and rules, when the recent deployments hang": {
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: application/octet-stream\netag: \"15c89ec4e6cc0afd927cbaba7c4abc7b0ce42af8a942fff1885a7d6ed72d7fcf\"\nx-every: 1\nx-hosted-by: void.cloud\n\nrobots": [
+      "GET /robots.txt",
+      "GET /robots.txt again"
+    ],
+    "200\ncache-control: public, max-age=60\ncontent-type: application/octet-stream\netag: \"15c89ec4e6cc0afd927cbaba7c4abc7b0ce42af8a942fff1885a7d6ed72d7fcf\"\nx-every: 1\nx-hosted-by: void.cloud\n\nrobots": [
+      "GET signed in /robots.txt",
+      "GET signed in /assets/current"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: text/html\netag: \"ad01dd218464ea108a7ec6775cb1cbded10efd250e4af5144317469b16916ce2\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: about\n\nabout page": [
+      "GET /about",
+      "GET /about again",
+      "GET signed in /about"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\n\nthe app has nothing here": [
+      "GET /none",
+      "GET /none again",
+      "GET signed in /none"
+    ],
+    "200\ncache-control: public, max-age=31536000, immutable\ncontent-type: application/octet-stream\netag: \"f5c2837dbcd48814dffedf7b996c15c281091cd18ab3fc48535e117f5b8641b6\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\ncurrent script": [
+      "GET /assets/app-1a2b.js",
+      "GET /assets/app-1a2b.js again"
+    ],
+    "200\ncache-control: no-store\ncontent-type: application/octet-stream\netag: \"f5c2837dbcd48814dffedf7b996c15c281091cd18ab3fc48535e117f5b8641b6\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\ncurrent script": [
+      "GET signed in /assets/app-1a2b.js",
+      "GET /latest.js",
+      "GET /latest.js again",
+      "GET signed in /latest.js"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nthe app has nothing here": [
+      "GET /assets/old-9z.js",
+      "GET /assets/old-9z.js again",
+      "GET /assets/none.js",
+      "GET /assets/none.js again",
+      "GET /assets/current",
+      "GET /assets/current again"
+    ],
+    "404\ncache-control: no-store\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nthe app has nothing here": [
+      "GET signed in /assets/old-9z.js",
+      "GET signed in /assets/none.js"
+    ]
+  },
+  "an app with a Worker and rules, when the previous list fails": {
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: application/octet-stream\netag: \"15c89ec4e6cc0afd927cbaba7c4abc7b0ce42af8a942fff1885a7d6ed72d7fcf\"\nx-every: 1\nx-hosted-by: void.cloud\n\nrobots": [
+      "GET /robots.txt",
+      "GET /robots.txt again"
+    ],
+    "200\ncache-control: public, max-age=60\ncontent-type: application/octet-stream\netag: \"15c89ec4e6cc0afd927cbaba7c4abc7b0ce42af8a942fff1885a7d6ed72d7fcf\"\nx-every: 1\nx-hosted-by: void.cloud\n\nrobots": [
+      "GET signed in /robots.txt",
+      "GET signed in /assets/current"
+    ],
+    "200\ncache-control: public, max-age=0, must-revalidate\ncontent-type: text/html\netag: \"ad01dd218464ea108a7ec6775cb1cbded10efd250e4af5144317469b16916ce2\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: about\n\nabout page": [
+      "GET /about",
+      "GET /about again",
+      "GET signed in /about"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\n\nthe app has nothing here": [
+      "GET /none",
+      "GET /none again",
+      "GET signed in /none"
+    ],
+    "200\ncache-control: public, max-age=31536000, immutable\ncontent-type: application/octet-stream\netag: \"f5c2837dbcd48814dffedf7b996c15c281091cd18ab3fc48535e117f5b8641b6\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\ncurrent script": [
+      "GET /assets/app-1a2b.js",
+      "GET /assets/app-1a2b.js again"
+    ],
+    "200\ncache-control: no-store\ncontent-type: application/octet-stream\netag: \"f5c2837dbcd48814dffedf7b996c15c281091cd18ab3fc48535e117f5b8641b6\"\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\ncurrent script": [
+      "GET signed in /assets/app-1a2b.js",
+      "GET /latest.js",
+      "GET /latest.js again",
+      "GET signed in /latest.js"
+    ],
+    "404\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nthe app has nothing here": [
+      "GET /assets/old-9z.js",
+      "GET /assets/old-9z.js again",
+      "GET /assets/none.js",
+      "GET /assets/none.js again",
+      "GET /assets/current",
+      "GET /assets/current again"
+    ],
+    "404\ncache-control: no-store\ncontent-type: text/plain;charset=UTF-8\nx-every: 1\nx-hosted-by: void.cloud\nx-rule: assets\n\nthe app has nothing here": [
+      "GET signed in /assets/old-9z.js",
+      "GET signed in /assets/none.js"
+    ]
+  }
+}

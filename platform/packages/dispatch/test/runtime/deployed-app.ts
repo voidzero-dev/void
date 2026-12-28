@@ -106,14 +106,19 @@ export async function deployEarlierApp(root: string): Promise<EarlierDeployment>
 
 /**
  * Deploys the app in `root` and serves it. `skipBuild` deploys the output of an earlier build, and
- * `replaces` is the deployment before it.
+ * `replaces` is the deployment before it. `isOlderPlatform` leaves out what the API of a platform
+ * without `filesFirst` drops, and dispatch then runs the code that such a platform has.
  */
 export async function startDeployedApp(
   root: string,
-  { replaces, ...options }: { skipBuild?: boolean; replaces?: EarlierDeployment } = {},
+  {
+    isOlderPlatform = false,
+    replaces,
+    skipBuild,
+  }: { isOlderPlatform?: boolean; replaces?: EarlierDeployment; skipBuild?: boolean } = {},
 ): Promise<DeployedApp> {
-  const sent = await deployToFakePlatform(root, { filesFirst: true, ...options });
-  const { manifest } = sent;
+  const sent = await deployToFakePlatform(root, { filesFirst: !isOlderPlatform, skipBuild });
+  const manifest = { ...sent.manifest, ...(isOlderPlatform && { filesFirst: undefined }) };
   const workerDir = join(root, 'dist/ssr');
   // Cloudflare's asset layer has what the CLI uploads, which isn't everything in the output.
   const clientDir = join(root, 'dist/uploaded');
@@ -195,7 +200,7 @@ export async function startDeployedApp(
   const index = buildDeploymentAssetIndex(
     assets,
     locations,
-    resolveAssetFilePolicies(assets, manifest),
+    isOlderPlatform ? undefined : resolveAssetFilePolicies(assets, manifest),
   );
   const script = new TextEncoder().encode('earlier script');
   const earlierFiles = replaces?.files ?? new Map([[EARLIER_SCRIPT, script]]);

@@ -3,17 +3,22 @@
  * versions of a real Pages app, each deployed by the built CLI and served behind Cloudflare's asset
  * layer with the rules that deploy sent, and the real dispatch Worker in front.
  */
-import { createHash } from 'node:crypto';
 import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import type { DeployManifest } from '@void/deploy-core';
 import { recentAssetDeploymentsKey } from '@voidcloud/api/routing-records';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vite-plus/test';
 import { deployToFakePlatform } from '../../../../../packages/void/test/helpers/deploy-to-fake-platform.ts';
+import type { SentDeployment } from '../../../../../packages/void/test/helpers/deploy-to-fake-platform.ts';
 import { createIsolatedPlayground } from '../../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground } from '../../../../../test/integration-helpers.ts';
+import {
+  assetIndexKvEntries,
+  buildDeploymentAssetIndex,
+} from '../../../api/src/asset-segments/deployment-index.ts';
+import { resolveAssetFilePolicies } from '../../../api/src/asset-segments/file-policies.ts';
+import { buildRoutingJson } from '../../../api/src/routing.ts';
 import { bundleDispatch, listFiles } from './deployed-app.ts';
 
 const workspaceRoot = fileURLToPath(new URL('../../../../../', import.meta.url).href);
@@ -39,6 +44,8 @@ type MiniflareModule = {
   convertV4MiniflareOptions(options: Record<string, unknown>): Record<string, unknown>;
 };
 type Version = 'v1' | 'v2';
+/** Whether the platform has `filesFirst`. The CLI sends an older one another manifest. */
+type PlatformAge = 'current' | 'older';
 type WorkerFile = { type: string; path: string; contents: string };
 type BuiltApp = {
   clientDir: string;
@@ -46,7 +53,7 @@ type BuiltApp = {
   files: Map<string, Uint8Array>;
   modulesRoot: string;
   modules: Array<WorkerFile>;
-  manifest: DeployManifest;
+  sent: Record<PlatformAge, SentDeployment>;
 };
 
 /** Counts the requests that reach the app's own Worker, and answers how many did. */
@@ -79,6 +86,8 @@ const RULE_CASES: Array<{
   type: string;
   fingerprinted: string;
   publicFile: string;
+  /** What both get on a platform without `filesFirst`, where it differs. */
+  older?: string;
 }> = [
   { rule: 'no rule', type: 'png', fingerprinted: IMMUTABLE, publicFile: REVALIDATE },
   {
@@ -117,19 +126,21 @@ const RULE_CASES: Array<{
     fingerprinted: NO_CACHE,
     publicFile: NO_CACHE,
   },
-  // An older platform reads `:name` as text, and compares a rule with the encoded path.
+  // Only a platform with `filesFirst` reads `:name` as one segment, and a rule without its encoding.
   {
     rule: 'a different rule and a later default for a :name',
     type: 'ttf',
-    fingerprinted: NO_CACHE,
-    publicFile: NO_CACHE,
+    fingerprinted: IMMUTABLE,
+    publicFile: IMMUTABLE,
+    older: NO_CACHE,
   },
   {
     rule: 'a different rule and a later default for a name with a space',
     name: 'my case',
     type: 'apng',
-    fingerprinted: NO_CACHE,
-    publicFile: NO_CACHE,
+    fingerprinted: IMMUTABLE,
+    publicFile: IMMUTABLE,
+    older: NO_CACHE,
   },
 ];
 const HEADER_RULES = `{
@@ -165,8 +176,10 @@ let platform: LocalPlatform;
 const built = {} as Record<Version, BuiltApp>;
 
 async function buildVersion(version: Version): Promise<BuiltApp> {
-  // As an older platform and the deployments on it: no headers per file, and the app sees every path.
-  const { manifest } = await deployToFakePlatform(playground.root, { filesFirst: false });
+  const sent = {
+    current: await deployToFakePlatform(playground.root, { filesFirst: true }),
+    older: await deployToFakePlatform(playground.root, { filesFirst: false, skipBuild: true }),
+  };
   const dist = join(playground.root, 'deployed', version);
   await cp(join(playground.root, 'dist'), dist, { recursive: true });
   const clientDir = join(dist, 'client');
@@ -195,12 +208,12 @@ async function buildVersion(version: Version): Promise<BuiltApp> {
       { type: 'ESModule', path: join(modulesRoot, 'counted.js'), contents: COUNTED_ENTRY },
       ...modules,
     ],
-    manifest,
+    sent,
   };
 }
 
 /** Both versions deployed and nothing cached yet; v1 is live. */
-async function startPlatform(): Promise<void> {
+async function startPlatform(age: PlatformAge): Promise<void> {
   platform = new miniflare.Miniflare(
     miniflare.convertV4MiniflareOptions({
       workers: [
@@ -213,19 +226,21 @@ async function startPlatform(): Promise<void> {
           r2Buckets: ['STATIC_ASSETS_R2'],
           serviceBindings: { v1: 'v1', v2: 'v2' },
         },
-        ...Object.entries(built).map(([name, app]) => ({
+        ...Object.entries(built).map(([name, { sent, ...app }]) => ({
           name,
           modulesRoot: app.modulesRoot,
           modules: app.modules,
-          compatibilityDate: app.manifest.compatibilityDate,
-          compatibilityFlags: app.manifest.compatibilityFlags,
+          compatibilityDate: sent[age].manifest.compatibilityDate,
+          compatibilityFlags: sent[age].manifest.compatibilityFlags,
           bindings: { __PROJECT_ID: PROJECT, __VOID_ACCESS_IDENTITY: '2' },
           assets: {
             directory: app.clientDir,
             binding: 'ASSETS',
-            run_worker_first: app.manifest.assetConfig?.run_worker_first,
+            run_worker_first: sent[age].manifest.assetConfig?.run_worker_first,
             routerConfig: { has_user_worker: true },
-            assetConfig: { not_found_handling: app.manifest.assetConfig?.not_found_handling },
+            assetConfig: {
+              not_found_handling: sent[age].manifest.assetConfig?.not_found_handling,
+            },
           },
         })),
       ],
@@ -236,38 +251,54 @@ async function startPlatform(): Promise<void> {
     platform.getKVNamespace('ROUTING', 'dispatch'),
     platform.getR2Bucket('STATIC_ASSETS_R2', 'dispatch'),
   ]);
-  for (const [version, { files }] of Object.entries(built)) {
-    const manifest: Record<string, string> = {};
-    await Promise.all(
-      Array.from(files, async ([path, bytes]) => {
-        const hash = createHash('sha256').update(bytes).digest('hex');
-        manifest[path] = '!' + hash;
-        await bucket.put(`assets/${PROJECT}/${hash}`, bytes);
-      }),
+  for (const [version, { files, sent }] of Object.entries(built)) {
+    const { assetManifest, manifest } = sent[age];
+    const assets = Object.fromEntries(
+      Object.entries(assetManifest).map(([path, { blake3, ...rest }]) => [
+        path,
+        { hash: blake3, ...rest },
+      ]),
     );
-    await routing.put(`manifest:${version}`, JSON.stringify(manifest));
+    const locations = new Map(
+      Object.values(assets).map(({ hash, size }) => [
+        hash,
+        { key: `assets/${PROJECT}/${hash}`, offset: 0, size },
+      ]),
+    );
+    const index = buildDeploymentAssetIndex(
+      assets,
+      locations,
+      age === 'current' ? resolveAssetFilePolicies(assets, manifest) : undefined,
+    );
+    await Promise.all([
+      ...Object.entries(assets).map(async ([path, { hash }]) =>
+        bucket.put(`assets/${PROJECT}/${hash}`, files.get(path)!),
+      ),
+      ...assetIndexKvEntries(version, index).map(async ([key, value]) => routing.put(key, value)),
+    ]);
   }
   await bucket.put(
     recentAssetDeploymentsKey(PROJECT),
     JSON.stringify({ deployments: ['v2', 'v1'] }),
   );
-  await makeLive('v1');
+  await makeLive('v1', age);
 }
 
-async function makeLive(version: Version): Promise<void> {
+async function makeLive(version: Version, age: PlatformAge = 'current'): Promise<void> {
   const routing = await platform.getKVNamespace('ROUTING', 'dispatch');
+  const { manifest } = built[version].sent[age];
   await routing.put(
     SLUG,
-    JSON.stringify({
-      type: 'void',
-      ssr: built[version].manifest.ssr,
-      workerName: version,
-      version,
+    buildRoutingJson({
       projectId: PROJECT,
-      hashedAssetsPrefix: built[version].manifest.hashedAssetsPrefix,
+      userId: 'user_1',
+      deploymentId: version,
+      // The CLI always sends it, and an older platform doesn't put it in the record.
+      manifest: { ...manifest, filesFirst: age === 'current' ? manifest.filesFirst : undefined },
+      workerName: version,
+      dispatchLimits: null,
       assetManifestId: version,
-      headerRules: built[version].manifest.headerRules,
-      assetConfig: built[version].manifest.assetConfig,
+      assetConfig: manifest.assetConfig,
     }),
   );
 }
@@ -354,14 +385,13 @@ afterAll(async () => {
   await playground?.cleanup();
 });
 
-beforeEach(startPlatform, 60_000);
 afterEach(async () => {
   await platform?.dispose();
 });
 
 /** Asks for every script only `version` has at once, at a location with nothing cached. */
 async function expectAllScripts(version: Version, headers: Record<string, string>): Promise<void> {
-  await control('/delay?ms=600');
+  await control('/delay?ms=400');
   const scripts = scriptsOnlyIn(version);
   expect(scripts.length).toBeGreaterThanOrEqual(50);
   const answers = await Promise.all(scripts.map((path) => visit(path, headers)));
@@ -371,7 +401,38 @@ async function expectAllScripts(version: Version, headers: Record<string, string
   }
 }
 
+/** What a visitor gets for a path, without the other headers. */
+async function readFileAt(path: string) {
+  const { status, headers, body } = await visit(encodeURI(path));
+  return { status, cacheControl: headers.get('Cache-Control'), body };
+}
+
+const findBuiltFile = ({
+  name = 'case',
+  type,
+}: Pick<(typeof RULE_CASES)[number], 'name' | 'type'>) =>
+  [...built.v1.files.keys()].find(
+    (path) => path.startsWith(`/assets/${name}-`) && path.endsWith(`.${type}`),
+  )!;
+
+describe('files on a platform without `filesFirst`', () => {
+  beforeEach(async () => startPlatform('older'), 60_000);
+
+  it.each(RULE_CASES)('have the policy of their kind, with $rule', async (rule) => {
+    const { name = 'case', type, older, fingerprinted, publicFile } = rule;
+    const file = { status: 200, body: `${type} one` };
+    expect(await readFileAt(findBuiltFile(rule))).toEqual({
+      ...file,
+      cacheControl: older ?? fingerprinted,
+    });
+    const other = await readFileAt(`/files/${name}.${type}`);
+    expect(other).toEqual({ ...file, cacheControl: older ?? publicFile });
+  });
+});
+
 describe('built files across a cutover', () => {
+  beforeEach(async () => startPlatform('current'), 60_000);
+
   it.each([
     ['a visitor', {}],
     ['someone signed in', { Cookie: 'session=1' }],
@@ -407,7 +468,7 @@ describe('built files across a cutover', () => {
   it.each([
     ['a visitor', {}],
     ['someone signed in', { Cookie: 'session=1' }],
-  ])('looks a replaced file up once, and asks the app each time, for %s', async (_who, headers) => {
+  ])('looks a replaced file up once, without the app, for %s', async (_who, headers) => {
     await makeLive('v2');
     const [script] = scriptsOnlyIn('v1');
     await takeWorkerRuns();
@@ -416,32 +477,28 @@ describe('built files across a cutover', () => {
     for (let i = 0; i < 3; i++) {
       const response = await visit(script, headers);
       expect(response.status).toBe(200);
-      expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+      expect(response.headers.get('Cache-Control')).toBe(IMMUTABLE);
       storageReads.push(await control('/reads'));
     }
     expect(storageReads[0]).toBeGreaterThan(0);
     expect(storageReads.slice(1)).toEqual([0, 0]);
-    expect(await takeWorkerRuns()).toBe(3);
+    expect(await takeWorkerRuns()).toBe(0);
   });
 
   it.each(RULE_CASES)(
     'keeps the policy of every kind of file, and finds a replaced one, with $rule',
-    async ({ name = 'case', type, fingerprinted, publicFile }) => {
-      const ask = async (path: string) => {
-        const { status, headers, body } = await visit(encodeURI(path));
-        return { status, cacheControl: headers.get('Cache-Control'), body };
-      };
-      const current = [...built.v1.files.keys()].find(
-        (path) => path.startsWith(`/assets/${name}-`) && path.endsWith(`.${type}`),
-      )!;
+    async (rule) => {
+      const { name = 'case', type, fingerprinted, publicFile } = rule;
+      const current = findBuiltFile(rule);
       const file = { status: 200, body: `${type} one` };
-      expect(await ask(current)).toEqual({ ...file, cacheControl: fingerprinted });
-      expect(await ask(`/files/${name}.${type}`)).toEqual({ ...file, cacheControl: publicFile });
+      expect(await readFileAt(current)).toEqual({ ...file, cacheControl: fingerprinted });
+      const other = await readFileAt(`/files/${name}.${type}`);
+      expect(other).toEqual({ ...file, cacheControl: publicFile });
 
       await makeLive('v2');
       const missing = { status: 404, cacheControl: 'no-store' };
-      expect(await ask(current)).toMatchObject({ ...file, cacheControl: 'private, no-store' });
-      expect(await ask(`/assets/gone-abcdefgh.${type}`)).toMatchObject(missing);
+      expect(await readFileAt(current)).toEqual({ ...file, cacheControl: fingerprinted });
+      expect(await readFileAt(`/assets/gone-abcdefgh.${type}`)).toMatchObject(missing);
     },
   );
 });

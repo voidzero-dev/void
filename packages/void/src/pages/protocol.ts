@@ -46,6 +46,7 @@ import {
   hasDocumentProps,
   isPageDataRequest,
   resolvesDeferredInline,
+  varyOn,
   withLoaderRequestKind,
 } from './request-kind.ts';
 import { escapeScriptJson } from './script-json.ts';
@@ -236,10 +237,8 @@ function appendVary(headers: Headers, name: string): void {
 }
 
 function varyPagesResponse(c: CloudContext): void {
-  const headers = new Headers(c.res.headers);
-  appendVary(headers, 'X-VoidPages');
-  appendVary(headers, 'X-VoidPages-Version');
-  c.header('Vary', headers.get('Vary') ?? undefined);
+  varyOn(c, 'X-VoidPages');
+  varyOn(c, 'X-VoidPages-Version');
 }
 
 function escapeHtmlAttr(value: string): string {

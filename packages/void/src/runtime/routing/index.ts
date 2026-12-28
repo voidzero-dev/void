@@ -27,7 +27,7 @@ import {
   searchWithoutActionKey,
   searchWithoutPreservedQuery,
 } from '../../pages/action-key.ts';
-import { replaceContextMethod } from '../../pages/context-method.ts';
+import { replaceContextMethod, watchResponse } from '../../pages/context-method.ts';
 import { logPageError } from '../../pages/page-error-log.ts';
 import { pagesRedirectResponse } from '../../pages/redirect.ts';
 import { installRequestKindDefaults } from '../../pages/request-kind.ts';
@@ -37,10 +37,14 @@ import {
   requestSessionCookies,
   withSessionCookie,
 } from '../auth/response.ts';
-import { runStorableHandler } from '../handler/composition.ts';
+import {
+  executeDefinedHandler,
+  getHandlerComposition,
+  runStorableHandler,
+} from '../handler/composition.ts';
+import type { HandlerLeaf } from '../handler/composition.ts';
 import { VoidAssetRewriteError } from '../handler/index.ts';
 import type { CloudContext } from '../handler/index.ts';
-import { convertReturnValue } from '../handler/response.ts';
 import { getRequestScope, openRequest } from '../request-scope.ts';
 import { ASSET_EXTENSIONS } from './assets.ts';
 import { markRouteResponse, markRuleCachePolicy } from './cache-policy-source.ts';
@@ -50,9 +54,11 @@ import { stripSegmentParams } from './segment-params.ts';
 import type { SegmentParams } from './segment-params.ts';
 import {
   dropReplacedFileHeaders,
+  headerRulePath,
   isUnchangedStaticAsset,
   keepRewrittenAsset,
-  markStaticAsset,
+  keepServedFile,
+  updateStaticAsset,
 } from './static-asset-marker.ts';
 import {
   enterVoidRuntime,
@@ -71,7 +77,7 @@ import type { AppCallEntry, DevAppCallEntry } from '../app-call/entry.ts';
 import { isRoutingRuleExempt } from './rule-exemption.ts';
 export { createErrorRenderer } from './errors.ts';
 import { sendRoutedFile, takeRoutedFile } from './files.ts';
-import { keepPageStore } from './page-store.ts';
+import { keepPageStore, keepRenderedPage } from './page-store.ts';
 export { createAppFiles, createFileServer } from './files.ts';
 
 /**
@@ -95,7 +101,7 @@ export async function serveNodeRequest(
   appCalls?: AppCallEntry,
   devAppCall?: DevAppCallEntry,
 ): Promise<Response> {
-  const entered = appCalls?.enter(request, env, devAppCall);
+  const entered = appCalls?.enter(request, env, devAppCall, !!devAuth);
   if (entered instanceof Response) {
     return entered;
   }
@@ -109,7 +115,14 @@ export async function serveNodeRequest(
     if (appCall) {
       appCalls?.record(appCall);
     }
-    const stripped = stripUntrustedVoidResponseHeaders(await app.fetch(entry.request, env), env);
+    const response = await app.fetch(entry.request, env);
+    // The server asks about its own request, and the app may have had a copy.
+    keepServedFile(entry.request, request);
+    const missing = unanswered.get(entry.request);
+    if (missing) {
+      unanswered.set(request, missing);
+    }
+    const stripped = stripUntrustedVoidResponseHeaders(response, env);
     return appCalls?.answer(appCall, stripped, request) ?? stripped;
   });
 }
@@ -157,6 +170,8 @@ export type RoutingRuntime = {
   preserveNotFound: (response: Response) => Response;
   /** Whether a route, loader or middleware called `c.notFound()` for this request. */
   isHandlerNotFound: (context: Context) => boolean;
+  /** Says that no fallback rule answers this request, on a platform either. */
+  refuseFallback: (context: Context) => void;
   /** Whether a routing rule sends the HTML file at this path under its own name. */
   sendsNamedFile: (context: Context) => boolean;
   requestMiddleware: MiddlewareHandler;
@@ -203,6 +218,8 @@ export function createRoutingRuntime(
     dev?: boolean;
     nodeTarget?: boolean;
     managedDispatch?: boolean;
+    /** The fallback rules that a platform applies, for `leavesToFallback`. */
+    platformFallbackRules?: Array<RoutingRule>;
     blockedAssetExtensions?: Array<string>;
     middlewareDiagnostic?: string;
     /** Fixed text around params in segments such as `~[username]`, by Hono path. */
@@ -218,7 +235,8 @@ export function createRoutingRuntime(
   // past it, such as notFound, leaves the context out.
   const headerApplied = new WeakSet<Context>();
   const explicitNotFound = new WeakSet<Context>();
-  // Requests a handler answered with `c.notFound()`. Fallback rules leave that 404 alone.
+  // Requests a handler answered with `c.notFound()`, and an app with pages to a path below `/api` or
+  // another method. Fallback rules leave those 404s alone.
   const handlerNotFound = new WeakSet<Request>();
   const namedFileRequests = new WeakSet<Request>();
   let middlewareDiagnostic = options.middlewareDiagnostic;
@@ -315,40 +333,30 @@ export function createRoutingRuntime(
     }
     tracksResponseCopies.add(c);
     // Carry provenance through Hono assignment and header edits.
-    const descriptor = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(c), 'res');
-    if (descriptor?.get && descriptor.set) {
-      // oxlint-disable-next-line typescript/unbound-method -- Call the original on the Hono context.
-      const set = descriptor.set;
-      Object.defineProperty(c, 'res', {
-        ...descriptor,
-        set(response: Response | undefined) {
-          const before = c.finalized ? c.res : undefined;
-          set.call(c, response);
-          if (!response) {
-            return;
-          }
-          const fromError = c.error && guardErrors.get(c) === c.error;
-          if (fromError) {
-            guardErrors.delete(c);
-          }
-          const origin = fromError && response.status === 404 ? 'guard' : originOf(c, response);
-          if (origin) {
-            markOrigin(c, c.res, origin);
-          } else if (
-            c.req.method === 'HEAD' &&
-            response.status === 404 &&
-            !response.body &&
-            before?.body &&
-            originOf(c, before) === 'guard' &&
-            !before.headers.has('Content-Encoding')
-          ) {
-            // Hono compress() assigns a bodyless copy, then sets Content-Encoding on it.
-            // An independent replacement with the same original headers stays unmarked.
-            compressedHeadCandidates.add(c.res);
-          }
-        },
-      });
-    }
+    watchResponse(c, (response, before) => {
+      if (!response) {
+        return;
+      }
+      const fromError = c.error && guardErrors.get(c) === c.error;
+      if (fromError) {
+        guardErrors.delete(c);
+      }
+      const origin = fromError && response.status === 404 ? 'guard' : originOf(c, response);
+      if (origin) {
+        markOrigin(c, c.res, origin);
+      } else if (
+        c.req.method === 'HEAD' &&
+        response.status === 404 &&
+        !response.body &&
+        before?.body &&
+        originOf(c, before) === 'guard' &&
+        !before.headers.has('Content-Encoding')
+      ) {
+        // Hono compress() assigns a bodyless copy, then sets Content-Encoding on it.
+        // An independent replacement with the same original headers stays unmarked.
+        compressedHeadCandidates.add(c.res);
+      }
+    });
     const header = c.header.bind(c);
     replaceContextMethod(c, 'header', (...args) => {
       const before = c.finalized ? c.res : undefined;
@@ -394,7 +402,8 @@ export function createRoutingRuntime(
         : app.fetch(request, c.env, c.executionCtx)),
       trace,
     );
-    keepRewrittenAsset(c, request);
+    keepRewrittenAsset(c, request, response);
+    keepRenderedPage(c, request, response);
     if (authDependentRequests.has(request)) {
       // The enclosing response may depend on auth even if middleware clones or replaces it.
       authDependentRequests.add(c.req.raw);
@@ -444,6 +453,19 @@ export function createRoutingRuntime(
     }
     return undefined;
   };
+  /**
+   * Whether a platform has a fallback rule for a path that this app has nothing at. An older one applies
+   * it only to a 404, so the app doesn't send its shell or `404.html` there.
+   */
+  const leavesToFallback = (c: RoutingContext): boolean => {
+    const { method, path } = c.req;
+    if ((method !== 'GET' && method !== 'HEAD') || isApiPath(path) || c.isRewritten()) {
+      return false;
+    }
+    const match = matchRule(options.platformFallbackRules ?? [], new URL(c.req.url), false);
+    // A rule that leads to the shell gets it from the app.
+    return match !== undefined && match.rule.destination !== '/index.html';
+  };
   const applyRules = async (
     c: Context,
     rules: Array<RoutingRule>,
@@ -489,11 +511,13 @@ export function createRoutingRuntime(
   };
   const contextMiddleware: MiddlewareHandler = async (context, next) => {
     const c = context as RoutingContext;
+    // Middleware can replace `c.req.raw`. The server and a rewrite ask about this one.
+    const received = c.req.raw;
     if (options.segmentParams) {
       stripSegmentParams(c, options.segmentParams);
     }
-    directoryDenials.delete(c.req.raw);
-    unanswered.delete(c.req.raw);
+    directoryDenials.delete(received);
+    unanswered.delete(received);
     const notFound = c.notFound.bind(c);
     // Hono calls its fallback directly when the router runs out of handlers.
     replaceContextMethod(c, 'notFound', () => {
@@ -575,11 +599,12 @@ export function createRoutingRuntime(
       if (isMissingFile || isMissingPath) {
         // A deploy can add what is missing, so no rule may make this last.
         replaceCachePolicy(c.res.headers, 'no-store');
-        // Hono's final HEAD copy keeps this request object.
-        unanswered.set(c.req.raw, isMissingFile ? 'file' : 'path');
+        if (!(origin === 'miss' && leavesToFallback(c))) {
+          unanswered.set(received, isMissingFile ? 'file' : 'path');
+        }
       }
       if (origin === 'guard') {
-        directoryDenials.add(c.req.raw);
+        directoryDenials.add(received);
       }
       if (options.managedDispatch) {
         // A platform's fallback rules answer for a path that nothing has, as the app's do elsewhere. It
@@ -588,8 +613,10 @@ export function createRoutingRuntime(
         const isRead = method === 'GET' || method === 'HEAD';
         const isFileRequest = isRead && /\/[^/]+\.[^/]+$/.test(path);
         const mayBeFile = (origin === 'missing-file' || origin === 'miss') && !c.isRewritten();
-        if (isMissingPath && isRead && !isApiPath(path)) {
-          c.res.headers.set('X-Void-No-Match', '1');
+        const isPageRequest = isRead && !isApiPath(path);
+        if (isMissingPath && !handlerNotFound.has(c.req.raw)) {
+          // An older platform applies them to nothing else. Its rule for an SPA's shell has every path.
+          c.res.headers.set('X-Void-No-Match', isPageRequest ? '1' : 'other');
         }
         if (isFileRequest && mayBeFile) {
           c.res.headers.set('X-Void-Asset-Miss', '1');
@@ -631,6 +658,9 @@ export function createRoutingRuntime(
       return response;
     },
     isHandlerNotFound: (c) => handlerNotFound.has(c.req.raw),
+    refuseFallback: (c) => {
+      handlerNotFound.add(c.req.raw);
+    },
     sendsNamedFile: (c) => namedFileRequests.has(c.req.raw),
     onError: (handler) => {
       onError = handler;
@@ -791,7 +821,7 @@ export function createRoutingRuntime(
       if (fallbackServed.has(c.req.raw)) {
         return;
       }
-      const last = resolveHeaderRules(rules, new URL(c.req.url).pathname);
+      const last = resolveHeaderRules(rules, headerRulePath(c));
       if (last.size === 0) {
         return;
       }
@@ -819,7 +849,7 @@ export function createRoutingRuntime(
       if (asset) {
         // A configured Cache-Control is the file's policy from here on, so auth
         // still treats the response as a static file and only makes it private.
-        markStaticAsset(c, c.res);
+        updateStaticAsset(c);
       }
     },
     applyFallback: (c, rules) =>
@@ -905,8 +935,58 @@ function keepActionQuery(from: Request, to: Request, destinationSearch: string):
   }
 }
 
+/**
+ * Answers a route with a returned value, and the status and headers on `c` as `c.json()` does.
+ * Not async, because middleware that doesn't await `next()` would then find no response yet.
+ */
+function routeResponse(c: Context, value: unknown): Response {
+  if (value instanceof Response) {
+    return value;
+  }
+  if (value === null || value === undefined) {
+    const empty = c.newResponse(null, 204);
+    empty.headers.delete('Content-Type');
+    return empty;
+  }
+  const answer = (body: string, contentType: string) =>
+    c.newResponse(body, { headers: { 'Content-Type': contentType } });
+  if (typeof value === 'string') {
+    return answer(value, 'text/html; charset=utf-8');
+  }
+  const json = JSON.stringify(value);
+  if (json === undefined) {
+    // Hono 4's c.json() would answer with an empty body.
+    throw new TypeError('Value is not JSON serializable');
+  }
+  return answer(json, 'application/json');
+}
+
+/**
+ * Calls a route's handler. A handler with middleware or a validator converts its value without
+ * `c`, so its parts run here, one level at a time. A wrapper around one, such as a Proxy, is called.
+ */
+function callRouteHandler(
+  c: CloudContext,
+  handler: HandlerLeaf,
+  call: HandlerLeaf = (context) => handler(context),
+  // oxlint-disable-next-line quality/no-unknown-returns -- App handlers can return arbitrary values for routeResponse to normalize.
+): unknown {
+  const composition = getHandlerComposition(handler);
+  const own = composition?.own;
+  if (!own || own.handler !== handler) {
+    return call(c);
+  }
+  // Middleware that doesn't await `next()` answers only if the handler is done by then, so each
+  // case waits as often as calling the handler does.
+  const answer = async () => routeResponse(c, await callRouteHandler(c, own.leaf));
+  if (own.middlewares.length > 0) {
+    return (async () => executeDefinedHandler(c, composition, own.middlewares, own.leaf, answer))();
+  }
+  return getHandlerComposition(own.leaf) ? callRouteHandler(c, own.leaf) : answer();
+}
+
 export function createHttpRouteHandler(
-  // oxlint-disable-next-line quality/no-unknown-returns -- App handlers can return arbitrary values for convertReturnValue to normalize.
+  // oxlint-disable-next-line quality/no-unknown-returns -- App handlers can return arbitrary values for routeResponse to normalize.
   load: () => Promise<Record<string, (c: CloudContext) => unknown>>,
   method: string,
 ): (c: Context) => Promise<Response> {
@@ -915,13 +995,18 @@ export function createHttpRouteHandler(
     // handler's response, so it isn't the handler's own. Reading `c.res` here
     // would create Hono's response early and let middleware headers win.
     const inherited = c.newResponse(null).headers.has('cache-control');
-    const handler = (await load())[method];
+    const routes = await load();
+    const handler = routes[method];
     const sendFile = takeRoutedFile(c);
     if (sendFile) {
       return sendRoutedFile(c, handler, sendFile);
     }
     const response = await runStorableHandler(c as CloudContext, handler, async () =>
-      convertReturnValue(await handler(c as CloudContext)),
+      routeResponse(
+        c,
+        // Called on the module to keep `this`. A handler's own `call` property rules out `.call()`.
+        await callRouteHandler(c as CloudContext, handler, (context) => routes[method](context)),
+      ),
     );
     return markRouteResponse(c, response, inherited);
   });

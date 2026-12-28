@@ -94,13 +94,15 @@ Void doesn't store a page if:
 
 In a cached page, use `c.header()`, and not `c.res.headers` or the last argument of `c.html(body, 200, headers)`. Void can miss such a change if middleware sets the header to another value for other visitors, or only for some.
 
+A status that middleware sets with `c.status()` before `next()` isn't used for a cached page. The page keeps the status that it was stored with.
+
 A page whose content depends on the visitor shouldn't be cached at all, so set its TTL to `0`.
 
-On a Void platform, a page that no middleware covers is sent without starting your app. One that middleware covers starts it. To keep pages fast, export [`paths`](../server-routing.md#global-middleware) from each middleware file and leave out what it doesn't need. `void deploy` prints how many cached pages and built files your middleware covers.
+On a Void platform, a cached page is sent without starting your app if no middleware covers it. If middleware covers the page, your app starts for every visitor. To keep pages fast, export [`paths`](../server-routing.md#global-middleware) from each middleware file and leave out what it doesn't need. `void deploy` prints how many cached pages and built files your middleware covers.
 
 A Void platform that hasn't been upgraded still sends cached pages without running middleware. `void deploy` warns about it. Ask its administrator to run `void platform upgrade`, or set `revalidate = 0` on pages that need a check.
 
-If middleware replaces the page's body, a Void platform can't store the page, and it renders each time. A direct Cloudflare deployment stores it before middleware changes it. On a platform, a page behind a [fallback rule](./rewrites.md#fallbacks) isn't cached if middleware covers the requested path or the destination.
+If middleware replaces the page's body, a Void platform can't store the page, and it renders each time. Middleware that only reads the body, as in `await c.res.clone().text()`, doesn't prevent that. A direct Cloudflare deployment stores the page before middleware changes it. On a platform, a page behind a [fallback rule](./rewrites.md#fallbacks) isn't cached if middleware covers the requested path or the destination.
 
 ## Per-response TTL override
 
