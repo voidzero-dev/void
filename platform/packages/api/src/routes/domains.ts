@@ -20,6 +20,7 @@ import {
   deleteDomain,
   getProject,
   mayServeSubdomains,
+  routedDeploymentManifest,
   shownDomain,
 } from '../db.ts';
 import type { Db } from '../db.ts';
@@ -164,15 +165,20 @@ async function reachedProtectedDomainLimit(
 const app = new Hono<ApiEnv>()
   // List domains for a project. A project domain works without custom domains on the platform.
   .get('/:id/domains', projectAccess('read'), async (context) => {
-    const projectId = context.get('projectAccess').project.id;
-    const domains = await getDomainsByProjectId(context.get('db'), projectId);
-    if (
-      !getPlatformCapabilities(context.env).customDomains &&
-      !domains.some((domain) => domain.zone_setup)
-    ) {
-      return capabilityUnavailable(context, 'customDomains');
+    const { project } = context.get('projectAccess');
+    const db = context.get('db');
+    const domains = await getDomainsByProjectId(db, project.id);
+    if (!domains.some((domain) => domain.zone_setup)) {
+      return getPlatformCapabilities(context.env).customDomains
+        ? context.json(domains.map(shownDomain))
+        : capabilityUnavailable(context, 'customDomains');
     }
-    return context.json(domains.map(shownDomain));
+    const subdomains = (await routedDeploymentManifest(db, project))?.subdomains === true;
+    return context.json(
+      domains.map((domain) =>
+        domain.zone_setup ? { ...shownDomain(domain), subdomains } : shownDomain(domain),
+      ),
+    );
   })
 
   .use('/:id/domains/*', capabilityMiddleware('customDomains'))
