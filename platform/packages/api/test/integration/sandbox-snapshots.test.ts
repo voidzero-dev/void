@@ -1091,6 +1091,11 @@ describe('Sandbox snapshots built on others', () => {
       .set({ created_at: sql`now() - interval '10 days'` })
       .where(eq(sandboxSnapshots.snapshot_id, 'old'));
     await deleteSandboxSnapshot(env.db, env, identity, 'young');
+    // PGlite can give both requests the same millisecond. Make their order explicit.
+    await env.db
+      .update(sandboxSnapshots)
+      .set({ delete_after: sql`${sandboxSnapshots.delete_after} - interval '1 minute'` })
+      .where(eq(sandboxSnapshots.snapshot_id, 'young'));
     await deleteSandboxSnapshot(env.db, env, identity, 'old');
     for (const reservation of waits) {
       await commitSandboxSnapshot(env.db, env, identity, reservation, null, 0);
