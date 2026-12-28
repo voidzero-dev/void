@@ -805,6 +805,12 @@ export async function runInstalledPlatformCommand(
       command: platformLifecycleResumeCommand({ ...args, yes: false }, manifest.id),
     });
     markPhase('outside changes');
+    // A company's own Access application can protect the API and the proxy. The health checks need
+    // the saved sign-ins after traffic pauses, so read or renew them first.
+    if (!plan.deployment.authentication.accessProtection) {
+      ensurePlatformAccessToken(plan.apiUrl);
+      ensurePlatformAccessToken(plan.proxyUrl);
+    }
     progress = createPlatformProgress();
     progress.start(
       args.subcommand === 'upgrade'

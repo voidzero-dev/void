@@ -27,6 +27,10 @@ type PatchSettings =
 
 const state = vi.hoisted(() => ({
   cfRunner: vi.fn(),
+  cloudflared: vi.fn(),
+  /** Saved Cloudflare Access sign-ins, by keychain account. */
+  accessSignIns: new Map<string, string>(),
+  platformDomain: 'example.com',
   createSecrets:
     vi.fn<(input: Parameters<CreateSecrets>[0]) => Partial<ReturnType<CreateSecrets>>>(),
   getWorkerLastDeployedFrom: vi.fn(),
@@ -66,6 +70,16 @@ const state = vi.hoisted(() => ({
   },
   runtime: undefined as ReturnType<typeof resolvePlatformRuntime> | undefined,
   wait: vi.fn(),
+}));
+
+vi.mock('node:child_process', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('node:child_process')>()),
+  spawnSync: state.cloudflared,
+}));
+vi.mock('../../src/cli/keyring.ts', () => ({
+  readKeyringPassword: (_service: string, account: string) =>
+    state.accessSignIns.get(account) ?? null,
+  writeKeyringPassword: () => true,
 }));
 
 // Do not wait before a read is done again.
@@ -273,10 +287,10 @@ vi.mock('../../src/cli/platform-plan.ts', async (importOriginal) => {
           reason: 'already installed',
         },
       ],
-      apiUrl: 'https://api.example.com',
+      apiUrl: `https://api.${state.platformDomain}`,
       deployment: state.manifest!.deployment,
       installationId: state.manifest!.id,
-      proxyUrl: 'https://proxy.example.com',
+      proxyUrl: `https://proxy.${state.platformDomain}`,
       workersSubdomain: 'workers.dev',
       zone: null,
     })),
@@ -303,6 +317,7 @@ import { confirm, log, note } from '@voidzero-dev/vite-plus-prompts';
 import { PlatformCloudflareApiError } from '../../src/cli/platform-cloudflare.ts';
 import { authenticationSetupRequestHash } from '../../src/cli/platform-install-auth.ts';
 import { recordWorkerCutoverStage } from '../../src/cli/platform-installer-cutover.ts';
+import { verifyPlatformHealth } from '../../src/cli/platform-installer-health.ts';
 import {
   acquirePlatformDatabaseLifecycleLock,
   installPlatform,
@@ -315,6 +330,7 @@ import { createPlatformInstallPlan } from '../../src/cli/platform-plan.ts';
 import type { PlatformInstallPlanAction } from '../../src/cli/platform-plan.ts';
 import {
   acquirePlatformLifecycleLock,
+  platformCredentialAccount,
   readInstallationRecoverySecrets,
   readPendingInstallationSecrets,
   writeInstallationManifest,
@@ -1021,6 +1037,100 @@ describe('installed platform upgrade', () => {
     expect(state.progress.clear).toHaveBeenCalledOnce();
     expect(state.progress.error).not.toHaveBeenCalled();
     expect(note).not.toHaveBeenCalledWith(expect.any(String), 'Recovery');
+  });
+
+  describe("with the company's own Access application in front of the API and the proxy", () => {
+    const jwt = (expiry: number) =>
+      `e30.${Buffer.from(JSON.stringify({ exp: expiry })).toString('base64url')}.signature`;
+    const valid = jwt(Math.floor(Date.now() / 1000) + 900);
+    let platforms = 0;
+
+    beforeEach(() => {
+      vi.stubEnv('VOID_ACCESS_CREDENTIALS', '');
+      vi.stubEnv('VOID_ACCESS_ORIGIN', '');
+      // Sign-ins are remembered per origin while the process runs.
+      state.platformDomain = `access-${++platforms}.example.com`;
+      state.cloudflared.mockReset().mockReturnValue({ status: 1, stdout: '' });
+      state.accessSignIns.clear();
+    });
+    afterEach(() => {
+      state.platformDomain = 'example.com';
+    });
+
+    const saveSignIns = (token: string) => {
+      for (const service of ['api', 'proxy']) {
+        state.accessSignIns.set(
+          platformCredentialAccount(`https://${service}.${state.platformDomain}`),
+          token,
+        );
+      }
+    };
+    const maintain = (subcommand: 'upgrade' | 'repair' | 'enable') =>
+      runInstalledPlatformCommand({
+        subcommand,
+        selector: state.manifest!.id,
+        plan: false,
+        runtime: '',
+        yes: true,
+      });
+
+    it.each(['upgrade', 'repair', 'enable'] as const)(
+      'sends the saved sign-ins with the health checks of %s',
+      async (subcommand) => {
+        saveSignIns(valid);
+        if (subcommand === 'enable') {
+          state.manifest = { ...state.manifest!, desiredState: 'disabled', status: 'disabled' };
+        }
+        const { platformVersion } = state.runtime!.manifest;
+        const answer = async (url: string, init?: RequestInit) => {
+          const { hostname } = new URL(url);
+          const token = new Headers(init?.headers).get('cf-access-token');
+          // The dispatch Worker is not behind Access, so it must not get a sign-in.
+          return token === (hostname.startsWith('health.') ? null : valid)
+            ? Response.json({ installationId: state.manifest!.id, platformVersion })
+            : new Response(null, {
+                status: 302,
+                headers: { Location: 'https://team.cloudflareaccess.com/cdn-cgi/access/login/x' },
+              });
+        };
+        vi.mocked(installPlatform).mockImplementationOnce(async (plan, _secrets, manifest) => {
+          await verifyPlatformHealth(
+            plan.apiUrl,
+            manifest!.id,
+            plan.proxyUrl,
+            'apps.example.com',
+            platformVersion,
+            0,
+            'probe-token',
+            answer as typeof fetch,
+            'https://health.apps.example.com',
+          );
+          return {
+            manifest: manifest!,
+            waitingForDns: false,
+            waitingForSandboxDrain: false,
+            zoneNameServers: [],
+          };
+        });
+
+        await maintain(subcommand);
+
+        expect(installPlatform).toHaveBeenCalledOnce();
+      },
+    );
+
+    it('stops before it changes anything when an expired sign-in cannot be renewed', async () => {
+      saveSignIns(jwt(1));
+
+      await expect(maintain('upgrade')).rejects.toThrow(
+        'set VOID_ACCESS_ORIGIN with scoped CF_ACCESS_CLIENT_ID/CF_ACCESS_CLIENT_SECRET',
+      );
+
+      expect(installPlatform).not.toHaveBeenCalled();
+      expect(writeInstallationManifest).not.toHaveBeenCalled();
+      expect(writePendingInstallationSecrets).not.toHaveBeenCalled();
+      expect(state.events).toEqual(['outer-release', 'local-release']);
+    });
   });
 
   it('keeps enable recovery after an old Sandbox runtime is refused', async () => {
