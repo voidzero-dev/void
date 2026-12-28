@@ -4,6 +4,7 @@ import { compress } from 'hono/compress';
 import { setCookie } from 'hono/cookie';
 import { etag } from 'hono/etag';
 import { HTTPException } from 'hono/http-exception';
+import { prettyJSON } from 'hono/pretty-json';
 import { matchedRoutes } from 'hono/route';
 import { appendTrailingSlash, trimTrailingSlash } from 'hono/trailing-slash';
 import { describe, expect, it, vi } from 'vite-plus/test';
@@ -723,6 +724,74 @@ describe('typed HTTP execution', () => {
     if ('managedDispatch' in options || 'nodeTarget' in options) {
       expect((await read('/retried-rebuilt', 'HEAD')).kept).toBe(false);
     }
+  });
+
+  describe.each([
+    ['a managed SPA', { managedDispatch: true }],
+    ['the Node dev server', { nodeTarget: true }],
+    ['a native Worker', {}],
+  ])('a returned 404 and c.rewrite() in %s', (_name, options) => {
+    const setup = () => {
+      const app = new Hono();
+      const routing = createRoutingRuntime(app, options);
+      app.use(routing.contextMiddleware);
+      if (!('managedDispatch' in options || 'nodeTarget' in options)) {
+        app.notFound(routing.trackNotFound());
+      }
+      const read = async (path: string) => {
+        const request = new Request(`https://app.test${path}`);
+        const env = { ASSETS: { fetch: async () => new Response('file') } };
+        const response = await createAssetFallback({ serveSpaFallback: true })(
+          request,
+          env,
+          await app.fetch(request, env, {} as never),
+        );
+        return {
+          status: response.status,
+          body: await response.text(),
+          kept: isIntentionalNotFound(request),
+        };
+      };
+      return { app, routing, read };
+    };
+    const missing = createHttpRouteHandler(
+      async () => ({
+        GET: (c: CloudContext) => {
+          c.status(404);
+          return { missing: true };
+        },
+      }),
+      'GET',
+    );
+
+    it('keeps the 404 when middleware on both sides of the rewrite replaces it', async () => {
+      const { app, routing, read } = setup();
+      app.use('/alias', prettyJSON());
+      app.get('/alias', (c) => (c as unknown as CloudContext).rewrite('/dir/missing'));
+      app.get(
+        '/dir/missing',
+        routing.directoryMiddleware([['dir/_middleware.ts', prettyJSON()]], missing, (c) =>
+          c.text('not found', 404),
+        ),
+      );
+      expect(await read('/alias?pretty')).toEqual({
+        status: 404,
+        body: JSON.stringify({ missing: true }, null, 2),
+        kept: true,
+      });
+    });
+
+    // No directory middleware here, because it makes the runtime track every rewritten 404.
+    it('serves the file for a miss that middleware saved before the route ran', async () => {
+      const { app, read } = setup();
+      app.use('/saved', async (c, next) => {
+        const fallback = await (c as unknown as CloudContext).rewrite('/none');
+        await next();
+        c.res = fallback;
+      });
+      app.get('/saved', missing);
+      expect(await read('/saved')).toEqual({ status: 200, body: 'file', kept: false });
+    });
   });
 
   it('keeps a reused bodyless denial from accumulating clone wrappers', async () => {

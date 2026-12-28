@@ -411,18 +411,13 @@ export function createRoutingRuntime(
       // The enclosing response may depend on auth even if middleware clones or replaces it.
       authDependentRequests.add(c.req.raw);
     }
-    if (
-      response.status === 404 &&
-      (trackAssetMisses ||
-        trackDirectoryDenials ||
-        valueNotFoundRequests.has(request) ||
-        c.get(VALUE_NOT_FOUND_KEY))
-    ) {
-      if (isDirectoryDenial(request)) {
-        markOrigin(c, response, 'guard');
-        intentionalResponses.add(response);
-      } else if (valueNotFoundRequests.has(request)) {
+    if (response.status === 404) {
+      // Middleware can replace a returned value's 404, which then also reads as a directory denial.
+      if (valueNotFoundRequests.has(request)) {
         markOrigin(c, response, 'returned-value');
+        intentionalResponses.add(response);
+      } else if (isDirectoryDenial(request)) {
+        markOrigin(c, response, 'guard');
         intentionalResponses.add(response);
       } else if (trackAssetMisses && intentionalNotFoundRequests.has(request)) {
         intentionalResponses.add(response);
