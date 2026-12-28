@@ -681,8 +681,8 @@ describe('a setup that stops halfway', () => {
         await fixture.deploy(true);
         await fixture.add();
         fixture.zone.fail = { at, applied };
-        if (applied && at === CREATED.length - 1) {
-          // Everything is there, so a lost response to the last one doesn't matter.
+        if (applied && at >= RECORDS.length) {
+          // The step lists the routes again after a lost response, and finds the new one.
           await fixture.settle();
         } else {
           // The same text on the open page and after a reload.

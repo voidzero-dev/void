@@ -6,6 +6,7 @@ import type { DbOrTx, ProjectCleanupJobInput } from './db.ts';
 import type { ApiEnv } from './env.ts';
 import { domainHasRecords, missingPermissions } from './project-domain-error.ts';
 import type { ProjectDomainConflict, ProjectDomainPermission } from './project-domain-error.ts';
+import { isCloudflareDenied, RouterRoutes } from './provisioning/router-routes.ts';
 import { projectCleanupJobs } from './schema.ts';
 import type { Domain } from './types.ts';
 import { installationId } from './zero-trust/state.ts';
@@ -23,22 +24,12 @@ type DnsRecord = Readonly<{
   proxied?: boolean;
   comment?: string | null;
 }>;
-type WorkerRoute = Readonly<{ id: string; pattern: string; script?: string | null }>;
 type WorkerDomain = Readonly<{ hostname: string; service: string }>;
 
 type TrafficEnv = Pick<
   ApiEnv['Bindings'],
   'CF_API_TOKEN' | 'CF_ACCOUNT_ID' | 'DISPATCH_WORKER_NAME' | 'PLATFORM_INSTALLATION_ID'
 >;
-
-/** Cloudflare refused the token: it isn't valid, or lacks a permission for this zone. */
-function isDenied(error: unknown): boolean {
-  return error instanceof CloudflareApiError && (error.status === 401 || error.status === 403);
-}
-
-function dispatchWorker(env: TrafficEnv): string {
-  return env.DISPATCH_WORKER_NAME ?? 'void-dispatch';
-}
 
 /** Marks the DNS records this installation created, so it never deletes anyone else's. */
 function recordComment(env: TrafficEnv): string {
@@ -63,7 +54,7 @@ export async function findProjectDomainZone(
     const zone = zones.find(({ name, status }) => name === hostname && status === 'active');
     return zone ? { id: zone.id, name: zone.name } : null;
   } catch (error) {
-    if (isDenied(error)) {
+    if (isCloudflareDenied(error)) {
       return null;
     }
     throw error;
@@ -86,7 +77,7 @@ export async function requireProjectDomainPermissions(
     try {
       await api.request('DELETE', path);
     } catch (error) {
-      if (isDenied(error)) {
+      if (isCloudflareDenied(error)) {
         return true;
       }
       if (!(error instanceof CloudflareApiError) || error.status === 429 || error.status >= 500) {
@@ -116,7 +107,7 @@ async function permitted<T>(
   try {
     return await work();
   } catch (error) {
-    throw isDenied(error) ? missingPermissions(hostname, [permission]) : error;
+    throw isCloudflareDenied(error) ? missingPermissions(hostname, [permission]) : error;
   }
 }
 
@@ -129,24 +120,19 @@ function listRecords(api: CloudflareApi, zone: ProjectDomainZone): Promise<Array
   );
 }
 
-function listRoutes(api: CloudflareApi, zone: ProjectDomainZone): Promise<Array<WorkerRoute>> {
-  return permitted(zone.name, 'Workers Routes Write', () =>
-    api.request<Array<WorkerRoute>>('GET', apiPath`/zones/${zone.id}/workers/routes`),
-  );
-}
-
 /** What assigning the domain would create, and the conflicts. Changes nothing. */
 export async function inspectProjectDomainTraffic(
   env: TrafficEnv,
   zone: ProjectDomainZone,
+  routes = new RouterRoutes(env, zone.id),
 ): Promise<{
   creates: ReadonlyArray<ProjectDomainTraffic>;
   conflicts: ReadonlyArray<ProjectDomainConflict>;
 }> {
   const api = platformCloudflareApi(env.CF_API_TOKEN);
-  const [records, routes, workers] = await Promise.all([
+  const [records, existingRoutes, workers] = await Promise.all([
     listRecords(api, zone),
-    listRoutes(api, zone),
+    permitted(zone.name, 'Workers Routes Write', () => routes.list()),
     api.paginate<WorkerDomain>(apiPath`/accounts/${env.CF_ACCOUNT_ID}/workers/domains`, {
       perPage: 100,
       maxPages: 50,
@@ -157,8 +143,6 @@ export async function inspectProjectDomainTraffic(
   const comment = recordComment(env);
   const isOurRecord = (record: DnsRecord) =>
     record.comment === comment && hostnames.includes(record.name);
-  const isOurRoute = (route: WorkerRoute) =>
-    route.script === dispatchWorker(env) && patterns.includes(route.pattern);
   // A Worker's custom domain also has a DNS record, which doesn't say that it belongs to a Worker.
   const workerDomains = workers.filter(
     ({ hostname }) => hostname === zone.name || hostname.endsWith(`.${zone.name}`),
@@ -172,7 +156,7 @@ export async function inspectProjectDomainTraffic(
         .filter((name) => !records.some((record) => isOurRecord(record) && record.name === name))
         .map((name) => ({ kind: 'dns-record' as const, name })),
       ...patterns
-        .filter((name) => !routes.some((route) => isOurRoute(route) && route.pattern === name))
+        .filter((pattern) => !routes.goesToRouter(existingRoutes.get(pattern)))
         .map((name) => ({ kind: 'route' as const, name })),
     ],
     conflicts: [
@@ -189,9 +173,11 @@ export async function inspectProjectDomainTraffic(
         name: hostname,
         target: service,
       })),
-      ...routes
-        .filter((route) => !isOurRoute(route))
-        .map(({ pattern, script }) => ({ type: 'Route', name: pattern, target: script ?? 'none' })),
+      ...[...existingRoutes.values()].flatMap((route) =>
+        patterns.includes(route.pattern) && routes.goesToRouter(route)
+          ? []
+          : [{ type: 'Route', name: route.pattern, target: route.script ?? 'none' }],
+      ),
     ],
   };
 }
@@ -204,13 +190,13 @@ export async function createProjectDomainTraffic(
   env: TrafficEnv,
   zone: ProjectDomainZone,
 ): Promise<void> {
-  const api = platformCloudflareApi(env.CF_API_TOKEN);
-  const { creates, conflicts } = await inspectProjectDomainTraffic(env, zone);
+  const routes = new RouterRoutes(env, zone.id);
+  const { creates, conflicts } = await inspectProjectDomainTraffic(env, zone, routes);
   if (conflicts.length > 0) {
     throw domainHasRecords(zone.name, conflicts);
   }
   try {
-    await createMissing(env, api, zone, creates);
+    await createMissing(env, zone, routes, creates);
   } catch (error) {
     // Another run may have created the rest, or the response to the last one was lost.
     const { creates: left } = await inspectProjectDomainTraffic(env, zone);
@@ -222,10 +208,11 @@ export async function createProjectDomainTraffic(
 
 async function createMissing(
   env: TrafficEnv,
-  api: CloudflareApi,
   zone: ProjectDomainZone,
+  routes: RouterRoutes,
   creates: ReadonlyArray<ProjectDomainTraffic>,
 ): Promise<void> {
+  const api = platformCloudflareApi(env.CF_API_TOKEN);
   for (const { kind, name } of creates) {
     await (kind === 'dns-record'
       ? permitted(zone.name, 'DNS Edit', () =>
@@ -240,11 +227,7 @@ async function createMissing(
             },
           }),
         )
-      : permitted(zone.name, 'Workers Routes Write', () =>
-          api.request('POST', apiPath`/zones/${zone.id}/workers/routes`, {
-            json: { pattern: name, script: dispatchWorker(env) },
-          }),
-        ));
+      : permitted(zone.name, 'Workers Routes Write', () => routes.create(name)));
   }
 }
 
@@ -269,14 +252,13 @@ export async function deleteProjectDomainTraffic(
   zone: ProjectDomainZone,
 ): Promise<DeletedProjectDomainTraffic> {
   const api = platformCloudflareApi(env.CF_API_TOKEN);
-  const routes = (await listRoutes(api, zone).catch(emptyIfZoneIsMissing)).filter(
-    (route) =>
-      route.script === dispatchWorker(env) && routePatterns(zone.name).includes(route.pattern),
-  );
-  for (const { id } of routes) {
-    await permitted(zone.name, 'Workers Routes Write', () =>
-      api.request('DELETE', apiPath`/zones/${zone.id}/workers/routes/${id}`),
-    ).catch(ignoreMissing);
+  const routes = new RouterRoutes(env, zone.id);
+  const patterns = await permitted(zone.name, 'Workers Routes Write', async () => {
+    const existing = await routes.list();
+    return routePatterns(zone.name).filter((pattern) => routes.goesToRouter(existing.get(pattern)));
+  }).catch(emptyIfZoneIsMissing);
+  for (const pattern of patterns) {
+    await permitted(zone.name, 'Workers Routes Write', () => routes.delete(pattern));
   }
   const records = (await listRecords(api, zone).catch(emptyIfZoneIsMissing)).filter(
     (record) =>
@@ -287,7 +269,7 @@ export async function deleteProjectDomainTraffic(
       api.request('DELETE', apiPath`/zones/${zone.id}/dns_records/${id}`),
     ).catch(ignoreMissing);
   }
-  return { routes: routes.length, records: records.length };
+  return { routes: patterns.length, records: records.length };
 }
 
 /** Deletes what the domain has at Cloudflare once no project has it. */
