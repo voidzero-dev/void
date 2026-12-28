@@ -55,6 +55,6 @@ Cloudflare has no local version. The dev server connects this binding to your ow
 
 ## Void platform {#void-platform}
 
-A Void platform binds the same setting once its administrator [turns Media Transformations on](/reference/cli/platform-installation#lifecycle-commands). Deploys to a platform without it fail before building.
+A Void platform binds the same setting once its administrator [turns Media Transformations on](/reference/cli/platform-installation#lifecycle-commands). Deploys to a platform without it fail before building. [`void platform status`](/reference/cli/platform#platform-features) shows whether yours has it.
 
 Your code doesn't change. Plans set no limit on transformations.

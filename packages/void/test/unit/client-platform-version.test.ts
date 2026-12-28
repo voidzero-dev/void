@@ -123,6 +123,29 @@ describe('minimum platform version', () => {
     );
   });
 
+  it('names the installation in the upgrade command of a refusal', async () => {
+    const answer = async (version: string) =>
+      Response.json({
+        ...(await platformDiscoveryResponse(origin, version).json<object>()),
+        installationId: 'example-a1b2c3d4',
+      });
+    fetchMock.mockImplementation(async (input: string) =>
+      isPlatformDiscoveryRequest(input) ? answer(MIN_PLATFORM_VERSION) : Response.json({}),
+    );
+    await expect(
+      client().requireCapability('aiSearch', 'Run `void platform upgrade --ai-search`.'),
+    ).rejects.toThrow('Run `void platform upgrade example-a1b2c3d4 --ai-search`.');
+    await expect(client().requireMigrationSkipSupport()).rejects.toThrow(
+      'upgrade with `void platform upgrade example-a1b2c3d4`.',
+    );
+
+    origin = `https://old-${sequence}.example.test`;
+    serve(() => answer('1.0.0'));
+    await expect(client().listProjectChoices()).rejects.toThrow(
+      'with `void platform upgrade example-a1b2c3d4`.',
+    );
+  });
+
   const [major, minor, patch] = MIN_PLATFORM_VERSION.split('.').map(Number);
   it.each([MIN_PLATFORM_VERSION, `${major}.${minor}.${patch + 1}`, `${major + 1}.0.0`, 'hosted'])(
     'accepts a platform reporting %s',
