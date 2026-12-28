@@ -545,6 +545,32 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
           );
         }
       }
+      if (!args.runtime) {
+        const { assertCliNotOlderThanPlatform } = await import('./platform-management.ts');
+        const command = formatPlatformInstallCommand({
+          commandName: 'void',
+          resumeId: existing.id,
+          accountId,
+          installationSlug,
+          displayName,
+          applicationDomain,
+          zoneName,
+          controlPlaneDomain,
+          dedicatedZone,
+          workersDev,
+          features: requestedPlatformFeatures(args),
+          dashboardUrl: args.dashboardUrl ?? '',
+          hyperdrive: args.hyperdrive,
+          authConfig: args.authConfig,
+          runtime: '',
+          yes: args.yes,
+        });
+        assertCliNotOlderThanPlatform(
+          existing,
+          runtime.manifest.platformVersion,
+          args.plan ? `${command} --plan` : command,
+        );
+      }
     }
     const externalHyperdriveId = process.env.VOID_PLATFORM_HYPERDRIVE_ID?.trim() || '';
     const selectedHyperdriveId = args.hyperdrive || externalHyperdriveId;

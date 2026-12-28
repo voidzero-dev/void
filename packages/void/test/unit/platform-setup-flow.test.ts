@@ -8,6 +8,7 @@ import {
   recordInstallationResource,
   transitionInstallation,
 } from '@void/platform';
+import { getPlatformRuntimeDirectory } from '@void/platform/installer';
 import { CANCEL_SYMBOL, log, note, outro } from '@voidzero-dev/vite-plus-prompts';
 import { assert, afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { Buffer } from '../../src/cli/node-buffer.ts';
@@ -23,7 +24,10 @@ import {
 } from '../../src/cli/platform-cloudflare.ts';
 import { formatPlatformCredentialDenials } from '../../src/cli/platform-credential-label.ts';
 import { recordWorkerCutoverStage } from '../../src/cli/platform-installer-cutover.ts';
-import { PlatformAccessBlockedError } from '../../src/cli/platform-installer.ts';
+import {
+  loadPlatformRuntime,
+  PlatformAccessBlockedError,
+} from '../../src/cli/platform-installer.ts';
 import { runPlatformLifecycleCommand } from '../../src/cli/platform-lifecycle.ts';
 import {
   listInstallationManifests,
@@ -266,7 +270,7 @@ afterEach(async () => {
   await rm(directory, { recursive: true, force: true });
 });
 
-async function savedSetup(name = 'test-setup') {
+async function savedSetup(name = 'test-setup', platformVersion = '1.0.0') {
   const plan = await mocks.plan(
     new PlatformCloudflareClient('test-token'),
     {
@@ -280,7 +284,7 @@ async function savedSetup(name = 'test-setup') {
     },
     null,
   );
-  const draft = savePlatformSetupDraft(plan, '1.0.0');
+  const draft = savePlatformSetupDraft(plan, platformVersion);
   writePendingInstallationSecrets(draft, { cloudflareApiToken: 'saved-runtime-token' });
   mocks.plan.mockClear();
   return draft;
@@ -709,6 +713,47 @@ describe('platform credential onboarding', () => {
       expect(readPendingInstallationSecrets(manifest)).toEqual(checkpoint);
     },
   );
+
+  describe('resuming with a CLI that is older than the platform', () => {
+    const resume = (id: string, ...flags: Array<string>) =>
+      runPlatformLifecycleCommand(
+        parsePlatformArgs(['install', '--resume', '--name', id, ...flags]),
+      );
+    const upgradedElsewhere = async () => {
+      const manifest = await interruptedInstall();
+      mocks.database.mockResolvedValue({
+        ...manifest,
+        platformVersion: '99.0.0',
+        status: 'installed',
+      });
+      return manifest;
+    };
+
+    it('fails after another computer finished the platform with a newer CLI', async () => {
+      const { id } = await upgradedElsewhere();
+      const { platformVersion } = loadPlatformRuntime('').manifest;
+      await expect(resume(id, '--auth-config', './login.json', '--yes')).rejects.toThrow(
+        `platform: This platform runs Void 99.0.0, but this CLI is ${platformVersion}. Run \`npx void@99.0.0 platform install --resume --name ${id} --auth-config ./login.json --yes\`.`,
+      );
+      await expect(resume(id, '--plan')).rejects.toThrow(
+        `npx void@99.0.0 platform install --resume --name ${id} --plan`,
+      );
+      expect(mocks.plan).not.toHaveBeenCalled();
+      expect(mocks.install).not.toHaveBeenCalled();
+    });
+
+    it('installs an older runtime that --runtime names', async () => {
+      const { id } = await upgradedElsewhere();
+      await resume(id, '--plan', '--runtime', getPlatformRuntimeDirectory());
+      expect(mocks.plan).toHaveBeenCalledOnce();
+    });
+
+    it('continues a draft, which has nothing installed', async () => {
+      const draft = await savedSetup('test-setup', '99.0.0');
+      await resume(draft.id, '--plan');
+      expect(mocks.plan).toHaveBeenCalledOnce();
+    });
+  });
 
   it('checks the authoritative Hyperdrive receipt before accepting a resume selection', async () => {
     const { selected, getConfig } = await externalHyperdrivePlanner();
