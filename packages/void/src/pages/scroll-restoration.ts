@@ -18,10 +18,12 @@ function namedScrollElements(): Array<readonly [name: string, element: Element]>
   );
 }
 
+function elementPositions(elements: ReturnType<typeof namedScrollElements>) {
+  return elements.map(([name, element]) => [name, element.scrollLeft, element.scrollTop] as const);
+}
+
 function currentPosition(): ScrollPosition {
-  const elements = namedScrollElements().map(
-    ([name, element]) => [name, element.scrollLeft, element.scrollTop] as const,
-  );
+  const elements = elementPositions(namedScrollElements());
   return {
     x: window.scrollX,
     y: window.scrollY,
@@ -57,22 +59,19 @@ export function scrollNamedElementsToTop(): void {
 /**
  * For a visit that keeps scroll. The window keeps its position whatever the next page renders,
  * but an element the page replaces starts over. Call this right before the page renders. The
- * returned function moves each element that wasn't on the page before to where the one it
- * replaces was.
+ * returned function restores a new or renamed element using the saved history position
+ * when available, otherwise the position of the element it replaced.
  */
-export function keepNamedElementScroll(): () => void {
+export function keepNamedElementScroll(saved?: ScrollPosition['elements']): () => void {
   const departing = namedScrollElements();
-  const elements = new Set(departing.map(([, element]) => element));
+  const elements = new Map(departing.map(([name, element]) => [element, name]));
   const positions = new Map(
-    departing.map(([name, { scrollLeft, scrollTop }]) => [
-      name,
-      { left: scrollLeft, top: scrollTop },
-    ]),
+    (saved ?? elementPositions(departing)).map(([name, left, top]) => [name, { left, top }]),
   );
   return () => {
     for (const [name, element] of namedScrollElements()) {
       const position = positions.get(name);
-      if (position && !elements.has(element)) {
+      if (position && elements.get(element) !== name) {
         element.scrollTo({ ...position, behavior: 'instant' });
       }
     }

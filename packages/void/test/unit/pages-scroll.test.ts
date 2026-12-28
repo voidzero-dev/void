@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { createPageNavigationEngine } from '../../src/pages/navigation-engine.ts';
 import { parseCacheFor } from '../../src/pages/prefetch.ts';
-import { createScrollRestoration } from '../../src/pages/scroll-restoration.ts';
+import {
+  createScrollRestoration,
+  keepNamedElementScroll,
+} from '../../src/pages/scroll-restoration.ts';
 
 /** An element with `data-void-scroll`. */
 function scrollElement(name: string, scrollTop = 0) {
@@ -265,6 +268,51 @@ describe('Pages scroll restoration', () => {
     returned.engine.commitInitialRender();
     expect(returned.window.scrollTo).toHaveBeenCalledExactlyOnceWith(SAVED);
     expect(returned.history.state).toEqual(departing);
+  });
+
+  it('restores a replacement element after a shallow Back renders the previous panel', async () => {
+    const scrollElements = [scrollElement('list', 440)];
+    const page = await setup(null, undefined, { scrollElements });
+    page.engine.start();
+    page.engine.commitInitialRender();
+    const state = structuredClone(page.history.state);
+    page.engine.prepareVisit('/?panel=billing', { shallow: true });
+    scrollElements[0] = scrollElement('list', 120);
+    page.history.state = state;
+    page.window.location.search = '';
+    page.window.dispatchEvent(Object.assign(new Event('popstate'), { state }));
+    scrollElements[0] = scrollElement('list');
+    page.frame();
+    expect(scrollElements[0].scrollTop).toBe(440);
+  });
+
+  it('lets a shallow reset supersede a pending preserveScroll frame', async () => {
+    const scrollElements = [scrollElement('list', 630)];
+    const page = await setup(null, undefined, { scrollElements });
+    page.engine.start();
+    page.engine.commitInitialRender();
+    vi.stubGlobal('fetch', async () =>
+      Response.json({ component: 'home', props: {} }, { headers: { 'X-VoidPages': 'true' } }),
+    );
+    const visit = page.engine.prepareVisit('/next', { preserveScroll: true });
+    await visit.shell;
+    const keep = keepNamedElementScroll();
+    scrollElements[0] = scrollElement('list');
+    await visit.commit(keep);
+    page.engine.prepareVisit('/next?panel=billing', { shallow: true, preserveScroll: false });
+    page.frame();
+    expect(scrollElements[0].scrollTop).toBe(0);
+  });
+
+  it('follows the names when retained panes switch places', async () => {
+    const files = scrollElement('files', 440);
+    const billing = scrollElement('billing', 120);
+    await setup(null, undefined, { scrollElements: [files, billing] });
+    const keep = keepNamedElementScroll();
+    files.getAttribute = () => 'billing';
+    billing.getAttribute = () => 'files';
+    keep();
+    expect([files.scrollTop, billing.scrollTop]).toEqual([120, 440]);
   });
 
   it('restores named elements with the window, and starts one without a position at the top', async () => {

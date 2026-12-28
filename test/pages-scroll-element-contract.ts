@@ -181,6 +181,29 @@ export default {
         'pages/slow.server.ts': SLOW_LOADER,
         [`pages/layout.${extension}`]: layout(framework),
       };
+      const useRouter = `import { useRouter } from '@void/${framework}';`;
+      const panel = "router.query.get('panel') ?? 'files'";
+      const visitPanel = "router.visit('?panel=billing', { shallow: true })";
+      const list = LIST.replace('className', 'class').replace(' />', '></div>');
+      files[`pages/panels.${extension}`] = {
+        react: `${useRouter}
+export default function Panels() {
+  const router = useRouter();
+  return <div><button onClick={() => ${visitPanel}}>billing</button><div key={${panel}}>${LIST}</div></div>;
+}`,
+        vue: `<script setup>${useRouter}
+const router = useRouter();</script>
+<template><button @click="${visitPanel}">billing</button><div :key="${panel}">${list}</div></template>`,
+        svelte: `<script>${useRouter}
+const router = useRouter();</script>
+<button onclick={() => ${visitPanel}}>billing</button>{#key ${panel}}${list}{/key}`,
+        solid: `${useRouter}
+import { Show } from 'solid-js';
+export default function Panels() {
+  const router = useRouter();
+  return <div><button onClick={() => ${visitPanel}}>billing</button><Show keyed when={${panel}}>{(_panel) => ${list}}</Show></div>;
+}`,
+      }[framework];
       for (const [name, markup] of Object.entries(PAGES)) {
         files[`pages/${name}.${extension}`] = component(framework, '', markup);
       }
@@ -260,6 +283,25 @@ export default {
           }
         }
         expect(await page.evaluate(() => window.__sameDocument)).toBe(true);
+        await page.close();
+      });
+
+      it('restores replaced panels on shallow Back and Forward', async () => {
+        const page = await browser.newPage();
+        await page.goto(base + '/panels', { waitUntil: 'networkidle' });
+        const list = page.locator('#list');
+        await list.evaluate((el) => {
+          el.scrollTop = 440;
+        });
+        await page.getByRole('button', { name: 'billing' }).click();
+        await expect.poll(() => list.evaluate((el) => el.scrollTop)).toBe(0);
+        await list.evaluate((el) => {
+          el.scrollTop = 120;
+        });
+        await page.goBack();
+        await expect.poll(() => list.evaluate((el) => el.scrollTop)).toBe(440);
+        await page.goForward();
+        await expect.poll(() => list.evaluate((el) => el.scrollTop)).toBe(120);
         await page.close();
       });
 

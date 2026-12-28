@@ -762,7 +762,7 @@ Void restores the position when the page renders. An element that renders later 
 
 Give each element on a page a different value. Void uses the value to find the element, so a page can render a new element and still get its position back. Don't leave the value out: in JSX, `data-void-scroll` without a value is the same as `data-void-scroll="true"`, so all such elements have the same name. Leave the attribute off an element that should stay where it is on every page, such as a sidebar in the layout.
 
-A hash link on the same page scrolls only the elements that contain its target. A link to `#top` scrolls the window and every named element to the top. In Firefox, clicking the same plain `<a href="#top">` again scrolls only the window.
+A hash link on the same page scrolls only the elements that contain its target. If the page has no target named `top`, a link to `#top` scrolls the window and every named element to the top. In Firefox, clicking the same plain `<a href="#top">` again scrolls only the window.
 
 [Island pages](./islands.md) load a new document on every navigation, so the browser restores the window there and Void doesn't restore named elements.
 

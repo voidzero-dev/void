@@ -38,6 +38,7 @@ import type { ClientRoutingRule } from './routing-rules.ts';
 import {
   createScrollRestoration,
   isUnscrolled,
+  keepNamedElementScroll,
   scrollNamedElementsToTop,
   scrollToSaved,
 } from './scroll-restoration.ts';
@@ -2466,7 +2467,8 @@ export async function createPageNavigationEngine<Component>(
           } catch (error) {
             shell = Promise.reject(error);
           }
-          if (options.preserveScroll === false) {
+          if (wroteUrl && options.preserveScroll === false) {
+            _scrollNavigationId = id;
             restoreScroll(options._scrollPosition, hash);
           }
         }
@@ -2507,6 +2509,16 @@ export async function createPageNavigationEngine<Component>(
         try {
           commitHashNavigation(effectiveFetchUrl, hash, options, !options._popstate);
           _scrollNavigationId = id;
+          // A shallow history entry can replace a keyed panel when the adapter publishes
+          // the URL. Restore only replacements after render, leaving retained panes alone.
+          if (options._popstate && options._scrollPosition?.elements?.length) {
+            const restore = keepNamedElementScroll(options._scrollPosition.elements);
+            requestAnimationFrame(() => {
+              if (_scrollNavigationId === id) {
+                restore();
+              }
+            });
+          }
           wroteUrl = effectiveFetchUrl + hash;
         } catch (error) {
           shell = Promise.reject(error);
