@@ -750,6 +750,8 @@ export function routingPlugin(
   let clientAssets: Array<string> = [];
   let clientManifestPath: string | undefined;
   let bundleFiles = new Set<string>();
+  /** Vite builds each Web Worker apart. The client build gets its files without the marks. */
+  const fingerprintedWorkerFiles = new Set<string>();
 
   const routeSource = (filePath: string) => paths.sourceRelative(`routes/${filePath}`);
   const pageSource = (filePath: string) => paths.sourceRelative(`pages/${filePath}`);
@@ -873,9 +875,10 @@ export function routingPlugin(
     const copied = new Map(publicFiles().map((file) => [file.path, file]));
     // A `writeBundle` hook can change the manifest or a file after the build marked it.
     const marked = clientManifestPath && readMarkedFiles(clientDir, clientManifestPath);
-    const fingerprinted = new Set(
-      clientAssets.map((file) => `/${file}`).filter((path) => !marked || marked.has(path)),
-    );
+    const fingerprinted = new Set([
+      ...clientAssets.map((file) => `/${file}`).filter((path) => !marked || marked.has(path)),
+      ...[...fingerprintedWorkerFiles].map((file) => `/${file}`),
+    ]);
     const ownsRoot = fileOwners().some(({ pattern }) => pattern === '/');
     const files: Array<AppFile> = [];
     const internal: Array<string> = [];
@@ -1359,6 +1362,21 @@ export function routingPlugin(
       }
 
       return {
+        worker: {
+          plugins: () => [
+            {
+              name: 'void:web-worker-files',
+              generateBundle: {
+                order: 'post',
+                handler(_output, bundle) {
+                  for (const file of listFingerprintedFiles(bundle)) {
+                    fingerprintedWorkerFiles.add(file);
+                  }
+                },
+              },
+            },
+          ],
+        },
         build: {
           manifest: entries ? true : (userConfig.build?.manifest ?? true),
           ...(entries
