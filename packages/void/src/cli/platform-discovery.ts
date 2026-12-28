@@ -86,7 +86,9 @@ export async function requestPlatformEndpoint(
   await response.body?.cancel();
   if (accessHeaders['CF-Access-Client-Id']) {
     throw new Error(
-      `platform: Cloudflare Access rejected the service token for ${origin}. Check its ID and secret, and check that a Service Auth policy allows it.`,
+      isCloudflareAccessChallenge(response)
+        ? `platform: Cloudflare Access rejected the service token for ${origin}. Check its ID and secret, and check that a Service Auth policy allows it.`
+        : `platform: ${url} returned HTTP ${response.status} to the service token. If Cloudflare Access protects it, check the token's ID and secret, and check that a Service Auth policy allows it.`,
     );
   }
   ensurePlatformAccessToken(origin, 'cf-access-token' in accessHeaders, true);

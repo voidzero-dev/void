@@ -838,7 +838,7 @@ describe('discovery behind Cloudflare Access', () => {
       }
 
       await expect(discover()).rejects.toThrow(
-        `set VOID_ACCESS_CREDENTIALS='{"${api.apiUrl}":{"CF_ACCESS_CLIENT_ID":"<id>","CF_ACCESS_CLIENT_SECRET":"<secret>"}}'`,
+        `set VOID_ACCESS_CREDENTIALS with an entry for ${api.apiUrl}. See https://void.cloud/guide/platform/installation/maintenance#company-access`,
       );
 
       expect(api.discovered()).toEqual([]);
@@ -865,10 +865,18 @@ describe('discovery behind Cloudflare Access', () => {
   });
 
   it.each([
-    [302, undefined],
-    [401, () => new Response('Unauthorized', { status: 401 })],
-    [403, () => new Response('Forbidden', { status: 403 })],
-  ])('names the service token that Access rejects with %s', async (_status, answer) => {
+    [302, undefined, 'Cloudflare Access rejected the service token for'],
+    [
+      401,
+      () => new Response('Unauthorized', { status: 401 }),
+      'returned HTTP 401 to the service token',
+    ],
+    [
+      403,
+      () => new Response('Forbidden', { status: 403 }),
+      'returned HTTP 403 to the service token',
+    ],
+  ])('says that the API rejected the service token with %s', async (_status, answer, message) => {
     const api = await simulatePlatformApi(answer);
     vi.stubEnv('VOID_ACCESS_ORIGIN', api.apiUrl);
     vi.stubEnv('CF_ACCESS_CLIENT_ID', 'service-id');
@@ -876,9 +884,7 @@ describe('discovery behind Cloudflare Access', () => {
     setTerminal(true);
     signInWithBrowser(accepted);
 
-    await expect(discover()).rejects.toThrow(
-      `Cloudflare Access rejected the service token for ${api.apiUrl}.`,
-    );
+    await expect(discover()).rejects.toThrow(message);
 
     expect(api.requests).toHaveLength(1);
     expect(accessMocks.cloudflared).not.toHaveBeenCalled();

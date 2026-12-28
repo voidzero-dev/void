@@ -7,7 +7,7 @@ import { normalizePlatformApiUrl, platformCredentialAccount } from './platform-r
 
 const ACCESS_KEYRING_SERVICE = 'dev.void.cli.access';
 const serviceTokenHint = (origin: string) =>
-  `or set VOID_ACCESS_CREDENTIALS='{"${origin}":{"CF_ACCESS_CLIENT_ID":"<id>","CF_ACCESS_CLIENT_SECRET":"<secret>"}}'.`;
+  `or set VOID_ACCESS_CREDENTIALS with an entry for ${origin}. See https://void.cloud/guide/platform/installation/maintenance#company-access`;
 const keyringTokens = new Map<string, string | null>();
 
 function usableToken(token: string): boolean {

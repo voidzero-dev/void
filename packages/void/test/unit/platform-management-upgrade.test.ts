@@ -1234,7 +1234,7 @@ describe('installed platform upgrade', () => {
       'stops %s before it changes anything without a sign-in and without a terminal',
       async (subcommand) => {
         await expect(maintain(subcommand)).rejects.toThrow(
-          `requires a sign-in for https://${services.api()}. Install cloudflared and run this command in a terminal, or set VOID_ACCESS_CREDENTIALS='{"https://${services.api()}":{"CF_ACCESS_CLIENT_ID":"<id>","CF_ACCESS_CLIENT_SECRET":"<secret>"}}'.`,
+          `requires a sign-in for https://${services.api()}. Install cloudflared and run this command in a terminal, or set VOID_ACCESS_CREDENTIALS with an entry for https://${services.api()}. See https://void.cloud/guide/platform/installation/maintenance#company-access`,
         );
 
         expectNoChange();
@@ -1303,7 +1303,9 @@ describe('installed platform upgrade', () => {
         setServiceToken('old-secret');
 
         await expect(maintain(subcommand)).rejects.toThrow(
-          `Cloudflare Access rejected the service token for https://${services.api()}. Check its ID and secret, and check that a Service Auth policy allows it.`,
+          status === 302
+            ? `Cloudflare Access rejected the service token for https://${services.api()}. Check its ID and secret, and check that a Service Auth policy allows it.`
+            : `https://${services.api()}/health returned HTTP ${status} to the service token. If Cloudflare Access protects it, check the token's ID and secret, and check that a Service Auth policy allows it.`,
         );
 
         expectNoChange();
