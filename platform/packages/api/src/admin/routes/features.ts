@@ -12,7 +12,7 @@ app.get('/', (context) => renderFateListPage(context, 'features'));
 app.get('/custom-domains', (context) => renderFateListPage(context, 'customDomains'));
 app.get('/custom-domains/steps', async (context) => {
   const setup = await readCustomDomainSetup(context.env, readBudgetFor(context));
-  return context.json({ stepsDone: setup?.stepsDone ?? null });
+  return context.json({ stepsDone: setup && !setup.isNextUnchecked ? setup.stepsDone : null });
 });
 app.post('/:name', (context) => respondToFeatureChange(context, context.req.param('name')));
 export default app;

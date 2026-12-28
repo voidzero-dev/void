@@ -58,7 +58,9 @@ export function FeaturesPage({ path, platformName, username }: AdminPageProps) {
   const [message, setMessage] = useState<Readonly<{ name: string; text: string }> | null>(null);
   const [dialog, setDialog] = useState<FeatureChangeDialog | null>(null);
   const isChecking = useRef(false);
-  const setupSteps = useCustomDomainSteps();
+  const setupSteps = useCustomDomainSteps(
+    data?.features.some(({ capability, on }) => capability === 'customDomains' && !on) === true,
+  );
   if (!data) {
     throw new Error('Features are unavailable.');
   }
@@ -181,12 +183,15 @@ export function FeaturesPage({ path, platformName, username }: AdminPageProps) {
 }
 
 /**
- * How many steps of custom domains are done. The page loads without asking Cloudflare, so this comes
- * after it, and stays null when it can't be read.
+ * How many steps of custom domains are done, while they are off. The page loads without asking
+ * Cloudflare, so this comes after it, and stays null when Cloudflare doesn't say.
  */
-function useCustomDomainSteps(): number | null {
+function useCustomDomainSteps(isOff: boolean): number | null {
   const [steps, setSteps] = useState<number | null>(null);
   useEffect(() => {
+    if (!isOff) {
+      return;
+    }
     const controller = new AbortController();
     fetch('/admin/features/custom-domains/steps', {
       headers: { Accept: 'application/json' },
@@ -198,7 +203,7 @@ function useCustomDomainSteps(): number | null {
       .then(({ stepsDone }) => setSteps(stepsDone))
       .catch(() => {});
     return () => controller.abort();
-  }, []);
+  }, [isOff]);
   return steps;
 }
 
