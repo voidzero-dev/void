@@ -612,6 +612,22 @@ describe('Sandbox snapshots built on others', () => {
     });
   });
 
+  it('counts a deleted template once while two idle replacements await discard', async () => {
+    const identity = await owner();
+    snapshotApi();
+    await take(identity, 'template', 10 * GB);
+    for (const name of ['a', 'b']) {
+      expect(await take(identity, name, GB, { parent: 'template' })).toEqual({ ok: true });
+      expect(await take(identity, name + '-new', GB, { parent: null, replaces: name })).toEqual({
+        ok: true,
+      });
+    }
+    await deleteSandboxSnapshot(env.db, env, identity, 'template');
+    // Both original copies can still be kept. Together they hold 12 GB of the 20 GB limit.
+    expect(await take(identity, 'fits', 8 * GB)).toEqual({ ok: true });
+    expect(await take(identity, 'over', 1)).toMatchObject({ ok: false, reason: 'snapshots' });
+  });
+
   it("doesn't fill the limit by saving the same sandbox again and again", async () => {
     const identity = await owner();
     snapshotApi();
@@ -708,6 +724,12 @@ describe('Sandbox snapshots built on others', () => {
     ];
     const shared = layer('shared', 8, 20_000, null, gone);
     expect(count(shared, ...pair('one'), ...pair('two'))).toBe(12);
+    // If the independent replacements are larger, neither needs the template.
+    const independent = (name: string) => [
+      layer(name, 1, 20_000, 'shared'),
+      layer(name + '-new', 10, 20_000, null, { replaces_snapshot_id: name }),
+    ];
+    expect(count(shared, ...independent('one'), ...independent('two'))).toBe(20);
     // Two copies of it. Deleting the older one doesn't raise what counts.
     expect(count(...history, moved)).toBeCloseTo(2.1);
     expect(count(...history.slice(0, 19), { ...last, ...gone }, moved)).toBeCloseTo(2.1);
