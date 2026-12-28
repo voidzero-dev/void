@@ -16,10 +16,8 @@ import {
   getDomainsByProjectId,
   getDomain,
   getDomainByHostname,
-  getDomainByHostnameOrCfHostnameId,
+  getCustomDomainByHostnameId,
   deleteDomain,
-  getProject,
-  mayServeSubdomains,
   routedDeploymentManifest,
   shownDomain,
 } from '../db.ts';
@@ -44,14 +42,12 @@ import { RouterRoutes } from '../provisioning/router-routes.ts';
 import { PublicDnsError } from '../public-dns.ts';
 import { domainRouteKey } from '../routing.ts';
 import type { DomainVerificationData } from '../schema.ts';
+import type { Project } from '../types.ts';
 import { ZeroTrustUnavailableError } from '../zero-trust/errors.ts';
 import { lockZeroTrustConfiguration } from '../zero-trust/lock.ts';
 import { reconcileProjectZeroTrustDomains } from '../zero-trust/project.ts';
-import {
-  getProjectZeroTrustState,
-  markProjectCustomDomainsChanged,
-  projectCustomDomainLimit,
-} from '../zero-trust/state.ts';
+import { markProjectCustomDomainsChanged, projectDomainLimit } from '../zero-trust/state.ts';
+import type { ProjectDomainLimit } from '../zero-trust/state.ts';
 import { projectDeleting, requireProjectRouteCapability } from './project-access.ts';
 
 const ORPHAN_ADOPTION_MIN_AGE_MS = 60_000;
@@ -88,8 +84,13 @@ function hostnameInUse(context: Context) {
 
 function domainLimitReached(
   context: Context,
-  { limit, uses, projectDomain }: ProtectedDomainLimit,
+  { limit, protectedProject, protectedSubdomains, projectDomain }: ProjectDomainLimit,
 ) {
+  // What else takes room in the project's Access application.
+  const uses = [
+    ...(protectedSubdomains ? ['routing.subdomains'] : []),
+    ...(projectDomain ? ['a separate domain'] : []),
+  ];
   const allowed = projectDomain
     ? `can have at most ${limit} domains, including the separate one`
     : `support at most ${limit} custom domains`;
@@ -97,7 +98,7 @@ function domainLimitReached(
     context,
     409,
     'domain_limit_reached',
-    `Protected projects${uses.length > 0 ? ` with ${uses.join(' and ')}` : ''} ${allowed}.`,
+    `${protectedProject ? 'Protected projects' : 'Projects on this platform'}${uses.length > 0 ? ` with ${uses.join(' and ')}` : ''} ${allowed}.`,
   );
 }
 
@@ -129,37 +130,13 @@ function customHostnameRejected(
   return apiError(context, status, 'custom_hostname_create_failed', error.message);
 }
 
-/** `uses` says what else takes room in the project's Access application. */
-type ProtectedDomainLimit = Readonly<{
-  limit: number;
-  uses: ReadonlyArray<string>;
-  projectDomain: boolean;
-}>;
-
-/** The custom domain limit of a protected project that has reached it, or null. */
-async function reachedProtectedDomainLimit(
+/** The domain limit of a project that has reached it, or null. */
+async function reachedDomainLimit(
   db: Db,
-  projectId: string,
-): Promise<ProtectedDomainLimit | null> {
-  const zeroTrust = await getProjectZeroTrustState(db, projectId);
-  if (!zeroTrust?.desired_protected) {
-    return null;
-  }
-  const project = await getProject(db, projectId);
-  const domains = await getDomainsByProjectId(db, projectId);
-  const protectedSubdomains = !!project && (await mayServeSubdomains(db, project));
-  const projectDomain = domains.some((domain) => domain.zone_setup);
-  const limit = projectCustomDomainLimit({ protectedSubdomains, projectDomain });
-  return domains.length >= limit
-    ? {
-        limit,
-        projectDomain,
-        uses: [
-          ...(protectedSubdomains ? ['routing.subdomains'] : []),
-          ...(projectDomain ? ['a separate domain'] : []),
-        ],
-      }
-    : null;
+  project: Pick<Project, 'id' | 'active_deployment_id'>,
+): Promise<ProjectDomainLimit | null> {
+  const domains = await projectDomainLimit(db, project);
+  return domains && domains.count >= domains.limit ? domains : null;
 }
 
 const app = new Hono<ApiEnv>()
@@ -215,7 +192,10 @@ const app = new Hono<ApiEnv>()
     if (existing) {
       return hostnameInUse(context);
     }
-    const domainLimit = await reachedProtectedDomainLimit(context.get('db'), projectId);
+    const domainLimit = await reachedDomainLimit(
+      context.get('db'),
+      context.get('projectAccess').project,
+    );
     if (domainLimit !== null) {
       return domainLimitReached(context, domainLimit);
     }
@@ -320,9 +300,8 @@ const app = new Hono<ApiEnv>()
       if (!createdCfHostname) {
         return;
       }
-      const persistedDomain = await getDomainByHostnameOrCfHostnameId(
+      const persistedDomain = await getCustomDomainByHostnameId(
         context.get('db'),
-        hostname,
         createdCfHostname.id,
       );
       if (!persistedDomain) {
@@ -363,7 +342,7 @@ const app = new Hono<ApiEnv>()
         if (lockedExisting) {
           return hostnameInUse(context);
         }
-        const domainLimit = await reachedProtectedDomainLimit(tx, projectId);
+        const domainLimit = await reachedDomainLimit(tx, lockedAccess.project);
         if (domainLimit !== null) {
           return domainLimitReached(context, domainLimit);
         }

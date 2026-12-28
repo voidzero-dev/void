@@ -1,5 +1,5 @@
 {
-  "id": "28b4d388-95b1-4575-aba4-99c4f2bf10f3",
+  "id": "356e3c93-af47-4da3-ac7e-b8dd70c6f6b1",
   "prevId": "d23c6ae3-9b37-4100-bf77-00aa46ed91b3",
   "version": "7",
   "dialect": "postgresql",
@@ -904,6 +904,13 @@
           "primaryKey": false,
           "notNull": true,
           "default": 0
+        },
+        "platform_subdomains": {
+          "name": "platform_subdomains",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": true
         }
       },
       "indexes": {

@@ -196,12 +196,9 @@ const isR2BucketJob = (job: ProjectCleanupJobInput) =>
   job.kind === 'cf-resource' && job.payload.type === 'r2';
 const r2BucketJobFilter = drizzleSql`(${projectCleanupJobs.kind} = 'cf-resource' AND ${projectCleanupJobs.payload}->>'type' = 'r2')`;
 
-/** While a project has its domain, the domain's job has nothing to do and must not take a place. */
+/** Until an assignment ends, its job has nothing to do and must not take a place. */
 const assignedProjectDomainJobFilter = drizzleSql`(${projectCleanupJobs.kind} = 'project-domain' AND EXISTS (
-  SELECT 1 FROM ${domains}
-  WHERE ${domains.hostname} = ${projectCleanupJobs.payload}->>'hostname'
-    AND ${domains.project_id} = ${projectCleanupJobs.project_id}
-    AND ${domains.zone_setup} IS NOT NULL
+  SELECT 1 FROM ${domains} WHERE ${domains.id} = ${projectCleanupJobs.payload}->>'assignment'
 ))`;
 
 /** Seconds between attempts to delete a bucket that waits for an unfinished multipart upload. */
@@ -237,9 +234,29 @@ const DOMAIN_CLEANUP_JOB_KINDS: ReadonlySet<string> = new Set([
 const forDomain = <T>(limit: DomainRequestLimit | undefined, work: () => Promise<T>): Promise<T> =>
   limit ? limit.forDomain(work) : work();
 
+/**
+ * A project's address can belong to another project by the time that a deletion gets to it, when two
+ * deletions of the same project run. The route says whose it is.
+ */
+async function isRouteOfAnotherProject(
+  env: ApiEnv['Bindings'],
+  { payload: { key, routeOf } }: ProjectCleanupJobInput,
+): Promise<boolean> {
+  const route = routeOf ? await env.ROUTING.get(key) : null;
+  // Routes of the first Void versions don't say it.
+  const { projectId = routeOf } = JSON.parse(route ?? '{}') as { projectId?: string };
+  return projectId !== routeOf;
+}
+
+const jobZone = (job: ProjectCleanupJobInput) => ({
+  id: jobValue(job, 'zoneId'),
+  name: jobValue(job, 'hostname'),
+});
+
 /** Runs a job, or one step of a stepped job; returns what is left of an unfinished one. */
 async function executeCleanupJob(
   env: ApiEnv['Bindings'],
+  db: Db,
   job: ProjectCleanupJobInput,
   domainRequests?: DomainRequestLimit,
 ): Promise<UnfinishedCleanupJob | undefined> {
@@ -294,7 +311,9 @@ async function executeCleanupJob(
       await deleteProjectAssets(env.STATIC_ASSETS_R2, jobValue(job, 'projectId'));
       return;
     case 'routing-key':
-      await env.ROUTING.delete(jobValue(job, 'key'));
+      if (!(await isRouteOfAnotherProject(env, job))) {
+        await env.ROUTING.delete(jobValue(job, 'key'));
+      }
       return;
     case 'routing-put':
       await env.ROUTING.put(jobValue(job, 'key'), jobValue(job, 'value'));
@@ -316,11 +335,7 @@ async function executeCleanupJob(
       return;
     case 'project-domain':
       await forDomain(domainRequests, () =>
-        deleteProjectDomainTraffic(
-          env,
-          { id: jobValue(job, 'zoneId'), name: jobValue(job, 'hostname') },
-          domainRequests?.options,
-        ),
+        deleteProjectDomainTraffic(env, db, jobZone(job), domainRequests?.options),
       );
       return;
     case 'project-ingress':
@@ -383,19 +398,15 @@ async function executeDueCleanupJob(
     return 'removed';
   }
   if (job.kind === 'project-domain') {
-    const removed = await domainRequests.forDomain(() =>
+    await domainRequests.forDomain(() =>
       cleanUpRemovedProjectDomain(
         env,
         db,
-        {
-          projectId: job.project_id,
-          hostname: jobValue(job, 'hostname'),
-          zoneId: jobValue(job, 'zoneId'),
-        },
+        { projectId: job.project_id, zone: jobZone(job) },
         domainRequests.options,
       ),
     );
-    return removed ? undefined : { payload: job.payload, retryInSeconds: 60 * 60 };
+    return;
   }
   if (job.kind === 'retired-deployment') {
     await runRetiredDeploymentCleanup(env, db, job.project_id, jobValue(job, 'deploymentId'));
@@ -407,7 +418,7 @@ async function executeDueCleanupJob(
     );
     return;
   }
-  return executeCleanupJob(env, job, domainRequests);
+  return executeCleanupJob(env, db, job, domainRequests);
 }
 
 /** Cleanup jobs run at once, by a deletion and by the scheduled retry runner. */
@@ -415,6 +426,7 @@ const CLEANUP_JOBS_AT_ONCE = 5;
 
 async function runCleanupBatch(
   env: ApiEnv['Bindings'],
+  db: Db,
   jobs: ReadonlyArray<ProjectCleanupJobInput>,
   domainRequests?: DomainRequestLimit,
 ): Promise<{ warnings: Array<string>; failed: Array<ProjectCleanupJobInput> }> {
@@ -429,7 +441,7 @@ async function runCleanupBatch(
         return;
       }
       try {
-        await executeCleanupJob(env, job, domainRequests);
+        await executeCleanupJob(env, db, job, domainRequests);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         warnings.push(`Failed to delete ${job.target}: ${message}`);
@@ -702,10 +714,10 @@ async function cleanupBestEffortResources(
   // reserved for a safe retry: a later project with the same slug must never be
   // touched by this project's scheduled retry.
   const legacyWorkerName = getLegacyProjectWorkerName(project.slug);
-  const reusableNames = await runCleanupBatch(context.env, [
+  const reusableNames = await runCleanupBatch(context.env, context.get('db'), [
     workerJob(legacyWorkerName),
     ...projectRouteKeys(project, projectDomains).map((key) =>
-      cleanupJob(projectId, 'routing-key', key, { key }),
+      cleanupJob(projectId, 'routing-key', key, { key, routeOf: projectId }),
     ),
   ]);
   if (reusableNames.failed.some((job) => job.payload.name === legacyWorkerName)) {
@@ -743,6 +755,7 @@ async function cleanupBestEffortResources(
   // sees queue bindings in attached Workers.
   const workerResult = await runCleanupBatch(
     context.env,
+    context.get('db'),
     current.map((deployment) =>
       workerJob(getProjectDeploymentWorkerName(project.slug, deployment.id)),
     ),
@@ -836,7 +849,7 @@ async function cleanupBestEffortResources(
     );
   }
 
-  const remaining = await runCleanupBatch(context.env, cleanup, domainRequests);
+  const remaining = await runCleanupBatch(context.env, context.get('db'), cleanup, domainRequests);
   warnings.push(...remaining.warnings);
   failedJobs.push(...remaining.failed);
   // The project and resource rows still exist here. If writing the retry
@@ -1095,7 +1108,7 @@ async function cleanupRaceWindowResourceOrphans(
     (r) => r.type !== 'container' && !cleanedCfIds.has(r.cf_id),
   );
   const jobs = orphans.flatMap((resource) => cleanupJobsForResource(projectId, resource));
-  const result = await runCleanupBatch(context.env, jobs);
+  const result = await runCleanupBatch(context.env, context.get('db'), jobs);
   const failedTargets = new Set(result.failed.map((job) => job.target));
   const completedTargets = jobs.flatMap((job) =>
     !failedTargets.has(job.target) ? [job.target] : [],
@@ -1402,7 +1415,7 @@ export async function teardownProject(
   // left by a failed delete is inert: project IDs are never reused.
   // A deploy that checked the project before teardown began can still create
   // the workers.dev ingress during it, so delete it once more (idempotent).
-  const lateKeys = await runCleanupBatch(context.env, [
+  const lateKeys = await runCleanupBatch(context.env, context.get('db'), [
     cleanupJob(projectId, 'routing-key', aiLoggingKey(projectId), { key: aiLoggingKey(projectId) }),
     cleanupJob(projectId, 'routing-key', projectAnalyticsOffKey(projectId), {
       key: projectAnalyticsOffKey(projectId),

@@ -872,6 +872,11 @@ export const deployments = pgTable(
     // Proxy token generation this deployment's Worker holds. 0 = legacy token,
     // which every Worker deployed before generations were stored holds.
     proxy_token_gen: integer('proxy_token_gen').notNull().default(0),
+    // Whether this deployment's `routing.subdomains` are served on `*.<slug>.<platform domain>`. False
+    // when they are only served on the project's own domain: nobody checked the certificate for the
+    // platform domain, so they stay off there after the project loses its domain. Older platform
+    // versions don't know the column and always serve them there.
+    platform_subdomains: boolean('platform_subdomains').notNull().default(true),
   },
   (table) => [
     index('idx_deployments_project_id').on(table.project_id, table.created_at),
@@ -1143,11 +1148,6 @@ export type ProjectDomainSetup = Readonly<{
    * redirected to the domain.
    */
   activatedAt: string | null;
-  /**
-   * `*.<slug>.<platform domain>` is still served, so existing links work until `activatedAt`. False
-   * when it wasn't served before, because its certificate was never checked.
-   */
-  oldSubdomainsServed: boolean;
 }>;
 
 export const domains = pgTable(
@@ -1161,7 +1161,8 @@ export const domains = pgTable(
     cf_hostname_id: text('cf_hostname_id').notNull(),
     // Set for a domain that an administrator assigned to the project (`void platform domain add`). It
     // is a zone of the platform's account without a custom hostname, and `cf_hostname_id` is its zone
-    // ID.
+    // ID. The row's `id` identifies one assignment of one zone: assigning the hostname again after a
+    // removal, or with another zone, creates another row.
     zone_setup: jsonb('zone_setup').$type<ProjectDomainSetup | null>(),
     status: text('status').notNull().default('pending').$type<'pending' | 'active'>(),
     verification_data: jsonb('verification_data').$type<DomainVerificationData | null>(),

@@ -30,7 +30,7 @@ type Audiences = { audiences: ReadonlyArray<{ hostname: string; audience: string
 export async function createSubdomainPlatform(
   env: TestEnv,
   options: {
-    certificate?: () => Response;
+    certificate?: () => Response | undefined;
     zeroTrust?: boolean;
     bindings?: object;
     /** Answers other Cloudflare requests, such as those for the zone of a project domain. */

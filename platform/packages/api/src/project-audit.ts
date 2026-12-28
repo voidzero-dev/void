@@ -70,11 +70,6 @@ export type ProjectAuditDetails = Readonly<{
   retiredDeployments?: ReadonlyArray<string>;
   /** For `domain_assigned` and `domain_removed`: the domain of the project. */
   hostname?: string;
-  /**
-   * For `domain_removed`: the live deployment whose saved manifest lost `routing.subdomains` with
-   * it. That manifest is otherwise exactly what was deployed.
-   */
-  subdomainsDisabledIn?: string;
 }>;
 
 export type ProjectAuditEvent = Readonly<{

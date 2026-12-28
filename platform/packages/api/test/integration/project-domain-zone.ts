@@ -5,7 +5,7 @@ export const ZONE = 'a'.repeat(32);
 
 type DnsRecord = { id: string; type: string; name: string; [field: string]: unknown };
 type WorkerRoute = { id: string; pattern: string; script: string | null };
-type Denied = 'zone' | 'dns' | 'routes';
+type Denied = 'zone' | 'dns' | 'routes' | 'certificates';
 
 const refused = () =>
   Response.json(
@@ -36,12 +36,15 @@ const nameOf = (entry: DnsRecord | WorkerRoute) =>
 const sameName = (first: DnsRecord | WorkerRoute, second: DnsRecord | WorkerRoute) =>
   nameOf(first) === nameOf(second);
 
-/** The zone of the project domain at Cloudflare. `writes` lists every change to it. */
-export function cloudflareZone() {
+/** The zone of a project domain at Cloudflare. `writes` lists every change to it. */
+export function cloudflareZone(name = OWN, id = ZONE) {
   const zone = {
     /** A domain that was deleted at Cloudflare and added again gets another ID. */
-    id: ZONE,
+    id,
     status: 'active',
+    paused: false,
+    /** The hostnames of the zone's certificate, or null while Cloudflare issues it. */
+    certificate: [name, `*.${name}`] as Array<string> | null,
     records: [] as Array<DnsRecord>,
     routes: [] as Array<WorkerRoute>,
     workers: [] as Array<{ hostname: string; service: string }>,
@@ -57,16 +60,31 @@ export function cloudflareZone() {
     hold: undefined as (() => Promise<void>) | undefined,
     /** Breaks the write with this index, before it takes effect or, with `applied`, after it. */
     fail: undefined as { at: number; applied: boolean } | undefined,
+    /** Whether the request is for a DNS record or route that exists. */
+    has(url: URL): boolean {
+      const id = url.pathname.split('/').at(-1);
+      return [...zone.records, ...zone.routes].some((entry) => entry.id === id);
+    },
     answer(url: URL, init?: RequestInit): Response | undefined {
       const method = init?.method ?? 'GET';
       if (url.pathname.endsWith('/zones') && method === 'GET') {
-        const known = url.searchParams.get('name') === OWN && !zone.denied.has('zone');
-        return ok(known ? [{ id: zone.id, name: OWN, status: zone.status }] : []);
+        const known = url.searchParams.get('name') === name && !zone.denied.has('zone');
+        const { status, paused } = zone;
+        return ok(known ? [{ id: zone.id, name, status, paused }] : []);
       }
       if (url.pathname.endsWith('/workers/domains')) {
         return ok(zone.workers);
       }
-      const [, zoneId, resource, id] =
+      if (url.pathname.endsWith(`/zones/${zone.id}/ssl/certificate_packs`)) {
+        const hosts = zone.certificate;
+        return zone.denied.has('certificates')
+          ? refused()
+          : ok(hosts ? [{ certificates: [{ status: 'active', hosts }] }] : []);
+      }
+      if (url.pathname.endsWith(`/zones/${zone.id}/custom_certificates`)) {
+        return ok([]);
+      }
+      const [, zoneId, resource, entryId] =
         url.pathname.match(/\/zones\/([^/]+)\/(dns_records|workers\/routes)\/?(.*)$/) ?? [];
       if (!resource) {
         return undefined;
@@ -86,18 +104,18 @@ export function cloudflareZone() {
       }
       const list: Array<DnsRecord | WorkerRoute> = dns ? zone.records : zone.routes;
       if (method === 'GET') {
-        if (!id) {
+        if (!entryId) {
           return ok(list);
         }
-        const found = list.find((entry) => entry.id === id);
+        const found = list.find((entry) => entry.id === entryId);
         return found ? ok(found) : missing();
       }
       const body = init?.body ? (JSON.parse(String(init.body)) as DnsRecord & WorkerRoute) : null;
-      const target = list.findIndex((entry) => entry.id === id);
-      if (method === 'DELETE' && target < 0) {
+      const target = list.findIndex((entry) => entry.id === entryId);
+      if (method !== 'POST' && target < 0) {
         return missing();
       }
-      if (body && list.some((entry) => sameName(entry, body))) {
+      if (body && list.some((entry) => entry.id !== entryId && sameName(entry, body))) {
         return Response.json(
           { success: false, errors: [{ code: 81_058, message: 'An identical record exists.' }] },
           { status: 400 },
@@ -106,12 +124,14 @@ export function cloudflareZone() {
       const failure = zone.fail?.at === zone.writes.length ? zone.fail : undefined;
       const existing = list[target];
       zone.writes.push(
-        `${method === 'POST' ? 'create' : 'delete'} ${body ? (body.pattern ?? body.name) : 'pattern' in existing ? existing.pattern : existing.name}`,
+        `${{ POST: 'create', PUT: 'repair' }[method] ?? 'delete'} ${body ? (body.pattern ?? body.name) : 'pattern' in existing ? existing.pattern : existing.name}`,
       );
       if (failure && !failure.applied) {
         throw new TypeError('injected failure');
       }
-      if (body) {
+      if (method === 'PUT') {
+        list[target] = { ...(body as DnsRecord), id: entryId };
+      } else if (body) {
         list.push({ ...body, id: crypto.randomUUID().replaceAll('-', '') });
       } else {
         list.splice(target, 1);
@@ -119,7 +139,7 @@ export function cloudflareZone() {
       if (failure) {
         throw new TypeError('injected lost answer');
       }
-      return ok(body ?? { id });
+      return ok(body ?? { id: entryId });
     },
   };
   return zone;

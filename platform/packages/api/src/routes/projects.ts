@@ -43,7 +43,9 @@ import {
   getTerminalFailedDeployments,
   getDomainsByProjectId,
   getDomainsByProjectIds,
+  deploymentSubdomains,
   getProjectDomain,
+  setPlatformSubdomains,
   getDeployment,
   getActiveDeployment,
   createDeployment,
@@ -92,6 +94,7 @@ import { MAX_SLUG_LENGTH, heldProjectNameMessage, projectNameError } from '../pr
 import { encryptProjectSecret, decryptProjectSecret } from '../project-secrets.ts';
 import { ProjectRequiresNormalizationError, requireNormalizedProject } from '../project-state.ts';
 import { inspectProjectSubdomains, projectDomainChangedMessage } from '../project-subdomains.ts';
+import type { ProjectSubdomainPlacement } from '../project-subdomains.ts';
 import { projectWithUrl } from '../project-url.ts';
 import {
   CloudflareApiError,
@@ -137,6 +140,7 @@ import {
 import {
   buildRoutingJson,
   buildStaticRoutingJson,
+  subdomainRouteFields,
   computeDispatchLimits,
   resolveRoutingUndo,
 } from '../routing.ts';
@@ -889,7 +893,7 @@ const app = new Hono<ApiEnv>()
       return deploymentNotRetained(context, deploymentId);
     }
     let certificateWarning: string | undefined;
-    let inspectedDomain: string | null | undefined;
+    let inspectedSubdomains: ProjectSubdomainPlacement | undefined;
     if (preCheck.manifest) {
       const manifest = JSON.parse(preCheck.manifest) as DeployManifest;
       if (manifest.sandbox && !getPlatformCapabilities(context.env).sandbox) {
@@ -905,7 +909,7 @@ const app = new Hono<ApiEnv>()
           return apiError(context, status, code, message);
         }
         certificateWarning = inspected.certificateWarning;
-        inspectedDomain = inspected.projectDomain;
+        inspectedSubdomains = inspected.placement;
       }
     }
 
@@ -1057,8 +1061,13 @@ const app = new Hono<ApiEnv>()
           }
           throw deploymentInProgress(activeDeploy.id);
         }
-        if (inspectedDomain !== undefined) {
-          const changed = await projectDomainChangedMessage(tx, lockedProject, inspectedDomain);
+        if (inspectedSubdomains) {
+          const changed = await projectDomainChangedMessage(
+            context.env,
+            tx,
+            lockedProject,
+            inspectedSubdomains,
+          );
           if (changed) {
             throw new RollbackError(apiError(context, 409, 'project_domain_changed', changed));
           }
@@ -1313,7 +1322,17 @@ const app = new Hono<ApiEnv>()
             ? Object.keys(legacyAssets).length > 0
             : (target.asset_count ?? 0) > 0;
 
-          const projectDomain = await getProjectDomain(tx, projectId);
+          if (inspectedSubdomains) {
+            await setPlatformSubdomains(tx, target.id, inspectedSubdomains.onPlatformDomain);
+          }
+          const subdomainRoute = subdomainRouteFields(
+            deploymentSubdomains({
+              ...target,
+              platform_subdomains:
+                inspectedSubdomains?.onPlatformDomain ?? target.platform_subdomains,
+            }),
+            await getProjectDomain(tx, projectId),
+          );
           let routingJson: string;
           if (isStaticDeployment) {
             const assetConfig = manifest?.assetConfig ?? {
@@ -1326,7 +1345,7 @@ const app = new Hono<ApiEnv>()
               deploymentId: target.id,
               assetConfig,
               manifest,
-              projectDomain,
+              subdomainRoute,
               suspended: existingEntry?.suspended,
               zeroTrust,
             });
@@ -1337,7 +1356,7 @@ const app = new Hono<ApiEnv>()
               projectId,
               userId: lockedProject.user_id,
               manifest,
-              projectDomain,
+              subdomainRoute,
               deploymentId: target.id,
               dispatchLimits,
               suspended: existingEntry?.suspended,

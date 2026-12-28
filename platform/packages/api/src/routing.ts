@@ -4,7 +4,7 @@ import { eq, sql as drizzleSql } from 'drizzle-orm';
 import type { AppCallRouting } from './app-calls.ts';
 import { readProjectBrowserRateOverride, writeProjectBrowserRateOverride } from './browser-rate.ts';
 import { getDomainsByProjectIds, getProject } from './db.ts';
-import type { Db, DbOrTx, AssignedProjectDomain } from './db.ts';
+import type { Db, DbOrTx, AssignedProjectDomain, DeploymentSubdomains } from './db.ts';
 import type { ApiEnv } from './env.ts';
 import { resolvePlanLimits } from './plans.ts';
 import { computeDispatchLimits } from './routing-limits.ts';
@@ -466,19 +466,26 @@ export async function setProjectsRoutingSuspension(
   }
 }
 
+/** Whether `*.<slug>.<platform domain>` is served. An active project domain gets a redirect instead. */
+export function servesPlatformSubdomains(
+  { onPlatformDomain }: DeploymentSubdomains,
+  projectDomain: Pick<AssignedProjectDomain, 'redirectsOldSubdomains'> | null,
+): boolean {
+  return onPlatformDomain && !projectDomain?.redirectsOldSubdomains;
+}
+
 /** The route fields that say where the subdomains of a deployment are served. */
 export function subdomainRouteFields(
-  subdomains: boolean,
+  subdomains: DeploymentSubdomains,
   projectDomain: AssignedProjectDomain | null,
 ): Pick<RoutingEntry, 'subdomains' | 'projectDomain'> {
-  const onPlatformDomain = subdomains && (!projectDomain || projectDomain.oldSubdomainsServed);
   return {
-    ...(onPlatformDomain ? { subdomains: true } : {}),
+    ...(servesPlatformSubdomains(subdomains, projectDomain) ? { subdomains: true } : {}),
     ...(projectDomain
       ? {
           projectDomain: {
             hostname: projectDomain.hostname,
-            subdomains,
+            subdomains: subdomains.enabled,
             redirectsOldSubdomains: projectDomain.redirectsOldSubdomains,
           },
         }
@@ -492,8 +499,8 @@ export function buildRoutingJson(opts: {
   projectId: string;
   userId: string;
   manifest: DeployManifest | null;
-  /** From `getProjectDomain`. */
-  projectDomain: AssignedProjectDomain | null;
+  /** From `subdomainRouteFields`. */
+  subdomainRoute: Pick<RoutingEntry, 'subdomains' | 'projectDomain'>;
   deploymentId: string;
   dispatchLimits: { cpuMs?: number; subRequests?: number } | null;
   suspended?: string;
@@ -520,7 +527,7 @@ export function buildRoutingJson(opts: {
     ...(manifest?.hashedAssetsPrefix ? { hashedAssetsPrefix: manifest.hashedAssetsPrefix } : {}),
     ...(manifest?.headerRules?.length ? { headerRules: manifest.headerRules } : {}),
     ...(manifest?.alwaysUseHttps !== undefined ? { alwaysUseHttps: manifest.alwaysUseHttps } : {}),
-    ...subdomainRouteFields(manifest?.subdomains === true, opts.projectDomain),
+    ...opts.subdomainRoute,
     ...(manifest?.redirectRules?.length ? { redirectRules: manifest.redirectRules } : {}),
     ...(manifest?.fallbackRules?.length ? { fallbackRules: manifest.fallbackRules } : {}),
     ...(manifest?.revalidateQueryAllowlist
@@ -544,8 +551,8 @@ export function buildStaticRoutingJson(opts: {
   deploymentId: string;
   assetConfig: AssetConfig;
   manifest: DeployManifest | null;
-  /** From `getProjectDomain`. */
-  projectDomain: AssignedProjectDomain | null;
+  /** From `subdomainRouteFields`. */
+  subdomainRoute: Pick<RoutingEntry, 'subdomains' | 'projectDomain'>;
   suspended?: string;
   zeroTrust?: ProjectZeroTrustRouting | null;
 }): string {
@@ -561,7 +568,7 @@ export function buildStaticRoutingJson(opts: {
     ...(manifest?.hashedAssetsPrefix ? { hashedAssetsPrefix: manifest.hashedAssetsPrefix } : {}),
     ...(manifest?.headerRules?.length ? { headerRules: manifest.headerRules } : {}),
     ...(manifest?.alwaysUseHttps !== undefined ? { alwaysUseHttps: manifest.alwaysUseHttps } : {}),
-    ...subdomainRouteFields(manifest?.subdomains === true, opts.projectDomain),
+    ...opts.subdomainRoute,
     ...(manifest?.redirectRules?.length ? { redirectRules: manifest.redirectRules } : {}),
     ...(manifest?.fallbackRules?.length ? { fallbackRules: manifest.fallbackRules } : {}),
     ...(manifest?.revalidateQueryAllowlist
