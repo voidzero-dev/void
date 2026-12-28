@@ -1,4 +1,4 @@
-import { createElement, lazy } from 'react';
+import { createElement, lazy, Suspense } from 'react';
 import type { FunctionComponent } from 'react';
 import { expect, it, vi } from 'vite-plus/test';
 import { recordPageRenderModules, recordRenderImport } from 'void/_pages-render';
@@ -94,6 +94,60 @@ it('holds the head for a factory that waits between a failed import and the next
     expect(page.head).toEqual(['src/Chart.tsx']);
     await page.html;
   }
+});
+
+it("doesn't count the time a failed import takes", async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  try {
+    const Lazy = recordLazy(lazy, async () => {
+      const broken = new Promise<never>((_resolve, reject) => {
+        setTimeout(() => reject(new Error('broken module')), 1200);
+      });
+      await recordRenderImport('src/Broken.tsx', broken).catch(() => {});
+      await new Promise((resolve) => {
+        setTimeout(resolve, 50);
+      });
+      return await importLazily('src/Chart.tsx');
+    });
+    const page = renderPage(Lazy);
+    await vi.advanceTimersByTimeAsync(1300);
+    expect((await page).head).toEqual(['src/Chart.tsx']);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('still waits for a component when another one fails', async () => {
+  const Broken = recordLazy(lazy, async () => {
+    throw new Error('broken component');
+  });
+  const Lazy = recordLazy(lazy, async () => {
+    await new Promise((resolve) => {
+      setTimeout(resolve, 50);
+    });
+    return await importLazily('src/Chart.tsx');
+  });
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const page = await renderPage(() =>
+    createElement(
+      'div',
+      null,
+      createElement(Suspense, null, createElement(Broken)),
+      createElement(Suspense, null, createElement(Lazy)),
+    ),
+  );
+  expect(page.head).toEqual(['src/Chart.tsx']);
+  expect(await page.html).toContain('lazy content');
+  errors.mockRestore();
+});
+
+it('warns once when React has no way to see a lazy component render', () => {
+  const warnings = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const createLazy: typeof lazy = (factory) => Object.assign(lazy(factory), { _init: undefined });
+  recordLazy(createLazy, async () => loaded);
+  recordLazy(createLazy, async () => loaded);
+  expect(warnings).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('Update @void/react'));
+  warnings.mockRestore();
 });
 
 it('waits a second once for a component whose factory never settles', async () => {

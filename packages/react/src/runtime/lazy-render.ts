@@ -1,3 +1,4 @@
+import { version } from 'react';
 import type { ElementType, lazy, ReactNode } from 'react';
 import {
   createLazyImports,
@@ -10,6 +11,13 @@ import {
 type ReactLazyComponent = ReturnType<typeof lazy> & {
   _init?: (payload: object) => ElementType | ReactNode;
 };
+
+/** Whether a lazy component is still loading. React then throws the promise it waits for. */
+function isStillLoading(thrown: unknown): boolean {
+  return typeof thrown === 'object' && thrown !== null && 'then' in thrown;
+}
+
+let warned = false;
 
 /**
  * @internal What Void's server build calls in place of `lazy(factory)`. React keeps a lazy
@@ -31,14 +39,29 @@ export function recordLazy(
   const imports = createLazyImports();
   const component: ReactLazyComponent = createLazy(() => loadLazyComponent(imports, factory));
   const init = component._init;
-  // React doesn't document `_init`. Without it, pages would only miss the styles.
-  if (init) {
-    component._init = (payload) => {
-      recordLazyReached(imports);
-      const loaded = init(payload);
-      recordLazyRendered(imports);
-      return loaded;
-    };
+  // React doesn't document `_init`, so a later version may not have it.
+  if (!init) {
+    if (!warned) {
+      warned = true;
+      console.warn(
+        `[void] Pages don't link the stylesheets of lazy() components, because this version of @void/react doesn't support React ${version}. Update @void/react.`,
+      );
+    }
+    return component;
   }
+  component._init = (payload) => {
+    recordLazyReached(imports);
+    let loading = false;
+    try {
+      return init(payload);
+    } catch (error) {
+      loading = isStillLoading(error);
+      throw error;
+    } finally {
+      if (!loading) {
+        recordLazyRendered(imports);
+      }
+    }
+  };
   return component;
 }

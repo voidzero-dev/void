@@ -1,5 +1,11 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { currentRequestResources, requestLocal } from '../runtime/request-local.ts';
+import { sleep } from '@void/deploy-core/async';
+import {
+  currentRequestResources,
+  onWorkerd,
+  requestLocal,
+  waitUntil,
+} from '../runtime/request-local.ts';
 import type { RequestLocal } from '../runtime/request-local.ts';
 import { isPrerender } from '../runtime/routing/prerender-context.ts';
 
@@ -11,13 +17,13 @@ import { isPrerender } from '../runtime/routing/prerender-context.ts';
  */
 
 /**
- * How long the head waits for a lazy component that isn't loading code, such as one whose factory
- * waits for a feature flag. The time counts from when a render first reached the component, not per
- * request, so one that never settles holds the head once.
+ * How long the head waits for a lazy component's factory while it isn't loading code, such as while
+ * it waits for a feature flag. The time counts from when the factory was called, not per request,
+ * so one that never settles holds the head once.
  */
 const LAZY_WAIT_MS = 1000;
-/** The same for a prerendered page, which no visitor waits for and which keeps its one answer. */
-const PRERENDER_LAZY_WAIT_MS = 30_000;
+/** The same for a page whose HTML is stored and sent to every visitor. */
+const STORED_PAGE_LAZY_WAIT_MS = 30_000;
 
 /**
  * One lazy component, for as long as the framework keeps it. Once it has loaded, its factory
@@ -28,13 +34,15 @@ export type LazyComponentImports = {
   modules: Map<string, Promise<unknown>>;
   /** Those still loading. */
   loading: Set<Promise<unknown>>;
-  /** When a render first reached it, or a module last finished loading. */
+  /** How long its factory has run without loading code, up to `waitingSince`. */
+  waited: number;
+  /** Since when it has. Undefined while code loads. */
   waitingSince: number | undefined;
 };
 
 /** @internal What an adapter's wrapper around its `lazy()` keeps for one component. */
 export function createLazyImports(): LazyComponentImports {
-  return { modules: new Map(), loading: new Set(), waitingSince: undefined };
+  return { modules: new Map(), loading: new Set(), waited: 0, waitingSince: undefined };
 }
 
 /** What one page render used, and what its head waits for. */
@@ -87,60 +95,77 @@ export function recordRenderImport<T>(module: string, loaded: Promise<T>): Promi
   const render = currentRenderModules();
   const loading = component?.loading ?? render?.loading;
   loading?.add(loaded);
-  component?.modules.set(module, loaded);
-  if (!component) {
+  if (component) {
+    component.modules.set(module, loaded);
+    component.waited = lazyWaitTime(component);
+    component.waitingSince = undefined;
+  } else {
     render?.used.add(module);
   }
-  loaded.then(
-    () => {
-      loading?.delete(loaded);
-      if (component) {
-        component.waitingSince = Date.now();
-      }
-    },
-    () => {
-      loading?.delete(loaded);
-      // The factory may try the same module again, or load another in its place.
-      if (component?.modules.get(module) === loaded) {
-        component.modules.delete(module);
-      }
-    },
-  );
+  const settled = () => {
+    loading?.delete(loaded);
+    if (component?.loading.size === 0) {
+      component.waitingSince = Date.now();
+    }
+  };
+  loaded.then(settled, () => {
+    settled();
+    // The factory may try the same module again, or load another in its place.
+    if (component?.modules.get(module) === loaded) {
+      component.modules.delete(module);
+    }
+  });
   return loaded;
+}
+
+/** How long a component's factory has run without loading code. */
+function lazyWaitTime({ waited, waitingSince }: LazyComponentImports): number {
+  return waitingSince === undefined ? waited : waited + Date.now() - waitingSince;
 }
 
 /**
  * @internal Runs a lazy component's factory, adding what it imports to the component until it
  * settles. What it started may import more later, which the component didn't need to render.
+ *
+ * The framework keeps the factory's promise for every later request. A React page can end while
+ * the factory still runs. workerd then cancels the timers and fetches it waits for, so the promise
+ * would never settle and every later page would wait for it. This keeps that request running until it does. A
+ * prerender finishes a request's `waitUntil()` work before the next page, so there a factory that
+ * never settles would hold the build.
  */
 export function loadLazyComponent<T>(
   component: LazyComponentImports,
   factory: () => Promise<T>,
 ): Promise<T> {
   const running: LazyFactoryRun = { component };
+  component.waited = 0;
+  component.waitingSince = Date.now();
   const loaded = state.factory.run(running, () => factory());
   const settled = () => {
     running.component = undefined;
   };
-  loaded.then(settled, settled);
+  const done = loaded.then(settled, settled);
+  if (onWorkerd() && currentRequestResources() && !isPrerender()) {
+    waitUntil(done);
+  }
   return loaded;
 }
 
 /**
  * @internal For a renderer that sends the head before it finishes rendering. Called when a render
- * reaches a lazy component, which may not have loaded yet. The head then waits for it to render,
- * through `recordLazyRendered()`. By then the lazy components it renders in turn were reached too.
+ * reaches a lazy component, which may not have loaded yet. The head then waits for it to render or
+ * fail, through `recordLazyRendered()`. By then the lazy components it renders in turn were
+ * reached too.
  */
 export function recordLazyReached(component: LazyComponentImports): void {
   const render = currentRenderModules();
   if (render) {
-    component.waitingSince ??= Date.now();
     render.used.add(component);
     render.waiting.add(component);
   }
 }
 
-/** @internal Called each time a lazy component renders. */
+/** @internal Called each time a lazy component renders, or turns out to have failed. */
 export function recordLazyRendered(component: LazyComponentImports): void {
   const render = currentRenderModules();
   if (render) {
@@ -168,22 +193,21 @@ export function recordRenderedModules(modules: Iterable<string>): void {
 
 /** Resolves when a lazy component renders, or after `ms`. */
 function nextLazyRender(render: RenderModules, ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms);
-    render.wake = () => {
-      clearTimeout(timer);
-      resolve();
-    };
-  });
+  const rendered = new AbortController();
+  render.wake = () => rendered.abort();
+  return sleep(ms, rendered.signal).catch(() => {});
 }
 
 /**
  * @internal Start recording the modules this request's page render uses. The result waits for the
  * code the render is loading and for the lazy components it reached, along with any that those
  * reach in turn, and returns the modules. A renderer that sends the head before it finishes passes
- * `stopped`, which ends the wait: a render that finished or failed renders nothing more.
+ * `stopped`, which ends the wait: a render that finished renders nothing more. `stored` is for a
+ * page whose HTML the edge cache keeps.
  */
-export function recordPageRenderModules(): (stopped?: Promise<unknown>) => Promise<Array<string>> {
+export function recordPageRenderModules(
+  stored = false,
+): (stopped?: Promise<unknown>) => Promise<Array<string>> {
   const render: RenderModules = { used: new Set(), loading: new Set(), waiting: new Set() };
   if (currentRequestResources()) {
     state.render.set(render);
@@ -195,13 +219,13 @@ export function recordPageRenderModules(): (stopped?: Promise<unknown>) => Promi
       render.wake?.();
     };
     const ends = stopped ? [stopped.then(end, end)] : [];
-    const limit = isPrerender() ? PRERENDER_LAZY_WAIT_MS : LAZY_WAIT_MS;
+    const limit = stored || isPrerender() ? STORED_PAGE_LAZY_WAIT_MS : LAZY_WAIT_MS;
     while (!stop) {
       const loading = [...render.loading];
       let left = 0;
       for (const component of render.waiting) {
         loading.push(...component.loading);
-        left = Math.max(left, (component.waitingSince ?? 0) + limit - Date.now());
+        left = Math.max(left, limit - lazyWaitTime(component));
       }
       if (loading.length > 0) {
         await Promise.race([Promise.allSettled(loading), ...ends]);

@@ -10,7 +10,7 @@ import {
   startServer,
 } from '../../../../test/integration-helpers.ts';
 
-const NAMES = ['Dropped', 'Element', 'First', 'Late', 'Main', 'Stuck', 'Thrown', 'Wait'];
+const NAMES = ['Dropped', 'Element', 'First', 'Late', 'Main', 'Slow', 'Stuck', 'Thrown', 'Wait'];
 
 /** Each lazy component comes from a glob and links `.<name>-marker` as `lazy-<name>` renders. */
 const parts = Object.fromEntries(
@@ -51,6 +51,12 @@ const WAITS = `const Wait = lazy(async () => {
   return import('../src/parts/Wait.tsx');
 });`;
 
+/** Takes longer than the head waits for it. */
+const SLOW = `const Slow = lazy(async () => {
+  await sleep(1500);
+  return load('Slow');
+});`;
+
 const FILES = {
   'vite.config.ts': `import { voidReact } from '@void/react/plugin';
 import { voidPlugin } from 'void';
@@ -85,6 +91,11 @@ const Dropped = lazy(async () => {
     `<Main />`,
   ),
   'pages/late.server.ts': DEFER,
+  // Each has its own component, since the first request decides how it loads.
+  'pages/checked.tsx': page(SLOW, `<Suspense fallback={<p>waiting</p>}><Slow /></Suspense>`),
+  'pages/left.tsx': page(SLOW, `<Suspense fallback={<p>waiting</p>}><Slow /></Suspense>`),
+  'pages/stored.tsx': page(SLOW, `<Suspense fallback={<p>waiting</p>}><Slow /></Suspense>`),
+  'pages/stored.server.ts': `export const revalidate = 60;\n`,
   'pages/throws.tsx': page(
     `let attempts = 0;
 const Thrown = lazy(() => {
@@ -242,6 +253,27 @@ describe("React's head wait for lazy components", () => {
       const first = await readPage(`${base}/wait-deferred`);
       expect(first.html).toContain('lazy-Wait');
       expect(first.styled).toEqual(['Wait']);
+    });
+
+    it.each([
+      ['a HEAD request', '/checked', () => ({ method: 'HEAD' })],
+      ['a visitor who leaves', '/left', () => ({ signal: AbortSignal.timeout(200) })],
+    ])('keeps loading a component after %s', async (_first, path, init) => {
+      await fetch(base + path, init())
+        .then(async (response) => await response.text())
+        .catch(() => {});
+      // This one can reach the component while it loads, and gives up on its CSS after a second.
+      expect((await readPage(base + path)).html).toContain('lazy-Slow');
+      const later = await readPage(base + path);
+      expect(later.html).toContain('lazy-Slow');
+      expect(later.styled).toEqual(['Slow']);
+    });
+
+    // The dev server stores no pages.
+    it.runIf(mode === 'preview')('waits longer for a page the edge cache keeps', async () => {
+      const first = await readPage(`${base}/stored`);
+      expect(first.html).toContain('lazy-Slow');
+      expect(first.styled).toEqual(['Slow']);
     });
 
     it('leaves out what loads after the component did', async () => {
