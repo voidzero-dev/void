@@ -1,3 +1,4 @@
+import { canonicalJson } from '@void/deploy-core';
 import type { ProjectZeroTrustRouting } from '@void/edge';
 import { and, eq, gt } from 'drizzle-orm';
 import type { Db, DbOrTx, ProjectOwnDomain } from '../db.ts';
@@ -251,6 +252,11 @@ export function rewriteProjectRouteMetadata(
     ownDomain: ProjectOwnDomain | null;
     /** The routed deployment has `routing.subdomains`. Without it, the route's own answer stands. */
     names?: boolean;
+    /**
+     * For a project that just lost its domain: whether its subdomains on the platform domain are
+     * served. The published route can't tell when the write that started the redirect was undone.
+     */
+    subdomains?: boolean;
   }>,
 ): string {
   assertRouteBelongsToProject(entry, metadata.projectId);
@@ -274,7 +280,7 @@ export function rewriteProjectRouteMetadata(
   if (metadata.ownDomain) {
     const names = metadata.names ?? (open || published?.names === true);
     Object.assign(entry, namesRouteFields(names, metadata.ownDomain));
-  } else if (open && metadata.names !== false) {
+  } else if ((metadata.subdomains ?? open) && metadata.names !== false) {
     entry.subdomains = true;
   }
   if (metadata.zeroTrust) {
@@ -342,8 +348,15 @@ export async function publishProjectRoutesLocked(
   db: Db,
   project: RoutedProject,
   protection: ProjectZeroTrustRouting | null,
-  { budget, cursor }: Readonly<{ budget: { remaining: number }; cursor: string | null }>,
+  options: Readonly<{
+    budget: { remaining: number };
+    cursor: string | null;
+    subdomains?: boolean;
+    /** Gets every route in place of Workers KV. */
+    write?: (published: string, current: string | null) => void;
+  }>,
 ): Promise<string | null> {
+  const { budget, cursor } = options;
   // Cutover publishes before committing the project pointer. Read its target
   // once under the project lock so metadata changes can accompany that route,
   // but cannot republish a stale previous deployment from KV.
@@ -399,8 +412,9 @@ export async function publishProjectRoutesLocked(
   let projectRoute: string | null = null;
   for (const { key, expected, pending, own } of keys) {
     budget.remaining -= 1;
+    const current = await env.ROUTING.get(key);
     const raw =
-      (await env.ROUTING.get(key)) ??
+      current ??
       // No activation copies the project's route to its own domain, so this does.
       (own ? (projectRoute ?? (await env.ROUTING.get(projectRouteKey(project)))) : null);
     if (!raw) {
@@ -447,11 +461,36 @@ export async function publishProjectRoutesLocked(
       zeroTrust: protection,
       ownDomain,
       names: manifest?.subdomains === true,
+      subdomains: options.subdomains,
     });
-    await env.ROUTING.put(key, published);
+    if (options.write) {
+      options.write(published, current);
+    } else {
+      await env.ROUTING.put(key, published);
+    }
     if (key === projectRouteKey(project)) {
       projectRoute = published;
     }
   }
   return projectDomains.length <= domainBudget ? null : (page.at(-1)?.hostname ?? cursor ?? '');
+}
+
+/** Whether every route of the project already has what `publishProjectRoutesLocked` would write. */
+export async function projectRoutesAreCurrent(
+  env: Pick<ApiEnv['Bindings'], 'ROUTING'>,
+  db: Db,
+  project: RoutedProject,
+  protection: ProjectZeroTrustRouting | null,
+): Promise<boolean> {
+  let current = true;
+  await publishProjectRoutesLocked(env, db, project, protection, {
+    budget: { remaining: Number.MAX_SAFE_INTEGER - 1 },
+    cursor: null,
+    write(published, existing) {
+      current &&=
+        existing !== null &&
+        canonicalJson(JSON.parse(existing)) === canonicalJson(JSON.parse(published));
+    },
+  });
+  return current;
 }

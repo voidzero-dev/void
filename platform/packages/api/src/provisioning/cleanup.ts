@@ -31,7 +31,6 @@ import {
   deleteProjectEmailDestinations,
   getActiveDeployment,
   getPendingDeploymentOperation,
-  getDomainByHostname,
   getDomainsByProjectId,
   getProject,
   getProjectOwnDomain,
@@ -54,6 +53,7 @@ import { requireProjectCapability } from '../project-access.ts';
 import { recordProjectAuditEvent, SYSTEM_ACTOR } from '../project-audit.ts';
 import type { ProjectAuditActor } from '../project-audit.ts';
 import { deleteProjectDomainTraffic, projectDomainCleanupJob } from '../project-domain-traffic.ts';
+import { cleanUpRemovedProjectDomain } from '../project-domain.ts';
 import {
   deleteProjectIngress,
   projectIngressCleanup,
@@ -350,9 +350,13 @@ async function executeDueCleanupJob(
     await finishDurableObjectDeletion(env, db, job.project_id, jobValue(job, 'cfId'));
     return 'removed';
   }
-  // The domain may belong to a project again, and the records with it.
-  if (job.kind === 'project-domain' && (await getDomainByHostname(db, jobValue(job, 'hostname')))) {
-    return;
+  if (job.kind === 'project-domain') {
+    const removed = await cleanUpRemovedProjectDomain(env, db, {
+      projectId: job.project_id,
+      hostname: jobValue(job, 'hostname'),
+      zoneId: jobValue(job, 'zoneId'),
+    });
+    return removed ? undefined : { payload: job.payload, retryInSeconds: 60 * 60 };
   }
   if (job.kind === 'retired-deployment') {
     await runRetiredDeploymentCleanup(env, db, job.project_id, jobValue(job, 'deploymentId'));

@@ -10,12 +10,14 @@ import {
   vi,
 } from 'vite-plus/test';
 import { getPlatformCapabilities } from '../../src/capabilities.ts';
+import { deleteDomain, deleteProjectCascade } from '../../src/db.ts';
 import app from '../../src/index.ts';
 import { readProjectAuditLog } from '../../src/project-audit.ts';
+import { createProjectDomainTraffic } from '../../src/project-domain-traffic.ts';
 import {
   addProjectDomain,
   continueProjectDomain,
-  continueUnfinishedProjectDomains,
+  reconcileProjectDomains,
   removeProjectDomain,
 } from '../../src/project-domain.ts';
 import { reconcileProjectCleanupJobs } from '../../src/provisioning/cleanup.ts';
@@ -60,7 +62,14 @@ async function platform(options: Partial<Parameters<typeof createSubdomainPlatfo
   const zone = cloudflareZone();
   const fixture = await createSubdomainPlatform(env, {
     ...options,
-    cloudflare: (url, init) => zone.answer(url, init),
+    async cloudflare(url, init) {
+      const { interrupt } = zone;
+      if (interrupt && init?.method === 'POST') {
+        zone.interrupt = undefined;
+        await interrupt();
+      }
+      return zone.answer(url, init);
+    },
   });
   const { bindings } = fixture;
   const add = (dryRun = false) =>
@@ -92,6 +101,20 @@ async function platform(options: Partial<Parameters<typeof createSubdomainPlatfo
       await confirm();
     },
     remove: () => removeProjectDomain(bindings, env.db, OWN, null),
+    deleteProject: async () =>
+      app.fetch(
+        new Request(`http://localhost/projects/${fixture.project.id}`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${fixture.user.jwt}` },
+        }),
+        bindings,
+      ),
+    hourly: () => reconcileProjectDomains(bindings, env.db),
+    /** The cleanup jobs, as if the time until their next run was over. */
+    async cleanUp() {
+      await env.db.update(projectCleanupJobs).set({ next_attempt_at: new Date(0).toISOString() });
+      await reconcileProjectCleanupJobs(env.db, bindings);
+    },
     audit: async () =>
       (
         await readProjectAuditLog(env.db, fixture.project.id, { page: 1, limit: 20, offset: 0 })
@@ -160,7 +183,7 @@ describe('giving a project a domain of its own', () => {
     expect(fixture.zone.writes).toEqual(CREATED);
     expect(fixture.zone.routes.every(({ script }) => script === DISPATCH)).toBe(true);
     // Nobody has seen the certificate work, so the app still answers on the old names.
-    await continueUnfinishedProjectDomains(fixture.bindings, env.db);
+    await reconcileProjectDomains(fixture.bindings, env.db);
     for (const key of ['previews', `domain:${OWN}`]) {
       expect(await fixture.route(key)).toMatchObject({
         version: live,
@@ -640,7 +663,7 @@ describe('a setup that stops halfway', () => {
 
         fixture.zone.fail = undefined;
         // The hourly job, when nobody opens the page again.
-        await continueUnfinishedProjectDomains(fixture.bindings, env.db);
+        await reconcileProjectDomains(fixture.bindings, env.db);
 
         expect((await fixture.row())?.zone_setup).toMatchObject({ step: 'https', error: null });
         expect(fixture.zone.records.map(({ name }) => name).sort()).toEqual([...RECORDS].sort());
@@ -702,7 +725,296 @@ describe('a setup that stops halfway', () => {
   );
 });
 
+describe('a domain that is removed during a setup step', () => {
+  it.each(['remove', 'deleteProject'] as const)(
+    'leaves nothing at Cloudflare after %s',
+    async (how) => {
+      const fixture = await platform({ zeroTrust: false });
+      await fixture.deploy(true);
+      await fixture.add();
+      await fixture.next();
+      fixture.zone.interrupt = fixture[how];
+
+      await expect(fixture.next()).rejects.toMatchObject({ code: 'domain_not_found' });
+      await fixture.cleanUp();
+
+      expect(fixture.zone.records).toEqual([]);
+      expect(fixture.zone.routes).toEqual([]);
+      expect(await env.db.select().from(projectCleanupJobs)).toEqual([]);
+    },
+  );
+
+  it('is cleaned up when the step never reports back', async () => {
+    const fixture = await platform({ zeroTrust: false });
+    await fixture.add();
+    await fixture.remove();
+    await createProjectDomainTraffic(fixture.bindings, { id: ZONE, name: OWN });
+
+    await fixture.cleanUp();
+
+    expect(fixture.zone.records).toEqual([]);
+    expect(fixture.zone.routes).toEqual([]);
+  });
+});
+
+describe('a domain that changed at Cloudflare', () => {
+  it('is set up again with its new zone', async () => {
+    const fixture = await platform({ zeroTrust: false });
+    await fixture.deploy(true);
+    await fixture.give();
+    fixture.zone.id = 'b'.repeat(32);
+    fixture.zone.records.length = 0;
+    fixture.zone.routes.length = 0;
+
+    await fixture.add();
+    await fixture.settle();
+
+    expect(fixture.zone.records).toHaveLength(2);
+    expect(fixture.zone.routes).toHaveLength(2);
+    expect(await fixture.remove()).toMatchObject({ deleted: { routes: 2, records: 2 } });
+  });
+
+  it('is removed without its zone', async () => {
+    const fixture = await platform({ zeroTrust: false });
+    await fixture.deploy(true);
+    await fixture.give();
+    fixture.zone.id = 'b'.repeat(32);
+
+    expect(await fixture.remove()).toMatchObject({
+      deleted: { routes: 0, records: 0 },
+      unfinished: [],
+    });
+    await fixture.cleanUp();
+    expect(await env.db.select().from(projectCleanupJobs)).toEqual([]);
+  });
+
+  it('names the records that were added after the domain was assigned', async () => {
+    const fixture = await platform({ zeroTrust: false });
+    await fixture.add();
+    await fixture.next();
+    fixture.zone.records.push({
+      id: '1',
+      type: 'CNAME',
+      name: `shop.${OWN}`,
+      content: 'shops.example.org',
+      proxied: true,
+    });
+
+    await expect(fixture.next()).rejects.toMatchObject({
+      status: 409,
+      code: 'domain_has_records',
+      details: {
+        conflicts: [{ type: 'CNAME', name: `shop.${OWN}`, target: 'shops.example.org' }],
+      },
+    });
+
+    expect((await fixture.row())?.zone_setup).toMatchObject({
+      step: 'dns',
+      error: expect.stringContaining(`CNAME shop.${OWN} shops.example.org`),
+    });
+    expect(fixture.zone.writes).toEqual([]);
+  });
+
+  it('names a permission that the token lost after the domain was assigned', async () => {
+    const fixture = await platform({ zeroTrust: false });
+    await fixture.add();
+    await fixture.next();
+    fixture.zone.denied.add('routes');
+
+    await expect(fixture.next()).rejects.toMatchObject({
+      code: 'permission_missing',
+      details: { permissions: ['Workers Routes Write'] },
+    });
+  });
+});
+
+// The tests do what an older platform version does. It doesn't know the domain's fields.
+describe('the hourly job after a rollback to an older platform', () => {
+  async function dropDomainFields() {
+    for (const key of ['previews', `domain:${OWN}`]) {
+      const { ownDomain: _unknown, ...older } = JSON.parse((await env.ROUTING.get(key))!) as Record<
+        string,
+        unknown
+      >;
+      await env.ROUTING.put(key, JSON.stringify({ ...older, subdomains: true }));
+    }
+  }
+
+  it.each([true, false])(
+    'publishes the redirect again after a deploy there (Zero Trust: %s)',
+    async (zeroTrust) => {
+      const fixture = await platform({ zeroTrust });
+      await fixture.deploy(true);
+      await fixture.give();
+      await dropDomainFields();
+
+      await fixture.hourly();
+
+      for (const key of ['previews', `domain:${OWN}`]) {
+        expect((await fixture.route(key))?.ownDomain).toEqual({
+          hostname: OWN,
+          names: true,
+          forwards: true,
+        });
+        expect(await fixture.route(key)).not.toHaveProperty('subdomains');
+      }
+    },
+  );
+
+  it('publishes the domain again while it waits for its certificate', async () => {
+    const fixture = await platform({ zeroTrust: false });
+    await fixture.deploy(true);
+    await fixture.add();
+    await fixture.settle();
+    await dropDomainFields();
+
+    await fixture.hourly();
+
+    expect((await fixture.route(`domain:${OWN}`))?.ownDomain).toEqual({
+      hostname: OWN,
+      names: true,
+      forwards: false,
+    });
+  });
+
+  it.each([true, false])(
+    'adds the subdomains to Access again (protected: %s)',
+    async (protectedProject) => {
+      const fixture = await platform();
+      await fixture.configure('public', true);
+      await fixture.protect(protectedProject);
+      await fixture.deploy(true);
+      await fixture.give();
+      const expected = protectedProject ? 'sign-in' : 'open';
+      expect(fixture.atAccess(OWN_NAMES)).toBe(expected);
+      for (const application of fixture.applications.values()) {
+        application.destinations = (application.destinations as Array<{ uri: string }>).filter(
+          ({ uri }) => uri !== OWN_NAMES,
+        );
+      }
+
+      await fixture.hourly();
+
+      expect(fixture.atAccess(OWN_NAMES)).toBe(expected);
+    },
+  );
+
+  it('stops the redirect of a domain that was deleted there', async () => {
+    const fixture = await platform();
+    const live = await fixture.deploy(true);
+    await fixture.give();
+    await deleteDomain(env.db, (await fixture.row()).id);
+    await env.ROUTING.delete(`domain:${OWN}`);
+
+    await fixture.cleanUp();
+
+    expect(await fixture.route()).not.toHaveProperty('ownDomain');
+    expect(await fixture.route()).not.toHaveProperty('subdomains');
+    expect((await fixture.live())?.manifest).not.toContain('subdomains');
+    expect((await fixture.audit())[0]).toEqual({
+      action: 'domain_removed',
+      details: { hostname: OWN, subdomainsOffIn: live },
+    });
+    expect(fixture.zone.records).toEqual([]);
+    expect(fixture.zone.routes).toEqual([]);
+  });
+
+  it('cleans up after a project that was deleted there', async () => {
+    const fixture = await platform({ zeroTrust: false });
+    await fixture.deploy(true);
+    await fixture.give();
+    await deleteProjectCascade(env.db, fixture.project.id);
+
+    await fixture.cleanUp();
+
+    expect(fixture.zone.records).toEqual([]);
+    expect(fixture.zone.routes).toEqual([]);
+  });
+
+  it('changes nothing when everything is right', async () => {
+    const fixture = await platform();
+    await fixture.protect(true);
+    await fixture.deploy(true);
+    await fixture.give();
+
+    const changes = await fixture.record(async () => {
+      await fixture.cleanUp();
+      await fixture.hourly();
+    });
+
+    expect(changes).toEqual([]);
+    expect(await env.db.select().from(projectCleanupJobs)).toHaveLength(1);
+    expect(fixture.zone.writes).toEqual(CREATED);
+  });
+});
+
+describe('a domain that is removed while a deployment starts', () => {
+  /** Runs `work` before the next transaction, which is after the certificate check. */
+  function beforeNextTransaction(work: () => Promise<unknown>) {
+    const run = env.db.transaction.bind(env.db);
+    const spy = vi.spyOn(env.db, 'transaction').mockImplementationOnce(async (...args) => {
+      spy.mockRestore();
+      await work();
+      return run(...args);
+    });
+  }
+
+  it.each(['deploy', 'rollback'] as const)(
+    'does not serve subdomains without a certificate check (%s)',
+    async (how) => {
+      const fixture = await platform({
+        worker: true,
+        zeroTrust: false,
+        certificate: () => Response.json({ success: true, result: [] }),
+      });
+      await fixture.give();
+      const earlier = await fixture.deploy(true);
+      await fixture.deploy(true);
+      beforeNextTransaction(fixture.remove);
+
+      await expect(
+        how === 'deploy' ? fixture.deploy(true) : fixture.rollback(earlier),
+      ).rejects.toThrow('The domain of previews was assigned or removed');
+
+      expect(await fixture.row()).toBeUndefined();
+      expect(await fixture.route()).not.toHaveProperty('subdomains');
+    },
+  );
+});
+
 describe('removing the domain', () => {
+  it('serves the old subdomains again when the redirect was only half published', async () => {
+    const fixture = await platform({ zeroTrust: false });
+    await fixture.deploy(true);
+    await fixture.add();
+    await fixture.settle();
+    const put = env.ROUTING.put.bind(env.ROUTING) as (...args: Array<unknown>) => Promise<void>;
+    const spy = vi.spyOn(env.ROUTING, 'put').mockImplementation(async (...args: Array<unknown>) => {
+      if (args[0] === `domain:${OWN}`) {
+        throw new TypeError('injected failure');
+      }
+      await put(...args);
+    });
+    await expect(fixture.confirm()).rejects.toThrow('injected failure');
+    spy.mockRestore();
+    expect((await fixture.route())?.ownDomain?.forwards).toBe(true);
+
+    expect(await fixture.remove()).toMatchObject({ oldNamesStay: true });
+
+    expect((await fixture.route())?.subdomains).toBe(true);
+  });
+
+  it('does not ask to add a domain that the account does not have', async () => {
+    const fixture = await platform({ zeroTrust: false });
+
+    await expect(
+      removeProjectDomain(fixture.bindings, env.db, 'example-other.dev', null),
+    ).rejects.toMatchObject({
+      code: 'zone_not_found',
+      message: expect.not.stringContaining('Add the domain'),
+    });
+  });
+
   it('closes both sites, cleans up, and leaves what is not ours', async () => {
     const fixture = await platform();
     const live = await fixture.deploy(true);
@@ -726,7 +1038,9 @@ describe('removing the domain', () => {
     expect(fixture.atAccess(NAMES)).toBe('none');
     expect(fixture.zone.records.map(({ id }) => id)).toEqual(['mail']);
     expect(fixture.zone.routes).toEqual([]);
+    await fixture.cleanUp();
     expect(await env.db.select().from(projectCleanupJobs)).toEqual([]);
+    expect(await fixture.audit()).toHaveLength(2);
     // The one change to a saved manifest that no deployment made.
     expect((await fixture.live())?.manifest).not.toContain('subdomains');
     expect((await fixture.audit())[0]).toEqual({
@@ -810,7 +1124,7 @@ describe('removing the domain', () => {
     expect(await fixture.route(`domain:${OWN}`)).toBeNull();
 
     fixture.zone.fail = undefined;
-    await reconcileProjectCleanupJobs(env.db, fixture.bindings);
+    await fixture.cleanUp();
     expect(fixture.zone.records).toEqual([]);
     expect(fixture.zone.routes).toEqual([]);
     expect(await env.db.select().from(projectCleanupJobs)).toEqual([]);
@@ -821,11 +1135,10 @@ describe('removing the domain', () => {
     await fixture.give();
     fixture.zone.denied.add('routes');
     await fixture.remove();
-    expect(await env.db.select().from(projectCleanupJobs)).toHaveLength(1);
     fixture.zone.denied.clear();
     await fixture.give();
 
-    await reconcileProjectCleanupJobs(env.db, fixture.bindings);
+    await fixture.cleanUp();
 
     expect(fixture.zone.records).toHaveLength(2);
     expect(fixture.zone.routes).toHaveLength(2);
@@ -833,21 +1146,12 @@ describe('removing the domain', () => {
 });
 
 describe('a deleted project', () => {
-  const deleteProject = (fixture: Awaited<ReturnType<typeof platform>>) =>
-    app.fetch(
-      new Request(`http://localhost/projects/${fixture.project.id}`, {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${fixture.user.jwt}` },
-      }),
-      fixture.bindings,
-    );
-
   it('takes its domain with it', async () => {
     const fixture = await platform();
     await fixture.deploy(true);
     await fixture.give();
 
-    expect((await deleteProject(fixture)).status).toBe(200);
+    expect((await fixture.deleteProject()).status).toBe(200);
 
     expect(await fixture.route(`domain:${OWN}`)).toBeNull();
     expect(fixture.atAccess(OWN)).toBe('none');
@@ -859,7 +1163,7 @@ describe('a deleted project', () => {
     const fixture = await platform({ zeroTrust: false });
     await fixture.give();
     fixture.zone.denied.add('dns').add('routes');
-    expect((await deleteProject(fixture)).status).toBe(200);
+    expect((await fixture.deleteProject()).status).toBe(200);
     expect(fixture.zone.records).toHaveLength(2);
 
     fixture.zone.denied.clear();
@@ -891,8 +1195,12 @@ describe('the domain in the project API', () => {
 
     const listed = await (await fixture.send('/domains')).json<Array<{ id: string }>>();
     expect(listed).toEqual([
-      expect.objectContaining({ hostname: OWN, status: 'active', zone_id: ZONE }),
+      expect.objectContaining({ hostname: OWN, status: 'active', project_domain: true }),
     ]);
+    // For administrators only: the zone, and the last error with the records it names.
+    for (const field of ['cf_hostname_id', 'zone_id', 'zone_setup']) {
+      expect(listed[0]).not.toHaveProperty(field);
+    }
 
     const answer = async (method: string, bindings: object = {}) => {
       const response = await app.fetch(

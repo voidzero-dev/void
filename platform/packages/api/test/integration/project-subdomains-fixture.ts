@@ -200,7 +200,10 @@ export async function createSubdomainPlatform(
     PLATFORM_INSTALLATION_ID: 'installation-test',
     ...options.bindings,
   } as unknown as ApiEnv['Bindings'];
-  const configure = (existingProjects: 'public' | 'protected' = 'public') =>
+  const configure = (
+    existingProjects: 'public' | 'protected' = 'public',
+    managePublicCustomDomains?: true,
+  ) =>
     configurePlatformZeroTrust(bindings, env.db, {
       apiToken: 'test-token',
       identityProviderIds: ['idp-1'],
@@ -208,6 +211,7 @@ export async function createSubdomainPlatform(
       protectNewProjects: false,
       publicApproval: 'project',
       existingProjects,
+      managePublicCustomDomains,
     });
   if (options.zeroTrust !== false) {
     await configure();

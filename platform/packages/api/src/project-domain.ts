@@ -19,14 +19,18 @@ import {
 } from './db.ts';
 import type { Db, DbOrTx } from './db.ts';
 import type { ApiEnv } from './env.ts';
-import { installationAdminActor, recordProjectAuditEvent } from './project-audit.ts';
+import { installationAdminActor, recordProjectAuditEvent, SYSTEM_ACTOR } from './project-audit.ts';
+import type { ProjectAuditActor } from './project-audit.ts';
 import {
   createProjectDomainTraffic,
   deleteProjectDomainTraffic,
   findProjectDomainZone,
   inspectProjectDomainTraffic,
   projectDomainCleanupJob,
+  ProjectDomainConflictError,
   ProjectDomainPermissionError,
+  requireProjectDomainPermissions,
+  scheduleProjectDomainCleanup,
 } from './project-domain-traffic.ts';
 import type {
   DeletedProjectDomainTraffic,
@@ -35,15 +39,20 @@ import type {
   ProjectDomainTraffic,
   ProjectDomainZone,
 } from './project-domain-traffic.ts';
-import { domainRouteKey } from './routing.ts';
-import { deployments, domains, projectCleanupJobs, projects, projectZeroTrust } from './schema.ts';
+import { readRoutingEntry } from './routing-records.ts';
+import { domainRouteKey, projectRouteKey } from './routing.ts';
+import { deployments, domains, projects, projectZeroTrust } from './schema.ts';
 import type { ProjectDomainSetup } from './schema.ts';
 import type { DeployManifest, Deployment, Domain, Project } from './types.ts';
 import { readZeroTrustConfigurationStrict } from './zero-trust/configuration.ts';
 import { ZeroTrustUnavailableError } from './zero-trust/errors.ts';
 import { lockZeroTrustConfiguration } from './zero-trust/lock.ts';
-import { reconcileProjectZeroTrustDomains } from './zero-trust/project.ts';
 import {
+  accessListsProjectDomains,
+  reconcileProjectZeroTrustDomains,
+} from './zero-trust/project.ts';
+import {
+  projectRoutesAreCurrent,
   publishProjectRoutesLocked,
   resolveProjectZeroTrustRouting,
   resolveProjectZeroTrustRoutingForPublication,
@@ -312,16 +321,16 @@ async function describeProject(
   };
 }
 
-/** The zone, or a refusal that says how to make it one the platform can use. */
-async function requireZone(env: ApiEnv['Bindings'], hostname: string): Promise<ProjectDomainZone> {
+async function requireZone(
+  env: ApiEnv['Bindings'],
+  hostname: string,
+  notFound: string,
+): Promise<ProjectDomainZone> {
   const zone = await findProjectDomainZone(env, hostname);
   if (!zone) {
-    throw new ProjectDomainRefusal(
-      409,
-      'zone_not_found',
-      `No active domain ${hostname} in this platform's Cloudflare account, or the platform's runtime token can't read it. Add the domain to the account, then give the token Zone Read, DNS Edit and Workers Routes Write on it.`,
-      { permissions: ['Zone Read', 'DNS Edit', 'Workers Routes Write'] },
-    );
+    throw new ProjectDomainRefusal(409, 'zone_not_found', notFound, {
+      permissions: ['Zone Read', 'DNS Edit', 'Workers Routes Write'],
+    });
   }
   return zone;
 }
@@ -331,8 +340,9 @@ async function check<T>(hostname: string, ask: () => Promise<T>): Promise<T> {
   try {
     return await ask();
   } catch (error) {
-    if (error instanceof ProjectDomainRefusal || error instanceof ProjectDomainPermissionError) {
-      throw permissionRefusal(error);
+    const refusal = asRefusal(error);
+    if (refusal) {
+      throw refusal;
     }
     console.error('[project-domain] check failed', { hostname, error });
     throw new ProjectDomainRefusal(
@@ -343,12 +353,19 @@ async function check<T>(hostname: string, ask: () => Promise<T>): Promise<T> {
   }
 }
 
-function permissionRefusal(error: unknown): Error {
-  return error instanceof ProjectDomainPermissionError
-    ? new ProjectDomainRefusal(409, 'permission_missing', error.message, {
-        permissions: error.permissions,
-      })
-    : (error as Error);
+/** The error for the caller when they can fix the cause. Null for any other error. */
+function asRefusal(error: unknown): ProjectDomainRefusal | null {
+  if (error instanceof ProjectDomainPermissionError) {
+    return new ProjectDomainRefusal(409, 'permission_missing', error.message, {
+      permissions: error.permissions,
+    });
+  }
+  if (error instanceof ProjectDomainConflictError) {
+    return new ProjectDomainRefusal(409, 'domain_has_records', error.message, {
+      conflicts: error.conflicts,
+    });
+  }
+  return error instanceof ProjectDomainRefusal ? error : null;
 }
 
 /**
@@ -385,18 +402,19 @@ export async function addProjectDomain(
   }
   // What this platform knows comes first: it needs no Cloudflare request.
   await requireAvailableDomain(env, db, found, hostname);
-  const { zone, creates, conflicts } = await check(hostname, async () => {
-    const visible = await requireZone(env, hostname);
-    return { zone: visible, ...(await inspectProjectDomainTraffic(env, visible)) };
-  });
-  if (conflicts.length > 0) {
-    throw new ProjectDomainRefusal(
-      409,
-      'domain_has_records',
-      `${hostname} is in use. This project would answer in place of what is there. Remove it, or use another domain.`,
-      { conflicts },
+  const { zone, creates } = await check(hostname, async () => {
+    const visible = await requireZone(
+      env,
+      hostname,
+      `${hostname} is not an active domain in the platform's Cloudflare account, or the platform's runtime token has no access to it. Add the domain to the account. Then give the token these permissions for the domain: Zone Read, DNS Edit, Workers Routes Write.`,
     );
-  }
+    await requireProjectDomainPermissions(env, visible);
+    const traffic = await inspectProjectDomainTraffic(env, visible);
+    if (traffic.conflicts.length > 0) {
+      throw new ProjectDomainConflictError(hostname, traffic.conflicts);
+    }
+    return { zone: visible, creates: traffic.creates };
+  });
   return db.transaction(async (tx) => {
     await tx.execute(sql`SELECT id FROM projects WHERE id = ${found.id} FOR UPDATE`);
     const project = await getProject(tx, found.id);
@@ -417,7 +435,15 @@ export async function addProjectDomain(
     const described = await describeProject(env, tx, project);
     if (!input.dryRun) {
       if (existing?.zone_setup) {
-        await saveSetup(tx, existing.id, { ...existing.zone_setup, step: 'access', error: null });
+        // A domain that was deleted at Cloudflare and added again has a new zone ID.
+        await tx
+          .update(domains)
+          .set({
+            cf_hostname_id: zone.id,
+            zone_id: zone.id,
+            zone_setup: { ...existing.zone_setup, step: 'access', error: null },
+          })
+          .where(eq(domains.id, existing.id));
       } else {
         await createOwnDomain(
           tx,
@@ -432,16 +458,12 @@ export async function addProjectDomain(
           action: 'domain_given',
           details: { hostname },
         });
-        // A project that had this domain before may have left its DNS to the cleanup.
-        await tx
-          .delete(projectCleanupJobs)
-          .where(
-            and(
-              eq(projectCleanupJobs.kind, 'project-domain'),
-              sql`${projectCleanupJobs.payload}->>'hostname' = ${hostname}`,
-            ),
-          );
       }
+      await scheduleProjectDomainCleanup(tx, {
+        project_id: project.id,
+        hostname,
+        cf_hostname_id: zone.id,
+      });
       await markDomainsChanged(tx, project.id);
     }
     return { ...described, hostname, creates };
@@ -454,21 +476,31 @@ async function saveSetup(db: DbOrTx, domainId: string, setup: ProjectDomainSetup
 
 /**
  * Only when no other run has gone past `from` meanwhile. It leaves the rest as it is: a deployment
- * that ended during the step may have closed the old names.
+ * that ended during the step may have closed the old names. Fails when the domain or its project was
+ * removed during the step, and schedules the cleanup of what the step created.
  */
 async function saveStep(
-  db: DbOrTx,
-  domainId: string,
+  db: Db,
+  domain: Domain,
   from: ProjectDomainSetup['step'],
   step: ProjectDomainSetup['step'],
   error: string | null,
 ): Promise<void> {
-  await db
+  const saved = await db
     .update(domains)
     .set({
       zone_setup: sql`${domains.zone_setup} || ${JSON.stringify({ step, error })}::jsonb`,
     })
-    .where(and(eq(domains.id, domainId), sql`${domains.zone_setup}->>'step' = ${from}`));
+    .where(and(eq(domains.id, domain.id), sql`${domains.zone_setup}->>'step' = ${from}`))
+    .returning({ id: domains.id });
+  if (saved.length === 0 && !(await getDomain(db, domain.id))) {
+    await scheduleProjectDomainCleanup(db, domain);
+    throw new ProjectDomainRefusal(
+      404,
+      'domain_not_found',
+      `${domain.hostname} was removed during this step.`,
+    );
+  }
 }
 
 /**
@@ -509,14 +541,18 @@ export async function continueProjectDomain(
       await createProjectDomainTraffic(env, { id: domain.zone_id, name: hostname });
     }
   } catch (error) {
-    const message = (error instanceof Error ? error.message : String(error))
+    const conflicts =
+      error instanceof ProjectDomainConflictError
+        ? ` ${error.conflicts.map(({ type, name, target }) => `${type} ${name} ${target}`).join(', ')}`
+        : '';
+    const message = `${error instanceof Error ? error.message : String(error)}${conflicts}`
       .replaceAll(env.CF_API_TOKEN, '[redacted]')
       .slice(0, 500);
-    await saveStep(db, domain.id, step, step, message);
-    throw permissionRefusal(error);
+    await saveStep(db, domain, step, step, message);
+    throw asRefusal(error) ?? error;
   }
   const next = step === 'access' ? 'dns' : domain.zone_setup.answeredAt === null ? 'https' : 'done';
-  await saveStep(db, domain.id, step, next, null);
+  await saveStep(db, domain, step, next, null);
   return { ...domain.zone_setup, step: next, error: null };
 }
 
@@ -592,29 +628,59 @@ async function forwardOldNames(
   );
 }
 
-/**
- * Go on with domains whose setup stopped, because the page was closed or a step failed. The last
- * step needs an answer over HTTPS and waits for an administrator.
- */
-export async function continueUnfinishedProjectDomains(
+/** Whether the routes and Access are what the project's domains and live deployment need. */
+async function projectDomainsArePublished(
   env: ApiEnv['Bindings'],
   db: Db,
-): Promise<void> {
-  const unfinished = await db
-    .select({ hostname: domains.hostname })
+  projectId: string,
+): Promise<boolean> {
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
+    const project = await getProject(tx, projectId);
+    // A running deployment publishes the routes itself.
+    if (!project || project.status === 'deleting' || (await getActiveDeployment(tx, projectId))) {
+      return true;
+    }
+    return (
+      (await projectRoutesAreCurrent(
+        env,
+        tx,
+        project,
+        await resolveProjectZeroTrustRouting(tx, projectId),
+      )) && (await accessListsProjectDomains(env, tx, project))
+    );
+  });
+}
+
+/**
+ * The hourly job. It continues a setup that stopped, because the page was closed or a step failed.
+ * The last step needs an answer over HTTPS and waits for an administrator. For every other domain it
+ * compares the routes and Access with the database and publishes them again when they differ. An
+ * older platform version that ran after a rollback doesn't know the domain's fields and drops them.
+ */
+export async function reconcileProjectDomains(env: ApiEnv['Bindings'], db: Db): Promise<void> {
+  const assigned = await db
+    .select()
     .from(domains)
-    .where(
-      and(isNotNull(domains.zone_id), sql`${domains.zone_setup}->>'step' IN ('access', 'dns')`),
-    )
-    .orderBy(domains.created_at)
-    .limit(20);
-  for (const { hostname } of unfinished) {
+    .where(isNotNull(domains.zone_setup))
+    // In a new order each time, so domains that keep failing can't take every run.
+    .orderBy(sql`random()`)
+    .limit(100);
+  for (const domain of assigned) {
+    const { hostname, project_id: projectId, zone_setup: setup } = domain;
     try {
-      if ((await continueProjectDomain(env, db, hostname)).step === 'dns') {
-        await continueProjectDomain(env, db, hostname);
+      // A cleanup run that ended while the domain was assigned again deleted the new job.
+      await enqueueProjectCleanupJobs(db, [projectDomainCleanupJob(domain)]);
+      if (setup?.step === 'access' || setup?.step === 'dns') {
+        if ((await continueProjectDomain(env, db, hostname)).step === 'dns') {
+          await continueProjectDomain(env, db, hostname);
+        }
+      } else if (!(await projectDomainsArePublished(env, db, projectId))) {
+        await markDomainsChanged(db, projectId);
+        await settleProjectDomains(env, db, projectId);
       }
     } catch (error) {
-      console.warn('[project-domain] setup is still unfinished', { hostname, error });
+      console.warn('[project-domain] hourly job failed', { hostname, error });
     }
   }
 }
@@ -687,16 +753,15 @@ export async function removeProjectDomain(
   try {
     const zone = domain?.zone_id
       ? { id: domain.zone_id, name: hostname }
-      : await requireZone(env, hostname);
+      : await requireZone(
+          env,
+          hostname,
+          `${hostname} isn't assigned to a project, and the platform's runtime token can't find it in the platform's Cloudflare account. If the domain is in the account, give the token these permissions for it: Zone Read, DNS Edit, Workers Routes Write.`,
+        );
     deleted = await deleteProjectDomainTraffic(env, zone);
-    if (domain) {
-      await db
-        .delete(projectCleanupJobs)
-        .where(eq(projectCleanupJobs.target, projectDomainCleanupJob(domain).target));
-    }
   } catch (error) {
     if (!closed) {
-      throw permissionRefusal(error);
+      throw asRefusal(error) ?? error;
     }
     unfinished.push(`DNS and routes: ${error instanceof Error ? error.message : String(error)}`);
   }
@@ -734,39 +799,93 @@ async function closeProjectDomain(
     }
     await lockZeroTrustConfiguration(tx, 'shared');
     await requireSettledProject(tx, project);
-    const live = project.active_deployment_id
-      ? await getDeployment(tx, project.active_deployment_id)
-      : null;
-    const manifest = live?.manifest ? (JSON.parse(live.manifest) as DeployManifest) : null;
     const oldNamesStay = domain.zone_setup.oldNames === 'answer';
-    const closes = manifest?.subdomains && !oldNamesStay ? live : null;
-    if (closes && manifest) {
-      const { subdomains: _closed, ...rest } = manifest;
-      await tx
-        .update(deployments)
-        .set({ manifest: JSON.stringify(rest) })
-        .where(eq(deployments.id, closes.id));
-    }
-    await recordProjectAuditEvent(tx, {
-      projectId,
-      actor: installationAdminActor(actorUserId),
-      action: 'domain_removed',
-      details: { hostname, ...(closes ? { subdomainsOffIn: closes.id } : {}) },
-    });
     await deleteDomain(tx, domain.id);
-    await markDomainsChanged(tx, projectId);
-    await enqueueProjectCleanupJobs(tx, [projectDomainCleanupJob(domain)]);
-    const described = await describeProject(env, tx, project);
+    await scheduleProjectDomainCleanup(tx, domain);
     await env.ROUTING.delete(domainRouteKey(hostname));
-    await publishProjectRoutesLocked(
-      env,
-      tx,
-      project,
-      await resolveProjectZeroTrustRoutingForPublication(tx, projectId),
-      everyRoute(),
-    );
-    return { ...described, oldNamesStay };
+    await publishWithoutDomain(env, tx, project, {
+      hostname,
+      oldNamesStay,
+      actor: installationAdminActor(actorUserId),
+    });
+    return { ...(await describeProject(env, tx, project)), oldNamesStay };
   });
+}
+
+/** Update the live deployment, the audit log and the routes of a project that lost its domain. */
+async function publishWithoutDomain(
+  env: ApiEnv['Bindings'],
+  tx: Db,
+  project: Project,
+  removed: Readonly<{ hostname: string; oldNamesStay: boolean; actor: ProjectAuditActor }>,
+): Promise<void> {
+  const { hostname, oldNamesStay, actor } = removed;
+  const live = project.active_deployment_id
+    ? await getDeployment(tx, project.active_deployment_id)
+    : null;
+  const manifest = live?.manifest ? (JSON.parse(live.manifest) as DeployManifest) : null;
+  const closes = manifest?.subdomains && !oldNamesStay ? live : null;
+  if (closes && manifest) {
+    const { subdomains: _closed, ...rest } = manifest;
+    await tx
+      .update(deployments)
+      .set({ manifest: JSON.stringify(rest) })
+      .where(eq(deployments.id, closes.id));
+  }
+  await recordProjectAuditEvent(tx, {
+    projectId: project.id,
+    actor,
+    action: 'domain_removed',
+    details: { hostname, ...(closes ? { subdomainsOffIn: closes.id } : {}) },
+  });
+  await markDomainsChanged(tx, project.id);
+  await publishProjectRoutesLocked(
+    env,
+    tx,
+    project,
+    await resolveProjectZeroTrustRoutingForPublication(tx, project.id),
+    { ...everyRoute(), subdomains: oldNamesStay },
+  );
+}
+
+/**
+ * One run of the domain's cleanup job. Returns false while the project still has the domain. An older
+ * platform version removes the domain without its DNS records and Workers routes, and leaves the
+ * redirect in the project's route. This finishes both.
+ */
+export async function cleanUpRemovedProjectDomain(
+  env: ApiEnv['Bindings'],
+  db: Db,
+  { projectId, hostname, zoneId }: Readonly<Record<'projectId' | 'hostname' | 'zoneId', string>>,
+): Promise<boolean> {
+  const domain = await getDomainByHostname(db, hostname);
+  if (domain?.zone_setup && domain.project_id === projectId) {
+    return false;
+  }
+  await db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
+    const project = await getProject(tx, projectId);
+    if (!project || project.status === 'deleting') {
+      return;
+    }
+    const raw = await env.ROUTING.get(projectRouteKey(project));
+    const route = raw ? readRoutingEntry(raw) : null;
+    if (route?.projectId !== projectId || route.ownDomain?.hostname !== hostname) {
+      return;
+    }
+    await lockZeroTrustConfiguration(tx, 'shared');
+    await requireSettledProject(tx, project);
+    await publishWithoutDomain(env, tx, project, {
+      hostname,
+      oldNamesStay: route.subdomains === true,
+      actor: SYSTEM_ACTOR,
+    });
+  });
+  // Another project may have the domain now, and its DNS records and routes with it.
+  if (!domain) {
+    await deleteProjectDomainTraffic(env, { id: zoneId, name: hostname });
+  }
+  return true;
 }
 
 export type ProjectDomainStatus = Readonly<{

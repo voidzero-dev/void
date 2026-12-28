@@ -1,8 +1,10 @@
 import { apiPath, CloudflareApiError } from '@void/deploy-cloudflare/api';
 import type { CloudflareApi } from '@void/deploy-cloudflare/api';
+import { sql } from 'drizzle-orm';
 import { platformCloudflareApi } from './cloudflare-client.ts';
-import type { ProjectCleanupJobInput } from './db.ts';
+import type { DbOrTx, ProjectCleanupJobInput } from './db.ts';
 import type { ApiEnv } from './env.ts';
+import { projectCleanupJobs } from './schema.ts';
 import type { Domain } from './types.ts';
 import { installationId } from './zero-trust/state.ts';
 
@@ -50,6 +52,18 @@ export class ProjectDomainPermissionError extends Error {
   }
 }
 
+export class ProjectDomainConflictError extends Error {
+  constructor(
+    hostname: string,
+    readonly conflicts: ReadonlyArray<ProjectDomainConflict>,
+  ) {
+    super(
+      `${hostname} is already in use. Remove the conflicting DNS records, Workers routes and Worker domains, or use another domain.`,
+    );
+    this.name = 'ProjectDomainConflictError';
+  }
+}
+
 function dispatchWorker(env: TrafficEnv): string {
   return env.DISPATCH_WORKER_NAME ?? 'void-dispatch';
 }
@@ -85,13 +99,15 @@ export async function findProjectDomainZone(
 }
 
 /**
- * The write permissions the token lacks. Cloudflare can't be asked, so this deletes a record and a
- * route that don't exist: allowed, that is a 404, and nothing changes either way.
+ * Throw if the token can't write DNS records or Workers routes in the zone. Cloudflare has no API to
+ * read a token's permissions for a zone, so this deletes a record and a route that don't exist. With
+ * the permission, that returns 404. Nothing changes either way.
  */
-async function missingWritePermissions(
-  api: CloudflareApi,
-  zoneId: string,
-): Promise<ReadonlyArray<ProjectDomainPermission>> {
+export async function requireProjectDomainPermissions(
+  env: TrafficEnv,
+  zone: ProjectDomainZone,
+): Promise<void> {
+  const api = platformCloudflareApi(env.CF_API_TOKEN);
   // Random, so it can't be the ID of anything.
   const absent = crypto.randomUUID().replaceAll('-', '');
   const denied = async (path: string) => {
@@ -108,24 +124,43 @@ async function missingWritePermissions(
     return false;
   };
   const [dns, routes] = await Promise.all([
-    denied(apiPath`/zones/${zoneId}/dns_records/${absent}`),
-    denied(apiPath`/zones/${zoneId}/workers/routes/${absent}`),
+    denied(apiPath`/zones/${zone.id}/dns_records/${absent}`),
+    denied(apiPath`/zones/${zone.id}/workers/routes/${absent}`),
   ]);
-  return [
-    ...(dns ? (['DNS Edit'] as const) : []),
-    ...(routes ? (['Workers Routes Write'] as const) : []),
-  ];
+  if (dns || routes) {
+    throw new ProjectDomainPermissionError(zone.name, [
+      ...(dns ? (['DNS Edit'] as const) : []),
+      ...(routes ? (['Workers Routes Write'] as const) : []),
+    ]);
+  }
 }
 
-function listRecords(api: CloudflareApi, zoneId: string): Promise<Array<DnsRecord>> {
-  return api.paginate<DnsRecord>(apiPath`/zones/${zoneId}/dns_records`, {
-    perPage: 100,
-    maxPages: 50,
-  });
+/** Run a request and name the permission when Cloudflare refuses it. */
+async function permitted<T>(
+  hostname: string,
+  permission: ProjectDomainPermission,
+  work: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await work();
+  } catch (error) {
+    throw isDenied(error) ? new ProjectDomainPermissionError(hostname, [permission]) : error;
+  }
 }
 
-function listRoutes(api: CloudflareApi, zoneId: string): Promise<Array<WorkerRoute>> {
-  return api.request<Array<WorkerRoute>>('GET', apiPath`/zones/${zoneId}/workers/routes`);
+function listRecords(api: CloudflareApi, zone: ProjectDomainZone): Promise<Array<DnsRecord>> {
+  return permitted(zone.name, 'DNS Edit', () =>
+    api.paginate<DnsRecord>(apiPath`/zones/${zone.id}/dns_records`, {
+      perPage: 100,
+      maxPages: 50,
+    }),
+  );
+}
+
+function listRoutes(api: CloudflareApi, zone: ProjectDomainZone): Promise<Array<WorkerRoute>> {
+  return permitted(zone.name, 'Workers Routes Write', () =>
+    api.request<Array<WorkerRoute>>('GET', apiPath`/zones/${zone.id}/workers/routes`),
+  );
 }
 
 /** What adding the domain would create, and what stands in its way. It changes nothing. */
@@ -137,13 +172,9 @@ export async function inspectProjectDomainTraffic(
   conflicts: ReadonlyArray<ProjectDomainConflict>;
 }> {
   const api = platformCloudflareApi(env.CF_API_TOKEN);
-  const missing = await missingWritePermissions(api, zone.id);
-  if (missing.length > 0) {
-    throw new ProjectDomainPermissionError(zone.name, missing);
-  }
   const [records, routes, workers] = await Promise.all([
-    listRecords(api, zone.id),
-    listRoutes(api, zone.id),
+    listRecords(api, zone),
+    listRoutes(api, zone),
     api.paginate<WorkerDomain>(apiPath`/accounts/${env.CF_ACCOUNT_ID}/workers/domains`, {
       perPage: 100,
       maxPages: 50,
@@ -193,19 +224,6 @@ export async function inspectProjectDomainTraffic(
   };
 }
 
-/** Run a write and name the permission when Cloudflare refuses it. */
-async function permitted<T>(
-  hostname: string,
-  permission: ProjectDomainPermission,
-  work: () => Promise<T>,
-): Promise<T> {
-  try {
-    return await work();
-  } catch (error) {
-    throw isDenied(error) ? new ProjectDomainPermissionError(hostname, [permission]) : error;
-  }
-}
-
 /**
  * Send the domain and its names to dispatch. A create whose answer was lost is found again by the
  * next run, because each one first reads what is there.
@@ -217,9 +235,7 @@ export async function createProjectDomainTraffic(
   const api = platformCloudflareApi(env.CF_API_TOKEN);
   const { creates, conflicts } = await inspectProjectDomainTraffic(env, zone);
   if (conflicts.length > 0) {
-    throw new Error(
-      `${zone.name} is in use: ${conflicts.map(({ type, name, target }) => `${type} ${name} ${target}`).join(', ')}.`,
-    );
+    throw new ProjectDomainConflictError(zone.name, conflicts);
   }
   try {
     await createMissing(env, api, zone, creates);
@@ -267,6 +283,12 @@ function ignoreMissing(error: unknown): void {
   }
 }
 
+/** A zone that was deleted at Cloudflare has nothing left to delete. */
+function emptyIfZoneIsMissing(error: unknown): Array<never> {
+  ignoreMissing(error);
+  return [];
+}
+
 export type DeletedProjectDomainTraffic = Readonly<{ routes: number; records: number }>;
 
 /** Delete the routes and DNS records this installation created for the domain, and nothing else. */
@@ -275,9 +297,7 @@ export async function deleteProjectDomainTraffic(
   zone: ProjectDomainZone,
 ): Promise<DeletedProjectDomainTraffic> {
   const api = platformCloudflareApi(env.CF_API_TOKEN);
-  const routes = (
-    await permitted(zone.name, 'Workers Routes Write', () => listRoutes(api, zone.id))
-  ).filter(
+  const routes = (await listRoutes(api, zone).catch(emptyIfZoneIsMissing)).filter(
     (route) =>
       route.script === dispatchWorker(env) && routePatterns(zone.name).includes(route.pattern),
   );
@@ -286,7 +306,7 @@ export async function deleteProjectDomainTraffic(
       api.request('DELETE', apiPath`/zones/${zone.id}/workers/routes/${id}`),
     ).catch(ignoreMissing);
   }
-  const records = (await permitted(zone.name, 'DNS Edit', () => listRecords(api, zone.id))).filter(
+  const records = (await listRecords(api, zone).catch(emptyIfZoneIsMissing)).filter(
     (record) =>
       record.comment === recordComment(env) && recordNames(zone.name).includes(record.name),
   );
@@ -309,4 +329,26 @@ export function projectDomainCleanupJob(
     // For a domain of the project's own, `cf_hostname_id` repeats the zone ID.
     payload: { hostname: domain.hostname, zoneId: domain.cf_hostname_id },
   };
+}
+
+/**
+ * Every assigned domain has a cleanup job from the start. While the project has the domain, the job
+ * only schedules its next run. When the domain or its project is gone, it deletes what is left at
+ * Cloudflare, also when a setup step was still running at that time or an older platform version
+ * removed the domain. The first run comes after any running step and after Workers KV returns the
+ * current routes.
+ */
+export async function scheduleProjectDomainCleanup(
+  db: DbOrTx,
+  domain: Parameters<typeof projectDomainCleanupJob>[0],
+): Promise<void> {
+  const job = projectDomainCleanupJob(domain);
+  const next_attempt_at = sql`now() + interval '15 minutes'`;
+  await db
+    .insert(projectCleanupJobs)
+    .values({ ...job, next_attempt_at })
+    .onConflictDoUpdate({
+      target: projectCleanupJobs.target,
+      set: { payload: job.payload, next_attempt_at },
+    });
 }

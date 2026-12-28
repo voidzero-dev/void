@@ -39,6 +39,8 @@ const sameName = (first: DnsRecord | WorkerRoute, second: DnsRecord | WorkerRout
 /** The zone of the project's own domain at Cloudflare. `writes` lists every change to it. */
 export function cloudflareZone() {
   const zone = {
+    /** A domain that was deleted at Cloudflare and added again gets another ID. */
+    id: ZONE,
     status: 'active',
     records: [] as Array<DnsRecord>,
     routes: [] as Array<WorkerRoute>,
@@ -47,23 +49,26 @@ export function cloudflareZone() {
     /** Every request for the zone gets this status, or no answer when null. */
     broken: undefined as number | null | undefined,
     writes: [] as Array<string>,
+    /** Runs once, before the next record or route is created. */
+    interrupt: undefined as (() => Promise<unknown>) | undefined,
     /** Breaks the write with this index, before it takes effect or, with `applied`, after it. */
     fail: undefined as { at: number; applied: boolean } | undefined,
     answer(url: URL, init?: RequestInit): Response | undefined {
       const method = init?.method ?? 'GET';
       if (url.pathname.endsWith('/zones') && method === 'GET') {
         const known = url.searchParams.get('name') === OWN && !zone.denied.has('zone');
-        return ok(known ? [{ id: ZONE, name: OWN, status: zone.status }] : []);
+        return ok(known ? [{ id: zone.id, name: OWN, status: zone.status }] : []);
       }
       if (url.pathname.endsWith('/workers/domains')) {
         return ok(zone.workers);
       }
-      const [, resource, id] =
-        url.pathname
-          .split(`/zones/${ZONE}`)[1]
-          ?.match(/^\/(dns_records|workers\/routes)\/?(.*)$/) ?? [];
+      const [, zoneId, resource, id] =
+        url.pathname.match(/\/zones\/([^/]+)\/(dns_records|workers\/routes)\/?(.*)$/) ?? [];
       if (!resource) {
         return undefined;
+      }
+      if (zoneId !== zone.id) {
+        return missing();
       }
       const dns = resource === 'dns_records';
       if (zone.broken === null) {
