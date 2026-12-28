@@ -836,11 +836,14 @@ describe('platform Cloudflare client', () => {
     await expect(verify(403, 10_000)).rejects.toThrow('Zone → Workers Routes → Edit');
     await expect(verify(404, 10_007)).resolves.toBeUndefined();
     expect(deleted).toHaveLength(2);
+    // Cloudflare could return these before it looks at the token's permissions.
+    await expect(verify(400, 7003)).rejects.toThrow();
+    await expect(verify(405, 10_405)).rejects.toThrow();
     expect(deleted[0]).toMatch(/^\/client\/v4\/zones\/zone\/workers\/routes\/[0-9a-f]{32}$/);
     expect(deleted[1]).not.toBe(deleted[0]);
 
     await expect(verify(403, 10_000, false)).resolves.toBeUndefined();
-    expect(deleted).toHaveLength(2);
+    expect(deleted).toHaveLength(4);
   });
 
   it('checks Artifacts access only when the installation enables it', async () => {
