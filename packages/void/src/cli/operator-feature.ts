@@ -17,6 +17,8 @@ type FeaturePreview = Readonly<{
   permissions: ReadonlyArray<string>;
   platform: Readonly<{ name: string; domain: string }>;
   projects: ReadonlyArray<Readonly<{ slug: string }>>;
+  /** What Void changes in Cloudflare first. */
+  setup: string | null;
   whenOff: PlatformFeatureWhenOff;
 }>;
 
@@ -34,7 +36,7 @@ function projectList(projects: FeaturePreview['projects']): string {
 }
 
 function printPreview(preview: FeaturePreview, on: boolean): void {
-  const { cost, permissions, platform, projects, whenOff } = preview;
+  const { cost, permissions, platform, projects, setup, whenOff } = preview;
   const title = cleanLine(preview.title);
   const rows: Array<[label: string, value: string]> = [
     ['Platform', `${cleanLine(platform.name)} (${cleanLine(platform.domain)})`],
@@ -42,6 +44,9 @@ function printPreview(preview: FeaturePreview, on: boolean): void {
   if (on) {
     if (permissions.length > 0) {
       rows.push(['Token', pc.green(`can reach ${title}`)]);
+    }
+    if (setup) {
+      rows.push(['Setup', cleanLine(setup)]);
     }
     rows.push(['Cost', cleanLine(cost)]);
   } else {

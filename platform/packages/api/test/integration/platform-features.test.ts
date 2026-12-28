@@ -43,7 +43,7 @@ let userJwt: string;
 let userId: string;
 /** Paths of the requests to Cloudflare. */
 let requests: Array<string>;
-let answerCloudflare: (path: string) => Response;
+let answerCloudflare: (path: string, method: string) => Response;
 
 function installation(capabilities: Partial<PlatformCapabilities>): PlatformInstallationManifest {
   const deployment = createPlatformDeploymentManifest({
@@ -170,6 +170,7 @@ beforeEach(async () => {
     PLATFORM_DISPLAY_NAME: 'Example',
     PLATFORM_INSTALLATION_ID: INSTALLATION_ID,
     PLATFORM_ZONE: JSON.stringify({ name: 'example.app', dedicated: false }),
+    SITE_DOMAIN: 'example.app',
     ROUTING: new MemoryKVNamespace() as unknown as KVNamespace,
     SANDBOX_CONCURRENCY_COUNTER: readBudgetNamespace().namespace,
   };
@@ -180,10 +181,11 @@ beforeEach(async () => {
   userId = user.id;
   requests = [];
   answerCloudflare = () => cfSuccess([]);
-  vi.stubGlobal('fetch', async (input: string | URL | Request) => {
-    const { pathname } = new URL(input instanceof Request ? input.url : String(input));
+  vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+    const request = new Request(input, init);
+    const { pathname } = new URL(request.url);
     requests.push(pathname);
-    return answerCloudflare(pathname);
+    return answerCloudflare(pathname, request.method);
   });
 });
 afterEach(() => {
@@ -295,6 +297,63 @@ it('says that Cloudflare for SaaS is off instead of naming a permission', async 
   });
   expect(await savedCapabilities()).toMatchObject({ customDomains: false });
 });
+
+/** The zone of the platform, as Cloudflare answers for it. */
+function zoneAnswers(fallbackOrigin: object | null, put: () => Response) {
+  return (path: string, method: string) =>
+    !path.endsWith('/fallback_origin')
+      ? cfSuccess([])
+      : method === 'PUT'
+        ? put()
+        : fallbackOrigin
+          ? cfSuccess(fallbackOrigin)
+          : cfError('Not found', 404, 1551);
+}
+
+it('sets the fallback origin before it turns on custom domains', async () => {
+  await installed();
+  const put = vi.fn(() => cfSuccess({ origin: 'cname.example.app', status: 'active' }));
+  answerCloudflare = zoneAnswers(null, put);
+  expect(await setFeature('custom-domains', 'on', { dryRun: true })).toMatchObject({
+    status: 200,
+    body: { setup: "sets cname.example.app as the zone's fallback origin" },
+  });
+  expect(put).not.toHaveBeenCalled();
+
+  expect(await setFeature('custom-domains', 'on')).toMatchObject({ status: 200 });
+  expect(put).toHaveBeenCalledTimes(1);
+  expect(await savedCapabilities()).toMatchObject({ customDomains: true });
+});
+
+it.each([
+  [
+    'another fallback origin',
+    { origin: 'shops.example.app', status: 'active' },
+    () => cfSuccess({}),
+    409,
+    'shops.example.app',
+  ],
+  [
+    'a token that can only read',
+    null,
+    () => cfError('Forbidden', 403, 10_000),
+    424,
+    'Zone → SSL and Certificates → Edit',
+  ],
+  ['an error of Cloudflare', null, () => cfError('Broken', 400, 1), 502, 'Broken'],
+] as const)(
+  'keeps custom domains off with %s',
+  async (_name, fallbackOrigin, put, status, message) => {
+    await installed();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    answerCloudflare = zoneAnswers(fallbackOrigin, put);
+    expect(await setFeature('custom-domains', 'on')).toMatchObject({
+      status,
+      body: { message: expect.stringContaining(message) },
+    });
+    expect(await savedCapabilities()).toMatchObject({ customDomains: false });
+  },
+);
 
 it('finishes a change whose publication was lost, when it runs again or at the next cron', async () => {
   await installed({ images: true });

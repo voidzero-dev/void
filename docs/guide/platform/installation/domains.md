@@ -76,15 +76,16 @@ A platform administrator does these steps once, in this order. `example.app` sta
 1. **Add two permissions to the platform's runtime token**, both on the zone: **SSL and Certificates: Edit** and **Workers Routes: Edit**. Edit the existing token in Cloudflare. You don't need to create a new one. A platform installed with `--dedicated-zone` doesn't need Workers Routes.
 2. **Turn on Cloudflare for SaaS.** In the zone, open **SSL/TLS > Custom Hostnames** and enable it.
 3. **Add a proxied DNS record for `cname.example.app`**, for example an `AAAA` record that points to `100::`. Every custom domain points to this hostname.
-4. **Set the fallback origin.** Back in **Custom Hostnames**, enter `cname.example.app` and wait until it's active.
-5. **Update the CLI** of everyone who manages the platform, and of every CI job that does. On a platform installed without `--dedicated-zone`, [older CLIs can't manage it](./maintenance.md#custom-domains) after the next step.
-6. **Turn on custom domains.** The command first checks the token, and fails without changing anything if a permission is missing or Cloudflare for SaaS is off. For SSL and Certificates, it can't tell Read from Edit.
+4. **Update the CLI** of everyone who manages the platform, and of every CI job that does. On a platform installed without `--dedicated-zone`, [older CLIs can't manage it](./maintenance.md#custom-domains) after the next step.
+5. **Turn on custom domains.** The command first checks the token, and fails without changing anything if a permission is missing or Cloudflare for SaaS is off. It then sets `cname.example.app` as the zone's fallback origin and waits until it's active. If the zone already has another fallback origin, the command shows which one and stops. Custom domains stay off.
 
    ```sh
    void platform feature custom-domains on
    ```
 
-To turn on custom domains during installation, pass `--custom-domains` to `void platform install`. Its link for creating the runtime token includes both permissions. Do steps 2 to 4 before anyone adds a domain.
+The admin dashboard has the same steps under **Platform → Features → Custom domains**. It shows which ones are done, and links to the Cloudflare page for each one that isn't.
+
+To turn on custom domains during installation, pass `--custom-domains` to `void platform install`. Its link for creating the runtime token includes both permissions. Installing doesn't set the fallback origin. Before anyone adds a domain, do steps 2 and 3, then enter `cname.example.app` as the fallback origin in **Custom Hostnames** and wait until it's active.
 
 ### Add a Domain to a Project {#add-a-project-domain}
 

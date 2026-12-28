@@ -24,6 +24,7 @@ const PREVIEW = {
   permissions: ['Account → Vectorize → Write'],
   platform: { name: 'Example', domain: 'example.app' },
   projects: [],
+  setup: null,
   whenOff: { applies: 'next-deploy', effect: 'Indexes stay and are still billed.' },
 };
 const CHANGED = { action: 'features.set', changed: true, published: true };
@@ -111,6 +112,13 @@ it('shows what turning a feature on means, asks, and turns it on', async () => {
   expect(printed()).toMatch(/Token\s+can reach Vectorize/);
   expect(printed()).toMatch(/Cost\s+billed to the platform's account/);
   expect(printed()).toContain('Vectorize is on. It reaches every location within about a minute.');
+});
+
+it('says what it changes in Cloudflare before it turns on custom domains', async () => {
+  const setup = "sets cname.example.app as the zone's fallback origin";
+  serve(Response.json({ ...PREVIEW, title: 'Custom domains', plural: true, setup }));
+  await run('custom-domains', 'on', '--plan');
+  expect(printed()).toMatch(/Setup\s+sets cname\.example\.app as the zone's fallback origin/);
 });
 
 it('names the projects that use a feature before it is turned off', async () => {

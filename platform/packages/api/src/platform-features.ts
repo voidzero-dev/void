@@ -3,6 +3,7 @@ import {
   assertWorkerRoutesWritable,
   CloudflareApiError,
 } from '@void/deploy-cloudflare/api';
+import type { CloudflareApi } from '@void/deploy-cloudflare/api';
 import { isRecord } from '@void/deploy-core';
 import {
   parsePlatformInstallationManifest,
@@ -31,6 +32,7 @@ import type { ApiEnv } from './env.ts';
 import { OperatorError, operatorBusyError } from './operator/common.ts';
 import { hasSqlState } from './pg-errors.ts';
 import { usesCustomDomainRoutes } from './provisioning/custom-domain-routes.ts';
+import { customDomainTarget, ensureFallbackOrigin } from './provisioning/fallback-origin.ts';
 import { queryProjectImages } from './routes/usage.ts';
 import { assertPublicGateOff } from './security/public-gate.ts';
 
@@ -212,16 +214,35 @@ async function assertFeatureCanTurnOn(
   }
 }
 
-async function checkRuntimeToken(
+/** The platform's own token, for the checks and setup of a feature. */
+export function runtimeTokenApi(env: FeatureEnv, budget: ReadBudget): CloudflareApi {
+  return platformCloudflareApi(env.CF_API_TOKEN, {
+    deadlineMs: 15_000,
+    fetch: async (input, init) => budget.checkResponse(await fetch(input, init)),
+  });
+}
+
+function isTokenRefusal(error: unknown): boolean {
+  return error instanceof CloudflareApiError && (error.status === 401 || error.status === 403);
+}
+
+function tokenPermissionMissing(name: PlatformCapabilityName, permission: string): OperatorError {
+  return new OperatorError(
+    TOKEN_PERMISSION_MISSING_STATUS,
+    `Cloudflare refused the platform's token. Add ${permission} to it. The token's value stays the same.`,
+    'token_permission_missing',
+    { feature: platformFeatureSlug(name), permission },
+  );
+}
+
+/** Throws an `OperatorError` that says what the token or the zone lacks. */
+export async function checkRuntimeToken(
   env: FeatureEnv,
   budget: ReadBudget,
   name: PlatformCapabilityName,
   { permission, scope, read, refuse }: PlatformTokenCheck,
 ): Promise<void> {
-  const api = platformCloudflareApi(env.CF_API_TOKEN, {
-    deadlineMs: 15_000,
-    fetch: async (input, init) => budget.checkResponse(await fetch(input, init)),
-  });
+  const api = runtimeTokenApi(env, budget);
   try {
     if (read === 'worker-routes') {
       await assertWorkerRoutesWritable((path) => api.request('DELETE', path), env.CF_ZONE_ID);
@@ -242,21 +263,15 @@ async function checkRuntimeToken(
     if (refuse && error instanceof CloudflareApiError && error.code === refuse.when) {
       throw new OperatorError(409, refuse.message, 'invalid_state');
     }
-    const details = { feature: platformFeatureSlug(name), permission };
-    if (error instanceof CloudflareApiError && (error.status === 401 || error.status === 403)) {
-      throw new OperatorError(
-        TOKEN_PERMISSION_MISSING_STATUS,
-        `Cloudflare refused the platform's token. Add ${permission} to it. The token's value stays the same.`,
-        'token_permission_missing',
-        details,
-      );
+    if (isTokenRefusal(error)) {
+      throw tokenPermissionMissing(name, permission);
     }
     console.error('[features] runtime token check failed:', error);
     throw new OperatorError(
       TOKEN_CHECK_FAILED_STATUS,
       `Cloudflare didn't answer, so Void doesn't know if the token has ${permission}. Nothing changed.`,
       'token_check_failed',
-      details,
+      { feature: platformFeatureSlug(name), permission },
     );
   }
   throw new OperatorError(409, refuse.message, 'invalid_state');
@@ -275,6 +290,8 @@ export async function previewPlatformFeature(
     permissions: ReadonlyArray<string>;
     platform: Readonly<{ name: string; domain: string }>;
     projects: ReadonlyArray<PlatformFeatureProject>;
+    /** What Void changes in Cloudflare before it turns the feature on. */
+    setup: string | null;
   }>
 > {
   const { manifest } = await readInstallationRecord(db, env);
@@ -301,6 +318,10 @@ export async function previewPlatformFeature(
       ),
     ],
     projects,
+    setup:
+      changed && on && name === 'customDomains'
+        ? `sets ${customDomainTarget(env)} as the zone's fallback origin`
+        : null,
   };
 }
 
@@ -322,6 +343,34 @@ async function withImagesThisMonth(
   } catch (error) {
     console.error('[features] counting images failed:', error);
     return projects;
+  }
+}
+
+async function setFallbackOrigin(env: FeatureEnv, budget: ReadBudget): Promise<void> {
+  try {
+    await budget.spend(2);
+    await ensureFallbackOrigin(runtimeTokenApi(env, budget), env);
+  } catch (error) {
+    if (error instanceof PlatformBusyError) {
+      throw operatorBusyError(error);
+    }
+    if (error instanceof OperatorError) {
+      throw error;
+    }
+    if (isTokenRefusal(error)) {
+      // The check before only reads, so a token with Read gets this far.
+      throw tokenPermissionMissing('customDomains', 'Zone → SSL and Certificates → Edit');
+    }
+    console.error('[features] setting the fallback origin failed:', error);
+    const reason =
+      error instanceof CloudflareApiError
+        ? error.messages.map(({ message }) => message.replace(/\.$/, '')).join('. ')
+        : '';
+    throw new OperatorError(
+      502,
+      `Cloudflare didn't set ${customDomainTarget(env)} as the fallback origin${reason ? `: ${reason}` : ''}. Custom domains are still off. Try again.`,
+      'operator_error',
+    );
   }
 }
 
@@ -349,6 +398,10 @@ export async function changePlatformFeature(
   if (on && before.manifest.deployment.capabilities[name] !== true) {
     // Cloudflare can take seconds to respond, so this runs before the lock.
     await assertFeatureCanTurnOn(env, budget, before.manifest, name);
+    if (name === 'customDomains') {
+      assertFeaturesCanChange(before.manifest);
+      await setFallbackOrigin(env, budget);
+    }
   }
   const changed = await db.transaction(async (tx) => {
     try {
