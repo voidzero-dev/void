@@ -1233,7 +1233,7 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
   });
 
   // A permission lookup times out after 31 seconds, longer than any retry waits.
-  it('sends topics that never failed before retries, and takes turns between retries', async () => {
+  it('takes turns between topics that never failed and retries, and between retries', async () => {
     vi.useFakeTimers();
     const random = vi.spyOn(Math, 'random').mockReturnValue(0.99);
     onTestFinished(() => random.mockRestore());
@@ -1262,7 +1262,7 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
       onStatus: ({ state }) => statuses.push(state),
     });
     await emitOpen();
-    await vi.advanceTimersByTimeAsync(93_000);
+    await vi.advanceTimersByTimeAsync(124_000);
     expect(statuses).toEqual(['connecting', 'live']);
     await subscribed;
 
@@ -1274,13 +1274,130 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
       { at: 0, first: 'down:0', size: 100 },
       { at: 31_000, first: 'down:100', size: 100 },
       { at: 62_000, first: 'down:200', size: 100 },
-      { at: 93_000, first: 'healthy', size: 1 },
+      // The third request left out the first retries, so they have their turn before 'healthy'.
       { at: 93_000, first: 'down:0', size: 100 },
-      { at: 124_000, first: 'late', size: 1 },
+      { at: 124_000, first: 'healthy', size: 1 },
       { at: 124_000, first: 'down:100', size: 100 },
+      { at: 155_000, first: 'late', size: 1 },
       { at: 155_000, first: 'down:200', size: 100 },
       { at: 186_000, first: 'down:0', size: 100 },
+      { at: 217_000, first: 'down:100', size: 100 },
     ]);
+  });
+
+  describe('while another subscription changes during every request', () => {
+    /** Sends `size` operations a request. The answer waits for `respond`, after a change. */
+    async function openBusy(
+      size: number,
+      respond: (operation: ControlBody['operations'][number], request: number) => string | null,
+      change: (live: ReturnType<typeof openLive>, request: number) => void,
+      before: (live: ReturnType<typeof openLive>) => void,
+    ) {
+      vi.useFakeTimers();
+      const requests: Array<Array<string>> = [];
+      const live = openLive(
+        async (_url: string, init?: RequestInit) => {
+          const { connectionId, operations } = controlBody(init);
+          const request = requests.push(operations.map(({ topic, id }) => topic ?? `-${id}`));
+          change(live, request);
+          // Longer than any retry waits, so every retry is due before the next request.
+          await vi.advanceTimersByTimeAsync(31_000);
+          return Response.json({
+            accepted: true,
+            connectionId,
+            results: operations.map((operation) => {
+              const code = respond(operation, request);
+              const { kind, id } = operation;
+              return code
+                ? { ok: false, kind, id, error: { code, message: code } }
+                : { ok: true, kind, id };
+            }),
+          });
+        },
+        { retryDelay: 1000 },
+      );
+      onTestFinished(() => live.close());
+      before(live);
+      await Promise.resolve();
+      openStream(MockEventSource.instances[0], size);
+      await vi.waitFor(() => expect(requests.length).toBeGreaterThan(12));
+      return requests;
+    }
+
+    const subscribe = (live: ReturnType<typeof openLive>, id: string, topic: string) => {
+      live.subscribe({ id, topic }).catch(() => {});
+    };
+    const firstWith = (requests: Array<Array<string>>, topic: string) =>
+      requests.findIndex((topics) => topics.includes(topic)) + 1;
+
+    it('leaves a retry that is due out of one request only', async () => {
+      const requests = await openBusy(
+        100,
+        ({ topic }, request) => (topic === 'feed' && request === 1 ? 'TOPIC_FULL' : null),
+        (live, request) => subscribe(live, 'panel', `panel:${request}`),
+        (live) => {
+          subscribe(live, 'feed', 'feed');
+          subscribe(live, 'panel', 'panel:0');
+        },
+      );
+      const retried = requests.findIndex((topics, index) => index > 0 && topics.includes('feed'));
+      expect(retried).toBeGreaterThan(0);
+      // The answer to the first request starts the timer, the third leaves it out, the fourth has it.
+      expect(retried + 1).toBeLessThanOrEqual(4);
+      // The panel shares the retry's request, since it would wait for that request anyway.
+      expect(requests[retried]).toContain(`panel:${retried}`);
+    });
+
+    it('gives every one of many retries a turn, and every change in the next request but one', async () => {
+      const down = Array.from({ length: 6 }, (_, index) => `down:${index}`);
+      const requests = await openBusy(
+        2,
+        ({ topic }) => (topic?.startsWith('down') ? 'INTERNAL_ERROR' : null),
+        (live, request) => subscribe(live, `panel:${request}`, `panel:${request}`),
+        (live) => {
+          for (const topic of down) {
+            subscribe(live, topic, topic);
+          }
+        },
+      );
+      const tries = down.map((topic) => requests.filter((topics) => topics.includes(topic)).length);
+      expect(Math.min(...tries)).toBeGreaterThan(1);
+      // The changes wait behind the first subscribes, two in each request.
+      expect(firstWith(requests, 'panel:1')).toBeLessThanOrEqual(6);
+      expect(firstWith(requests, 'panel:5')).toBeLessThanOrEqual(10);
+    });
+
+    it('gives a retry its turn when a request holds one operation', async () => {
+      const requests = await openBusy(
+        1,
+        ({ topic }) => (topic === 'feed' ? 'TOPIC_FULL' : null),
+        (live, request) => subscribe(live, 'panel', `panel:${request}`),
+        (live) => {
+          subscribe(live, 'feed', 'feed');
+          subscribe(live, 'panel', 'panel:0');
+        },
+      );
+      expect(requests.filter(([topic]) => topic === 'feed').length).toBeGreaterThan(3);
+      expect(requests.filter(([topic]) => topic.startsWith('panel')).length).toBeGreaterThan(3);
+    });
+
+    it('subscribes to a new topic when others before it change in every request', async () => {
+      const requests = await openBusy(
+        1,
+        () => null,
+        (live, request) => {
+          subscribe(live, 'a', `a:${request}`);
+          subscribe(live, 'b', `b:${request}`);
+        },
+        (live) => {
+          for (const id of ['a', 'b', 'c']) {
+            subscribe(live, id, `${id}:0`);
+          }
+        },
+      );
+      expect(firstWith(requests, 'c:0')).toBeGreaterThan(0);
+      expect(requests.filter(([topic]) => topic.startsWith('b')).length).toBeGreaterThan(3);
+    });
   });
 
   // Each topic holds one subscription, and both replacements wait for room the other holds.

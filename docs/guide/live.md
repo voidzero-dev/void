@@ -420,7 +420,7 @@ The client receives the status of a `5xx` response, but not its body. For a thro
 if (!ctx.user) return new Response(null, { status: 401 });
 ```
 
-Each visible tab retries all its `retrying` topics together, after a random delay. The maximum delay doubles with each attempt, up to 30 seconds. If the topics don't fit in one request, the client first subscribes to topics that haven't failed, and then retries the others in turn.
+Each visible tab retries all its `retrying` topics together, after a random delay. The maximum delay doubles with each attempt, up to 30 seconds. If new topics are waiting too, requests with retries and requests without them alternate.
 
 #### Many Topics On One Page
 

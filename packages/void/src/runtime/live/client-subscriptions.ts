@@ -78,8 +78,6 @@ type LiveSubscription = {
   missedEarly: boolean;
   /** A retryable refusal it hasn't recovered from. */
   error?: LiveSubscriptionError;
-  /** When that refusal arrived, counted in answers, so retries can take turns. */
-  refusedIn: number;
   /** The status `onStatus` last received. */
   reported: LiveSubscriptionStatus | null;
   /** The `subscribe()` promise, until it settles. */
@@ -109,7 +107,7 @@ const PAUSED: LiveSubscriptionStatus = { state: 'paused' };
  * server would apply a late request to the next stream, so the next stream waits for its answer.
  */
 export class LiveClientSubscriptions {
-  /** What the app wants, by id. */
+  /** What the app wants, by id. Subscriptions that wait for a request get their turn in this order. */
   private readonly wanted = new Map<string, LiveSubscription>();
   /** What the server holds on the stream `heldOn` stands for, by id. */
   private readonly held = new Map<string, LiveSubscription>();
@@ -123,8 +121,8 @@ export class LiveClientSubscriptions {
   /** One timer for every subscription in `waiting`. */
   private retry: { at: number; timer: ReturnType<typeof setTimeout> | null } | null = null;
   private retryAttempt = 0;
-  /** Counts the answers to control requests. */
-  private answers = 0;
+  /** The last request left out retries that were due, so the next one starts with them. */
+  private retriesFirst = false;
   private syncing = false;
   private updating = false;
   private dirty = false;
@@ -159,7 +157,6 @@ export class LiveClientSubscriptions {
       wasLive: false,
       missed: false,
       missedEarly: false,
-      refusedIn: 0,
       reported: null,
       settle: null,
       handle: Symbol(),
@@ -178,6 +175,10 @@ export class LiveClientSubscriptions {
 
     this.wanted.set(subscription.id, subscription);
     if (previous) {
+      if (previous.error || this.sending.has(previous) || this.held.get(previous.id) === previous) {
+        // The previous one had its turn. Otherwise this one takes its place.
+        this.moveToBack(subscription);
+      }
       this.waiting.delete(previous);
       if (!this.sending.has(previous)) {
         // Nothing will answer it now. The server replaces it in place when the new one arrives.
@@ -331,16 +332,22 @@ export class LiveClientSubscriptions {
     return CONNECTING;
   }
 
+  private moveToBack(subscription: LiveSubscription): void {
+    this.wanted.delete(subscription.id);
+    this.wanted.set(subscription.id, subscription);
+  }
+
   /**
-   * What the server should change: unsubscribes first, so they free room for subscribes. A
+   * What the next request changes: unsubscribes first, so they free room for subscribes. A
    * replacement on the same topic keeps the old subscription until the server places the new one.
    * One on another topic that's waiting to retry releases the old one, since holding it could keep
    * the room another replacement waits for, such as two subscriptions swapping full topics.
    *
-   * A request takes as long as its slowest topic check, so retries wait while a subscription that
-   * isn't one is pending, and then go in the order they were refused.
+   * A request takes as long as its slowest topic check, and only one is out at a time. New
+   * subscriptions therefore go without the retries that are due, but only once in a row: the next
+   * request starts with those retries, and new subscriptions take the room that's left.
    */
-  private pendingOperations(): Array<ControlEntry> {
+  private nextOperations(): Array<ControlEntry> {
     const entries: Array<ControlEntry> = [];
     for (const [id, subscription] of this.held) {
       const wanted = this.wanted.get(id);
@@ -352,7 +359,11 @@ export class LiveClientSubscriptions {
         entries.push({ operation: { kind: 'unsubscribe', id }, subscription });
       }
     }
-    const first: Array<LiveSubscription> = [];
+    const room = this.connection.maxOperations - entries.length;
+    if (room <= 0) {
+      return entries.slice(0, this.connection.maxOperations);
+    }
+    const added: Array<LiveSubscription> = [];
     const retries: Array<LiveSubscription> = [];
     for (const subscription of this.wanted.values()) {
       if (
@@ -360,11 +371,13 @@ export class LiveClientSubscriptions {
         !this.waiting.has(subscription) &&
         !this.removing.has(subscription)
       ) {
-        (subscription.error ? retries : first).push(subscription);
+        (subscription.error ? retries : added).push(subscription);
       }
     }
-    const next = first.length > 0 ? first : retries.sort((a, b) => a.refusedIn - b.refusedIn);
-    for (const subscription of next) {
+    const leaveOutRetries = added.length > 0 && retries.length > 0 && !this.retriesFirst;
+    this.retriesFirst = leaveOutRetries;
+    const next = leaveOutRetries ? added : [...retries, ...added];
+    for (const subscription of next.slice(0, room)) {
       entries.push({ operation: subscribeOperation(subscription), subscription });
     }
     return entries;
@@ -378,7 +391,7 @@ export class LiveClientSubscriptions {
     try {
       while (this.connection.state === 'open' && !this.closed) {
         const { generation, signal } = this.connection;
-        const batch = this.pendingOperations().slice(0, this.connection.maxOperations);
+        const batch = this.nextOperations();
         if (batch.length === 0) {
           this.connection.healthy();
           return;
@@ -414,7 +427,6 @@ export class LiveClientSubscriptions {
 
   private answered(batch: Array<ControlEntry>, results: Array<LiveControlOperationResult>): void {
     const remaining = [...results];
-    this.answers += 1;
     for (const { operation, subscription } of batch) {
       const index = remaining.findIndex(
         (item) => item.id === operation.id && item.kind === operation.kind,
@@ -451,8 +463,8 @@ export class LiveClientSubscriptions {
         this.takePending(subscription)?.reject(error);
       } else if (error.retryable) {
         subscription.error = error;
-        subscription.refusedIn = this.answers;
         this.waiting.add(subscription);
+        this.moveToBack(subscription);
       } else {
         this.refuse(subscription, error);
       }
