@@ -506,23 +506,36 @@ If your app has an `auth.ts`, the command runs it to find the auth tables. Set t
 
 See [`void db status`](../reference/cli/database.md#void-db-status) for every check.
 
-### Merge branches that both added a migration {#merged-migrations}
+### Fix migrations after a merge or rebase {#merged-migrations}
 
-Each branch generated its migration without knowing about the other one. Drizzle can't continue from both, so `void db status`, `void db generate` and `void deploy` stop. Keep the main branch's migrations and generate yours again. This works during the merge and after it:
+If you didn't merge or rebase, a file is probably missing from your commit. Go back to the checkout where you ran `void db generate` and commit everything in `db/migrations/`, including `meta/`.
+
+When two branches each added a migration, Drizzle can't continue from both. Keep the main branch's migrations and generate yours again. If you rebase or cherry-pick onto another branch, keep that branch's migrations instead.
 
 1. Resolve the conflicts in `db/schema.ts`, so it has the changes from both branches.
-2. Copy any SQL you wrote yourself out of `db/migrations/`.
+2. Copy any SQL you wrote yourself out of your branch's migrations.
 3. Delete the `db/migrations/` folder.
-4. Restore the folder from the main branch, then generate your migration:
+4. Restore the folder from the branch whose migrations you keep. While you merge `main` into your branch, that is:
 
    ```sh
-   git restore --source=main -SW -- db/migrations
-   void db generate
+   git restore --source=MERGE_HEAD -SW -- db/migrations
    ```
 
-5. Add your own SQL back with [`void gen migration`](../reference/cli.md#void-gen-migration), and commit.
+   In other cases, replace `MERGE_HEAD`:
 
-If the merge is already on the main branch, use the commit before it as the source, such as `--source=main~1`.
+   | Where you are                                                        | Source                             |
+   | -------------------------------------------------------------------- | ---------------------------------- |
+   | A rebase, a cherry-pick or a merge into `main` stopped at a conflict | `HEAD`                             |
+   | You already committed the merge of `main`, or the rebase is done     | `origin/main...` after `git fetch` |
+   | You already committed the cherry-pick, or the merge into `main`      | `HEAD~1`                           |
+
+   The three dots after `origin/main` stand for the newest commit of `main` that your branch contains.
+
+5. Run `void db generate`.
+6. Add your own SQL back with [`void gen migration`](../reference/cli.md#void-gen-migration).
+7. Run `void db status`, then commit, or continue the rebase or cherry-pick.
+
+A rebase can stop at several commits. Follow the steps at each one. When the rebase is done, run `void db status` again. If it fails, follow the steps once more with `origin/main...` as the source.
 
 Your local database may have run the old files. Run `void db reset` to start over with the new ones.
 

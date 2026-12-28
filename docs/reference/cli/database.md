@@ -19,7 +19,7 @@ Generate SQL migration files from schema changes.
 
 Compares your schema with the last Drizzle snapshot and writes migrations under `db/migrations/`. It includes Void-managed auth tables and configured auth plugins, even without an application schema. Review and commit the generated files before deploying.
 
-The command changes nothing if the files in `db/migrations/` don't match each other, for example after [merging two branches that both added a migration](../../guide/database.md#merged-migrations).
+The command fails and writes nothing if two snapshots follow the same migration. That happens after [merging two branches that both added a migration](../../guide/database.md#merged-migrations).
 
 For SQLite, Void checks that the migration history applies to a fresh database. If generation fails this check, the previous SQL, snapshots, and journal are restored. If an existing migration fails, repair that unapplied migration first: rerunning generation compares snapshots and does not repair existing SQL. Review the migration before you apply it: the check doesn't cover SQL you add or change yourself.
 
@@ -57,8 +57,9 @@ Show applied and pending migrations locally and on the saved deployment target, 
 
 The command exits with status 1 and says what to do when:
 
-- the files in `db/migrations/` don't match each other, because one wasn't committed or because [two merged branches both added a migration](../../guide/database.md#merged-migrations)
+- the SQL files in `db/migrations/` don't match the list in `meta/_journal.json`
 - your schema, including Void-managed auth tables, has a change without a migration
+- [two merged branches both added a migration](../../guide/database.md#merged-migrations)
 - a migration is destructive and doesn't have `-- void:allow-destructive` on its own line
 - a migration pending on the deployed D1 database [would delete related rows](#void-db-migrate-related-rows)
 
