@@ -6,29 +6,12 @@ import {
   changePlatformFeature,
   parsePlatformFeature,
   previewPlatformFeature,
-  readPlatformFeatureProjects,
-  readPlatformFeatureSettings,
 } from '../platform-features.ts';
 import { executeAuditedMutation, operatorAuditIntent } from './audit.ts';
 import { dryRun, OperatorError, preview, readBody, stringField } from './common.ts';
 
 export const featureOperatorRoutes = new Hono<ApiEnv>();
 
-featureOperatorRoutes.get('/features', async (context) => {
-  const db = context.get('db');
-  const [{ features, readOnlyReason }, projects] = await Promise.all([
-    readPlatformFeatureSettings(db, context.env),
-    readPlatformFeatureProjects(db),
-  ]);
-  return context.json({
-    features: features.map(({ name, on }) => ({
-      name: platformFeatureSlug(name),
-      state: on ? 'on' : 'off',
-      projects: projects.get(name)?.length ?? 0,
-    })),
-    readOnlyReason,
-  });
-});
 featureOperatorRoutes.post('/features/:name', async (context) => {
   const body = await readBody(context);
   const name = parsePlatformFeature(context.req.param('name'));
@@ -43,7 +26,7 @@ featureOperatorRoutes.post('/features/:name', async (context) => {
     const { title, plural, cost, whenOff } = PLATFORM_FEATURES[name];
     const respond = async () => {
       const details = await previewPlatformFeature(context.get('db'), context.env, budget, change);
-      return context.json(
+      const response = context.json(
         preview('features.set', target, {
           ...details,
           title,
@@ -52,16 +35,27 @@ featureOperatorRoutes.post('/features/:name', async (context) => {
           whenOff,
         }),
       );
+      return { succeeded: true, changed: details.changed, response };
     };
     // A refused check is all that is left of an attempt to turn a feature on, so it is logged.
     return change.on
       ? executeAuditedMutation(
           context,
           operatorAuditIntent(`features/${target.feature}/check`, target),
-          async () => ({ succeeded: true, response: await respond() }),
+          respond,
         )
-      : respond();
+      : (await respond()).response;
   }
-  const result = await changePlatformFeature(context.get('db'), context.env, budget, change);
-  return context.json({ action: 'features.set', target, ...result });
+  return executeAuditedMutation(
+    context,
+    operatorAuditIntent(`features/${target.feature}`, target),
+    async () => {
+      const result = await changePlatformFeature(context.get('db'), context.env, budget, change);
+      return {
+        succeeded: true,
+        changed: result.changed,
+        response: context.json({ action: 'features.set', target, ...result }),
+      };
+    },
+  );
 });

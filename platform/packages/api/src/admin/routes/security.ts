@@ -8,12 +8,11 @@ import type { Context } from 'hono';
 import { getPlatformCapabilities } from '../../capabilities.ts';
 import type { ApiEnv } from '../../env.ts';
 import { executeAuditedMutation, operatorAuditIntent } from '../../operator/audit.ts';
-import { OperatorError } from '../../operator/common.ts';
+import { asOperatorError, OperatorError } from '../../operator/common.ts';
 import {
   cancelScanThroughScheduler,
   requireCancelableScan,
   requireProject,
-  securityOperatorError,
 } from '../../operator/security-routes.ts';
 import { getPlatformDisplayName } from '../../platform-identity.ts';
 import { pokeSecurityScanScheduler } from '../../security/enqueue.ts';
@@ -106,8 +105,7 @@ function repost(
 }
 
 /**
- * An audited write: refusals of the security operations map to the operator error (so
- * the audit row keeps their status), then the browser goes to `redirect`.
+ * An audited write, after which the browser goes to `redirect`.
  */
 function audited<T>(
   context: AdminContext,
@@ -117,11 +115,7 @@ function audited<T>(
   run: () => Promise<T>,
 ) {
   return executeAuditedMutation(context, operatorAuditIntent(action, body), async () => {
-    try {
-      await run();
-    } catch (error) {
-      throw securityOperatorError(error);
-    }
+    await run();
     return { response: context.redirect(redirect), succeeded: true };
   });
 }
@@ -130,7 +124,7 @@ async function preview<T>(run: () => Promise<T>): Promise<T> {
   try {
     return await run();
   } catch (error) {
-    throw securityOperatorError(error);
+    throw asOperatorError(error);
   }
 }
 

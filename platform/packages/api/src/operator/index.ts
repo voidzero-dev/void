@@ -13,7 +13,7 @@ import {
 import { operatorAudit, operatorAuditRoutes } from './audit.ts';
 import { authenticationConfigRoutes } from './auth-config.ts';
 import { authenticatedSessionRoutes, operatorAuth, operatorSessionRoutes } from './auth.ts';
-import { OperatorError, readBody, dryRun, preview } from './common.ts';
+import { asOperatorError, OperatorError, readBody, dryRun, preview } from './common.ts';
 import { customDomainOperatorRoutes } from './custom-domain-routes.ts';
 import { emailOperatorRoutes } from './email-routes.ts';
 import { featureOperatorRoutes } from './feature-routes.ts';
@@ -24,7 +24,8 @@ import { tenantRoutes } from './tenant-routes.ts';
 import { zeroTrustOperatorRoutes } from './zero-trust-routes.ts';
 
 export const operatorApi = new Hono<ApiEnv>();
-operatorApi.onError((error, context) => {
+operatorApi.onError((thrown, context) => {
+  const error = asOperatorError(thrown);
   if (error instanceof AuthenticationConfigurationError) {
     return apiError(context, error.status as ContentfulStatusCode, error.code, error.message);
   }
