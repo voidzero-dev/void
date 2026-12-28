@@ -276,6 +276,69 @@ it.each([
   }
 });
 
+it('keeps the fallback when a refresh takes over from Back', async () => {
+  const page = await browser.newPage();
+  let gate = Promise.resolve();
+  let release = () => {};
+  await page.route(/\/(draft|dashboard)$/, async (route) => {
+    const component = new URL(route.request().url()).pathname.slice(1);
+    if (component === 'draft') {
+      await gate;
+    }
+    // A refresh ends the visit that Back started, and its request.
+    await route
+      .fulfill({
+        status: 200,
+        contentType: 'application/json',
+        headers: { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+        body: JSON.stringify({
+          component,
+          props: {},
+          params: {},
+          shared: {},
+          url: `/${component}`,
+          errors: null,
+        }),
+      })
+      .catch(() => {});
+  });
+  const nextFrame = () =>
+    page.evaluate(
+      () =>
+        new Promise<void>((resolve) => {
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+        }),
+    );
+  try {
+    await page.goto(base);
+    await page.locator('#app[data-hydrated="true"]').waitFor();
+    await page.evaluate(() => window.__visit('/draft'));
+    await page.getByLabel('Draft').waitFor();
+    // An action clears the saved page data, so Back has to load the page.
+    await page.evaluate(() => void window.__tryVisit('/dashboard', { method: 'POST' }));
+    await page.getByRole('heading', { name: 'Dashboard loaded' }).waitFor();
+    gate = new Promise((resolve) => {
+      release = resolve;
+    });
+    await page.evaluate(() => history.back());
+    const fallback = page.getByRole('heading', { name: 'Loading dashboard' });
+    await fallback.waitFor();
+
+    const requested = page.waitForRequest(/\/draft$/);
+    await page.evaluate(() => void window.__refresh());
+    await requested;
+    await nextFrame();
+    expect(await fallback.isVisible()).toBe(true);
+    expect(await page.getByRole('heading', { name: 'Dashboard loaded' }).isVisible()).toBe(false);
+
+    release();
+    await page.getByLabel('Draft').waitFor();
+  } finally {
+    release();
+    await page.close();
+  }
+});
+
 it('restores the previous page when the destination request fails', async () => {
   const page = await browser.newPage();
   let releaseResponse!: () => void;

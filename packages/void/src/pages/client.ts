@@ -283,8 +283,9 @@ export type VoidRouterAdapter<Component = unknown> = PageNavigationAdapter & {
   ): void | boolean | Promise<void | boolean>;
   /**
    * Shows that the destination is loading, for a visit whose page data has not arrived by the
-   * next frame. A refresh leaves its page on screen. `ready` settles when it arrives or the visit ends without it. React suspends
-   * on it to show the app's navigation fallback.
+   * next frame. A refresh of the page on screen leaves it there. `ready` settles when the data
+   * arrives or the visit ends without it. React suspends on it to show the app's navigation
+   * fallback.
    */
   showPending?: ((this: void, ready: Promise<void>) => void) | undefined;
 };
@@ -1011,7 +1012,11 @@ export async function createVoidRouter<Component = unknown>(
     rendering?.controller.abort();
     setNavigation(navigationStateFor(resource.fetchUrl + resource.hash, resource.method));
     const { showPending } = adapter;
-    if (showPending && !resource.options._refresh) {
+    // A refresh while Back is loading reloads the page Back moved to, which isn't on screen.
+    const refreshesShownPage =
+      resource.options._refresh &&
+      resolveRenderedPageUrl(resource.fetchUrl, getUrlBase()).pathname === settledPath();
+    if (showPending && !refreshesShownPage) {
       let shellSettled = false;
       const ready = resource.shell.then(
         () => {
