@@ -66,7 +66,7 @@ export const POST = defineHandler(
 
 Declare `DEPLOY_HOOK_TOKEN` in [`env.ts`](../guide/env-vars.md) and set it with `void secret put`. Services that sign their webhook requests instead, such as Stripe, need a signature check on the raw body from `c.req.text()`.
 
-Cloudflare compresses responses for clients that accept compression, so `compress()` from `hono/compress` has no effect when your app runs on Cloudflare. With the `node`, `bun` or `deno` [`target`](../reference/config.md#target), it compresses responses as in any Hono app.
+Cloudflare compresses responses for clients that accept compression, so `compress()` from `hono/compress` has no effect when your app runs on Cloudflare. With the `node`, `bun` or `deno` [`target`](../reference/config.md#target), it compresses responses as in any Hono app. On Node.js and Bun, client assets that the build already compressed are sent from those [copies](../reference/config.md#precompress) instead.
 
 ## Response Helpers
 
