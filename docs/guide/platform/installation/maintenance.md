@@ -238,6 +238,16 @@ void platform upgrade [id]
 
 An upgrade validates the runtime, applies supported pending migrations, deploys the Workers, and checks their health. Existing Worker secrets are preserved.
 
+`upgrade`, `repair` and `enable` install the version of Void that your CLI ships with. If the platform already runs a newer version, they fail before they change anything, also with `--plan`:
+
+```text
+platform: This platform runs Void 1.22.0, but this CLI is 1.21.1. Run `npx void@1.22.0 platform repair example-a1b2c3d4`.
+```
+
+Run the printed command, or update the CLI. To go back to an older version, use `void platform rollback`. The check doesn't apply when you pass `--runtime`.
+
+CLI versions up to 1.21.1 don't have this check, and install their own version without a warning. Update the CLI on every computer and CI job that manages the platform.
+
 After an upgrade from a release before 1.21, Sandbox calls reject with `SandboxUnavailableError` until each app that uses Sandboxes is deployed again.
 
 If the API or email gateway still reports the previous version during rollout, Void retries that check every two seconds for up to a minute. Leave the command running while Cloudflare rolls out the new version.
