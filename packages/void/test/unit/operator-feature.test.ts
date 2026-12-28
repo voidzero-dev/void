@@ -85,9 +85,6 @@ function run(...args: Array<string>): Promise<void> {
 const printed = () => stripVTControlCharacters(written);
 
 it('shows what turning a feature on means, asks, and turns it on', async () => {
-  for (const stream of [process.stdin, process.stderr]) {
-    vi.spyOn(stream as { isTTY: boolean }, 'isTTY', 'get').mockReturnValue(true);
-  }
   serve(Response.json(PREVIEW), Response.json(CHANGED));
   prompt.confirm.mockResolvedValue(true);
   await run('vectorize', 'on');
