@@ -40,6 +40,7 @@ function serveApp(target: 'cloudflare' | 'node', app: FileRoutingApp) {
   const children: Array<ReturnType<typeof spawn>> = [];
   const servers = new Map<'dev' | 'production', string>();
   let buildOutput = '';
+  let devOutput = () => '';
 
   beforeAll(async () => {
     fixture = await writeFileRoutingApp(target, app);
@@ -82,6 +83,9 @@ function serveApp(target: 'cloudflare' | 'node', app: FileRoutingApp) {
       }, 30_000);
       await (await fetch(server.base)).text();
       servers.set(mode, server.base);
+      if (mode === 'dev') {
+        devOutput = server.output;
+      }
     }
   }, 120_000);
 
@@ -97,6 +101,7 @@ function serveApp(target: 'cloudflare' | 'node', app: FileRoutingApp) {
     get buildOutput() {
       return buildOutput;
     },
+    devOutput: () => devOutput(),
   };
 }
 
@@ -148,15 +153,24 @@ describe.each(['cloudflare', 'node'] as const)('files, routes and pages on %s', 
 
   checkCaching(app, '/robots.txt');
 
-  it('follows files that are added and removed in dev', async () => {
+  it('follows files and pages that change in dev, without a restart', async () => {
     const base = servers.get('dev')!;
-    const file = join(app.root, 'public/late.txt');
     const get = async () => (await fetch(`${base}/late.txt`)).text();
+    const publicFile = join(app.root, 'public/late.txt');
+    const pageFile = join(app.root, 'pages/late.txt.tsx');
     expect(await get()).toContain('page any');
-    await writeFile(file, 'file late');
-    await expect.poll(get, { timeout: 10_000 }).toBe('file late');
-    await rm(file);
-    await expect.poll(get, { timeout: 10_000 }).toContain('page any');
+    for (const [file, first, second] of [
+      [publicFile, 'file late', 'file edited'],
+      [pageFile, page('late'), page('edited')],
+    ]) {
+      await writeFile(file, first);
+      await expect.poll(get, { timeout: 10_000 }).toMatch(/(?:file|page) late/);
+      await writeFile(file, second);
+      await expect.poll(get, { timeout: 10_000 }).toMatch(/(?:file|page) edited/);
+      await rm(file);
+      await expect.poll(get, { timeout: 10_000 }).toContain('page any');
+    }
+    expect(app.devOutput()).not.toContain('server restarted');
   });
 
   it('shows a conflict in dev until it is gone, and stops a build with it', async () => {
@@ -178,6 +192,24 @@ describe.each(['cloudflare', 'node'] as const)('files, routes and pages on %s', 
       await rm(file);
     }
     await expect.poll(get, { timeout: 10_000 }).toContain('page home');
+  });
+
+  it('follows files after a change to the config restarts the dev server', async () => {
+    const base = servers.get('dev')!;
+    const config = join(app.root, 'void.config.ts');
+    await writeFile(config, `${await readFile(config, 'utf8')}// edited\n`);
+    await expect.poll(app.devOutput, { timeout: 30_000 }).toContain('server restarted');
+    const file = join(app.root, 'public/later.txt');
+    const get = async () =>
+      fetch(`${base}/later.txt`).then(
+        (response) => response.text(),
+        () => '',
+      );
+    await expect.poll(get, { timeout: 10_000 }).toContain('page any');
+    await writeFile(file, 'file later');
+    await expect.poll(get, { timeout: 10_000 }).toBe('file later');
+    await rm(file);
+    await expect.poll(get, { timeout: 10_000 }).toContain('page any');
   });
 });
 
