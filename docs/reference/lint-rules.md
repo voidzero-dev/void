@@ -70,7 +70,7 @@ The rule ignores a type if your app declares it in the same file, or as a global
 
 The rule doesn't report a class that you use as a value, such as `new HTMLRewriter()`. To use it, [make all of Cloudflare's types global](../guide/type-safety.md#global-cloudflare-types).
 
-Turn the rule off if `types` in your `tsconfig.json` includes `@cloudflare/workers-types`, because its types are global.
+If a `tsconfig.json` of your app includes `@cloudflare/workers-types`, its types are global and the rule reports nothing.
 
 ## `void/no-shared-request-state` {#no-shared-request-state}
 
