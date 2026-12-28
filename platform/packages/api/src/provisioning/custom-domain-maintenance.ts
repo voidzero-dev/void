@@ -1,6 +1,5 @@
 import { CloudflareApiError } from '@void/deploy-cloudflare/api';
 import { sql } from 'drizzle-orm';
-import { DEFAULT_RATE_LIMIT_SECONDS } from '../cloudflare-read-budget-store.ts';
 import { PlatformBusyError } from '../cloudflare-read-budget.ts';
 import {
   deleteDomain,
@@ -13,11 +12,9 @@ import {
 import type { Db } from '../db.ts';
 import { databaseTimestampMs } from '../deploy/recovery.ts';
 import type { ApiEnv } from '../env.ts';
-import { parseRetryAfter } from '../retry-after.ts';
 import { domainRouteKey } from '../routing.ts';
 import { isAdminSuspended } from '../suspension.ts';
 import type { Domain } from '../types.ts';
-import { ZeroTrustCloudflareError } from '../zero-trust/cloudflare.ts';
 import { lockZeroTrustConfiguration } from '../zero-trust/lock.ts';
 import { reconcileProjectZeroTrustDomains } from '../zero-trust/project.ts';
 import { markProjectCustomDomainsChanged } from '../zero-trust/state.ts';
@@ -25,80 +22,22 @@ import { tryActivateDomain } from './activate-domain.ts';
 import { deleteCustomHostname, getCustomHostname } from './cloudflare-api.ts';
 import type { CfFetchOptions } from './cloudflare-api.ts';
 import {
-  CustomDomainRouteError,
   customDomainRoutePattern,
   queueCustomDomainRouteDeletion,
   syncCustomDomainRoute,
   usesCustomDomainRoutes,
 } from './custom-domain-routes.ts';
+import type { DomainRequestLimit } from './domain-request-limit.ts';
 import { RouterRoutes } from './router-routes.ts';
 
 /** A pending domain that isn't verified after this time is deleted. */
 const PENDING_DOMAIN_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
-/**
- * Requests to Cloudflare that one run makes. The platform's token allows 1,200 in 5 minutes. In
- * that time one hourly run and three fast runs can start, so together they use half of it. The
- * reads of users take up to 300, and the rest is for deploys.
- */
-const REQUESTS_PER_RUN = { hourly: 300, fast: 100 } as const;
-
-/** Failures in a row after which a run ends, because Cloudflare itself has a problem. */
-const FAILURES_IN_A_ROW = 3;
-
-type MaintenanceTier = keyof typeof REQUESTS_PER_RUN;
+type MaintenanceTier = 'hourly' | 'fast';
 
 /** The domain that a run tried last. The next run of the same tier starts after it. */
 const lastDomainKey = (tier: MaintenanceTier) =>
   `__void/platform/custom-domain-maintenance/v1/${tier}`;
-
-/** Ends a run at its number of requests or at the first 429, whichever request gets it. */
-class MaintenanceRequests {
-  #left: number;
-  #rateLimit: PlatformBusyError | undefined;
-  readonly options: CfFetchOptions;
-
-  constructor(limit: number) {
-    this.#left = limit;
-    this.options = {
-      beforeCall: async () => {
-        if (this.#rateLimit) {
-          throw this.#rateLimit;
-        }
-        if (this.#left === 0) {
-          throw new PlatformBusyError(DEFAULT_RATE_LIMIT_SECONDS);
-        }
-        this.#left -= 1;
-      },
-      checkResponse: async (response) => {
-        if (response.status !== 429) {
-          return response;
-        }
-        this.#rateLimit = new PlatformBusyError(
-          parseRetryAfter(response.headers.get('Retry-After'), DEFAULT_RATE_LIMIT_SECONDS),
-        );
-        await response.body?.cancel();
-        throw this.#rateLimit;
-      },
-    };
-  }
-
-  get rateLimited(): boolean {
-    return this.#rateLimit !== undefined;
-  }
-
-  get ended(): boolean {
-    return this.rateLimited || this.#left === 0;
-  }
-}
-
-/** Whether a failure says nothing about the next domain, so that the run goes on. */
-const concernsOneDomain = (error: unknown): boolean =>
-  error instanceof CustomDomainRouteError ||
-  ((error instanceof CloudflareApiError || error instanceof ZeroTrustCloudflareError) &&
-    error.status >= 400 &&
-    error.status < 500 &&
-    error.status !== 429);
 
 /**
  * Do the scheduled work on custom domains in one pass. Each domain gets one turn, which does all
@@ -111,23 +50,25 @@ const concernsOneDomain = (error: unknown): boolean =>
  *
  * The fast tier passes the domains that were added recently, and does only the first part.
  *
- * All requests to Cloudflare count toward one limit. The run ends at the limit, at the first rate
- * limit, or after three failures in a row that no single domain causes. The next run starts with
- * the domain after the last one tried, so domains that always fail can't take the turn of others.
- *
- * Requests to Cloudflare Access aren't counted. They use the platform's Access token, which has a
- * rate limit of its own.
+ * The pass ends when `requests` does. The next run starts with the domain after the last one tried,
+ * so domains that always fail can't take the turn of others.
  */
 export async function maintainCustomDomains(
   env: ApiEnv['Bindings'],
   db: Db,
-  options: Readonly<{ nowMs: number; recent?: ReadonlyArray<Pick<Domain, 'id'>> }>,
+  options: Readonly<{
+    nowMs: number;
+    requests: DomainRequestLimit;
+    recent?: ReadonlyArray<Pick<Domain, 'id'>>;
+  }>,
 ): Promise<void> {
+  const { requests } = options;
   const tier = options.recent ? 'fast' : 'hourly';
-  const requests = new MaintenanceRequests(REQUESTS_PER_RUN[tier]);
   const routes = new RouterRoutes(env, env.CF_ZONE_ID, requests.options);
   const pending = options.recent ?? (await getPendingDomains(db));
-  const withoutRoute = options.recent ? [] : await activeDomainsWithoutRoute(env, db, routes);
+  const withoutRoute = options.recent
+    ? []
+    : await activeDomainsWithoutRoute(env, db, requests, routes);
   const ids = [...pending, ...withoutRoute].map(({ id }) => id);
   ids.sort();
   if (ids.length === 0) {
@@ -139,23 +80,21 @@ export async function maintainCustomDomains(
   const next = ids.findIndex((id) => id > (savedId ?? ''));
   const turns = next === -1 ? ids : [...ids.slice(next), ...ids.slice(0, next)];
   let done = 0;
-  let failures = 0;
   let activated = 0;
   for (const id of turns) {
-    if (requests.ended || failures === FAILURES_IN_A_ROW) {
+    if (requests.ended) {
       break;
     }
     try {
-      activated += (await maintainDomain(env, db, id, { ...options, tier, requests, routes }))
-        ? 1
-        : 0;
-      failures = 0;
+      const active = await requests.forDomain(() =>
+        maintainDomain(env, db, id, { ...options, tier, routes }),
+      );
+      activated += active ? 1 : 0;
     } catch (error) {
       if (error instanceof PlatformBusyError && !requests.rateLimited) {
         // The limit ended the run in the middle of this domain, so the next run starts with it.
         break;
       }
-      failures = concernsOneDomain(error) ? 0 : failures + 1;
       console.error(`[scheduled] custom domain maintenance failed for domain ${id}:`, error);
     }
     lastId = id;
@@ -184,9 +123,10 @@ export async function maintainCustomDomains(
 async function activeDomainsWithoutRoute(
   env: ApiEnv['Bindings'],
   db: Db,
+  requests: DomainRequestLimit,
   routes: RouterRoutes,
 ): Promise<ReadonlyArray<Pick<Domain, 'id'>>> {
-  if (!usesCustomDomainRoutes(env)) {
+  if (!usesCustomDomainRoutes(env) || requests.ended) {
     return [];
   }
   const active = await getActiveDomains(db);
@@ -194,7 +134,7 @@ async function activeDomainsWithoutRoute(
     return [];
   }
   try {
-    const existing = await routes.list();
+    const existing = await requests.forDomain(() => routes.list());
     return active.filter(({ hostname }) => !existing.has(customDomainRoutePattern(hostname)));
   } catch (error) {
     // Pending domains can still make progress without the list.
@@ -216,7 +156,7 @@ async function maintainDomain(
   }: Readonly<{
     nowMs: number;
     tier: MaintenanceTier;
-    requests: MaintenanceRequests;
+    requests: DomainRequestLimit;
     routes: RouterRoutes;
   }>,
 ): Promise<boolean> {
@@ -283,7 +223,8 @@ async function maintainDomain(
 
 /**
  * Delete a pending domain that was never verified, and its custom hostname, which ends the open
- * certificate order. `requests` is missing when Cloudflare has no custom hostname any more.
+ * certificate order. When Cloudflare doesn't delete the hostname, the domain stays, so that a later
+ * run deletes both. `requests` is missing when Cloudflare has no custom hostname any more.
  */
 async function deleteExpiredDomain(
   env: ApiEnv['Bindings'],
@@ -303,7 +244,16 @@ async function deleteExpiredDomain(
     // Keep the row visible until provider and routing cleanup finish so a
     // concurrent add cannot publish a replacement that this run then removes.
     if (requests) {
-      await deleteExpiredCustomHostname(env, domain, requests);
+      await deleteCustomHostname(
+        env.CF_ZONE_ID,
+        env.CF_API_TOKEN,
+        domain.cf_hostname_id,
+        requests,
+      ).catch((error: unknown) => {
+        if (!(error instanceof CloudflareApiError && error.status === 404)) {
+          throw error;
+        }
+      });
     }
     await env.ROUTING.delete(domainRouteKey(domain.hostname)).catch(() => {});
     await markProjectCustomDomainsChanged(tx, domain.project_id);
@@ -321,31 +271,4 @@ async function deleteExpiredDomain(
       error,
     ),
   );
-}
-
-/** Tries twice. After a rate limit it throws, so the domain stays and a later run deletes both. */
-async function deleteExpiredCustomHostname(
-  env: ApiEnv['Bindings'],
-  domain: Domain,
-  requests: CfFetchOptions,
-): Promise<void> {
-  for (const lastAttempt of [false, true]) {
-    try {
-      await deleteCustomHostname(env.CF_ZONE_ID, env.CF_API_TOKEN, domain.cf_hostname_id, requests);
-      return;
-    } catch (error) {
-      if (error instanceof PlatformBusyError) {
-        throw error;
-      }
-      if (error instanceof CloudflareApiError && error.status === 404) {
-        return;
-      }
-      if (lastAttempt) {
-        console.error(
-          `[scheduled] failed to delete stale CF hostname for ${domain.hostname} after retry — CF hostname ${domain.cf_hostname_id} is ORPHANED:`,
-          error,
-        );
-      }
-    }
-  }
 }
