@@ -83,10 +83,9 @@ describe('assigning a domain to a project', () => {
     fixture.steps.length = 0;
 
     expect(await fixture.plan()).toEqual({
-      project: { id: fixture.project.id, slug: 'previews', protected: false },
+      project: { id: fixture.project.id, slug: 'previews' },
       hostname: OWN,
       oldSubdomains: NAMES,
-      subdomains: true,
       creates: [
         { kind: 'dns-record', name: OWN },
         { kind: 'dns-record', name: OWN_NAMES },
@@ -937,7 +936,7 @@ describe('a change that no longer matches what the administrator confirmed', () 
     await fixture.add();
     await fixture.settle();
     const { body: confirmed } = await request(REMOVE, { dryRun: true });
-    expect(confirmed).toMatchObject({ oldSubdomainsServed: true });
+    expect(confirmed.state).toMatchObject({ oldSubdomainsServed: true });
     await fixture.confirm();
 
     expect(await request(REMOVE, { expected: confirmed.state })).toMatchObject(changed);
@@ -950,7 +949,7 @@ describe('a change that no longer matches what the administrator confirmed', () 
     const request = await operatorApi(env, fixture);
     await fixture.deploy(false);
     const { body: confirmed } = await request(ADD, { hostname: OWN, dryRun: true });
-    expect(confirmed).toMatchObject({ subdomains: false });
+    expect(confirmed.state).toMatchObject({ subdomains: false });
     await fixture.deploy(true);
 
     const plan = { hostname: OWN, expected: confirmed.state };
@@ -960,7 +959,7 @@ describe('a change that no longer matches what the administrator confirmed', () 
     const { body: again } = await request(ADD, { hostname: OWN, dryRun: true });
     expect(await request(ADD, { hostname: OWN, expected: again.state })).toMatchObject({
       status: 200,
-      body: { subdomains: true, state: { assignment: expect.any(String) } },
+      body: { state: { assignment: expect.any(String), subdomains: true } },
     });
   });
 
@@ -1501,7 +1500,7 @@ describe('removing the domain', () => {
 
     expect(await fixture.remove()).toEqual({
       hostname: OWN,
-      removedFrom: { id: fixture.project.id, slug: 'previews', protected: false },
+      removedFrom: { id: fixture.project.id, slug: 'previews' },
       oldSubdomains: NAMES,
       oldSubdomainsServed: false,
       deleted: { routes: 2, records: 2 },
@@ -1700,7 +1699,7 @@ describe('a deleted project', () => {
 
       expect(await fixture.remove()).toEqual({
         hostname: OWN,
-        removedFrom: { id: fixture.project.id, slug: 'previews', protected: false },
+        removedFrom: { id: fixture.project.id, slug: 'previews' },
         oldSubdomains: null,
         oldSubdomainsServed: false,
         deleted: { routes: 2, records: 2 },

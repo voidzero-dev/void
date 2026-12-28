@@ -263,7 +263,7 @@ export type ProjectDomainState = Readonly<{
   /** The ID of this assignment, or null before the domain is assigned. Assigning it again after a removal creates another one. */
   assignment: string | null;
   protected: boolean;
-  /** The live deployment has `routing.subdomains`. */
+  /** The live deployment has `routing.subdomains`. Without it, no subdomains are served. */
   subdomains: boolean;
   /** `*.<slug>.<platform domain>` is served as before until the domain is active. */
   oldSubdomainsServed: boolean;
@@ -293,12 +293,10 @@ function requireExpectedState(
 }
 
 export type ProjectDomainPlan = Readonly<{
-  project: Readonly<{ id: string; slug: string; protected: boolean }>;
+  project: Readonly<{ id: string; slug: string }>;
   hostname: string;
   /** `*.<slug>.<platform domain>`, or null on a platform without a domain. */
   oldSubdomains: string | null;
-  /** The live deployment has `routing.subdomains`. Without it, no subdomains are served. */
-  subdomains: boolean;
   /** The DNS records and Workers routes that don't exist yet. */
   creates: ReadonlyArray<ProjectDomainTraffic>;
   /** The project already has the domain, and the domain passed the HTTPS check. */
@@ -306,10 +304,7 @@ export type ProjectDomainPlan = Readonly<{
   state: ProjectDomainState;
 }>;
 
-type DescribedProject = Pick<
-  ProjectDomainPlan,
-  'project' | 'oldSubdomains' | 'subdomains' | 'state'
->;
+type DescribedProject = Pick<ProjectDomainPlan, 'project' | 'oldSubdomains' | 'state'>;
 
 /** What an administrator sees of a project with `domain`, or of one that gets a domain. */
 async function describeProject(
@@ -325,9 +320,8 @@ async function describeProject(
     project.status === 'deleting' ? null : await getRoutedDeployment(db, project),
   );
   return {
-    project: { id: project.id, slug: project.slug, protected: isProtected },
+    project: { id: project.id, slug: project.slug },
     oldSubdomains,
-    subdomains: subdomains.enabled,
     state: {
       project: project.id,
       assignment: domain?.id ?? null,
@@ -813,21 +807,16 @@ export type ProjectDomainRemoval = Readonly<{
   unfinished: ReadonlyArray<string>;
 }>;
 
-type ProjectDomainRemovalPlan = Pick<
-  ProjectDomainRemoval,
-  'removedFrom' | 'oldSubdomains' | 'oldSubdomainsServed'
-> &
+type ProjectDomainRemovalPlan = Pick<ProjectDomainRemoval, 'removedFrom' | 'oldSubdomains'> &
   Pick<ProjectDomainPlan, 'state'>;
 
 const removalOf = ({
   project,
   oldSubdomains,
-  subdomains,
   state,
 }: DescribedProject): ProjectDomainRemovalPlan => ({
   removedFrom: project,
-  oldSubdomains: subdomains ? oldSubdomains : null,
-  oldSubdomainsServed: state.oldSubdomainsServed,
+  oldSubdomains: state.subdomains ? oldSubdomains : null,
   state,
 });
 
@@ -884,8 +873,13 @@ export async function removeProjectDomain(
   if (!domain) {
     throw domainHasNoProject(hostname);
   }
-  const { removedFrom, oldSubdomains, oldSubdomainsServed, projectIsDeleting } =
-    await closeProjectDomain(env, db, domain, expected, actorUserId);
+  const { removedFrom, oldSubdomains, state, projectIsDeleting } = await closeProjectDomain(
+    env,
+    db,
+    domain,
+    expected,
+    actorUserId,
+  );
   const unfinished: Array<string> = [];
   if (!projectIsDeleting) {
     await settleAccess(env, db, removedFrom.id).catch((error: unknown) => {
@@ -904,7 +898,14 @@ export async function removeProjectDomain(
   } catch (error) {
     unfinished.push(`DNS and routes: ${describeFailure(env, error)}`);
   }
-  return { hostname, removedFrom, oldSubdomains, oldSubdomainsServed, deleted, unfinished };
+  return {
+    hostname,
+    removedFrom,
+    oldSubdomains,
+    oldSubdomainsServed: state.oldSubdomainsServed,
+    deleted,
+    unfinished,
+  };
 }
 
 async function closeProjectDomain(
@@ -991,8 +992,6 @@ export type ProjectDomainStatus = Readonly<{
   hostname: string;
   setup: ProjectDomainSetup;
   oldSubdomains: string | null;
-  /** The live deployment has `routing.subdomains`. */
-  subdomains: boolean;
   state: ProjectDomainState;
 }>;
 
@@ -1006,6 +1005,6 @@ export async function projectDomainStatus(
   if (!domain?.zone_setup) {
     return null;
   }
-  const { oldSubdomains, subdomains, state } = await describeProject(env, db, project, domain);
-  return { hostname: domain.hostname, setup: domain.zone_setup, oldSubdomains, subdomains, state };
+  const { oldSubdomains, state } = await describeProject(env, db, project, domain);
+  return { hostname: domain.hostname, setup: domain.zone_setup, oldSubdomains, state };
 }
