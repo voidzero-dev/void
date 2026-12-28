@@ -13,6 +13,7 @@ import type { ApiEnv } from '../../src/env.ts';
 import { app } from '../../src/index.ts';
 import { setPlatformSetting } from '../../src/platform-settings.ts';
 import { maintainCustomDomains } from '../../src/provisioning/custom-domain-maintenance.ts';
+import { DomainRequestLimit } from '../../src/provisioning/domain-request-limit.ts';
 import { domains } from '../../src/schema.ts';
 import { configurePlatformZeroTrust } from '../../src/zero-trust/installation.ts';
 import { PLATFORM_UNINSTALL_SETTING } from '../../src/zero-trust/lock.ts';
@@ -241,7 +242,10 @@ describe('Zero Trust custom domain removal', () => {
       new Error('Access API unavailable'),
     );
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
-    await maintainCustomDomains(bindings(), env.db, { nowMs: Date.now() });
+    await maintainCustomDomains(bindings(), env.db, {
+      nowMs: Date.now(),
+      requests: new DomainRequestLimit('hourly'),
+    });
     errors.mockRestore();
     expect(await env.db.select().from(domains).where(eq(domains.id, 'dom_stale_expired'))).toEqual(
       [],
@@ -322,7 +326,10 @@ describe('Zero Trust custom domain removal', () => {
       await seedDomain('pending');
 
       const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
-      await maintainCustomDomains(bindings(), env.db, { nowMs: Date.now() });
+      await maintainCustomDomains(bindings(), env.db, {
+        nowMs: Date.now(),
+        requests: new DomainRequestLimit('hourly'),
+      });
       expect(errors.mock.calls.flat().map(String)).toContainEqual(
         expect.stringContaining('The platform is being uninstalled'),
       );
