@@ -58,10 +58,10 @@ Show applied and pending migrations locally and on the saved deployment target, 
 The command exits with status 1 and says what to do when:
 
 - the SQL files in `db/migrations/` don't match the list in `meta/_journal.json`
-- your schema, including Void-managed auth tables, has a change without a migration. Auth that only [`.dev.ts` routes](../structure.md) use doesn't count, because they aren't deployed
+- your schema, including Void-managed auth tables, has a change without a migration. Auth that only [`.dev.ts` routes](../structure.md) use doesn't count, because they aren't deployed. If an older CLI generated a migration with those auth tables, `void db generate` writes one that drops them
 - [two merged branches both added a migration](../../guide/database.md#merged-migrations)
 - a migration is destructive and doesn't have `-- void:allow-destructive` on its own line
-- a D1 migration can't be built, because it has no SQL statements or controls the transaction itself, for example with `BEGIN` or `COMMIT`
+- a D1 migration can't be built, because it has statement breakpoints but no SQL statements, or controls the transaction itself, for example with `BEGIN` or `COMMIT`
 - a migration pending on the deployed D1 database [would delete related rows](#void-db-migrate-related-rows)
 
 Pending migrations alone exit with status 0. The checks work for D1, PostgreSQL, and MySQL. They need no login and no database, so you can [run them in CI](../../guide/database.md#migrations-in-ci). They don't change your migrations. If your app has an `auth.ts`, the command runs it, so set the variables that file reads.
