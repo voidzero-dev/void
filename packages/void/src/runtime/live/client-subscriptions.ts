@@ -78,6 +78,8 @@ type LiveSubscription = {
   missedEarly: boolean;
   /** A retryable refusal it hasn't recovered from. */
   error?: LiveSubscriptionError;
+  /** When that refusal arrived, counted in answers, so retries can take turns. */
+  refusedIn: number;
   /** The status `onStatus` last received. */
   reported: LiveSubscriptionStatus | null;
   /** The `subscribe()` promise, until it settles. */
@@ -121,6 +123,8 @@ export class LiveClientSubscriptions {
   /** One timer for every subscription in `waiting`. */
   private retry: { at: number; timer: ReturnType<typeof setTimeout> | null } | null = null;
   private retryAttempt = 0;
+  /** Counts the answers to control requests. */
+  private answers = 0;
   private syncing = false;
   private updating = false;
   private dirty = false;
@@ -155,6 +159,7 @@ export class LiveClientSubscriptions {
       wasLive: false,
       missed: false,
       missedEarly: false,
+      refusedIn: 0,
       reported: null,
       settle: null,
       handle: Symbol(),
@@ -331,6 +336,9 @@ export class LiveClientSubscriptions {
    * replacement on the same topic keeps the old subscription until the server places the new one.
    * One on another topic that's waiting to retry releases the old one, since holding it could keep
    * the room another replacement waits for, such as two subscriptions swapping full topics.
+   *
+   * A request takes as long as its slowest topic check, so retries wait while a subscription that
+   * isn't one is pending, and then go in the order they were refused.
    */
   private pendingOperations(): Array<ControlEntry> {
     const entries: Array<ControlEntry> = [];
@@ -344,14 +352,20 @@ export class LiveClientSubscriptions {
         entries.push({ operation: { kind: 'unsubscribe', id }, subscription });
       }
     }
+    const first: Array<LiveSubscription> = [];
+    const retries: Array<LiveSubscription> = [];
     for (const subscription of this.wanted.values()) {
       if (
         this.held.get(subscription.id) !== subscription &&
         !this.waiting.has(subscription) &&
         !this.removing.has(subscription)
       ) {
-        entries.push({ operation: subscribeOperation(subscription), subscription });
+        (subscription.error ? retries : first).push(subscription);
       }
+    }
+    const next = first.length > 0 ? first : retries.sort((a, b) => a.refusedIn - b.refusedIn);
+    for (const subscription of next) {
+      entries.push({ operation: subscribeOperation(subscription), subscription });
     }
     return entries;
   }
@@ -400,6 +414,7 @@ export class LiveClientSubscriptions {
 
   private answered(batch: Array<ControlEntry>, results: Array<LiveControlOperationResult>): void {
     const remaining = [...results];
+    this.answers += 1;
     for (const { operation, subscription } of batch) {
       const index = remaining.findIndex(
         (item) => item.id === operation.id && item.kind === operation.kind,
@@ -436,6 +451,7 @@ export class LiveClientSubscriptions {
         this.takePending(subscription)?.reject(error);
       } else if (error.retryable) {
         subscription.error = error;
+        subscription.refusedIn = this.answers;
         this.waiting.add(subscription);
       } else {
         this.refuse(subscription, error);

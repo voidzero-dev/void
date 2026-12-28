@@ -1,5 +1,5 @@
 import { getEventListeners } from 'node:events';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vite-plus/test';
 import { connectLiveStream, LiveSubscriptionError } from '../../src/runtime/live/client.ts';
 import type {
   ConnectLiveStreamOptions,
@@ -1230,6 +1230,57 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
       'b',
     ]);
     expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  // A permission lookup times out after 31 seconds, longer than any retry waits.
+  it('sends topics that never failed before retries, and takes turns between retries', async () => {
+    vi.useFakeTimers();
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0.99);
+    onTestFinished(() => random.mockRestore());
+    const requests: Array<{ at: number; first: string; size: number }> = [];
+    const start = Date.now();
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      const { operations } = controlBody(init);
+      requests.push({ at: Date.now() - start, first: operations[0].id, size: operations.length });
+      if (operations.every(({ id }) => !id.startsWith('down'))) {
+        return ackAll(init);
+      }
+      await new Promise((resolve) => {
+        setTimeout(resolve, 31_000);
+      });
+      return refuseAll(init, 'INTERNAL_ERROR', 'Unavailable');
+    });
+    const statuses: Array<string> = [];
+    const live = openLive(fetchMock, { retryDelay: 1000 });
+    onTestFinished(() => live.close());
+    for (let index = 0; index < 300; index++) {
+      live.subscribe({ id: `down:${index}`, topic: `down:${index}` }).catch(() => {});
+    }
+    const subscribed = live.subscribe({
+      id: 'healthy',
+      topic: 'healthy',
+      onStatus: ({ state }) => statuses.push(state),
+    });
+    await emitOpen();
+    await vi.advanceTimersByTimeAsync(93_000);
+    expect(statuses).toEqual(['connecting', 'live']);
+    await subscribed;
+
+    // One that arrives between retries goes in the next request, without them.
+    const late = live.subscribe({ id: 'late', topic: 'late' });
+    await vi.advanceTimersByTimeAsync(93_000);
+    await late;
+    expect(requests).toEqual([
+      { at: 0, first: 'down:0', size: 100 },
+      { at: 31_000, first: 'down:100', size: 100 },
+      { at: 62_000, first: 'down:200', size: 100 },
+      { at: 93_000, first: 'healthy', size: 1 },
+      { at: 93_000, first: 'down:0', size: 100 },
+      { at: 124_000, first: 'late', size: 1 },
+      { at: 124_000, first: 'down:100', size: 100 },
+      { at: 155_000, first: 'down:200', size: 100 },
+      { at: 186_000, first: 'down:0', size: 100 },
+    ]);
   });
 
   // Each topic holds one subscription, and both replacements wait for room the other holds.
