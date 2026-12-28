@@ -223,6 +223,32 @@ void platform repair [id]
 
 Repair recreates missing infrastructure that the installer owns. It does not restore PostgreSQL rows or data stored in provider resources. If an adopted or external resource is missing, restore it yourself before continuing. A disabled platform stays disabled through repair and upgrade.
 
+### See when a new version is out {#new-version}
+
+Once a day, your platform asks npm if a newer version of Void is out. When there is one, administrators see a notice on the dashboard and an arrow beside **Platform status**. Nobody else sees it.
+
+Select **See what changes** to open the version's page. It lists what changes for your platform and what to do after the upgrade, and it has the command to run:
+
+```sh
+npx void@1.22.0 platform upgrade example
+```
+
+Run the command on the computer that has the installation's records, with a [management token](./credentials.md#runtime-token-permissions). [Upgrade the platform](#upgrade-the-platform) describes what it does and how to preview it.
+
+- **The page offers a version that you can install now.** That's the newest stable version that your platform can upgrade to directly. If a later version needs a step in between, the page names both.
+- **The list covers every version in between.** It leaves out changes to features that your platform has turned off.
+- **A platform with your own build gets different instructions.** A published version would replace your build, so the page asks you to build the new version with your changes and run `void platform upgrade <id> --runtime <path>`.
+
+To check without waiting for the next day, open **Platform status** and select **Check now**. The page also shows when npm last answered. If npm doesn't answer, the platform keeps its last answer and asks again the next day.
+
+#### What the platform sends to npm {#version-check-request}
+
+The platform sends one `GET` request a day to `https://registry.npmjs.org/@void/platform`, and one each time an administrator selects **Check now**. Void adds nothing about your platform: no version, installation ID, name or account.
+
+Cloudflare adds a [`CF-Worker` header](https://developers.cloudflare.com/fundamentals/reference/http-headers/#cf-worker) to every request that a Worker sends. It has the name of the zone that owns the Worker, so npm can see that domain. A Worker can't remove the header.
+
+To stop the daily request, open **Platform status** and turn off **Look for new versions every day**. The platform then asks npm only when an administrator selects **Check now**. `void platform system events` shows who changed the setting.
+
 ### Upgrade the platform
 
 Upgrade the platform before your team updates its CLI. Install the new CLI on the administrator's machine, run the upgrade below, then have the team update.

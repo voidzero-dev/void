@@ -13,6 +13,7 @@ import { AdminTable } from './AdminTable.tsx';
 import { DeploymentTable } from './DeploymentTable.tsx';
 import { formatDateTime, formatNumber } from './format.ts';
 import { Layout } from './Layout.tsx';
+import { NewVersionNotice } from './NewVersionNotice.tsx';
 import { PageStack } from './PageStack.tsx';
 import { ProjectsTable } from './ProjectsTable.tsx';
 import { ProjectUrlLink } from './ProjectUrlLink.tsx';
@@ -192,6 +193,7 @@ export function DashboardPage({ platformName, username, healthCheckNames }: Dash
   return (
     <Layout platformName={platformName} title="Dashboard" username={username}>
       <h1>Dashboard</h1>
+      <NewVersionNotice tz={dashboard.tz} />
       <SystemStatusCard checkNames={healthCheckNames} />
       <div className="void-admin-metrics">
         <AdminCard

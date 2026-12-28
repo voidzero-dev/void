@@ -5,9 +5,16 @@ import type { PlatformLifecycleOperation } from '@void/platform';
 import { Activity, Check, Clock, Minus, Pause, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { PlatformStatusSnapshot } from '../../platform-status.ts';
+import type { PlatformVersionStatus } from '../../platform-upgrade.ts';
 import { formatDateTime } from './format.ts';
 import { Layout } from './Layout.tsx';
+import { NewVersionNotice } from './NewVersionNotice.tsx';
 import { PageStack } from './PageStack.tsx';
+import {
+  DailyVersionCheckSwitch,
+  PlatformVersionLine,
+  VersionCheckCard,
+} from './PlatformVersionCard.tsx';
 import { SectionStack } from './SectionStack.tsx';
 import { LastCheckedTime, StatusCard } from './StatusCard.tsx';
 import type { StatusCardState } from './StatusCard.tsx';
@@ -34,10 +41,14 @@ export function PlatformStatusPage({
   platformName,
   username,
   snapshot,
+  version,
+  tz,
 }: {
   platformName: string;
   username?: string;
   snapshot: PlatformStatusSnapshot | null;
+  version: PlatformVersionStatus | null;
+  tz?: string;
 }) {
   const [current, setCurrent] = useState(snapshot);
   const [connection, setConnection] = useState<'current' | 'unavailable' | 'expired'>(
@@ -143,6 +154,8 @@ export function PlatformStatusPage({
           : lifecycleState === 'loading'
             ? Activity
             : Minus;
+  // Writes fail while the platform is paused, so the page only follows the operation then.
+  const shownVersion = current?.traffic === 'paused' ? null : version;
   const TrafficIcon = !current ? Minus : current.traffic === 'paused' ? Pause : Check;
 
   return (
@@ -151,181 +164,199 @@ export function PlatformStatusPage({
         <div className="void-platform-status-heading">
           <SectionStack as="div">
             <h1>Platform status</h1>
-            <p>Follow upgrade and rollback progress. This page is read-only during maintenance.</p>
-          </SectionStack>
-          <Button
-            type="button"
-            onClick={() => setRefresh((value) => value + 1)}
-            variant="quiet"
-            size="small"
-          >
-            Refresh status
-          </Button>
-        </div>
-
-        <StatusCard
-          title="Current status"
-          state={state}
-          statusLabel={
-            connection !== 'current'
-              ? 'Live status unavailable'
-              : needsAttention || lifecycleState === 'loading'
-                ? phaseLabel
-                : trafficLabel
-          }
-          headerAccessory={
-            <LastCheckedTime
-              checkedAt={current ? Date.parse(current.checkedAt) : undefined}
-              unavailable={connection !== 'current'}
-            />
-          }
-        >
-          <ul className="void-platform-status-summary" aria-label="Installation and traffic">
-            {(operation || failed) && (
-              <li data-state={connection !== 'current' ? 'unavailable' : lifecycleState}>
-                <span className="void-admin-health-indicator" aria-hidden="true">
-                  <LifecycleIcon size={16} />
-                </span>
-                <span>
-                  <span className="void-platform-status-summary-label">
-                    {operation ? ACTION_LABELS[operation.action] : 'Installation'}
-                  </span>
-                  <strong>{phaseLabel}</strong>
-                </span>
-              </li>
-            )}
-            <li
-              data-state={
-                connection !== 'current' || !current
-                  ? 'unavailable'
-                  : current.traffic === 'paused'
-                    ? 'waiting'
-                    : 'healthy'
-              }
-            >
-              <span className="void-admin-health-indicator" aria-hidden="true">
-                <TrafficIcon size={16} />
-              </span>
-              <span>
-                <span className="void-platform-status-summary-label">Application traffic</span>
-                <strong>
-                  {trafficLabel}
-                  {current && connection !== 'current' ? ' (last confirmed)' : ''}
-                </strong>
-              </span>
-            </li>
-          </ul>
-
-          <div
-            className="void-platform-status-notice"
-            data-state={connection}
-            role="status"
-            aria-live="polite"
-          >
-            {connection === 'expired' ? (
-              <SectionStack as="div">
-                <p>Sign in again to confirm the current status.</p>
-                <a
-                  href="/admin/login"
-                  className="nkzw-button"
-                  data-variant="primary"
-                  data-size="small"
-                >
-                  Sign in again
-                </a>
-              </SectionStack>
-            ) : connection === 'unavailable' ? (
-              <p>
-                Live status is unavailable.{' '}
-                {current
-                  ? 'Showing the last confirmed snapshot; it may be out of date.'
-                  : 'The current operation and traffic state could not be confirmed.'}{' '}
-                Progress is saved independently of this page.
-              </p>
+            {shownVersion ? (
+              <PlatformVersionLine version={shownVersion} />
             ) : (
               <p>
-                Refreshes every 5 seconds.
-                {operation && ' Saved progress may remain unchanged during a phase.'}
+                Follow upgrade and rollback progress. This page is read-only during maintenance.
               </p>
             )}
+          </SectionStack>
+          <div className="void-platform-status-actions">
+            {shownVersion && <DailyVersionCheckSwitch daily={shownVersion.daily} />}
+            <Button
+              type="button"
+              onClick={() => setRefresh((value) => value + 1)}
+              variant="quiet"
+              size="small"
+            >
+              Refresh status
+            </Button>
           </div>
+        </div>
 
-          <div className="void-platform-status-grid">
-            {current?.checkpoint && (
-              <SectionStack aria-labelledby="platform-operation-heading">
-                <h3 id="platform-operation-heading">
-                  {operation ? ACTION_LABELS[operation.action] : 'Installation'}
-                </h3>
-                {operation ? (
-                  <>
-                    <p className="void-platform-status-version">
-                      {operation.fromVersion ?? 'New installation'} <span aria-label="to">→</span>{' '}
-                      {operation.toVersion}
-                    </p>
+        {shownVersion && <NewVersionNotice tz={tz} />}
+
+        <div className={shownVersion ? 'void-platform-status-columns' : undefined}>
+          <StatusCard
+            title="Current status"
+            state={state}
+            statusLabel={
+              connection !== 'current'
+                ? 'Live status unavailable'
+                : needsAttention || lifecycleState === 'loading'
+                  ? phaseLabel
+                  : trafficLabel
+            }
+            headerAccessory={
+              <LastCheckedTime
+                checkedAt={current ? Date.parse(current.checkedAt) : undefined}
+                unavailable={connection !== 'current'}
+              />
+            }
+          >
+            <ul className="void-platform-status-summary" aria-label="Installation and traffic">
+              {(operation || failed) && (
+                <li data-state={connection !== 'current' ? 'unavailable' : lifecycleState}>
+                  <span className="void-admin-health-indicator" aria-hidden="true">
+                    <LifecycleIcon size={16} />
+                  </span>
+                  <span>
+                    <span className="void-platform-status-summary-label">
+                      {operation ? ACTION_LABELS[operation.action] : 'Installation'}
+                    </span>
+                    <strong>{phaseLabel}</strong>
+                  </span>
+                </li>
+              )}
+              <li
+                data-state={
+                  connection !== 'current' || !current
+                    ? 'unavailable'
+                    : current.traffic === 'paused'
+                      ? 'waiting'
+                      : 'healthy'
+                }
+              >
+                <span className="void-admin-health-indicator" aria-hidden="true">
+                  <TrafficIcon size={16} />
+                </span>
+                <span>
+                  <span className="void-platform-status-summary-label">Application traffic</span>
+                  <strong>
+                    {trafficLabel}
+                    {current && connection !== 'current' ? ' (last confirmed)' : ''}
+                  </strong>
+                </span>
+              </li>
+            </ul>
+
+            <div
+              className="void-platform-status-notice"
+              data-state={connection}
+              role="status"
+              aria-live="polite"
+            >
+              {connection === 'expired' ? (
+                <SectionStack as="div">
+                  <p>Sign in again to confirm the current status.</p>
+                  <a
+                    href="/admin/login"
+                    className="nkzw-button"
+                    data-variant="primary"
+                    data-size="small"
+                  >
+                    Sign in again
+                  </a>
+                </SectionStack>
+              ) : connection === 'unavailable' ? (
+                <p>
+                  Live status is unavailable.{' '}
+                  {current
+                    ? 'Showing the last confirmed snapshot; it may be out of date.'
+                    : 'The current operation and traffic state could not be confirmed.'}{' '}
+                  Progress is saved independently of this page.
+                </p>
+              ) : (
+                <p>
+                  Refreshes every 5 seconds.
+                  {operation && ' Saved progress may remain unchanged during a phase.'}
+                </p>
+              )}
+            </div>
+
+            <div className="void-platform-status-grid">
+              {current?.checkpoint && (
+                <SectionStack aria-labelledby="platform-operation-heading">
+                  <h3 id="platform-operation-heading">
+                    {operation ? ACTION_LABELS[operation.action] : 'Installation'}
+                  </h3>
+                  {operation ? (
+                    <>
+                      <p className="void-platform-status-version">
+                        {operation.fromVersion ?? 'New installation'} <span aria-label="to">→</span>{' '}
+                        {operation.toVersion}
+                      </p>
+                      <dl>
+                        <dt>Started</dt>
+                        <dd>{formatDateTime(operation.startedAt)}</dd>
+                        <dt>Progress saved</dt>
+                        <dd>{formatDateTime(operation.updatedAt)}</dd>
+                        <dt>Installation state</dt>
+                        <dd>{current?.checkpoint?.status}</dd>
+                      </dl>
+                    </>
+                  ) : (
                     <dl>
-                      <dt>Started</dt>
-                      <dd>{formatDateTime(operation.startedAt)}</dd>
-                      <dt>Progress saved</dt>
-                      <dd>{formatDateTime(operation.updatedAt)}</dd>
-                      <dt>Installation state</dt>
-                      <dd>{current?.checkpoint?.status}</dd>
+                      <dt>Version</dt>
+                      <dd>{current.checkpoint.platformVersion}</dd>
+                      <dt>Updated</dt>
+                      <dd>{formatDateTime(current.checkpoint.updatedAt)}</dd>
                     </dl>
-                  </>
-                ) : (
-                  <dl>
-                    <dt>Version</dt>
-                    <dd>{current.checkpoint.platformVersion}</dd>
-                    <dt>Updated</dt>
-                    <dd>{formatDateTime(current.checkpoint.updatedAt)}</dd>
-                  </dl>
-                )}
-                {operation && !needsAttention && operation.phase !== 'complete' && (
-                  <p>
-                    Keep the CLI command running until it finishes. Refreshing this page won’t
-                    interrupt it.
-                  </p>
-                )}
+                  )}
+                  {operation && !needsAttention && operation.phase !== 'complete' && (
+                    <p>
+                      Keep the CLI command running until it finishes. Refreshing this page won’t
+                      interrupt it.
+                    </p>
+                  )}
+                </SectionStack>
+              )}
+
+              <SectionStack aria-labelledby="platform-traffic-heading">
+                <h3 id="platform-traffic-heading">Traffic availability</h3>
+                <p>
+                  {!current
+                    ? 'Traffic status is unavailable. Try refreshing.'
+                    : current.traffic === 'paused'
+                      ? 'App traffic and dashboard changes are paused for maintenance. You can still sign in and follow progress here.'
+                      : 'Maintenance mode is off. The platform is allowing requests to your apps.'}
+                </p>
+                {current?.traffic === 'enabled' &&
+                  operation &&
+                  ['deploying', 'verifying', 'enabling'].includes(operation.phase) && (
+                    <p>
+                      Some apps may be temporarily unavailable while services are being updated.
+                    </p>
+                  )}
+              </SectionStack>
+            </div>
+
+            {needsAttention && (
+              <SectionStack
+                className="void-platform-status-recovery"
+                aria-labelledby="platform-recovery-heading"
+              >
+                <h3 id="platform-recovery-heading">Next step</h3>
+                <p>
+                  {operation?.phase === 'waiting-for-dns'
+                    ? 'Wait for the zone to become active, then rerun the lifecycle command.'
+                    : operation?.phase === 'waiting-for-sandbox-drain'
+                      ? 'Complete the remaining Sandbox drain work using the CLI, then rerun the lifecycle command. Traffic stays paused until the cutover is verified.'
+                      : 'Review the CLI error and saved installation state. Resolve the error before resuming the same lifecycle command.'}
+                </p>
+                <p>
+                  Use the recovery commands printed by the CLI and keep the same runtime files
+                  {operation?.action === 'rollback'
+                    ? ', including the rollback source runtime'
+                    : ''}
+                  . Reloading this page does not resume an operation.
+                </p>
               </SectionStack>
             )}
-
-            <SectionStack aria-labelledby="platform-traffic-heading">
-              <h3 id="platform-traffic-heading">Traffic availability</h3>
-              <p>
-                {!current
-                  ? 'Traffic status is unavailable. Try refreshing.'
-                  : current.traffic === 'paused'
-                    ? 'App traffic and dashboard changes are paused for maintenance. You can still sign in and follow progress here.'
-                    : 'Maintenance mode is off. The platform is allowing requests to your apps.'}
-              </p>
-              {current?.traffic === 'enabled' &&
-                operation &&
-                ['deploying', 'verifying', 'enabling'].includes(operation.phase) && (
-                  <p>Some apps may be temporarily unavailable while services are being updated.</p>
-                )}
-            </SectionStack>
-          </div>
-
-          {needsAttention && (
-            <SectionStack
-              className="void-platform-status-recovery"
-              aria-labelledby="platform-recovery-heading"
-            >
-              <h3 id="platform-recovery-heading">Next step</h3>
-              <p>
-                {operation?.phase === 'waiting-for-dns'
-                  ? 'Wait for the zone to become active, then rerun the lifecycle command.'
-                  : operation?.phase === 'waiting-for-sandbox-drain'
-                    ? 'Complete the remaining Sandbox drain work using the CLI, then rerun the lifecycle command. Traffic stays paused until the cutover is verified.'
-                    : 'Review the CLI error and saved installation state. Resolve the error before resuming the same lifecycle command.'}
-              </p>
-              <p>
-                Use the recovery commands printed by the CLI and keep the same runtime files
-                {operation?.action === 'rollback' ? ', including the rollback source runtime' : ''}.
-                Reloading this page does not resume an operation.
-              </p>
-            </SectionStack>
-          )}
-        </StatusCard>
+          </StatusCard>
+          {shownVersion && <VersionCheckCard version={shownVersion} tz={tz} />}
+        </div>
       </PageStack>
     </Layout>
   );

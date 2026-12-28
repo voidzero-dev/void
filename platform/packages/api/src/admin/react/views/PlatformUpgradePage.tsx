@@ -1,0 +1,210 @@
+/** @jsxImportSource react */
+
+import { Badge, Box } from '@nkzw/design';
+import { Link } from '@void/react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  Database,
+  ExternalLink,
+  GitBranch,
+  Package,
+  RefreshCw,
+  ScrollText,
+  Sparkles,
+  Terminal,
+  Wrench,
+} from 'lucide-react';
+import type { LucideIcon } from 'lucide-react';
+import type { PlatformUpgrade, PlatformUpgradeNote } from '../../platform-upgrade.ts';
+import { AdminCard } from './AdminCard.tsx';
+import { CopyButton } from './CopyButton.tsx';
+import { formatDay } from './format.ts';
+import { Layout } from './Layout.tsx';
+import { PageStack } from './PageStack.tsx';
+
+const NOTE_KINDS: Record<
+  PlatformUpgradeNote['kind'],
+  Readonly<{ color: string; Icon: LucideIcon; prefix: string }>
+> = {
+  new: { color: 'purple', Icon: ScrollText, prefix: '' },
+  fixed: { color: 'green', Icon: Wrench, prefix: 'Fixed: ' },
+  afterwards: { color: 'orange', Icon: RefreshCw, prefix: 'Afterwards: ' },
+};
+
+export function PlatformUpgradePage({
+  platformName,
+  username,
+  upgrade,
+  tz,
+}: {
+  platformName: string;
+  username?: string;
+  upgrade: PlatformUpgrade;
+  tz?: string;
+}) {
+  const { version, platformVersion, databaseChanges, notes, versionsWithoutNotes } = upgrade;
+  const releaseNotesUrl = `https://github.com/voidzero-dev/void/releases/tag/v${version}`;
+  const severalVersions = new Set(notes.map((note) => note.version)).size > 1;
+  return (
+    <Layout platformName={platformName} username={username} title={`Void ${version}`}>
+      <PageStack className="void-upgrade">
+        <header className="void-upgrade-header">
+          <div>
+            <Link className="void-upgrade-link" href="/admin/status">
+              <ArrowLeft size={14} aria-hidden="true" />
+              Platform status
+            </Link>
+            <h1 className="void-versions">
+              <span>{platformVersion}</span>
+              <ArrowRight size={22} aria-label="to" />
+              <strong>{version}</strong>
+              <Badge>
+                <Package aria-hidden="true" />
+                <span suppressHydrationWarning>Published {formatDay(upgrade.publishedAt, tz)}</span>
+              </Badge>
+            </h1>
+          </div>
+          <a className="void-upgrade-link" href={releaseNotesUrl} target="_blank" rel="noreferrer">
+            Full release notes
+            <ExternalLink size={14} aria-hidden="true" />
+          </a>
+        </header>
+
+        {!upgrade.ownBuild && databaseChanges !== null && (
+          <Box className="void-admin-card">
+            <dl className="void-upgrade-answers">
+              <div data-color={databaseChanges ? 'orange' : 'green'}>
+                <Database size={18} aria-hidden="true" />
+                <dt>Does the database change?</dt>
+                <dd>
+                  <strong>{databaseChanges ? 'Yes' : 'No'}</strong>
+                  <p>
+                    {databaseChanges
+                      ? 'The command updates the platform’s own tables. It doesn’t touch the databases of your apps.'
+                      : `${version} uses the same tables as ${platformVersion}.`}
+                  </p>
+                </dd>
+              </div>
+            </dl>
+          </Box>
+        )}
+
+        <div className="void-upgrade-columns">
+          <AdminCard
+            title="What changes"
+            titleIcon={<Sparkles size={17} aria-hidden="true" />}
+            headerAccessory={
+              notes.length > 0 && (
+                <span className="void-upgrade-count">
+                  {notes.length} {notes.length === 1 ? 'change' : 'changes'}
+                </span>
+              )
+            }
+          >
+            <ul className="void-upgrade-notes">
+              {notes.map((note) => {
+                const { color, Icon, prefix } = NOTE_KINDS[note.kind];
+                return (
+                  <li key={`${note.version} ${note.kind} ${note.title}`} data-color={color}>
+                    <span className="void-upgrade-note-icon">
+                      <Icon size={16} aria-hidden="true" />
+                    </span>
+                    <div>
+                      <strong>
+                        {prefix}
+                        {note.title}
+                      </strong>
+                      <p>{note.description}</p>
+                    </div>
+                    {severalVersions && <small>{note.version}</small>}
+                  </li>
+                );
+              })}
+              {versionsWithoutNotes.length > 0 ? (
+                <li>
+                  <span className="void-upgrade-note-icon">
+                    <ScrollText size={16} aria-hidden="true" />
+                  </span>
+                  <div>
+                    <strong>No list of changes for {versionsWithoutNotes.join(', ')}</strong>
+                    <p>Read the release notes on GitHub before you upgrade.</p>
+                  </div>
+                </li>
+              ) : (
+                notes.length === 0 && (
+                  <li>
+                    <span className="void-upgrade-note-icon">
+                      <ScrollText size={16} aria-hidden="true" />
+                    </span>
+                    <div>
+                      <strong>Nothing for this platform</strong>
+                      <p>The changes are in features that are turned off here.</p>
+                    </div>
+                  </li>
+                )
+              )}
+            </ul>
+          </AdminCard>
+
+          <UpgradeCommand upgrade={upgrade} />
+        </div>
+      </PageStack>
+    </Layout>
+  );
+}
+
+function UpgradeCommand({ upgrade }: { upgrade: PlatformUpgrade }) {
+  const { version, platformVersion, laterVersion, installationSlug } = upgrade;
+  if (upgrade.ownBuild) {
+    return (
+      <Box className="void-admin-card">
+        <div className="void-upgrade-command">
+          <p>
+            <GitBranch size={17} aria-hidden="true" />
+            This platform runs your own build of Void. An upgrade would replace it.
+          </p>
+          <p>
+            <Terminal size={17} aria-hidden="true" />
+            Build {version} with your changes, then run the command.
+          </p>
+          <Command text={`void platform upgrade ${installationSlug} --runtime ./runtime`} />
+        </div>
+      </Box>
+    );
+  }
+  return (
+    <Box className="void-admin-card">
+      <div className="void-upgrade-command">
+        {upgrade.direct ? (
+          <>
+            {laterVersion && (
+              <p>
+                <GitBranch size={17} aria-hidden="true" />
+                {laterVersion} is out too. {platformVersion} can’t upgrade to it directly, so
+                upgrade to {version} first.
+              </p>
+            )}
+            <p>With a computer: works where the platform’s record and a management token are.</p>
+            <Command text={`npx void@${version} platform upgrade ${installationSlug}`} />
+          </>
+        ) : (
+          <p>
+            <GitBranch size={17} aria-hidden="true" />
+            {platformVersion} can’t upgrade directly to {version}, and npm has no version in between
+            that it can upgrade to.
+          </p>
+        )}
+      </div>
+    </Box>
+  );
+}
+
+function Command({ text }: { text: string }) {
+  return (
+    <div className="void-upgrade-copy">
+      <code>{text}</code>
+      <CopyButton text={text} />
+    </div>
+  );
+}
