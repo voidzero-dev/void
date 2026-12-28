@@ -206,26 +206,30 @@ export async function commitSandboxSnapshot(
   return { ok: false, reason: 'snapshots' };
 }
 
-/** Allows restoring this project's ready snapshot, only of `image` if given, and renews its expiry. */
+/** Only restoring a snapshot renews it. Looking up a 1.21 idle copy's seed image does not. */
 export async function authorizeSandboxSnapshot(
   db: Db,
   owner: SandboxSnapshotOwner,
   id: string,
   image?: string,
+  mode?: 'inspect',
 ): Promise<SandboxSnapshotAuthorization> {
-  const [row] = await db
-    .update(sandboxSnapshots)
-    .set({ expires_at: sql`now() + ${SNAPSHOT_TTL}` })
-    .where(
-      and(
-        eq(sandboxSnapshots.snapshot_id, id),
-        eq(sandboxSnapshots.project_id, owner.projectId),
-        eq(sandboxSnapshots.state, 'ready'),
-        image === undefined ? undefined : eq(sandboxSnapshots.image, image),
-        sql`${sandboxSnapshots.expires_at} > now()`,
-      ),
-    )
-    .returning({ image: sandboxSnapshots.image });
+  const available = and(
+    eq(sandboxSnapshots.snapshot_id, id),
+    eq(sandboxSnapshots.project_id, owner.projectId),
+    eq(sandboxSnapshots.state, 'ready'),
+    image === undefined ? undefined : eq(sandboxSnapshots.image, image),
+    sql`${sandboxSnapshots.expires_at} > now()`,
+  );
+  const fields = { image: sandboxSnapshots.image };
+  const [row] =
+    mode === 'inspect'
+      ? await db.select(fields).from(sandboxSnapshots).where(available)
+      : await db
+          .update(sandboxSnapshots)
+          .set({ expires_at: sql`now() + ${SNAPSHOT_TTL}` })
+          .where(available)
+          .returning(fields);
   return row ? { ok: true, image: row.image } : { ok: false, reason: 'snapshot_unavailable' };
 }
 
