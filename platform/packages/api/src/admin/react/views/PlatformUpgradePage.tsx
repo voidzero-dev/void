@@ -186,7 +186,7 @@ function UpgradeCommand({ upgrade }: { upgrade: PlatformUpgrade }) {
           </p>
         )}
         {upgrade.direct ? (
-          <>
+          <div className="void-upgrade-option">
             <p>
               {installedWithRuntimeFlag && <Terminal size={17} aria-hidden="true" />}
               {installedWithRuntimeFlag
@@ -200,7 +200,7 @@ function UpgradeCommand({ upgrade }: { upgrade: PlatformUpgrade }) {
               How to upgrade
               <ExternalLink size={14} aria-hidden="true" />
             </a>
-          </>
+          </div>
         ) : (
           <p>
             <GitBranch size={17} aria-hidden="true" />
@@ -209,7 +209,7 @@ function UpgradeCommand({ upgrade }: { upgrade: PlatformUpgrade }) {
           </p>
         )}
         {installedWithRuntimeFlag && (
-          <>
+          <div className="void-upgrade-option">
             <p>
               <Terminal size={17} aria-hidden="true" />
               If {platformVersion} is your own build, a published version would replace it. Build{' '}
@@ -220,7 +220,7 @@ function UpgradeCommand({ upgrade }: { upgrade: PlatformUpgrade }) {
               How to build it
               <ExternalLink size={14} aria-hidden="true" />
             </a>
-          </>
+          </div>
         )}
       </div>
     </Box>

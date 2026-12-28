@@ -718,9 +718,16 @@ body {
   line-height: 1.4;
   font-variant-numeric: tabular-nums;
 }
-.void-upgrade-command {
+:is(.void-upgrade-command, .void-upgrade-option) {
   display: grid;
   gap: 10px;
+}
+.void-upgrade-option + .void-upgrade-option {
+  margin-top: 2px;
+  padding-top: 12px;
+  border-top: 1px solid var(--nkzw-border);
+}
+.void-upgrade-command {
   padding: 12px 16px;
   font-size: 13.5px;
   line-height: 1.45;
