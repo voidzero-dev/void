@@ -12,6 +12,7 @@ import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts
 import { prepareDeployArtifact } from '../../src/deploy.ts';
 import { deployToFakePlatform } from '../helpers/deploy-to-fake-platform.ts';
 import {
+  apiSinglePage,
   checked,
   checkFileRouting,
   excluded,
@@ -328,6 +329,11 @@ describe.each(['cloudflare', 'node'] as const)('a path without a file on %s', (t
   describe('in a single-page app without routes', () => {
     const { servers } = serveApp(target, staticSinglePage.app);
     checkCases(servers, staticSinglePage.cases);
+  });
+
+  describe('in a single-page app with an API', () => {
+    const { servers } = serveApp(target, apiSinglePage.app);
+    checkCases(servers, apiSinglePage.cases);
   });
 
   describe('in an app with pages', () => {

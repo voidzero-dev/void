@@ -76,11 +76,14 @@ export function createAssetFallback(
 ) => Promise<Response> {
   const isMiss = (request: Request, { status }: Response): boolean =>
     status === 404 && (options.isFramework === true || isMissingPath(request));
+  // Then the binding has the shell for every path without a file, whoever asks.
+  const sendsShell = options.notFound === 'single-page-application' && !options.isFramework;
   return async (request, env, response, runApp) => {
     if (
       !isMiss(request, response) ||
       !env.ASSETS ||
       isBuildRecord(new URL(request.url).pathname) ||
+      (sendsShell && !requestsMissingPage(request)) ||
       (request.method !== 'GET' && request.method !== 'HEAD')
     ) {
       return response;

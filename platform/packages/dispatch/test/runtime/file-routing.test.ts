@@ -6,6 +6,7 @@ import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import {
+  apiSinglePage,
   buildFilePolicy,
   checked,
   checkFileRouting,
@@ -34,6 +35,7 @@ describe.each([
   ['pages with trailingSlash', trailingSlash],
   ['a single-page app', singlePage],
   ['a single-page app without routes', staticSinglePage],
+  ['a single-page app with an API', apiSinglePage],
   ['an app with a not-found page', withPages],
   ['an app with 404 pages', notFoundPage],
   ['middleware that leaves out paths', excluded],

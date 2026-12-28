@@ -157,6 +157,12 @@ const cases: Array<FileRoutingCase> = [
     rule: 'named',
   },
   { path: '/ruled.md', status: 200, body: 'page any', rule: 'named' },
+  // An encoded `:` or `*` in a rule is that character.
+  { path: '/time/12:30', status: 200, rule: 'time' },
+  { path: '/time/12%3A30', status: 200, rule: 'time' },
+  { path: '/time/1230', status: 200, rule: null },
+  { path: '/star/*', status: 200, rule: 'star' },
+  { path: '/star/a', status: 200, rule: null },
   { path: '/terms', status: 200, body: 'file terms', rule: 'page' },
   { path: '/help', status: 307, location: '/help/', rule: 'moved' },
   // A rewrite that names an HTML file keeps the visitor's URL.
@@ -506,6 +512,8 @@ export const mixed: FileRoutingTable = {
         '/long.txt': [`X-Rule: ${LONG_HEADER}`],
         '/help': ['X-Rule: moved'],
         '/@scope/*': ['X-Rule: scope'],
+        '/time/12%3A30': ['X-Rule: time'],
+        '/star/%2A': ['X-Rule: star'],
         '/fresh.txt': ['Cache-Control: no-store'],
       },
       rewrites: {
@@ -591,29 +599,41 @@ export const singlePage: FileRoutingTable = {
     ...refused,
   ],
 };
+const shellFiles = {
+  'index.html': singlePage.app.files['index.html'],
+  'src/m.js': 'console.log(1);',
+  'vite.config.ts': api['vite.config.ts'],
+};
+const shellCases: Array<FileRoutingCase> = [
+  ...missing('shell', 200),
+  ...refused,
+  { path: '/api/nope', status: 404, lacks: '<' },
+  { path: '/api/nope', init: asked('empty'), status: 404, lacks: '<' },
+  {
+    path: '/api/nope',
+    init: { headers: { 'Sec-Fetch-Dest': 'document', Accept: 'text/html,*/*;q=0.8' } },
+    status: 200,
+    body: 'shell',
+  },
+];
 /** The same without a route, so that no app runs on a platform. */
 export const staticSinglePage: FileRoutingTable = {
   app: {
-    files: {
-      'index.html': singlePage.app.files['index.html'],
-      'src/m.js': 'console.log(1);',
-      'vite.config.ts': api['vite.config.ts'],
-    },
+    files: shellFiles,
     nodeClient: { 'index.html': '<title>shell</title>' },
     output: 'static',
     routing: {},
   },
-  cases: [
-    ...missing('shell', 200),
-    ...refused,
-    { path: '/api/nope', status: 404, lacks: '<' },
-    {
-      path: '/api/nope',
-      init: { headers: { 'Sec-Fetch-Dest': 'document', Accept: 'text/html,*/*;q=0.8' } },
-      status: 200,
-      body: 'shell',
-    },
-  ],
+  cases: shellCases,
+};
+/** With routes only below `/api`, so that a platform sends the shell and the app answers the rest. */
+export const apiSinglePage: FileRoutingTable = {
+  app: {
+    files: { ...shellFiles, 'routes/api/hello.ts': api['routes/api/hello.ts'] },
+    nodeClient: { 'index.html': '<title>shell</title>' },
+    routing: {},
+  },
+  cases: [{ path: '/api/hello', status: 200, body: 'route hello' }, ...shellCases],
 };
 export const withPages: FileRoutingTable = {
   app: {
