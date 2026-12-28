@@ -16,7 +16,7 @@ import {
   platformAccessResourceInventory,
 } from './platform-access-setup.ts';
 import { PlatformCloudflareClient } from './platform-cloudflare.ts';
-import { requestPlatformDiscovery, requestPlatformEndpoint } from './platform-discovery.ts';
+import { needsAccessSignIn, requestPlatformEndpoint } from './platform-discovery.ts';
 import type { PlatformInstallPlan } from './platform-plan.ts';
 
 type CloudflareReader = Partial<
@@ -30,18 +30,17 @@ const fetchIgnoringFailure: typeof fetch = (input, init) =>
   fetch(input, init).catch(() => Response.error());
 
 /**
- * Signs in to an Access application that Void did not create, if one protects the API or the proxy.
- * It sends requests that the health checks send later, but only a redirect to the Access login
- * matters here: the platform can be down, disabled, or have a missing Worker.
+ * Signs in to an Access application that Void did not create, if one protects an address of the
+ * health check. Every other response is ignored: the platform can be down or have a missing Worker.
  */
-export async function signInToCompanyAccess(
-  plan: Pick<PlatformInstallPlan, 'apiUrl' | 'proxyUrl'>,
-): Promise<void> {
-  for (const response of [
-    await requestPlatformDiscovery(plan.apiUrl, fetchIgnoringFailure),
-    await requestPlatformEndpoint(`${plan.proxyUrl}/health`, fetchIgnoringFailure),
-  ]) {
-    await response.body?.cancel();
+export async function signInToCompanyAccess(urls: ReadonlyArray<string>): Promise<void> {
+  // A sign-in blocks the process, so wait for every response before the first one.
+  const needed = await Promise.all(urls.map(needsAccessSignIn));
+  for (const [index, url] of urls.entries()) {
+    if (needed[index]) {
+      const response = await requestPlatformEndpoint(url, fetchIgnoringFailure);
+      await response.body?.cancel();
+    }
   }
 }
 

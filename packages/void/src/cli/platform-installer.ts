@@ -43,7 +43,11 @@ import {
   assertPlatformRuntimeSafety,
   PLATFORM_ROLLBACK_GUARDED_PROTOCOLS,
 } from './platform-installer-database.ts';
-import { verifyPlatformHealth, verifyPlatformSandboxDrain } from './platform-installer-health.ts';
+import {
+  platformHealthCheckUrls,
+  verifyPlatformHealth,
+  verifyPlatformSandboxDrain,
+} from './platform-installer-health.ts';
 import {
   requireId,
   writeRemoteInstallationCheckpointWithoutDatabase,
@@ -905,7 +909,8 @@ export async function installPlatform(
       },
       now(),
     );
-    if (preserveDisabled) {
+    const healthCheckUrls = platformHealthCheckUrls(state.plan, state.manifest, runtime);
+    if (!healthCheckUrls) {
       state.workerDeploymentCommitted = true;
       state.manifest = recordWorkerCutoverResolution(
         state.manifest,
@@ -1076,10 +1081,6 @@ export async function installPlatform(
       await writeRemoteInstallationCheckpoint(dependencies.client, state.plan, state.manifest);
     }
     dependencies.onProgress?.('Verifying platform health');
-    const emailGatewayUrl =
-      hasEmailGatewayArtifact && state.plan.deployment.capabilities.email
-        ? platformWorkersDevUrl(state.plan, state.plan.deployment.resources.emailGatewayWorker)
-        : undefined;
     if (state.plan.deployment.authentication.accessProtection) {
       ensurePlatformAccessToken(state.plan.apiUrl, false, true);
       ensurePlatformAccessToken(state.plan.proxyUrl, false, true);
@@ -1092,24 +1093,20 @@ export async function installPlatform(
       workers: [
         state.plan.deployment.resources.apiWorker,
         state.plan.deployment.resources.proxyWorker,
-        ...(emailGatewayUrl ? [state.plan.deployment.resources.emailGatewayWorker] : []),
+        ...(healthCheckUrls.emailGateway
+          ? [state.plan.deployment.resources.emailGatewayWorker]
+          : []),
         state.plan.deployment.resources.dispatchWorker,
       ],
       resumeCommand: dependencies.healthCheckResumeCommand,
-      ...(emailGatewayUrl ? { emailGatewayUrl } : {}),
     };
     await (dependencies.verifyHealth ?? verifyPlatformHealth)(
-      state.plan.apiUrl,
+      healthCheckUrls,
       state.manifest.id,
-      state.plan.proxyUrl,
-      state.plan.deployment.application.baseDomain,
       version,
       targetUsageProtocolVersion,
       createPlatformHealthProbeToken(state.manifest.ownershipNonce),
       undefined,
-      !state.plan.deployment.application.zoneName
-        ? platformWorkersDevUrl(state.plan, state.plan.deployment.resources.dispatchWorker)
-        : undefined,
       healthCheckContext,
     );
     if (requiresSandboxDrain) {
@@ -1184,6 +1181,7 @@ export async function installPlatform(
       releaseDatabaseLock,
       version,
       targetUsageProtocolVersion,
+      healthCheckUrls,
       healthCheckContext,
       runtime,
       runtimeProvenance,

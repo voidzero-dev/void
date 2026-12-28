@@ -53,6 +53,7 @@ import {
   readLoginReplacementFile,
   replacePendingInstallationAuthentication,
 } from './platform-install-auth.ts';
+import { platformHealthCheckUrls } from './platform-installer-health.ts';
 import {
   findPlatformWorkerOutsideChanges,
   formatPlatformWorkerOutsideChanges,
@@ -806,10 +807,17 @@ export async function runInstalledPlatformCommand(
       command: platformLifecycleResumeCommand({ ...args, yes: false }, manifest.id),
     });
     markPhase('outside changes');
-    // The health checks run after traffic pauses. Sign in to a company's own Access first.
-    if (!plan.deployment.authentication.accessProtection) {
-      await withPlatformProgress('Checking access to the API and the proxy', () =>
-        signInToCompanyAccess(plan),
+    // The health check runs after the Workers are deployed. Sign in to a company's own Access first.
+    const healthCheckUrls = platformHealthCheckUrls(plan, installation, runtime.manifest);
+    if (healthCheckUrls && !plan.deployment.authentication.accessProtection) {
+      // A new API hostname has no DNS record yet. A lookup now could be cached as missing.
+      const hasNewApiUrl = plan.apiUrl !== manifest.endpoints.apiUrl;
+      await withPlatformProgress('Checking if Cloudflare Access needs a sign-in', () =>
+        signInToCompanyAccess(
+          Object.values(healthCheckUrls).filter(
+            (url) => !hasNewApiUrl || new URL(url).origin !== plan.apiUrl,
+          ),
+        ),
       );
       markPhase('company access');
     }

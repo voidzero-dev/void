@@ -6,8 +6,8 @@ import { Buffer } from './node-buffer.ts';
 import { normalizePlatformApiUrl, platformCredentialAccount } from './platform-registry.ts';
 
 const ACCESS_KEYRING_SERVICE = 'dev.void.cli.access';
-const CI_CREDENTIALS_HINT =
-  'set VOID_ACCESS_ORIGIN with scoped CF_ACCESS_CLIENT_ID/CF_ACCESS_CLIENT_SECRET credentials for CI. If Access protects both the API and the proxy, set VOID_ACCESS_CREDENTIALS with an entry for each.';
+const serviceTokenHint = (origin: string) =>
+  `or set VOID_ACCESS_CREDENTIALS='{"${origin}":{"CF_ACCESS_CLIENT_ID":"<id>","CF_ACCESS_CLIENT_SECRET":"<secret>"}}'.`;
 const keyringTokens = new Map<string, string | null>();
 
 function usableToken(token: string): boolean {
@@ -142,7 +142,7 @@ export function ensurePlatformAccessToken(
     keyringTokens.set(origin, null);
     if (!canSignIn()) {
       throw new Error(
-        `platform: Cloudflare Access rejected the cached credential for ${origin}. Re-run this command in an interactive terminal to renew it. Or ${CI_CREDENTIALS_HINT}`,
+        `platform: Cloudflare Access rejected the saved sign-in for ${origin}. Run this command in a terminal to sign in again, ${serviceTokenHint(origin)}`,
       );
     }
     runCloudflaredLogin(origin, `Renew Cloudflare Access authentication for ${origin}.`);
@@ -157,7 +157,7 @@ export function ensurePlatformAccessToken(
   }
   if (!token || !usableToken(token)) {
     throw new Error(
-      `platform: Cloudflare Access authentication is required. Install cloudflared and sign in to ${origin} interactively, or ${CI_CREDENTIALS_HINT}`,
+      `platform: Cloudflare Access requires a sign-in for ${origin}. Install cloudflared and run this command in a terminal, ${serviceTokenHint(origin)}`,
     );
   }
   rememberOriginToken(origin, token);
@@ -202,20 +202,20 @@ function runCloudflared(
   args: Array<string>,
   opts?: { output?: 1 | 2; timeoutMs?: number },
 ): string | null {
-  try {
-    const result = spawnSync('cloudflared', args, {
-      encoding: 'utf8',
-      stdio: opts?.output ? ['inherit', opts.output, 'inherit'] : ['ignore', 'pipe', 'pipe'],
-      timeout: opts?.timeoutMs ?? 5000,
-    });
-    if (result.error || result.status !== 0) {
-      return null;
-    }
-    const out = (result.stdout ?? '').trim();
-    return out.length > 0 ? out : null;
-  } catch {
+  const result = spawnSync('cloudflared', args, {
+    encoding: 'utf8',
+    stdio: opts?.output ? ['inherit', opts.output, 'inherit'] : ['ignore', 'pipe', 'pipe'],
+    timeout: opts?.timeoutMs ?? 5000,
+  });
+  // Ctrl+C goes to `cloudflared` while it runs. Stop the command too.
+  if (result.signal === 'SIGINT') {
+    throw new Error('platform: Cancelled.');
+  }
+  if (result.error || result.status !== 0) {
     return null;
   }
+  const out = (result.stdout ?? '').trim();
+  return out.length > 0 ? out : null;
 }
 
 /** A protected API and proxy have separate audiences and separately scoped credentials. */

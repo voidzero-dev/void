@@ -192,6 +192,13 @@ function installPlatform(
     },
   });
 }
+const HEALTH_CHECK_URLS = {
+  api: 'https://api.example.com/health',
+  discovery: 'https://api.example.com/.well-known/void-platform',
+  proxy: 'https://proxy.example.com/health',
+  dispatch: 'https://void-platform-health.apps.example.com/health',
+};
+
 const TEST_PLATFORM_JWT_SECRET = 'test-only-platform-jwt-secret-material';
 const TEST_PLATFORM_EMAIL_SIGNING_SECRET = 'test-only-email-signing-secret-material';
 const TEST_PLATFORM_PROJECT_SECRET_KEY = Buffer.alloc(32, 5).toString('base64');
@@ -736,21 +743,13 @@ describe('platform installer', () => {
           return prepareDatabase();
         },
         revalidateBeforeWorkerDeploy: async () => {},
-        verifyHealth: async (
-          _api,
-          _id,
-          _proxy,
-          _domain,
-          _version,
-          _protocol,
-          _token,
-          _fetcher,
-          dispatchOrigin,
-          context,
-        ) => {
-          expect(dispatchOrigin).toBe(
-            `https://${plan.deployment.resources.dispatchWorker}.workers-subdomain.workers.dev`,
-          );
+        verifyHealth: async (urls, _id, _version, _protocol, _token, _fetcher, context) => {
+          expect(urls).toEqual({
+            api: `${plan.apiUrl}/health`,
+            discovery: `${plan.apiUrl}/.well-known/void-platform`,
+            proxy: `${plan.proxyUrl}/health`,
+            dispatch: `https://${plan.deployment.resources.dispatchWorker}.workers-subdomain.workers.dev/health`,
+          });
           expect(context).toEqual({
             accountName: plan.account.name,
             onProgress,
@@ -2100,16 +2099,12 @@ describe('platform installer', () => {
     }) as typeof fetch;
 
     await verifyPlatformHealth(
-      'https://api.example.com',
+      { ...HEALTH_CHECK_URLS, emailGateway: 'https://email.example.com/health' },
       'example-a1b2c3d4',
-      'https://proxy.example.com',
-      'apps.example.com',
       '1.2.3',
       1,
       'probe-token',
       fetcher,
-      undefined,
-      { accountName: 'Example', workers: [], emailGatewayUrl: 'https://email.example.com' },
     );
 
     expect(requests.map((entry) => entry.url)).toEqual([
@@ -2436,10 +2431,8 @@ describe('platform installer', () => {
       const fetcher = (async () => new Response(body, { status, headers })) as typeof fetch;
       await expect(
         verifyPlatformHealth(
-          'https://api.example.com',
+          HEALTH_CHECK_URLS,
           'example-a1b2c3d4',
-          'https://proxy.example.com',
-          'apps.example.com',
           '1.2.3',
           1,
           'probe-token',
@@ -2483,10 +2476,13 @@ describe('platform installer', () => {
     }) as typeof fetch;
 
     await verifyPlatformHealth(
-      'https://api.staging.void.cloud',
+      {
+        api: 'https://api.staging.void.cloud/health',
+        discovery: 'https://api.staging.void.cloud/.well-known/void-platform',
+        proxy: 'https://proxy.staging.void.cloud/health',
+        dispatch: 'https://void-platform-health.staging.void.app/health',
+      },
       'example-a1b2c3d4',
-      'https://proxy.staging.void.cloud',
-      'staging.void.app',
       '1.2.3',
       1,
       'probe-token',
@@ -2511,10 +2507,8 @@ describe('platform installer', () => {
       )) as typeof fetch;
 
     await verifyPlatformHealth(
-      'https://api.example.com',
+      HEALTH_CHECK_URLS,
       'example-a1b2c3d4',
-      'https://proxy.example.com',
-      'apps.example.com',
       '1.2.3',
       0,
       'probe-token',
@@ -2522,10 +2516,8 @@ describe('platform installer', () => {
     );
     await expect(
       verifyPlatformHealth(
-        'https://api.example.com',
+        HEALTH_CHECK_URLS,
         'example-a1b2c3d4',
-        'https://proxy.example.com',
-        'apps.example.com',
         '1.2.3',
         1,
         'probe-token',
@@ -2615,10 +2607,8 @@ describe('platform installer', () => {
 
     await expect(
       verifyPlatformHealth(
-        'https://api.example.com',
+        HEALTH_CHECK_URLS,
         'example-a1b2c3d4',
-        'https://proxy.example.com',
-        'apps.example.com',
         '1.2.3',
         1,
         'probe-token',
@@ -2645,16 +2635,12 @@ describe('platform installer', () => {
         : Response.json(identity)) as typeof fetch;
     await expect(
       verifyPlatformHealth(
-        'https://api.example.com',
+        { ...HEALTH_CHECK_URLS, emailGateway: 'https://email.example.com/health' },
         identity.installationId,
-        'https://proxy.example.com',
-        'apps.example.com',
         identity.platformVersion,
         1,
         'probe-token',
         fetcher,
-        undefined,
-        { accountName: 'Example', workers: [], emailGatewayUrl: 'https://email.example.com' },
       ),
     ).rejects.toThrow(/email gateway/i);
   });
@@ -6171,8 +6157,8 @@ describe('platform installer', () => {
       }),
     ).rejects.toThrow('upgrade health failed');
     const verification = verifyHealth.mock.calls[0];
-    expect(verification[4]).toBe(readPlatformRuntimeManifest().platformVersion);
-    expect(verification[9]?.previousVersion).toBe(sourceManifest.platformVersion);
+    expect(verification[2]).toBe(readPlatformRuntimeManifest().platformVersion);
+    expect(verification[6]?.previousVersion).toBe(sourceManifest.platformVersion);
     expect(deployWorker).toHaveBeenCalled();
     const failed = listInstallationManifests(directory)[0];
     expect(failed).toMatchObject({

@@ -318,7 +318,7 @@ describe('origin-scoped self-hosted Access login', () => {
         const { ensurePlatformAccessToken } = await import('../../src/cli/cf-access.ts');
         const renew = () => ensurePlatformAccessToken('https://api.example.com', true);
         if (output === undefined) {
-          expect(renew).toThrow('Re-run this command in an interactive terminal to renew it.');
+          expect(renew).toThrow('Run this command in a terminal to sign in again');
         } else {
           renew();
         }
@@ -339,7 +339,7 @@ describe('origin-scoped self-hosted Access login', () => {
       vi.resetModules();
       const { ensurePlatformAccessToken } = await import('../../src/cli/cf-access.ts');
       expect(() => ensurePlatformAccessToken('https://api.example.com')).toThrow(
-        'Cloudflare Access authentication is required.',
+        'Cloudflare Access requires a sign-in for',
       );
     });
     expect(spawnSyncMock.mock.calls.map((call) => call[1])).toEqual([

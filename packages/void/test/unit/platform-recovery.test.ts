@@ -838,7 +838,7 @@ describe('discovery behind Cloudflare Access', () => {
       }
 
       await expect(discover()).rejects.toThrow(
-        'set VOID_ACCESS_ORIGIN with scoped CF_ACCESS_CLIENT_ID/CF_ACCESS_CLIENT_SECRET',
+        `set VOID_ACCESS_CREDENTIALS='{"${api.apiUrl}":{"CF_ACCESS_CLIENT_ID":"<id>","CF_ACCESS_CLIENT_SECRET":"<secret>"}}'`,
       );
 
       expect(api.discovered()).toEqual([]);
@@ -864,8 +864,12 @@ describe('discovery behind Cloudflare Access', () => {
     expect(api.requests[0].headers.get('CF-Access-Client-Id')).toBe('service-id');
   });
 
-  it('names the service token that Access rejects and does not open the browser', async () => {
-    const api = await simulatePlatformApi();
+  it.each([
+    [302, undefined],
+    [401, () => new Response('Unauthorized', { status: 401 })],
+    [403, () => new Response('Forbidden', { status: 403 })],
+  ])('names the service token that Access rejects with %s', async (_status, answer) => {
+    const api = await simulatePlatformApi(answer);
     vi.stubEnv('VOID_ACCESS_ORIGIN', api.apiUrl);
     vi.stubEnv('CF_ACCESS_CLIENT_ID', 'service-id');
     vi.stubEnv('CF_ACCESS_CLIENT_SECRET', 'old-secret');

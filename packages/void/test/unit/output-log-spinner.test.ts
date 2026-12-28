@@ -76,7 +76,7 @@ it('gives the terminal to the Cloudflare Access sign-in while a spinner runs', (
     const progress = createSpinner(undefined, true);
     progress.start('Discovering platform installations');
     expect(() => ensurePlatformAccessToken('https://api.example.com', true)).toThrow(
-      'Cloudflare Access authentication is required.',
+      'Cloudflare Access requires a sign-in for',
     );
     progress.clear();
   } finally {

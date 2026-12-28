@@ -5,6 +5,7 @@ import {
   isCloudflareAccessChallenge,
   readPlatformAccessHeaders,
 } from './cf-access.ts';
+import { isAccessDefaultDeny } from './platform-access-propagation.ts';
 import { platformErrorCode } from './platform-errors.ts';
 import { normalizePlatformApiUrl } from './platform-registry.ts';
 
@@ -20,34 +21,71 @@ export class PlatformDisabledError extends Error {
   }
 }
 
+/** Redirects are not followed, so the Access credentials go to the origin of `url` only. */
+function requestPublicEndpoint(
+  url: string,
+  accessHeaders: Record<string, string>,
+  fetcher: typeof fetch,
+): Promise<Response> {
+  return fetcher(url, {
+    headers: { Accept: 'application/json', ...accessHeaders },
+    redirect: 'manual',
+    signal: AbortSignal.timeout(15_000),
+  });
+}
+
 /**
- * Requests `url` on a platform's API or proxy. Signs in to Cloudflare Access only if Access redirects
- * the request to its login. Redirects are not followed, so the credentials go to that origin only.
+ * Whether Access rejected a request to a public endpoint. Access redirects to its login, or returns
+ * 401 or 403 for a service token. The platform returns neither for its public endpoints.
+ */
+async function isRejectedByAccess(
+  response: Response,
+  accessHeaders: Record<string, string>,
+): Promise<boolean> {
+  return (
+    isCloudflareAccessChallenge(response) ||
+    (!!accessHeaders['CF-Access-Client-Id'] &&
+      (response.status === 401 || response.status === 403) &&
+      // The installer handles Default-Deny. It blocks hostnames that have no Access application.
+      !(await isAccessDefaultDeny(response)))
+  );
+}
+
+/** Whether a public endpoint of a platform needs an Access sign-in. False if it can't be reached. */
+export async function needsAccessSignIn(url: string): Promise<boolean> {
+  const accessHeaders = readPlatformAccessHeaders(new URL(url).origin);
+  try {
+    const response = await requestPublicEndpoint(url, accessHeaders, fetch);
+    const rejected = await isRejectedByAccess(response, accessHeaders);
+    await response.body?.cancel();
+    return rejected;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Requests a public endpoint of a platform: its discovery document or a `/health` address. Signs in
+ * to Cloudflare Access only if Access rejects the request.
  */
 export async function requestPlatformEndpoint(
   url: string,
   fetcher: typeof fetch = fetch,
 ): Promise<Response> {
   const { origin } = new URL(url);
-  const request = (accessHeaders: Record<string, string>) =>
-    fetcher(url, {
-      headers: { Accept: 'application/json', ...accessHeaders },
-      redirect: 'manual',
-      signal: AbortSignal.timeout(15_000),
-    });
   const accessHeaders = readPlatformAccessHeaders(origin);
-  const response = await request(accessHeaders);
-  if (!isCloudflareAccessChallenge(response)) {
+  const response = await requestPublicEndpoint(url, accessHeaders, fetcher);
+  if (!(await isRejectedByAccess(response, accessHeaders))) {
     return response;
   }
   await response.body?.cancel();
   if (accessHeaders['CF-Access-Client-Id']) {
     throw new Error(
-      `platform: Cloudflare Access rejected the service token for ${origin}. Check CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET, or the entry for this URL in VOID_ACCESS_CREDENTIALS, and check that an Access policy allows the token.`,
+      `platform: Cloudflare Access rejected the service token for ${origin}. Check its ID and secret, and check that a Service Auth policy allows it.`,
     );
   }
   ensurePlatformAccessToken(origin, 'cf-access-token' in accessHeaders, true);
-  const retried = await request(readPlatformAccessHeaders(origin));
+  const retried = await requestPublicEndpoint(url, readPlatformAccessHeaders(origin), fetcher);
   if (isCloudflareAccessChallenge(retried)) {
     await retried.body?.cancel();
     throw new Error(
