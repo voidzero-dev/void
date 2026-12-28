@@ -1,8 +1,7 @@
 /** @jsxImportSource react */
 
 import { Button } from '@nkzw/design';
-import { PROJECT_DOMAIN_CHECK_PATH } from '@void/platform';
-import type { ProjectDomainCheckResponse } from '@void/platform';
+import { checkProjectDomainOverHttps } from '@void/platform';
 import {
   CalendarCheck,
   CircleAlert,
@@ -16,7 +15,7 @@ import {
   ShieldCheck,
   Waypoints,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import type {
   ProjectDomainPlan,
@@ -33,6 +32,9 @@ import { StatusBadge } from './StatusBadge.tsx';
 const TOKENS = 'https://dash.cloudflare.com/profile/api-tokens';
 /** How often an open page repeats the HTTPS check until it passes. */
 const HTTPS_RETRY_MS = 15_000;
+const SESSION_EXPIRED = 'session_expired';
+/** The domain was removed or replaced, for example in another tab. */
+const DOMAIN_CHANGED = new Set(['preview_changed', 'domain_not_found']);
 
 type DomainErrorResponse = Readonly<{
   code: string;
@@ -49,12 +51,20 @@ class DomainRequestError extends Error {
   }
 }
 
-async function change<T>(projectId: string, action: string, body: object = {}): Promise<T> {
+async function change<T>(projectId: string, action: string, body: object): Promise<T> {
   const response = await fetch(`/admin/projects/${projectId}/domain${action}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
     body: JSON.stringify(body),
+    redirect: 'manual',
   });
+  // Only the sign-in check redirects these requests.
+  if (response.type === 'opaqueredirect') {
+    throw new DomainRequestError({
+      code: SESSION_EXPIRED,
+      message: 'Your session has expired. Sign in again.',
+    });
+  }
   const responseBody = await response.json<{
     result?: T;
     error?: string;
@@ -77,51 +87,30 @@ function errorResponseOf(error: unknown): DomainErrorResponse {
     : { code: 'request_failed', message: 'The platform did not respond. Try again.' };
 }
 
-/** The result of the HTTPS check: the response, or `unreadable` if it isn't from a Void platform. */
-type HttpsCheckResult = Readonly<{ response: ProjectDomainCheckResponse } | { unreadable: true }>;
-
-/**
- * Request the domain and a random subdomain over HTTPS. Returns null if one of the requests fails,
- * for example because there is no certificate yet. The platform then checks that the response came
- * from itself.
- */
-async function requestOverHttps(hostname: string): Promise<HttpsCheckResult | null> {
-  const subdomain = `x${Math.random().toString(36).slice(2, 10)}.${hostname}`;
-  const requestBoth = (mode: RequestMode) =>
-    Promise.all(
-      [hostname, subdomain].map((host) =>
-        fetch(`https://${host}${PROJECT_DOMAIN_CHECK_PATH}`, {
-          mode,
-          credentials: 'omit',
-          cache: 'no-store',
-        }),
-      ),
-    );
-  try {
-    const [first, second] = await Promise.all(
-      (await requestBoth('cors')).map((response) => response.json<ProjectDomainCheckResponse>()),
-    );
-    return first.installationId === second.installationId
-      ? { response: second }
-      : { unreadable: true };
-  } catch {
-    // CORS blocks the response of a sign-in page or another server. Check if there is a response.
-    return requestBoth('no-cors').then(
-      () => ({ unreadable: true }) as const,
-      () => null,
-    );
-  }
-}
-
-/** `started`: the domain is already assigned, so earlier steps have changed something. */
+/** `change`: what failed. Before a setup, nothing has changed. */
 function DomainErrorNotice({
   failure,
-  started,
+  change: failed,
 }: {
   failure: DomainErrorResponse;
-  started: boolean;
+  change: 'assignment' | 'setup' | 'removal';
 }) {
   const { permissions, conflicts } = failure.details ?? {};
+  if (failure.code === SESSION_EXPIRED) {
+    return (
+      <Notice
+        status="error"
+        role="alert"
+        title="Your session has expired"
+        description={
+          <p>
+            {/* Loading the page again leads to the sign-in page. */}
+            <a href="">Sign in again</a>
+          </p>
+        }
+      />
+    );
+  }
   return (
     <Notice
       status="error"
@@ -133,9 +122,13 @@ function DomainErrorNotice({
             ? 'Domain not found'
             : permissions
               ? 'Missing permissions'
-              : started
-                ? 'Setup failed'
-                : 'The domain can’t be assigned'
+              : DOMAIN_CHANGED.has(failure.code)
+                ? 'The project’s domain has changed'
+                : failed === 'setup'
+                  ? 'Setup failed'
+                  : failed === 'removal'
+                    ? 'The domain can’t be removed'
+                    : 'The domain can’t be assigned'
       }
       description={
         <SectionStack as="div" gap={3} className="void-admin-domain-error">
@@ -143,7 +136,7 @@ function DomainErrorNotice({
             {permissions
               ? "The platform's runtime token is missing these permissions for the domain. Add them to the token, then try again."
               : failure.message}
-            {!started && (permissions ?? conflicts) && ' Nothing changed.'}
+            {failed === 'assignment' && (permissions ?? conflicts) && ' Nothing changed.'}
           </p>
           {permissions && (
             <>
@@ -216,18 +209,23 @@ function EnableSubdomains() {
   );
 }
 
+/** For a heading that replaces the focused button. */
+const focusHeading = (heading: HTMLHeadingElement | null) => heading?.focus();
+
 function DomainPlan({
   plan,
+  busy,
   onConfirm,
   onCancel,
 }: {
   plan: ProjectDomainPlan;
+  busy: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 }) {
   return (
     <SectionStack as="div" className="void-admin-domain-panel">
-      <h3>
+      <h3 ref={focusHeading} tabIndex={-1}>
         Assign <code>{plan.hostname}</code> to <code>{plan.project.slug}</code>
       </h3>
       <dl className="void-admin-domain-facts">
@@ -267,10 +265,10 @@ function DomainPlan({
         )}
       </p>
       <div className="void-admin-team-actions">
-        <Button variant="primary" onClick={onConfirm}>
+        <Button variant="primary" disabled={busy} onClick={onConfirm}>
           Assign domain
         </Button>
-        <Button variant="quiet" onClick={onCancel}>
+        <Button variant="quiet" disabled={busy} onClick={onCancel}>
           Cancel
         </Button>
       </div>
@@ -306,11 +304,14 @@ function Step({ state, children }: { state: StepState; children: ReactNode }) {
 }
 
 /**
- * The state of the HTTPS check on this page: not run yet, no certificate, or the error that the
- * platform returned for the response.
+ * The state of the HTTPS check on this page: not run yet, no certificate, the error that the
+ * platform returned for the response, or stopped until the page is loaded again.
  */
 type HttpsWait = Readonly<
-  { kind: 'unchecked' } | { kind: 'certificate' } | { kind: 'failed'; reason: string }
+  | { kind: 'unchecked' }
+  | { kind: 'certificate' }
+  | { kind: 'failed'; reason: string }
+  | { kind: 'stopped' }
 >;
 
 function RemovalResult({ removal }: { removal: ProjectDomainRemoval }) {
@@ -363,6 +364,8 @@ export function ProjectDomainSection({
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [wait, setWait] = useState<HttpsWait>({ kind: 'unchecked' });
+  /** Gets the focus when the button that had it is gone. */
+  const heading = useRef<HTMLHeadingElement>(null);
 
   /** Run one request, and show its error in this section. */
   const attempt = async (work: () => Promise<void>) => {
@@ -382,13 +385,18 @@ export function ProjectDomainSection({
     let { setup } = status;
     while (setup.step === 'access' || setup.step === 'dns') {
       try {
-        ({ setup } = await change<{ setup: ProjectDomainStatus['setup'] }>(projectId, '/continue'));
+        ({ setup } = await change<{ setup: ProjectDomainStatus['setup'] }>(projectId, '/continue', {
+          hostname: status.hostname,
+        }));
       } catch (error) {
-        const failed = errorResponseOf(error);
-        setDomain({ ...status, setup: { ...setup, error: failed.message } });
+        const { code, message } = errorResponseOf(error);
+        if (code !== SESSION_EXPIRED) {
+          setDomain({ ...status, setup: { ...setup, error: message } });
+        }
         throw error;
       }
       setDomain({ ...status, setup });
+      setFailure(null);
     }
   };
 
@@ -419,13 +427,17 @@ export function ProjectDomainSection({
       setPlan(null);
       setWait({ kind: 'unchecked' });
       setDomain(status);
+      heading.current?.focus();
       await finish(status);
     });
-  const remove = () =>
+  const remove = (assigned: ProjectDomainStatus) =>
     attempt(async () => {
-      setRemoval(await change<ProjectDomainRemoval>(projectId, '/remove'));
+      setRemoval(
+        await change<ProjectDomainRemoval>(projectId, '/remove', { hostname: assigned.hostname }),
+      );
       setDomain(null);
       setConfirming(false);
+      heading.current?.focus();
     });
 
   const step = domain?.setup.step;
@@ -439,7 +451,7 @@ export function ProjectDomainSection({
     let left = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const check = async () => {
-      const result = await requestOverHttps(hostname);
+      const result = await checkProjectDomainOverHttps(hostname);
       if (left) {
         return;
       }
@@ -449,12 +461,21 @@ export function ProjectDomainSection({
           const { setup } = await change<{ setup: ProjectDomainStatus['setup'] }>(
             projectId,
             '/continue',
-            result,
+            { hostname, ...result },
           );
           setDomain((current) => current && { ...current, setup });
           return;
         } catch (error) {
-          next = { kind: 'failed', reason: errorResponseOf(error).message };
+          const failed = errorResponseOf(error);
+          if (left) {
+            return;
+          }
+          if (failed.code === SESSION_EXPIRED || DOMAIN_CHANGED.has(failed.code)) {
+            setFailure(failed);
+            setWait({ kind: 'stopped' });
+            return;
+          }
+          next = { kind: 'failed', reason: failed.message };
         }
       }
       if (!left) {
@@ -479,10 +500,13 @@ export function ProjectDomainSection({
     return busy ? 'running' : domain?.setup.error ? 'failed' : 'waiting';
   };
   const stopped = !active && !waiting && !busy;
+  const checking = waiting && wait.kind !== 'stopped';
 
   return (
     <SectionStack id="domain" className="void-admin-project-domain">
-      <h2>Project Domain</h2>
+      <h2 ref={heading} tabIndex={-1}>
+        Project Domain
+      </h2>
       {!domain && !plan && (
         <>
           <p>
@@ -509,8 +533,12 @@ export function ProjectDomainSection({
       {plan && !domain && (
         <DomainPlan
           plan={plan}
+          busy={busy}
           onConfirm={() => void assign(plan)}
-          onCancel={() => setPlan(null)}
+          onCancel={() => {
+            setPlan(null);
+            heading.current?.focus();
+          }}
         />
       )}
       {domain && (
@@ -521,7 +549,7 @@ export function ProjectDomainSection({
               label={
                 active
                   ? 'active'
-                  : waiting
+                  : checking
                     ? wait.kind === 'certificate'
                       ? 'waiting for the certificate'
                       : 'checking'
@@ -567,13 +595,13 @@ export function ProjectDomainSection({
               <Step state={stepState('access')}>Cloudflare Access and routing</Step>
               <Step state={stepState('dns')}>DNS records and Workers routes</Step>
               <Step
-                state={!waiting ? 'waiting' : wait.kind === 'certificate' ? 'issuing' : 'running'}
+                state={!checking ? 'waiting' : wait.kind === 'certificate' ? 'issuing' : 'running'}
               >
                 HTTPS check for <code>{domain.hostname}</code>
               </Step>
             </ol>
           )}
-          {waiting && wait.kind !== 'unchecked' && (
+          {checking && wait.kind !== 'unchecked' && (
             <Notice
               status="info"
               title={
@@ -600,7 +628,12 @@ export function ProjectDomainSection({
           )}
         </>
       )}
-      {failure && <DomainErrorNotice failure={failure} started={domain !== null} />}
+      {failure && (
+        <DomainErrorNotice
+          failure={failure}
+          change={confirming ? 'removal' : domain ? 'setup' : 'assignment'}
+        />
+      )}
       {domain && stopped && (
         <>
           {!failure && domain.setup.error && (
@@ -615,19 +648,26 @@ export function ProjectDomainSection({
       )}
       {domain && !confirming && !busy && (
         <div>
-          <Button variant="quiet" tone="danger" onClick={() => setConfirming(true)}>
+          <Button
+            variant="quiet"
+            tone="danger"
+            onClick={() => {
+              setFailure(null);
+              setConfirming(true);
+            }}
+          >
             Remove domain
           </Button>
         </div>
       )}
       {domain && confirming && (
         <SectionStack as="div" className="void-admin-domain-panel" role="group">
-          <h3>
+          <h3 ref={focusHeading} tabIndex={-1}>
             Remove <code>{domain.hostname}</code> from this project?
           </h3>
           <ul>
             <li>
-              The project is no longer served on <code>{domain.hostname}</code> and{' '}
+              The project will no longer be served on <code>{domain.hostname}</code> and{' '}
               <code>*.{domain.hostname}</code>.
             </li>
             {domain.oldSubdomains && domain.setup.oldSubdomainsServed && (
@@ -647,10 +687,23 @@ export function ProjectDomainSection({
             </li>
           </ul>
           <div className="void-admin-team-actions">
-            <Button variant="primary" tone="danger" disabled={busy} onClick={() => void remove()}>
+            <Button
+              variant="primary"
+              tone="danger"
+              disabled={busy}
+              onClick={() => void remove(domain)}
+            >
               {busy ? 'Removing…' : 'Remove domain'}
             </Button>
-            <Button variant="quiet" disabled={busy} onClick={() => setConfirming(false)}>
+            <Button
+              variant="quiet"
+              disabled={busy}
+              onClick={() => {
+                setConfirming(false);
+                setFailure(null);
+                heading.current?.focus();
+              }}
+            >
               Cancel
             </Button>
           </div>

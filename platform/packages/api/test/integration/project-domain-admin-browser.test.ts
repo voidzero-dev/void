@@ -1,3 +1,4 @@
+import { eq } from 'drizzle-orm';
 import { chromium } from 'playwright';
 import type { Browser, Page } from 'playwright';
 import {
@@ -10,8 +11,16 @@ import {
   it,
   vi,
 } from 'vite-plus/test';
+import { removeProjectDomain } from '../../src/project-domain.ts';
+import { domains } from '../../src/schema.ts';
 import { routeAdminToApp } from './admin-browser.ts';
-import { clearTables, createTestUser, setupEnv, teardownEnv } from './helpers.ts';
+import {
+  clearTables,
+  createTestDeployment,
+  createTestUser,
+  setupEnv,
+  teardownEnv,
+} from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
 import { cloudflareZone, OWN } from './project-domain-zone.ts';
 import { createSubdomainPlatform } from './project-subdomains-fixture.ts';
@@ -56,6 +65,14 @@ async function openProject(
     { name: 'admin_token', value: admin.adminJwt, url: 'http://localhost' },
   ]);
   const page = await context.newPage();
+  /** The page's requests to change the domain, such as `/continue`. */
+  const requests: Array<string> = [];
+  page.on('request', (request) => {
+    const [, action] = new URL(request.url()).pathname.match(/\/domain(\/\w+)?$/) ?? [];
+    if (request.method() === 'POST') {
+      requests.push(action ?? 'assign');
+    }
+  });
   await routeAdminToApp(page, { ...fixture.bindings, DEV_AUTH_BYPASS: 'true' } as never);
   /** What the domain does: no certificate, another server, this platform's router, or a sign-in. */
   let domain: 'none' | 'other' | 'router' | 'sign-in' = 'none';
@@ -75,13 +92,23 @@ async function openProject(
   return {
     fixture,
     zone,
+    context,
     page,
+    requests,
     section,
     answerWith: (next: typeof domain) => {
       domain = next;
     },
     route: async () => JSON.parse((await env.ROUTING.get('previews')) ?? '{}') as object,
   };
+}
+
+/** Assign the domain and wait until only the certificate is missing. */
+async function assign(page: Page): Promise<void> {
+  const section = page.locator('#domain');
+  await review(page);
+  await section.getByRole('button', { name: 'Assign domain' }).click();
+  await section.getByText('Cloudflare is still issuing the certificate').waitFor();
 }
 
 async function review(page: Page): Promise<void> {
@@ -166,16 +193,134 @@ describe('the admin page of a separate project domain', () => {
     await review(page);
     zone.fail = { at: 2, applied: false };
     await section.getByRole('button', { name: 'Assign domain' }).click();
-    await section.getByRole('alert').waitFor();
+    const failure = section.getByRole('alert');
+    await failure.waitFor();
     expect(await section.getByRole('listitem').nth(1).getAttribute('data-state')).toBe('failed');
+    const text = await failure.textContent();
+    expect(text).toContain('The completed steps are saved. Choose Continue');
     // state: failed
 
     zone.fail = undefined;
     await page.reload();
+    await section.getByText('Setup failed', { exact: true }).waitFor();
+    expect(await section.textContent()).toContain(text);
     await section.getByRole('button', { name: 'Continue' }).click();
     await section.getByText('Cloudflare is still issuing the certificate').waitFor();
     expect(zone.records).toHaveLength(2);
     expect(zone.routes).toHaveLength(2);
+  }, 60_000);
+
+  it('assigns the domain once after a double click', async () => {
+    const { zone, page, requests, section } = await openProject();
+    await review(page);
+
+    await section.getByRole('button', { name: 'Assign domain' }).dblclick();
+
+    await section.getByText('Cloudflare is still issuing the certificate').waitFor();
+    expect(requests).toEqual(['/plan', 'assign', '/continue', '/continue']);
+    expect(await section.getByRole('alert').count()).toBe(0);
+    expect(zone.writes).toHaveLength(4);
+  }, 60_000);
+
+  it('only changes the domain that the page shows', async () => {
+    const { page, section } = await openProject();
+    await assign(page);
+    // An administrator replaces the domain in another tab.
+    await env.db
+      .update(domains)
+      .set({ hostname: 'other-previews.dev' })
+      .where(eq(domains.hostname, OWN));
+
+    await section.getByRole('button', { name: 'Remove domain' }).click();
+    await section.getByRole('group').getByRole('button', { name: 'Remove domain' }).click();
+
+    const refusal = section.getByRole('alert');
+    await refusal.waitFor();
+    expect(await refusal.textContent()).toContain(
+      `${OWN} is no longer the domain of this project. Reload the page.`,
+    );
+    expect(await env.db.select({ hostname: domains.hostname }).from(domains)).toEqual([
+      { hostname: 'other-previews.dev' },
+    ]);
+  }, 60_000);
+
+  it('stops the HTTPS check when the session has expired', async () => {
+    const { context, page, requests, section, answerWith } = await openProject();
+    await page.clock.install();
+    await assign(page);
+    answerWith('router');
+    await context.clearCookies();
+    await page.clock.runFor(15_000);
+
+    const expired = section.getByRole('alert');
+    await expired.waitFor();
+    expect(await expired.textContent()).toContain('Your session has expired');
+    await expired.getByRole('link', { name: 'Sign in again' }).waitFor();
+    expect(await section.textContent()).not.toContain('checks again automatically');
+    const sent = requests.length;
+    await page.clock.runFor(60_000);
+    expect(requests).toHaveLength(sent);
+
+    await section.getByRole('button', { name: 'Remove domain' }).click();
+    await section.getByRole('group').getByRole('button', { name: 'Remove domain' }).click();
+    await expired.waitFor();
+    expect(await expired.textContent()).toContain('Your session has expired');
+  }, 60_000);
+
+  it('finishes a removal whose response was lost', async () => {
+    const { fixture, zone, page, section } = await openProject();
+    await assign(page);
+    await page.route(
+      '**/domain/remove',
+      async (route) => {
+        await removeProjectDomain(fixture.bindings, env.db, OWN, null);
+        await route.abort();
+      },
+      { times: 1 },
+    );
+    await section.getByRole('button', { name: 'Remove domain' }).click();
+    const confirmation = section.getByRole('group');
+    await confirmation.getByRole('button', { name: 'Remove domain' }).click();
+    const failure = section.getByRole('alert');
+    await failure.waitFor();
+    expect(await failure.textContent()).toContain('The domain can’t be removed');
+
+    await confirmation.getByRole('button', { name: 'Remove domain' }).click();
+
+    await section.getByText(`${OWN} was removed`).waitFor();
+    expect(await failure.count()).toBe(0);
+    expect(zone.records).toEqual([]);
+  }, 60_000);
+
+  it('says that the domain can’t be removed during a deployment', async () => {
+    const { fixture, page, section } = await openProject();
+    await assign(page);
+    await createTestDeployment(env.db, fixture.project.id, 'pending');
+
+    await section.getByRole('button', { name: 'Remove domain' }).click();
+    await section.getByRole('group').getByRole('button', { name: 'Remove domain' }).click();
+
+    const refusal = section.getByRole('alert');
+    await refusal.waitFor();
+    expect(await refusal.textContent()).toMatch(/^The domain can’t be removed.*is running/);
+  }, 60_000);
+
+  it('moves the focus to what replaced the button', async () => {
+    const { page, section } = await openProject();
+    const focused = (text: string) =>
+      section.locator('h2:focus, h3:focus').filter({ hasText: text }).waitFor();
+    await section.getByLabel('Domain', { exact: true }).fill(OWN);
+    await page.keyboard.press('Enter');
+    await focused(`Assign ${OWN} to previews`);
+
+    await section.getByRole('button', { name: 'Assign domain' }).press('Enter');
+    await focused('Project Domain');
+    await section.getByText('Cloudflare is still issuing the certificate').waitFor();
+
+    await section.getByRole('button', { name: 'Remove domain' }).press('Enter');
+    await focused(`Remove ${OWN} from this project?`);
+    await section.getByRole('group').getByRole('button', { name: 'Remove domain' }).press('Enter');
+    await focused('Project Domain');
   }, 60_000);
 
   it('explains how to enable subdomains when the live deployment has them disabled', async () => {
