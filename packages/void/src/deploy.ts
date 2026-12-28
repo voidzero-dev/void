@@ -104,7 +104,8 @@ export type PrepareDeployArtifactOptions = {
   /**
    * Whether the platform that the artifact is for has `filesFirst` in its `GET /capabilities`. It then
    * sends files without starting the app. Without this, every file starts the app, as an older
-   * platform needs.
+   * platform needs, and an SPA with `routing.fallbacks` sends `index.html` as a file for every other
+   * missing URL, with the header rules of `/`.
    */
   filesFirst?: boolean | undefined;
 };
@@ -170,6 +171,7 @@ export async function prepareDeployArtifact(
       subdomains: config.routing?.subdomains,
       hashedAssetsPrefix: readHashedAssetsPrefix(preset.outputDir),
       notFound: config.routing?.notFound,
+      sendsFilesFirst: options.filesFirst,
       ...rules,
     });
     return {
@@ -278,6 +280,7 @@ export async function prepareDeployArtifact(
         ...(liveConfig && { live: liveConfig }),
         revalidateQueryAllowlist: config.routing?.revalidateQueryAllowlist,
       },
+      sendsFilesFirst: options.filesFirst,
       ...rules,
     },
     config.routing?.revalidate,

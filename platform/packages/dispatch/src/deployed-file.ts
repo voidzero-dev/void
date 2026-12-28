@@ -15,8 +15,8 @@ import {
   replaceCachePolicy,
   replaceNotFound,
   requestsMissingPage,
-  sendsNamedFile,
 } from '@void/edge';
+import type { RewriteResult } from '@void/edge';
 import {
   readRecentAssetDeployments,
   recentAssetDeploymentsKey,
@@ -143,6 +143,8 @@ export type DeployedFileAnswer = Readonly<{
   isFile?: boolean;
   /** Whether the response is one of the app's files, and not the platform's own answer. */
   sendsFile?: boolean;
+  /** Nothing is at this path, and this rule says which one answers instead. */
+  fallback?: RewriteResult;
 }>;
 
 /**
@@ -297,8 +299,7 @@ async function answerMissing(
   const { request, routing, pathname } = options;
   const isStatic = routing.staticDeploymentId !== undefined;
   const isFramework = routing.type === 'framework';
-  const { not_found_handling: notFoundHandling = 'none', html_handling: htmlHandling } =
-    routing.assetConfig ?? {};
+  const notFoundHandling = routing.assetConfig?.not_found_handling ?? 'none';
   const withRules = (response: Response) => missingWithRules(response, pathname, routing);
   if (isBuildPath(routing, pathname)) {
     const recent = readsFile(request) ? await sendRecentFile(options) : null;
@@ -310,20 +311,12 @@ async function answerMissing(
       ? { response: withRules(notFound()) }
       : {};
   }
-  if (isStatic) {
-    const rule = applyRoutingRules(pathname, routing.fallbackRules, new URL(request.url).hostname);
-    const match =
-      rule?.type === 'rewrite' && readsFile(request)
-        ? await (sendsNamedFile(rule)
-            ? findNamedFile(index, rule.pathname, htmlHandling)
-            : index.find(rule.pathname, htmlHandling))
-        : null;
-    if (match) {
-      return sendMatch({ ...options, isRewritten: true }, match, deploymentId);
-    }
-  }
   if (!isStatic && (notFoundHandling === 'none' || isFramework || !index.storesPolicies)) {
     return {};
+  }
+  const rule = applyRoutingRules(pathname, routing.fallbackRules, new URL(request.url).hostname);
+  if (rule?.type === 'rewrite') {
+    return { fallback: rule };
   }
   const page = requestsMissingPage(request)
     ? await findMissingPathPage(index, routing, pathname)

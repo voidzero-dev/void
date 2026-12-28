@@ -16,6 +16,7 @@ import {
   checked,
   checkFileRouting,
   excluded,
+  fallbacks,
   madeUpFiles,
   manyChecked,
   manyRules,
@@ -396,6 +397,13 @@ describe.each(['cloudflare', 'node'] as const)('pages that the build renders on 
 describe.each(['cloudflare', 'node'] as const)('rewrites to files on %s', (target) => {
   const { servers } = serveApp(target, rewritten.app);
   checkCases(servers, rewritten.cases);
+});
+
+describe.each(['cloudflare', 'node'] as const)('fallbacks on %s', (target) => {
+  describe.each(fallbacks)('in %s', (_name, table) => {
+    const { servers } = serveApp(target, table.app);
+    checkCases(servers, table.cases);
+  });
 });
 
 describe.each(['cloudflare', 'node'] as const)('files that the app changes on %s', (target) => {

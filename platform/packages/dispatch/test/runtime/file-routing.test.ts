@@ -11,6 +11,7 @@ import {
   checked,
   checkFileRouting,
   excluded,
+  fallbacks,
   manyChecked,
   manyRules,
   mixed,
@@ -44,6 +45,7 @@ describe.each([
   ['pages that the build renders', prerendered],
   ['many files behind a check', manyChecked],
   ['many header rules', manyRules],
+  ...fallbacks.map(([kind, table]) => [`fallbacks in ${kind}`, table] as const),
 ] as const)('%s on a platform', (_name, { app, cases }) => {
   let fixture: IsolatedPlayground;
   let deployed: DeployedApp;
@@ -76,8 +78,14 @@ describe.each([
           return response.headers.get('Content-Security-Policy');
         }),
       );
+      const { assetConfig, hashedAssetsPrefix } = deployed.sent.manifest;
+      const isAppFirst = [assetConfig?.run_worker_first]
+        .flat()
+        .some((rule) => rule === true || rule === '/*');
       // An app without built files has no folder that the platform answers for: its routes do.
-      if (deployed.sent.manifest.hashedAssetsPrefix) {
+      if (hashedAssetsPrefix && isAppFirst) {
+        expect(policies[0]).toBeNull();
+      } else if (hashedAssetsPrefix) {
         expect(policies[0]).toContain('sandbox');
       } else {
         expect(await readdir(join(fixture.root, 'dist/client/assets')).catch(() => [])).toEqual([]);
@@ -143,3 +151,33 @@ describe.each([
     );
   });
 });
+
+/** What an SPA's fallbacks do on a platform without `filesFirst`, which has no other way to send the shell. */
+describe.each(fallbacks.filter(([kind]) => kind.startsWith('a single-page app')))(
+  'fallbacks in %s on an older platform',
+  (kind, { app }) => {
+    let fixture: IsolatedPlayground;
+    let deployed: DeployedApp;
+
+    beforeAll(async () => {
+      fixture = await writeFileRoutingApp('cloudflare', app);
+      deployed = await startDeployedApp(fixture.root, { isOlderPlatform: true });
+    }, 180_000);
+    afterAll(async () => {
+      await deployed?.stop();
+      await fixture?.cleanup();
+    });
+
+    it.each([
+      ['/deep/link', 'shell'],
+      ['/latest.js', 'file demo'],
+      ['/docs/none', 'file guide'],
+    ])('sends %s', async (path, body) => {
+      const response = await deployed.ask(path);
+      expect([response.status, await response.text()]).toEqual([
+        200,
+        expect.stringContaining(body),
+      ]);
+    });
+  },
+);

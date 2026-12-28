@@ -368,7 +368,7 @@ describe('direct-to-R2 deploy flow', () => {
     async (appType) => {
       await writeFile(join(assetsDir, '_headers'), '/about\n  X-Test: file-rule\n');
       await writeFile(join(assetsDir, '_redirects'), '/old /about 302\n/rewrite /about 200\n');
-      const state = installPlatformMocks();
+      const state = installPlatformMocks({ capabilities: { filesFirst: true } });
 
       await deploy({ appType });
 

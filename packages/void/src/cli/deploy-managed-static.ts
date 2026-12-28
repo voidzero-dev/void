@@ -177,6 +177,7 @@ export async function runStaticDeploy(
     headerRules,
     redirectRules,
     fallbackRules,
+    sendsFilesFirst: Boolean(fallbackRules?.length) && (await client.sendsFilesFirst()),
     notFound: notFound ?? routing?.notFound,
   });
   cliLog?.info('package_end', {

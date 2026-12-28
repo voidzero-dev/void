@@ -417,6 +417,14 @@ describe('resolveSpaFallbackChain', () => {
     ]);
   });
 
+  it('keeps the SPA switch beside user fallbacks for a platform that applies both', () => {
+    const userRules = [{ source: '/docs/*', destination: '/docs.html', status: 200, force: false }];
+    expect(resolveSpaFallbackChain('spa', userRules, undefined, true)).toEqual({
+      assetConfig: { not_found_handling: 'single-page-application' },
+      fallbackRules: userRules,
+    });
+  });
+
   it('leaves user fallbacks untouched for static app type', () => {
     const userRules = [{ source: '/docs/*', destination: '/docs.html', status: 200, force: false }];
     const result = resolveSpaFallbackChain('static', userRules);

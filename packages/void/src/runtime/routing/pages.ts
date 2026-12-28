@@ -497,6 +497,7 @@ export function createPagesFallback(
     }
     const answer = answerUnmatched(c, options, options.pageNotFound !== undefined);
     if (answer === 'not-found') {
+      options.routing.refuseFallback(c);
       return c.text('Not Found', 404);
     }
     // A loader that called `c.notFound()` already claimed this URL. A file's bytes would become

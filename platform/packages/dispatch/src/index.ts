@@ -2,6 +2,8 @@ import { errorMessage } from '@void/deploy-core';
 import { readJson, readText, within } from '@void/deploy-core/async';
 import {
   anyMiddlewareMatcher,
+  decodeFilePath,
+  deployFileUrls,
   isClientManifest,
   OTHER_CACHE_POLICY_HEADERS,
   PUBLIC_FILE_CACHE_CONTROL,
@@ -73,7 +75,7 @@ import {
   MissingFileBytes,
   sendRecentFile,
 } from './deployed-file.ts';
-import type { DeployedFileRequest } from './deployed-file.ts';
+import type { DeployedFileAnswer, DeployedFileRequest } from './deployed-file.ts';
 import type { Env } from './env.ts';
 import { createErrorResponse, createMaintenanceResponse } from './error-page.ts';
 import { applyDeploymentHeaders, applyHeaderRules, applyPageHeaders } from './headers.ts';
@@ -329,6 +331,33 @@ async function deleteSharedIsrEntry(env: Env, entry: SharedIsrEntry): Promise<vo
 const rewrittenPath = (rewrite: RewriteResult, { filesFirst }: RoutingEntry): string =>
   filesFirst ? rewrite.pathname : rewrite.destination;
 
+/** Where an HTML file that a rule names answers, which is the path that header rules are for. */
+function namedFilePath(pathname: string, { assetConfig }: RoutingEntry): string {
+  const file = decodeFilePath(pathname);
+  return deployFileUrls([file], assetConfig?.html_handling)(file);
+}
+
+/** What the app is told about a rewritten request. */
+function rewriteHeaders(headers: Headers, rewrite: RewriteResult, originalUrl: string): void {
+  headers.set('X-Void-Original-URL', originalUrl);
+  headers.delete(VoidHeader.NamedFile.name);
+  if (sendsNamedFile(rewrite)) {
+    headers.set(VoidHeader.NamedFile.name, '1');
+  }
+}
+
+/** Whether the app has nothing at a path, so that a fallback rule applies. */
+function isUnansweredPath({ headers, status }: Response, routing: RoutingEntry): boolean {
+  const mark = headers.get('X-Void-No-Match');
+  if (routing.type !== 'void') {
+    return status === 404;
+  }
+  // An app with `filesFirst` marks every such answer, also the shell that it sends as a 200.
+  return routing.filesFirst
+    ? mark !== null && (status === 404 || headers.get('Cache-Control') === 'no-store')
+    : mark === '1' && status === 404;
+}
+
 async function applyWorkerFallbackRules(opts: {
   response: Response;
   worker: Pick<Fetcher, 'fetch'>;
@@ -340,11 +369,17 @@ async function applyWorkerFallbackRules(opts: {
   originalUrlHeader?: string;
   originalUrlVariant?: string;
   deadline?: Readonly<{ startedAt: number; timeoutMs: number }>;
+  /** Answers without the app when the rule leads to a file, with `filesFirst`. */
+  sendFile?: (fallback: RewriteResult) => Promise<DeployedFileAnswer>;
 }): Promise<{
   response: Response;
   pathname: string;
   originalUrlVariant?: string;
   applied: boolean;
+  /** Whether the rule named an HTML file. */
+  isNamedFile?: boolean;
+  /** The response is this answer, which has its header rules. */
+  file?: DeployedFileAnswer;
 }> {
   const unchanged = {
     response: opts.response,
@@ -352,10 +387,7 @@ async function applyWorkerFallbackRules(opts: {
     originalUrlVariant: opts.originalUrlVariant,
     applied: false,
   };
-  if (opts.response.status !== 404 || !opts.routing.fallbackRules?.length) {
-    return unchanged;
-  }
-  if (opts.routing.type === 'void' && opts.response.headers.get('X-Void-No-Match') !== '1') {
+  if (!opts.routing.fallbackRules?.length || !isUnansweredPath(opts.response, opts.routing)) {
     return unchanged;
   }
 
@@ -364,6 +396,11 @@ async function applyWorkerFallbackRules(opts: {
     return unchanged;
   }
 
+  void opts.response.body?.cancel();
+  const file = await opts.sendFile?.(fallback);
+  if (file?.response) {
+    return { ...unchanged, response: file.response, applied: true, file };
+  }
   const fallbackHeader = opts.originalUrlHeader ?? opts.originalRequestUrl;
   const originalUrlVariant =
     opts.originalUrlVariant ??
@@ -371,12 +408,9 @@ async function applyWorkerFallbackRules(opts: {
   const fallbackUrl = new URL(opts.url.toString());
   const pathname = rewrittenPath(fallback, opts.routing);
   fallbackUrl.pathname = pathname;
-  const fallbackRequest = rebuildRequest(opts.dispatchReq, fallbackUrl.toString(), (headers) => {
-    headers.set('X-Void-Original-URL', fallbackHeader);
-    if (sendsNamedFile(fallback)) {
-      headers.set(VoidHeader.NamedFile.name, '1');
-    }
-  });
+  const fallbackRequest = rebuildRequest(opts.dispatchReq, fallbackUrl.toString(), (headers) =>
+    rewriteHeaders(headers, fallback, fallbackHeader),
+  );
 
   return {
     response:
@@ -389,6 +423,7 @@ async function applyWorkerFallbackRules(opts: {
     pathname,
     originalUrlVariant,
     applied: true,
+    isNamedFile: sendsNamedFile(fallback),
   };
 }
 
@@ -600,8 +635,7 @@ function isMissingPath(
   isInBuild: boolean,
 ): boolean {
   const policy = headers.get('Cache-Control');
-  const isMarked =
-    headers.get('X-Void-No-Match') === '1' || headers.get('X-Void-Asset-Miss') === '1';
+  const isMarked = headers.has('X-Void-No-Match') || headers.get('X-Void-Asset-Miss') === '1';
   if (status !== 404) {
     // A Void app sends its shell for a missing path. Another app's answer that was passed on can have
     // the mark too, and keeps the policy it came with.
@@ -1139,6 +1173,22 @@ const dispatcher = {
     let originalUrlVariant: string | undefined;
     let originalUrlHeader: string | undefined;
     let isNamedFile = false;
+    const rewriteTo = (rewrite: RewriteResult): void => {
+      // Destination shape (path-absolute, no `//`, no `?`) is enforced by
+      // the framework validator and re-checked by the API on manifest ingest
+      // (see `packages/api/src/routes/deploy.ts`). Dispatch trusts those two
+      // gates and does not re-validate here.
+      originalUrlHeader = request.url;
+      originalUrlVariant ??= buildVariantOriginalUrl(request.url, pathname, routing.queryAllowlist);
+      pathname = rewrittenPath(rewrite, routing);
+      url.pathname = pathname;
+      isNamedFile = sendsNamedFile(rewrite);
+      // The request the worker + ISR should see: the rewritten URL + the original-URL header.
+      workerRequest = rebuildRequest(workerRequest, url.toString(), (headers) =>
+        rewriteHeaders(headers, rewrite, request.url),
+      );
+    };
+    let workerRequest = request;
     if (routing.redirectRules?.length) {
       const result = applyRoutingRules(pathname, routing.redirectRules, url.hostname);
       if (result?.type === 'redirect') {
@@ -1148,28 +1198,8 @@ const dispatcher = {
         );
       }
       if (result?.type === 'rewrite') {
-        // Destination shape (path-absolute, no `//`, no `?`) is enforced by
-        // the framework validator and re-checked by the API on manifest ingest
-        // (see `packages/api/src/routes/deploy.ts`). Dispatch trusts those two
-        // gates and does not re-validate here.
-        originalUrlHeader = request.url;
-        originalUrlVariant = buildVariantOriginalUrl(request.url, pathname, routing.queryAllowlist);
-        pathname = rewrittenPath(result, routing);
-        url.pathname = pathname;
-        isNamedFile = sendsNamedFile(result);
+        rewriteTo(result);
       }
-    }
-
-    // If rewritten, build the request the worker + ISR should see (rewritten
-    // URL + original-URL header).
-    let workerRequest = request;
-    if (originalUrlHeader) {
-      workerRequest = rebuildRequest(request, url.toString(), (headers) => {
-        headers.set('X-Void-Original-URL', originalUrlHeader);
-        if (isNamedFile) {
-          headers.set(VoidHeader.NamedFile.name, '1');
-        }
-      });
     }
 
     // The app's middleware runs before a stored page, and the app says which headers of an answer are
@@ -1189,12 +1219,12 @@ const dispatcher = {
 
     // Shared asset caches must not skip middleware on worker-first paths, even
     // when an older deployment or an allowed request already populated them.
-    const workerFirst = workerRunsBeforeAssets(routing, pathname);
+    let workerFirst = workerRunsBeforeAssets(routing, pathname);
     // With `filesFirst`, a deployed file answers before the page cache and the app, except where the
     // deploy says that the app sees the request first.
-    const appFirst = isWebSocketUpgrade(request) || workerFirst;
+    let appFirst = isWebSocketUpgrade(request) || workerFirst;
     const budget = new StaticAssetBudget(timeoutMs);
-    const fileRequest: DeployedFileRequest = {
+    let fileRequest: DeployedFileRequest = {
       env,
       ctx,
       request,
@@ -1219,14 +1249,39 @@ const dispatcher = {
         );
       },
     };
+    /** A fallback's destination gets what it would get as a request, except for another fallback. */
+    const fallbackRequest = (rewrite: RewriteResult): DeployedFileRequest => ({
+      ...fileRequest,
+      routing: { ...routing, fallbackRules: undefined },
+      pathname: rewrite.pathname,
+      isRewritten: true,
+      isNamedFile: sendsNamedFile(rewrite),
+    });
+    // The app has this deployment's files too, so it answers when they can't be read here.
+    const sendFallbackFile = async (rewrite: RewriteResult): Promise<DeployedFileAnswer> =>
+      routing.filesFirst && !workerRunsBeforeAssets(routing, rewrite.pathname)
+        ? answerWithFile({
+            ...fallbackRequest(rewrite),
+            budget: new StaticAssetBudget(timeoutMs),
+          }).catch(() => ({}))
+        : {};
+    const meterFileAnswer = (response: Response, { sendsFile }: DeployedFileAnswer): Response =>
+      sendsFile ? meterAppAnswer(response) : meter(response);
     // Whether a deployed file is at this path, which metering needs of a path that the app answers.
     let isFile: boolean | undefined;
     if (routing.filesFirst) {
       try {
         if (!appFirst) {
-          const answer = await answerWithFile(fileRequest);
+          let answer = await answerWithFile(fileRequest);
+          if (answer.fallback) {
+            fileRequest = fallbackRequest(answer.fallback);
+            rewriteTo(answer.fallback);
+            workerFirst = workerRunsBeforeAssets(routing, pathname);
+            appFirst = workerFirst;
+            answer = workerFirst ? {} : await answerWithFile(fileRequest);
+          }
           if (answer.response) {
-            return answer.sendsFile ? meterAppAnswer(answer.response) : meter(answer.response);
+            return meterFileAnswer(answer.response, answer);
           }
           isFile = answer.isFile;
         } else if (routing.ssr === true && hasExtension(pathname)) {
@@ -1782,7 +1837,8 @@ const dispatcher = {
                 response: workerResponse,
                 worker,
                 dispatchReq: workerRequest,
-                routing,
+                routing: fileRequest.routing,
+                sendFile: sendFallbackFile,
                 pathname,
                 url,
                 originalRequestUrl: request.url,
@@ -1795,6 +1851,9 @@ const dispatcher = {
                 return meterWorkerTimeout();
               }
               throw error;
+            }
+            if (fallbackResult.file) {
+              return meterFileAnswer(fallbackResult.response, fallbackResult.file);
             }
             if (fallbackResult.applied) {
               missFallbackApplied = true;
@@ -2216,7 +2275,8 @@ const dispatcher = {
           response,
           worker,
           dispatchReq: dispatchReqForFallback,
-          routing,
+          routing: fileRequest.routing,
+          sendFile: sendFallbackFile,
           pathname,
           url,
           originalRequestUrl: request.url,
@@ -2224,9 +2284,13 @@ const dispatcher = {
           originalUrlVariant,
           deadline: fallbackDeadline,
         });
+        if (fallbackResult.file) {
+          return meterFileAnswer(fallbackResult.response, fallbackResult.file);
+        }
         if (fallbackResult.applied) {
           writebackFallbackApplied = true;
           pathname = fallbackResult.pathname;
+          isNamedFile = fallbackResult.isNamedFile === true;
           url.pathname = pathname;
           originalUrlVariant = fallbackResult.originalUrlVariant;
           response = fallbackResult.response;
@@ -2366,7 +2430,11 @@ const dispatcher = {
       }
 
       // `meter()` strips `x-void-page-data` with every other asserted response header.
-      let answer = applyDeploymentHeaders(response, pathname, routing);
+      let answer = applyDeploymentHeaders(
+        response,
+        isNamedFile && routing.filesFirst ? namedFilePath(pathname, routing) : pathname,
+        routing,
+      );
       if (routing.filesFirst && isMissingPath(response, appFirst, isBuildPath(routing, pathname))) {
         // The next deploy can add it, so no rule may make that last.
         answer = new Response(answer.body, answer);

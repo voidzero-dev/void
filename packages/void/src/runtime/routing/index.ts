@@ -166,6 +166,8 @@ export type RoutingRuntime = {
   preserveNotFound: (response: Response) => Response;
   /** Whether a route, loader or middleware called `c.notFound()` for this request. */
   isHandlerNotFound: (context: Context) => boolean;
+  /** Says that no fallback rule answers this request, on a platform either. */
+  refuseFallback: (context: Context) => void;
   /** Whether a routing rule sends the HTML file at this path under its own name. */
   sendsNamedFile: (context: Context) => boolean;
   requestMiddleware: MiddlewareHandler;
@@ -212,6 +214,8 @@ export function createRoutingRuntime(
     dev?: boolean;
     nodeTarget?: boolean;
     managedDispatch?: boolean;
+    /** The fallback rules that a platform applies, for `leavesToFallback`. */
+    platformFallbackRules?: Array<RoutingRule>;
     blockedAssetExtensions?: Array<string>;
     middlewareDiagnostic?: string;
     /** Fixed text around params in segments such as `~[username]`, by Hono path. */
@@ -227,7 +231,8 @@ export function createRoutingRuntime(
   // past it, such as notFound, leaves the context out.
   const headerApplied = new WeakSet<Context>();
   const explicitNotFound = new WeakSet<Context>();
-  // Requests a handler answered with `c.notFound()`. Fallback rules leave that 404 alone.
+  // Requests a handler answered with `c.notFound()`, and an app with pages to a path below `/api` or
+  // another method. Fallback rules leave those 404s alone.
   const handlerNotFound = new WeakSet<Request>();
   const namedFileRequests = new WeakSet<Request>();
   let middlewareDiagnostic = options.middlewareDiagnostic;
@@ -444,6 +449,19 @@ export function createRoutingRuntime(
     }
     return undefined;
   };
+  /**
+   * Whether a platform has a fallback rule for a path that this app has nothing at. An older one applies
+   * it only to a 404, so the app doesn't send its shell or `404.html` there.
+   */
+  const leavesToFallback = (c: RoutingContext): boolean => {
+    const { method, path } = c.req;
+    if ((method !== 'GET' && method !== 'HEAD') || isApiPath(path) || c.isRewritten()) {
+      return false;
+    }
+    const match = matchRule(options.platformFallbackRules ?? [], new URL(c.req.url), false);
+    // A rule that leads to the shell gets it from the app.
+    return match !== undefined && match.rule.destination !== '/index.html';
+  };
   const applyRules = async (
     c: Context,
     rules: Array<RoutingRule>,
@@ -576,7 +594,9 @@ export function createRoutingRuntime(
         // A deploy can add what is missing, so no rule may make this last.
         replaceCachePolicy(c.res.headers, 'no-store');
         // Hono's final HEAD copy keeps this request object.
-        unanswered.set(c.req.raw, isMissingFile ? 'file' : 'path');
+        if (!(origin === 'miss' && leavesToFallback(c))) {
+          unanswered.set(c.req.raw, isMissingFile ? 'file' : 'path');
+        }
       }
       if (origin === 'guard') {
         directoryDenials.add(c.req.raw);
@@ -588,8 +608,10 @@ export function createRoutingRuntime(
         const isRead = method === 'GET' || method === 'HEAD';
         const isFileRequest = isRead && /\/[^/]+\.[^/]+$/.test(path);
         const mayBeFile = (origin === 'missing-file' || origin === 'miss') && !c.isRewritten();
-        if (isMissingPath && isRead && !isApiPath(path)) {
-          c.res.headers.set('X-Void-No-Match', '1');
+        const isPageRequest = isRead && !isApiPath(path);
+        if (isMissingPath && !handlerNotFound.has(c.req.raw)) {
+          // An older platform applies them to nothing else. Its rule for an SPA's shell has every path.
+          c.res.headers.set('X-Void-No-Match', isPageRequest ? '1' : 'other');
         }
         if (isFileRequest && mayBeFile) {
           c.res.headers.set('X-Void-Asset-Miss', '1');
@@ -631,6 +653,9 @@ export function createRoutingRuntime(
       return response;
     },
     isHandlerNotFound: (c) => handlerNotFound.has(c.req.raw),
+    refuseFallback: (c) => {
+      handlerNotFound.add(c.req.raw);
+    },
     sendsNamedFile: (c) => namedFileRequests.has(c.req.raw),
     onError: (handler) => {
       onError = handler;
