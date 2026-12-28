@@ -19,6 +19,7 @@ import {
 } from './db.ts';
 import type { Db, DbOrTx } from './db.ts';
 import type { ApiEnv } from './env.ts';
+import { platformAddresses } from './platform-addresses.ts';
 import { installationAdminActor, recordProjectAuditEvent, SYSTEM_ACTOR } from './project-audit.ts';
 import type { ProjectAuditActor } from './project-audit.ts';
 import { domainHasRecords, ProjectDomainError } from './project-domain-error.ts';
@@ -57,7 +58,6 @@ import {
 import {
   getProjectZeroTrustState,
   installationId,
-  platformServiceHostnames,
   projectCustomDomainLimit,
 } from './zero-trust/state.ts';
 
@@ -89,13 +89,7 @@ function overlaps(first: string, second: string): boolean {
 
 /** A project domain must not overlap a hostname that the platform itself uses. */
 function rejectPlatformDomain(env: ApiEnv['Bindings'], hostname: string): void {
-  const application = readPlatformApplication(env);
-  const platform = [
-    application.baseDomain,
-    application.zoneName,
-    env.EMAIL_SENDER_DOMAIN,
-    ...platformServiceHostnames(env),
-  ].find((address) => address && overlaps(address.toLowerCase(), hostname));
+  const platform = platformAddresses(env).find((address) => overlaps(address, hostname));
   if (platform) {
     throw new ProjectDomainError(
       409,

@@ -557,6 +557,14 @@ describe('errors before anything changes', () => {
   it.each([
     ['the application domain', 'example.app', {}],
     ['a domain above it', 'app.example.com', { SITE_DOMAIN: 'apps.app.example.com' }],
+    [
+      "a domain in the platform's zone",
+      'previews.example.com',
+      {
+        SITE_DOMAIN: 'apps.example.com',
+        PLATFORM_ZONE: JSON.stringify({ name: 'example.com', dedicated: false }),
+      },
+    ],
     ['the API', 'example.net', { AUTH_REDIRECT_URI: 'https://api.example.net/auth/callback' }],
     ['the dashboard', 'example.net', { DASHBOARD_URL: 'https://example.net' }],
     ['the mail sender', 'example.net', { EMAIL_SENDER_DOMAIN: 'mail.example.net' }],
