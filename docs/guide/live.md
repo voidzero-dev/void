@@ -404,14 +404,20 @@ Only that topic is `retrying`, with the code `INTERNAL_ERROR`. The other topics 
 
 The client receives the status of a `5xx` response, but not its body. For a thrown error it receives a fixed message. The dev server sends the error's message instead. Void logs the first failure of each request and the number of failures.
 
-| `onSubscribe`                                      | Code             | State      |
-| -------------------------------------------------- | ---------------- | ---------- |
-| Returns nothing                                    | None             | `live`     |
-| Responds with `401` or `403`, like `requireAuth()` | `FORBIDDEN`      | `refused`  |
-| Responds with a `5xx`, or throws any other error   | `INTERNAL_ERROR` | `retrying` |
-| Responds with another status                       | `BAD_REQUEST`    | `refused`  |
+| `onSubscribe`                                    | Code             | State      |
+| ------------------------------------------------ | ---------------- | ---------- |
+| Returns nothing                                  | None             | `live`     |
+| Responds with `401` or `403`                     | `FORBIDDEN`      | `refused`  |
+| Responds with a `5xx`, or throws any other error | `INTERNAL_ERROR` | `retrying` |
+| Responds with another status                     | `BAD_REQUEST`    | `refused`  |
 
 `onSubscribe` responds with a status when it returns a `Response`, throws a `Response`, or throws Hono's `HTTPException`.
+
+`ctx.user` is the signed-in user, or `null`. To allow only signed-in users, return a `401`:
+
+```ts
+if (!ctx.user) return new Response(null, { status: 401 });
+```
 
 Each visible tab retries all its `retrying` topics together, after a random delay. The maximum delay doubles with each attempt, up to 30 seconds.
 
