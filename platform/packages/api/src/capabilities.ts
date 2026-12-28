@@ -97,7 +97,10 @@ export function capabilityUnavailable(
  */
 export function unavailableDeployFeature(
   env: Pick<ApiEnv['Bindings'], 'PLATFORM_CAPABILITIES'>,
-  manifest: DeployManifest,
+  manifest: Pick<DeployManifest, 'sandbox'> & {
+    /** A version that was deployed before bindings were recorded doesn't have them. */
+    bindings?: DeployManifest['bindings'];
+  },
 ): PlatformCapabilityName | null {
   const capabilities = getPlatformCapabilities(env);
   return (
@@ -106,7 +109,7 @@ export function unavailableDeployFeature(
       return (
         deployBinding !== undefined &&
         !capabilities[name] &&
-        (deployBinding === 'sandbox' ? manifest.sandbox : manifest.bindings[deployBinding]) !==
+        (deployBinding === 'sandbox' ? manifest.sandbox : manifest.bindings?.[deployBinding]) !==
           undefined
       );
     }) ?? null

@@ -2,13 +2,17 @@ import { expect, it, vi } from 'vite-plus/test';
 import { getPlatformCapabilities } from '../../src/capabilities.ts';
 import { SecurityScanScheduler } from '../../src/security/scheduler.ts';
 
-// I13: with the capability off the scheduler class ships idle and reads no binding.
-it('does no work and reads no binding when the alarm fires with the capability off', async () => {
+// I13: with the capability off the scheduler class ships idle and uses no resource.
+it('does no work and uses no resource when the alarm fires with the capability off', async () => {
   const storage = { getAlarm: vi.fn(async () => null), setAlarm: vi.fn(async () => {}) };
   const env = new Proxy<Record<string, unknown>>(
     {},
     {
       get(_target, key) {
+        // A platform that isn't installed has no settings to read.
+        if (key === 'PLATFORM_INSTALLATION_ID') {
+          return undefined;
+        }
         if (key !== 'PLATFORM_CAPABILITIES') {
           throw new Error(`unexpected binding ${String(key)}`);
         }

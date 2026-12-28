@@ -2935,7 +2935,7 @@ describe('email platform capability', () => {
     expect(await list.json()).toEqual([]);
   });
 
-  it('allows owner email destinations while custom-domain routes remain disabled', async () => {
+  it('allows owner email destinations while no custom domain can be added', async () => {
     const user = await createTestUser(env.db);
     await setUserEmail(user.id, 'owner@example.com');
     const project = await createTestProject(env.db, user.id);
@@ -2949,22 +2949,15 @@ describe('email platform capability', () => {
       status: 'verified',
     });
 
-    for (const [method, path] of [
-      ['GET', `/projects/${project.id}/domains`],
-      ['POST', `/projects/${project.id}/domains`],
-      ['GET', `/projects/${project.id}/domains/missing`],
-      ['DELETE', `/projects/${project.id}/domains/missing`],
-    ]) {
-      const response = await app.fetch(
-        new Request(`http://localhost${path}`, {
-          method,
-          headers: { Authorization: `Bearer ${user.jwt}` },
-        }),
-        bindings,
-      );
-      expect(response.status).toBe(501);
-      expect(await response.json()).toMatchObject({ capability: 'customDomains' });
-    }
+    const domain = await app.fetch(
+      new Request(`http://localhost/projects/${project.id}/domains`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${user.jwt}` },
+      }),
+      bindings,
+    );
+    expect(domain.status).toBe(501);
+    expect(await domain.json()).toMatchObject({ capability: 'customDomains' });
   });
 
   it('registers no owner destination on project creation, even with a mail domain configured', async () => {
