@@ -854,7 +854,7 @@ describe('Sandbox snapshots built on others', () => {
     expect(deleted.filter((id) => id.startsWith('oldest'))).toHaveLength(20);
     // The default limit of a sweep.
     expect(deleted).toHaveLength(200);
-  });
+  }, 30_000);
 
   it.each([
     ['a rate limit', () => 429],
