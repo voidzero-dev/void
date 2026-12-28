@@ -1,5 +1,5 @@
 import type { AssetConfig, HeaderRule } from '@void/deploy-core';
-import { decodeFilePath } from './file-path.ts';
+import { decodeFilePath, encodeFilePath } from './file-path.ts';
 import { headerPatternMatcher } from './pattern.ts';
 
 /** For a file whose name changes with its content. */
@@ -52,9 +52,20 @@ export const resolveHeaderRules = (
   pathname: string,
 ): RuleHeaders => headerRuleResolver(rules)(pathname);
 
-/** The URL path a file answers at, which header rules match: `/about` for `about.html`. */
-export function answeredPath(path: string, htmlHandling?: AssetConfig['html_handling']): string {
-  return answeredName(path, htmlHandling).split('/').map(encodeURIComponent).join('/');
+/**
+ * Finds the URL path of each of a deploy's files, which header rules match: `/about` for
+ * `about.html`. When another file has that path, such as one named `about`, a page has its own name.
+ */
+export function deployFileUrls(
+  paths: Iterable<string>,
+  htmlHandling?: AssetConfig['html_handling'],
+): (path: string) => string {
+  const files = Object.fromEntries([...paths].map((path) => [path, 0]));
+  return (path) => {
+    const url = encodeFilePath(answeredName(path, htmlHandling));
+    const match = findDeployFile(files, url, htmlHandling);
+    return match && 'name' in match && match.name !== path ? encodeFilePath(path) : url;
+  };
 }
 
 function answeredName(path: string, htmlHandling: AssetConfig['html_handling']): string {
@@ -76,7 +87,7 @@ function answeredName(path: string, htmlHandling: AssetConfig['html_handling']):
  * how long a file is cached without changing what the file is.
  */
 export function resolveDeployFiles(
-  files: Iterable<Readonly<{ path: string; fingerprinted: boolean }>>,
+  files: ReadonlyArray<Readonly<{ path: string; fingerprinted: boolean }>>,
   rules: ReadonlyArray<HeaderRule>,
   htmlHandling?: AssetConfig['html_handling'],
 ): DeployFileList {
@@ -84,11 +95,15 @@ export function resolveDeployFiles(
   const positions = new Map<string, number>();
   const listed: Array<[string, number]> = [];
   const headersOf = headerRuleResolver(rules);
+  const urlOf = deployFileUrls(
+    files.map(({ path }) => path),
+    htmlHandling,
+  );
   for (const { path, fingerprinted } of files) {
     const headers = new Map([
       ['cache-control', fingerprinted ? FINGERPRINTED_CACHE_CONTROL : PUBLIC_FILE_CACHE_CONTROL],
     ]);
-    for (const [name, [, value]] of headersOf(answeredPath(path, htmlHandling))) {
+    for (const [name, [, value]] of headersOf(urlOf(path))) {
       headers.set(name, value);
     }
     const policy = [...headers].sort(([a], [b]) => (a < b ? -1 : 1));
@@ -121,10 +136,7 @@ export function findDeployFile(
   if (match === undefined) {
     return undefined;
   }
-  const encoded = ('redirect' in match ? match.redirect : path)
-    .split('/')
-    .map(encodeURIComponent)
-    .join('/');
+  const encoded = encodeFilePath('redirect' in match ? match.redirect : path);
   return 'redirect' in match || encoded !== pathname ? { redirect: encoded } : match;
 }
 

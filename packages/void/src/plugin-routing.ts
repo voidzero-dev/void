@@ -66,6 +66,7 @@ import { computePagesBuildId, endPagesBuild } from './pages/build-id-source.ts';
 import type { VoidMdPlugin } from './pages/islands-plugin.ts';
 import { buildIdExcludes, clientBuildInputs, sortedEntries } from './pages/plugin.ts';
 import { scanMisplacedPageMiddleware } from './pages/scan.ts';
+import { coversSourceModules } from './plugin-worker-environment.ts';
 import { readProjectPaths } from './project-paths.ts';
 import { onProjectChange } from './project/index.ts';
 import { readDeployBuildQueueNames } from './queues/cloudflare-names.ts';
@@ -173,6 +174,8 @@ type RoutingPluginOptions = {
   /** `apps` and `callers` from void.config.ts (record 0105). */
   appCalls?: Pick<VoidConfig, 'apps' | 'callers'>;
   onDevAssetRoutingPolicyChange?: (policy: AssetRoutingPolicy) => boolean;
+  /** Patterns of the URLs that Vite answers in dev, when the Worker gets them too. */
+  readonly viteUrls?: ReadonlyArray<string>;
 };
 
 /**
@@ -1531,6 +1534,7 @@ export function routingPlugin(
           assertPublicFilesFit();
         }
         compileOptions.cspScriptHashes = markdownCspHashes();
+        compileOptions.viteUrls = options.viteUrls;
         compileOptions.appCallers = appCallers(options.appCalls ?? {});
         compileOptions.appCalls = hasAppCalls();
         compileOptions.missingPath = options.target && {
@@ -1820,25 +1824,26 @@ export function routingPlugin(
         const headersPath = join(publicDir, '_headers');
         const publicFolder = normalizePath(publicDir);
         onProjectChange(devServer, ({ event, path }) => {
-          const isListed = event !== 'change' || path === `${publicFolder}/.assetsignore`;
-          if (isListed && isInDirectory(path, publicFolder)) {
-            for (const env of Object.values(devServer.environments)) {
-              invalidateRouteModule(env);
+          const isRules = path === redirectsPath || path === headersPath;
+          const isListed =
+            isInDirectory(path, publicFolder) &&
+            (event !== 'change' || path === `${publicFolder}/.assetsignore`);
+          if (!isRules && !isListed) {
+            return;
+          }
+          if (isRules) {
+            try {
+              reloadFileRules();
+            } catch (error) {
+              devServer.config.logger.error(error instanceof Error ? error.message : String(error));
+              return;
             }
           }
-          if (path !== redirectsPath && path !== headersPath) {
-            return;
-          }
-          try {
-            reloadFileRules();
-          } catch (error) {
-            devServer.config.logger.error(error instanceof Error ? error.message : String(error));
-            return;
-          }
-          // The first rule, and one under a directory whose source modules skip the
-          // Worker, need new asset routing, which only a restart applies.
+          // The first rule, and a rule or file under a directory whose source modules skip
+          // the Worker, need new asset routing, which only a restart applies.
           if (
             scan &&
+            (isRules || coversSourceModules(path)) &&
             options.onDevAssetRoutingPolicyChange?.(resolveCurrentAssetRoutingPolicy()) === true
           ) {
             devServer.restart().catch((error: unknown) => {

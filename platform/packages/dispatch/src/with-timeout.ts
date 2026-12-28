@@ -187,10 +187,13 @@ export class StaticAssetBudget {
     this.#readTimeoutMs = readTimeoutMs;
   }
 
-  /** The time left for the next read. Throws `DispatchTimeoutError` when there is none. */
+  /**
+   * The time left for the next read. Throws `DispatchTimeoutError` when there is none. Without a
+   * budget, only the limit for each read counts.
+   */
   remaining(): number {
     const ms = remainingTimeoutBudget(this.#startedAt, this.#timeoutMs);
-    return Math.min(ms, this.#readTimeoutMs);
+    return ms > 0 ? Math.min(ms, this.#readTimeoutMs) : this.#readTimeoutMs;
   }
 
   /** Run work that has a deadline of its own, without charging its time here. */

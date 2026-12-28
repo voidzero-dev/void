@@ -45,15 +45,16 @@ describe('stored pages on a platform', () => {
   });
 
   it('stores a page that a fallback rule leads to where no middleware runs', async () => {
-    const [first, second] = [await deployed.ask('/any/b'), await deployed.ask('/any/b')];
-    const pages = [await first.text(), await second.text()];
+    const first = await deployed.ask('/any/b');
+    const page = await first.text();
+    const second = await deployed.ask('/any/b');
     expect(second.headers.get('X-ISR-Cache')).toBe('HIT');
-    expect(pages[1]).toBe(pages[0]);
+    expect(await second.text()).toBe(page);
   });
 
   it('says at the deploy that middleware runs for stored pages', () => {
     const output = stripVTControlCharacters(deployed.sent.output).replaceAll(/\s+/g, ' ');
-    expect(output).toContain('also run for 15 stored pages, and each one starts the app.');
+    expect(output).toContain('also run for 16 stored pages, and each one starts the app.');
   });
 
   it('warns when the platform is too old to run middleware for stored pages', async () => {
@@ -63,7 +64,7 @@ describe('stored pages on a platform', () => {
     });
     const text = stripVTControlCharacters(output).replaceAll(/[\s│]+/g, ' ');
     // The 16 that middleware/ covers, and the three with a check of their own.
-    expect(text).toContain('sends 18 stored pages without running middleware, checks included.');
+    expect(text).toContain('sends 19 stored pages without running middleware, checks included.');
     expect(text).not.toContain('each one starts the app');
   }, 60_000);
 

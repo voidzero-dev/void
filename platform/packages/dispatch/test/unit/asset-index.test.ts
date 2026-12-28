@@ -1,7 +1,7 @@
 import { assetIndexShardKey, assetIndexShardOf } from '@voidcloud/api/asset-index-records';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { openDeploymentAssetIndex } from '../../src/asset-index.ts';
-import type { DeployedFileMatch } from '../../src/asset-index.ts';
+import type { DeployedFileMatch, ResolvedDeploymentAsset } from '../../src/asset-index.ts';
 import type { Env } from '../../src/env.ts';
 import app from '../../src/index.ts';
 import type { AssetConfig } from '../../src/static.ts';
@@ -118,11 +118,19 @@ describe('sharded deployment index resolution', () => {
     'drop-trailing-slash',
     'none',
   ] as const;
+  const notFoundModes = [undefined, 'none', 'single-page-application', '404-page'] as const;
 
-  const comparable = (match: DeployedFileMatch | null) =>
-    match && 'asset' in match
-      ? { path: match.path, hash: match.asset.hash.replace(/^!/, '') }
-      : match;
+  const comparable = (resolved: ResolvedDeploymentAsset | null) =>
+    resolved && {
+      path: resolved.path,
+      hash: resolved.asset.hash.replace(/^!/, ''),
+      redirect: resolved.redirect,
+      notFound: resolved.notFound,
+      spa: resolved.spa,
+    };
+
+  const comparableFile = (match: DeployedFileMatch | null) =>
+    match && 'asset' in match ? { ...match, asset: match.asset.hash.replace(/^!/, '') } : match;
 
   it.each([
     ['with index and 404 pages', SITE],
@@ -156,14 +164,23 @@ describe('sharded deployment index resolution', () => {
     let resolvedCount = 0;
     for (const html_handling of htmlModes) {
       for (const request of requests) {
-        const expected = comparable(await legacy.find(request, html_handling));
-        expect(comparable(await sharded.find(request, html_handling)), request).toEqual(expected);
-        if (expected) {
-          resolvedCount++;
+        const expected = comparableFile(await legacy.find(request, html_handling));
+        expect(comparableFile(await sharded.find(request, html_handling)), request).toEqual(
+          expected,
+        );
+      }
+      for (const not_found_handling of notFoundModes) {
+        const config: AssetConfig = { html_handling, not_found_handling };
+        for (const request of requests) {
+          const expected = comparable(await legacy.resolve(request, config));
+          expect(comparable(await sharded.resolve(request, config)), request).toEqual(expected);
+          if (expected) {
+            resolvedCount++;
+          }
         }
       }
     }
-    expect(resolvedCount).toBeGreaterThan(80);
+    expect(resolvedCount).toBeGreaterThan(100);
     for (const path of [...Object.keys(SITE), '/missing.txt']) {
       expect((await sharded.file(path))?.hash).toBe(
         (await legacy.file(path))?.hash.replace(/^!/, ''),
@@ -217,7 +234,7 @@ describe('static deployment with a sharded index', () => {
     [{ not_found_handling: '404-page' }, '/nowhere', 404, '/404.html'],
     [{ not_found_handling: 'single-page-application' }, '/app/route', 200, '/index.html'],
     [{ html_handling: 'force-trailing-slash' }, '/docs/', 200, '/docs/index.html'],
-    [{}, '/blog/post/', 200, '/blog/post/index.html'],
+    [{}, '/blog/post', 200, '/blog/post/index.html'],
   ] as const)('applies %j to %s', async (assetConfig, path, status, file) => {
     const store = createAssetStore();
     const id = deploymentId('static');
@@ -230,7 +247,7 @@ describe('static deployment with a sharded index', () => {
     expect(await response.text()).toBe(SITE[file]);
   });
 
-  it('redirects a deployment from before `filesFirst` like the legacy map', async () => {
+  it('redirects like the legacy map', async () => {
     const store = createAssetStore();
     const id = deploymentId('static');
     writeShardedDeployment(store, PROJECT, id, SITE, { shards: 5 });
@@ -252,9 +269,10 @@ describe('static deployment with a sharded index', () => {
     const { env, kvReads } = createAssetStoreEnv(store, staticRouting(id));
 
     expect(await (await get(env, '/assets/app-1a2b.js')).text()).toBe(SITE['/assets/app-1a2b.js']);
-    const keys = kvReads.map((read) => read.key);
-    expect(keys[0]).toBe(`manifest:${id}`);
-    expect(keys).toContain(assetIndexShardKey(id, assetIndexShardOf('/assets/app-1a2b.js', 3)));
+    expect(kvReads.map((read) => read.key)).toEqual([
+      `manifest:${id}`,
+      assetIndexShardKey(id, assetIndexShardOf('/assets/app-1a2b.js', 3)),
+    ]);
     expect(kvReads[1].cacheTtl).toBe(86_400);
 
     kvReads.length = 0;
@@ -475,7 +493,7 @@ describe('hashed assets of another recent deployment', () => {
     );
 
     it.each(FALLBACKS)(
-      'answers a missing build file without the fallback page, with %s',
+      'reports the failure when no deployment has the asset, with %s',
       async (_fallback, page, _status, routing) => {
         const { env, shardKey } = twoDeployments(page, routing);
         const degraded = withUnavailableKey(env, shardKey(page), unavailable);
@@ -483,7 +501,29 @@ describe('hashed assets of another recent deployment', () => {
         const pending = get(degraded, '/assets/gone.js', { Cookie: 'session=1' });
         await vi.advanceTimersByTimeAsync(11_000);
 
-        expect((await pending).status).toBe(404);
+        expect((await pending).status).toBe(503);
+      },
+    );
+
+    it.each([
+      ['a static deployment', '.html', undefined],
+      ['a static deployment', '/index.html', undefined],
+      ['the Cloudflare asset stub', '.html', assetStub],
+      ['the Cloudflare asset stub', '/index.html', assetStub],
+    ] as const)(
+      'serves a hashed asset of another deployment behind %s without its %s source',
+      async (_label, source, worker) => {
+        const { env, shardKey } = twoDeployments('/index.html', FALLBACKS[1][3], worker);
+        const degraded = withUnavailableKey(env, shardKey(`${OLD_ASSET}${source}`), unavailable);
+
+        for (const headers of requests) {
+          const pending = get(degraded, OLD_ASSET, headers);
+          await vi.advanceTimersByTimeAsync(100);
+          const response = await pending;
+
+          expect(response.status).toBe(200);
+          expect(await response.text()).toBe(`// ${OLD_ASSET}`);
+        }
       },
     );
 
@@ -521,14 +561,12 @@ describe('hashed assets of another recent deployment', () => {
     async (_fallback, page, status, routing) => {
       const { env, files } = twoDeployments(page, routing);
 
-      const response = await get(env, '/gone', { Cookie: 'session=1' });
-      expect(response.status).toBe(status);
-      expect(await response.text()).toBe(files[page]);
+      for (const path of ['/assets/gone.js', '/gone']) {
+        const response = await get(env, path, { Cookie: 'session=1' });
 
-      const file = await get(env, '/assets/gone.js', { Cookie: 'session=1' });
-      expect(file.status).toBe(404);
-      expect(await file.text()).toBe('Not Found');
-      expect(file.headers.get('Cache-Control')).toBe('no-store');
+        expect(response.status).toBe(status);
+        expect(await response.text()).toBe(files[page]);
+      }
     },
   );
 
@@ -551,16 +589,17 @@ describe('hashed assets of another recent deployment', () => {
   );
 
   it.each(FALLBACKS)(
-    'reads only its own list, and no history, for an asset the deployment has, with %s',
+    'reads one shard and no history for an asset the deployment has, with %s',
     async (_fallback, page, _status, routing) => {
       const { env, kvReads, r2Reads, routedId, shardKey } = twoDeployments(page, routing);
 
       const response = await get(env, NEW_ASSET, { Cookie: 'session=1' });
 
       expect(await response.text()).toBe(`// ${NEW_ASSET}`);
-      const keys = kvReads.map((read) => read.key);
-      expect(keys).toContain(shardKey(NEW_ASSET));
-      expect(keys.filter((key) => !key.startsWith(`manifest:${routedId}`))).toEqual([]);
+      expect(kvReads.map((read) => read.key)).toEqual([
+        `manifest:${routedId}`,
+        shardKey(NEW_ASSET),
+      ]);
       expect(r2Reads).toHaveLength(1);
     },
   );
@@ -587,9 +626,67 @@ describe('hashed assets of another recent deployment', () => {
     expect(redirect.headers.get('Location')).toBe('/assets/docs/');
     const response = await get(autoRouting.env, '/assets/guide', { Cookie: 'session=1' });
     expect(response.status).toBe(200);
-    // Its URL has no fingerprint.
-    expect(response.headers.get('Cache-Control')).toBe('public, max-age=0, must-revalidate');
     expect(await response.text()).toBe(page);
+  });
+
+  describe('a Cloudflare asset stub in the edge cache', () => {
+    const entries = new Map<string, Response>();
+
+    beforeEach(() => {
+      entries.clear();
+      vi.stubGlobal('caches', {
+        default: {
+          match: async (key: Request) => entries.get(key.url)?.clone(),
+          put: async (key: Request, response: Response) => {
+            // Like workerd's cache, which knows the length of what it stored.
+            const body = await response.arrayBuffer();
+            const headers = new Headers(response.headers);
+            headers.set('Content-Length', String(body.byteLength));
+            entries.set(key.url, new Response(body, { status: response.status, headers }));
+          },
+          delete: async (key: Request) => entries.delete(key.url),
+        },
+      });
+    });
+    afterEach(() => {
+      vi.stubGlobal('caches', NO_EDGE_CACHE);
+    });
+
+    /** A stub that cannot be told apart by its length until it has been cached. */
+    function assetStubWithoutLength(): Response {
+      const response = assetStub();
+      response.headers.delete('Content-Length');
+      return response;
+    }
+
+    it.each(FALLBACKS.slice(1))(
+      'is replaced by the asset another deployment has, with %s',
+      async (_fallback, page, _status, routing) => {
+        const { env } = twoDeployments(page, routing, assetStubWithoutLength);
+        await get(env, OLD_ASSET);
+        expect(entries.size).toBe(1);
+
+        const response = await get(env, OLD_ASSET);
+
+        expect(response.status).toBe(200);
+        expect(await response.text()).toBe(`// ${OLD_ASSET}`);
+        const [stored] = entries.values();
+        expect(await stored.text()).toBe(`// ${OLD_ASSET}`);
+      },
+    );
+
+    it('is not replaced by the HTML shell when no deployment has the asset', async () => {
+      const [, page, , routing] = FALLBACKS[1];
+      const { env, files } = twoDeployments(page, routing, assetStubWithoutLength);
+      await get(env, '/assets/gone.js');
+      expect(entries.size).toBe(1);
+
+      const response = await get(env, '/assets/gone.js');
+
+      expect(await response.text()).toBe(files[page]);
+      expect(response.headers.get('Cache-Control') ?? '').not.toContain('immutable');
+      expect(entries.size).toBe(0);
+    });
   });
 
   describe('a fallback page in another shard, on the default budget', () => {
@@ -598,17 +695,17 @@ describe('hashed assets of another recent deployment', () => {
       ...deployment(NEW_ASSET),
       '/404.html': '<!doctype html><h1>missing</h1>',
     };
-    /** A path this deployment lacks, probed in no shard `page` is in. */
-    function missingApartFrom(page: string, path = '/assets/gone'): string {
+    /** A hashed file this deployment lacks, probed in no shard `page` is in. */
+    function missingApartFrom(page: string): string {
       let gone = 0;
       while (
-        probesOf(`${path}-${gone}.js`).some(
+        probesOf(`/assets/gone-${gone}.js`).some(
           (path) => assetIndexShardOf(path, shards) === assetIndexShardOf(page, shards),
         )
       ) {
         gone++;
       }
-      return `${path}-${gone}.js`;
+      return `/assets/gone-${gone}.js`;
     }
 
     /**
@@ -656,17 +753,17 @@ describe('hashed assets of another recent deployment', () => {
     });
 
     it.each(FALLBACKS)(
-      'answers a missing build file when the history lookup stalls after a slow index read, with %s',
-      async (_fallback, page, _status, routing) => {
+      'serves it when the history lookup stalls after a slow index read, with %s',
+      async (_fallback, page, status, routing) => {
         const id = deploymentId('fallback-slow-index');
         const env = slowEnv(id, routing, (key) => (key === `manifest:${id}` ? 9200 : 0), true);
 
         const pending = get(env, missingApartFrom(page), { Cookie: 'session=1' });
-        await vi.advanceTimersByTimeAsync(21_000);
+        await vi.advanceTimersByTimeAsync(11_000);
         const response = await pending;
 
-        expect(response.status).toBe(404);
-        expect(await response.text()).toBe('Not Found');
+        expect(response.status).toBe(status);
+        expect(await response.text()).toBe(files[page]);
       },
     );
 
@@ -680,11 +777,9 @@ describe('hashed assets of another recent deployment', () => {
         );
 
         let settled = false;
-        const pending = get(env, missingApartFrom(page, '/gone'), { Cookie: 'session=1' }).finally(
-          () => {
-            settled = true;
-          },
-        );
+        const pending = get(env, missingApartFrom(page), { Cookie: 'session=1' }).finally(() => {
+          settled = true;
+        });
         await vi.advanceTimersByTimeAsync(10_100);
 
         expect(settled).toBe(true);

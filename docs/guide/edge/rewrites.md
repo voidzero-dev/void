@@ -94,7 +94,11 @@ export default defineConfig({
 
 Use a fallback for a client-side router or a default-locale catch-all. An intentional `404` from a Void route remains a `404`. For third-party frameworks, fallbacks can also replace the framework's `404` response.
 
-SPAs fall back to `/index.html` after any custom fallback rules.
+The visitor gets the response that a request for the destination would get, including its middleware and [header rules](./headers.md).
+
+An SPA sends its `index.html` when no fallback matches.
+
+A missing file in the build's own folder, such as `/assets/old.js`, is a `404` even if a fallback matches it. A browser would otherwise get a page in place of a script.
 
 ## `_redirects` file
 

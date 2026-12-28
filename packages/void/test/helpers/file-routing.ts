@@ -22,6 +22,11 @@ export default defineMiddleware(async (c, next) => {
   if (c.req.header('X-Refuse')) c.res = c.text('refused', 403);
 });
 `,
+  'middleware/02.tag.ts': `import { etag } from 'hono/etag';
+export const paths = ['/tagged/**'];
+export default etag();
+`,
+  'public/tagged/a.txt': 'file tagged',
   'pages/index.tsx': page('home'),
   'pages/[...slug].tsx': page('any'),
   'pages/[...slug].server.ts': `export const action = (c) => c.text('action');\n`,
@@ -35,6 +40,10 @@ export const GET = defineHandler((c) => c.text('route ' + c.req.param('name')));
   'public/terms.html': 'file terms',
   'public/help/index.html': 'file help',
   'public/files/a.txt': 'file a',
+  // A page beside a file that has its URL, and another file with the same bytes as the page.
+  'public/guide': 'file alone',
+  'public/guide.html': 'file guide page',
+  'public/copy.txt': 'file guide page',
   'public/a b.txt': 'file space',
   'public/@scope/pkg.txt': 'file scope',
   'public/account/welcome.txt': 'file welcome',
@@ -68,6 +77,10 @@ export type FileRoutingCase = {
   /** Only in a build. In dev the browser always asks again. */
   cache?: string | null;
   rule?: string | null;
+  /** Whether the answer names its version. */
+  tag?: boolean;
+  /** Not in dev, where Vite answers for `index.html` and ignores `If-Range`. */
+  isBuilt?: true;
 };
 
 export const signedIn = { headers: { 'X-Signed-In': '1' } };
@@ -94,6 +107,38 @@ const cases: Array<FileRoutingCase> = [
   { path: '/terms/', status: 307, location: '/terms' },
   { path: '/help/', status: 200, body: 'file help' },
   { path: '/help', status: 307, location: '/help/' },
+  { path: '/guide', status: 200, body: 'file alone', rule: 'alone' },
+  {
+    path: '/guide.html',
+    status: 200,
+    body: 'file guide page',
+    type: 'text/html; charset=utf-8',
+    rule: 'page',
+  },
+  {
+    path: '/guide.html',
+    init: { headers: { Range: 'bytes=5-14' } },
+    status: 0,
+    body: 'guide page',
+  },
+  // The browser has part of another version.
+  {
+    path: '/robots.txt',
+    init: { headers: { Range: 'bytes=0-3', 'If-Range': '"earlier"' } },
+    status: 200,
+    body: 'file robots',
+    isBuilt: true,
+  },
+  // Middleware can say that the browser has the file. Its headers are still right then.
+  { path: '/tagged/a.txt', status: 200, body: 'file tagged', tag: true, cache: REVALIDATE },
+  {
+    path: '/tagged/a.txt',
+    init: { headers: { 'If-None-Match': '*' } },
+    status: 304,
+    tag: true,
+    cache: REVALIDATE,
+  },
+  { path: '/copy.txt', status: 200, body: 'file guide page', rule: null },
   { path: '/a%20b.txt', status: 200, body: 'file space' },
   { path: '/%40scope/pkg.txt', status: 200, body: 'file scope' },
   { path: '/%40scope/pkg.txt', status: 200, rule: 'scope' },
@@ -343,6 +388,11 @@ export const asked = (destination: string): { headers: Record<string, string> } 
   headers: { 'Sec-Fetch-Dest': destination },
 });
 
+/** What a browser sends for a URL that someone opens. */
+const navigation = {
+  headers: { ...asked('document').headers, Accept: 'text/html,application/xhtml+xml,*/*;q=0.8' },
+};
+
 const checkedFiles: Array<FileRoutingCase> = [
   ...['direct', 'exported', 'imported', 'wrapped', 'namespace', 'account'].flatMap((folder) => [
     { path: `/${folder}/a.txt`, status: 401, body: 'sign in to a.txt' },
@@ -436,6 +486,13 @@ export const GET = defineHandler((c) => c.text('route hello'));
   'routes/item/[id].ts': `import { defineHandler } from 'void';
 export const GET = defineHandler((c) => c.text('no item', 404));
 `,
+  'routes/value/[id].ts': `import { defineHandler } from 'void';
+export const GET = defineHandler((c) => {
+  c.status(404);
+  c.header('X-Rule', 'route');
+  return { missing: 'no value' };
+});
+`,
   'vite.config.ts': `import { voidPlugin } from 'void';
 export default { plugins: [voidPlugin()] };
 `,
@@ -446,24 +503,35 @@ const missing = (body: string, status: number): Array<FileRoutingCase> => [
   { path: '/settings', init: asked('document'), status, body, cache: 'no-store' },
   // Link previews and curl don't say what they need.
   { path: '/settings', status, body },
+  // A header that only a platform may set. The server deletes it.
+  {
+    path: '/settings',
+    init: { headers: { 'Sec-Fetch-Dest': 'document', 'Void-Access-Email': 'ada@app.test' } },
+    status,
+    body,
+  },
   { path: '/settings', init: { headers: { Accept: 'application/json' } }, status, body },
   { path: '/settings', init: asked('iframe'), status, body },
   { path: '/settings', init: { method: 'HEAD' }, status },
   { path: '/u/john.doe', status, body },
   { path: '/old-script.js', status, body, cache: 'no-store' },
 ];
-const itemRequests: Array<Pick<FileRoutingCase, 'path' | 'init'>> = [
-  { path: '/item/1.js' },
-  { path: '/item/1' },
-  { path: '/item/1', init: { headers: { Accept: '*/*' } } },
-  { path: '/item/1', init: asked('empty') },
-  {
-    path: '/item/1',
-    init: { headers: { 'Sec-Fetch-Dest': 'document', Accept: 'text/html,*/*;q=0.8' } },
-  },
-];
-/** A route that answers 404 itself keeps that answer. */
-const ownNotFound = itemRequests.map((request) => ({ ...request, status: 404, body: 'no item' }));
+/** A route that answers 404 itself keeps that answer: a response, or a value after `c.status(404)`. */
+const ownNotFound = [
+  { route: '/item', body: 'no item' },
+  { route: '/value', body: '{"missing":"no value"}', rule: 'route' },
+].flatMap(({ route, ...answer }): Array<FileRoutingCase> =>
+  [
+    { path: '/1.js' },
+    { path: '/1' },
+    { path: '/1', init: { headers: { Accept: '*/*' } } },
+    { path: '/1', init: asked('empty') },
+    {
+      path: '/1',
+      init: { headers: { 'Sec-Fetch-Dest': 'document', Accept: 'text/html,*/*;q=0.8' } },
+    },
+  ].map(({ path, init }) => ({ path: route + path, init, status: 404, ...answer })),
+);
 
 /** Who gets a plain 404 instead. */
 const refused: Array<FileRoutingCase> = [
@@ -509,6 +577,8 @@ export const mixed: FileRoutingTable = {
         '/ruled.:extension': ['X-Rule: named'],
         '/ruled.txt': ['Cache-Control: public, max-age=60'],
         '/terms': ['X-Rule: page'],
+        '/guide': ['X-Rule: alone'],
+        '/guide.html': ['X-Rule: page'],
         '/long.txt': [`X-Rule: ${LONG_HEADER}`],
         '/help': ['X-Rule: moved'],
         '/@scope/*': ['X-Rule: scope'],
@@ -671,6 +741,401 @@ export const notFoundPage: FileRoutingTable = {
   ],
 };
 
+const signIn = { status: 401, body: 'sign in' };
+
+const fallbackFiles = {
+  'shop.html': 'file shop',
+  'guide.html': 'file guide',
+  'files/demo.js': '// file demo',
+  'members/list.txt': 'file members',
+};
+/** The same fallbacks in each kind of app. A destination gets what it would get as a request. */
+const withFallbacks = (
+  kind: Readonly<{
+    files: Record<string, string>;
+    client?: Record<string, string>;
+    routing?: Record<string, unknown>;
+    output?: 'static';
+    fallbacks?: Record<string, string>;
+    /** What a missing path gets. The rule for every path is the only one that a cache may keep. */
+    missing: Readonly<Pick<FileRoutingCase, 'body' | 'status' | 'cache' | 'rule'>>;
+    /** Whether a rule for every path sends a file, whoever asks. */
+    answersAll?: boolean;
+    cases?: ReadonlyArray<FileRoutingCase>;
+  }>,
+): FileRoutingTable => {
+  const notFound = {
+    cache: 'no-store',
+    rule: null,
+    ...kind.missing,
+    ...(kind.answersAll && { isBuilt: true as const }),
+  };
+  const gone = { ...notFound, cache: 'no-store', rule: 'nowhere' };
+  const refusal = kind.answersAll ? notFound : { status: 404, lacks: '<', cache: 'no-store' };
+  return {
+    app: {
+      files: {
+        ...kind.files,
+        ...Object.fromEntries(
+          Object.entries({ ...fallbackFiles, ...kind.client }).map(([name, content]) => [
+            name === 'index.html' ? name : `public/${name}`,
+            content,
+          ]),
+        ),
+      },
+      nodeClient: { ...fallbackFiles, ...kind.client },
+      output: kind.output,
+      routing: {
+        ...kind.routing,
+        headers: {
+          '/': ['X-Rule: home'],
+          '/shop': ['X-Rule: shop'],
+          '/shop/*': ['X-Rule: request'],
+          '/nowhere': ['X-Rule: nowhere', 'Cache-Control: public, max-age=60'],
+          '/none.js': ['Cache-Control: public, max-age=31536000, immutable'],
+        },
+        fallbacks: {
+          '/shop/*': '/shop.html',
+          '/latest.js': '/files/demo.js',
+          '/docs/*': '/guide',
+          '/picked/*': '/:splat',
+          '/gone/*': '/nowhere',
+          '/loop/*': '/shop/none',
+          '/robots.txt': '/files/demo.js',
+          '/assets/old.js': '/files/demo.js',
+          '/value/*': '/files/demo.js',
+          ...kind.fallbacks,
+        },
+      },
+    },
+    cases: [
+      // An HTML file that a rule names, at any URL below it.
+      { path: '/shop/none', init: asked('document'), status: 200, body: 'file shop', rule: 'shop' },
+      { path: '/shop/none', status: 200, body: 'file shop', cache: REVALIDATE },
+      { path: '/shop/none', init: asked('empty'), status: 200, body: 'file shop' },
+      { path: '/shop/none.js', init: asked('script'), status: 200, body: 'file shop' },
+      { path: '/shop/none', init: { method: 'HEAD' }, status: 200, rule: 'shop' },
+      // A page answers a `POST` to any path with 404.
+      {
+        path: '/shop/none',
+        init: { method: 'POST' },
+        status: kind.files['pages/index.tsx'] ? 404 : 405,
+      },
+      // Another file, and the URL of an HTML file.
+      { path: '/latest.js', status: 200, body: 'file demo', cache: REVALIDATE },
+      { path: '/latest.js', init: asked('script'), status: 200, body: 'file demo' },
+      { path: '/docs/none', status: 200, body: 'file guide' },
+      { path: '/picked/guide', status: 200, body: 'file guide' },
+      { path: '/picked/guide.html?a=1', status: 307, location: '/guide?a=1' },
+      // A script of an older version stays missing. An app without scripts has no folder for them.
+      ...(kind.files === api ? [] : [{ path: '/assets/old.js', status: 404, cache: 'no-store' }]),
+      // Paths that no rule has, and destinations that don't exist. A fallback has no fallback.
+      ...['/deep/link', '/none.js'].map((path) => ({ path, ...notFound })),
+      { path: '/deep/link', init: asked('document'), ...notFound },
+      ...['/deep/link', '/none.js'].map((path) => ({ path, init: asked('script'), ...refusal })),
+      { path: '/api/none', init: asked('document'), ...refusal },
+      { path: '/gone/a', init: asked('document'), ...gone },
+      { path: '/gone/a', init: asked('script'), status: 404, lacks: '<', cache: 'no-store' },
+      { path: '/loop/a', init: asked('document'), ...gone, rule: 'request', lacks: 'file shop' },
+      ...(kind.cases ?? []),
+    ],
+  };
+};
+/** The answer of a route is no miss, so the rule for its path doesn't apply. */
+const returnedNotFound = ['empty', 'document', 'script'].map((kind) => ({
+  path: '/value/1',
+  init: asked(kind),
+  status: 404,
+  body: 'no value',
+}));
+const apiRoute = {
+  'routes/value/[id].ts': api['routes/value/[id].ts'],
+  'routes/api/hello.ts': `${api['routes/api/hello.ts']}export const POST = defineHandler((c) => c.text('posted hello'));
+`,
+};
+const shell = { body: 'shell', status: 200 };
+const closest = { body: 'closest root', status: 404 };
+const shellClient = { 'index.html': singlePage.app.files['index.html'] };
+const shellSource = { 'src/m.js': shellFiles['src/m.js'], 'vite.config.ts': api['vite.config.ts'] };
+const shellHome: FileRoutingCase = { path: '/', status: 200, body: 'shell', rule: 'home' };
+/** `fallbacks` in each kind of app that a platform handles in its own way. */
+export const fallbacks: ReadonlyArray<readonly [string, FileRoutingTable]> = [
+  [
+    'a single-page app without routes',
+    withFallbacks({
+      files: shellSource,
+      client: shellClient,
+      output: 'static',
+      missing: shell,
+      cases: [shellHome],
+    }),
+  ],
+  [
+    'a single-page app with an API',
+    withFallbacks({
+      files: { ...shellSource, ...apiRoute },
+      client: shellClient,
+      fallbacks: { '/old-api/*': '/api/:splat', '/api/old/*': '/api/:splat' },
+      missing: shell,
+      cases: [
+        shellHome,
+        ...returnedNotFound,
+        { path: '/old-api/hello', status: 200, body: 'route hello' },
+        // Whoever opened this URL in a browser asked for a page.
+        { path: '/old-api/none', init: navigation, ...shell },
+        { path: '/old-api/none', init: asked('empty'), status: 404, lacks: '<' },
+        // A rule applies to every method, and below `/api` too.
+        { path: '/old-api/hello', init: { method: 'POST' }, status: 200, body: 'posted hello' },
+        { path: '/api/old/hello', status: 200, body: 'route hello' },
+        { path: '/api/old/hello', init: asked('empty'), status: 200, body: 'route hello' },
+      ],
+    }),
+  ],
+  [
+    'a single-page app with middleware',
+    withFallbacks({
+      files: {
+        ...shellSource,
+        ...apiRoute,
+        'middleware/01.guard.ts': `import { defineMiddleware } from 'void';
+export const paths = ['/members/**', '/plans'];
+export default defineMiddleware(async (c, next) => {
+  if (!c.req.header('X-Signed-In')) return c.text('sign in', 401);
+  await next();
+});
+`,
+      },
+      client: { ...shellClient, 'plans.html': 'file plans' },
+      fallbacks: {
+        '/team/*': '/members/list.txt',
+        '/prices/*': '/plans',
+        '/members/old/*': '/files/demo.js',
+      },
+      missing: shell,
+      cases: [
+        shellHome,
+        ...returnedNotFound,
+        // Middleware at the asked path and at the destination decides.
+        ...['/team/a', '/prices/a', '/members/old/a'].map((path) => ({ path, ...signIn })),
+        { path: '/team/a', init: signedIn, status: 200, body: 'file members' },
+        { path: '/prices/a', init: signedIn, status: 200, body: 'file plans' },
+        { path: '/members/old/a', init: signedIn, status: 200, body: 'file demo' },
+      ],
+    }),
+  ],
+  [
+    'a single-page app with middleware on every path',
+    withFallbacks({
+      files: {
+        ...shellSource,
+        ...apiRoute,
+        'middleware/01.log.ts': `import { defineMiddleware } from 'void';
+export default defineMiddleware(async (c, next) => { await next(); c.header('X-Log', '1'); });
+`,
+      },
+      client: shellClient,
+      missing: shell,
+      cases: [shellHome, ...returnedNotFound],
+    }),
+  ],
+  [
+    'a single-page app with its own rule for every path',
+    withFallbacks({
+      files: { ...shellSource, ...apiRoute },
+      client: shellClient,
+      fallbacks: { '/*': '/index.html' },
+      missing: { ...shell, cache: REVALIDATE, rule: 'home' },
+      answersAll: true,
+      cases: returnedNotFound,
+    }),
+  ],
+  [
+    'a static site with a 404 page',
+    withFallbacks({
+      files: shellSource,
+      client: { ...shellClient, '404.html': 'closest root' },
+      output: 'static',
+      routing: { notFound: '404-page' },
+      missing: closest,
+    }),
+  ],
+  [
+    'an API with a 404 page',
+    withFallbacks({
+      files: api,
+      client: { '404.html': 'closest root' },
+      routing: { notFound: '404-page' },
+      missing: closest,
+      cases: returnedNotFound,
+    }),
+  ],
+  [
+    'an app with pages',
+    withFallbacks({
+      files: {
+        'pages/index.tsx': page('home'),
+        'pages/_not-found.tsx': page('missing'),
+        'pages/news/[id].tsx': page('news'),
+        'routes/value/[id].ts': api['routes/value/[id].ts'],
+      },
+      fallbacks: { '/old-news/*': '/news/:splat' },
+      missing: { body: 'page missing', status: 404 },
+      cases: [...returnedNotFound, { path: '/old-news/1', status: 200, body: 'page news' }],
+    }),
+  ],
+];
+
+const parts = ['kept', 'short', 'shared', 'plain'];
+const lazyParts = parts.map((part) => `import('./${part}.js');\n`).join('');
+const partFiles = Object.fromEntries(
+  parts.map((part) => [`src/${part}.js`, `console.log('${part}');`]),
+);
+const stableRouting = {
+  headers: {
+    '/assets/kept-*': ['Cache-Control: public, max-age=31536000, immutable'],
+    '/assets/short-*': ['Cache-Control: public, max-age=60'],
+    // For caches between the app and its visitors, beside the policy that Void picks.
+    '/assets/shared-*': ['CDN-Cache-Control: public, max-age=60'],
+    '/latest/*': ['X-Rule: request'],
+  },
+  rewrites: { '/latest/*': '/assets/:splat', '/newest': '/shop.html' },
+  fallbacks: { '/current/*': '/assets/:splat', '/old-shop': '/shop.html' },
+};
+/** Rules from URLs that stay the same to files whose names change, in each kind of app. */
+export const stableNames: ReadonlyArray<readonly [string, FileRoutingApp]> = [
+  [
+    'a single-page app without routes',
+    {
+      files: {
+        ...shellFiles,
+        ...partFiles,
+        'src/m.js': lazyParts,
+        'public/shop.html': 'file shop',
+      },
+      output: 'static',
+      routing: stableRouting,
+    },
+  ],
+  [
+    'a single-page app with an API',
+    {
+      files: {
+        ...shellFiles,
+        ...partFiles,
+        ...apiRoute,
+        'src/m.js': lazyParts,
+        'public/shop.html': 'file shop',
+      },
+      routing: stableRouting,
+    },
+  ],
+  [
+    'an app with pages',
+    {
+      files: {
+        ...partFiles,
+        'pages/index.tsx': `globalThis.__parts = import.meta.glob('../src/*.js');\n${page('home')}`,
+        'public/shop.html': 'file shop',
+      },
+      routing: stableRouting,
+    },
+  ],
+  [
+    'an app with middleware on every path',
+    {
+      files: {
+        ...partFiles,
+        'middleware/01.log.ts': 'export default (c, next) => next();\n',
+        'pages/index.tsx': `globalThis.__parts = import.meta.glob('../src/*.js');\n${page('home')}`,
+        'public/shop.html': 'file shop',
+      },
+      routing: stableRouting,
+    },
+  ],
+];
+
+/** Only a file's own name has the fingerprint, so a rule's URL keeps it only if a header rule says so. */
+export async function checkStableNames(
+  scripts: ReadonlyArray<string>,
+  { ask, origin }: FileRoutingServer,
+): Promise<void> {
+  expect(scripts.map((script) => script.split('-')[0])).toEqual(expect.arrayContaining(parts));
+  const answers: Record<string, unknown> = {};
+  const wanted: typeof answers = {};
+  const year = 'public, max-age=31536000, immutable';
+  for (const script of scripts.filter((name) => name.endsWith('.js'))) {
+    const kind = script.split('-')[0];
+    const cache = { kept: year, short: 'public, max-age=60' }[kind];
+    for (const [folder, expected] of [
+      ['assets', cache ?? year],
+      ['latest', cache ?? REVALIDATE],
+      ['current', cache ?? REVALIDATE],
+    ]) {
+      const path = `/${folder}/${script}`;
+      const send = async (method: string, headers: Record<string, string>) => {
+        const response = await ask(path, {
+          method,
+          headers: { Origin: origin, ...headers },
+          redirect: 'manual',
+        });
+        await response.text();
+        return response;
+      };
+      const first = await send('GET', {});
+      const etag = first.headers.get('ETag') ?? '';
+      for (const [name, response] of [
+        ['GET', first],
+        ['HEAD', await send('HEAD', {})],
+        ['304', await send('GET', { 'If-None-Match': etag })],
+      ] as const) {
+        const { headers, status } = response;
+        answers[`${name} ${path}`] = [
+          status,
+          headers.get('Cache-Control'),
+          headers.get('CDN-Cache-Control'),
+        ];
+        const shared = kind === 'shared' ? 'public, max-age=60' : null;
+        wanted[`${name} ${path}`] = [name === '304' ? 304 : 200, expected, shared];
+      }
+    }
+  }
+  for (const path of ['/newest', '/old-shop']) {
+    const response = await ask(path, { headers: {}, redirect: 'manual' });
+    answers[path] = [await response.text(), response.headers.get('Cache-Control')];
+    wanted[path] = ['file shop', REVALIDATE];
+  }
+  expect(answers).toEqual(wanted);
+}
+
+/** Files whose response middleware reads, and whose headers rules change. */
+export const changed: FileRoutingApp = {
+  files: {
+    'middleware/01.read.ts': `import { defineMiddleware } from 'void';
+export const paths = ['/read/**'];
+export default defineMiddleware(async (c, next) => {
+  await next();
+  c.header('X-Length', String((await c.res.clone().text()).length));
+  c.header('X-Again', String((await c.res.clone().text()).length));
+  c.header('Set-Cookie', 'visit=1', { append: true });
+});
+`,
+    'pages/index.tsx': page('home'),
+    'public/read/a.txt': 'file read by middleware',
+    'public/a.txt': 'file read by middleware',
+    'public/assets/demo.js': `// ${'demo '.repeat(6000)}`,
+    'public/assets/varied.js': `// ${'varied '.repeat(6000)}`,
+  },
+  routing: {
+    headers: {
+      '/read/*': ['Set-Cookie: rule=1'],
+      '/a.txt': ['Set-Cookie: rule=1'],
+      '/assets/varied.js': ['Vary: Origin'],
+    },
+    rewrites: { '/latest.js': '/assets/demo.js' },
+    fallbacks: { '/any.js': '/assets/demo.js' },
+  },
+};
+
 const numbered = (folder: string, count: number): Record<string, string> =>
   Object.fromEntries(
     Array.from({ length: count }, (_, index) => [`public/${folder}/${index}.txt`, `file ${index}`]),
@@ -757,8 +1222,6 @@ export default defineMiddleware(async (c, next) => {
   ],
 };
 
-const signIn = { status: 401, body: 'sign in' };
-
 /** Rewrites to files, with and without middleware at the file's own URL. */
 export const rewritten: FileRoutingTable = {
   app: {
@@ -786,6 +1249,10 @@ export default defineMiddleware(async (c, next) => {
       headers: {
         '/fresh.txt': ['Cache-Control: no-store'],
         '/guard/fresh.txt': ['Cache-Control: no-store'],
+        '/page': ['X-Rule: page'],
+        '/docs/': ['X-Rule: folder'],
+        '/guard/page': ['X-Rule: page'],
+        '/guard/docs/': ['X-Rule: folder'],
       },
       rewrites: {
         '/to/*': '/:splat',
@@ -815,6 +1282,15 @@ export default defineMiddleware(async (c, next) => {
     { path: '/up', status: 200, body: 'file page.html' },
     { path: '/fresh', status: 200, body: 'file fresh.txt', cache: 'no-store' },
     { path: '/named-plans', status: 200, body: 'file plans' },
+    // An HTML file has the headers of the URL that it answers at.
+    ...[
+      ['html', 'page'],
+      ['up', 'page'],
+      ['folder', 'folder'],
+    ].flatMap(([name, rule]) => [
+      { path: `/${name}`, status: 200, rule },
+      { path: `/guard-${name}`, init: signedIn, status: 200, rule },
+    ]),
     ...[
       ['/guard-space', 'a b.txt'],
       ['/guard-accent', 'ü.txt'],
@@ -933,14 +1409,14 @@ export function checkFileRouting(
   mode: 'dev' | 'production',
 ): void {
   it.each(
-    table.map((entry) => ({
+    (mode === 'dev' ? table.filter((entry) => !entry.isBuilt) : table).map((entry) => ({
       ...entry,
       method: entry.init?.method ?? 'GET',
       request: JSON.stringify(entry.init?.headers ?? {}),
     })),
   )(
     '$method $path $request',
-    async ({ path, init, method: _method, request: _request, ...expected }) => {
+    async ({ path, init, method: _method, request: _request, isBuilt: _isBuilt, ...expected }) => {
       const { origin, ask } = findServer();
       const response = await ask(path, {
         redirect: 'manual',
@@ -965,6 +1441,9 @@ export function checkFileRouting(
       if (expected.type !== undefined) {
         // Vite writes no space before the charset.
         expect(response.headers.get('Content-Type')?.replace(/;\s*/, '; ')).toBe(expected.type);
+      }
+      if (expected.tag !== undefined) {
+        expect(response.headers.has('ETag')).toBe(expected.tag);
       }
       if (expected.rule !== undefined) {
         expect(response.headers.get('X-Rule')).toBe(expected.rule);

@@ -1260,62 +1260,73 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
     },
   );
 
-  it('dedupe short-circuit fires when manifest matches the live deploy', async () => {
-    const user = await createTestUser(env.db);
-    const project = await createTestProject(env.db, user.id, 'jm-dedupe');
-    mockCfApi();
+  it.each([
+    ['', 'jm-dedupe', undefined],
+    [' that sends files first', 'jm-dedupe-files', true],
+  ])(
+    'dedupe short-circuit fires for the live deploy%s, in any order',
+    async (_, slug, filesFirst) => {
+      const user = await createTestUser(env.db);
+      const project = await createTestProject(env.db, user.id, slug);
+      mockCfApi();
 
-    const indexBytes = new TextEncoder().encode('<h1>same</h1>');
-    const indexHash = HASH(0xc1_c1);
-    await stageUploadedAsset(env, project.id, indexHash, indexBytes);
-
-    const liveManifest = {
-      version: 3,
-      assetManifestVersion: 2,
-      type: 'spa',
-      bindings: {},
-      assetConfig: { not_found_handling: 'single-page-application' },
-    };
-    const deploy = () =>
-      app.fetch(
-        new Request(`http://localhost/projects/${project.id}/deploy`, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${user.jwt}`,
-            'Content-Type': 'application/json',
+      const files = await Promise.all(
+        Object.entries({ '/index.html': '<h1>same</h1>', '/app.js': 'app()', '/a.txt': 'a' }).map(
+          async ([path, text], position) => {
+            const bytes = new TextEncoder().encode(text);
+            const blake3 = HASH(0xc1_c1 + position);
+            await stageUploadedAsset(env, project.id, blake3, bytes);
+            return [
+              path,
+              { blake3, md5: MD5(0xc2_c1 + position), size: bytes.byteLength },
+            ] as const;
           },
-          body: JSON.stringify({
-            manifest: liveManifest,
-            assetManifest: {
-              '/index.html': {
-                blake3: indexHash,
-                md5: MD5(0xc1_c2),
-                size: indexBytes.byteLength,
-              },
-            },
-            source: null,
-            commit: null,
-            preflight: null,
-          }),
-        }),
-        env,
+        ),
       );
-    // A real first deploy, so the live row records an asset index like any deploy today.
-    const first = await readAllEvents(await deploy());
-    const liveId = (first.find((e) => isEvent(e, 'done')) as unknown as { deployment: string })
-      .deployment;
 
-    const res = await deploy();
-    expect(res.status).toBe(200);
-    const events = await readAllEvents(res);
-    // Dedupe short-circuit: only `start` + `done` for the live deployment.
-    expect(events.some((e) => isEvent(e, 'start'))).toBe(true);
-    const done = events.find((e) => isEvent(e, 'done')) as unknown as
-      | { deployment: string }
-      | undefined;
-    expect(done).toBeDefined();
-    expect(done!.deployment).toBe(liveId);
-  });
+      const liveManifest = {
+        version: 3,
+        assetManifestVersion: 2,
+        type: 'spa',
+        bindings: {},
+        assetConfig: { not_found_handling: 'single-page-application' },
+        filesFirst,
+      };
+      const deploy = (uploaded: typeof files) =>
+        app.fetch(
+          new Request(`http://localhost/projects/${project.id}/deploy`, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${user.jwt}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              manifest: liveManifest,
+              assetManifest: Object.fromEntries(uploaded),
+              source: null,
+              commit: null,
+              preflight: null,
+            }),
+          }),
+          env,
+        );
+      // A real first deploy, so the live row records an asset index like any deploy today.
+      const first = await readAllEvents(await deploy(files));
+      const liveId = (first.find((e) => isEvent(e, 'done')) as unknown as { deployment: string })
+        .deployment;
+
+      const res = await deploy([...files].reverse());
+      expect(res.status).toBe(200);
+      const events = await readAllEvents(res);
+      // Dedupe short-circuit: only `start` + `done` for the live deployment.
+      expect(events.some((e) => isEvent(e, 'start'))).toBe(true);
+      const done = events.find((e) => isEvent(e, 'done')) as unknown as
+        | { deployment: string }
+        | undefined;
+      expect(done).toBeDefined();
+      expect(done!.deployment).toBe(liveId);
+    },
+  );
 
   it('cancellation between asset-verify and routing-switch lands in canceled', async () => {
     const user = await createTestUser(env.db);

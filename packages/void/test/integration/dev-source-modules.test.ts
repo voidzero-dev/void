@@ -220,6 +220,50 @@ describe('app modules in dev', () => {
     }
   });
 
+  it('runs middleware for a public file beside source modules', async () => {
+    const root = await createApp();
+    const guard = "import { defineMiddleware } from 'void';\n";
+    await writeFile(
+      join(root, 'middleware', 'mark.ts'),
+      `${guard}export default defineMiddleware(async (c, next) => { await next(); c.header('X-Middleware', 'yes'); });\n`,
+    );
+    await mkdir(join(root, 'media'));
+    await writeFile(join(root, 'media', 'player.ts'), "export const player = 'player';\n");
+    await mkdir(join(root, 'routes', 'media'));
+    await writeFile(
+      join(root, 'routes', 'media', 'player.ts'),
+      "export const GET = () => 'route';\n",
+    );
+    const segment = join(root, 'public', 'media', 'hls', 'part.ts');
+    await mkdir(join(segment, '..'), { recursive: true });
+    await writeFile(segment, 'segment');
+    const server = await startDevServer(root);
+    const ask = async (path: string, method = 'GET') => {
+      try {
+        const response = await fetch(new URL(path, server.resolvedUrls!.local[0]), { method });
+        return [response.status, response.headers.get('X-Middleware')];
+      } catch {
+        return [0, null];
+      }
+    };
+    try {
+      expect(await ask('/media/hls/part.ts')).toEqual([200, 'yes']);
+      expect(await ask('/media/hls/part.ts', 'HEAD')).toEqual([200, 'yes']);
+      expect(await ask('/media/hls/part.ts', 'POST')).toEqual([405, 'yes']);
+      expect(await ask('/src/greeting.ts')).toEqual([200, null]);
+
+      // Modules skip middleware again once the last public file is gone, and not with a new one.
+      await rm(segment);
+      await expect.poll(() => ask('/media/player.ts'), { timeout: 30_000 }).toEqual([200, null]);
+      await writeFile(segment, 'segment');
+      await expect
+        .poll(() => ask('/media/hls/part.ts', 'POST'), { timeout: 30_000 })
+        .toEqual([405, 'yes']);
+    } finally {
+      await server.close();
+    }
+  });
+
   it.each(['/src/*', '*'])('applies a header rule for %s to modules', async (pattern) => {
     const root = await createApp();
     await mkdir(join(root, 'public'));

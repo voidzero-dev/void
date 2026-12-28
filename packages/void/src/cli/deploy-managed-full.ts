@@ -510,6 +510,7 @@ export async function runFullDeploy(
       headerRules,
       redirectRules,
       fallbackRules,
+      sendsFilesFirst,
       dialect,
       webSockets,
       durableObjects: analysis.durableObjects,

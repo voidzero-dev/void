@@ -26,6 +26,7 @@ import type {
 } from '@voidcloud/api/asset-index-records';
 import { readServingAssetManifest } from '@voidcloud/api/routing-records';
 import type { Env } from './env.ts';
+import { resolveStaticPath, safeDecodePathname } from './static.ts';
 import type { AssetConfig } from './static.ts';
 import { DispatchTimeoutError, withDelayedHedge } from './with-timeout.ts';
 import type { StaticAssetBudget } from './with-timeout.ts';
@@ -61,16 +62,28 @@ export type DeploymentAsset = Readonly<{
   policy?: AssetFilePolicy;
 }>;
 
-/** A file a request names, by its decoded path, or where its own spelling is. */
-export type DeployedFileMatch =
-  | Readonly<{ path: string; asset: DeploymentAsset }>
-  | Readonly<{ redirect: string }>;
+/** `resolveStaticPath`'s answer, with where the resolved file's bytes are. */
+export type ResolvedDeploymentAsset = Readonly<{
+  path: string;
+  asset: DeploymentAsset;
+  redirect?: string;
+  notFound?: boolean;
+  spa?: boolean;
+}>;
+
+/** A file a request names: its decoded path, and the URL path that it answers at. */
+export type DeployedFileOfPath = Readonly<{ path: string; asset: DeploymentAsset; url: string }>;
+
+/** What a request names, or where the file's own spelling is. */
+export type DeployedFileMatch = DeployedFileOfPath | Readonly<{ redirect: string }>;
 
 export interface DeploymentAssetIndex {
   /** What the index's reads share; the caller's read of the resolved file belongs to it too. */
   readonly budget: StaticAssetBudget;
   /** Whether the deploy stored its files' headers. Known once a file was looked up. */
   readonly storesPolicies: boolean;
+  /** For a deployment without `filesFirst`: resolve a request pathname as it was when it was made. */
+  resolve(pathname: string, config: AssetConfig): Promise<ResolvedDeploymentAsset | null>;
   /** The file for a request's path, found as Cloudflare Workers Assets does. */
   find(
     pathname: string,
@@ -229,8 +242,17 @@ class LegacyAssetIndex implements DeploymentAssetIndex {
   ): Promise<DeployedFileMatch | null> {
     const match = findDeployFile(this.#paths, pathname, htmlHandling);
     return match && 'name' in match
-      ? { path: match.name, asset: { hash: this.#manifest[match.name] } }
+      ? { path: match.name, asset: { hash: this.#manifest[match.name] }, url: pathname }
       : (match ?? null);
+  }
+
+  async resolve(pathname: string, config: AssetConfig): Promise<ResolvedDeploymentAsset | null> {
+    const resolved = resolveStaticPath(pathname, this.#manifest, config);
+    if (!resolved) {
+      return null;
+    }
+    const { hash, ...rest } = resolved;
+    return { ...rest, asset: { hash } };
   }
 
   async file(path: string): Promise<DeploymentAsset | undefined> {
@@ -282,7 +304,50 @@ class ShardedAssetIndex implements DeploymentAssetIndex {
           return match ?? null;
         }
         const asset = this.#asset(match.name);
-        return asset ? { path: match.name, asset } : null;
+        return asset ? { path: match.name, asset, url: pathname } : null;
+      }
+      await this.#load([...needed]);
+    }
+  }
+
+  /**
+   * Run `resolveStaticPath` over a view of the loaded shards. A path whose
+   * shard is not loaded reads as absent and marks that shard as needed; when
+   * any was needed, load them and run again. `resolveStaticPath` asks for a
+   * fixed sequence of paths and stops at the first present one, so the second
+   * run needs nothing new, and the answer is the one the whole map would give.
+   */
+  async resolve(pathname: string, config: AssetConfig): Promise<ResolvedDeploymentAsset | null> {
+    // Most requests name a file exactly: read its shard alone before asking for the rest.
+    await this.#load([assetIndexShardOf(pathname, this.#shardCount)]);
+    const needed = new Set<number>();
+    const view = new Proxy<Record<string, string>>(
+      {},
+      {
+        get: (_target, path) => {
+          if (typeof path !== 'string') {
+            return undefined;
+          }
+          const index = assetIndexShardOf(path, this.#shardCount);
+          const shard = this.#shards.get(index);
+          if (!shard) {
+            needed.add(index);
+            return undefined;
+          }
+          return Object.hasOwn(shard.files, path) ? shard.files[path][3] : undefined;
+        },
+      },
+    );
+    for (;;) {
+      needed.clear();
+      const resolved = resolveStaticPath(pathname, view, config);
+      if (needed.size === 0) {
+        const asset = resolved && this.#asset(resolved.path);
+        if (!asset) {
+          return null;
+        }
+        const { hash: _hash, ...rest } = resolved;
+        return { ...rest, asset };
       }
       await this.#load([...needed]);
     }
@@ -390,4 +455,51 @@ function parseAssetIndexHeaderOrNull(raw: string): AssetIndexHeader | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * Resolve `pathname` against the routed deployment, and with `findRecent` (for
+ * a hashed asset) against other recent deployments: first the exact file here,
+ * then `findRecent`, and only then the HTML files the path could stand for:
+ * clean URLs, their redirects and the page `not_found_handling` serves. Those
+ * can be in shards of their own, and failing to read one must not hide the asset.
+ */
+export async function resolveDeploymentAsset(
+  assetIndex: DeploymentAssetIndex,
+  pathname: string,
+  config: AssetConfig,
+  findRecent?: () => Promise<Response | null>,
+): Promise<{ recent: Response } | { resolved: ResolvedDeploymentAsset | null }> {
+  if (findRecent) {
+    const listed = await findListedAsset(assetIndex, pathname);
+    if (listed) {
+      return { resolved: listed };
+    }
+    const recent = await assetIndex.budget.exclude(findRecent);
+    if (recent) {
+      return { recent };
+    }
+  }
+  return { resolved: await assetIndex.resolve(pathname, config) };
+}
+
+/** A file a request pathname names exactly. */
+export type ListedDeploymentAsset = Readonly<{ path: string; asset: DeploymentAsset }>;
+
+/**
+ * The file `pathname` names exactly. Index keys are decoded on-disk paths but
+ * request pathnames stay percent-encoded, so try the raw path, then the decoded
+ * one (a file named `oxc masthead.riv` requested as `oxc%20masthead.riv`).
+ */
+export async function findListedAsset(
+  assetIndex: DeploymentAssetIndex,
+  pathname: string,
+): Promise<ListedDeploymentAsset | null> {
+  const asset = await assetIndex.file(pathname);
+  if (asset) {
+    return { path: pathname, asset };
+  }
+  const decoded = safeDecodePathname(pathname);
+  const decodedAsset = decoded === pathname ? undefined : await assetIndex.file(decoded);
+  return decodedAsset ? { path: decoded, asset: decodedAsset } : null;
 }

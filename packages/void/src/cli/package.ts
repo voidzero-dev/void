@@ -72,17 +72,18 @@ type SpaFallbackChain = {
 };
 
 /**
- * Layer user `routing.fallbacks` over the SPA default. The platform SPA switch
- * is global, so a SPA with user fallbacks turns it off and appends a synthetic
- * `/* -> /index.html` rule after them (first match wins). An explicit
- * `routing.notFound` is resolved first, so overriding away from SPA also skips
- * the synthetic rule. `detectPreset` classes a plain Vite MPA as `spa`, so this
+ * Layer user `routing.fallbacks` over the SPA default. A platform with `filesFirst` applies them
+ * before it sends the SPA's shell. An older one never applies them beside its SPA switch, so there a
+ * SPA with user fallbacks turns the switch off and appends a synthetic `/* -> /index.html` rule after
+ * them (first match wins). An explicit `routing.notFound` is resolved first, so overriding away from
+ * SPA also skips the synthetic rule. `detectPreset` classes a plain Vite MPA as `spa`, so this
  * override is its only escape hatch.
  */
 export function resolveSpaFallbackChain(
   appType: 'spa' | 'static' | undefined,
   fallbackRules: Array<DevRedirectRule> | undefined,
   notFound?: NotFoundHandling,
+  sendsFilesFirst = false,
 ): SpaFallbackChain {
   const userRules = fallbackRules && fallbackRules.length > 0 ? fallbackRules : undefined;
 
@@ -97,11 +98,10 @@ export function resolveSpaFallbackChain(
     };
   }
 
-  if (!userRules) {
-    // No user fallbacks — keep the zero-overhead platform SPA switch.
+  if (!userRules || sendsFilesFirst) {
     return {
       assetConfig: { not_found_handling: 'single-page-application' },
-      fallbackRules: undefined,
+      fallbackRules: userRules,
     };
   }
 
@@ -530,6 +530,8 @@ export function buildVoidManifest(opts: {
   storage?: StorageConfig;
   redirectRules?: Array<DevRedirectRule>;
   fallbackRules?: Array<DevRedirectRule>;
+  /** Whether the platform has `filesFirst` in its `GET /capabilities`. */
+  sendsFilesFirst?: boolean;
   dialect?: 'sqlite' | 'postgresql' | 'mysql';
   webSockets?: Array<WebSocketRouteDefinition>;
   workflows?: ReadonlyArray<WorkflowDefinition>;
@@ -669,9 +671,18 @@ export function buildVoidManifest(opts: {
   let resolvedAssetConfig = assetConfig;
   let resolvedFallbackRules = fallbackRules;
   if (assetConfig?.not_found_handling === 'single-page-application') {
-    const chain = resolveSpaFallbackChain('spa', fallbackRules);
+    // A framework's app decides about missing paths itself, on every platform.
+    const sendsFilesFirst = opts.sendsFilesFirst && !framework;
+    const chain = resolveSpaFallbackChain('spa', fallbackRules, undefined, sendsFilesFirst);
     resolvedAssetConfig = { ...assetConfig, ...chain.assetConfig };
-    resolvedFallbackRules = chain.fallbackRules;
+    // A Void app redirects `/index.html` to `/`, and an older platform doesn't tell it that a rule
+    // named the file.
+    resolvedFallbackRules =
+      sendsFilesFirst || framework
+        ? chain.fallbackRules
+        : chain.fallbackRules?.map((rule) =>
+            rule.destination === '/index.html' ? { ...rule, destination: '/' } : rule,
+          );
   }
 
   if (resolvedAssetConfig) {
@@ -786,6 +797,8 @@ export function buildStaticManifest(opts: {
   subdomains?: boolean;
   redirectRules?: Array<DevRedirectRule>;
   fallbackRules?: Array<DevRedirectRule>;
+  /** Whether the platform has `filesFirst` in its `GET /capabilities`. */
+  sendsFilesFirst?: boolean;
   /** Explicit `routing.notFound` — overrides the appType-inferred handling. */
   notFound?: NotFoundHandling;
   /** Authored `cloudflare.assets.html_handling` from the root Wrangler config. */
@@ -804,6 +817,7 @@ export function buildStaticManifest(opts: {
     appType,
     fallbackRules,
     notFound,
+    opts.sendsFilesFirst,
   );
   const resolvedAssetConfig =
     html_handling === undefined ? assetConfig : { ...assetConfig, html_handling };

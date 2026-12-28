@@ -1,7 +1,7 @@
 import { readdirSync, statSync } from 'node:fs';
 import {
-  answeredPath,
   decodeFilePath,
+  deployFileUrls,
   findDeployFile,
   FINGERPRINTED_CACHE_CONTROL,
   matchSegmentPattern,
@@ -172,6 +172,15 @@ export function findPathConflict(
   ].join('\n\n');
 }
 
+const fileUrls = (
+  files: ReadonlyArray<Pick<AppFile, 'path'>>,
+  htmlHandling: AssetConfig['html_handling'],
+) =>
+  deployFileUrls(
+    files.map(({ path }) => path),
+    htmlHandling,
+  );
+
 /**
  * The files that a route or page with a parameter also matches, and whose own middleware has to run
  * before the file is sent. The build's fingerprinted files aren't among them.
@@ -181,8 +190,9 @@ function findRoutedFiles(
   owners: ReadonlyArray<FileOwner>,
   htmlHandling: AssetConfig['html_handling'],
 ): Array<string> {
+  const urlOf = fileUrls(files, htmlHandling);
   return files.flatMap(({ path, fingerprinted }) =>
-    !fingerprinted && findFileOwners(path, owners, htmlHandling).length > 0 ? [path] : [],
+    !fingerprinted && findFileOwners(path, owners, urlOf).length > 0 ? [path] : [],
   );
 }
 
@@ -192,8 +202,9 @@ export function findSocketFiles(
   webSockets: ReadonlyArray<Pick<FileOwner, 'pattern'>>,
   htmlHandling?: AssetConfig['html_handling'],
 ): Array<string> {
+  const urlOf = fileUrls(files, htmlHandling);
   return files.flatMap(({ path }) => {
-    const url = decodeFilePath(answeredPath(path, htmlHandling));
+    const url = decodeFilePath(urlOf(path));
     return webSockets.some(({ pattern }) => matchSegmentPattern(pattern, url)) ? [path] : [];
   });
 }
@@ -202,11 +213,11 @@ export function findSocketFiles(
 function findFileOwners(
   path: string,
   owners: ReadonlyArray<FileOwner>,
-  htmlHandling: AssetConfig['html_handling'],
+  urlOf: (path: string) => string,
 ): Array<FileOwner> {
   const answering = owners.filter(({ answersGet }) => answersGet);
   // At the file's own name, and where that redirects.
-  const spellings = [path, decodeFilePath(answeredPath(path, htmlHandling))];
+  const spellings = [path, decodeFilePath(urlOf(path))];
   return spellings.flatMap((spelling) => {
     // A page has a slash that the file lacks with `trailingSlash`, and a folder's file has one that
     // the page or route lacks.
@@ -231,8 +242,9 @@ export function findUncheckedFiles(
   htmlHandling?: AssetConfig['html_handling'],
 ): Array<string> {
   const found = new Map<string, Array<string>>();
+  const urlOf = fileUrls(files, htmlHandling);
   for (const { path, source, fingerprinted } of files) {
-    for (const owner of fingerprinted ? [] : findFileOwners(path, owners, htmlHandling)) {
+    for (const owner of fingerprinted ? [] : findFileOwners(path, owners, urlOf)) {
       const sources = found.get(owner.source) ?? [];
       if (owner.ownMiddleware === 'unknown' && !sources.includes(source)) {
         found.set(owner.source, [...sources, source]);

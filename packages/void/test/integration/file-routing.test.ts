@@ -15,13 +15,16 @@ import {
   apiSinglePage,
   checked,
   checkFileRouting,
+  checkStableNames,
   excluded,
+  fallbacks,
   madeUpFiles,
   manyChecked,
   manyRules,
   mixed,
   notFoundPage,
   buildFilePolicy,
+  changed,
   page,
   prerendered,
   REVALIDATE,
@@ -29,12 +32,14 @@ import {
   signedIn,
   singlePage,
   sockets,
+  stableNames,
   staticSinglePage,
   trailingSlash,
   withPages,
   writeFileRoutingApp,
 } from '../helpers/file-routing.ts';
 import type { FileRoutingApp, FileRoutingCase } from '../helpers/file-routing.ts';
+import { startStaticWorker } from '../helpers/static-worker.ts';
 
 /** Builds an app and starts it both ways: the built one, and the dev server. */
 function serveApp(target: 'cloudflare' | 'node', app: FileRoutingApp) {
@@ -395,6 +400,149 @@ describe.each(['cloudflare', 'node'] as const)('pages that the build renders on 
 describe.each(['cloudflare', 'node'] as const)('rewrites to files on %s', (target) => {
   const { servers } = serveApp(target, rewritten.app);
   checkCases(servers, rewritten.cases);
+});
+
+describe.each(['cloudflare', 'node'] as const)('fallbacks on %s', (target) => {
+  describe.each(fallbacks)('in %s', (_name, table) => {
+    const { servers } = serveApp(target, table.app);
+    checkCases(servers, table.cases);
+  });
+});
+
+// A Node.js build leaves the scripts of a single-page app to the app.
+describe.each([
+  ...stableNames.map(([kind, app]) => ['cloudflare', kind, app] as const),
+  ...stableNames.slice(2).map(([kind, app]) => ['node', kind, app] as const),
+])('stable URLs of fingerprinted files on %s in %s', (target, _kind, routed) => {
+  const app = serveApp(target, routed);
+
+  it('are checked on every visit, unless a header rule says otherwise', async () => {
+    const origin = app.servers.get('production')!;
+    const scripts = await readdir(join(app.root, 'dist/client/assets'));
+    await checkStableNames(scripts, {
+      origin,
+      ask: async (path, init) => fetch(origin + path, init),
+    });
+  });
+});
+
+/** An app without a server, on the Worker that a direct deploy uploads. */
+function serveStaticWorker(app: FileRoutingApp) {
+  let fixture: IsolatedPlayground;
+  let worker: Awaited<ReturnType<typeof startStaticWorker>>;
+
+  beforeAll(async () => {
+    fixture = await writeFileRoutingApp('cloudflare', app);
+    await execFileAsync('vp', ['build'], { cwd: fixture.root, stdio: 'pipe', timeout: 60_000 });
+    worker = await startStaticWorker(fixture.root, app);
+  }, 120_000);
+  afterAll(async () => {
+    await worker?.stop();
+    await fixture?.cleanup();
+  });
+  return () => worker;
+}
+
+describe('the Worker of a direct static deploy', () => {
+  describe.each([
+    ['a single-page app', staticSinglePage],
+    ['pages that the build renders', prerendered],
+    ...fallbacks
+      .filter(([, table]) => table.app.output === 'static')
+      .map(([kind, table]) => [`fallbacks in ${kind}`, table] as const),
+  ] as const)('%s', (_kind, table) => {
+    const worker = serveStaticWorker(table.app);
+    checkFileRouting(table.cases, worker, 'production');
+  });
+
+  it.each(stableNames.filter(([, app]) => app.output === 'static'))(
+    'checks stable URLs of fingerprinted files on every visit in %s',
+    async (_kind, app) => {
+      const fixture = await writeFileRoutingApp('cloudflare', app);
+      let worker: Awaited<ReturnType<typeof startStaticWorker>> | undefined;
+      try {
+        await execFileAsync('vp', ['build'], { cwd: fixture.root, stdio: 'pipe', timeout: 60_000 });
+        worker = await startStaticWorker(fixture.root, app);
+        await checkStableNames(await readdir(join(fixture.root, 'dist/client/assets')), worker);
+      } finally {
+        await worker?.stop();
+        await fixture.cleanup();
+      }
+    },
+    120_000,
+  );
+});
+
+describe.each(['cloudflare', 'node'] as const)('files that the app changes on %s', (target) => {
+  const { servers } = serveApp(target, changed);
+
+  it.each([
+    ['whole', {}],
+    ['a part', { Range: 'bytes=5-8' }],
+  ])('keeps the headers of a file that middleware reads: %s', async (_name, headers) => {
+    const [read, other] = await Promise.all(
+      ['/read/a.txt', '/a.txt'].map(async (path) =>
+        fetch(servers.get('production')! + path, { headers }),
+      ),
+    );
+    expect([read.status, await read.text()]).toEqual([other.status, await other.text()]);
+    expect(read.headers.get('X-Length')).toBe(read.headers.get('X-Again'));
+    expect(read.headers.get('ETag')).not.toBeNull();
+    // Cloudflare sends a part without it when no middleware runs.
+    expect(read.headers.get('Cache-Control')).toBe(REVALIDATE);
+    for (const name of ['Content-Range', 'Content-Type']) {
+      expect(read.headers.get(name), name).toBe(other.headers.get(name));
+    }
+  });
+
+  it.each(['production', 'dev'] as const)('adds the cookie of a rule once in %s', async (mode) => {
+    const read = await fetch(`${servers.get(mode)}/read/a.txt`);
+    await read.text();
+    expect(read.headers.getSetCookie().sort()).toEqual(['rule=1', 'visit=1']);
+    const other = await fetch(`${servers.get(mode)}/a.txt`);
+    await other.text();
+    expect(other.headers.getSetCookie()).toEqual(['rule=1']);
+  });
+
+  // Cloudflare compresses files itself.
+  it.runIf(target === 'node').each(['/assets/demo.js', '/latest.js', '/any.js'])(
+    'describes the compressed file of %s in HEAD as in GET',
+    async (path) => {
+      const [body, head] = await Promise.all(
+        ['GET', 'HEAD'].map(async (method) => {
+          const response = await fetch(servers.get('production')! + path, {
+            method,
+            headers: { 'Accept-Encoding': 'br' },
+          });
+          await response.text();
+          return ['Content-Encoding', 'Content-Length', 'Vary', 'ETag'].map((name) =>
+            response.headers.get(name),
+          );
+        }),
+      );
+      expect(body[0]).toBe('br');
+      expect(head).toEqual(body);
+    },
+  );
+
+  it.runIf(target === 'node').each(['br', 'identity'])(
+    'names Accept-Encoding beside the Vary of a rule for %s',
+    async (encoding) => {
+      const url = `${servers.get('production')}/assets/varied.js`;
+      const headers = { 'Accept-Encoding': encoding };
+      const file = await fetch(url, { headers });
+      await file.text();
+      const etag = file.headers.get('ETag')!;
+      const known = await fetch(url, { headers: { ...headers, 'If-None-Match': etag } });
+      expect([file.status, known.status]).toEqual([200, 304]);
+      for (const response of [file, known]) {
+        expect(response.headers.get('Vary')?.split(', ').sort()).toEqual([
+          'Accept-Encoding',
+          'Origin',
+        ]);
+      }
+    },
+  );
 });
 
 describe('files at the URL of a WebSocket route on cloudflare', () => {

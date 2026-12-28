@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync } from 'node:f
 import { join, resolve } from 'pathslash';
 import pc from 'picocolors';
 import type { BuildEnvironment, BuildEnvironmentOptions, Plugin, Rolldown } from 'vite';
+import { listPublicFiles } from './app-files.ts';
 import { analyzeApplicationSync, getNativeWorkerSourceFiles } from './application-analysis.ts';
 import type { ApplicationAnalysis } from './application-analysis.ts';
 import { applyBindingOverrides } from './application-features.ts';
@@ -33,7 +34,7 @@ import { syncAppNameTypes } from './codegen/app-name-types.ts';
 import { syncBindingTypes } from './codegen/binding-types.ts';
 import { syncTypeInProjectTsconfig } from './codegen/project-tsconfig.ts';
 import { getDatabaseCasing, readConfig, isNodeTarget, precompressesAssets } from './config.ts';
-import { resolveLocalD1Target, writeLocalD1PersistState } from './local-d1.ts';
+import { localDataMatcher, resolveLocalD1Target, writeLocalD1PersistState } from './local-d1.ts';
 import { voidLog, voidWarn } from './log.ts';
 import { pagesDevCssAssetsPlugin } from './pages/dev-css-assets.ts';
 import { pagesRenderImportsPlugin } from './pages/render-imports-plugin.ts';
@@ -629,9 +630,9 @@ function createProjectPlugins(root: string, options?: VoidPluginOptions): Array<
         assetRouting = resolveConfiguredAssetRoutingPolicy();
         applyAssetRoutingPolicy(assetRouting);
       }
-      // Exclude the .void cache directory from the file watcher so that
+      // Exclude the .void cache directory and the local data from the file watcher so that
       // miniflare SQLite writes don't trigger infinite HMR refreshes.
-      const ignored = ['**/.void/**'];
+      const ignored = ['**/.void/**', localDataMatcher(localD1.persistRoot)];
       if (command === 'serve') {
         const local = loadLocalEnv(root, { onWarn: (message) => voidWarn(message) });
         // Keep the dev Worker on the same values that env-schema validation
@@ -1256,6 +1257,10 @@ function createProjectPlugins(root: string, options?: VoidPluginOptions): Array<
       ...[...rules.redirectRules, ...(rules.fallbackRules ?? [])].map((rule) => rule.source),
       ...rules.headerRules.map((rule) => rule.pattern).filter(coversSourceModules),
       ...listMiddlewarePaths(paths),
+      // Middleware runs before a public file, such as a video segment that ends in `.ts`.
+      ...(assetRoutingPublicDir && existsSync(assetRoutingPublicDir)
+        ? listPublicFiles(assetRoutingPublicDir).filter(coversSourceModules)
+        : []),
       ...(authEnabled ? ['/api/auth/*'] : []),
     ];
     try {
@@ -1349,6 +1354,11 @@ function createProjectPlugins(root: string, options?: VoidPluginOptions): Array<
     durableObjectTombstones,
     appCalls: { apps: config.apps, callers: config.callers },
     onDevAssetRoutingPolicyChange: updateDevAssetRoutingPolicy,
+    get viteUrls() {
+      return config.routing?.subdomains && devSourceExclusions
+        ? [...DEV_ASSET_ROUTING_EXCLUSIONS, ...devSourceExclusions].map((rule) => rule.slice(1))
+        : undefined;
+    },
   });
   // Vite can create a separate plugin instance for each environment.
   const routesOf = (environment: BuildEnvironment | undefined) =>
