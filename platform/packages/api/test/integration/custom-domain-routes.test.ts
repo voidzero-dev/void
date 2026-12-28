@@ -686,6 +686,44 @@ describe('removing the route', () => {
   });
 });
 
+describe('a domain that an administrator assigned to a project', () => {
+  const assign = (project_id: string) =>
+    env.db.insert(domains).values({
+      id: 'dom_assigned',
+      project_id,
+      hostname: HOSTNAME,
+      cf_hostname_id: 'zone-of-the-domain',
+      status: 'active',
+      zone_setup: { step: 'https', error: null, activatedAt: null, oldSubdomainsServed: false },
+    });
+
+  it("gets no route in the platform's zone from the hourly job", async () => {
+    const { project } = await liveProject();
+    await assign(project.id);
+
+    await run('0 * * * *');
+
+    expect(routeCalls).toEqual({});
+    expect(routesOfDomain()).toEqual([]);
+  });
+
+  it("loses the route in the platform's zone that it had as a custom domain", async () => {
+    const { project, add, status, remove } = await liveProject();
+    const { body } = await add();
+    await status(body.id);
+    answerRoutes = (method) => (method === 'DELETE' ? cfError('Unavailable', 503) : undefined);
+    await remove(body.id);
+    answerRoutes = undefined;
+    expect(routesOfDomain()).toHaveLength(1);
+
+    await assign(project.id);
+    await makeJobsDue();
+    await run(FAST_CRON);
+
+    expect(routesOfDomain()).toEqual([]);
+  });
+});
+
 describe('a domain that is added again while its route is being deleted', () => {
   it('has a route after a slow `void domain delete`', async () => {
     const first = await liveProject();

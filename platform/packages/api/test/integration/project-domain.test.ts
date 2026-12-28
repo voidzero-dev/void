@@ -1352,6 +1352,20 @@ describe('a deleted project', () => {
     expect(fixture.zone.routes).toEqual([]);
   });
 
+  it("queues no route deletion in the platform's own zone", async () => {
+    const fixture = await platform({
+      zeroTrust: false,
+      bindings: { PLATFORM_ZONE: JSON.stringify({ name: 'example.app', dedicated: false }) },
+    });
+    await fixture.give();
+
+    expect((await fixture.deleteProject()).status).toBe(200);
+
+    const jobs = await env.db.select({ kind: projectCleanupJobs.kind }).from(projectCleanupJobs);
+    expect(jobs).not.toContainEqual({ kind: 'custom-domain-route' });
+    expect(fixture.zone.routes).toEqual([]);
+  });
+
   it('leaves nothing that the command cannot remove', async () => {
     const fixture = await platform({ zeroTrust: false });
     await fixture.give();

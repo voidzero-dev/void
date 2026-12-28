@@ -1,7 +1,7 @@
 import { CloudflareApiError } from '@void/deploy-cloudflare/api';
 import { readPlatformZone } from '@void/platform';
 import { sql } from 'drizzle-orm';
-import { getActiveDomainHostnames, getDomainByHostname } from '../db.ts';
+import { getActiveDomainHostnames, getCustomDomainByHostname } from '../db.ts';
 import type { Db, DbOrTx } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { isPlatformAddress } from '../platform-addresses.ts';
@@ -52,7 +52,7 @@ export async function syncCustomDomainRoute(
   if (!usesCustomDomainRoutes(env)) {
     return;
   }
-  const isCustomDomain = async () => (await getDomainByHostname(db, hostname)) !== null;
+  const isCustomDomain = async () => (await getCustomDomainByHostname(db, hostname)) !== null;
   let needed = await isCustomDomain();
   let hasRoute: boolean | undefined;
   while (hasRoute !== needed) {

@@ -31,7 +31,7 @@ import {
   deleteProjectEmailDestinations,
   getActiveDeployment,
   getPendingDeploymentOperation,
-  getDomainByHostname,
+  getCustomDomainByHostname,
   getDomainsByProjectId,
   getProject,
   getProjectDomain,
@@ -376,9 +376,9 @@ async function executeDueCleanupJob(
     return;
   }
   if (job.kind === 'custom-domain-route') {
-    // When a project has the domain again, activation and the hourly job create its route.
+    // When a project has the custom domain again, activation and the hourly job create its route.
     const hostname = jobValue(job, 'hostname');
-    if (!(await getDomainByHostname(db, hostname))) {
+    if (!(await getCustomDomainByHostname(db, hostname))) {
       await syncCustomDomainRoute(env, db, routes, hostname);
     }
     return;
@@ -1324,8 +1324,10 @@ export async function teardownProject(
   // bypass or a protected one without its exact application.
   await cleanupProjectZeroTrust(context.env, context.get('db'), projectId);
   // A project that is being deleted gets no new domains, so these are all of them.
-  const domains = await getDomainsByProjectId(context.get('db'), projectId);
-  for (const domain of domains) {
+  const customDomains = (await getDomainsByProjectId(context.get('db'), projectId)).filter(
+    (domain) => !domain.zone_setup,
+  );
+  for (const domain of customDomains) {
     await queueCustomDomainRouteDeletion(context.env, context.get('db'), domain);
   }
   // deleteProjectCascade re-terminalizes under the project lock to catch a build
@@ -1338,7 +1340,7 @@ export async function teardownProject(
   );
   await cancelContainerBuildDos(context.env, cancelledBuilds, 'project deleted');
   const routes = new RouterRoutes(context.env, context.env.CF_ZONE_ID);
-  for (const { hostname } of domains) {
+  for (const { hostname } of customDomains) {
     await syncCustomDomainRoute(context.env, context.get('db'), routes, hostname).catch(
       (error: unknown) =>
         console.warn(`[project-cleanup] the queued job deletes the route of ${hostname}:`, error),

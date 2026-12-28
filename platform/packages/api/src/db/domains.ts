@@ -1,4 +1,4 @@
-import { and, asc, eq, lt, gte, inArray, isNotNull, or, sql } from 'drizzle-orm';
+import { and, asc, eq, lt, gte, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import { generateId } from '../id.ts';
 import type { DomainVerificationData } from '../schema.ts';
 import { domains } from '../schema.ts';
@@ -82,6 +82,12 @@ export async function getDomainsByProjectIds(
 export async function getDomainByHostname(db: Db, hostname: string): Promise<Domain | null> {
   const [row] = await db.select().from(domains).where(eq(domains.hostname, hostname)).limit(1);
   return row ?? null;
+}
+
+/** The custom domain with this hostname, or null. A project domain isn't a custom domain. */
+export async function getCustomDomainByHostname(db: Db, hostname: string): Promise<Domain | null> {
+  const domain = await getDomainByHostname(db, hostname);
+  return domain?.zone_setup ? null : domain;
 }
 
 export async function getDomainByHostnameOrCfHostnameId(
@@ -219,11 +225,12 @@ export async function getPendingDomainsNewerThan(
     .limit(limit);
 }
 
+/** The hostnames of active custom domains. A project domain has its routes in its own zone. */
 export async function getActiveDomainHostnames(db: Db): Promise<ReadonlyArray<string>> {
   const rows = await db
     .select({ hostname: domains.hostname })
     .from(domains)
-    .where(eq(domains.status, 'active'))
+    .where(and(eq(domains.status, 'active'), isNull(domains.zone_setup)))
     .orderBy(asc(domains.created_at));
   return rows.map(({ hostname }) => hostname);
 }
