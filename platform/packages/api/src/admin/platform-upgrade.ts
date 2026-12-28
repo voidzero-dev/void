@@ -80,12 +80,10 @@ async function findUpgrade(context: AdminContext): Promise<FoundUpgrade | null> 
   }
   const installation = await readPlatformInstallation(context);
   const ownBuild = installation.runtime?.source === 'custom';
-  const direct = ownBuild
-    ? newest
-    : findDirectUpgrade(check.releases, {
-        platformVersion,
-        schemaDigest: installation.databaseSchemaDigest,
-      });
+  const direct = findDirectUpgrade(check.releases, {
+    platformVersion,
+    schemaDigest: installation.databaseSchemaDigest,
+  });
   return { check, installation, ownBuild, direct: !!direct, release: direct ?? newest };
 }
 

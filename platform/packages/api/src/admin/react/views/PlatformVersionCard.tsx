@@ -26,6 +26,7 @@ export function DailyVersionCheckSwitch({ daily }: { daily: boolean }) {
     <form ref={form} method="post" action="/admin/status/daily-version-check">
       <input type="hidden" name="daily" value={daily ? 'off' : 'on'} />
       <Switch
+        id="daily-version-check"
         label="Look for new versions every day"
         checked={daily}
         onChange={() => form.current?.requestSubmit()}
@@ -38,7 +39,7 @@ export function VersionCheckCard({ version, tz }: { version: PlatformVersionStat
   const [checking, setChecking] = useState(false);
   const { askedAt, answeredAt } = version;
   return (
-    <Box className="void-admin-card">
+    <Box className="void-admin-card void-version-card">
       <div className="void-version-check">
         <div>
           <Clock size={16} aria-hidden="true" />
@@ -58,6 +59,7 @@ export function VersionCheckCard({ version, tz }: { version: PlatformVersionStat
         )}
         <form method="post" action="/admin/status/check-version" onSubmit={() => setChecking(true)}>
           <Button
+            id="check-version"
             type="submit"
             size="small"
             variant="quiet"

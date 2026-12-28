@@ -233,11 +233,11 @@ Select **See what changes** to open the version's page. It lists what changes fo
 npx void@1.22.0 platform upgrade example
 ```
 
-Run the command on the computer that has the installation's records, with a [management token](./credentials.md#runtime-token-permissions). [Upgrade the platform](#upgrade-the-platform) describes what it does and how to preview it.
+Run the command on the computer that has the platform's installation records. It needs a [management token](./credentials.md#runtime-token-permissions). On a computer without the records, run [`void platform discover`](#manage-an-installation-from-another-machine) first. [Upgrade the platform](#upgrade-the-platform) describes what it does and how to preview it.
 
 - **The page offers a version that you can install now.** That's the newest stable version that your platform can upgrade to directly. If a later version needs a step in between, the page names both.
 - **The list covers every version in between.** It leaves out changes to features that your platform has turned off.
-- **A platform with your own build gets different instructions.** A published version would replace your build, so the page asks you to build the new version with your changes and run `void platform upgrade <id> --runtime <path>`.
+- **A platform with your own build gets different instructions.** A published version would replace your build, so the page asks you to build the new version with your changes. Then run the new version's CLI with your build: `npx void@<version> platform upgrade <id> --runtime <path>`. An older CLI may not know everything that the new runtime needs.
 
 To check without waiting for the next day, open **Platform status** and select **Check now**. The page also shows when npm last answered. If npm doesn't answer, the platform keeps its last answer and asks again the next day.
 

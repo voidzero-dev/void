@@ -30,7 +30,7 @@ adminSystem.get('/status.json', async (context) => {
 
 adminSystem.get('/status', async (context) => {
   const snapshot = await readPlatformStatus(context).catch(() => null);
-  const version = await loadPlatformVersionStatus(context);
+  const version = await loadPlatformVersionStatus(context).catch(() => null);
   return renderAdminPage(context, 'platformStatus', 'Platform status', {
     platformName: getPlatformDisplayName(context.env, context.req.url),
     username: context.get('user').login,
@@ -53,11 +53,12 @@ adminSystem.get('/status/upgrade', async (context) => {
   });
 });
 
+// The fragments put the focus back on the control that sent the form.
 adminSystem.post('/status/check-version', async (context) => {
   if (context.env.PLATFORM_INSTALLATION_ID && context.env.PLATFORM_VERSION) {
     await checkForNewVersion(context.get('db'), context.env.PLATFORM_VERSION);
   }
-  return context.redirect('/admin/status', 303);
+  return context.redirect('/admin/status#check-version', 303);
 });
 
 adminSystem.post('/status/daily-version-check', async (context) => {
@@ -67,7 +68,10 @@ adminSystem.post('/status/daily-version-check', async (context) => {
     operatorAuditIntent('system/daily-version-check', { on }),
     async () => {
       await setDailyVersionCheck(context.get('db'), on);
-      return { response: context.redirect('/admin/status', 303), succeeded: true };
+      return {
+        response: context.redirect('/admin/status#daily-version-check', 303),
+        succeeded: true,
+      };
     },
   );
 });

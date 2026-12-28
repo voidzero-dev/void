@@ -343,6 +343,19 @@ body {
   .void-admin-shell[data-collapsed='true'] #admin-sections :is(h2, a span, .nkzw-badge) {
     display: none;
   }
+  .void-admin-shell[data-collapsed='true'] #admin-sections a:has(.void-new-version-mark) {
+    position: relative;
+  }
+  .void-admin-shell[data-collapsed='true'] #admin-sections a .void-new-version-mark {
+    position: absolute;
+    top: 3px;
+    right: 3px;
+    display: flex;
+  }
+  .void-admin-shell[data-collapsed='true'] .void-new-version-mark svg {
+    width: 14px;
+    height: 14px;
+  }
   .void-admin-shell[data-collapsed='true'] .void-collapse {
     align-self: center;
   }
@@ -554,6 +567,10 @@ body {
   flex-direction: row-reverse;
   font-weight: 450;
 }
+/* After the form, the page scrolls to the control. This keeps what is above it in view. */
+:is(#check-version, #daily-version-check) {
+  scroll-margin-top: 50vh;
+}
 .void-version-check {
   display: grid;
   gap: 10px;
@@ -645,11 +662,18 @@ body {
   font-size: 13px;
   line-height: 1.4;
 }
-:is(.void-upgrade-columns, .void-platform-status-columns) {
+:is(.void-upgrade-columns, .void-platform-status:has(> .void-version-card)) {
   display: grid;
   grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
   gap: 24px;
   align-items: start;
+}
+.void-platform-status:has(> .void-version-card) {
+  /* `PageStack` sets its gap inline. */
+  column-gap: 24px !important;
+}
+.void-platform-status > :not(.void-admin-status-card, .void-version-card) {
+  grid-column: 1 / -1;
 }
 .void-upgrade-count {
   color: var(--nkzw-muted);
@@ -686,6 +710,7 @@ body {
 }
 .void-upgrade-notes strong {
   font-weight: 620;
+  overflow-wrap: anywhere;
 }
 .void-upgrade-notes :is(p, small) {
   color: var(--nkzw-muted);
@@ -732,7 +757,7 @@ body {
   flex: none;
 }
 @media (max-width: 900px) {
-  :is(.void-upgrade-columns, .void-platform-status-columns) {
+  :is(.void-upgrade-columns, .void-platform-status:has(> .void-version-card)) {
     grid-template-columns: minmax(0, 1fr);
   }
 }

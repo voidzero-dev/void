@@ -23,6 +23,10 @@ import { formatDay } from './format.ts';
 import { Layout } from './Layout.tsx';
 import { PageStack } from './PageStack.tsx';
 
+const UPGRADE_GUIDE = 'https://void.cloud/guide/platform/installation/maintenance#new-version';
+const BUILD_GUIDE =
+  'https://github.com/voidzero-dev/void/blob/main/platform/meta/development/runtime.md';
+
 const NOTE_KINDS: Record<
   PlatformUpgradeNote['kind'],
   Readonly<{ color: string; Icon: LucideIcon; prefix: string }>
@@ -71,7 +75,7 @@ export function PlatformUpgradePage({
           </a>
         </header>
 
-        {!upgrade.ownBuild && databaseChanges !== null && (
+        {!upgrade.ownBuild && upgrade.direct && databaseChanges !== null && (
           <Box className="void-admin-card">
             <dl className="void-upgrade-answers">
               <div data-color={databaseChanges ? 'orange' : 'green'}>
@@ -82,7 +86,7 @@ export function PlatformUpgradePage({
                   <p>
                     {databaseChanges
                       ? 'The command updates the platform’s own tables. It doesn’t touch the databases of your apps.'
-                      : `${version} uses the same tables as ${platformVersion}.`}
+                      : `The database already has the tables that ${version} uses.`}
                   </p>
                 </dd>
               </div>
@@ -155,38 +159,45 @@ export function PlatformUpgradePage({
 }
 
 function UpgradeCommand({ upgrade }: { upgrade: PlatformUpgrade }) {
-  const { version, platformVersion, laterVersion, installationSlug } = upgrade;
-  if (upgrade.ownBuild) {
-    return (
-      <Box className="void-admin-card">
-        <div className="void-upgrade-command">
-          <p>
-            <GitBranch size={17} aria-hidden="true" />
-            This platform runs your own build of Void. An upgrade would replace it.
-          </p>
-          <p>
-            <Terminal size={17} aria-hidden="true" />
-            Build {version} with your changes, then run the command.
-          </p>
-          <Command text={`void platform upgrade ${installationSlug} --runtime ./runtime`} />
-        </div>
-      </Box>
-    );
-  }
+  const { version, platformVersion, laterVersion, installationSlug, ownBuild } = upgrade;
+  const command = `npx void@${version} platform upgrade ${installationSlug}`;
   return (
     <Box className="void-admin-card">
       <div className="void-upgrade-command">
-        {upgrade.direct ? (
+        {laterVersion && (
+          <p>
+            <GitBranch size={17} aria-hidden="true" />
+            {laterVersion} is out too. {platformVersion} can’t upgrade to it directly, so upgrade to{' '}
+            {version} first.
+          </p>
+        )}
+        {ownBuild ? (
           <>
-            {laterVersion && (
-              <p>
-                <GitBranch size={17} aria-hidden="true" />
-                {laterVersion} is out too. {platformVersion} can’t upgrade to it directly, so
-                upgrade to {version} first.
-              </p>
-            )}
-            <p>With a computer: works where the platform’s record and a management token are.</p>
-            <Command text={`npx void@${version} platform upgrade ${installationSlug}`} />
+            <p>
+              <GitBranch size={17} aria-hidden="true" />
+              This platform runs your own build of Void. An upgrade would replace it.
+            </p>
+            <p>
+              <Terminal size={17} aria-hidden="true" />
+              Build {version} with your changes, then run the command. It uses the CLI of {version}.
+            </p>
+            <Command text={`${command} --runtime ./runtime`} />
+            <a className="void-upgrade-link" href={BUILD_GUIDE} target="_blank" rel="noreferrer">
+              How to build it
+              <ExternalLink size={14} aria-hidden="true" />
+            </a>
+          </>
+        ) : upgrade.direct ? (
+          <>
+            <p>
+              Run this on the computer that has the platform’s installation records. It needs a
+              management token.
+            </p>
+            <Command text={command} />
+            <a className="void-upgrade-link" href={UPGRADE_GUIDE} target="_blank" rel="noreferrer">
+              How to upgrade
+              <ExternalLink size={14} aria-hidden="true" />
+            </a>
           </>
         ) : (
           <p>
