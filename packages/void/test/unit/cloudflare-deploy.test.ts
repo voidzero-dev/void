@@ -41,6 +41,7 @@ import { packageFixturePath } from '../../../../test/fixture-dir.ts';
 import { pathExists } from '../../../../test/path-exists.ts';
 import { activateCloudflareVersion as activateCloudflareVersionPrimitive } from '../../../deploy-cloudflare/src/index.ts';
 import { operationFixture } from '../../../deploy-cloudflare/test/operation-fixture.ts';
+import { recordBuildOutputDirs } from '../../src/cli/build-output-dir.ts';
 import { prepareCfBuildOutput } from '../../src/cli/cf-build-output.ts';
 import type { CfBuildOutput } from '../../src/cli/cf-build-output.ts';
 import { executeCloudflareOperation } from '../../src/cli/cloudflare-executor.ts';
@@ -2522,7 +2523,8 @@ it.each([
   { appType: undefined, native: true },
   { appType: 'void', native: true },
   { appType: undefined, native: false },
-])('uploads the fresh vinext build (%j)', async ({ appType, native }) => {
+  { appType: 'void', native: true, viteRoot: 'client' },
+])('uploads the fresh vinext build (%j)', async ({ appType, native, viteRoot = '.' }) => {
   const config = { name: 'site', account_id: 'personal', compatibility_date: '2026-02-24' };
   const distEntry = 'export default { fetch: () => new Response("dist") };';
   const root = await makeProject({
@@ -2536,6 +2538,7 @@ it.each([
     'dist/client/index.html': 'asset',
     '.cloudflare/output/v1/config.json': 'stale output from the previous build',
   });
+  const nativeRoot = join(root, viteRoot);
   const [cloudflareDeployHelpers, cfVersionRunner] = await Promise.all([
     import('../../src/cli/deploy-cloudflare-helpers.ts'),
     import('../../src/cli/cloudflare-worker-upload.ts'),
@@ -2562,16 +2565,21 @@ it.each([
       if (!native) {
         return;
       }
-      await mkdir(getWorkerBundleDir(root), { recursive: true });
+      recordBuildOutputDirs(root, {
+        serverDir: join(root, 'dist/ssr'),
+        clientDir: join(root, 'dist/client'),
+        viteRoot: nativeRoot,
+      });
+      await mkdir(getWorkerBundleDir(nativeRoot), { recursive: true });
       await writeFile(
-        getRootConfigPath(root),
+        getRootConfigPath(nativeRoot),
         JSON.stringify({
           settings: { accountId: 'personal' },
           buildContext: { mode: 'production', isPreview: false },
         }),
       );
       await writeFile(
-        getWorkerConfigPath(root),
+        getWorkerConfigPath(nativeRoot),
         JSON.stringify({
           name: 'site',
           compatibilityDate: config.compatibility_date,
@@ -2582,12 +2590,12 @@ it.each([
           },
         }),
       );
-      await writeFile(join(getWorkerBundleDir(root), 'index.js'), nativeEntry);
-      await writeFile(join(getWorkerBundleDir(root), 'payload.txt'), 'x'.repeat(4096));
-      await mkdir(getWorkerAssetsDir(root), { recursive: true });
-      await writeFile(join(getWorkerAssetsDir(root), 'data.txt'), 'y'.repeat(8192));
-      await writeFile(join(getWorkerAssetsDir(root), '.assetsignore'), 'skip.txt');
-      await writeFile(join(getWorkerAssetsDir(root), 'skip.txt'), 'z'.repeat(4096));
+      await writeFile(join(getWorkerBundleDir(nativeRoot), 'index.js'), nativeEntry);
+      await writeFile(join(getWorkerBundleDir(nativeRoot), 'payload.txt'), 'x'.repeat(4096));
+      await mkdir(getWorkerAssetsDir(nativeRoot), { recursive: true });
+      await writeFile(join(getWorkerAssetsDir(nativeRoot), 'data.txt'), 'y'.repeat(8192));
+      await writeFile(join(getWorkerAssetsDir(nativeRoot), '.assetsignore'), 'skip.txt');
+      await writeFile(join(getWorkerAssetsDir(nativeRoot), 'skip.txt'), 'z'.repeat(4096));
     },
   });
   // What the first upload sends, read before the deploy disposes of the staged output.
@@ -2626,7 +2634,9 @@ it.each([
       entry: expect.stringContaining('/__void/ready'),
     });
     if (native) {
-      expect(await readFile(join(getWorkerBundleDir(root), 'index.js'), 'utf8')).toBe(nativeEntry);
+      expect(await readFile(join(getWorkerBundleDir(nativeRoot), 'index.js'), 'utf8')).toBe(
+        nativeEntry,
+      );
     }
   } finally {
     pinSecrets.mockRestore();
