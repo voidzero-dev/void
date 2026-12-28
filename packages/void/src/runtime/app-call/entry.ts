@@ -11,6 +11,7 @@
  * a Worker without them carries none of this code. The checks an app makes itself live in
  * `admit.ts` and `dev-entry.ts`, which only an app with `callers` imports.
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { ACCESS_IDENTITY_BINDING, VoidHeader } from '@void/edge';
 import {
   appCallErrorResponse,
@@ -18,7 +19,8 @@ import {
   PERSON_GRANT_TTL_SECONDS,
   readAppCallHeaders,
 } from '@void/edge/app-call';
-import type { DeliveredAppCall } from '@void/edge/app-call';
+import type { AppCallPerson, DeliveredAppCall } from '@void/edge/app-call';
+import { devPerson } from '../auth/dispatch-access.ts';
 import { recordAppCallScope } from './state.ts';
 import type { AppCallScope } from './state.ts';
 
@@ -56,6 +58,7 @@ export function enterAppCall(
   request: Request,
   env: Record<string, unknown>,
   enterDev: DevAppCallEntry | undefined,
+  dev = false,
 ): EnteredAppCall | Response {
   const inProcess = inProcessCalls().get(request);
   if (inProcess) {
@@ -72,7 +75,19 @@ export function enterAppCall(
   if (devCall) {
     return devCall;
   }
-  const outgoing = { person: null, endsAt: Date.now() + PERSON_GRANT_TTL_SECONDS * 1000 };
+  // Bundled 1.21 senders read person directly, without checking endsAt or falling back
+  // to the dev user once they see this outgoing scope.
+  const endsAt = Date.now() + PERSON_GRANT_TTL_SECONDS * 1000;
+  let verified: AppCallPerson | null = null;
+  const outgoing = {
+    endsAt,
+    get person() {
+      return Date.now() < endsAt ? (verified ?? (dev ? devPerson() : null)) : null;
+    },
+    set person(person: AppCallPerson | null) {
+      verified ??= person;
+    },
+  };
   return { scope: { incoming: null, outgoing }, request };
 }
 
@@ -100,17 +115,97 @@ export function answerAppCall(
 }
 
 /**
+ * A body's length in bytes, if workerd knows it. workerd sends it as `Content-Length`, and has it
+ * only as an undocumented property, made for `console.log()`. The documented ways don't work:
+ * `Response.json()` sets no `Content-Length` header to read, and reading ahead to see whether the
+ * body ends holds the headers back until a stream's first part is ready.
+ */
+function knownLength(body: ReadableStream<unknown>): unknown {
+  const key = Object.getOwnPropertySymbols(ReadableStream.prototype).find(
+    ({ description }) => description === 'length',
+  );
+  return key && Object.getOwnPropertyDescriptor(ReadableStream.prototype, key)?.get?.call(body);
+}
+
+/** Reads `body` in larger parts than workerd's default of 4 KB, if it's a byte stream. */
+function readParts(body: ReadableStream<unknown>) {
+  try {
+    const reader = body.getReader({ mode: 'byob' });
+    return {
+      read: () => reader.read(new Uint8Array(64 * 1024)),
+      cancel: (reason: unknown) => reader.cancel(reason),
+    };
+  } catch {
+    const reader = body.getReader();
+    return { read: () => reader.read(), cancel: (reason: unknown) => reader.cancel(reason) };
+  }
+}
+
+/**
+ * The app's `response`, with its body read inside the current request. The server reads a body after
+ * the request's handler returned, outside the request, so a stream's `pull()` or an async generator
+ * would find no caller there: its `callApp()` would start again at depth 0, and for no user.
+ *
+ * Dev also keeps request-local state for anonymous visitors. Leave partial compressed files
+ * untouched because workerd would try to decompress an incomplete stream on read.
+ */
+export function keepAppCallScope(scope: AppCallScope, response: Response, dev = false): Response {
+  const { incoming, outgoing } = scope;
+  const user = outgoing && ('grant' in outgoing || outgoing.person);
+  const { body } = response;
+  if (!body || response.webSocket || !(dev || incoming || user)) {
+    return response;
+  }
+  const encoding = response.headers.get('content-encoding');
+  if (
+    encoding &&
+    encoding.toLowerCase() !== 'identity' &&
+    (response.status === 206 || response.headers.has('content-range'))
+  ) {
+    return response;
+  }
+  // A stream can have an expected length and still run user code in pull().
+  const length = knownLength(body);
+  // Not a pipe through a `TransformStream`. When the reader leaves, that calls the source's
+  // `cancel()` outside the request, and an async generator's `finally` doesn't run.
+  const inRequest = AsyncLocalStorage.snapshot();
+  const parts = readParts(body);
+  const kept = new ReadableStream(
+    {
+      ...(typeof length === 'bigint' || typeof length === 'number'
+        ? { expectedLength: Number(length) }
+        : {}),
+      pull: (controller) =>
+        inRequest(async () => {
+          const { done, value } = await parts.read();
+          if (done) {
+            controller.close();
+          } else {
+            controller.enqueue(value);
+          }
+        }),
+      cancel: (reason) => inRequest(() => parts.cancel(reason)),
+    },
+    { highWaterMark: 0 },
+  );
+  return new Response(kept, response);
+}
+
+/**
  * The runtime entry's app-call steps: `enter` before the header boundary, `record` before the
- * app runs, and `answer` once the boundary has stripped the response.
+ * app runs, `keep` with its response while the request is still open, and `answer` once the
+ * boundary has stripped the response.
  */
 export type AppCallEntry = Readonly<{
   enter: typeof enterAppCall;
   record: typeof recordAppCallScope;
+  keep: typeof keepAppCallScope;
   answer: typeof answerAppCall;
 }>;
 
 export const appCallEntry: AppCallEntry = {
   enter: enterAppCall,
   record: recordAppCallScope,
+  keep: keepAppCallScope,
   answer: answerAppCall,
 };
