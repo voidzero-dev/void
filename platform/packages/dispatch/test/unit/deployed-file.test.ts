@@ -427,6 +427,33 @@ describe('a deployment that stores what its files are sent with', () => {
     expect(await (await get('/robots.txt')).text()).toBe('app');
   });
 
+  // `0` turns off the limit for the whole request, and not these.
+  it.each([undefined, '0'])(
+    'limits each read when storage hangs and DISPATCH_TIMEOUT_MS is %s',
+    async (timeout) => {
+      const { env, get } = createApp();
+      Object.assign(env, { DISPATCH_TIMEOUT_MS: timeout });
+      const read = env.ROUTING.get.bind(env.ROUTING) as (key: string) => Promise<string | null>;
+      env.STATIC_ASSETS_R2.get = (async () =>
+        new Promise(() => {})) as unknown as typeof env.STATIC_ASSETS_R2.get;
+      vi.useFakeTimers();
+      try {
+        const script = get('/assets/none.js');
+        await vi.advanceTimersByTimeAsync(1000);
+        expect((await script).status).toBe(404);
+        env.ROUTING.get = (async (key: string) =>
+          key.startsWith('manifest:')
+            ? new Promise(() => {})
+            : read(key)) as unknown as typeof env.ROUTING.get;
+        const page = get('/pricing');
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(await (await page).text()).toBe('app');
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it('lets the app answer when reading the list takes too long', async () => {
     const { env, get } = createApp();
     const read = env.ROUTING.get.bind(env.ROUTING) as (key: string) => Promise<string | null>;
@@ -746,5 +773,14 @@ describe('a deployment that stores what its files are sent with', () => {
     expect(part.headers.get('Content-Range')).toBe('bytes 0-2/6');
     expect(part.headers.get('ETag')).toBe(`"${fakeAssetHash('robots')}"`);
     expect(edgeCache.size).toBe(0);
+  });
+
+  it('sends the whole file to a browser that has part of another version', async () => {
+    const part = () =>
+      new Response('rob', { status: 206, headers: { 'Content-Range': 'bytes 0-2/6' } });
+    const { get } = createApp({}, part);
+    const headers = { Range: 'bytes=0-2', 'If-Range': '"earlier"' };
+    const whole = await get('/robots.txt', { headers });
+    expect([whole.status, await whole.text()]).toEqual([200, 'robots']);
   });
 });

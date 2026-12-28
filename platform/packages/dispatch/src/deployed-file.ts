@@ -428,7 +428,8 @@ export async function sendRecentFile(caller: DeployedFileRequest): Promise<Respo
         return response;
       } catch (error) {
         // Like a deployment without the file.
-        if (error instanceof DispatchTimeoutError && ++timeouts === MAX_RECENT_TIMEOUTS) {
+        timeouts = error instanceof DispatchTimeoutError ? timeouts + 1 : 0;
+        if (timeouts === MAX_RECENT_TIMEOUTS) {
           return null;
         }
       }
@@ -528,7 +529,7 @@ async function sendFile(options: DeployedFileRequest, file: DeployedFile): Promi
   const bytes =
     isHead && asset.segment
       ? new Response(null, { headers: { 'Content-Length': String(asset.segment.size) } })
-      : await (request.headers.has('Range') && !isHead
+      : await (request.headers.has('Range') && !request.headers.has('If-Range') && !isHead
           ? readRange(options, file)
           : readBytes(options, file, hash));
   if (!asset.policy && !headers.has('Content-Type')) {
@@ -625,7 +626,10 @@ async function readWhole(
   return null;
 }
 
-/** Part of a file, if the asset layer answers with one. Otherwise all of it, which is as valid. */
+/**
+ * Part of a file, if the asset layer answers with one. Otherwise all of it, which is as valid. It is
+ * also all that an `If-Range` for another version may get, so such a request doesn't come here.
+ */
 async function readRange(options: DeployedFileRequest, file: DeployedFile): Promise<Response> {
   const { readFromAssetLayer, request } = options;
   const part =

@@ -218,23 +218,27 @@ describe('files of another recent deployment, for one with `filesFirst`', () => 
   );
 
   it.each([
-    { hanging: ['gone'], waitsMs: 1000, answer: [200, 'old asset'] },
+    { unread: ['gone'], waitsMs: 1000, answer: [200, 'old asset'] },
     // Two in a row say that storage hangs, so the search doesn't wait for each version.
-    { hanging: ['gone', 'lost', 'last'], waitsMs: 2000, answer: [404, 'Not Found'] },
+    { unread: ['gone', 'lost', 'last'], waitsMs: 2000, answer: [404, 'Not Found'] },
+    // These aren't in a row: storage answers in between, with an error.
+    { unread: ['gone', 'fails', 'lost'], waitsMs: 2000, answer: [200, 'old asset'] },
   ])(
-    'answers after $waitsMs ms when the lists of $hanging hang',
-    async ({ hanging, waitsMs, answer }) => {
+    'answers after $waitsMs ms when the lists of $unread can not be read',
+    async ({ unread, waitsMs, answer }) => {
       vi.useFakeTimers();
       try {
         const { env } = createEnv({
           routing: workerRouting('new'),
-          recentDeployments: ['new', ...hanging, 'old'],
+          recentDeployments: ['new', ...unread, 'old'],
         });
         const read = env.ROUTING.get.bind(env.ROUTING) as (key: string) => Promise<string | null>;
-        env.ROUTING.get = (async (key: string) =>
-          hanging.some((id) => key === `manifest:${id}`)
-            ? new Promise(() => {})
-            : read(key)) as unknown as typeof read & typeof env.ROUTING.get;
+        env.ROUTING.get = (async (key: string) => {
+          if (key === 'manifest:fails') {
+            throw new Error('KV unavailable');
+          }
+          return unread.some((id) => key === `manifest:${id}`) ? new Promise(() => {}) : read(key);
+        }) as unknown as typeof read & typeof env.ROUTING.get;
         const pending = get(env, OLD_ASSET);
         await vi.advanceTimersByTimeAsync(waitsMs);
         const response = await pending;
