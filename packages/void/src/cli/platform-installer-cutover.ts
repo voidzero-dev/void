@@ -21,6 +21,7 @@ import type {
   PlatformWorkerCutoverSnapshot,
   PlatformWorkerLiveVersion,
   InterruptedWorkerCutover,
+  PlatformInstallRunState,
   PlatformWorkerConfig,
 } from './platform-installer-types.ts';
 import { latestPlatformWorkerCutoverGeneration } from './platform-registry.ts';
@@ -189,6 +190,34 @@ export function recordWorkerCutoverResolution(
       resultHash: resolution,
     },
     completedAt,
+  );
+}
+
+/**
+ * Keep the Workers of the current cutover, which don't serve apps yet. Forget how to undo them
+ * before anything is saved: if the save fails, recovery must not restore Workers that the manifest
+ * says are kept.
+ */
+export function keepStagedWorkers(state: PlatformInstallRunState, completedAt: string): void {
+  const generation = state.workerCutoverGeneration;
+  state.workerRollbacks = [];
+  state.manifest = recordWorkerTrafficState(
+    recordWorkerCutoverResolution(state.manifest, generation, 'committed', completedAt),
+    generation,
+    false,
+    completedAt,
+  );
+}
+
+/** Whether this manifest keeps the Workers of a cutover that the earlier one had not kept. */
+export function keptNewWorkers(
+  manifest: PlatformInstallationManifest,
+  earlier: PlatformInstallationManifest | null,
+): boolean {
+  return manifest.steps.some(
+    ({ key }) =>
+      /^worker-cutover:\d+:committed$/.test(key) &&
+      !earlier?.steps.some((step) => step.key === key),
   );
 }
 

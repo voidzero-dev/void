@@ -5,9 +5,8 @@ import type {
   createPlatformWorkerConfigs,
 } from '@void/platform';
 import type { PlatformRuntimeManifest } from '@void/platform/installer';
-import { STAY_PAUSED_REASONS } from './platform-install-health.ts';
 import { platformWorkerAction, platformWorkerDeployCallbacks } from './platform-install-workers.ts';
-import { readWorkerLiveVersion } from './platform-installer-cutover.ts';
+import { keepStagedWorkers, readWorkerLiveVersion } from './platform-installer-cutover.ts';
 import { bootstrapPlatformSharedEmail } from './platform-installer-health.ts';
 import {
   requireId,
@@ -98,22 +97,9 @@ export async function enableInstallationServices(input: {
   await checkpointOperation('enabling');
   if (requiresStagedCommit) {
     if (!authenticationCutoverCommitted) {
-      state.manifest = recordWorkerCutoverResolution(
-        state.manifest,
-        state.workerCutoverGeneration,
-        'committed',
-        now(),
-      );
-      state.manifest = recordWorkerTrafficState(
-        state.manifest,
-        state.workerCutoverGeneration,
-        false,
-        now(),
-      );
+      keepStagedWorkers(state, now());
       writeInstallationManifest(state.manifest);
       await writeRemoteInstallationCheckpoint(dependencies.client, plan, state.manifest);
-      state.workerRollbacks = [];
-      state.stayPausedReason = STAY_PAUSED_REASONS.newVersion;
     }
 
     state.workerCutoverGeneration = nextWorkerCutoverGeneration(state.manifest);

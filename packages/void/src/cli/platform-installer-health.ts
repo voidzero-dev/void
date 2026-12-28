@@ -158,9 +158,7 @@ export async function verifyPlatformHealth(
       throw new Error('platform: Deployed API discovery version does not match this release.');
     }
     if ((body.usageProtocolVersion ?? 0) !== usageProtocolVersion) {
-      throw new Error(
-        'platform: Deployed API usage protocol does not match this runtime. Traffic remains disabled.',
-      );
+      throw new Error('platform: Deployed API usage protocol does not match this runtime.');
     }
   };
   const verifyEmailGateway = async (origin: string) => {

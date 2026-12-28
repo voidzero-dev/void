@@ -375,8 +375,10 @@ export type PlatformInstallRunState = {
   workerRollbacks: Array<PlatformWorkerRollback>;
   workerDeploymentCommitted: boolean;
   authenticationEnforcementActive: boolean;
-  /** Set when apps must stay offline if this run fails, even if the previous Workers run again. */
-  stayPausedReason: string | null;
+  /** This run started to set up sign-in or app access, which the previous version may not have. */
+  accessSetupStarted: boolean;
+  /** This run asked Cloudflare to serve another version of a Worker. */
+  workerVersionDeployed: boolean;
 };
 
 export type PlatformInstallationResult = Readonly<{
