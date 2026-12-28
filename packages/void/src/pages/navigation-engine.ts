@@ -35,8 +35,14 @@ import { fetchPages } from './redirect.ts';
 import type { PagesFetchOptions, PagesFetchResult } from './redirect.ts';
 import { resolveRoutingRules } from './routing-rules.ts';
 import type { ClientRoutingRule } from './routing-rules.ts';
-import { createScrollRestoration } from './scroll-restoration.ts';
-import type { RestoredScroll } from './scroll-restoration.ts';
+import {
+  createScrollRestoration,
+  isUnscrolled,
+  keepNamedElementScroll,
+  scrollNamedElementsToTop,
+  scrollToSaved,
+} from './scroll-restoration.ts';
+import type { RestoredScroll, ScrollPosition } from './scroll-restoration.ts';
 import { decodePageData, deserializePageData, serializePageData } from './serialize.ts';
 import { watchSessionChanges } from './session-change.ts';
 import {
@@ -122,7 +128,7 @@ export type VisitOptions = {
   /** @internal Used by React Actions to avoid waiting for a commit blocked by the action itself. */
   _resolveOnShell?: boolean | undefined;
   /** @internal Used by popstate handler to pass saved scroll position */
-  _scrollPosition?: { x: number; y: number } | null | undefined;
+  _scrollPosition?: ScrollPosition | null | undefined;
   /** @internal Used by popstate handler to avoid writing history while traversing */
   _popstate?: boolean | undefined;
   /** @internal Used by router.refresh() to refetch the current URL even when it has a hash */
@@ -251,8 +257,11 @@ export type PageNavigationResource<Component = unknown> = {
   clientOnlyUrl?: string;
   shell: Promise<PageNavigationResult<Component> | undefined>;
   abort(): void;
-  /** Resolves false when a newer visit has already set the URL, so nothing was committed. */
-  commit(): Promise<boolean>;
+  /**
+   * Call once the page has rendered. A visit that keeps scroll then calls `keepElementScroll`.
+   * Resolves false when a newer visit has already set the URL, so nothing was committed.
+   */
+  commit(keepElementScroll?: () => void): Promise<boolean>;
   dispose(): void;
 };
 
@@ -564,21 +573,34 @@ function restoreScroll(
 ): void {
   cancelHashTargetWait();
   if (scrollPosition) {
-    window.scrollTo(scrollPosition.x, scrollPosition.y);
+    scrollToSaved(scrollPosition);
     return;
   }
-  if (hash) {
-    const el = findHashTarget(hash.slice(1));
+  const fragment = hash.slice(1);
+  if (fragment) {
+    const el = findHashTarget(fragment);
     if (el) {
       el.scrollIntoView();
       return;
     }
   }
   window.scrollTo(0, 0);
-  if (hash && waitForTarget) {
-    // The target may render after the page commits. Scroll to it once it appears.
-    waitForHashTarget(hash.slice(1));
+  if (!fragment || fragment.toLowerCase() === 'top') {
+    scrollNamedElementsToTop();
   }
+  if (fragment && waitForTarget) {
+    // The target may render after the page commits. Scroll to it once it appears.
+    waitForHashTarget(fragment);
+  }
+}
+
+/**
+ * Scrolls for a page that just came on screen. A hash target moves only the elements around it,
+ * so the named elements start at the top first. A hash link on the same page leaves them.
+ */
+function scrollShownPage(...args: Parameters<typeof restoreScroll>): void {
+  scrollNamedElementsToTop();
+  restoreScroll(...args);
 }
 
 /** Why a visit cannot be shallow, or null when it can. */
@@ -2200,9 +2222,9 @@ export async function createPageNavigationEngine<Component>(
     deferredRegistry: DeferredRegistry,
     resourceId: number,
     getResource: () => PageNavigationResource<Component>,
-  ): () => Promise<boolean> {
+  ): PageNavigationResource<Component>['commit'] {
     let committed = false;
-    return async () => {
+    return async (keepElementScroll) => {
       if (committed) {
         return false;
       }
@@ -2301,14 +2323,19 @@ export async function createPageNavigationEngine<Component>(
       _scrollNavigationId = resourceId;
 
       requestAnimationFrame(() => {
-        if (!preserveScroll && _scrollNavigationId === resourceId) {
-          restoreScroll(
-            options._scrollPosition,
-            commitTarget.hash,
-            // A newer visit started before this frame. Its page must not take this target.
-            resourceId === _nextNavigationId,
-          );
+        if (_scrollNavigationId !== resourceId) {
+          return;
         }
+        if (preserveScroll) {
+          keepElementScroll?.();
+          return;
+        }
+        scrollShownPage(
+          options._scrollPosition,
+          commitTarget.hash,
+          // A newer visit started before this frame. Its page must not take this target.
+          resourceId === _nextNavigationId,
+        );
       });
       return true;
     };
@@ -2440,7 +2467,8 @@ export async function createPageNavigationEngine<Component>(
           } catch (error) {
             shell = Promise.reject(error);
           }
-          if (options.preserveScroll === false) {
+          if (wroteUrl && options.preserveScroll === false) {
+            _scrollNavigationId = id;
             restoreScroll(options._scrollPosition, hash);
           }
         }
@@ -2481,6 +2509,16 @@ export async function createPageNavigationEngine<Component>(
         try {
           commitHashNavigation(effectiveFetchUrl, hash, options, !options._popstate);
           _scrollNavigationId = id;
+          // A shallow history entry can replace a keyed panel when the adapter publishes
+          // the URL. Restore only replacements after render, leaving retained panes alone.
+          if (options._popstate && options._scrollPosition?.elements?.length) {
+            const restore = keepNamedElementScroll(options._scrollPosition.elements);
+            requestAnimationFrame(() => {
+              if (_scrollNavigationId === id) {
+                restore();
+              }
+            });
+          }
           wroteUrl = effectiveFetchUrl + hash;
         } catch (error) {
           shell = Promise.reject(error);
@@ -2526,7 +2564,7 @@ export async function createPageNavigationEngine<Component>(
         deferredRegistry,
       );
 
-      let commitResource = skipCommit;
+      let commitResource: PageNavigationResource<Component>['commit'] = skipCommit;
       const stop = () => {
         if (_pendingResource?.id === id) {
           _pendingResource = null;
@@ -2550,8 +2588,8 @@ export async function createPageNavigationEngine<Component>(
           : {}),
         shell,
         abort: stop,
-        commit() {
-          return commitResource();
+        commit(keepElementScroll) {
+          return commitResource(keepElementScroll);
         },
         dispose: stop,
       };
@@ -2694,8 +2732,8 @@ export async function createPageNavigationEngine<Component>(
       const hash = window.location.hash;
       if (saved) {
         // A reset runs after the render, once a client-rendered page has its hash target.
-        restoreScroll(saved === 'reset' ? null : saved, hash);
-      } else if (hash && window.scrollX === 0 && window.scrollY === 0) {
+        scrollShownPage(saved === 'reset' ? null : saved, hash);
+      } else if (hash && isUnscrolled()) {
         // The browser jumps to a hash target only while the document loads. One rendered
         // later, by hydration, Suspense or client data, gets the same wait as a navigation.
         // A page that has moved was scrolled by the browser or the reader, so it stays.
@@ -2730,7 +2768,7 @@ export async function createPageNavigationEngine<Component>(
             return;
           }
           if (scrollRestoration.ready) {
-            restoreScroll(null, window.location.hash);
+            scrollShownPage(null, window.location.hash);
           } else {
             // The initial render has not committed, so its hash target may not exist yet.
             initialScroll = 'reset';

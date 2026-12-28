@@ -4166,7 +4166,7 @@ describe('createVoidRouter', () => {
     expect(applyUpdate).not.toHaveBeenCalled();
     expect(history.pushState).not.toHaveBeenCalled();
     expect(history.replaceState).not.toHaveBeenCalled();
-    expect(window.scrollTo).toHaveBeenCalledWith(0, 42);
+    expect(window.scrollTo).toHaveBeenCalledWith({ left: 0, top: 42, behavior: 'instant' });
   });
 
   it('does not fetch or write history for same-page hash removal popstate visits', async () => {
@@ -4190,7 +4190,7 @@ describe('createVoidRouter', () => {
     expect(matchRoute).not.toHaveBeenCalled();
     expect(history.pushState).not.toHaveBeenCalled();
     expect(history.replaceState).not.toHaveBeenCalled();
-    expect(window.scrollTo).toHaveBeenCalledWith(0, 42);
+    expect(window.scrollTo).toHaveBeenCalledWith({ left: 0, top: 42, behavior: 'instant' });
   });
 
   it('writes history for same-page hash visits when state is preserved', async () => {
@@ -4308,7 +4308,7 @@ describe('createVoidRouter', () => {
 
     expect(aborted).toBe(true);
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(window.scrollTo).toHaveBeenCalledWith(0, 42);
+    expect(window.scrollTo).toHaveBeenCalledWith({ left: 0, top: 42, behavior: 'instant' });
 
     resolveSlow(pageJson({ component: 'slow', props: { title: 'Slow' } }));
     await slowVisit;
@@ -4771,7 +4771,7 @@ describe('createVoidRouter', () => {
 
       expect(fetchMock).not.toHaveBeenCalled();
       expect(history.pushState).toHaveBeenCalledTimes(2);
-      expect(window.scrollTo).toHaveBeenCalledWith(0, 20);
+      expect(window.scrollTo).toHaveBeenCalledWith({ left: 0, top: 20, behavior: 'instant' });
       expect(router.url.search).toBe('?panel=settings');
 
       window.location.search = '?panel=help';
