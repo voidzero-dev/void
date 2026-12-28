@@ -136,9 +136,9 @@ describe('configRestartPlugin', () => {
         watcher,
         restart,
         config: {
-          root: join(root, viteRoot),
+          root: normalizePath(join(root, viteRoot)),
           server: { watch: null, hmr },
-          configFileDependencies: [join(root, 'vite-shared.ts')],
+          configFileDependencies: [normalizePath(join(root, 'vite-shared.ts'))],
           logger: { info: vi.fn(), error: vi.fn() },
         },
       };
