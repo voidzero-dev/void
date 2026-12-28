@@ -2,7 +2,7 @@ import { existsSync, globSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'pathslash';
 
 const DECLARATION =
-  /(?:^|[;{}])\s*(?:(?:export|declare|default|abstract|const|as)\s+)*(?:interface|class|type|enum|namespace)\s+(\w+)/gm;
+  /(?:^|[;{}])\s*(?:(?:export|declare|default|abstract|const|as)\s+)*(?:(?:interface|class|enum|namespace)\s+|type\s+(?=\w+\s*[<=]))(\w+)/gm;
 const GLOBAL_TYPES_PACKAGE = /["']@cloudflare\/workers-types["'/]/;
 /** A lint run reads a package once or a few times, and an editor sees a change after this time. */
 const MAX_AGE_MS = 1000;
