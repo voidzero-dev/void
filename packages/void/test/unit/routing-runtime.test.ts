@@ -630,6 +630,12 @@ describe('typed HTTP execution', () => {
       c.res = undefined;
       c.res = await (c as unknown as CloudContext).rewrite('/unknown');
     });
+    app.use('/retried-rebuilt', async (c, next) => {
+      await next();
+      c.res = undefined;
+      c.res = await (c as unknown as CloudContext).rewrite('/unknown');
+      c.res = new Response(c.res.body, c.res);
+    });
     app.use('/new-request', async (c, next) => {
       c.req.raw = new Request(c.req.raw);
       await next();
@@ -667,6 +673,7 @@ describe('typed HTTP execution', () => {
       '/wrapped',
       '/new-request',
       '/retried',
+      '/retried-rebuilt',
     ]) {
       app.get(path, missing);
     }
@@ -711,6 +718,10 @@ describe('typed HTTP execution', () => {
       const { response, kept } = await read(path);
       expect(await response.text(), path).toBe('file');
       expect(kept, path).toBe(false);
+    }
+    // A native Worker keeps any 404 without a body that middleware rebuilds.
+    if ('managedDispatch' in options || 'nodeTarget' in options) {
+      expect((await read('/retried-rebuilt', 'HEAD')).kept).toBe(false);
     }
   });
 

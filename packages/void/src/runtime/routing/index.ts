@@ -188,7 +188,7 @@ type NotFoundOrigin = 'miss' | 'rewritten-miss' | 'guard' | 'endpoint' | 'return
 
 /** Requests answered 404 with a value that a route returned, which no file or page replaces. */
 const valueNotFoundRequests = new WeakSet<Request>();
-/** Set on `c` when its route answered 404 with a returned value, or used a rewrite that did. */
+/** Set on `c` when its route answered 404 with a returned value, or used a rewrite that did. A later miss clears it. */
 const VALUE_NOT_FOUND_KEY = '__voidValueNotFound';
 
 // Match Hono's default response for apps that do not install a Pages error handler.
@@ -341,6 +341,8 @@ export function createRoutingRuntime(
           const origin = fromError && response.status === 404 ? 'guard' : originOf(c, response);
           if (origin === 'returned-value') {
             c.set(VALUE_NOT_FOUND_KEY, true);
+          } else if (origin === 'miss' || origin === 'rewritten-miss') {
+            c.set(VALUE_NOT_FOUND_KEY, false);
           }
           if (origin) {
             markOrigin(c, c.res, origin);
