@@ -82,12 +82,8 @@ export async function answerFromPageStore(
   const hasNonce = requestNonce(c) !== undefined && c.get('csp') !== false;
   // Reading `c.res` instead would create Hono's response early.
   const fromMiddleware = c.newResponse(null).headers;
-  // A copy leaves out the type that middleware gave it.
   const usesNonce = (headers: Headers) =>
-    hasNonce &&
-    (headers.get('content-type') ?? fromMiddleware.get('content-type'))
-      ?.toLowerCase()
-      .startsWith('text/html') === true;
+    hasNonce && headers.get('content-type')?.toLowerCase().startsWith('text/html') === true;
   let rendered: Response | undefined;
   const answer = await store({
     asked,
@@ -323,9 +319,11 @@ export async function serveForPlatform(
     const asked = new Request(url, { headers, cf: request.cf });
     const page = new Response(request.body, { headers: readHeaderList(copy) });
     let isUsed = false;
+    // Middleware can rewrite the request more than once, and send the page of any of them.
     setPageStore(asked, async ({ takesCopy, render }) => {
-      isUsed = takesCopy(page.headers);
-      return isUsed ? page : (await render()).response;
+      const isTaken = takesCopy(page.headers);
+      isUsed ||= isTaken;
+      return isTaken ? page : (await render()).response;
     });
     const { sent, isCopy } = await serveWithoutOldNonce(asked, serve, () => isUsed);
     return withHeader(sent, VoidHeader.StoredPage.name, isCopy ? 'used' : 'unused');

@@ -10,13 +10,13 @@ import type { FileRoutingApp, FileRoutingServer } from './file-routing.ts';
 const kinds = {
   // Known before the page's step, so the copy isn't tried.
   csp: { runs: 1, code: "if (embed) c.set('csp', false); await next();" },
-  typed: {
-    runs: 1,
-    code: "c.header('Content-Type', 'text/html'); if (embed) c.set('csp', false); await next();",
-  },
   // Turned off when the page is there. It has a nonce until then, so it has no copy.
   late: { runs: 1, code: "await next(); if (embed) c.set('csp', false);" },
-  // Only the final response has the policy.
+  // Only the final response has the policy, or the type.
+  typed: {
+    runs: 2,
+    code: "c.header('Content-Type', 'text/html'); if (embed) c.set('csp', false); await next();",
+  },
   own: { runs: 2, code: "c.set('csp', false); await (embed ? next() : secure(c, next));" },
   header: {
     runs: 2,
@@ -31,6 +31,13 @@ const kinds = {
     code: 'const page = await bare(c); return embed ? page : c.html(await page.text());',
   },
   clone: { runs: 2, code: 'const page = await bare(c); return embed ? page : page.clone();' },
+  // Looks in the store twice, and sends the first page. Each rewrite to this path runs middleware too.
+  twice: {
+    runs: 4,
+    code: `c.set('csp', false); if (embed || c.isRewritten()) { await next(); break; }
+      const page = await c.rewrite(c.req.path); await bare(c); const sent = new Response(page.body, page);
+      sent.headers.set('Content-Security-Policy', policy(c)); return sent;`,
+  },
 };
 type Kind = keyof typeof kinds;
 const names = Object.keys(kinds) as Array<Kind>;
@@ -60,7 +67,12 @@ export default defineMiddleware(async (c, next) => {
   const embed = c.req.header('X-Embed');
   switch (c.req.path.split('/')[1]) {
     case 'bare': c.set('csp', false); await next(); break;
-    case 'page': if (embed) c.set('csp', false); await next(); break;
+    case 'page': {
+      const isOwn = c.req.header('X-Own');
+      if (embed || isOwn) c.set('csp', false);
+      await (isOwn ? secure(c, next) : next());
+      break;
+    }
 ${names.map((kind) => `    case '${kind}': { ${kinds[kind].code} break; }`).join('\n')}
   }
 });
@@ -129,6 +141,17 @@ export function checkNoncePages(findServer: () => FileRoutingServer): void {
     }
     // The visitors with a policy leave the copy for the others.
     await expectEmbed();
+  });
+
+  it('keeps the data of a stored page for a response with a policy', async () => {
+    const path = '/page/long/data';
+    await vi.waitFor(async () => {
+      expect(await visit(path, true)).toMatchObject({ allowed: null, store: 'HIT' });
+    });
+    const headers = { 'X-Own': '1', 'X-VoidPages': 'true', 'X-VoidPages-Version': '2' };
+    const { allowed, ...rest } = await visit(path, false, headers);
+    expect(allowed).toBeTruthy();
+    expect(rest).toEqual({ status: 200, isHtml: false, runs: 1, store: 'HIT' });
   });
 
   it('sends no nonce twice in any order of visits', { timeout: 120_000 }, async () => {
