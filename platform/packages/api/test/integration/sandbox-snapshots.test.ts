@@ -1,3 +1,4 @@
+import type { PGlite } from '@electric-sql/pglite';
 import { eq, sql } from 'drizzle-orm';
 import {
   afterAll,
@@ -349,6 +350,75 @@ describe('Sandbox snapshot store', () => {
     expect(await reserve()).toBe(true);
   });
 
+  it('counts the larger of two copies until the controller deletes one', async () => {
+    const identity = await owner();
+    snapshotApi();
+    const other = () => take(identity, crypto.randomUUID(), 18 * GB);
+    await take(identity, 'idle-1', 15 * GB);
+    // Taken on another image. Both answers to its commit are lost, so the controller keeps the first.
+    expect(await take(identity, 'idle-2', GB, { replaces: 'idle-1' })).toEqual({ ok: true });
+    expect(await other()).toMatchObject({ ok: false, reason: 'snapshots' });
+    await deleteSandboxSnapshot(env.db, env, identity, 'idle-2');
+    expect(await other()).toMatchObject({ ok: false, reason: 'snapshots' });
+    // This time the controller gets the answer, and keeps the new one.
+    expect(await take(identity, 'idle-3', GB, { replaces: 'idle-1' })).toEqual({ ok: true });
+    await deleteSandboxSnapshot(env.db, env, identity, 'idle-1');
+    expect(await other()).toEqual({ ok: true });
+  });
+
+  it("counts a sandbox's saves as one while the delete of an earlier one keeps failing", async () => {
+    const identity = await owner();
+    snapshotApi();
+    const reserve = (replaces?: string) =>
+      reserveSandboxSnapshot(env.db, identity, IMAGE, 2, replaces);
+    // The delete of the first one never arrives.
+    await take(identity, 'idle-1', 9 * GB);
+    await take(identity, 'idle-2', 9 * GB, { replaces: 'idle-1' });
+    expect(await take(identity, 'idle-3', 9 * GB, { replaces: 'idle-2' })).toEqual({ ok: true });
+    await deleteSandboxSnapshot(env.db, env, identity, 'idle-2');
+    expect(await take(identity, 'other', 9 * GB)).toEqual({ ok: true });
+    expect(await reserve()).toMatchObject({ ok: false });
+    expect(await reserve('idle-3')).toMatchObject({ ok: true });
+    expect(await take(identity, 'idle-4', 9 * GB, { replaces: 'idle-3' })).toEqual({ ok: true });
+    // Also once the first one is gone.
+    await deleteSandboxSnapshot(env.db, env, identity, 'idle-1');
+    expect(await reserve('idle-4')).toMatchObject({ ok: true });
+    expect(await reserve()).toMatchObject({ ok: false });
+  });
+
+  it('refuses a commit when its reservation was marked for deletion meanwhile', async () => {
+    const identity = await owner();
+    const reserved = await reserveSandboxSnapshot(env.db, identity, IMAGE, 0);
+    // The project's cleanup runs after the commit has read the reservation.
+    const client = env.db.$client as PGlite;
+    const transaction = client.transaction.bind(client);
+    vi.spyOn(client, 'transaction').mockImplementation((run) =>
+      transaction((tx) =>
+        run(
+          Object.assign(Object.create(tx) as typeof tx, {
+            query: async (...[text, ...rest]: Parameters<typeof tx.query>) => {
+              if (text.startsWith('update "sandbox_snapshots"')) {
+                await tx.query(`UPDATE sandbox_snapshots SET state = 'deleting'`);
+              }
+              return tx.query(text, ...rest);
+            },
+          }),
+        ),
+      ),
+    );
+    expect(
+      await commitSandboxSnapshot(
+        env.db,
+        env,
+        identity,
+        reserved.ok ? reserved.reservation : '',
+        { id: 'late', size: 1 },
+        0,
+      ),
+    ).toEqual({ ok: false, reason: 'unavailable' });
+    expect(await states()).toEqual({ reserved: 'deleting' });
+  });
+
   it('lets sandboxes at the limit save at the same time', async () => {
     const identity = await owner();
     snapshotApi();
@@ -595,13 +665,14 @@ describe('Sandbox snapshots built on others', () => {
   it('caps the files at each disk a chain was taken on', () => {
     type Layer = Parameters<typeof countedSandboxSnapshotBytes>[0][number];
     const layer = (
-      snapshot_id: string,
+      id: string,
       size: number,
       disk_mb: number | null,
       parent_snapshot_id: string | null = null,
       row: Partial<Layer> = {},
     ): Layer => ({
-      snapshot_id,
+      id,
+      snapshot_id: id,
       size: size * GB,
       disk_mb,
       parent_snapshot_id,
@@ -626,10 +697,17 @@ describe('Sandbox snapshots built on others', () => {
     const moved = layer('large', 0.1, 20_000, 'small-19');
     expect(count(...history)).toBe(2);
     expect(count(...history, { ...moved, replaces_snapshot_id: 'small-19' })).toBeCloseTo(2.1);
-    // Until the controller deletes the last one, both are there.
-    expect(
-      count(...history, { ...layer('new', 0.1, 2000), replaces_snapshot_id: 'small-19' }),
-    ).toBe(0.1);
+    // A smaller one that isn't built on it. Until the sandbox deletes one, the larger one counts.
+    const smaller = { ...layer('new', 0.1, 2000), replaces_snapshot_id: 'small-19' };
+    expect(count(...history, smaller)).toBe(2);
+    expect(count(...history.slice(0, 19), { ...last, ...gone }, smaller)).toBe(0.1);
+    // Two sandboxes from the same template save at the same time. They share it either way.
+    const pair = (name: string) => [
+      layer(`${name}-1`, 1, 20_000, 'shared'),
+      layer(`${name}-2`, 2, 20_000, 'shared', { replaces_snapshot_id: `${name}-1` }),
+    ];
+    const shared = layer('shared', 8, 20_000, null, gone);
+    expect(count(shared, ...pair('one'), ...pair('two'))).toBe(12);
     // Two copies of it. Deleting the older one doesn't raise what counts.
     expect(count(...history, moved)).toBeCloseTo(2.1);
     expect(count(...history.slice(0, 19), { ...last, ...gone }, moved)).toBeCloseTo(2.1);
@@ -692,6 +770,7 @@ describe('Sandbox snapshots built on others', () => {
         disks.push(after);
         files.push(Math.min(disk, (parent === null ? 0 : files[parent]) + size));
         rows.push({
+          id: String(index),
           snapshot_id: String(index),
           parent_snapshot_id: parent === null ? null : String(parent),
           size: size * MB,
@@ -712,6 +791,23 @@ describe('Sandbox snapshots built on others', () => {
           row === deleted ? { ...row, state: 'deleting' as const } : row,
         );
         expect(countedSandboxSnapshotBytes(without) / MB).toBeLessThanOrEqual(counted);
+      }
+      // Copies that replace each other count for enough, whichever one of each sandbox stays.
+      const saves = rows.map((row) => ({ ...row, replaces_snapshot_id: `slot-${random(3)}` }));
+      const either = countedSandboxSnapshotBytes(saves);
+      for (let outcome = 0; outcome < 4; outcome++) {
+        const kept = new Map<string, string>();
+        for (const { id, replaces_snapshot_id: slot } of saves) {
+          if (!kept.has(slot) || random(2)) {
+            kept.set(slot, id);
+          }
+        }
+        const left = saves.map((row) =>
+          kept.get(row.replaces_snapshot_id) === row.id
+            ? row
+            : { ...row, state: 'deleting' as const },
+        );
+        expect(countedSandboxSnapshotBytes(left)).toBeLessThanOrEqual(either);
       }
     }
   });

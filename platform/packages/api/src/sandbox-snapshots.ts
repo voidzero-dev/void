@@ -117,36 +117,37 @@ const hasChild = sql`EXISTS (
 
 type CountedSandboxSnapshot = Pick<
   typeof sandboxSnapshots.$inferSelect,
-  'snapshot_id' | 'parent_snapshot_id' | 'replaces_snapshot_id' | 'size' | 'disk_mb' | 'state'
+  | 'id'
+  | 'snapshot_id'
+  | 'parent_snapshot_id'
+  | 'replaces_snapshot_id'
+  | 'size'
+  | 'disk_mb'
+  | 'state'
 >;
 
-/** One snapshot of a chain: what it wrote, all the files on it, and how much of it counts. */
+/**
+ * The idle saves of one sandbox replace each other, so they share one slot, which has the ID of the
+ * first. They keep it after that one is deleted. Any other snapshot has a slot for itself.
+ */
+const snapshotSlot = ({ id, snapshot_id, replaces_snapshot_id }: CountedSandboxSnapshot): string =>
+  replaces_snapshot_id ?? snapshot_id ?? id;
+
+/** The slot of a save that replaces the snapshot `replaces`. */
+function replacedSlot(
+  rows: ReadonlyArray<CountedSandboxSnapshot>,
+  replaces: string | undefined,
+): string | null {
+  const replaced = rows.find(({ snapshot_id }) => snapshot_id === replaces);
+  return replaced ? snapshotSlot(replaced) : (replaces ?? null);
+}
+
+/** One snapshot of a chain: what it wrote, and all the files on it. */
 type SandboxSnapshotLayer = {
   size: number;
   files: number;
   below: SandboxSnapshotLayer | undefined;
-  counted: number;
 };
-
-/**
- * Which of a project's snapshots count toward its limits, of rows from oldest to newest. One doesn't
- * count while another that replaces it is there, and counts again once that one is dropped. A
- * sandbox saves one at a time, so of several that replace the same one, only the newest counts.
- */
-function countingSandboxSnapshots(
-  rows: ReadonlyArray<CountedSandboxSnapshot>,
-): Array<CountedSandboxSnapshot> {
-  const kept = rows.filter(({ state }) => state !== 'deleting');
-  const newest = new Map<string | null, CountedSandboxSnapshot>();
-  for (const row of kept) {
-    if (row.replaces_snapshot_id !== null) {
-      newest.set(row.replaces_snapshot_id, row);
-    }
-  }
-  return kept.filter(
-    (row) => !newest.has(row.snapshot_id) && (newest.get(row.replaces_snapshot_id) ?? row) === row,
-  );
-}
 
 /**
  * What a project's copies count toward its storage limit.
@@ -162,34 +163,66 @@ function countingSandboxSnapshots(
  * its own 6 and 4 of the template, and so does B. That counts 6 + 6 + 4 = 16 GB. With the template
  * itself still there, all 8 of it count, which makes 20.
  *
+ * Copies in the same slot replace each other, and only their sandbox knows which one it keeps. So
+ * the slot counts for the one that adds the most, until the sandbox has deleted the others.
+ *
  * Takes the project's rows, oldest first, so what a copy is built on comes before it.
  */
 export function countedSandboxSnapshotBytes(rows: ReadonlyArray<CountedSandboxSnapshot>): number {
-  // A reservation has no size yet, so the copy it's going to replace still counts.
-  const taken = rows.filter(({ state }) => state !== 'pending');
-  const counting = new Set(countingSandboxSnapshots(taken));
   const layers = new Map<string | null, SandboxSnapshotLayer>();
-  for (const row of taken) {
+  // For each copy in a slot, how much it holds of each layer.
+  const slots = new Map<string, Array<Map<SandboxSnapshotLayer, number>>>();
+  for (const row of rows) {
+    // A reservation has no size yet.
+    if (row.snapshot_id === null) {
+      continue;
+    }
     const below = layers.get(row.parent_snapshot_id);
     const size = row.size ?? 0;
     const disk = row.disk_mb === null ? Infinity : row.disk_mb * MB;
-    const own = { size, files: Math.min((below?.files ?? 0) + size, disk), below, counted: 0 };
+    const own = { size, files: Math.min((below?.files ?? 0) + size, disk), below };
     layers.set(row.snapshot_id, own);
-    if (!counting.has(row)) {
+    if (row.state === 'deleting') {
       continue;
     }
+    const held = new Map<SandboxSnapshotLayer, number>();
     let left = own.files;
     for (
       let layer: SandboxSnapshotLayer | undefined = own;
       layer && left > 0;
       layer = layer.below
     ) {
-      const held = Math.min(left, layer.size);
-      layer.counted = Math.max(layer.counted, held);
-      left -= held;
+      const part = Math.min(left, layer.size);
+      held.set(layer, part);
+      left -= part;
+    }
+    const slot = snapshotSlot(row);
+    slots.set(slot, [...(slots.get(slot) ?? []), held]);
+  }
+  // What stays whichever copies are kept.
+  const certain = new Map<SandboxSnapshotLayer, number>();
+  for (const [first, ...others] of slots.values()) {
+    for (const [layer, part] of first) {
+      const least = Math.min(part, ...others.map((copy) => copy.get(layer) ?? 0));
+      certain.set(layer, Math.max(certain.get(layer) ?? 0, least));
     }
   }
-  return [...layers.values()].reduce((total, { counted }) => total + counted, 0);
+  let total = 0;
+  for (const part of certain.values()) {
+    total += part;
+  }
+  for (const copies of slots.values()) {
+    let most = 0;
+    for (const copy of copies) {
+      let added = 0;
+      for (const [layer, part] of copy) {
+        added += Math.max(0, part - (certain.get(layer) ?? 0));
+      }
+      most = Math.max(most, added);
+    }
+    total += most;
+  }
+  return total;
 }
 
 async function projectSandboxSnapshots(
@@ -198,6 +231,7 @@ async function projectSandboxSnapshots(
 ): Promise<Array<CountedSandboxSnapshot>> {
   return db
     .select({
+      id: sandboxSnapshots.id,
       snapshot_id: sandboxSnapshots.snapshot_id,
       parent_snapshot_id: sandboxSnapshots.parent_snapshot_id,
       replaces_snapshot_id: sandboxSnapshots.replaces_snapshot_id,
@@ -223,9 +257,8 @@ const overStorage = (total: number, max: number) =>
   );
 
 /**
- * Reserves a record within the project's quota (0 means unlimited). It takes
- * the place of the snapshot `replaces` names, which doesn't count while this
- * record is there.
+ * Reserves a record within the project's quota (0 means unlimited). It shares the
+ * slot of the snapshot `replaces` names, which counts once.
  * From here on, Cloudflare's copy that this one is built on isn't deleted.
  */
 export async function reserveSandboxSnapshot(
@@ -238,17 +271,15 @@ export async function reserveSandboxSnapshot(
 ): Promise<SandboxSnapshotReservation> {
   return db.transaction(async (tx) => {
     await lockProjectSnapshots(tx, owner.projectId);
-    const reserved = {
-      parent_snapshot_id: parent ?? null,
-      replaces_snapshot_id: replaces ?? null,
-      disk_mb: diskMb ?? null,
-      state: 'pending',
-    } as const;
     const rows = await projectSandboxSnapshots(tx, owner.projectId);
-    // Without the new one, which can take the place of others.
-    const count =
-      countingSandboxSnapshots([...rows, { ...reserved, snapshot_id: null, size: null }]).length -
-      1;
+    const replaces_snapshot_id = replacedSlot(rows, replaces);
+    const others = new Set<string>();
+    for (const row of rows) {
+      if (row.state !== 'deleting' && snapshotSlot(row) !== replaces_snapshot_id) {
+        others.add(snapshotSlot(row));
+      }
+    }
+    const count = others.size;
     if (maxSnapshots !== 0 && count >= maxSnapshots) {
       return overLimit(`has ${count} of the ${maxSnapshots} Sandbox snapshots its plan allows`);
     }
@@ -259,7 +290,10 @@ export async function reserveSandboxSnapshot(
       deployment_id: owner.deploymentId,
       user_id: owner.userId,
       image,
-      ...reserved,
+      parent_snapshot_id: parent ?? null,
+      replaces_snapshot_id,
+      disk_mb: diskMb ?? null,
+      state: 'pending',
     });
     return { ok: true, reservation } as const;
   });
@@ -268,10 +302,10 @@ export async function reserveSandboxSnapshot(
 /**
  * Records a taken snapshot within the project's storage quota, or drops the
  * reservation when `snapshot` is null. A snapshot over the quota is deleted.
- * The snapshot `replaces` names doesn't count while this one is there, but can
- * still be restored. The controller deletes it once it has saved the new one's
- * id, so a lost answer never leaves the sandbox without a copy. If it deletes
- * the new one instead, the last one counts again.
+ * The snapshot `replaces` names can still be restored. The controller deletes it
+ * once it has saved the new one's id, or the new one if it never got an answer.
+ * So a lost answer never leaves the sandbox without a copy. Until that delete
+ * arrives, the larger of the two counts.
  *
  * Committing the same snapshot again returns the first commit's outcome, so
  * a controller whose commit timed out after the platform recorded it can
@@ -298,21 +332,20 @@ export async function commitSandboxSnapshot(
   }
   const recorded = await db.transaction(async (tx) => {
     await lockProjectSnapshots(tx, owner.projectId);
-    const [row] = await tx
-      .select({
-        parent_snapshot_id: sandboxSnapshots.parent_snapshot_id,
-        disk_mb: sandboxSnapshots.disk_mb,
-      })
-      .from(sandboxSnapshots)
-      .where(reserved)
-      .limit(1);
+    const rows = await projectSandboxSnapshots(tx, owner.projectId);
+    const row = rows.find(({ id }) => id === reservation);
     if (!row) {
       return null;
     }
-    // A platform from before this reserved without it.
-    const replaces_snapshot_id = replaces ?? null;
+    // Not from the reservation: a platform from before this reserved without it.
+    const replaces_snapshot_id = replacedSlot(rows, replaces);
+    // The sandbox keeps only one of them, so this one has to fit without the ones it replaces.
     const total = countedSandboxSnapshotBytes([
-      ...(await projectSandboxSnapshots(tx, owner.projectId)),
+      ...rows.map((other) =>
+        snapshotSlot(other) === replaces_snapshot_id
+          ? { ...other, state: 'deleting' as const }
+          : other,
+      ),
       {
         ...row,
         replaces_snapshot_id,
@@ -322,7 +355,7 @@ export async function commitSandboxSnapshot(
       },
     ]);
     const refusal = maxBytes !== 0 && total > maxBytes ? overStorage(total, maxBytes) : null;
-    await tx
+    const [updated] = await tx
       .update(sandboxSnapshots)
       .set({
         snapshot_id: snapshot.id,
@@ -334,11 +367,12 @@ export async function commitSandboxSnapshot(
         delete_after: refusal ? sql`now()` : null,
         expires_at: sql`now() + ${SNAPSHOT_TTL}`,
       })
-      .where(reserved);
-    return { refusal };
+      .where(reserved)
+      .returning({ id: sandboxSnapshots.id });
+    return updated ? { refusal } : null;
   });
   if (!recorded) {
-    // A retry of a commit that already landed.
+    // A retry of a commit that already landed, or the reservation is gone.
     const [committed] = await db
       .select({ state: sandboxSnapshots.state })
       .from(sandboxSnapshots)

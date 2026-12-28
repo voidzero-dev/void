@@ -1479,8 +1479,8 @@ export const sandboxSnapshots = pgTable(
     parent_snapshot_id: text('parent_snapshot_id'),
     state: text('state').notNull().$type<'pending' | 'ready' | 'deleting'>(),
     /**
-     * The sandbox's last idle snapshot, which this one replaces. While this one is there, that one
-     * doesn't count. It can still be restored until the controller deletes it.
+     * The first idle snapshot of its sandbox, for every later one. Each replaces the one before, so
+     * all of them count as one. Null for the first, and for a snapshot that the app took.
      */
     replaces_snapshot_id: text('replaces_snapshot_id'),
     created_at: timestamp('created_at', { mode: 'string' }).notNull().defaultNow(),
