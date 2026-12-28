@@ -49,7 +49,7 @@ afterEach(() => {
 /** The project's page in the admin pages, as an administrator sees it. */
 async function openProject(
   options: Parameters<Browser['newContext']>[0] = {},
-  { subdomains = true, protect = false } = {},
+  { subdomains = true, protect = false, signIn = false } = {},
 ) {
   const zone = cloudflareZone();
   const fixture = await createSubdomainPlatform(env, {
@@ -65,15 +65,18 @@ async function openProject(
     { name: 'admin_token', value: admin.adminJwt, url: 'http://localhost' },
   ]);
   const page = await context.newPage();
-  /** The page's requests to change the domain, such as `/continue`. */
+  /** The page's requests to change the domain, such as `/domain/continue`. */
   const requests: Array<string> = [];
   page.on('request', (request) => {
-    const [, action] = new URL(request.url()).pathname.match(/\/domain(\/\w+)?$/) ?? [];
-    if (request.method() === 'POST') {
-      requests.push(action ?? 'assign');
+    const [change] = new URL(request.url()).pathname.match(/\/domain(\/\w+)?$/) ?? [];
+    if (change) {
+      requests.push(change);
     }
   });
-  await routeAdminToApp(page, { ...fixture.bindings, DEV_AUTH_BYPASS: 'true' } as never);
+  await routeAdminToApp(page, {
+    ...fixture.bindings,
+    ...(signIn ? {} : { DEV_AUTH_BYPASS: 'true' }),
+  } as never);
   /** What the domain does: no certificate, another server, this platform's router, or a sign-in. */
   let domain: 'none' | 'other' | 'router' | 'sign-in' = 'none';
   const isOwn = (url: URL) => url.hostname === OWN || url.hostname.endsWith(`.${OWN}`);
@@ -217,7 +220,7 @@ describe('the admin page of a separate project domain', () => {
     await section.getByRole('button', { name: 'Assign domain' }).dblclick();
 
     await section.getByText('Cloudflare is still issuing the certificate').waitFor();
-    expect(requests).toEqual(['/plan', 'assign', '/continue', '/continue']);
+    expect(requests).toEqual(['/domain/plan', '/domain', '/domain/continue', '/domain/continue']);
     expect(await section.getByRole('alert').count()).toBe(0);
     expect(zone.writes).toHaveLength(4);
   }, 60_000);
@@ -245,7 +248,10 @@ describe('the admin page of a separate project domain', () => {
   }, 60_000);
 
   it('stops the HTTPS check when the session has expired', async () => {
-    const { context, page, requests, section, answerWith } = await openProject();
+    const { context, page, requests, section, answerWith } = await openProject(
+      {},
+      { signIn: true },
+    );
     await page.clock.install();
     await assign(page);
     answerWith('router');
