@@ -556,7 +556,11 @@ A staging database may have run your branch's files before the merge. It would t
    void db execute --remote "DELETE FROM _void_migrations WHERE name = '20260410130000_old_too.sql'"
    ```
 
-Do this for every database that ran the old files. With a direct Cloudflare deploy on D1, the table is `d1_migrations`, or the `migrations_table` in your Cloudflare config.
+Do this for every database that ran the old files.
+
+On a Void platform, SQL can't change the platform's own list of applied migrations, so it keeps the old names. Deploys work. The next `void project rollback` lists the old names as migrations that the rollback doesn't revert, and asks you to confirm. Confirm it if the deployment you roll back to has the new file, because that file has the same changes.
+
+With a direct Cloudflare deploy on D1, the table is `d1_migrations`, or the `migrations_table` in your Cloudflare config.
 
 ## Adopt an existing Drizzle PostgreSQL database {#adopt-existing-drizzle}
 

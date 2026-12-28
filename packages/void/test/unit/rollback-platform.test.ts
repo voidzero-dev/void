@@ -23,7 +23,8 @@ vi.mock('../../src/cli/project.ts', () => ({
   readProjectConfig: () => mockReadProjectConfig(),
 }));
 vi.mock('../../src/cli/auth.ts', () => ({ getToken: () => mockGetToken() }));
-vi.mock('../../src/cli/client.ts', () => ({
+vi.mock('../../src/cli/client.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/cli/client.ts')>()),
   PlatformClient: class {
     listDeployments = mockListDeployments;
     rollback = mockRollback;
@@ -36,7 +37,8 @@ vi.mock('../../src/cli/cloudflare-operations.ts', () => ({
   resolveCloudflareOperationContext: () => ({ workerName: 'app' }),
 }));
 
-const { log } = await import('@voidzero-dev/vite-plus-prompts');
+const { confirm, log } = await import('@voidzero-dev/vite-plus-prompts');
+const { PlatformApiError } = await import('../../src/cli/client.ts');
 const output = await import('../../src/cli/output.ts');
 const { runRollbackCommand } = await import('../../src/cli/rollback.ts');
 
@@ -180,6 +182,32 @@ describe('void project rollback on the Void platform', () => {
 
     expect(spinner.stop.mock.calls).toEqual([['Rollback complete.']]);
     expect(output.printSuccess).not.toHaveBeenCalled();
+  });
+
+  it('asks about the migrations that only the platform knows, then rolls back', async () => {
+    mockRollback
+      .mockRejectedValueOnce(
+        new PlatformApiError(
+          'Rollback failed',
+          400,
+          JSON.stringify({
+            error: 'destructive_rollback',
+            message: 'Rollback is destructive.',
+            destructiveMigrations: ['20260410120000_old.sql'],
+          }),
+        ),
+      )
+      .mockResolvedValueOnce({ ok: true });
+
+    await runRollbackCommand('/app', 'old');
+
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(messages()).toContain('20260410120000_old.sql');
+    expect(mockRollback.mock.calls.map((call): unknown => call[2])).toEqual([
+      { allowDestructive: undefined },
+      { allowDestructive: ['20260410120000_old.sql'] },
+    ]);
+    expect(output.printSuccess).toHaveBeenCalledWith('Rolled back to old.');
   });
 
   it('stops the spinner once and fails when the rollback request fails', async () => {
