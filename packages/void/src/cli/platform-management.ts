@@ -65,6 +65,8 @@ import {
   createPlatformInstallationSecrets,
   installPlatform,
   loadPlatformRuntime,
+  PLAN_DATABASE_TIMEOUTS,
+  PlatformDatabaseUnreachableError,
   readPendingProjectCleanup,
   readPlatformDatabaseLifecycleManifest,
   readPlatformProjectSlugs,
@@ -318,46 +320,64 @@ export function platformLifecycleResumeCommand(
 
 /**
  * Fails when the runtime that ships with this CLI is older than the installed one, because the
- * command would downgrade the platform. Versions of development builds can't be compared and pass.
+ * command would downgrade the platform. `command` is the `void platform` command to run again.
+ * Preview builds (`0.0.0-…`) say nothing about their age and pass.
  */
-function assertCliNotOlderThanPlatform(
-  args: Extract<PlatformArgs, { subcommand: 'upgrade' | 'repair' | 'disable' | 'enable' }>,
+export function assertCliNotOlderThanPlatform(
   installed: PlatformInstallationManifest,
   cliVersion: string,
+  command: string,
 ): void {
-  const { id, platformVersion, runtime } = installed;
-  if (isOlderPlatformVersion(cliVersion, platformVersion) !== true) {
+  const { platformVersion, runtime } = installed;
+  if (
+    cliVersion.startsWith('0.0.0-') ||
+    isOlderPlatformVersion(cliVersion, platformVersion) !== true
+  ) {
     return;
   }
-  const ownBuild = runtime?.source === 'custom';
-  const command = [
-    platformLifecycleResumeCommand(args, id).replace(/^void/, `npx void@${platformVersion}`),
-    ...(args.authConfig ? ['--auth-config', commandArgument(args.authConfig)] : []),
-    ...(ownBuild ? ['--runtime <path to your build>'] : []),
-    ...(args.plan ? ['--plan'] : []),
-  ].join(' ');
+  // npm may not have a version that was installed with --runtime, or a prerelease.
+  const onNpm = runtime?.source !== 'custom' && !platformVersion.includes('-');
   throw new Error(
-    `platform: This platform runs ${ownBuild ? 'your own build of ' : ''}Void ${platformVersion}, but this CLI is ${cliVersion}. Run \`${command}\`.`,
+    `platform: This platform runs Void ${platformVersion}, but this CLI is ${cliVersion}. ${
+      onNpm
+        ? `Run \`${command.replace(/^void/, `npx void@${platformVersion}`)}\`.`
+        : "Run the command again with `--runtime` and the path to that version's runtime, or with a newer CLI."
+    }`,
   );
 }
 
-/** The installation as the database has it. A plan holds no lock, and works without the database. */
+/**
+ * The installation as the database has it, which a run would start from too. A plan holds no lock
+ * and writes nothing, so it doesn't save the record, and it works without the database.
+ */
 async function readInstallationForPlan(
   local: PlatformInstallationManifest,
-  databaseUrl: string,
-): Promise<PlatformInstallationManifest> {
+): Promise<{ manifest: PlatformInstallationManifest; databaseCheckpointExists: boolean }> {
+  const databaseUrl = resolvePlatformInstallDatabaseUrl(
+    readInstallationRecoverySecrets(local),
+    local,
+  );
   try {
-    return selectAuthoritativePlatformManifest(
-      local,
-      await withPlatformProgress('Reading platform state', () =>
-        readPlatformDatabaseLifecycleManifest(databaseUrl, local.id, local.ownershipNonce),
+    const authoritative = await withPlatformProgress('Reading platform state', () =>
+      readPlatformDatabaseLifecycleManifest(
+        databaseUrl,
+        local.id,
+        local.ownershipNonce,
+        PLAN_DATABASE_TIMEOUTS,
       ),
     );
+    return {
+      manifest: selectAuthoritativePlatformManifest(local, authoritative),
+      databaseCheckpointExists: authoritative !== null,
+    };
   } catch (error) {
+    if (!(error instanceof PlatformDatabaseUnreachableError)) {
+      throw error;
+    }
     log.warn(
-      `${error instanceof Error ? error.message : String(error)}\nThis plan uses the installation record on this computer. It can be out of date if someone else changed the platform.`,
+      `${error.message}\nThis plan uses the installation record on this computer. It can be out of date if someone else changed the platform.`,
     );
-    return local;
+    return { manifest: local, databaseCheckpointExists: false };
   }
 }
 
@@ -523,9 +543,13 @@ export async function runInstalledPlatformCommand(
     }
     if (args.subcommand !== 'rollback' && !args.runtime) {
       assertCliNotOlderThanPlatform(
-        args,
-        args.plan ? await readInstallationForPlan(manifest, databaseUrl) : manifest,
+        manifest,
         runtime.manifest.platformVersion,
+        [
+          platformLifecycleResumeCommand(args, manifest.id),
+          ...(args.authConfig ? ['--auth-config', commandArgument(args.authConfig)] : []),
+          ...(args.plan ? ['--plan'] : []),
+        ].join(' '),
       );
     }
 
@@ -654,7 +678,7 @@ export async function runInstalledPlatformCommand(
           `Login settings will be replaced from ${loginFile}; a new setup code is printed at the end.`,
         );
       }
-      // A plan holds no lifecycle lock, so it cannot read the database.
+      // A plan holds no lifecycle lock, so it doesn't read the authentication state.
       const outsideChanges = await findPlatformWorkerOutsideChanges(client, plan, runtime, {
         manifest,
       });
@@ -1037,7 +1061,16 @@ export async function runInstalledPlatformCommand(
   };
 
   if (args.plan) {
-    await execute(manifest);
+    if (
+      args.subcommand === 'upgrade' ||
+      args.subcommand === 'repair' ||
+      args.subcommand === 'enable'
+    ) {
+      const recorded = await readInstallationForPlan(manifest);
+      await execute(recorded.manifest, undefined, recorded.databaseCheckpointExists);
+    } else {
+      await execute(manifest);
+    }
     return;
   }
   const release = acquirePlatformLifecycleLock(

@@ -1242,6 +1242,8 @@ export {
 export { recordResource } from './platform-installer-resources.ts';
 
 export {
+  PLAN_DATABASE_TIMEOUTS,
+  PlatformDatabaseUnreachableError,
   platformDatabaseClientUrl,
   acquirePlatformDatabaseLifecycleLock,
   claimPlatformDatabase,

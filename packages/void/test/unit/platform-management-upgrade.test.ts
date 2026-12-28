@@ -47,7 +47,10 @@ const state = vi.hoisted(() => ({
   manifest: undefined as PlatformInstallationManifest | undefined,
   /** The copy on this computer, when it differs from `manifest` in the database. */
   localManifest: undefined as PlatformInstallationManifest | undefined,
-  readDatabaseManifest: vi.fn<() => Promise<PlatformInstallationManifest | null>>(),
+  readDatabaseManifest:
+    vi.fn<
+      typeof import('../../src/cli/platform-installer.ts').readPlatformDatabaseLifecycleManifest
+    >(),
   prepareDatabase: vi.fn(),
   assertRollbackSafe: vi.fn(),
   preflightDatabaseUpgrade: vi.fn(),
@@ -983,12 +986,15 @@ describe('installed platform upgrade', () => {
       expectNothingChanged();
     });
 
-    it('asks for the build when the platform runs one', async () => {
+    // A rollback also records its runtime as custom.
+    it('prints no npx command for a platform installed with --runtime', async () => {
       upgradeElsewhere({
         runtime: { manifestSha256: 'd'.repeat(64), source: 'custom', sourceRevision: null },
       });
       await expect(run()).rejects.toThrow(
-        'platform: This platform runs your own build of Void 1.22.0, but this CLI is 1.21.1. Run `npx void@1.22.0 platform repair example-a1b2c3d4 --runtime <path to your build>`.',
+        new Error(
+          "platform: This platform runs Void 1.22.0, but this CLI is 1.21.1. Run the command again with `--runtime` and the path to that version's runtime, or with a newer CLI.",
+        ),
       );
       expectNothingChanged();
     });
@@ -1007,13 +1013,17 @@ describe('installed platform upgrade', () => {
       { installed: '1.22.0-beta.1', cli: '1.21.1', fails: true },
       { installed: '1.10.0', cli: '1.9.1', fails: true },
       { installed: 'development', cli: '1.21.1', fails: false },
+      { installed: '1.22.0', cli: '0.0.0-pr.123', fails: false },
+      { installed: '0.0.0-pr.123', cli: '1.21.1', fails: false },
     ])(
       'with $installed installed and CLI $cli, fails: $fails',
       async ({ installed, cli, fails }) => {
         useCli(cli);
         state.manifest = { ...state.manifest!, platformVersion: installed };
         if (fails) {
-          await expect(run()).rejects.toThrow(`npx void@${installed} platform repair`);
+          await expect(run()).rejects.toThrow(
+            `This platform runs Void ${installed}, but this CLI is ${cli}. ${installed.includes('-') ? 'Run the command again with `--runtime`' : `Run \`npx void@${installed} platform repair`}`,
+          );
           expectNothingChanged();
         } else {
           await run();
@@ -1028,8 +1038,48 @@ describe('installed platform upgrade', () => {
       await expect(run({ plan: true })).rejects.toThrow('npx void@1.22.0 platform repair');
     });
 
-    it('still plans when the database cannot be read, and says so', async () => {
-      state.readDatabaseManifest.mockRejectedValue(new Error('platform: connection refused'));
+    it.each(['upgrade', 'repair', 'enable'] as const)(
+      'plans %s from the record in the database, without saving it',
+      async (subcommand) => {
+        upgradeElsewhere(
+          subcommand === 'enable' ? { desiredState: 'disabled', status: 'disabled' } : {},
+        );
+        useCli('1.22.0');
+        await run({ subcommand, plan: true });
+        expect(vi.mocked(createPlatformInstallPlan).mock.calls[0]).toMatchObject([
+          {},
+          {},
+          { platformVersion: '1.22.0' },
+          { authoritativeProvisionIntents: true },
+        ]);
+        expect(note).toHaveBeenCalledWith(
+          expect.stringContaining('Version: 1.22.0 → 1.22.0'),
+          'Platform runtime',
+        );
+        expect(state.readDatabaseManifest).toHaveBeenCalledOnce();
+        expect(state.readDatabaseManifest.mock.calls[0][3]).toEqual({
+          connectionTimeoutMillis: 10_000,
+          query_timeout: 10_000,
+        });
+        expect(writeInstallationManifest).not.toHaveBeenCalled();
+      },
+    );
+
+    it('fails a plan when the database answers with an error', async () => {
+      state.readDatabaseManifest.mockRejectedValue(
+        new Error('platform: The PostgreSQL database ownership claim does not match.'),
+      );
+      await expect(run({ plan: true })).rejects.toThrow('ownership claim does not match');
+      expect(createPlatformInstallPlan).not.toHaveBeenCalled();
+      expect(log.warn).not.toHaveBeenCalled();
+    });
+
+    it('still plans when the database cannot be reached, and says so', async () => {
+      const { PlatformDatabaseUnreachableError } =
+        await import('../../src/cli/platform-installer.ts');
+      state.readDatabaseManifest.mockRejectedValue(
+        new PlatformDatabaseUnreachableError('platform: connection refused'),
+      );
       await run({ plan: true });
       expect(createPlatformInstallPlan).toHaveBeenCalledOnce();
       expect(log.warn).toHaveBeenCalledWith(
