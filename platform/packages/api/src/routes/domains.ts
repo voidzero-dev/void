@@ -1,4 +1,3 @@
-import { readPlatformZone } from '@void/platform';
 import { sql as drizzleSql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
@@ -21,7 +20,7 @@ import {
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { projectAccess } from '../middleware/project-access.ts';
-import { isPlatformAddress } from '../platform-addresses.ts';
+import { isPlatformAddress, platformAddressMessage } from '../platform-addresses.ts';
 import { tryActivateDomain } from '../provisioning/activate-domain.ts';
 import {
   CloudflareApiError,
@@ -30,7 +29,11 @@ import {
   getCustomHostnameByHostname,
 } from '../provisioning/cloudflare-api.ts';
 import type { CustomHostnameInfo } from '../provisioning/cloudflare-api.ts';
-import { runCustomDomainRouteCleanup } from '../provisioning/custom-domain-routes.ts';
+import {
+  deleteCustomDomainRoute,
+  queueCustomDomainRouteDeletion,
+} from '../provisioning/custom-domain-routes.ts';
+import { RouterRoutes } from '../provisioning/router-routes.ts';
 import { PublicDnsError } from '../public-dns.ts';
 import { domainRouteKey } from '../routing.ts';
 import type { DomainVerificationData } from '../schema.ts';
@@ -134,13 +137,12 @@ const app = new Hono<ApiEnv>()
       );
     }
 
-    const siteDomain = context.env.SITE_DOMAIN ?? SITE_DOMAIN;
     if (isPlatformAddress(context.env, hostname)) {
       return apiError(
         context,
         400,
         'invalid_hostname',
-        `${hostname} belongs to this platform. Choose a domain outside ${readPlatformZone(context.env)?.name ?? siteDomain}.`,
+        platformAddressMessage(context.env, hostname),
       );
     }
 
@@ -355,7 +357,7 @@ const app = new Hono<ApiEnv>()
       await budget.spend(1);
       activation = await tryActivateDomain(context.env, context.get('db'), domain, project, {
         checkResponse: (response) => budget.checkResponse(response),
-        spend: (calls) => budget.spend(calls),
+        routes: new RouterRoutes(context.env, context.env.CF_ZONE_ID, () => budget.spend(1)),
       });
     } catch (error) {
       if (error instanceof PlatformBusyError) {
@@ -368,13 +370,7 @@ const app = new Hono<ApiEnv>()
       throw error;
     }
     const { cf, activated, awaitingDeployment, routeProblem } = activation;
-    // Cloudflare reports what stops the certificate apart from what stops the hostname.
-    const errors = [
-      ...(cf.verification_errors ?? []),
-      ...(cf.ssl.status === 'active'
-        ? []
-        : (cf.ssl.validation_errors ?? []).map(({ message }) => message)),
-    ];
+    const certificateErrors = cf.ssl.status === 'active' ? [] : (cf.ssl.validation_errors ?? []);
 
     return context.json({
       ...domain,
@@ -384,7 +380,11 @@ const app = new Hono<ApiEnv>()
       cf_status: cf.status,
       awaiting_deployment: awaitingDeployment,
       ...(routeProblem === undefined ? {} : { route_problem: routeProblem }),
-      ...(errors.length > 0 ? { verification_errors: errors } : {}),
+      verification_errors: cf.verification_errors,
+      // Apart from the errors above, because a live domain can have them while its certificate renews.
+      ...(certificateErrors.length > 0
+        ? { certificate_errors: certificateErrors.map(({ message }) => message) }
+        : {}),
       ownership_verification: cf.ownership_verification,
       ssl_validation_records: cf.ssl.validation_records ?? [],
     });
@@ -423,8 +423,10 @@ const app = new Hono<ApiEnv>()
         context.env.CF_API_TOKEN,
         domain.cf_hostname_id,
       ).catch((err: unknown) => {
+        // Cloudflare's message can be about the platform's token, which the project can't change.
+        console.warn(`[domains] could not delete the custom hostname ${domain.hostname}:`, err);
         warnings.push(
-          `Failed to delete custom hostname: ${err instanceof Error ? err.message : String(err)}`,
+          `The domain was deleted, but Cloudflare still has the custom hostname ${domain.hostname}. A platform administrator can delete it in Cloudflare.`,
         );
       });
       await context.env.ROUTING.delete(domainRouteKey(domain.hostname)).catch((err: unknown) => {
@@ -437,19 +439,24 @@ const app = new Hono<ApiEnv>()
       // no retry would remove it from that application.
       await markProjectCustomDomainsChanged(tx, projectId);
       await deleteDomain(tx, domain.id);
+      await queueCustomDomainRouteDeletion(context.env, tx, domain);
       return null;
     });
     if (lockedResponse) {
       return lockedResponse;
     }
 
-    await runCustomDomainRouteCleanup(context.env, context.get('db'), domain.hostname).catch(
-      (err: unknown) => {
-        warnings.push(
-          `The domain's Workers route will be deleted later: ${err instanceof Error ? err.message : String(err)}`,
-        );
-      },
-    );
+    await deleteCustomDomainRoute(
+      context.env,
+      context.get('db'),
+      new RouterRoutes(context.env, context.env.CF_ZONE_ID),
+      domain.hostname,
+    ).catch((err: unknown) => {
+      console.warn(`[domains] could not delete the Workers route of ${domain.hostname}:`, err);
+      warnings.push(
+        'The domain was deleted, but not its Workers route. The platform tries again within an hour.',
+      );
+    });
     await reconcileProjectZeroTrustDomains(context.env, context.get('db'), projectId).catch(
       (err: unknown) => {
         warnings.push(

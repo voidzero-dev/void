@@ -11,7 +11,7 @@ import {
   domains,
   builds,
 } from '../schema.ts';
-import type { Domain, Resource } from '../types.ts';
+import type { Resource } from '../types.ts';
 import { terminateBuildsForProject } from './builds.ts';
 import type { TerminatedBuild } from './builds.ts';
 import type { Db, DbOrTx } from './client.ts';
@@ -148,28 +148,6 @@ export function cleanupJobsForResource(
   return jobs;
 }
 
-/** The job that deletes the route Void added for a domain; none when Void added no route. */
-export function customDomainRouteCleanupJob(
-  domain: Pick<Domain, 'project_id' | 'hostname' | 'route'>,
-): Array<ProjectCleanupJobInput> {
-  const { project_id, hostname, route } = domain;
-  if (!route || route.state === 'external') {
-    return [];
-  }
-  return [
-    {
-      project_id,
-      kind: 'custom-domain-route',
-      target: customDomainRouteTarget(hostname),
-      payload: { hostname, ...(route.state === 'created' ? { routeId: route.id } : {}) },
-    },
-  ];
-}
-
-export function customDomainRouteTarget(hostname: string): string {
-  return `custom-domain-route:${hostname}`;
-}
-
 export async function enqueueProjectCleanupJobs(
   db: DbOrTx,
   jobs: ReadonlyArray<ProjectCleanupJobInput>,
@@ -205,7 +183,6 @@ export async function deleteProjectCascade(
 ): Promise<{
   cancelledBuilds: ReadonlyArray<TerminatedBuild>;
   deletedResources: ReadonlyArray<Resource>;
-  removedDomains: ReadonlyArray<Domain>;
 }> {
   return await db.transaction(async (tx) => {
     // Lock the project row FOR UPDATE — the SAME lock the build-creation paths
@@ -230,11 +207,7 @@ export async function deleteProjectCascade(
     const cancelled = await terminateBuildsForProject(tx, projectId, {
       reason: 'project deleted',
     });
-    const removedDomains = await tx
-      .delete(domains)
-      .where(eq(domains.project_id, projectId))
-      .returning();
-    await enqueueProjectCleanupJobs(tx, removedDomains.flatMap(customDomainRouteCleanupJob));
+    await tx.delete(domains).where(eq(domains.project_id, projectId));
     // RETURNING the deleted rows so the caller can clean up the CF object behind
     // any resource that raced teardown's one-time best-effort snapshot (its row
     // is removed here, so without this it would have no durable handle left).
@@ -263,6 +236,6 @@ export async function deleteProjectCascade(
       await holdDeletedProjectNames(tx, project);
     }
     await tx.delete(projects).where(eq(projects.id, projectId));
-    return { cancelledBuilds: cancelled, deletedResources, removedDomains };
+    return { cancelledBuilds: cancelled, deletedResources };
   });
 }

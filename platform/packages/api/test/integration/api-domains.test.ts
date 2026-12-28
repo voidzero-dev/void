@@ -652,7 +652,8 @@ describe('POST /projects/:id/domains', () => {
     expect(res.status).toBe(400);
     expect(await res.json()).toEqual({
       error: 'invalid_hostname',
-      message: 'bad.void.app belongs to this platform. Choose a domain outside void.app.',
+      message:
+        'bad.void.app is a subdomain of void.app, which this platform uses. Choose a domain outside void.app.',
     });
   });
 
@@ -692,7 +693,7 @@ describe('POST /projects/:id/domains', () => {
     expect(await rejected.json()).toEqual({
       error: 'invalid_hostname',
       message:
-        'bad.apps.example.com belongs to this platform. Choose a domain outside apps.example.com.',
+        'bad.apps.example.com is a subdomain of apps.example.com, which this platform uses. Choose a domain outside apps.example.com.',
     });
 
     const added = await addDomain('www.example.com');

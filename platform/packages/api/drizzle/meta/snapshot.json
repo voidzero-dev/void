@@ -1,6 +1,6 @@
 {
-  "id": "a3580b50-361b-4161-b005-a81a5ea012d4",
-  "prevId": "f19f2aa1-b5d0-418b-b6dd-dd0fb6b49a13",
+  "id": "f19f2aa1-b5d0-418b-b6dd-dd0fb6b49a13",
+  "prevId": "af598a43-9223-4ad9-b8ba-656e60a35f68",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -1084,12 +1084,6 @@
         },
         "verification_data": {
           "name": "verification_data",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "route": {
-          "name": "route",
           "type": "jsonb",
           "primaryKey": false,
           "notNull": false

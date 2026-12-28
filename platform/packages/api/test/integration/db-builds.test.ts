@@ -1900,11 +1900,10 @@ describe('builds', () => {
     // inside its transaction (no foreign_key_violation). It terminalizes
     // in-flight builds first and returns them; a completed build is
     // already terminal, so nothing is returned for cancellation. No resources
-    // or domains exist, so those lists are empty too.
+    // exist, so deletedResources is empty too.
     await expect(deleteProjectCascade(env.db, project.id)).resolves.toEqual({
       cancelledBuilds: [],
       deletedResources: [],
-      removedDomains: [],
     });
     expect(await getProjectBuilds(env.db, project.id)).toEqual([]);
   });

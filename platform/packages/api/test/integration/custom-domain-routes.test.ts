@@ -1,4 +1,3 @@
-import { eq } from 'drizzle-orm';
 import {
   afterAll,
   afterEach,
@@ -24,7 +23,7 @@ import {
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
 
-type WorkerRoute = { id: string; pattern: string; script: string };
+type WorkerRoute = { id: string; pattern: string; script?: string };
 
 const HOSTNAME = 'wiki.corp.test';
 const ROUTE = `${HOSTNAME}/*`;
@@ -45,7 +44,13 @@ let routes: Array<WorkerRoute>;
 let changes: Array<string>;
 let hostname: Record<string, unknown>;
 /** Answers a request to the routes API in place of the zone. */
-let answerRoutes: ((method: string) => Response | Promise<Response> | undefined) | undefined;
+let answerRoutes:
+  | ((method: string) => Response | undefined | Promise<Response | undefined>)
+  | undefined;
+/** Requests to the routes API, by method. */
+let routeCalls: Record<string, number>;
+/** Delays Cloudflare's answer about a custom hostname. */
+let holdHostname: (() => Promise<void>) | undefined;
 let accessApplications: Map<string, Record<string, unknown>>;
 
 const verified = { status: 'active', ssl: { status: 'active', method: 'http', type: 'dv' } };
@@ -58,12 +63,15 @@ async function serveCloudflare(
   const method = init?.method ?? 'GET';
   const body = () => JSON.parse(String(init?.body)) as Record<string, unknown>;
   if (pathname.includes('/custom_hostnames')) {
-    if (method !== 'GET') {
+    if (method === 'GET') {
+      await holdHostname?.();
+    } else {
       changes.push(`${method} custom hostname`);
     }
     return cfSuccess({ id: 'ch-1', hostname: HOSTNAME, ...hostname });
   }
   if (pathname.includes('/workers/routes')) {
+    routeCalls[method] = (routeCalls[method] ?? 0) + 1;
     const answer = await answerRoutes?.(method);
     if (answer) {
       return answer;
@@ -180,6 +188,8 @@ beforeEach(async () => {
   changes = [];
   hostname = verified;
   answerRoutes = undefined;
+  routeCalls = {};
+  holdHostname = undefined;
   accessApplications = new Map();
   vi.stubGlobal('fetch', vi.fn(serveCloudflare));
   const put = env.ROUTING.put.bind(env.ROUTING);
@@ -240,12 +250,27 @@ describe("the platform's own addresses", () => {
       },
     ],
   ];
-  it.each(addresses)('refuses %s', async (_label, name, bindings = {}) => {
+  it.each(addresses)("can't be added to a project: %s", async (_label, name, bindings = {}) => {
     env = { ...env, ...bindings };
     const { add } = await liveProject();
 
     expect(await add(name)).toMatchObject({ status: 400, body: { error: 'invalid_hostname' } });
     expect(changes).toEqual([]);
+  });
+
+  it.each([
+    [
+      'void.example.com',
+      'void.example.com is a subdomain of example.com, which this platform uses. Choose a domain outside example.com.',
+    ],
+    ['example.com', 'This platform uses example.com itself. Choose another domain.'],
+    [
+      'proxy.platform.test',
+      'This platform uses proxy.platform.test itself. Choose another domain.',
+    ],
+  ])('says why %s is not possible', async (name, message) => {
+    const { add } = await liveProject();
+    expect((await add(name)).body.message).toBe(message);
   });
 
   it("leaves other domains free when the API's own address isn't set", async () => {
@@ -256,7 +281,7 @@ describe("the platform's own addresses", () => {
     expect(await add()).toMatchObject({ status: 200, body: { status: 'pending' } });
   });
 
-  it('never adds a route for one, even when the domain was saved before', async () => {
+  it('never get a route, even when the domain was saved before', async () => {
     const { project, status } = await liveProject();
     await env.db.insert(domains).values({
       id: 'dom_api',
@@ -267,7 +292,7 @@ describe("the platform's own addresses", () => {
 
     expect(await status('dom_api')).toMatchObject({
       status: 'pending',
-      route_problem: expect.stringContaining('address of the platform'),
+      route_problem: expect.stringContaining('This platform uses void.example.com itself'),
     });
     expect(changes).toEqual([]);
   });
@@ -315,14 +340,21 @@ describe('a custom domain on a platform without a dedicated zone', () => {
       () => {
         routes.push({ id: 'theirs', pattern: ROUTE, script: 'their-worker' });
       },
-      'Another Worker',
+      "already has a route for wiki.corp.test/* that doesn't go to this platform",
+    ],
+    [
+      'a route without a Worker has the pattern',
+      () => {
+        routes.push({ id: 'off', pattern: ROUTE });
+      },
+      "already has a route for wiki.corp.test/* that doesn't go to this platform",
     ],
     [
       'the token lacks the permission',
       () => {
         answerRoutes = () => cfError('Authentication error', 403, 10_000);
       },
-      'Workers Routes → Edit on example.com',
+      'Workers Routes: Edit on the zone example.com',
     ],
     [
       'the zone is full',
@@ -332,8 +364,6 @@ describe('a custom domain on a platform without a dedicated zone', () => {
           pattern: `d${index}.test/*`,
           script: ROUTER,
         }));
-        answerRoutes = (method) =>
-          method === 'POST' ? cfError('Too many routes', 400) : undefined;
       },
       '1,000 Workers routes',
     ],
@@ -351,6 +381,7 @@ describe('a custom domain on a platform without a dedicated zone', () => {
 
     await remove(body.id);
     expect(routes).toEqual(before);
+    expect(changes).not.toContain(`POST route ${ROUTE} ${ROUTER}`);
 
     // Once an administrator fixed it, the scheduled check finishes on its own.
     answerRoutes = undefined;
@@ -361,17 +392,17 @@ describe('a custom domain on a platform without a dedicated zone', () => {
     expect(await env.db.select().from(domains)).toMatchObject([{ status: 'active' }]);
   });
 
-  it('uses a route an administrator added, and leaves it there', async () => {
+  it('uses a route that exists already, and deletes it with the domain', async () => {
     addRoute(ROUTE, ROUTER);
     const { add, status, remove } = await liveProject();
     const { body } = await add();
 
     expect(await status(body.id)).toMatchObject({ status: 'active' });
     await remove(body.id);
-    expect(routes.map(({ pattern }) => pattern)).toContain(ROUTE);
+    expect(routes.map(({ pattern }) => pattern)).not.toContain(ROUTE);
   });
 
-  it('knows its own route again after a lost answer', async () => {
+  it('activates when the response to the create request was lost', async () => {
     const { add, status, remove } = await liveProject();
     const { body } = await add();
     answerRoutes = (method) => {
@@ -381,12 +412,6 @@ describe('a custom domain on a platform without a dedicated zone', () => {
       addRoute(ROUTE, ROUTER);
       return cfError('Internal error', 500);
     };
-    await status(body.id);
-    expect(await env.db.select().from(domains)).toMatchObject([
-      { status: 'pending', route: { state: 'creating' } },
-    ]);
-
-    answerRoutes = undefined;
     expect(await status(body.id)).toMatchObject({ status: 'active' });
     expect(routes.filter(({ pattern }) => pattern === ROUTE)).toHaveLength(1);
     await remove(body.id);
@@ -408,6 +433,77 @@ describe('a custom domain on a platform without a dedicated zone', () => {
     expect(routes.map(({ pattern }) => pattern)).not.toContain(ROUTE);
   });
 
+  it.each(['void domain status', 'the scheduled check'])(
+    'has no route left after a slow check by %s and the removal',
+    async (slowCheck) => {
+      const { add, status, remove } = await liveProject();
+      const { body } = await add();
+      let release = () => {};
+      const released = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const reached = new Promise<void>((resolve) => {
+        holdHostname = async () => {
+          holdHostname = undefined;
+          resolve();
+          await released;
+        };
+      });
+      const slow = slowCheck === 'void domain status' ? status(body.id) : run(FAST_CRON);
+      await reached;
+      expect(await status(body.id)).toMatchObject({ status: 'active' });
+      release();
+      await slow;
+
+      expect(await remove(body.id)).toEqual({ ok: true });
+      await makeJobsDue();
+      await run(FAST_CRON);
+      expect(routes.map(({ pattern }) => pattern)).not.toContain(ROUTE);
+      expect(await env.db.select().from(projectCleanupJobs)).toEqual([]);
+    },
+  );
+
+  it('lists the routes once in a job, and creates none in a full zone', async () => {
+    const { project } = await liveProject();
+    const add = (status: 'pending' | 'active') =>
+      env.db.insert(domains).values(
+        Array.from({ length: 21 }, (_, index) => ({
+          id: `dom_${index}`,
+          project_id: project.id,
+          hostname: `d${index}.corp.test`,
+          cf_hostname_id: `ch-${index}`,
+          status,
+        })),
+      );
+    const callsOf = async (cron: string) => {
+      routeCalls = {};
+      await run(cron);
+      return routeCalls;
+    };
+    await add('pending');
+    const free = routes;
+    routes = Array.from({ length: 1000 }, (_, index) => ({
+      id: `r${index}`,
+      pattern: `x${index}.test/*`,
+      script: ROUTER,
+    }));
+    expect(await callsOf(FAST_CRON)).toEqual({ GET: 1 });
+
+    routes = free;
+    answerRoutes = (method) =>
+      method === 'POST' ? cfError('Authentication error', 403, 10_000) : undefined;
+    expect(await callsOf(FAST_CRON)).toEqual({ GET: 1, POST: 1 });
+
+    answerRoutes = undefined;
+    expect(await callsOf(FAST_CRON)).toEqual({ GET: 1, POST: 21 });
+    expect(await callsOf('0 * * * *')).toEqual({ GET: 1 });
+
+    await env.db.delete(domains);
+    routes = [];
+    await add('active');
+    expect(await callsOf('0 * * * *')).toEqual({ GET: 1, POST: 21 });
+  });
+
   it("shows Cloudflare's reason and adds no route when it refuses the hostname", async () => {
     const { add, status } = await liveProject();
     const { body } = await add();
@@ -420,12 +516,14 @@ describe('a custom domain on a platform without a dedicated zone', () => {
     };
     expect(await status(body.id)).toMatchObject({ status: 'pending', verification_errors: [hold] });
 
-    const caa = 'CAA records block issuance.';
+    const caa = 'SERVFAIL looking up CAA for wiki.corp.test';
     hostname = {
       status: 'active',
       ssl: { status: 'validation_timed_out', validation_errors: [{ message: caa }] },
     };
-    expect(await status(body.id)).toMatchObject({ status: 'pending', verification_errors: [caa] });
+    const waiting = await status(body.id);
+    expect(waiting).toMatchObject({ status: 'pending', certificate_errors: [caa] });
+    expect(waiting.verification_errors).toBeUndefined();
     expect(changes).toEqual(['POST custom hostname']);
   });
 
@@ -476,7 +574,7 @@ describe('removing the route', () => {
     answerRoutes = (method) => (method === 'DELETE' ? cfError('Unavailable', 503) : undefined);
 
     expect((await remove(body.id)).warnings).toEqual([
-      expect.stringContaining('will be deleted later'),
+      'The domain was deleted, but not its Workers route. The platform tries again within an hour.',
     ]);
     await makeJobsDue();
     await run(FAST_CRON);
@@ -497,17 +595,38 @@ describe('removing the route', () => {
     expect(routes).toContainEqual(expect.objectContaining({ script: 'their-worker' }));
   });
 
-  it('gives the domain a new route when it returns before the old one is gone', async () => {
+  it('happens when the response to the create request is lost while the domain is removed', async () => {
+    const { add, status, remove } = await liveProject();
+    const { body } = await add();
+    answerRoutes = async (method) => {
+      if (method !== 'POST') {
+        return undefined;
+      }
+      answerRoutes = () => cfError('Internal error', 500);
+      await remove(body.id);
+      addRoute(ROUTE, ROUTER);
+      return cfError('Internal error', 500);
+    };
+    await status(body.id);
+    answerRoutes = undefined;
+    expect(routes.map(({ pattern }) => pattern)).toContain(ROUTE);
+
+    await makeJobsDue();
+    await run(FAST_CRON);
+    expect(routes.map(({ pattern }) => pattern)).not.toContain(ROUTE);
+    expect(await env.db.select().from(projectCleanupJobs)).toEqual([]);
+  });
+
+  it('keeps the route of a domain that another project added meanwhile', async () => {
     const first = await liveProject();
     const old = await first.add();
     await first.status(old.body.id);
     answerRoutes = (method) => (method === 'DELETE' ? cfError('Unavailable', 503) : undefined);
     await first.remove(old.body.id);
+    answerRoutes = undefined;
 
     const second = await liveProject('docs');
     const { body } = await second.add();
-    answerRoutes = undefined;
-    await makeJobsDue();
     expect(await second.status(body.id)).toMatchObject({ status: 'active' });
     await makeJobsDue();
     await run(FAST_CRON);
@@ -529,7 +648,10 @@ describe('removing the route', () => {
   });
 });
 
-it('gives a route to a domain that an older version of the platform activated', async () => {
+it.each([
+  ['the domain became active on an older version of the platform', false],
+  ['someone deleted the route in Cloudflare', true],
+])('creates the missing route within an hour when %s', async (_label, hadRoute) => {
   const { project } = await liveProject();
   await env.db.insert(domains).values({
     id: 'dom_old',
@@ -539,9 +661,12 @@ it('gives a route to a domain that an older version of the platform activated', 
     status: 'active',
   });
 
+  if (hadRoute) {
+    await run('0 * * * *');
+    routes = routes.filter(({ pattern }) => pattern !== ROUTE);
+  }
+
   await run('0 * * * *');
 
-  expect(routes.map(({ pattern }) => pattern)).toContain(ROUTE);
-  const [domain] = await env.db.select().from(domains).where(eq(domains.id, 'dom_old'));
-  expect(domain).toMatchObject({ status: 'active', route: { state: 'created' } });
+  expect(routes).toContainEqual(expect.objectContaining({ pattern: ROUTE, script: ROUTER }));
 });

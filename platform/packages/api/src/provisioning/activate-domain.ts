@@ -16,15 +16,16 @@ import type { CfFetchOptions, CustomHostnameInfo } from './cloudflare-api.ts';
 import {
   CustomDomainRouteError,
   ensureCustomDomainRoute,
-  needsCustomDomainRoute,
+  usesCustomDomainRoutes,
 } from './custom-domain-routes.ts';
+import { RouterRoutes } from './router-routes.ts';
 
 export type ActivateDomainResult = Readonly<{
   cf: CustomHostnameInfo;
   gateOk: boolean;
   activated: boolean; // true iff THIS call wrote KV + flipped status -> active
   awaitingDeployment: boolean; // gate passed but project has no slug routing yet
-  /** Why the domain can't have its Workers route yet, when an administrator has to act. */
+  /** Why the platform couldn't create the domain's Workers route. */
   routeProblem?: string;
 }>;
 
@@ -48,7 +49,7 @@ export type ActivateDomainResult = Readonly<{
 //
 // `options.checkResponse` sees the raw custom-hostname read response; the
 // status route passes the read budget's check so a 429 is recorded.
-// `options.spend` pays for the calls that a missing Workers route takes.
+// `options.routes` lets a job that activates many domains list the zone's routes once.
 export async function tryActivateDomain(
   env: ApiEnv['Bindings'],
   db: Db,
@@ -57,7 +58,7 @@ export async function tryActivateDomain(
   options?: {
     retriggerDcv?: boolean;
     checkResponse?: CfFetchOptions['checkResponse'];
-    spend?: (calls: number) => Promise<void>;
+    routes?: RouterRoutes;
   },
 ): Promise<ActivateDomainResult> {
   // Capture original pending status before any mutation so awaitingDeployment
@@ -113,11 +114,14 @@ export async function tryActivateDomain(
     // reachable. Reconciliation is idempotent and fails closed: a Cloudflare
     // API failure leaves the domain pending with no routing entry.
     await reconcileProjectZeroTrustDomains(env, db, project.id, { verifiedDomainId: domain.id });
-    // The route comes before the routing entry, so an active domain always answers.
-    if (needsCustomDomainRoute(env, domain)) {
-      await options?.spend?.(2);
+    // Create the route before the routing entry, so every active domain has one.
+    if (usesCustomDomainRoutes(env)) {
       try {
-        await ensureCustomDomainRoute(env, db, domain);
+        await ensureCustomDomainRoute(
+          env,
+          options?.routes ?? new RouterRoutes(env, env.CF_ZONE_ID),
+          domain.hostname,
+        );
       } catch (error) {
         if (error instanceof CustomDomainRouteError) {
           return {

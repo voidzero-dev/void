@@ -108,9 +108,13 @@ import {
   deleteCustomHostname,
   getCustomHostname,
 } from './provisioning/cloudflare-api.ts';
-import { addMissingCustomDomainRoutes } from './provisioning/custom-domain-routes.ts';
+import {
+  createMissingCustomDomainRoutes,
+  queueCustomDomainRouteDeletion,
+} from './provisioning/custom-domain-routes.ts';
 import { reconcileEmailDestinationCleanups } from './provisioning/email-destination-cleanup.ts';
 import { refreshPipelineStorageKeys } from './provisioning/pipelines.ts';
+import { RouterRoutes } from './provisioning/router-routes.ts';
 import { retrySandboxControllerCleanup } from './provisioning/sandbox-controller.ts';
 import { reconcileProxyTokenRotations } from './proxy-token-rotation.ts';
 import { oidcRoutes } from './routes/auth-oidc.ts';
@@ -801,7 +805,8 @@ async function runScheduledMaintenance(
   }
 
   // A stepped job that made progress ends by itself; failed retries wait for the hourly cron.
-  await reconcileProjectCleanupJobs(db, env)
+  const routes = new RouterRoutes(env, env.CF_ZONE_ID);
+  await reconcileProjectCleanupJobs(db, env, routes)
     .then((continues) => {
       fastTier.unfinished ||= continues;
     })
@@ -884,7 +889,7 @@ async function runScheduledMaintenance(
       }
       // Fast tier does NOT re-trigger HTTP DCV via PATCH — only the hourly tier
       // does (see the hourly call below and tryActivateDomain's comment).
-      await reconcilePendingDomains(env, db, young, false).catch((err: unknown) =>
+      await reconcilePendingDomains(env, db, young, false, routes).catch((err: unknown) =>
         console.error('[scheduled] fast pending-domain reconcile failed:', err),
       );
     }
@@ -1084,7 +1089,7 @@ async function runScheduledMaintenance(
     // amplify PATCH volume under a burst of young pending domains and could 429
     // other tenants' hostname operations), while still re-triggering the long
     // tail and resetting CF's decaying 7-day validation backoff once per hour.
-    await reconcilePendingDomains(env, db, allPending, true).catch((err: unknown) =>
+    await reconcilePendingDomains(env, db, allPending, true, routes).catch((err: unknown) =>
       console.error('[scheduled] hourly pending-domain reconcile failed:', err),
     );
 
@@ -1094,11 +1099,11 @@ async function runScheduledMaintenance(
     // CF's own "Moved → Deleted after 7 days" sweep may not fire. Delete the CF
     // hostname (revokes the cert order) and drop the DB row. Run once globally;
     // conservative — only `status === 'pending'` rows are eligible.
-    await cleanupStalePendingDomains(env, db, controller.scheduledTime).catch((err: unknown) =>
-      console.error('[scheduled] failed to clean up stale pending domains:', err),
+    await cleanupStalePendingDomains(env, db, controller.scheduledTime, routes).catch(
+      (err: unknown) => console.error('[scheduled] failed to clean up stale pending domains:', err),
     );
-    await addMissingCustomDomainRoutes(env, db).catch((err: unknown) =>
-      console.error('[scheduled] failed to add missing custom domain routes:', err),
+    await createMissingCustomDomainRoutes(env, db, routes).catch((err: unknown) =>
+      console.error('[scheduled] failed to create missing custom domain routes:', err),
     );
   }
 
@@ -1124,6 +1129,7 @@ async function reconcilePendingDomains(
   db: Db,
   pending: ReadonlyArray<Domain>,
   retriggerDcv: boolean,
+  routes: RouterRoutes,
 ): Promise<void> {
   if (pending.length === 0) {
     return;
@@ -1162,7 +1168,7 @@ async function reconcilePendingDomains(
       continue;
     }
     try {
-      const result = await tryActivateDomain(env, db, domain, project, { retriggerDcv });
+      const result = await tryActivateDomain(env, db, domain, project, { retriggerDcv, routes });
       if (result.activated) {
         activated += 1;
       }
@@ -1201,6 +1207,7 @@ async function cleanupPendingDomainUnderProjectFence(
     await env.ROUTING.delete(domainRouteKey(domain.hostname)).catch(() => {});
     await markProjectCustomDomainsChanged(tx, domain.project_id);
     await deleteDomain(tx, domain.id);
+    await queueCustomDomainRouteDeletion(env, tx, domain);
     return true;
   });
 }
@@ -1212,6 +1219,7 @@ export async function cleanupStalePendingDomains(
   env: ApiEnv['Bindings'],
   db: Db,
   nowMs: number,
+  routes?: RouterRoutes,
 ): Promise<void> {
   const cutoff = new Date(nowMs - PENDING_DOMAIN_MAX_AGE_MS).toISOString();
   const stale = await getPendingDomainsOlderThan(db, cutoff, MAX_PENDING_RECONCILE_PER_RUN);
@@ -1275,7 +1283,7 @@ export async function cleanupStalePendingDomains(
         continue;
       }
       try {
-        await tryActivateDomain(env, db, domain, project);
+        await tryActivateDomain(env, db, domain, project, routes && { routes });
       } catch (err) {
         console.error(
           `[scheduled] failed to activate verified stale domain ${domain.hostname}:`,

@@ -1,11 +1,9 @@
-import { and, asc, eq, lt, gte, inArray, isNull, or, sql } from 'drizzle-orm';
+import { and, asc, eq, lt, gte, inArray, or } from 'drizzle-orm';
 import { generateId } from '../id.ts';
 import type { DomainVerificationData } from '../schema.ts';
 import { domains } from '../schema.ts';
-import type { CustomDomainRoute } from '../schema.ts';
 import type { Domain } from '../types.ts';
 import type { Db } from './client.ts';
-import { customDomainRouteCleanupJob, enqueueProjectCleanupJobs } from './resources.ts';
 
 // --- Domains ---
 
@@ -130,6 +128,15 @@ export async function getPendingDomainsNewerThan(
     .limit(limit);
 }
 
+export async function getActiveDomainHostnames(db: Db): Promise<ReadonlyArray<string>> {
+  const rows = await db
+    .select({ hostname: domains.hostname })
+    .from(domains)
+    .where(eq(domains.status, 'active'))
+    .orderBy(asc(domains.created_at));
+  return rows.map(({ hostname }) => hostname);
+}
+
 export async function updateDomainStatus(
   db: Db,
   id: string,
@@ -146,46 +153,6 @@ export async function updateDomainVerificationData(
   await db.update(domains).set({ verification_data: data }).where(eq(domains.id, id));
 }
 
-/**
- * Active domains without a route of their own, such as one added on an older platform version. In
- * no order, so that domains that can't get a route never keep the others from theirs.
- */
-export async function getActiveDomainsWithoutRoute(
-  db: Db,
-  limit: number,
-): Promise<ReadonlyArray<Domain>> {
-  return db
-    .select()
-    .from(domains)
-    .where(
-      and(
-        eq(domains.status, 'active'),
-        or(isNull(domains.route), sql`${domains.route}->>'state' = 'creating'`),
-      ),
-    )
-    .orderBy(sql`random()`)
-    .limit(limit);
-}
-
-/** Saves what is known of a domain's route. False when the domain was removed meanwhile. */
-export async function updateDomainRoute(
-  db: Db,
-  id: string,
-  route: CustomDomainRoute | null,
-): Promise<boolean> {
-  const updated = await db
-    .update(domains)
-    .set({ route })
-    .where(eq(domains.id, id))
-    .returning({ id: domains.id });
-  return updated.length > 0;
-}
-
-/**
- * Deletes a domain, and records in the same transaction that its route has to go. Pass a
- * transaction, so the route is never forgotten.
- */
-export async function deleteDomain(tx: Db, id: string): Promise<void> {
-  const deleted = await tx.delete(domains).where(eq(domains.id, id)).returning();
-  await enqueueProjectCleanupJobs(tx, deleted.flatMap(customDomainRouteCleanupJob));
+export async function deleteDomain(db: Db, id: string): Promise<void> {
+  await db.delete(domains).where(eq(domains.id, id));
 }
