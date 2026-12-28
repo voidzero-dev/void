@@ -121,6 +121,21 @@ it('says what it changes in Cloudflare before it turns on custom domains', async
   expect(printed()).toMatch(/Setup\s+sets cname\.example\.app as the zone's fallback origin/);
 });
 
+it('repairs custom domains that are on without their setup', async () => {
+  const setup = "sets cname.example.app as the zone's fallback origin";
+  const preview = { ...PREVIEW, title: 'Custom domains', plural: true, changed: false, setup };
+  serve(Response.json(preview));
+  await run('custom-domains', 'on', '--plan');
+  expect(printed()).toContain('Repair Custom domains');
+  expect(printed()).toMatch(/Setup\s+sets cname\.example\.app/);
+  expect(printed()).toContain('Custom domains are already on.');
+
+  serve(Response.json(preview), Response.json({ ...CHANGED, changed: false, repaired: true }));
+  await run('custom-domains', 'on', '--yes');
+  expect(bodies.at(-1)).toEqual({ state: 'on' });
+  expect(printed()).toContain('Void repaired the setup in Cloudflare.');
+});
+
 it('names the projects that use a feature before it is turned off', async () => {
   serve(
     Response.json({

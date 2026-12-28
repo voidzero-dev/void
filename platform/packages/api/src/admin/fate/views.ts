@@ -383,6 +383,7 @@ export const CustomDomainsView = view<AdminCustomDomains>()({
   feature: true,
   setup: true,
   links: true,
+  apiHostname: true,
   readOnlyReason: true,
   tokensUrl: true,
   tz: true,

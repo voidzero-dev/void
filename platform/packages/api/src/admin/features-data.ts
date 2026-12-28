@@ -124,6 +124,8 @@ export async function loadCustomDomains(context: Context<ApiEnv>) {
     feature,
     setup,
     links: setup && customDomainSetupLinks(env, setup),
+    /** The API serves these pages and sign-in too, so all three have the hostname of this request. */
+    apiHostname: new URL(context.req.url).hostname,
     readOnlyReason,
     tokensUrl: apiTokensUrl(env),
   };

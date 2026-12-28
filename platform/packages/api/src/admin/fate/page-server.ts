@@ -255,6 +255,7 @@ const customDomainsDataView = dataView<CustomDomainsRecord>('AdminCustomDomains'
   feature: true,
   setup: true,
   links: true,
+  apiHostname: true,
   readOnlyReason: true,
   tokensUrl: true,
   tz: true,

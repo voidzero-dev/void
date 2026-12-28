@@ -79,9 +79,14 @@ export type FeatureChangeDialog = Readonly<{
   on: boolean;
   projects: ReadonlyArray<PlatformFeatureProject>;
 }>;
-type FeatureResponse<T> = Readonly<
-  { ok: true; body: T } | { ok: false; error?: string; message: string }
->;
+export type FeatureRefusal = Readonly<{
+  ok: false;
+  error?: string;
+  message: string;
+  /** The permission that Cloudflare refused the platform's token for. */
+  details?: Readonly<{ permission?: string }>;
+}>;
+type FeatureResponse<T> = Readonly<{ ok: true; body: T }> | FeatureRefusal;
 export async function postFeature<T>(name: string, body: object): Promise<FeatureResponse<T>> {
   try {
     const response = await fetch(`/admin/features/${name}`, {
@@ -91,12 +96,13 @@ export async function postFeature<T>(name: string, body: object): Promise<Featur
       signal: AbortSignal.timeout(60_000),
       redirect: 'error',
     });
-    const result = await response.json<T & { error?: string; message?: string }>();
+    const result = await response.json<T & Partial<FeatureRefusal>>();
     return response.ok
       ? { ok: true, body: result }
       : {
           ok: false,
           error: result.error,
+          details: result.details,
           message: result.message ?? 'The platform could not answer. Try again.',
         };
   } catch {

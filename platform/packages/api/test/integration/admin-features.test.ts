@@ -295,7 +295,7 @@ it('shows which steps of custom domains are done, and turns them on after the la
   await row('Custom domains').getByRole('link', { name: 'Continue' }).click();
   await page.getByRole('heading', { name: 'Custom domains', level: 1 }).waitFor();
   const step = page.locator('[aria-current="step"]');
-  await step.getByRole('heading', { name: 'Allow it on the platform’s token' }).waitFor();
+  await step.getByRole('heading', { name: 'Give the platform’s token two permissions' }).waitFor();
   expect(await step.getByLabel('Missing').count()).toBeGreaterThan(0);
   expect(await featureSwitch('Custom domains').isDisabled()).toBe(true);
 
@@ -320,21 +320,139 @@ it('shows which steps of custom domains are done, and turns them on after the la
   expect(pageErrors).toEqual([]);
 }, 30_000);
 
-it('names the other fallback origin of the zone on the last step', async () => {
+/** A zone where the first three steps are done. */
+function readyZone(answerOrigin: (method: string) => Response) {
+  return (url: URL, method: string) =>
+    url.hostname === 'cloudflare-dns.com'
+      ? Response.json({ Status: 0, Answer: [{ type: 1, data: '1' }] })
+      : url.pathname.endsWith('/fallback_origin')
+        ? answerOrigin(method)
+        : cfSuccess([]);
+}
+const lastStep = () =>
+  page
+    .getByRole('listitem')
+    .filter({ has: page.getByRole('heading', { name: 'Turn on', exact: true }) });
+
+it.each([false, true])(
+  'warns before the fallback origin of another service is changed, with custom domains on: %s',
+  async (customDomains) => {
+    await installed({ customDomains });
+    answerCloudflare = readyZone(() =>
+      cfSuccess({ origin: 'shops.example.app', status: 'active' }),
+    );
+    await page.goto(`${ORIGIN}/admin/features/custom-domains`);
+    const note = lastStep().getByRole('status');
+    await note.getByText('Cloudflare sends their requests to Void').waitFor();
+    await note.getByText('shops.example.app').waitFor();
+    expect(await lastStep().getAttribute('aria-current')).toBe('step');
+    expect(await page.getByLabel('Done').count()).toBe(3);
+    expect(await note.getByText('custom domains don’t work').count()).toBe(customDomains ? 1 : 0);
+  },
+);
+
+it('sets a missing fallback origin when custom domains are already on', async () => {
+  await installed({ customDomains: true });
+  let isActive = false;
+  answerCloudflare = readyZone((method) => {
+    isActive ||= method === 'PUT';
+    return isActive
+      ? cfSuccess({ origin: 'cname.example.app', status: 'active' })
+      : cfError('Not found', 404);
+  });
+  await page.goto(`${ORIGIN}/admin/features/custom-domains`);
+  await lastStep().getByText('example.app has no fallback origin').waitFor();
+  expect(await page.getByLabel('Done').count()).toBe(3);
+  await lastStep().getByRole('button', { name: 'Set fallback origin' }).click();
+  await expect.poll(() => page.getByLabel('Done').count()).toBe(4);
+  expect(isActive).toBe(true);
+  expect(await lastStep().getByRole('status').count()).toBe(0);
+  expect(pageErrors).toEqual([]);
+}, 30_000);
+
+it('can turn custom domains on again after Cloudflare gave up on the fallback origin', async () => {
+  await installed({});
+  let isActive = false;
+  answerCloudflare = readyZone((method) => {
+    isActive ||= method === 'PUT';
+    return cfSuccess(
+      isActive
+        ? { origin: 'cname.example.app', status: 'active' }
+        : {
+            origin: 'cname.example.app',
+            status: 'deployment_timed_out',
+            errors: ['DNS records are not setup correctly'],
+          },
+    );
+  });
+  await page.goto(`${ORIGIN}/admin/features/custom-domains`);
+  await lastStep().getByText('DNS records are not setup correctly. If').waitFor();
+  await featureSwitch('Custom domains').click();
+  await expect.poll(() => featureSwitch('Custom domains').isChecked()).toBe(true);
+  expect(await page.getByLabel('Done').count()).toBe(4);
+}, 30_000);
+
+it('goes back to the token when Cloudflare refuses to set the fallback origin', async () => {
+  await installed({});
+  answerCloudflare = readyZone((method) =>
+    method === 'PUT' ? cfError('Forbidden', 403, 10_000) : cfError('Not found', 404),
+  );
+  await page.goto(`${ORIGIN}/admin/features/custom-domains`);
+  await page.getByText('Void can’t tell Read from Edit').waitFor();
+  await featureSwitch('Custom domains').click();
+  const step = page.locator('[aria-current="step"]');
+  await step.getByRole('heading', { name: 'Give the platform’s token two permissions' }).waitFor();
+  await step.getByRole('button', { name: 'Edit token' }).waitFor();
+  expect(await step.getByLabel('Missing').count()).toBe(1);
+  // The switch is how to try again after the token is edited.
+  expect(await featureSwitch('Custom domains').isEnabled()).toBe(true);
+}, 30_000);
+
+it('doesn’t ask for a DNS record that is already there before the other steps are done', async () => {
   await installed({});
   answerCloudflare = (url) =>
     url.hostname === 'cloudflare-dns.com'
       ? Response.json({ Status: 0, Answer: [{ type: 1, data: '1' }] })
-      : cfSuccess(
-          url.pathname.endsWith('/fallback_origin')
-            ? { origin: 'shops.example.app', status: 'active' }
-            : [],
-        );
+      : url.pathname.includes('/custom_hostnames')
+        ? cfError('No quota has been allocated for this zone.', 403, 1404)
+        : cfSuccess([]);
   await page.goto(`${ORIGIN}/admin/features/custom-domains`);
-  await page.getByText('The zone already has the fallback origin shops.example.app.').waitFor();
-  await featureSwitch('Custom domains').click();
-  await expect.poll(() => featureSwitch('Custom domains').isEnabled()).toBe(true);
-  expect(await savedCapabilities()).toMatchObject({ customDomains: false });
+  await page
+    .locator('[aria-current="step"]')
+    .getByRole('heading', { name: 'Turn on Cloudflare for SaaS' })
+    .waitFor();
+  await page.getByText('Found').waitFor();
+  expect(await page.getByText('100::').count()).toBe(0);
+}, 30_000);
+
+it('names the hostname of the API, not the zone, as the one that stays the same', async () => {
+  await installed({});
+  env.SITE_DOMAIN = 'apps.example.app';
+  await page.goto(`${ORIGIN}/admin/features/custom-domains`);
+  const kept = page.getByRole('listitem').filter({ hasText: 'the API, these pages and sign-in' });
+  await kept.getByText('api.example.app', { exact: true }).waitFor();
+  await page.getByText('*.apps.example.app', { exact: true }).waitFor();
+}, 30_000);
+
+it('shows no count of steps when Cloudflare doesn’t respond, and asks only while they are off', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  await installed({});
+  answerCloudflare = () => cfError('Internal error', 500);
+  const steps = page.waitForResponse(`${ORIGIN}/admin/features/custom-domains/steps`);
+  await page.goto(`${ORIGIN}/admin/features`);
+  expect(await (await steps).json()).toEqual({ stepsDone: null });
+
+  await env.db.execute(sql`DELETE FROM __void_platform_installation`);
+  await installed({ customDomains: true });
+  const asked: Array<string> = [];
+  answerCloudflare = (url) => {
+    asked.push(url.hostname);
+    return cfSuccess([]);
+  };
+  await page.goto(`${ORIGIN}/admin/features`);
+  await page.waitForLoadState('networkidle');
+  expect(await featureSwitch('Custom domains').isChecked()).toBe(true);
+  expect(asked.filter((hostname) => hostname !== 'localhost')).toEqual([]);
 }, 30_000);
 
 it('keeps the menu open when the page finishes loading', async () => {

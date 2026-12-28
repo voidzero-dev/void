@@ -44,7 +44,7 @@ export async function respondToFeatureChange(
         );
         return {
           succeeded: true,
-          changed: result.changed,
+          changed: result.changed || result.repaired,
           response: context.json({ action: 'features.set', target, ...result }),
         };
       },

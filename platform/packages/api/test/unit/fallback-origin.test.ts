@@ -54,21 +54,49 @@ it('changes nothing when it is already active', async () => {
   expect(requests).toEqual(['GET']);
 });
 
+it.each(['deployment_timed_out', 'deletion_timed_out', 'pending_deletion'])(
+  'sets it again after %s',
+  async (status) => {
+    const { api, requests } = zone(
+      { origin: ORIGIN, status, errors: ['Origin should be a proxied record'] },
+      { origin: ORIGIN, status: 'initializing' },
+      { origin: ORIGIN, status: 'active' },
+    );
+    await ensureFallbackOrigin(api, ENV, { waitMs: 1000, pollMs: 0 });
+    expect(requests).toEqual(['GET', `PUT {"origin":"${ORIGIN}"}`, 'GET']);
+  },
+);
+
+it("only waits while Cloudflare sets it up, so it doesn't start over", async () => {
+  const { api, requests } = zone(
+    { origin: ORIGIN, status: 'pending_deployment' },
+    { origin: ORIGIN, status: 'active' },
+  );
+  await ensureFallbackOrigin(api, ENV, { pollMs: 0 });
+  expect(requests).toEqual(['GET', 'GET']);
+});
+
 it("names another fallback origin and doesn't replace it", async () => {
   const { api, requests } = zone({ origin: 'shops.example.app', status: 'active' });
   await expect(ensureFallbackOrigin(api, ENV)).rejects.toMatchObject({
     status: 409,
-    message: expect.stringContaining('already has the fallback origin shops.example.app'),
+    message: expect.stringMatching(
+      /Custom domains are still off\. Other custom hostnames in example\.app use shops\.example\.app\. If you change it, Cloudflare sends their requests to Void\./,
+    ),
   });
   expect(requests).toEqual(['GET']);
 });
 
 it("says what Cloudflare needs when it doesn't become active", async () => {
-  const error = 'Origin should be a proxied A/AAAA/CNAME dns record.';
+  // As Cloudflare documents it, without a period.
+  const error = 'Origin should be a proxied A/AAAA/CNAME dns record';
   const rejected = zone(null, { origin: ORIGIN, status: 'initializing', errors: [error] });
   await expect(
     ensureFallbackOrigin(rejected.api, ENV, { waitMs: 0, pollMs: 0 }),
-  ).rejects.toMatchObject({ status: 409, message: expect.stringContaining(error) });
+  ).rejects.toMatchObject({
+    status: 409,
+    message: expect.stringContaining(`${error}. Custom domains are still off.`),
+  });
 
   // The reason can come later than the answer to the change.
   const later = zone(

@@ -4,8 +4,8 @@ import type { ApiEnv } from './env.ts';
 import { OperatorError } from './operator/common.ts';
 import { checkRuntimeToken, runtimeTokenApi } from './platform-features.ts';
 import { usesCustomDomainRoutes } from './provisioning/custom-domain-routes.ts';
-import { customDomainTarget, readFallbackOrigin } from './provisioning/fallback-origin.ts';
-import type { FallbackOrigin } from './provisioning/fallback-origin.ts';
+import { customDomainTarget, readFallbackOriginState } from './provisioning/fallback-origin.ts';
+import type { FallbackOriginState } from './provisioning/fallback-origin.ts';
 import { lookupPublicDns } from './public-dns.ts';
 
 type SetupCheck = 'done' | 'missing' | 'unchecked';
@@ -23,10 +23,11 @@ export type CustomDomainSetup = Readonly<{
   record: SetupCheck;
   /** What is wrong with the record that exists. */
   recordProblem: string | null;
-  /** A fallback origin that isn't the platform's, which Void doesn't replace. */
-  otherFallbackOrigin: string | null;
+  fallbackOrigin: FallbackOriginState;
   /** How many of the first three steps are done, in order. The last one turns the feature on. */
   stepsDone: number;
+  /** Whether Cloudflare or DNS didn't answer about the step after those. */
+  isNextUnchecked: boolean;
 }>;
 
 /** Null on a platform that only has a workers.dev address, which has no zone to set up. */
@@ -51,25 +52,21 @@ export async function readCustomDomainSetup(
     state: results[index].permission,
   }));
   const saas = results.find((result) => result.saas)?.saas ?? 'unchecked';
-  let fallbackOrigin: FallbackOrigin | null = null;
+  let fallbackOrigin: FallbackOriginState = { kind: 'unknown' };
   if (saas === 'done') {
     try {
       await budget.spend(1);
-      fallbackOrigin = await readFallbackOrigin(runtimeTokenApi(env, budget), env);
+      fallbackOrigin = await readFallbackOriginState(runtimeTokenApi(env, budget), env);
     } catch (error) {
       console.error('[features] reading the fallback origin failed:', error);
     }
   }
-  // Cloudflare checks the record when it sets up the fallback origin, and knows better than DNS.
-  const rejection =
-    fallbackOrigin?.origin === target && fallbackOrigin.status !== 'active'
-      ? fallbackOrigin.errors.join(' ')
-      : '';
-  const recordState = rejection ? 'missing' : record.state;
   const states = [
-    permissions.find(({ state }) => state !== 'done')?.state ?? 'done',
+    (['missing', 'unchecked'] as const).find((open) =>
+      permissions.some(({ state }) => state === open),
+    ) ?? 'done',
     saas,
-    recordState,
+    record.state,
   ];
   const firstOpen = states.findIndex((state) => state !== 'done');
   return {
@@ -78,11 +75,11 @@ export async function readCustomDomainSetup(
     customDomainRoutes,
     permissions,
     saas,
-    record: recordState,
-    recordProblem: rejection ? `Cloudflare says: ${rejection}` : record.problem,
-    otherFallbackOrigin:
-      fallbackOrigin && fallbackOrigin.origin !== target ? fallbackOrigin.origin : null,
+    record: record.state,
+    recordProblem: record.problem,
+    fallbackOrigin,
     stepsDone: firstOpen === -1 ? states.length : firstOpen,
+    isNextUnchecked: states[firstOpen] === 'unchecked',
   };
 }
 

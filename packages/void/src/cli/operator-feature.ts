@@ -17,7 +17,7 @@ type FeaturePreview = Readonly<{
   permissions: ReadonlyArray<string>;
   platform: Readonly<{ name: string; domain: string }>;
   projects: ReadonlyArray<Readonly<{ slug: string }>>;
-  /** What Void changes in Cloudflare first. */
+  /** What Void does in Cloudflare first. Without a change, the feature is on without it. */
   setup: string | null;
   whenOff: PlatformFeatureWhenOff;
 }>;
@@ -65,7 +65,7 @@ function printPreview(preview: FeaturePreview, on: boolean): void {
   }
   note(
     rows.map(([label, value]) => `${dim(label.padEnd(8))}  ${value}`).join('\n'),
-    pc.bold(`Turn ${on ? 'on' : 'off'} ${title}`),
+    pc.bold(preview.changed ? `Turn ${on ? 'on' : 'off'} ${title}` : `Repair ${title}`),
     { output: process.stderr },
   );
 }
@@ -125,20 +125,29 @@ export async function runFeatureCommand(client: OperatorClient, args: OperatorAr
   const preview = response as FeaturePreview;
   const title = cleanLine(preview.title);
   const titleIs = `${title} ${preview.plural ? 'are' : 'is'}`;
+  const isRepair = !preview.changed && !!preview.setup;
+  const isAsked = preview.changed || isRepair;
   if (args.plan && args.json) {
     console.log(JSON.stringify(response));
     return;
   }
-  if (preview.changed && !args.json) {
+  if (isAsked && !args.json) {
     printPreview(preview, on);
   }
   if (args.plan) {
-    log.info(preview.changed ? 'Nothing changed.' : `${titleIs} already ${state}.`);
+    if (!preview.changed) {
+      log.info(`${titleIs} already ${state}.`);
+    }
+    if (isAsked) {
+      log.info('Nothing changed.');
+    }
     return;
   }
-  if (preview.changed && !args.yes) {
+  if (isAsked && !args.yes) {
     const confirmed = await confirm({
-      message: `Turn ${preview.plural ? 'them' : 'it'} ${state}?`,
+      message: isRepair
+        ? `${titleIs} on without this setup. Repair ${preview.plural ? 'them' : 'it'}?`
+        : `Turn ${preview.plural ? 'them' : 'it'} ${state}?`,
       initialValue: on,
       output: process.stderr,
     });
@@ -146,7 +155,8 @@ export async function runFeatureCommand(client: OperatorClient, args: OperatorAr
       throw new OperatorClientError('Cancelled.', 'cancelled');
     }
   }
-  // Also when nothing changes, because it sends a setting again that didn't reach the Workers.
+  // Also when nothing changes, because it sends a setting again that didn't reach the Workers, and
+  // repairs what the feature needs in Cloudflare.
   const result = await send({ state });
   if (args.json) {
     console.log(JSON.stringify(result));
@@ -161,6 +171,8 @@ export async function runFeatureCommand(client: OperatorClient, args: OperatorAr
   printSuccess(
     result.changed === true
       ? `${titleIs} ${state}. ${preview.plural ? 'They reach' : 'It reaches'} every location within about a minute.`
-      : `${titleIs} already ${state}.`,
+      : result.repaired === true
+        ? `${title} ${preview.plural ? 'were' : 'was'} already on. Void repaired the setup in Cloudflare.`
+        : `${titleIs} already ${state}.`,
   );
 }

@@ -19,11 +19,12 @@ import {
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { useRefetch, useRequest, useView } from 'react-fate';
+import type { FallbackOriginState } from '../../../provisioning/fallback-origin.ts';
 import { CustomDomainsView, customDomainsRequest } from '../../fate/views.ts';
 import type { AdminPageProps } from '../page-utils.ts';
 import { AdminCard } from './AdminCard.tsx';
 import { FeatureDialog, postFeature } from './FeatureDialog.tsx';
-import type { FeatureChangePreview } from './FeatureDialog.tsx';
+import type { FeatureChangePreview, FeatureRefusal } from './FeatureDialog.tsx';
 import { Layout } from './Layout.tsx';
 import { Notice } from './Notice.tsx';
 import { PageStack } from './PageStack.tsx';
@@ -34,13 +35,13 @@ export function CustomDomainsSetupPage({ path, platformName, username }: AdminPa
   const { customDomains: ref } = useRequest(request);
   const data = useView(CustomDomainsView, ref);
   const refetch = useRefetch(request);
-  const [busy, setBusy] = useState<'check' | 'change' | null>(null);
-  const [message, setMessage] = useState<string | null>(null);
+  const [busy, setBusy] = useState<'check' | 'on' | 'off' | null>(null);
+  const [refusal, setRefusal] = useState<FeatureRefusal | null>(null);
   const [turnOff, setTurnOff] = useState<FeatureChangePreview | null>(null);
   if (!data) {
     throw new Error('Custom domains are unavailable.');
   }
-  const { setup, feature, readOnlyReason, tokensUrl, links, tz } = data;
+  const { setup, feature, readOnlyReason, tokensUrl, links, apiHostname, tz } = data;
 
   const refresh = async () => {
     try {
@@ -49,22 +50,22 @@ export function CustomDomainsSetupPage({ path, platformName, username }: AdminPa
       window.location.reload();
     }
   };
-  const run = async (kind: 'check' | 'change', work: () => Promise<void>) => {
+  const run = async (kind: 'check' | 'on' | 'off', work: () => Promise<void>) => {
     if (busy) {
       return;
     }
     setBusy(kind);
-    setMessage(null);
+    setRefusal(null);
     await work();
     setBusy(null);
   };
   const change = (on: boolean) =>
-    run('change', async () => {
+    run(on ? 'on' : 'off', async () => {
       const result = on
         ? await postFeature<{ published: boolean }>(feature.name, { state: 'on' })
         : await postFeature<FeatureChangePreview>(feature.name, { state: 'off', dryRun: true });
       if (!result.ok) {
-        setMessage(result.message);
+        setRefusal(result);
       } else if ('projects' in result.body) {
         setTurnOff(result.body);
         return;
@@ -79,8 +80,8 @@ export function CustomDomainsSetupPage({ path, platformName, username }: AdminPa
       </Link>
       <h1>Custom domains</h1>
       <p>
-        Lets a project answer on a domain of its own, such as <code>wiki.corp.example</code>. You do
-        these steps once for the platform.
+        Lets a project use its own domain, such as <code>wiki.corp.example</code>. You do these
+        steps once for the platform.
       </p>
     </SectionStack>
   );
@@ -103,9 +104,18 @@ export function CustomDomainsSetupPage({ path, platformName, username }: AdminPa
     );
   }
 
-  const { zone, target, permissions, stepsDone } = setup;
-  const stepState = (step: number) =>
-    step <= stepsDone ? 'done' : step === stepsDone + 1 ? 'now' : 'wait';
+  const { zone, target, permissions, stepsDone, fallbackOrigin } = setup;
+  // Setting the fallback origin can show that the token only has Read, which the check can't tell.
+  const refusedPermission = refusal?.details?.permission ?? null;
+  const stepState = (step: number) => {
+    if (step === 4 && feature.on && fallbackOrigin.kind === 'active') {
+      return 'done';
+    }
+    if (refusedPermission && (step === 1 || step === 4)) {
+      return step === 1 ? 'now' : 'wait';
+    }
+    return step <= stepsDone ? 'done' : step === stepsDone + 1 ? 'now' : 'wait';
+  };
   const checkAgain = (
     <Button
       size="small"
@@ -117,9 +127,12 @@ export function CustomDomainsSetupPage({ path, platformName, username }: AdminPa
       Check again
     </Button>
   );
-  /** Each of the first three steps is done, the administrator’s turn, or couldn’t be checked. */
+  /**
+   * Each of the first three steps is done, the administrator’s turn, or couldn’t be checked. A later
+   * one can be done already: the installer’s wildcard record is there before the first step.
+   */
   const badge = (step: number, state: 'done' | 'missing' | 'unchecked', done: string) =>
-    stepState(step) === 'done' ? (
+    stepState(step) === 'done' || state === 'done' ? (
       <Badge tone="success">
         <Check aria-hidden="true" />
         {done}
@@ -132,6 +145,14 @@ export function CustomDomainsSetupPage({ path, platformName, username }: AdminPa
         Couldn’t check
       </Badge>
     );
+  const originNote = fallbackOriginNote({
+    state: fallbackOrigin,
+    isOn: feature.on,
+    // Each step before has to be done first, and says what to do.
+    isReady: stepsDone === 3,
+    target,
+    zone,
+  });
 
   return (
     <Layout title="Custom domains" platformName={platformName} username={username}>
@@ -143,30 +164,39 @@ export function CustomDomainsSetupPage({ path, platformName, username }: AdminPa
             <SetupStep
               step={1}
               state={stepState(1)}
-              title="Allow it on the platform’s token"
+              title={`Give the platform’s token ${permissions.length === 1 ? 'one permission' : 'two permissions'}`}
               status={badge(
                 1,
-                permissions.some(({ state }) => state === 'missing') ? 'missing' : 'unchecked',
+                refusedPermission || permissions.some(({ state }) => state === 'missing')
+                  ? 'missing'
+                  : 'unchecked',
                 'Checked just now',
               )}
             >
               <ul className="void-setup-permissions">
-                {permissions.map(({ name, use, state }) => (
-                  <li key={name} data-state={state}>
-                    {state === 'done' ? (
-                      <CircleCheck aria-label="Allowed" size={17} />
-                    ) : state === 'missing' ? (
-                      <CircleX aria-label="Missing" size={17} />
-                    ) : (
-                      <CircleDashed aria-label="Couldn’t check" size={17} />
-                    )}
-                    <b>{name.replace(/^Zone → /, '')}</b>
-                    <span>
-                      on {zone}, {use}
-                    </span>
-                  </li>
-                ))}
+                {permissions.map(({ name, use, state: checked }) => {
+                  const state = name === refusedPermission ? 'missing' : checked;
+                  return (
+                    <li key={name} data-state={state}>
+                      {state === 'done' ? (
+                        <CircleCheck aria-label="Allowed" size={17} />
+                      ) : state === 'missing' ? (
+                        <CircleX aria-label="Missing" size={17} />
+                      ) : (
+                        <CircleDashed aria-label="Couldn’t check" size={17} />
+                      )}
+                      <b>{name.replace(/^Zone → /, '')}</b>
+                      <span>
+                        on {zone}, {use}
+                      </span>
+                    </li>
+                  );
+                })}
               </ul>
+              <p>
+                Void can’t tell Read from Edit, so check that{' '}
+                {permissions.length === 1 ? 'it is' : 'both are'} Edit.
+              </p>
               {stepState(1) === 'now' && (
                 <div className="void-setup-actions">
                   <SetupLink href={tokensUrl}>Edit token</SetupLink>
@@ -182,6 +212,8 @@ export function CustomDomainsSetupPage({ path, platformName, username }: AdminPa
             >
               <p>
                 In Cloudflare, for {zone}. {feature.cost}
+                {stepState(2) !== 'done' &&
+                  ' On plans below Enterprise, Cloudflare asks for payment details.'}
               </p>
               {stepState(2) === 'now' && (
                 <div className="void-setup-actions">
@@ -200,7 +232,7 @@ export function CustomDomainsSetupPage({ path, platformName, username }: AdminPa
                 The address that every custom domain points to. Void doesn’t have permission to
                 change your DNS, so you add it.
               </p>
-              {stepState(3) !== 'done' && (
+              {setup.record !== 'done' && (
                 <dl className="void-setup-record">
                   <div>
                     <dt>Type</dt>
@@ -234,10 +266,10 @@ export function CustomDomainsSetupPage({ path, platformName, username }: AdminPa
             </SetupStep>
             <SetupStep
               step={4}
-              state={feature.on ? 'done' : stepState(4)}
+              state={stepState(4)}
               title="Turn on"
               status={
-                <span className="void-feature-switch" aria-busy={busy === 'change'}>
+                <span className="void-feature-switch" aria-busy={busy === 'on' || busy === 'off'}>
                   <Switch
                     label="Custom domains"
                     checked={feature.on}
@@ -252,24 +284,37 @@ export function CustomDomainsSetupPage({ path, platformName, username }: AdminPa
                 it’s active, then turns the feature on. If the zone already has another fallback
                 origin, it stops and shows you which.
               </p>
-              {busy === 'change' && !feature.on && (
+              {busy === 'on' && (
                 <p role="status">Waiting for Cloudflare. This can take up to a minute.</p>
               )}
-              {setup.otherFallbackOrigin && !feature.on && (
-                <div className="void-feature-note" data-tone="warning" role="status">
-                  <p>
-                    The zone already has the fallback origin <b>{setup.otherFallbackOrigin}</b>. Set
-                    it to <b>{target}</b> in Cloudflare.
-                  </p>
+              {originNote && (
+                <div className="void-feature-note" data-tone={originNote.tone} role="status">
+                  <p>{originNote.text}</p>
                   <span>
-                    <SetupLink href={links.saas}>Open in Cloudflare</SetupLink>
+                    {originNote.fix && (
+                      <Button
+                        size="small"
+                        variant="primary"
+                        disabled={readOnlyReason !== null || busy !== null}
+                        onClick={() => void change(true)}
+                      >
+                        {originNote.fix}
+                      </Button>
+                    )}
+                    {originNote.opens && (
+                      <SetupLink href={links[originNote.opens]}>
+                        {originNote.opens === 'dns'
+                          ? 'Open DNS in Cloudflare'
+                          : 'Open in Cloudflare'}
+                      </SetupLink>
+                    )}
                     {checkAgain}
                   </span>
                 </div>
               )}
-              {message && !setup.otherFallbackOrigin && (
+              {refusal && !(originNote && refusal.error === 'invalid_state') && (
                 <div className="void-feature-note" data-tone="warning" role="alert">
-                  <p>{message}</p>
+                  <p>{refusal.message}</p>
                 </div>
               )}
             </SetupStep>
@@ -280,7 +325,7 @@ export function CustomDomainsSetupPage({ path, platformName, username }: AdminPa
               titleIcon={<ShieldCheck aria-hidden="true" size={18} strokeWidth={1.75} />}
               footer={
                 setup.customDomainRoutes
-                  ? 'A domain only ever adds a route for its own name.'
+                  ? 'Each custom domain adds one route, only for that domain.'
                   : `${zone} already sends every request to Void, so a domain adds no route.`
               }
             >
@@ -288,7 +333,7 @@ export function CustomDomainsSetupPage({ path, platformName, username }: AdminPa
                 <li>
                   <Server aria-hidden="true" />
                   <span>
-                    <b>{zone}</b>
+                    <b>{apiHostname}</b>
                     the API, these pages and sign-in
                   </span>
                 </li>
@@ -302,8 +347,8 @@ export function CustomDomainsSetupPage({ path, platformName, username }: AdminPa
                 <li>
                   <Globe aria-hidden="true" />
                   <span>
-                    <b>Other names in the zone</b>
-                    no new route for them
+                    <b>Other hostnames in {zone}</b>
+                    no new routes
                   </span>
                 </li>
               </ul>
@@ -326,6 +371,88 @@ export function CustomDomainsSetupPage({ path, platformName, username }: AdminPa
       )}
     </Layout>
   );
+}
+
+type FallbackOriginNote = Readonly<{
+  text: ReactNode;
+  tone?: 'warning';
+  /** The button that sets the fallback origin while the feature is on. The switch does it before. */
+  fix?: string;
+  opens?: 'dns' | 'saas';
+}>;
+
+/** What keeps custom domains from working after the first three steps, and how to fix it. */
+function fallbackOriginNote({
+  state,
+  isOn,
+  isReady,
+  target,
+  zone,
+}: {
+  state: FallbackOriginState;
+  isOn: boolean;
+  isReady: boolean;
+  target: string;
+  zone: string;
+}): FallbackOriginNote | null {
+  if (state.kind === 'other') {
+    return {
+      tone: 'warning',
+      opens: 'saas',
+      text: (
+        <>
+          The fallback origin of {zone} is <b>{state.origin}</b>, and other custom hostnames in{' '}
+          {zone} use it. If you change it, Cloudflare sends their requests to Void. Change it to{' '}
+          <b>{target}</b> only if nothing uses it anymore.
+          {isOn && ' Until then, custom domains don’t work.'}
+        </>
+      ),
+    };
+  }
+  if (!isReady || state.kind === 'active') {
+    return null;
+  }
+  if (state.kind === 'setting-up' || state.kind === 'failed') {
+    const { kind, reason } = state;
+    const hasFailed = kind === 'failed';
+    return {
+      ...(hasFailed || reason ? { tone: 'warning' } : {}),
+      ...(hasFailed && isOn ? { fix: 'Try again' } : {}),
+      ...(reason ? { opens: 'dns' } : {}),
+      text: (
+        <>
+          {hasFailed ? 'Cloudflare couldn’t set up' : 'Cloudflare is still setting up'}{' '}
+          <b>{target}</b> as the fallback origin{reason ? `: ${reason}` : '.'}
+          {reason && (
+            <>
+              {' '}
+              If <b>{target}</b> has no DNS record, add a proxied AAAA record that points to{' '}
+              <b>100::</b>.
+            </>
+          )}
+          {hasFailed && !isOn && ' Then turn custom domains on again.'}
+          {isOn && ' Until it’s active, custom domains don’t work.'}
+        </>
+      ),
+    };
+  }
+  if (!isOn) {
+    return null;
+  }
+  return state.kind === 'none'
+    ? {
+        tone: 'warning',
+        fix: 'Set fallback origin',
+        text: (
+          <>
+            {zone} has no fallback origin. Custom domains are on, but don’t work until it is{' '}
+            <b>{target}</b>.
+          </>
+        ),
+      }
+    : {
+        text: 'Cloudflare didn’t respond, so Void doesn’t know if the fallback origin is set.',
+      };
 }
 
 function SetupStep({

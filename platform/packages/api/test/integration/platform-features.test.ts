@@ -379,6 +379,89 @@ it.each([
   },
 );
 
+it('refuses another fallback origin before it promises to set one', async () => {
+  await installed();
+  answerCloudflare = zoneAnswers({ origin: 'shops.example.app', status: 'active' }, () =>
+    cfSuccess({}),
+  );
+  expect(await setFeature('custom-domains', 'on', { dryRun: true })).toMatchObject({
+    status: 409,
+    body: {
+      message: expect.stringContaining(
+        'Other custom hostnames in example.app use shops.example.app.',
+      ),
+    },
+  });
+});
+
+it.each([
+  ['is missing', null],
+  ['timed out', { origin: 'cname.example.app', status: 'deployment_timed_out' }],
+])('repairs a fallback origin that %s when custom domains are already on', async (_name, saved) => {
+  await installed({ customDomains: true });
+  let fallbackOrigin: object | null = saved;
+  answerCloudflare = (path, method) =>
+    zoneAnswers(fallbackOrigin, () => {
+      fallbackOrigin = { origin: 'cname.example.app', status: 'active' };
+      return cfSuccess(fallbackOrigin);
+    })(path, method);
+  const setup = "sets cname.example.app as the zone's fallback origin";
+  expect(await setFeature('custom-domains', 'on', { dryRun: true })).toMatchObject({
+    status: 200,
+    body: { changed: false, setup },
+  });
+
+  expect(await setFeature('custom-domains', 'on')).toMatchObject({
+    status: 200,
+    body: { changed: false, repaired: true, published: true },
+  });
+  expect(fallbackOrigin).toMatchObject({ status: 'active' });
+  const events = await env.db.select().from(operatorEvents);
+  expect(events).toMatchObject([{ action: 'features/custom-domains', status: 'success' }]);
+
+  // Nothing is left to repair or to log.
+  expect(await setFeature('custom-domains', 'on')).toMatchObject({
+    status: 200,
+    body: { changed: false, repaired: false },
+  });
+  expect(await env.db.select().from(operatorEvents)).toHaveLength(1);
+});
+
+it("says that custom domains are on, but don't work with another fallback origin", async () => {
+  await installed({ customDomains: true });
+  answerCloudflare = zoneAnswers({ origin: 'shops.example.app', status: 'active' }, () =>
+    cfSuccess({}),
+  );
+  expect(await setFeature('custom-domains', 'on')).toMatchObject({
+    status: 409,
+    body: {
+      message: expect.stringContaining(
+        'Custom domains are on, but only work with the fallback origin cname.example.app.',
+      ),
+    },
+  });
+});
+
+it.each(['GET', 'PUT'])(
+  "doesn't claim to know the fallback origin after a failed %s",
+  async (failing) => {
+    await installed();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    answerCloudflare = (path, method) =>
+      path.endsWith('/fallback_origin') && method === failing
+        ? cfError('Internal error', 500, 1)
+        : zoneAnswers(null, () => cfSuccess({}))(path, method);
+    expect(await setFeature('custom-domains', 'on')).toMatchObject({
+      status: 502,
+      body: {
+        message: expect.stringContaining(
+          "Void doesn't know if it is cname.example.app. Custom domains are still off.",
+        ),
+      },
+    });
+  },
+);
+
 it('finishes a change whose publication was lost, when it runs again or at the next cron', async () => {
   await installed({ images: true });
   vi.spyOn(console, 'error').mockImplementation(() => {});

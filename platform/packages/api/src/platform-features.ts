@@ -33,7 +33,14 @@ import type { ApiEnv } from './env.ts';
 import { OperatorError, operatorBusyError } from './operator/common.ts';
 import { hasSqlState } from './pg-errors.ts';
 import { usesCustomDomainRoutes } from './provisioning/custom-domain-routes.ts';
-import { customDomainTarget, ensureFallbackOrigin } from './provisioning/fallback-origin.ts';
+import {
+  customDomainsWithoutOrigin,
+  customDomainTarget,
+  ensureFallbackOrigin,
+  fallbackOriginError,
+  readFallbackOriginState,
+  toSentences,
+} from './provisioning/fallback-origin.ts';
 import { queryProjectImages } from './routes/usage.ts';
 import { assertPublicGateOff } from './security/public-gate.ts';
 
@@ -59,6 +66,8 @@ export type PlatformFeatureProject = Readonly<{
 export type PlatformFeatureChangeResult = Readonly<{
   /** False when the feature already was on or off. */
   changed: boolean;
+  /** Whether the feature was on without its setup in Cloudflare, which Void now did. */
+  repaired: boolean;
   /** False when the setting is saved, and the next maintenance run has to send it to the Workers. */
   published: boolean;
 }>;
@@ -322,7 +331,10 @@ export async function previewPlatformFeature(
     permissions: ReadonlyArray<string>;
     platform: Readonly<{ name: string; domain: string }>;
     projects: ReadonlyArray<PlatformFeatureProject>;
-    /** What Void changes in Cloudflare before it turns the feature on. */
+    /**
+     * What Void does in Cloudflare before it turns the feature on. When `changed` is false, the
+     * feature is on without it, and turning it on again repairs that.
+     */
     setup: string | null;
   }>
 > {
@@ -330,7 +342,11 @@ export async function previewPlatformFeature(
   assertFeaturesCanChange(manifest);
   assertFeatureWouldWork(manifest, { name, on });
   const changed = (manifest.deployment.capabilities[name] === true) !== on;
-  if (changed && on) {
+  let setup: string | null = null;
+  if (on && name === 'customDomains') {
+    await assertFeatureCanTurnOn(env, budget, manifest, name);
+    setup = await previewFallbackOrigin(env, budget, !changed);
+  } else if (changed && on) {
     await assertFeatureCanTurnOn(env, budget, manifest, name);
   } else if (changed && name === 'securityAudits') {
     await db.transaction((tx) => assertPublicGateOff(tx, env));
@@ -351,10 +367,7 @@ export async function previewPlatformFeature(
       ),
     ],
     projects,
-    setup:
-      changed && on && name === 'customDomains'
-        ? `sets ${customDomainTarget(env)} as the zone's fallback origin`
-        : null,
+    setup,
   };
 }
 
@@ -379,10 +392,36 @@ async function withImagesThisMonth(
   }
 }
 
-async function setFallbackOrigin(env: FeatureEnv, budget: ReadBudget): Promise<void> {
+/** What turning custom domains on would do about the fallback origin, or null when it is active. */
+async function previewFallbackOrigin(
+  env: FeatureEnv,
+  budget: ReadBudget,
+  isFeatureOn: boolean,
+): Promise<string | null> {
+  const target = customDomainTarget(env);
+  const state = await withFallbackOrigin(env, budget, isFeatureOn, (api) =>
+    readFallbackOriginState(api, env),
+  );
+  if (state.kind === 'other') {
+    throw fallbackOriginError(env, state, isFeatureOn);
+  }
+  return state.kind === 'active'
+    ? null
+    : state.kind === 'setting-up'
+      ? `waits until Cloudflare has set up ${target} as the zone's fallback origin`
+      : `sets ${target} as the zone's fallback origin`;
+}
+
+/** Read or set the fallback origin with the platform's token, with errors that say what is known. */
+async function withFallbackOrigin<T>(
+  env: FeatureEnv,
+  budget: ReadBudget,
+  isFeatureOn: boolean,
+  work: (api: CloudflareApi) => Promise<T>,
+): Promise<T> {
   try {
     await budget.spend(2);
-    await ensureFallbackOrigin(runtimeTokenApi(env, budget), env);
+    return await work(runtimeTokenApi(env, budget));
   } catch (error) {
     if (error instanceof PlatformBusyError) {
       throw operatorBusyError(error);
@@ -394,14 +433,17 @@ async function setFallbackOrigin(env: FeatureEnv, budget: ReadBudget): Promise<v
       // The check before only reads, so a token with Read gets this far.
       throw tokenPermissionMissing('customDomains', 'Zone → SSL and Certificates → Edit');
     }
-    console.error('[features] setting the fallback origin failed:', error);
-    const reason =
-      error instanceof CloudflareApiError
-        ? error.messages.map(({ message }) => message.replace(/\.$/, '')).join('. ')
-        : '';
+    console.error('[features] reading or setting the fallback origin failed:', error);
+    const target = customDomainTarget(env);
+    const feature = customDomainsWithoutOrigin(env, isFeatureOn);
+    const messages = error instanceof CloudflareApiError ? error.messages : [];
+    const reason = messages.length > 0 ? toSentences(messages.map(({ message }) => message)) : null;
     throw new OperatorError(
       502,
-      `Cloudflare didn't set ${customDomainTarget(env)} as the fallback origin${reason ? `: ${reason}` : ''}. Custom domains are still off. Try again.`,
+      // Only an answer to the change says that it didn't happen.
+      error instanceof CloudflareApiError && error.status < 500 && error.request?.startsWith('PUT ')
+        ? `Cloudflare refused ${target} as the fallback origin${reason ? `: ${reason}` : '.'} ${feature} Try again.`
+        : `Cloudflare didn't confirm the fallback origin${reason ? `: ${reason}` : '.'} Void doesn't know if it is ${target}. ${feature} Try again.`,
       'operator_error',
     );
   }
@@ -419,7 +461,8 @@ function assertFeaturesCanChange(manifest: PlatformInstallationManifest): void {
  * a repair and a rollback, by any version of the CLI, start from it. The setting is saved under the
  * lock those commands hold, and then published for the Workers.
  *
- * Doing it again finishes a change whose answer or publication was lost.
+ * Doing it again finishes a change whose answer or publication was lost. For custom domains, it also
+ * sets a fallback origin that is missing.
  */
 export async function changePlatformFeature(
   db: Db,
@@ -428,13 +471,17 @@ export async function changePlatformFeature(
   { name, on }: PlatformFeatureChange,
 ): Promise<PlatformFeatureChangeResult> {
   const before = await readInstallationRecord(db, env);
-  if (on && before.manifest.deployment.capabilities[name] !== true) {
-    // Cloudflare can take seconds to respond, so this runs before the lock.
+  const wasOn = before.manifest.deployment.capabilities[name] === true;
+  let didSetup = false;
+  // Cloudflare can take seconds to respond, so this runs before the lock.
+  if (on && name === 'customDomains') {
+    assertFeaturesCanChange(before.manifest);
     await assertFeatureCanTurnOn(env, budget, before.manifest, name);
-    if (name === 'customDomains') {
-      assertFeaturesCanChange(before.manifest);
-      await setFallbackOrigin(env, budget);
-    }
+    didSetup = await withFallbackOrigin(env, budget, wasOn, (api) =>
+      ensureFallbackOrigin(api, env, { isFeatureOn: wasOn }),
+    );
+  } else if (on && !wasOn) {
+    await assertFeatureCanTurnOn(env, budget, before.manifest, name);
   }
   const changed = await db.transaction(async (tx) => {
     try {
@@ -484,7 +531,7 @@ export async function changePlatformFeature(
       return false;
     },
   );
-  return { changed, published };
+  return { changed, repaired: didSetup && !changed, published };
 }
 
 /**
