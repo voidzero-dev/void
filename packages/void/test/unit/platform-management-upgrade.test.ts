@@ -1348,19 +1348,39 @@ describe('installed platform upgrade', () => {
       },
     );
 
-    it('does not request a new API hostname before it exists', async () => {
-      protectedServices = [];
+    it('stops before it changes anything when the first custom API hostname needs a sign-in', async () => {
+      protectedServices = ['api'];
       state.manifest = {
         ...state.manifest!,
         endpoints: { ...state.manifest!.endpoints, apiUrl: 'https://api.workers.dev' },
       };
 
-      await maintain('upgrade');
+      await expect(
+        runInstalledPlatformCommand({
+          controlPlaneDomain: services.api(),
+          plan: false,
+          runtime: '',
+          selector: state.manifest.id,
+          subcommand: 'upgrade',
+          yes: true,
+        }),
+      ).rejects.toThrow(`requires a sign-in for https://${services.api()}.`);
 
-      expect(vi.mocked(fetch).mock.calls.map(([url]) => new URL(String(url)).hostname)).toEqual([
-        services.proxy(),
-        services.dispatch(),
-      ]);
+      expectNoChange();
+    });
+
+    it('requests nothing before the first deployment of an unfinished installation', async () => {
+      state.manifest = {
+        ...state.manifest!,
+        endpoints: { apiUrl: null, dashboardUrl: null, proxyUrl: null },
+        status: 'failed',
+      };
+      vi.mocked(installPlatform).mockReset().mockImplementation(installPlatformStub);
+
+      await maintain('repair');
+
+      expect(installPlatform).toHaveBeenCalledOnce();
+      expect(fetch).not.toHaveBeenCalled();
     });
 
     it('stops the command when Ctrl+C ends the sign-in', async () => {

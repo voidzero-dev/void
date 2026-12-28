@@ -809,15 +809,15 @@ export async function runInstalledPlatformCommand(
     markPhase('outside changes');
     // The health check runs after the Workers are deployed. Sign in to a company's own Access first.
     const healthCheckUrls = platformHealthCheckUrls(plan, installation, runtime.manifest);
-    if (healthCheckUrls && !plan.deployment.authentication.accessProtection) {
-      // A new API hostname has no DNS record yet. A lookup now could be cached as missing.
-      const hasNewApiUrl = plan.apiUrl !== manifest.endpoints.apiUrl;
+    if (
+      healthCheckUrls &&
+      // Null until the first deployment. The hostnames may not exist before it, and a lookup now
+      // could be cached as missing.
+      manifest.endpoints.apiUrl !== null &&
+      !plan.deployment.authentication.accessProtection
+    ) {
       await withPlatformProgress('Checking if Cloudflare Access needs a sign-in', () =>
-        signInToCompanyAccess(
-          Object.values(healthCheckUrls).filter(
-            (url) => !hasNewApiUrl || new URL(url).origin !== plan.apiUrl,
-          ),
-        ),
+        signInToCompanyAccess(Object.values(healthCheckUrls)),
       );
       markPhase('company access');
     }
