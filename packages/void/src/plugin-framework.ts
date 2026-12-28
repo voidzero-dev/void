@@ -34,6 +34,7 @@ import {
   nitroDevTriggerInjectPlugin,
 } from './plugin-framework-triggers.ts';
 import { migrationPlugin } from './plugin-migration.ts';
+import { configRestartPlugin } from './plugin-restart.ts';
 import {
   createBareVoidRedirectPlugin,
   createCloudflareBuiltinsExternalPlugin,
@@ -533,6 +534,8 @@ ${wrapped}
 
   return [
     devTriggerSecretGuardPlugin(),
+    // Nuxt runs Vite behind its own server and does not survive a restart that Vite starts.
+    ...(detected.name === 'nuxt' ? [] : [configRestartPlugin(root)]),
     createCloudflareBuiltinsExternalPlugin(),
     wranglerCompatPlugin,
     wranglerSyncPlugin,
