@@ -37,6 +37,9 @@ export default defineConfig({ lint: { jsPlugins: ['void/oxlint-plugin'], categor
 `,
     ...files,
   };
+  // Git ignores the test's folder, and oxlint skips ignored files. In a repository of its own, the
+  // app doesn't get those ignore rules.
+  await mkdir(join(root, '.git'), { recursive: true });
   for (const [file, source] of Object.entries(app)) {
     await mkdir(dirname(join(root, file)), { recursive: true });
     await writeFile(join(root, file), source);
@@ -56,9 +59,13 @@ export default defineConfig({ lint: { jsPlugins: ['void/oxlint-plugin'], categor
   if (start === -1) {
     throw new Error(`vp lint printed no JSON.\n${stdout}${stderr}`);
   }
-  const { diagnostics } = JSON.parse(stdout.slice(start)) as {
+  const { diagnostics, number_of_files } = JSON.parse(stdout.slice(start)) as {
+    number_of_files: number;
     diagnostics: Array<{ filename: string; message: string; code?: string }>;
   };
+  if (number_of_files === 0) {
+    throw new Error(`vp lint found no files.\n${stdout}${stderr}`);
+  }
   return {
     reports: diagnostics.map(({ filename, message }) => `${filename}: ${message}`).sort(),
     read: async (file) => await readFile(join(root, file), 'utf8'),
