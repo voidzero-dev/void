@@ -5,8 +5,9 @@
  * own native deploy would.
  */
 import { once } from 'node:events';
-import { mkdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { stripTypeScriptTypes } from 'node:module';
 import type { AddressInfo } from 'node:net';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -225,6 +226,23 @@ export const GET = defineHandler((c) => {
   return response;
 });
 `,
+    // A dependency with its own void 1.21, which decides who a live connection belongs to.
+    'node_modules/live-helper/package.json': JSON.stringify({ type: 'module', main: 'index.js' }),
+    'node_modules/live-helper/index.js': `import { defineLiveStream } from 'void/live';
+export const oldLive = defineLiveStream({ id: 'old-live' });
+`,
+    'node_modules/live-helper/node_modules/void/package.json': JSON.stringify({
+      type: 'module',
+      exports: { './live': './live.js' },
+    }),
+    'node_modules/live-helper/node_modules/void/live.js': stripTypeScriptTypes(
+      await readFile(join(import.meta.dirname, '../fixtures/void-1.21-app-call.ts'), 'utf8'),
+    ),
+    'routes/api/old-live.ts': `import { defineHandler } from 'void';
+import { oldLive } from 'live-helper';
+export const allowApps = ['dashboard'];
+export const GET = defineHandler((c) => oldLive.connect(c, { owner: 'person-1' }));
+`,
     // Calls this Worker's own VoidAppCall entrypoint as the dashboard's Worker would, with a cf
     // of the caller's choosing, which the test harness's caller can't send.
     'routes/loopback.ts': `import { exports } from 'cloudflare:workers';
@@ -273,7 +291,7 @@ export const DELETE = GET;
       await writeFile(join(root, name), source);
     }),
   );
-  await mkdir(join(root, 'node_modules'));
+  await mkdir(join(root, 'node_modules'), { recursive: true });
   await symlink(packageRoot, join(root, 'node_modules/void'), 'junction');
   await execFileAsync('vp', ['build'], { cwd: root, stdio: 'pipe' });
 }, 120_000);
@@ -610,6 +628,15 @@ describe('the VoidAppCall entrypoint of a built Worker', () => {
         caller: dashboard(KNOWN),
       }),
     );
+  });
+
+  it("tells a dependency's older version of Void which app is calling", async () => {
+    const connect = (init?: Parameters<TestApp['fetch']>[1]) => app.fetch('/api/old-live', init);
+    expect(await (await connect()).json()).toEqual({ owner: 'person-1' });
+    expect(await (await connect({ caller: dashboard() })).json()).toEqual({
+      owner: 'app:dashboard',
+    });
+    expect((await connect({ caller: dashboard(KNOWN) })).status).toBe(403);
   });
 
   it('refuses a call past the depth limit and takes one at it', async () => {

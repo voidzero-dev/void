@@ -90,7 +90,7 @@ function setCallPerson(
     return;
   }
   const person = outgoing.person ?? (dev ? devPerson() : null);
-  if (person && outgoing.endsAt > Date.now()) {
+  if (person && (outgoing.endsAt ?? Number.POSITIVE_INFINITY) > Date.now()) {
     setAppCallPersonHeaders(headers, person);
   }
 }
