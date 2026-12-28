@@ -74,18 +74,25 @@ Projects can serve their own domains, such as `shop.example.com`, through [Cloud
 A platform administrator does these steps once, in this order. `example.app` stands for your application domain. If your application domain is `apps.example.com`, the zone is `example.com`.
 
 1. **Add two permissions to the platform's runtime token**, both on the zone: **SSL and Certificates: Edit** and **Workers Routes: Edit**. Edit the existing token in Cloudflare. You don't need to create a new one. A platform installed with `--dedicated-zone` doesn't need Workers Routes.
-2. **Turn on Cloudflare for SaaS.** In the zone, open **SSL/TLS > Custom Hostnames** and enable it.
-3. **Add a proxied DNS record for `cname.example.app`**, for example an `AAAA` record that points to `100::`. Every custom domain points to this hostname.
+2. **Turn on Cloudflare for SaaS.** In the zone, open **SSL/TLS > Custom Hostnames** and enable it. On plans below Enterprise, Cloudflare asks for payment details.
+3. **Add a proxied DNS record for `cname.example.app`**, for example an `AAAA` record that points to `100::`. Every custom domain points to this hostname. The proxied record for `*.example.app` that the installer adds also covers it. If Cloudflare refuses `cname.example.app` in the last step, add the record.
 4. **Update the CLI** of everyone who manages the platform, and of every CI job that does. On a platform installed without `--dedicated-zone`, [older CLIs can't manage it](./maintenance.md#custom-domains) after the next step.
-5. **Turn on custom domains.** The command first checks the token, and fails without changing anything if a permission is missing or Cloudflare for SaaS is off. It then sets `cname.example.app` as the zone's fallback origin and waits until it's active. If the zone already has another fallback origin, the command shows which one and stops. Custom domains stay off.
+5. **Turn on custom domains.** The command first checks the token, and fails without changing anything if a permission is missing or Cloudflare for SaaS is off. It then sets `cname.example.app` as the zone's [fallback origin](#fallback-origin) and waits until it's active.
 
    ```sh
    void platform feature custom-domains on
    ```
 
-The admin dashboard has the same steps under **Platform → Features → Custom domains**. It shows which ones are done, and links to the Cloudflare page for each one that isn't.
+You can also do steps 1, 2, 3 and 5 in the admin dashboard, under **Platform → Features → Custom domains**. The page shows which ones are done, and links to the Cloudflare page for each one that isn't. It doesn't mention step 4.
 
-To turn on custom domains during installation, pass `--custom-domains` to `void platform install`. Its link for creating the runtime token includes both permissions. Installing doesn't set the fallback origin. Before anyone adds a domain, do steps 2 and 3, then enter `cname.example.app` as the fallback origin in **Custom Hostnames** and wait until it's active.
+To turn on custom domains during installation, pass `--custom-domains` to `void platform install`. Its link for creating the runtime token includes both permissions. Installing doesn't set the fallback origin. Before anyone adds a domain, do steps 2 and 3, then run `void platform feature custom-domains on`.
+
+### Fallback Origin {#fallback-origin}
+
+The fallback origin is the hostname in your zone that Cloudflare sends all custom domains to. Custom domains only work while it's `cname.example.app`.
+
+- **If it's missing or Cloudflare couldn't set it up,** run `void platform feature custom-domains on` again. This also works when custom domains are already on. In the admin dashboard, use the last step.
+- **If the zone already has another fallback origin,** Void shows which one and doesn't change it. A zone has one fallback origin for all its custom hostnames, so another service probably uses it. If you change it, Cloudflare sends that service's requests to Void. Change it in **SSL/TLS > Custom Hostnames** only if nothing uses it anymore, then run the command again. If the other service still needs it, projects can't use custom domains in this zone.
 
 ### Add a Domain to a Project {#add-a-project-domain}
 
