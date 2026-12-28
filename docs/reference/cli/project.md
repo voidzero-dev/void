@@ -192,7 +192,9 @@ deleted or gets another owner, and while the owner is suspended. Turning off a
 login method doesn't revoke them.
 
 `--secrets` needs a platform that supports it. On an older platform the command
-fails without creating a token, and names the command that upgrades it. See
+fails without creating a token, and names the command that upgrades it. After a
+rollback to such a platform, these tokens stop working, and you can't list,
+renew or revoke them until you upgrade again. See
 [Set secrets from CI](/guide/platform/installation/first-deployment#set-secrets-from-ci).
 
 Store the printed `VOID_TOKEN` and `VOID_API_URL` in the CI secret manager. The

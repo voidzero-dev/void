@@ -1,12 +1,13 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { eq } from 'drizzle-orm';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { and, eq, isNull } from 'drizzle-orm';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import {
   afterAll,
@@ -121,6 +122,7 @@ describe('a project token that sets secrets', () => {
   });
 
   it('reaches no other route', async () => {
+    mockCfApi();
     const { token } = await createToken(['secrets']);
     const routes = new Set(
       app.routes
@@ -298,15 +300,17 @@ describe('a project token that deploys', () => {
 });
 
 /** The built CLI against the API, as a CI job runs it. */
-describe('the CLI', () => {
-  const cli = fileURLToPath(
-    new URL('../../../../../packages/void/dist/cli/cli.mjs', import.meta.url),
-  );
+// Each test starts the CLI several times.
+describe('the CLI', { timeout: 60_000 }, () => {
+  const voidPackage = fileURLToPath(new URL('../../../../../packages/void', import.meta.url));
+  const cli = join(voidPackage, 'dist/cli/cli.mjs');
   const access = { id: 'service-token-id', secret: 'service-token-secret' };
   const issuer = 'https://company.cloudflareaccess.com';
   const temporary: Array<string> = [];
+  // The CLI sends Access credentials only over HTTPS, so a preload sends this origin to the server.
+  const origin = 'https://platform.example.com';
   let server: Server;
-  let origin: string;
+  let address: string;
   let requests: Array<string>;
   /** Answers instead of the API, as an older platform would. */
   let olderPlatform: ((path: string) => Response | undefined) | undefined;
@@ -349,11 +353,7 @@ describe('the CLI', () => {
     });
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
-    const address = server.address();
-    if (!address || typeof address === 'string') {
-      throw new Error('No fixture port.');
-    }
-    origin = `http://127.0.0.1:${address.port}`;
+    address = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   });
 
   afterAll(async () => {
@@ -379,8 +379,25 @@ describe('the CLI', () => {
     const directory = await mkdtemp(join(tmpdir(), 'void-secrets-token-'));
     temporary.push(directory);
     const root = join(directory, 'app');
-    await mkdir(root);
+    await mkdir(join(root, 'node_modules'), { recursive: true });
+    await symlink(voidPackage, join(root, 'node_modules/void'), 'junction');
     await writeFile(join(root, 'package.json'), '{"name":"storefront","type":"module"}');
+    await writeFile(
+      join(root, 'env.ts'),
+      `import { defineEnv, string } from 'void/env';
+export default defineEnv({ STRIPE_KEY: string(), SMTP_PASSWORD: string(), CRM_TOKEN: string() });
+`,
+    );
+    const preload = join(directory, 'platform.mjs');
+    await writeFile(
+      preload,
+      `const send = globalThis.fetch;
+globalThis.fetch = async (url, init) => {
+  const response = await send(String(url).replace(${JSON.stringify(origin)}, ${JSON.stringify(address)}), init);
+  return Object.defineProperty(response, 'url', { value: String(url) });
+};
+`,
+    );
     const file = join(directory, 'production.env');
     await writeFile(file, 'STRIPE_KEY=sk-value\nSMTP_PASSWORD=smtp-value\n');
     const run = (
@@ -398,6 +415,7 @@ describe('the CLI', () => {
             USERPROFILE: directory,
             CI: '1',
             NO_COLOR: '1',
+            NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
             VOID_API_URL: origin,
             VOID_PLATFORM_REGISTRY_DIR: join(directory, 'platforms'),
             ...(token ? { VOID_TOKEN: token } : {}),
@@ -440,10 +458,10 @@ describe('the CLI', () => {
     const synced = await run(['secret', 'sync', file, ...target, '--yes'], token);
     expect(synced, synced.output).toMatchObject({ code: 0 });
     expect(synced.output).toContain('✓ Synced 2 secrets.');
-    expect(requests).toEqual([
+    expect(requests.sort()).toEqual([
       'GET /.well-known/void-platform',
-      'PUT /projects/storefront/secrets/STRIPE_KEY',
       'PUT /projects/storefront/secrets/SMTP_PASSWORD',
+      'PUT /projects/storefront/secrets/STRIPE_KEY',
     ]);
     const put = await run(['secret', 'put', 'CRM_TOKEN', ...target], token, { input: 'crm-value' });
     expect(put, put.output).toMatchObject({ code: 0 });
@@ -454,7 +472,9 @@ describe('the CLI', () => {
     ]) {
       const refused = await run([...args, ...target], token);
       expect(refused.code).toBe(1);
-      expect(refused.output).toContain('can only set the secrets of storefront');
+      expect(refused.output.replaceAll(/\s+/g, ' ')).toContain(
+        'can only set the secrets of storefront',
+      );
     }
 
     await run([...create, '--name', 'ci'], owner.jwt);
@@ -471,9 +491,23 @@ describe('the CLI', () => {
     expect(renewed, renewed.output).toMatchObject({ code: 0 });
     expect(renewed.output).toContain('Can    set the secrets of storefront');
 
-    const ended = await run(['secret', 'sync', file, ...target, '--yes'], token);
-    expect(ended.code).toBe(1);
-    expect(ended.output.replaceAll(/\s+/g, ' ')).toContain(`secret: ${ENDED}`);
+    const replacement = /VOID_TOKEN=(void_p_\S+)/.exec(renewed.output)![1];
+    const sync = ['secret', 'sync', file, ...target, '--yes'];
+    expect(await run(sync, replacement)).toMatchObject({ code: 0 });
+
+    const [{ id: replacementId }] = await env.db
+      .select()
+      .from(projectCredentials)
+      .where(
+        and(eq(projectCredentials.name, 'secrets-job'), isNull(projectCredentials.revoked_at)),
+      );
+    const revoked = await run(['project', 'token', 'revoke', replacementId, ...target], owner.jwt);
+    expect(revoked, revoked.output).toMatchObject({ code: 0 });
+    for (const old of [token, replacement]) {
+      const ended = await run(sync, old);
+      expect(ended.code).toBe(1);
+      expect(ended.output.replaceAll(/\s+/g, ' ')).toContain(`secret: ${ENDED}`);
+    }
   });
 
   it('sets secrets through Cloudflare Access with a service token', async () => {
