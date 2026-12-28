@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { pathToFileURL } from 'node:url';
-import { matchLiteralPattern, replaceNotFound } from '@void/edge';
+import { matchLiteralPattern, replaceNotFound, requestsMissingPage } from '@void/edge';
 import { dirname, join, relative, resolve } from 'pathslash';
 import { isFileServingAllowed } from 'vite';
 import type { Plugin } from 'vite';
@@ -15,11 +15,7 @@ import { readProjectPaths } from './project-paths.ts';
 import type { AssetBinding } from './runtime/env/bindings.ts';
 import type { AppFileList } from './runtime/routing/files.ts';
 import { createNodeAssets } from './runtime/routing/node-files.ts';
-import {
-  FILE_IN_VITE,
-  isPageResource,
-  requestsMissingPage,
-} from './runtime/routing/page-resource.ts';
+import { FILE_IN_VITE, isPageResource } from './runtime/routing/page-resource.ts';
 
 /** Imports that require CF bindings and are not available in Node.js mode. */
 const CF_ONLY_IMPORTS: Array<string> = [

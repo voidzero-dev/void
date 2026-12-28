@@ -4,6 +4,7 @@ import {
   fetchMissingPathPage,
   redirectToHttps,
   replaceNotFound,
+  requestsMissingPage,
   VoidHeader,
 } from '@void/edge';
 import type { MissingPathPages } from '@void/edge';
@@ -16,7 +17,6 @@ import type { AssetBinding } from '../env/bindings.ts';
 import type { WaitUntilHost } from '../request-scope.ts';
 import type { AppFiles } from './files.ts';
 import { isVoidInternalPath } from './internal-path.ts';
-import { requestsMissingPage } from './page-resource.ts';
 import { serveForPlatform, serveWithPageCache } from './page-store.ts';
 import { withPrerender } from './prerender-context.ts';
 import {

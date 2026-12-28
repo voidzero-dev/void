@@ -33,7 +33,9 @@ export {
 } from './middleware-paths.ts';
 export {
   fetchMissingPathPage,
+  isApiPath,
   replaceNotFound,
+  requestsMissingPage,
   requestsPage,
   type MissingPathPages,
 } from './missing-path.ts';

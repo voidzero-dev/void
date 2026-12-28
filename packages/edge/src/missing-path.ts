@@ -23,6 +23,17 @@ export function requestsPage({ method, headers }: Request): boolean {
   );
 }
 
+export const isApiPath = (path: string): boolean => path === '/api' || path.startsWith('/api/');
+
+/**
+ * Whether a request that nothing answers gets the app's page for that. Below `/api`, only someone who
+ * opens the URL in a browser does.
+ */
+export const requestsMissingPage = (request: Request): boolean =>
+  requestsPage(request) &&
+  (!isApiPath(new URL(request.url).pathname) ||
+    request.headers.get('accept')?.includes('text/html') === true);
+
 /** The files that answer a path nothing else answers. */
 export type MissingPathPages = Readonly<{
   /** An SPA answers with its shell, `index.html`, and its own router takes over. */
@@ -55,7 +66,7 @@ export function replaceNotFound(notFound: Response, page: Response, status: numb
   return response;
 }
 
-/** The app's page for a request that `requestsPage()`, in place of `notFound`. */
+/** The app's page for a request that `requestsMissingPage()`, in place of `notFound`. */
 export async function fetchMissingPathPage(
   assets: Readonly<{ fetch(request: Request): Promise<Response> }>,
   request: Request,
