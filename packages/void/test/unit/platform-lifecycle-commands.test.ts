@@ -7,22 +7,37 @@ import { parsePlatformInstallationManifest, platformDeploymentSchemaVersion } fr
 import type { PlatformCapabilityName } from '@void/platform';
 import { getPlatformRuntimeDirectory, readPlatformRuntimeManifest } from '@void/platform/installer';
 import type { PlatformRuntimeManifest } from '@void/platform/installer';
+import { log } from '@voidzero-dev/vite-plus-prompts';
 import { afterEach, expect, it, vi } from 'vite-plus/test';
 import { createTestPostgres, pgQueryConnection } from '../../../../test/postgres.ts';
 import { parsePlatformArgs } from '../../src/cli/platform-argv.ts';
 import { runPlatformLifecycleCommand } from '../../src/cli/platform-lifecycle.ts';
 import { createFakeCloudflareAccount } from './fake-cloudflare-account.ts';
 
-const postgres = vi.hoisted(() => ({ database: undefined as PGlite | undefined }));
+const postgres = vi.hoisted(() => ({
+  database: undefined as PGlite | undefined,
+  /** Accepts connections and answers no query. */
+  silent: false,
+}));
 
 // The installer's one connection to PostgreSQL. Everything else runs as in the released CLI.
-vi.mock('pg', () => ({
+vi.mock('pg', async (importOriginal) => ({
+  DatabaseError: (await importOriginal<typeof import('pg')>()).DatabaseError,
   Pool: class {
+    readonly #timeout: number | undefined;
+    constructor(options: { query_timeout?: number }) {
+      this.#timeout = options.query_timeout;
+    }
     on() {}
     async connect() {
       return { ...pgQueryConnection(postgres.database!), on() {}, release() {} };
     }
     query(...args: Parameters<ReturnType<typeof pgQueryConnection>['query']>) {
+      if (postgres.silent) {
+        return this.#timeout === undefined
+          ? new Promise<never>(() => {})
+          : Promise.reject(new Error('Query read timeout'));
+      }
       return pgQueryConnection(postgres.database!).query(...args);
     }
     async end() {}
@@ -159,6 +174,23 @@ it('installs, upgrades, repairs, rolls back and uninstalls a platform with custo
   await expect(run(...rollback, '--plan')).rejects.toThrow('Vectorize');
   await saveFeature('vectorize', false);
   await run(...rollback, '--plan');
+
+  postgres.silent = true;
+  const warn = vi.spyOn(log, 'warn');
+  for (const command of [
+    ['upgrade', 'team', '--runtime', newer],
+    ['repair', 'team', '--runtime', newer],
+    ['disable', 'team'],
+    rollback,
+  ]) {
+    warn.mockClear();
+    await run(...command, '--plan');
+    expect(warn).toHaveBeenCalledWith(
+      'platform: Could not read the PostgreSQL lifecycle checkpoint: Query read timeout\nThis plan uses the installation record on this computer. It can be out of date if someone else changed the platform.',
+    );
+  }
+  postgres.silent = false;
+
   await run(...rollback);
   expect(cloudflare.variable(api, 'PLATFORM_VERSION')).toBe('1.0.0');
   expect(customDomains()).toBe(true);

@@ -67,8 +67,10 @@ import {
   createPlatformInstallationSecrets,
   installPlatform,
   loadPlatformRuntime,
+  PLAN_DATABASE_TIMEOUTS,
+  PlatformDatabaseUnreachableError,
   readPendingProjectCleanup,
-  readPlatformLifecycleManifest,
+  readPlatformDatabaseLifecycleManifest,
   readPlatformProjectSlugs,
   readPlatformProjectZeroTrustState,
   REMOTE_INSTALLATION_MANIFEST_KEY,
@@ -316,6 +318,41 @@ export function platformLifecycleResumeCommand(
     command.push('--yes');
   }
   return command.join(' ');
+}
+
+/**
+ * The installation as the database has it, which a run would start from too. A plan holds no lock
+ * and writes nothing, so it doesn't save the record, and it works without the database.
+ */
+async function readInstallationForPlan(
+  local: PlatformInstallationManifest,
+): Promise<{ manifest: PlatformInstallationManifest; databaseCheckpointExists: boolean }> {
+  const databaseUrl = resolvePlatformInstallDatabaseUrl(
+    readInstallationRecoverySecrets(local),
+    local,
+  );
+  try {
+    const authoritative = await withPlatformProgress('Reading platform state', () =>
+      readPlatformDatabaseLifecycleManifest(
+        databaseUrl,
+        local.id,
+        local.ownershipNonce,
+        PLAN_DATABASE_TIMEOUTS,
+      ),
+    );
+    return {
+      manifest: selectAuthoritativePlatformManifest(local, authoritative),
+      databaseCheckpointExists: authoritative !== null,
+    };
+  } catch (error) {
+    if (!(error instanceof PlatformDatabaseUnreachableError)) {
+      throw error;
+    }
+    log.warn(
+      `${error.message}\nThis plan uses the installation record on this computer. It can be out of date if someone else changed the platform.`,
+    );
+    return { manifest: local, databaseCheckpointExists: false };
+  }
 }
 
 export async function runInstalledPlatformCommand(
@@ -986,26 +1023,9 @@ export async function runInstalledPlatformCommand(
   };
 
   if (args.plan) {
-    const databaseUrl = resolvePlatformInstallDatabaseUrl(
-      readInstallationRecoverySecrets(manifest),
-      manifest,
-    );
-    // The copy on this computer doesn't have what administrators changed since the last command.
-    const authoritative = databaseUrl
-      ? await withPlatformProgress('Reading platform state', () =>
-          readPlatformLifecycleManifest(databaseUrl, manifest.id, manifest.ownershipNonce),
-        )
-      : null;
-    if (!databaseUrl) {
-      log.warn(
-        'DATABASE_URL is not set, so this plan uses the settings saved on this computer. They can be out of date.',
-      );
-    }
-    await execute(
-      selectAuthoritativePlatformManifest(manifest, authoritative),
-      undefined,
-      authoritative !== null,
-    );
+    // The database also has the features that administrators changed since the last command.
+    const recorded = await readInstallationForPlan(manifest);
+    await execute(recorded.manifest, undefined, recorded.databaseCheckpointExists);
     return;
   }
   const release = acquirePlatformLifecycleLock(
