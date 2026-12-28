@@ -1,6 +1,8 @@
+import { spawn } from 'node:child_process';
 import { globSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { spawnAsync } from '../../../../test/child-process.ts';
 import { createIsolatedPlayground } from '../../../../test/integration-helpers.ts';
@@ -17,6 +19,14 @@ beforeAll(async () => {
 afterAll(async () => {
   await playground?.cleanup();
 });
+
+/** A `tsconfig.json` that names each file and package of its program. */
+const tsconfig = (config: object = {}, compilerOptions: object = {}): string =>
+  JSON.stringify({
+    compilerOptions: { types: ['void/env'], ...compilerOptions },
+    include: ['src'],
+    ...config,
+  });
 
 type LintRun = {
   root: string;
@@ -38,6 +48,7 @@ async function lint(
     'vite.config.ts': `import { defineConfig } from 'vite-plus';
 export default defineConfig({ lint: { jsPlugins: ['void/oxlint-plugin'], categories: { correctness: 'off' }, rules: ${JSON.stringify(rules)}, ${config} } });
 `,
+    'tsconfig.json': tsconfig(),
     ...files,
   };
   // Git ignores the test's folder, and oxlint skips ignored files. In a repository of its own, the
@@ -74,6 +85,95 @@ export default defineConfig({ lint: { jsPlugins: ['void/oxlint-plugin'], categor
     reports: diagnostics.map(({ filename, message }) => `${filename}: ${message}`).sort(),
     read: async (file) => await readFile(join(root, file), 'utf8'),
   };
+}
+
+/**
+ * What the editor shows for `file` when it opens, and after each of `changes` to other files. The
+ * language server runs until the end, as in an editor.
+ */
+async function lintInEditor(
+  root: string,
+  file: string,
+  changes: Array<() => Promise<void>>,
+): Promise<Array<Array<string>>> {
+  const server = spawn(
+    process.execPath,
+    [join(workspaceRoot, 'packages/void/node_modules/vite-plus/bin/vp'), 'lint', '--lsp'],
+    { cwd: root, stdio: ['pipe', 'pipe', 'inherit'] },
+  );
+  type ServerMessage = {
+    id?: number;
+    method?: string;
+    params?: { diagnostics?: Array<{ message: string }> };
+  };
+  let waiting: Array<{
+    matches: (message: ServerMessage) => boolean;
+    done: (message: ServerMessage) => void;
+  }> = [];
+  // The lengths count bytes. The test's messages are ASCII, so each character is one byte.
+  let received = '';
+  server.stdout.setEncoding('utf8').on('data', (data: string) => {
+    received += data;
+    for (;;) {
+      const start = received.indexOf('\r\n\r\n') + 4;
+      const length = Number(/Content-Length: (\d+)/.exec(received.slice(0, start))?.[1]);
+      if (start < 4 || received.length < start + length) {
+        return;
+      }
+      const message = JSON.parse(received.slice(start, start + length)) as ServerMessage;
+      received = received.slice(start + length);
+      waiting = waiting.filter(({ matches, done }) => {
+        if (matches(message)) {
+          done(message);
+          return false;
+        }
+        return true;
+      });
+    }
+  });
+  const send = (message: object) => {
+    const body = JSON.stringify({ jsonrpc: '2.0', ...message });
+    server.stdin.write(`Content-Length: ${body.length}\r\n\r\n${body}`);
+  };
+  const sendAndWait = async (message: object, matches: (answer: ServerMessage) => boolean) =>
+    await new Promise<ServerMessage>((done) => {
+      waiting.push({ matches, done });
+      send(message);
+    });
+  const show = async (method: string, params: object) => {
+    const isShown = (message: ServerMessage) =>
+      message.method === 'textDocument/publishDiagnostics';
+    const { params: shown } = await sendAndWait({ method, params }, isShown);
+    return shown?.diagnostics?.map(({ message }) => message) ?? [];
+  };
+  try {
+    const rootUri = pathToFileURL(root).href;
+    const uri = pathToFileURL(join(root, file)).href;
+    const text = await readFile(join(root, file), 'utf8');
+    const params = {
+      processId: process.pid,
+      rootUri,
+      workspaceFolders: [{ uri: rootUri, name: 'app' }],
+      initializationOptions: [{ workspaceUri: rootUri, options: { run: 'onType' } }],
+      capabilities: { textDocument: { publishDiagnostics: {} } },
+    };
+    await sendAndWait({ id: 1, method: 'initialize', params }, ({ id }) => id === 1);
+    send({ method: 'initialized', params: {} });
+    const textDocument = { uri, languageId: 'typescript', version: 1, text };
+    const shown = [await show('textDocument/didOpen', { textDocument })];
+    for (const [index, change] of changes.entries()) {
+      await change();
+      shown.push(
+        await show('textDocument/didChange', {
+          textDocument: { uri, version: index + 2 },
+          contentChanges: [{ text }],
+        }),
+      );
+    }
+    return shown;
+  } finally {
+    server.kill();
+  }
 }
 
 /** The type errors of an app, as `file: code`. */
@@ -186,14 +286,13 @@ const fixes: Record<string, { before: string; after?: string }> = {
     before: 'export {};\nconst f = (bucket: R2Bucket) => bucket;\nvoid f;\n',
     after: `${bucketImport}export {};\nconst f = (bucket: R2Bucket) => bucket;\nvoid f;\n`,
   },
+  // With `module: Node16`, the import needs an attribute in a CommonJS file.
   'require.cts': {
     before:
       "import thing = require('./plain-value.ts');\nconst f = (bucket: R2Bucket) => [bucket, thing];\nexport = f;\n",
-    after: `import thing = require('./plain-value.ts');\n${bucketImport}const f = (bucket: R2Bucket) => [bucket, thing];\nexport = f;\n`,
   },
   'assignment.cts': {
     before: 'const g = (bucket: R2Bucket) => bucket;\nexport = g;\n',
-    after: `${bucketImport}const g = (bucket: R2Bucket) => bucket;\nexport = g;\n`,
   },
   'windows.ts': {
     before:
@@ -285,22 +384,21 @@ describe('void/import-cloudflare-types', () => {
     );
     const local = "An import statement would make this file's own types local.";
     const suggested = [
-      'expected-below-import',
-      'expected-gap',
-      'expected-import',
-      'expected-later',
-      'expected-one-line',
-      'expected-statement',
-      'expected-type',
-      'expected-type-existing',
-      'ignored-import',
-      'one-line',
-      'open-comment',
-      'unchecked',
+      'assignment.cts',
+      'expected-below-import.ts',
+      'expected-gap.ts',
+      'expected-import.ts',
+      'expected-later.ts',
+      'expected-one-line.ts',
+      'expected-statement.ts',
+      'ignored-import.ts',
+      'one-line.ts',
+      'open-comment.ts',
+      'require.cts',
     ];
     expect(reports).toEqual(
       [
-        ...suggested.map((file) => `src/${file}.ts: Import R2Bucket from 'void/cloudflare'.`),
+        ...suggested.map((file) => `src/${file}: Import R2Bucket from 'void/cloudflare'.`),
         `src/script-alias.ts: Write import('void/cloudflare').R2Bucket. ${local}`,
         `src/script.ts: Write import('void/cloudflare').KVNamespace, and the same for R2Bucket. ${local}`,
       ].sort(),
@@ -374,10 +472,12 @@ describe('void/import-cloudflare-types', () => {
     const types = await readFile(join(wrangler, 'worker-configuration.d.ts'), 'utf8');
     const { reports } = await lint('declarations', rules, {
       'packages/a/package.json': '{}',
+      'packages/a/tsconfig.json': tsconfig({ include: ['src', 'worker-configuration.d.ts'] }),
       'packages/a/worker-configuration.d.ts': types,
       'packages/a/src/index.ts':
         'export const f = (kv: KVNamespace, b: R2Bucket, m: Message) => [kv, b, m];\n',
       'packages/b/package.json': '{}',
+      'packages/b/tsconfig.json': tsconfig({ include: ['**/*.ts'] }),
       'packages/b/types.d.ts':
         "interface KVNamespace { mine: 1 }\ndeclare module '*.sql' {\n  const text: string;\n  export default text;\n}\n",
       'packages/b/src/index.ts': 'export const f = (kv: KVNamespace) => kv;\n',
@@ -430,22 +530,135 @@ describe('void/import-cloudflare-types', () => {
     }
   });
 
-  it("is quiet if all of Cloudflare's types are global", async () => {
-    const tsconfig = JSON.stringify({
-      compilerOptions: { types: ['void/env', '@cloudflare/workers-types'] },
+  it('reports only in a program whose files it knows', async () => {
+    const known: Record<string, Record<string, string>> = {
+      plain: { 'tsconfig.json': tsconfig() },
+      void: {
+        'tsconfig.json': `{\n  // Not generated yet.\n  "extends": "./.void/tsconfig.json",\n  "compilerOptions": { "types": ["vite/client", "void/env"], },\n}\n`,
+      },
+      references: {
+        'tsconfig.json': JSON.stringify({
+          files: [],
+          references: [{ path: './tsconfig.app.json' }],
+        }),
+        'tsconfig.app.json': tsconfig({ extends: './config/base' }),
+        'config/base.json': JSON.stringify({ compilerOptions: { strict: true } }),
+      },
+      import: {
+        'tsconfig.json': tsconfig(),
+        'src/kv.ts':
+          "import type { KVNamespace } from '@cloudflare/workers-types';\nexport const f = (kv: KVNamespace) => kv;\n",
+      },
+    };
+    const outer = '../../types';
+    const unknown: Record<string, Record<string, string>> = {
+      'no-config': {},
+      'no-types': { 'tsconfig.json': '{ "include": ["src"] }' },
+      invalid: { 'tsconfig.json': '{ "include": ["src"' },
+      include: { 'tsconfig.json': tsconfig({ include: ['src', outer] }) },
+      files: { 'tsconfig.json': tsconfig({ files: [`${outer}/globals.d.ts`] }) },
+      absolute: { 'tsconfig.json': tsconfig({ include: ['src', '/types'] }) },
+      variable: { 'tsconfig.json': tsconfig({ include: ['src', `\${configDir}/${outer}`] }) },
+      'extends-outer': { 'tsconfig.json': tsconfig({ extends: '../../tsconfig.json' }) },
+      'extends-package': { 'tsconfig.json': tsconfig({ extends: '@acme/tsconfig/worker.json' }) },
+      'extends-missing': { 'tsconfig.json': tsconfig({ extends: './missing.json' }) },
+      'extended-include': {
+        'tsconfig.json': JSON.stringify({ extends: ['./base.json'] }),
+        'base.json': tsconfig({ include: ['src', outer] }),
+      },
+      reference: { 'tsconfig.json': tsconfig({ references: [{ path: '../plain' }] }) },
+      types: { 'tsconfig.json': tsconfig({}, { types: ['@acme/globals'] }) },
+      'type-roots': { 'tsconfig.json': tsconfig({}, { typeRoots: [outer] }) },
+      'workers-types': {
+        'tsconfig.json': tsconfig(),
+        'tsconfig.app.json': tsconfig({}, { types: ['void/env', '@cloudflare/workers-types'] }),
+      },
+      'reference-types': {
+        'tsconfig.json': tsconfig(),
+        'src/env.d.ts': '/// <reference types="@cloudflare/workers-types" />\n',
+      },
+      'reference-path': {
+        'tsconfig.json': tsconfig(),
+        'src/env.d.ts': `/// <reference path="../${outer}/globals.d.ts" />\n`,
+      },
+      'reference-mode': {
+        'tsconfig.json': tsconfig(),
+        'src/env.d.ts': '/// <reference resolution-mode="import" types="@acme/globals" />\n',
+      },
+      'imported-file': {
+        'tsconfig.json': tsconfig(),
+        'src/env.ts': `import '../${outer}/globals.d.ts';\n`,
+      },
+      'built-types': {
+        'tsconfig.json': tsconfig(),
+        'src/dist/index.d.ts': 'interface R2Bucket { mine: true }\n',
+      },
+      'library-global': {
+        'tsconfig.json': tsconfig(),
+        'src/bucket.d.ts': 'export interface Item {}\nexport as namespace R2Bucket;\n',
+      },
+      'nested-package': {
+        'tsconfig.json': tsconfig({ include: ['src', 'typings'] }),
+        'typings/package.json': '{}',
+        'typings/index.d.ts': 'interface R2Bucket { mine: true }\n',
+      },
+      'javascript-class': {
+        'tsconfig.json': tsconfig({}, { allowJs: true }),
+        'src/bucket.js': 'class R2Bucket {}\n',
+      },
+      'typed-javascript': {
+        'tsconfig.json': tsconfig({}, { allowJs: true }),
+        'src/types.js': '/** @typedef {{ mine: true }} R2Bucket */\n',
+      },
+    };
+    const files: Record<string, string> = {
+      'types/globals.d.ts': 'interface R2Bucket { mine: true }\n',
+    };
+    for (const [name, app] of Object.entries({ ...known, ...unknown })) {
+      const all = { 'package.json': '{}', 'src/index.ts': useBucket, ...app };
+      for (const [file, source] of Object.entries(all)) {
+        files[`apps/${name}/${file}`] = source;
+      }
+    }
+    const { reports } = await lint('programs', rules, files);
+    expect(reports).toEqual(
+      Object.keys(known)
+        .map((name) => `apps/${name}/src/index.ts: Import R2Bucket from 'void/cloudflare'.`)
+        .sort(),
+    );
+  });
+
+  it('sees a new global type and a new tsconfig.json in an open editor', async () => {
+    const { root } = await lint('editor', rules, { 'src/index.ts': useBucket });
+    const missing = ["Import R2Bucket from 'void/cloudflare'."];
+    const types = join(root, 'src/env.d.ts');
+    const shown = await lintInEditor(root, 'src/index.ts', [
+      async () => await writeFile(types, 'interface R2Bucket { mine: true }\n'),
+      async () => await writeFile(types, 'interface Another { mine: true }\n'),
+      async () => await writeFile(join(root, 'tsconfig.json'), tsconfig({ include: ['..'] })),
+    ]);
+    expect(shown).toEqual([missing, [], missing, []]);
+  });
+
+  it('is quiet where TypeScript reports nothing, or can find another type', async () => {
+    const { reports } = await lint('no-error', rules, {
+      'src/unchecked.ts': `// @ts-nocheck\n${useBucket}`,
+      'src/ignored.ts': `// @ts-ignore old code\n${useBucket}`,
+      'src/expected.ts': `/* @ts-expect-error old code */\n// More about it.\n\n${useBucket}`,
+      'src/thread.ts':
+        'export interface Message { id: number }\nexport interface Thread { first: Message }\n',
+      'src/augment.ts':
+        "export {};\ndeclare module './thread.ts' {\n  interface Thread { last: Message }\n}\n",
+      'src/api.d.ts': 'declare namespace API {\n  interface RateLimit { left: number }\n}\n',
+      'src/api-user.d.ts': 'declare namespace API {\n  interface User { limit: RateLimit }\n}\n',
+      // An error that no comment is about, and a block for the names that every file can use.
+      'src/later.ts': `// @ts-ignore\nexport const a: string = 1;\n${useBucket}`,
+      'src/global.ts': 'export {};\ndeclare global {\n  interface Env { bucket: R2Bucket }\n}\n',
     });
-    const { reports } = await lint('all-global', rules, {
-      'packages/a/package.json': '{}',
-      'packages/a/tsconfig.app.json': tsconfig,
-      'packages/a/src/index.ts': useBucket,
-      'packages/b/package.json': '{}',
-      'packages/b/env.d.ts': '/// <reference types="@cloudflare/workers-types" />\n',
-      'packages/b/src/index.ts': useBucket,
-      'packages/c/package.json': '{}',
-      'packages/c/src/index.ts':
-        "import type { KVNamespace } from '@cloudflare/workers-types';\nexport const f = (b: R2Bucket, kv: KVNamespace) => [b, kv];\n",
-    });
-    expect(reports).toEqual(["packages/c/src/index.ts: Import R2Bucket from 'void/cloudflare'."]);
+    expect(reports).toEqual([
+      "src/global.ts: Import R2Bucket from 'void/cloudflare'.",
+      "src/later.ts: Import R2Bucket from 'void/cloudflare'.",
+    ]);
   });
 
   it('knows the type parameters of a component', async () => {
@@ -469,19 +682,19 @@ describe('void/import-cloudflare-types', () => {
   it("looks for global types only in the file's own package", async () => {
     const { reports } = await lint('monorepo', rules, {
       'packages/a/package.json': '{}',
+      'packages/a/tsconfig.json': tsconfig({ include: ['src', '*.d.ts'] }),
       'packages/a/worker-configuration.d.ts': 'interface R2Bucket { a: 1 }\n',
       'packages/a/src/index.ts': useBucket,
       'packages/b/package.json': '{}',
+      'packages/b/tsconfig.json': tsconfig(),
       'packages/b/src/index.ts': useBucket,
       'packages/b/src/globals.ts':
         'export {};\ndeclare global {\n  interface KVNamespace { b: 1 }\n}\n',
       'packages/b/src/uses-globals.ts': 'export const f = (kv: KVNamespace) => kv;\n',
+      // The program of the outer package can include the global type of `packages/a`.
       'scripts/index.ts': useBucket,
     });
-    expect(reports).toEqual([
-      "packages/b/src/index.ts: Import R2Bucket from 'void/cloudflare'.",
-      "scripts/index.ts: Import R2Bucket from 'void/cloudflare'.",
-    ]);
+    expect(reports).toEqual(["packages/b/src/index.ts: Import R2Bucket from 'void/cloudflare'."]);
   });
 
   it("suggests a name that is common for an app's own types", async () => {
