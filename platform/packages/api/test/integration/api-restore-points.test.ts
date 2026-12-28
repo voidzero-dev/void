@@ -526,7 +526,7 @@ it('tells a deploy, a rollback and a second restore how long a restore can take'
         ok: false,
         error: 'deployment_in_progress',
         message:
-          "This project's database is being restored. Try again when the restore ends, within 10 minutes.",
+          "This project's database is being restored. Try again when the restore ends, usually within 10 minutes.",
       },
     });
   }
@@ -543,7 +543,9 @@ it('says why a deploy cannot read a restored database', async () => {
   expect(response.status).toBe(502);
   expect(await response.json()).toMatchObject({
     error: 'restored_database_unreadable',
-    message: expect.stringContaining('D1 is overloaded.') as string,
+    message: expect.stringMatching(
+      /^After a restore, Void could not read which migrations the database has\. Try again\. Cloudflare: .*D1 is overloaded\.$/,
+    ) as string,
   });
 
   mockCfApi(database.mocks);

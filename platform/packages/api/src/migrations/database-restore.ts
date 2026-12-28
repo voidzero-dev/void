@@ -201,7 +201,7 @@ export function databaseRestoreUnsettled(context: Context, unsettled: UnsettledD
       context,
       409,
       'deployment_in_progress',
-      "This project's database is being restored. Try again when the restore ends, within 10 minutes.",
+      "This project's database is being restored. Try again when the restore ends, usually within 10 minutes.",
       { ok: false },
     );
   }
@@ -209,7 +209,7 @@ export function databaseRestoreUnsettled(context: Context, unsettled: UnsettledD
     context,
     502,
     'restored_database_unreadable',
-    `The database was restored, but Void could not read which migrations it has. Try again. Cloudflare: ${apiErrorSentence(unsettled.detail)}`,
+    `After a restore, Void could not read which migrations the database has. Try again. Cloudflare: ${apiErrorSentence(unsettled.detail)}`,
     { ok: false },
   );
 }
