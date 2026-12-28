@@ -861,6 +861,26 @@ const app = new Hono<ApiEnv>()
             : [];
       const diff = currentMigrations.filter((m) => !targetMigrations.includes(m));
 
+      // Only a restored database can lack a migration that a deployment of this project ran.
+      // Compare with both lists, because an older project's own one can be incomplete.
+      const liveMigrations: Array<string> | undefined = currentActive?.applied_migrations
+        ? (JSON.parse(currentActive.applied_migrations) as Array<string>)
+        : undefined;
+      const missing = targetMigrations.filter(
+        (m) => !projectMigrationNames.includes(m) && !liveMigrations?.includes(m),
+      );
+      if (missing.length > 0 && (projectMigrationNames.length > 0 || liveMigrations)) {
+        throw new RollbackError(
+          apiError(
+            context,
+            409,
+            'rollback_migrations_missing',
+            `The database was restored to a time before migration(s) that this deployment needs: ${JSON.stringify(missing)}. Roll back to an older deployment, undo the restore, or deploy.`,
+            { missingMigrations: missing },
+          ),
+        );
+      }
+
       // Reject destructive rollbacks server-side unless the caller
       // explicitly opts in. `diff` holds migrations the CURRENT active
       // has run that the TARGET does not know about — typically
