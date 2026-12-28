@@ -399,12 +399,9 @@ export function createWorkerFetch(
               await options.app.fetch(req, userEnv, ctx),
               (page) => options.app.fetch(page, userEnv, ctx),
             );
-            // The dev server drains the body outside this request. Start the pump here
-            // so a stream's pull() still sees the original caller and deadline.
-            if (appCall && options.devAuth && response.body && !response.webSocket) {
-              return new Response(response.body.pipeThrough(new TransformStream()), response);
-            }
-            return response;
+            return (
+              (appCall && options.appCalls?.keep(appCall, response, !!options.devAuth)) ?? response
+            );
           };
           // An app call reaches only the routed app, whose route gate decides (record 0105).
           if (appCall?.incoming) {
@@ -467,7 +464,7 @@ export function createWorkerFetch(
   // scope through `isPrerender()`, because user-facing `c.env` hides it.
   return async (request, env, ctx) => {
     // Before the boundary deletes the headers that say so (record 0105).
-    const entered = options.appCalls?.enter(request, env, options.devAppCall);
+    const entered = options.appCalls?.enter(request, env, options.devAppCall, !!options.devAuth);
     if (entered instanceof Response) {
       return entered;
     }
