@@ -9,7 +9,11 @@ import type { SQL } from 'drizzle-orm';
 import { platformCloudflareApi } from './cloudflare-client.ts';
 import type { Db, DbOrTx, ProjectCleanupJobInput } from './db.ts';
 import type { ApiEnv } from './env.ts';
-import { domainHasRecords, missingPermissions } from './project-domain-error.ts';
+import {
+  domainHasRecords,
+  missingPermissions,
+  ProjectDomainError,
+} from './project-domain-error.ts';
 import type { ProjectDomainConflict, ProjectDomainPermission } from './project-domain-error.ts';
 import type { CfFetchOptions } from './provisioning/cloudflare-api.ts';
 import { isCloudflareDenied, isRateLimit, RouterRoutes } from './provisioning/router-routes.ts';
@@ -260,6 +264,32 @@ async function isAssigned(tx: Db, assignment: SQL | undefined): Promise<boolean>
 }
 
 /**
+ * Throw if the zone's SSL/TLS mode is Off, because then the domain doesn't work over HTTPS. Void
+ * doesn't require a permission to read the mode, so this ignores a token that can't.
+ */
+async function requireEncryption(env: TrafficEnv, zone: ProjectDomainZone): Promise<void> {
+  try {
+    const { value } = await platformCloudflareApi(env.CF_API_TOKEN).request<{ value: string }>(
+      'GET',
+      apiPath`/zones/${zone.id}/settings/ssl`,
+    );
+    if (value !== 'off') {
+      return;
+    }
+  } catch (error) {
+    if (isCloudflareDenied(error)) {
+      return;
+    }
+    throw error;
+  }
+  throw new ProjectDomainError(
+    409,
+    'https_check_failed',
+    `The SSL/TLS encryption mode of ${zone.name} is Off in Cloudflare, so the domain doesn't work over HTTPS. Choose another mode, such as Full (strict), then check again.`,
+  );
+}
+
+/**
  * Whether the DNS records, the Workers routes and the certificate send the domain and its subdomains
  * to this platform over HTTPS. Only a response that says so is a better proof, and a client can't
  * always read one.
@@ -282,7 +312,11 @@ export async function projectDomainTrafficIsReady(
       recordHostnames(zone.name).map((name) => hasActiveCertificateForHostname(api, zone.id, name)),
     ),
   );
-  return certificates.every(Boolean);
+  if (!certificates.every(Boolean)) {
+    return false;
+  }
+  await requireEncryption(env, zone);
+  return true;
 }
 
 /**
