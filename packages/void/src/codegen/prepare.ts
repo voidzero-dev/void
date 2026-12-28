@@ -12,6 +12,7 @@ import {
 } from '../config.ts';
 import type { VoidConfig } from '../config.ts';
 import { discoverSchema } from '../drizzle/discover.ts';
+import { readProjectPaths } from '../project-paths.ts';
 import { loadLocalEnv } from '../shared/env.ts';
 import { generateAppNameTypes } from './app-name-types.ts';
 import { generateAuthTypes, syncAuthTypesFile } from './auth-types.ts';
@@ -74,6 +75,30 @@ async function generateProjectAuthSchema(
   };
   const env = { ...loadLocalEnv(root), ...process.env };
   return generateVoidAuthDrizzleSchema(authRuntime, env);
+}
+
+/**
+ * The generated auth tables that a deploy has. An app that uses auth only in `.dev.ts` routes
+ * deploys without them, although the dev server generated them.
+ */
+export function findDeployedAuthSchemas(root: string): Array<string> | undefined {
+  const schemaPath = join(root, '.void', AUTH_SCHEMA_FILE);
+  return existsSync(schemaPath) && isAuthDeployed(root) ? [schemaPath] : undefined;
+}
+
+function isAuthDeployed(root: string): boolean {
+  return analyzeApplicationBindings(root, { config: readConfig(root), environment: 'prod' })
+    .authEnabled;
+}
+
+/** What drizzle-kit needs to read the schema of a deploy. Keeps the files of a dev server. */
+export async function prepareDeployedSchemas(root: string): Promise<void> {
+  if (isAuthDeployed(root)) {
+    await prepareAdditionalAuthSchemas(root);
+    return;
+  }
+  const paths = readProjectPaths(root);
+  ensureDrizzleSchemaAliases(root, paths, discoverSchema(root, paths) !== null);
 }
 
 /** Drizzle Kit needs the auth tables and schema aliases, even when a framework owns the routes. */

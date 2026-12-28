@@ -1,6 +1,5 @@
 import { spawnSync } from 'node:child_process';
 import {
-  cpSync,
   existsSync,
   mkdtempSync,
   mkdirSync,
@@ -8,8 +7,10 @@ import {
   readdirSync,
   rmSync,
   statSync,
+  writeFileSync,
 } from 'node:fs';
-import { join, relative } from 'pathslash';
+import { dirname, join, relative } from 'pathslash';
+import { findDeployedAuthSchemas } from '../codegen/prepare.ts';
 import type { DatabaseDialect } from '../config.ts';
 import { PLACEHOLDER_DB_URL, writeDrizzleConfig } from '../drizzle/config.ts';
 import { discoverSchema } from '../drizzle/discover.ts';
@@ -35,9 +36,9 @@ const DRIZZLE_NEEDS_TTY = 'Interactive prompts require a TTY';
 const STALE_CHECK_MS = 60 * 60 * 1000;
 
 export function hasDeploySchemaDrift(root: string, dialect: DatabaseDialect): boolean {
-  const authSchemaPath = join(root, '.void', 'better-auth-schema.ts');
+  const additionalSchemas = findDeployedAuthSchemas(root);
   const paths = readProjectPaths(root);
-  if (!discoverSchema(root, paths) && !existsSync(authSchemaPath)) {
+  if (!discoverSchema(root, paths) && !additionalSchemas) {
     return false;
   }
 
@@ -47,12 +48,15 @@ export function hasDeploySchemaDrift(root: string, dialect: DatabaseDialect): bo
     // drizzle-kit runs in the app, like `void db generate`, and writes only to its `out` folder.
     // That is a copy, so the app's migrations stay untouched.
     const migrationsDir = join(driftRoot, 'migrations');
-    if (existsSync(paths.migrationsDir)) {
-      cpSync(paths.migrationsDir, migrationsDir, { recursive: true });
+    // Written from the contents, because a copied link would still lead to the app's files.
+    const before = snapshotDir(paths.migrationsDir);
+    for (const [name, content] of Object.entries(before)) {
+      const file = join(migrationsDir, name);
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, content);
     }
-    const before = snapshotDir(migrationsDir);
     const driftConfigPath = writeDrizzleConfig(root, PLACEHOLDER_DB_URL[dialect], dialect, {
-      additionalSchemas: existsSync(authSchemaPath) ? [authSchemaPath] : undefined,
+      additionalSchemas,
       migrationsDir,
       outDir: driftRoot,
     });
@@ -194,9 +198,9 @@ function collectSnapshotFiles(
   root: string,
   snapshot: Record<string, string>,
 ): void {
-  for (const entry of readdirSync(current, { withFileTypes: true })) {
-    const fullPath = join(current, entry.name);
-    if (entry.isDirectory()) {
+  for (const name of readdirSync(current)) {
+    const fullPath = join(current, name);
+    if (statSync(fullPath).isDirectory()) {
       collectSnapshotFiles(fullPath, root, snapshot);
       continue;
     }

@@ -646,18 +646,15 @@ function printSqliteGenerationReport(root: string, report: SqliteGenerationRepor
 }
 
 async function runGenerate(root: string, dialect: DatabaseDialect): Promise<void> {
-  const { prepareProject } = await import('../codegen/prepare.ts');
+  const { findDeployedAuthSchemas, prepareProject } = await import('../codegen/prepare.ts');
   const { PLACEHOLDER_DB_URL, writeDrizzleConfig } = await import('../drizzle/config.ts');
 
   // Generate the auth schema, then include those tables in Drizzle Kit's schema input. This makes
   // Better Auth tables ordinary, reviewable migration SQL instead of a deploy-time
   // side effect. `prepareProject` removes a stale file when auth is no longer enabled.
   await prepareProject(root);
-  const authSchemaPath = join(root, '.void', 'better-auth-schema.ts');
-  const additionalSchemas = existsSync(authSchemaPath) ? [authSchemaPath] : undefined;
-
   const configPath = writeDrizzleConfig(root, PLACEHOLDER_DB_URL[dialect], dialect, {
-    additionalSchemas,
+    additionalSchemas: findDeployedAuthSchemas(root),
   });
   const { migrationsDir, sourceRelative } = readProjectPaths(root);
   const generate = () => {
@@ -710,10 +707,10 @@ async function runStatus(root: string, dialect: DatabaseDialect): Promise<void> 
   }
 
   // The deploy's own checks, so a problem shows up here and in CI before anyone deploys.
-  const { prepareAdditionalAuthSchemas } = await import('../codegen/prepare.ts');
+  const { prepareDeployedSchemas } = await import('../codegen/prepare.ts');
   const { validateDeployMigrations } = await import('./deploy-migrations.ts');
   // A fresh checkout has no generated auth schema yet, and drizzle-kit compares it too.
-  await prepareAdditionalAuthSchemas(root);
+  await prepareDeployedSchemas(root);
   validateDeployMigrations(root, dialect, migrations);
   if (dialect !== 'sqlite') {
     return;

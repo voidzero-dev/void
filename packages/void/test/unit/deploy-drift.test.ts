@@ -114,6 +114,7 @@ describe('hasDeploySchemaDrift', { timeout: driftTestTimeout }, () => {
     const root = await createTempApp();
     const outDir = join(root, '.void');
     await mkdir(outDir, { recursive: true });
+    await writeFile(join(root, 'void.json'), JSON.stringify({ auth: {} }));
     const generated = generateVoidAuthDrizzleSchema({
       dialect: 'sqlite',
       providers: ['email'],
@@ -353,6 +354,7 @@ async function writeAuthSchema(
 ): Promise<void> {
   const outDir = join(root, '.void');
   await mkdir(outDir, { recursive: true });
+  await writeFile(join(root, 'void.json'), JSON.stringify({ auth: {} }));
   const extraColumn = options?.includeDisplayName ? '  displayName: text("display_name"),\n' : '';
   await writeFile(
     join(outDir, 'better-auth-schema.ts'),

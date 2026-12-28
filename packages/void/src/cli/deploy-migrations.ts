@@ -5,6 +5,7 @@ import { Minimatch } from 'minimatch';
 import { dirname, join, normalize, resolve } from 'pathslash';
 import type { VoidAuthMigrationSchema } from '../auth/drizzle.ts';
 import type { DatabaseDialect } from '../config.ts';
+import { classifyMigration } from '../migrations/plan.ts';
 import { assertPendingMigrationsKeepRows } from '../migrations/row-loss.ts';
 import { openMigrationValidationDatabase } from '../migrations/sqlite-validation.ts';
 import { assertJournalCoherence, validateMigrations } from '../migrations/validate.ts';
@@ -402,7 +403,17 @@ export function validateDeployMigrations(
   if (hasDeploySchemaDrift(root, dialect)) {
     throw new Error(getDeploySchemaDriftMessage(root));
   }
-  return migrations.length > 0 ? validateMigrations(migrations, dialect) : undefined;
+  if (migrations.length === 0) {
+    return undefined;
+  }
+  const validated = validateMigrations(migrations, dialect);
+  if (dialect === 'sqlite') {
+    // The build plans how D1 runs each file, and fails for one that it can't plan.
+    for (const migration of migrations) {
+      classifyMigration(migration);
+    }
+  }
+  return validated;
 }
 
 /**

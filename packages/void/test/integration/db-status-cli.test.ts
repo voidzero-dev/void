@@ -1,5 +1,5 @@
-import { mkdir, readFile, readdir, rm, symlink, utimes, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdir, readFile, readdir, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import { basename, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { afterEach, beforeEach, describe, expect, it } from 'vite-plus/test';
 import { spawnAsync } from '../../../../test/child-process.ts';
@@ -61,8 +61,10 @@ async function waitForNextMigrationName(): Promise<void> {
   await delay(1000 - (Date.now() % 1000) + 5);
 }
 
-async function readMigrations(): Promise<Record<string, string>> {
-  const entries = await readdir(migrationsDir(), { recursive: true, withFileTypes: true });
+const readMigrations = () => readFiles(migrationsDir());
+
+async function readFiles(directory: string): Promise<Record<string, string>> {
+  const entries = await readdir(directory, { recursive: true, withFileTypes: true });
   const files = entries
     .filter((entry) => entry.isFile())
     .map((entry) => join(entry.parentPath, entry.name));
@@ -112,6 +114,71 @@ describe('void db status', { timeout: 90_000 }, () => {
       expect(await readMigrations()).toEqual(before);
     },
   );
+
+  it.each([
+    ['the folder', false],
+    ...(process.platform === 'win32' ? [] : [['the folder and files in it', true] as const]),
+  ] as const)('writes nothing when %s is a symlink', async (_, linkFiles) => {
+    await writeSchema('sqlite', ['name']);
+    expect((await runVoid('db', 'generate')).status).toBe(0);
+    const shared = join(root, 'shared');
+    await mkdir(join(shared, 'files'), { recursive: true });
+    await rename(migrationsDir(), join(shared, 'migrations'));
+    await symlink(join(shared, 'migrations'), migrationsDir(), 'junction');
+    if (linkFiles) {
+      const [sql] = (await readdir(migrationsDir())).filter((name) => name.endsWith('.sql'));
+      for (const file of [sql, 'meta/_journal.json', 'meta']) {
+        const target = join(shared, 'files', basename(file));
+        await rename(join(shared, 'migrations', file), target);
+        await symlink(target, join(shared, 'migrations', file));
+      }
+    }
+    expect((await runVoid('db', 'status')).status).toBe(0);
+    const before = await readFiles(shared);
+
+    await writeSchema('sqlite', ['name', 'email']);
+    for (const check of ['first', 'second']) {
+      const drift = await runVoid('db', 'status');
+      expect({ check, status: drift.status }).toEqual({ check, status: 1 });
+      expect(drift.output).toContain('Schema drift detected');
+    }
+    expect(await readFiles(shared)).toEqual(before);
+  });
+
+  it('leaves out auth that only a development route uses, as a deploy does', async () => {
+    await mkdir(join(root, 'routes'));
+    await writeFile(
+      join(root, 'routes/account.dev.ts'),
+      "import { defineHandler } from 'void';\nimport { requireAuth } from 'void/auth';\nexport const GET = defineHandler(async (c) => c.json(requireAuth(c)));\n",
+    );
+
+    const status = await runVoid('db', 'status');
+
+    expect(status.output).not.toContain('Schema drift');
+    expect(status.status).toBe(0);
+    expect(await pathExists(join(root, '.void/better-auth-schema.ts'))).toBe(false);
+
+    // `void db generate` has to agree, or its migration is the next drift.
+    await writeSchema('sqlite', ['name']);
+    expect((await runVoid('db', 'generate')).status).toBe(0);
+    expect(Object.values(await readFiles(migrationsDir())).join()).not.toContain('session');
+    expect((await runVoid('db', 'status')).status).toBe(0);
+    expect((await runVoid('gen', 'migration', 'custom')).status).toBe(0);
+    expect((await runVoid('db', 'status')).status).toBe(0);
+  });
+
+  it.each([
+    ['BEGIN; CREATE TABLE people(id INTEGER); COMMIT;', '0001_people.sql contains BEGIN'],
+    ['--> statement-breakpoint\n--> statement-breakpoint\n', 'but no SQL statements'],
+  ])('fails for a D1 migration that a build rejects: %s', async (sql, message) => {
+    await mkdir(migrationsDir(), { recursive: true });
+    await writeFile(join(migrationsDir(), '0001_people.sql'), sql);
+
+    const status = await runVoid('db', 'status');
+
+    expect(status.output.replaceAll(/\s+/g, ' ')).toContain(message);
+    expect(status.status).toBe(1);
+  });
 
   it('reports a renamed column as drift, although drizzle-kit has a question about it', async () => {
     await writeSchema('sqlite', ['name']);

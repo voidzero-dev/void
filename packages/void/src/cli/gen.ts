@@ -10,6 +10,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join, dirname, relative } from 'pathslash';
+import { findDeployedAuthSchemas } from '../codegen/prepare.ts';
 import { readConfig, getDatabaseDialect } from '../config.ts';
 import type { DatabaseDialect } from '../config.ts';
 import { PLACEHOLDER_DB_URL, writeDrizzleConfig } from '../drizzle/config.ts';
@@ -625,13 +626,11 @@ function runMigration(root: string, name: string): void {
           `Generating a new custom migration now would append a snapshot in the wrong dialect. Revert void.config.ts's \`database\` field to ${journalDialect}, or drop ${dir}/ and regenerate from scratch.`,
       );
     }
-    const authSchemaPath = join(root, '.void', 'better-auth-schema.ts');
-    const additionalSchemas = existsSync(authSchemaPath) ? [authSchemaPath] : undefined;
     const configPath = writeDrizzleConfig(
       root,
       PLACEHOLDER_DB_URL[journalDialect],
       journalDialect,
-      { additionalSchemas },
+      { additionalSchemas: findDeployedAuthSchemas(root) },
     );
 
     const result = spawnSync(
