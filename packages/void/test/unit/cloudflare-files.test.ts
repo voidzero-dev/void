@@ -127,6 +127,24 @@ describe('planCloudflareFiles', () => {
     expect(matchesRule(folders, '/assets/chunk-0.js')).toBe(false);
   });
 
+  it('covers a page beside a file that has its URL, however many files there are', () => {
+    const files = ['/guide', '/guide.html'].map(publicFile);
+    const middleware = [['/**', '!/open/**']];
+    const many = [...files, ...Array.from({ length: 100 }, (_, i) => publicFile(`/docs/${i}.txt`))];
+    for (const listed of [files, many]) {
+      const { runWorkerFirst } = plan({ files: listed, middleware });
+      expect(runWorkerFirst).not.toEqual(['/**']);
+      expect(['/guide', '/guide.html'].filter((path) => matchesRule(runWorkerFirst, path))).toEqual(
+        ['/guide', '/guide.html'],
+      );
+    }
+    const headerRules = [
+      { pattern: '/guide', headers: [['X-Rule', 'file']] as Array<[string, string]> },
+      { pattern: '/guide.html', headers: [['X-Rule', 'page']] as Array<[string, string]> },
+    ];
+    expect(plan({ files, headerRules }).headers).toContain('/guide.html\n  x-rule: page');
+  });
+
   it('names a file as a browser asks for it too, whose redirect would say that it exists', () => {
     const files = ['/@me/x.txt', '/a b.txt'].map(publicFile);
     const { runWorkerFirst } = plan({ files, middleware: [['/**', '!/open/**']] });

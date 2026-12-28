@@ -1,4 +1,4 @@
-import { decodeFilePath } from './file-path.ts';
+import { decodeFilePath, encodeFilePath } from './file-path.ts';
 import { replaceCachePolicy } from './pages-protocol.ts';
 
 /** What `Sec-Fetch-Dest` says when a browser opens a page, also inside another one. */
@@ -83,7 +83,7 @@ export async function fetchMissingPathPage(
   if (file === undefined) {
     return undefined;
   }
-  const target = new URL(file.split('/').map(encodeURIComponent).join('/'), request.url);
+  const target = new URL(encodeFilePath(file), request.url);
   const page = await assets.fetch(new Request(target, { method: request.method }));
   if (page.status !== 200) {
     return undefined;

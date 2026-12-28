@@ -201,6 +201,12 @@ describe('createNodeAssets', () => {
     for (const path of ['/.npmrc', '/_headers', '/.vite/late.json']) {
       expect(await (await createApp(files)(path)).text(), path).toBe('page');
     }
+    // A page has its own name where a file of the build has its URL.
+    const beside = readNodeFileList(url, { ...list, files: { '/about': 0 } }, [
+      { pattern: '/about', headers: [['X-Rule', 'file']] },
+      { pattern: '/about.html', headers: [['X-Rule', 'page']] },
+    ]);
+    expect(beside.policies[beside.files['/about.html']]).toContainEqual(['x-rule', 'page']);
     // A single executable has no folder.
     expect(readNodeFileList(null, list, [])).toBe(list);
   });

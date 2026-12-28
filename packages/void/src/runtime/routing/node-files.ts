@@ -124,13 +124,12 @@ export function readNodeFileList(
     return list;
   }
   const added = [...names.keys()];
+  // With the files of the build: `about.html` has another URL beside one named `about`.
   const { files, policies } = resolveDeployFiles(
-    added.map((path) => ({ path, fingerprinted: false })),
+    [...Object.keys(list.files), ...added].map((path) => ({ path, fingerprinted: false })),
     rules,
   );
-  const shifted = Object.entries(files).map(
-    ([path, policy]) => [path, policy + list.policies.length] as const,
-  );
+  const shifted = added.map((path) => [path, files[path] + list.policies.length] as const);
   return {
     ...list,
     policies: [...list.policies, ...policies],
