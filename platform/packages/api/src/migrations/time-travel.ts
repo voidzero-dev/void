@@ -152,6 +152,8 @@ export async function reconcileRestoredMigrations(
   await replaceProjectMigrations(tx, projectId, names);
   const activeDeploymentId = (await getProject(tx, projectId))?.active_deployment_id;
   if (activeDeploymentId) {
+    // The CLI and older projects read the database's migrations from the live deployment. This
+    // loses what that deployment needs, so a later rollback to it can't be checked.
     await setAppliedMigrations(tx, activeDeploymentId, names);
   }
   return names;

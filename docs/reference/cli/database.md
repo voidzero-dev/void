@@ -227,8 +227,8 @@ On a Void platform:
 
 - You need permission to change the project's configuration: the collaborator, admin, or owner role. The platform's [audit log](../../guide/platform/administration/projects.md#project-audit-log) records who restored the database and the bookmark that undoes it. Only platform administrators can read it.
 - While a deploy or rollback runs, the command stops without restoring. Run it again when that completes. If a deploy stopped halfway, the platform ends it, usually within 90 minutes.
-- If Cloudflare or the platform doesn't confirm the restore, it may have finished. Check the data. To undo it, run the first command that Void prints. If you run the restore again, the next one only goes back to the restored data. Deploys wait up to 10 minutes after an unconfirmed restore.
-- `void project rollback` can't switch to a deployment that needs a migration the restore removed. Roll back to an older deployment, or deploy.
+- If Cloudflare or the platform doesn't confirm the restore, it may have finished. Check the data. To undo it, run the first command that Void prints. If you run the restore again, the undo command it prints only goes back to the restored data. Deploys, rollbacks, and migrations fail for up to 10 minutes after an unconfirmed restore, also if you run it again and Cloudflare refuses.
+- `void project rollback` can't switch to a deployment that needs a migration the restore removed. Roll back to an older deployment, or deploy. Void doesn't check this for the deployment that was live during the restore. Before you roll back to that one later, check that the database has the migrations it needs.
 - An older platform can't restore a database. The command says so before it changes anything. Ask the platform's administrator to run `void platform upgrade`.
 
 ## `void db rename-migrations` {#void-db-rename-migrations}
