@@ -210,6 +210,7 @@ describe('void project rollback on the Void platform', () => {
             error: 'rollback_migrations_unconfirmed',
             message: 'The database lacks them.',
             missingMigrations: ['002_posts.sql'],
+            unreadDatabase: 'DB',
           }),
         ),
       );
@@ -222,6 +223,10 @@ describe('void project rollback on the Void platform', () => {
 
       expect(confirm).toHaveBeenCalledOnce();
       expect(messages()).toContain('002_posts.sql');
+      // It answered the first read, and not this one.
+      expect(log.warn).toHaveBeenCalledWith(
+        expect.stringContaining('could not read D1 database DB'),
+      );
       expect(mockRollback.mock.calls.map((call): unknown => call[2])).toEqual([
         {},
         { allowMissingMigrations: ['002_posts.sql'] },
@@ -235,6 +240,30 @@ describe('void project rollback on the Void platform', () => {
       expect(mockRollback).toHaveBeenCalledOnce();
     });
   });
+
+  it.each([
+    ['', '["001_users.sql"]', 1],
+    [', also without a question', '[]', 0],
+  ])(
+    'says that it compares with a saved list when the database could not be read%s',
+    async (_, applied, questions) => {
+      mockListDeployments.mockResolvedValue({
+        activeDeploymentId: 'new',
+        deployments: [
+          { id: 'new', status: 'live', retained: true, applied_migrations: applied },
+          { id: 'old', status: 'live', retained: true, unread_database: 'DB' },
+        ],
+      });
+      mockRollback.mockResolvedValueOnce({ ok: true });
+
+      await runRollbackCommand('/app', 'old');
+
+      expect(confirm).toHaveBeenCalledTimes(questions);
+      const warnings = vi.mocked(log.warn).mock.calls.map(([message]) => String(message));
+      expect(warnings.filter((message) => message.includes('D1 database DB'))).toHaveLength(1);
+      expect(warnings[0]).toContain('could not read D1 database DB');
+    },
+  );
 
   it('confirms every migration that is missing from the applied list of the deployment', async () => {
     mockListDeployments.mockResolvedValue({

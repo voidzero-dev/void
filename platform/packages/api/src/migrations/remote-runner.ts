@@ -125,6 +125,7 @@ export async function readAppliedMigrations(
   env: Pick<ApiEnv['Bindings'], 'CF_ACCOUNT_ID' | 'CF_API_TOKEN'>,
   databaseId: string,
   budget?: ReadBudget,
+  timeoutMs?: number,
 ): Promise<ReadonlyArray<{ name: string; applied_at: string }>> {
   const byName = new Map<string, string>();
   for (const table of ['_migrations', '_void_migrations'] as const) {
@@ -135,7 +136,7 @@ export async function readAppliedMigrations(
         env.CF_API_TOKEN,
         databaseId,
         { sql: `SELECT name, applied_at FROM ${table} ORDER BY name` },
-        undefined,
+        timeoutMs,
         budget && ((response) => budget.checkResponse(response)),
       );
       for (const row of results) {

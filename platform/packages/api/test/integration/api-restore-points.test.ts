@@ -141,18 +141,21 @@ async function setUp(database = timeTravelDatabase()) {
       }),
       env,
     );
-  /** The migrations that the CLI sees for the live deployment, which it takes for the database's. */
-  const listApplied = async () => {
+  const listDeployments = async () => {
     const response = await app.fetch(
       new Request(`http://localhost/projects/${project.id}/deployments`, {
         headers: { Authorization: `Bearer ${user.jwt}` },
       }),
       env,
     );
-    const { deployments: rows, activeDeploymentId } = await response.json<{
-      deployments: Array<{ id: string; applied_migrations: string }>;
+    return response.json<{
+      deployments: Array<{ id: string; applied_migrations: string; unread_database?: string }>;
       activeDeploymentId: string;
     }>();
+  };
+  /** The migrations that the CLI sees for the live deployment, which it takes for the database's. */
+  const listApplied = async () => {
+    const { deployments: rows, activeDeploymentId } = await listDeployments();
     return JSON.parse(
       rows.find(({ id }) => id === activeDeploymentId)!.applied_migrations,
     ) as Array<string>;
@@ -162,7 +165,7 @@ async function setUp(database = timeTravelDatabase()) {
     expect(response.status).toBe(200);
     return response.json<{ applied: Array<string>; restorePoint?: string }>();
   };
-  return { user, project, database, post, migrate, listApplied };
+  return { user, project, database, post, migrate, listDeployments, listApplied };
 }
 
 async function addMember(projectId: string, role: 'reader' | 'collaborator') {
@@ -906,6 +909,38 @@ describe('a rollback after a restore', () => {
     mockCfApi({ ...database.mocks, queryD1: () => cfError('no such database', 404) });
     expect(await rollback(both)).toMatchObject(unconfirmed(POSTS.name));
   });
+
+  it('waits once, for 5 seconds, when the database does not answer a rollback', async () => {
+    const { database, live, migrate, restore, rollback, listDeployments } = await setUpRollback();
+    await migrate(USERS);
+    const { restorePoint } = await migrate(POSTS);
+    const both = await live(build([USERS.name, POSTS.name]), [USERS.name, POSTS.name]);
+    await live({});
+    await restore(restorePoint);
+    let requests = 0;
+    mockCfApi({
+      ...database.mocks,
+      queryD1: (_url, init) => {
+        requests++;
+        return new Promise((_, reject) => {
+          init!.signal!.addEventListener('abort', () => reject(init!.signal!.reason as Error));
+        });
+      },
+    });
+    const start = Date.now();
+
+    const { deployments: listed } = await listDeployments();
+    expect(listed.find(({ id }) => id === both.id)).toMatchObject({ unread_database: 'DB' });
+    const asked = await rollback(both);
+    expect(asked).toMatchObject(unconfirmed(POSTS.name));
+    expect(asked.body).toMatchObject({ unreadDatabase: 'DB' });
+    expect(requests).toBe(2);
+    // This one also compares while it holds the project lock.
+    expect(await rollback(both, { allowMissingMigrations: [POSTS.name] })).toMatchObject(done);
+
+    expect(requests).toBe(3);
+    expect(Date.now() - start).toBeLessThan(20_000);
+  }, 120_000);
 
   it.each([
     ['', false],

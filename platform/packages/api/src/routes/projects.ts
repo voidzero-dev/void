@@ -902,6 +902,9 @@ const app = new Hono<ApiEnv>()
         ),
       );
 
+    // The second comparison holds the project lock, so it must not wait for a database that
+    // didn't answer the first one.
+    const unread = new Set<string>();
     // Returns the migrations that the target's database has and the target does not
     // include, once the caller has confirmed exactly that set.
     const confirmedMigrationDiff = async (
@@ -909,20 +912,28 @@ const app = new Hono<ApiEnv>()
       activeDeploymentId: string | null,
       target: Pick<Deployment, 'applied_migrations' | 'manifest'>,
     ): Promise<ReadonlyArray<string>> => {
-      const { unreverted: diff, missing } = await compareRollbackMigrations(
+      const {
+        unreverted: diff,
+        missing,
+        unreadDatabase,
+      } = await compareRollbackMigrations(
         db,
         context.env,
         { id: projectId, active_deployment_id: activeDeploymentId },
         target,
+        unread,
       );
+      const savedList = unreadDatabase
+        ? ` Void could not read D1 database ${unreadDatabase}, so this comes from the last saved list, which can be out of date.`
+        : '';
       if (missing.length > 0 && !areMigrationsConfirmed(missing, allowMissingMigrations)) {
         throw new RollbackError(
           apiError(
             context,
             409,
             'rollback_migrations_unconfirmed',
-            `The database doesn't list these migrations, which this deployment may need: ${missing.join(', ')}. To roll back anyway, update the Void CLI and run the rollback again, or send \`allowMissingMigrations: ${JSON.stringify(missing)}\`.`,
-            { missingMigrations: missing },
+            `The database doesn't list these migrations, which this deployment may need: ${missing.join(', ')}.${savedList} To roll back anyway, update the Void CLI and run the rollback again, or send \`allowMissingMigrations: ${JSON.stringify(missing)}\`.`,
+            { missingMigrations: missing, unreadDatabase },
           ),
         );
       }
@@ -960,8 +971,8 @@ const app = new Hono<ApiEnv>()
             context,
             400,
             'destructive_rollback',
-            `Rollback is destructive: current deployment has migration(s) the target does not include: ${JSON.stringify(diff)}. Retry with \`allowDestructive: ${JSON.stringify(diff)}\` to confirm this exact set.`,
-            { destructiveMigrations: diff },
+            `Rollback is destructive: current deployment has migration(s) the target does not include: ${JSON.stringify(diff)}.${savedList} Retry with \`allowDestructive: ${JSON.stringify(diff)}\` to confirm this exact set.`,
+            { destructiveMigrations: diff, unreadDatabase },
           ),
         );
       }

@@ -84,6 +84,9 @@ export async function runRollbackCommand(
     ? (JSON.parse(target.applied_migrations) as Array<string>)
     : [];
   const migrationDiff = currentMigrations.filter((m) => !targetMigrations.includes(m));
+  if (target.unread_database) {
+    warnSavedMigrations(target.unread_database);
+  }
   await confirmUnrevertedMigrations(migrationDiff, 'deployment', ` --project=${linked.slug}`);
 
   let allowMissingMigrations: Array<string> | undefined;
@@ -100,15 +103,19 @@ export async function runRollbackCommand(
       });
       s.stop('Rollback complete.');
     } catch (err) {
-      const missing =
-        err instanceof PlatformApiError && err.code === 'rollback_migrations_unconfirmed'
-          ? parsePlatformErrorBody(err.body)?.missingMigrations
-          : undefined;
+      const { missingMigrations: missing, unreadDatabase } =
+        (err instanceof PlatformApiError &&
+          err.code === 'rollback_migrations_unconfirmed' &&
+          parsePlatformErrorBody(err.body)) ||
+        {};
       if (!missing) {
         s.stop('Rollback failed.');
         throw err;
       }
       s.stop('The database may not match this deployment.');
+      if (unreadDatabase && !target.unread_database) {
+        warnSavedMigrations(unreadDatabase);
+      }
       await confirmMissingMigrations(missing);
       allowMissingMigrations = missing;
     }
@@ -239,6 +246,13 @@ async function confirmRollbackOrExit(): Promise<void> {
     cancel('Rollback cancelled.');
     process.exit(0);
   }
+}
+
+/** Say that a rollback was compared with a list that may no longer match the database. */
+function warnSavedMigrations(binding: string): void {
+  log.warn(
+    `Void could not read D1 database ${binding}. It compared the deployment with the last saved list of migrations, which can be out of date.`,
+  );
 }
 
 /** List migrations that the deployment may need and the database lacks, and ask. */
