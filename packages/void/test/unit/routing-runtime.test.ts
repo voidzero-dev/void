@@ -606,10 +606,14 @@ describe('typed HTTP execution', () => {
   it.each([
     ['a managed SPA', { managedDispatch: true }],
     ['the Node dev server', { nodeTarget: true }],
+    ['a native Worker', {}],
   ])('keeps the 404 of a returned value out of the file fallback of %s', async (_name, options) => {
     const app = new Hono();
     const routing = createRoutingRuntime(app, options);
     app.use(routing.contextMiddleware);
+    if (!('managedDispatch' in options || 'nodeTarget' in options)) {
+      app.notFound(routing.trackNotFound());
+    }
     app.use('/compressed', compress({ threshold: 0 }));
     app.use('/cloned', async (c, next) => {
       await next();
@@ -631,6 +635,17 @@ describe('typed HTTP execution', () => {
       await next();
     });
     app.use('/rewritten', (c) => (c as unknown as CloudContext).rewrite('/plain'));
+    app.use('/rebuilt', async (c, next) => {
+      await next();
+      c.res = new Response(c.res.body, c.res);
+    });
+    app.use('/rewritten-new-request', async (c, next) => {
+      c.req.raw = new Request(c.req.raw);
+      await next();
+    });
+    for (const path of ['/rebuilt', '/rewritten-new-request']) {
+      app.get(path, (c) => (c as unknown as CloudContext).rewrite('/plain'));
+    }
     app.use('/dropped', async (c, next) => {
       await (c as unknown as CloudContext).rewrite('/plain');
       await next();
@@ -679,6 +694,8 @@ describe('typed HTTP execution', () => {
       '/wrapped',
       '/new-request',
       '/rewritten',
+      '/rebuilt',
+      '/rewritten-new-request',
       '/guarded',
     ]) {
       for (const method of ['GET', 'HEAD']) {

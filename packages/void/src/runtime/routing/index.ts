@@ -186,7 +186,9 @@ export const isIntentionalNotFound = (request: Request): boolean =>
 
 type NotFoundOrigin = 'miss' | 'rewritten-miss' | 'guard' | 'endpoint' | 'returned-value';
 
-/** Set on `c` when its route answered 404 with a returned value, which no file or page replaces. */
+/** Requests answered 404 with a value that a route returned, which no file or page replaces. */
+const valueNotFoundRequests = new WeakSet<Request>();
+/** Set on `c` when its route answered 404 with a returned value, or used a rewrite that did. */
 const VALUE_NOT_FOUND_KEY = '__voidValueNotFound';
 
 // Match Hono's default response for apps that do not install a Pages error handler.
@@ -337,6 +339,9 @@ export function createRoutingRuntime(
             guardErrors.delete(c);
           }
           const origin = fromError && response.status === 404 ? 'guard' : originOf(c, response);
+          if (origin === 'returned-value') {
+            c.set(VALUE_NOT_FOUND_KEY, true);
+          }
           if (origin) {
             markOrigin(c, c.res, origin);
           } else if (
@@ -408,17 +413,18 @@ export function createRoutingRuntime(
       response.status === 404 &&
       (trackAssetMisses ||
         trackDirectoryDenials ||
-        intentionalNotFoundRequests.has(request) ||
+        valueNotFoundRequests.has(request) ||
         c.get(VALUE_NOT_FOUND_KEY))
     ) {
       if (isDirectoryDenial(request)) {
         markOrigin(c, response, 'guard');
         intentionalResponses.add(response);
-      } else if (intentionalNotFoundRequests.has(request)) {
+      } else if (valueNotFoundRequests.has(request)) {
+        markOrigin(c, response, 'returned-value');
         intentionalResponses.add(response);
-        if (!trackAssetMisses) {
-          markOrigin(c, response, 'returned-value');
-        } else if (trackDirectoryDenials) {
+      } else if (trackAssetMisses && intentionalNotFoundRequests.has(request)) {
+        intentionalResponses.add(response);
+        if (trackDirectoryDenials) {
           markOrigin(c, response, 'endpoint');
         }
       } else {
@@ -514,6 +520,7 @@ export function createRoutingRuntime(
     }
     directoryDenials.delete(received);
     intentionalNotFoundRequests.delete(received);
+    valueNotFoundRequests.delete(received);
     if (trackAssetMisses || options.nodeTarget) {
       const notFound = c.notFound.bind(c);
       // Hono calls its fallback directly when the router runs out of handlers.
@@ -592,10 +599,8 @@ export function createRoutingRuntime(
         intentionalNotFoundRequests.add(c.req.raw);
         c.header('X-Void-No-Match', undefined);
       }
-      if (
-        origin === 'returned-value' ||
-        (c.get(VALUE_NOT_FOUND_KEY) && origin !== 'miss' && origin !== 'rewritten-miss')
-      ) {
+      if (c.get(VALUE_NOT_FOUND_KEY) && origin !== 'miss' && origin !== 'rewritten-miss') {
+        valueNotFoundRequests.add(received);
         intentionalNotFoundRequests.add(received);
       }
       if (trackAssetMisses && origin !== 'miss' && origin !== 'rewritten-miss') {
