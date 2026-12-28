@@ -14,13 +14,8 @@ import {
   getTableColumns,
 } from 'drizzle-orm';
 import { generateId } from '../id.ts';
-import {
-  projects,
-  deployments,
-  deploymentOperations,
-  migrationRenames,
-  projectMigrations,
-} from '../schema.ts';
+import type { DeployedMigrations } from '../migrations/database-migrations.ts';
+import { projects, deployments, deploymentOperations, projectMigrations } from '../schema.ts';
 import type { DeployManifest, Deployment, DeploymentStatus, Project } from '../types.ts';
 import type { Db } from './client.ts';
 import { getProject } from './projects.ts';
@@ -624,23 +619,6 @@ export async function appendProjectMigrations(
     .onConflictDoNothing();
 }
 
-/** Make the project's record of its database hold exactly `names`, after a restore. */
-export async function replaceProjectMigrations(
-  db: Db,
-  projectId: string,
-  names: ReadonlyArray<string>,
-): Promise<void> {
-  await db
-    .delete(projectMigrations)
-    .where(
-      and(
-        eq(projectMigrations.project_id, projectId),
-        names.length > 0 ? notInArray(projectMigrations.name, [...names]) : undefined,
-      ),
-    );
-  await appendProjectMigrations(db, projectId, names);
-}
-
 /**
  * Atomically append newly-applied migration names to a deployment's
  * applied_migrations JSON text column, de-duping against what's already there.
@@ -721,18 +699,19 @@ export async function activeDeploymentContainsMigration(
 }
 
 /**
- * Rewrite `applied_migrations` entries, and the names of the files in each build, across every
- * deployment of a project.
+ * Rewrite `applied_migrations` entries, and the names of the files in each build, across the
+ * deployments of a project whose migrations run on the database with the rename.
  *
  * The rename endpoint updates remote `_void_migrations` rows in D1 and must
- * also keep the platform-side record consistent. Rollback diffs compare
- * `applied_migrations` arrays, so retained and inactive deployments must not
- * keep the old names; every project deployment is rewritten in one transaction.
+ * also keep the platform-side record consistent. Rollbacks compare
+ * `applied_migrations` with the database, so retained and inactive deployments must not
+ * keep the old names; all of them are rewritten in one transaction.
  */
-export async function renameAppliedMigrationsForProject(
+export async function renameAppliedMigrations(
   db: Db,
   projectId: string,
   renames: ReadonlyArray<{ from: string; to: string }>,
+  usesDatabase: (deployed: DeployedMigrations) => boolean,
 ): Promise<void> {
   if (renames.length === 0) {
     return;
@@ -749,11 +728,16 @@ export async function renameAppliedMigrationsForProject(
         applied_migrations: deployments.applied_migrations,
         // Not the manifests: all of a project's can be too large for a Worker's memory.
         names: sql<Array<string> | null>`${deployments.manifest}::json #> '{migrations,names}'`,
+        d1: sql<Array<string> | null>`${deployments.manifest}::json #> '{bindings,d1}'`,
+        dialect: sql<string | null>`${deployments.manifest}::json #>> '{migrations,dialect}'`,
       })
       .from(deployments)
       .where(eq(deployments.project_id, projectId))
       .for('update');
     for (const row of rows) {
+      if (!usesDatabase(row)) {
+        continue;
+      }
       const applied = rename(JSON.parse(row.applied_migrations ?? '[]') as Array<string>);
       const names = rename(row.names ?? []);
       if (applied || names) {
@@ -776,107 +760,19 @@ export async function renameProjectMigrations(
   projectId: string,
   renames: ReadonlyArray<{ from: string; to: string }>,
 ): Promise<void> {
-  for (const rename of renames) {
-    await db
-      .update(projectMigrations)
-      .set({ name: rename.to })
-      .where(
-        and(eq(projectMigrations.project_id, projectId), eq(projectMigrations.name, rename.from)),
-      );
+  for (const { from, to } of renames) {
+    // A restored D1 database can use a name again that this list still has. Its own list is right.
+    const [row] = await db
+      .delete(projectMigrations)
+      .where(and(eq(projectMigrations.project_id, projectId), eq(projectMigrations.name, from)))
+      .returning();
+    if (row) {
+      await db
+        .insert(projectMigrations)
+        .values({ ...row, name: to })
+        .onConflictDoNothing();
+    }
   }
-}
-
-/**
- * Append committed /migrations/rename pairs to the audit log.
- *
- * The /rename partial-failure heal writes pg's `applied_migrations` before
- * surfacing a later pair's failure, which erases
- * `activeDeploymentContainsMigration(from)` as a corroboration source for
- * same-payload retries of an already-committed prefix. This audit log is
- * the durable, rename-specific second corroboration source:
- * `migrationRenameExists(project_id, from, to)` returning true means the
- * exact pair was already committed here in a previous locked tx, so an
- * idempotent retry must NOT be rejected as ambiguous.
- *
- * Called from the /rename handler inside the same locked tx as
- * `renameAppliedMigrationsForProject`, after every successful/idempotent
- * pair has been folded into `committed`. Uses ON CONFLICT DO NOTHING so
- * retries (and already-landed pairs from prior runs that land here again)
- * are no-ops. Note: the primary key is `(project_id, from_name, to_name)`
- * so this dedupes by the exact tuple — we never overwrite an existing row.
- */
-export async function recordMigrationRenames(
-  db: Db,
-  projectId: string,
-  pairs: ReadonlyArray<{ from: string; to: string }>,
-): Promise<void> {
-  if (pairs.length === 0) {
-    return;
-  }
-  await db
-    .insert(migrationRenames)
-    .values(pairs.map((p) => ({ project_id: projectId, from_name: p.from, to_name: p.to })))
-    .onConflictDoNothing();
-}
-
-/**
- * Returns true iff a committed rename from `from` to `to` has been recorded
- * for the given project. See `recordMigrationRenames` for the rationale.
- */
-export async function migrationRenameExists(
-  db: Db,
-  projectId: string,
-  from: string,
-  to: string,
-): Promise<boolean> {
-  const [row] = await db
-    .select({ project_id: migrationRenames.project_id })
-    .from(migrationRenames)
-    .where(
-      and(
-        eq(migrationRenames.project_id, projectId),
-        eq(migrationRenames.from_name, from),
-        eq(migrationRenames.to_name, to),
-      ),
-    )
-    .limit(1);
-  return row !== undefined;
-}
-
-/**
- * Invalidate stale `migration_renames` rows whose `to_name` matches a
- * migration that is now being renamed AWAY.
- *
- * Migration names can be recycled: if `(a, a1)` is logged, then `a1` is
- * later renamed to `b`, then a different migration `x` is renamed INTO
- * `a1`, the original `(a, a1)` row is stale. A fat-fingered retry of
- * `a → a1` would then pass the classifier on corroborated-by-audit
- * grounds even though `a1` now represents `x`'s migration, not `a`'s
- * lineage — silently rewriting any retained-deployment rows that still
- * mention `a`.
- *
- * Invariant: whenever we record a new rename X→Y, delete any prior
- * `migration_renames` rows where `to_name = X`. Rationale: those rows
- * assume X is still the canonical landing spot, but X is now being
- * renamed away, so their "landed at X" claim is no longer valid.
- *
- * Only `to_name` is invalidated, not `from_name`. If the user previously
- * renamed `a → a1` and now renames `a → a2`, both intents should remain
- * auditable. The stale-lineage issue is specifically about a previously
- * logged LANDING being recycled as a new SOURCE.
- *
- * Must be called inside the same locked tx as `recordMigrationRenames`
- * and `renameAppliedMigrationsForProject` so a rollback also rolls back
- * the invalidation.
- */
-export async function invalidateMigrationRenamesForOldName(
-  db: Db,
-  projectId: string,
-  oldName: string,
-): Promise<void> {
-  await db
-    .delete(migrationRenames)
-    .where(and(eq(migrationRenames.project_id, projectId), eq(migrationRenames.to_name, oldName)));
 }
 
 export async function getRetainedDeploymentsExcluding(

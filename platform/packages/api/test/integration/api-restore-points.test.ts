@@ -23,6 +23,7 @@ import {
 import { isMigrationListApplied } from '../../src/migrations/time-travel.ts';
 import {
   deployments,
+  migrationRenames,
   projectAuditEvents,
   projectMembers,
   projects,
@@ -109,6 +110,7 @@ function timeTravelDatabase() {
   return {
     mocks,
     calls,
+    save,
     exec: (sql: string) => sqlite.exec(sql),
     names: (table = '_void_migrations') =>
       sqlite
@@ -138,12 +140,28 @@ async function setUp(database = timeTravelDatabase()) {
       }),
       env,
     );
+  /** The migrations that the CLI sees for the live deployment, which it takes for the database's. */
+  const listApplied = async () => {
+    const response = await app.fetch(
+      new Request(`http://localhost/projects/${project.id}/deployments`, {
+        headers: { Authorization: `Bearer ${user.jwt}` },
+      }),
+      env,
+    );
+    const { deployments: rows, activeDeploymentId } = await response.json<{
+      deployments: Array<{ id: string; applied_migrations: string }>;
+      activeDeploymentId: string;
+    }>();
+    return JSON.parse(
+      rows.find(({ id }) => id === activeDeploymentId)!.applied_migrations,
+    ) as Array<string>;
+  };
   const migrate = async (...migrations: Array<{ name: string; sql: string }>) => {
     const response = await post('/migrations/apply', { migrations });
     expect(response.status).toBe(200);
     return response.json<{ applied: Array<string>; restorePoint?: string }>();
   };
-  return { user, project, database, post, migrate };
+  return { user, project, database, post, migrate, listApplied };
 }
 
 async function addMember(projectId: string, role: 'reader' | 'collaborator') {
@@ -227,6 +245,7 @@ function recordDatabases(database: ReturnType<typeof timeTravelDatabase>): Set<s
 }
 
 const USERS = { name: '001_users.sql', sql: 'CREATE TABLE users (id INTEGER)' };
+const DROP = { name: '002_drop.sql', sql: '-- void:allow-destructive\nDROP TABLE users' };
 const POSTS = { name: '002_posts.sql', sql: 'CREATE TABLE posts (id INTEGER)' };
 
 it('saves a restore point only when a migration is pending, and before it runs', async () => {
@@ -257,21 +276,24 @@ it('applies no migration when it cannot save a restore point', async () => {
   expect(database.names()).toEqual([]);
 });
 
-it('restores the database and the records of its migrations, and can be undone', async () => {
-  const { user, project, database, post, migrate } = await setUp();
+it('restores the database, keeps the history of a build, and can be undone', async () => {
+  const { user, project, database, post, migrate, listApplied } = await setUp();
   const deployment = await createTestDeployment(env.db, project.id, 'live');
   await migrate(USERS);
   const { restorePoint } = await migrate(POSTS);
-  expect(await getProjectMigrationNames(env.db, project.id)).toEqual([USERS.name, POSTS.name]);
+  const readHistory = async () => {
+    const [live] = await env.db.select().from(deployments).where(eq(deployments.id, deployment.id));
+    return JSON.parse(live.applied_migrations!) as Array<string>;
+  };
+  expect(await listApplied()).toEqual([USERS.name, POSTS.name]);
 
   const response = await post('/database/restore', { bookmark: restorePoint });
   expect(response.status).toBe(200);
   const restored = await response.json<{ applied: Array<string>; previousBookmark: string }>();
   expect(restored.applied).toEqual([USERS.name]);
   expect(database.names('sqlite_master')).not.toContain('posts');
-  expect(await getProjectMigrationNames(env.db, project.id)).toEqual([USERS.name]);
-  const [live] = await env.db.select().from(deployments).where(eq(deployments.id, deployment.id));
-  expect(JSON.parse(live.applied_migrations!)).toEqual([USERS.name]);
+  expect(await listApplied()).toEqual([USERS.name]);
+  expect(await readHistory()).toEqual([USERS.name, POSTS.name]);
   const [started, ended] = await auditEvents(project.id);
   expect(started).toMatchObject({
     action: 'database_restore_started',
@@ -286,11 +308,12 @@ it('restores the database and the records of its migrations, and can be undone',
   const undo = await post('/database/restore', { bookmark: restored.previousBookmark });
   expect(await undo.json()).toMatchObject({ applied: [USERS.name, POSTS.name] });
   expect(database.names('sqlite_master')).toContain('posts');
-  expect(await getProjectMigrationNames(env.db, project.id)).toEqual([USERS.name, POSTS.name]);
+  expect(await listApplied()).toEqual([USERS.name, POSTS.name]);
+  expect(await readHistory()).toEqual([USERS.name, POSTS.name]);
 });
 
 it('keeps the new name of a migration renamed after the restored point', async () => {
-  const { project, post, migrate, database } = await setUp();
+  const { project, post, migrate, database, listApplied } = await setUp();
   await createTestDeployment(env.db, project.id, 'live');
   await migrate(USERS);
   const { restorePoint } = await migrate(POSTS);
@@ -302,7 +325,7 @@ it('keeps the new name of a migration renamed after the restored point', async (
 
   expect(await response.json()).toMatchObject({ applied: [renamed] });
   expect(database.names()).toEqual([renamed]);
-  expect(await getProjectMigrationNames(env.db, project.id)).toEqual([renamed]);
+  expect(await listApplied()).toEqual([renamed]);
 });
 
 it('keeps the last name of a migration renamed twice after the restored point', async () => {
@@ -385,6 +408,148 @@ it('keeps the names of migrations renamed before and after the restored point', 
   await post('/database/restore', { bookmark: restorePoint });
 
   expect(database.names()).toEqual([USERS.name]);
+});
+
+/** Rename a migration the way a platform from before the lists of each database did. */
+async function renameOnOlderPlatform(
+  { project, database }: Awaited<ReturnType<typeof setUp>>,
+  from: string,
+  to: string,
+) {
+  database.exec(`UPDATE _void_migrations SET name = '${to}' WHERE name = '${from}'`);
+  await env.db
+    .insert(migrationRenames)
+    .values({ project_id: project.id, from_name: from, to_name: to });
+}
+
+it('keeps a name from before the platform was upgraded when the migration is renamed again', async () => {
+  const context = await setUp();
+  const { migrate, post, database } = context;
+  await migrate(USERS);
+  const { restorePoint } = await migrate(POSTS);
+  await renameOnOlderPlatform(context, USERS.name, 'users.sql');
+  const renames = [{ from: 'users.sql', to: '20260101000000_users.sql' }];
+  expect((await post('/migrations/rename', { renames })).status).toBe(200);
+
+  await post('/database/restore', { bookmark: restorePoint });
+
+  expect(database.names()).toEqual(['20260101000000_users.sql']);
+});
+
+it('keeps a name that an older platform gave a migration between two upgrades', async () => {
+  const context = await setUp();
+  const { migrate, post, database } = context;
+  await migrate(USERS);
+  const { restorePoint } = await migrate(POSTS);
+  const renames = [{ from: USERS.name, to: 'users.sql' }];
+  expect((await post('/migrations/rename', { renames })).status).toBe(200);
+  await renameOnOlderPlatform(context, 'users.sql', '20260101000000_users.sql');
+
+  await post('/database/restore', { bookmark: restorePoint });
+
+  expect(database.names()).toEqual(['20260101000000_users.sql']);
+});
+
+describe('with two databases that have a migration of the same name', () => {
+  async function setUpTwo() {
+    const databases = { DB: timeTravelDatabase(), OTHER_DB: timeTravelDatabase() };
+    const context = await setUp(databases.DB);
+    const { project, post } = context;
+    await env.db.insert(resources).values({
+      id: 'res_other',
+      project_id: project.id,
+      type: 'd1',
+      cf_id: 'd1-other',
+      binding_name: 'OTHER_DB',
+    });
+    const at = (url: string) => databases[url.includes('/d1-other/') ? 'OTHER_DB' : 'DB'].mocks;
+    mockCfApi({
+      queryD1: (url, init) => at(url).queryD1!(url, init),
+      readD1Bookmark: (url, init) => at(url).readD1Bookmark!(url, init),
+      restoreD1: (url, init) => at(url).restoreD1!(url, init),
+    });
+    const live = (binding: keyof typeof databases, ...names: Array<string>) =>
+      goLive(project.id, { bindings: { d1: [binding] }, ...build(names) }, names);
+    const rename = async (from: string, to: string) =>
+      expect((await post('/migrations/rename', { renames: [{ from, to }] })).status).toBe(200);
+    return { ...context, databases, live, rename };
+  }
+
+  it('renames it in one of them only', async () => {
+    const { databases, live, migrate, rename, post } = await setUpTwo();
+    const first = await live('DB', USERS.name);
+    await migrate(USERS);
+    const { restorePoint } = await migrate(POSTS);
+    const other = await live('OTHER_DB', USERS.name);
+    await migrate(USERS);
+    await rename(USERS.name, 'other_users.sql');
+    const histories = await env.db
+      .select({ id: deployments.id, applied: deployments.applied_migrations })
+      .from(deployments);
+    expect(new Map(histories.map(({ id, applied }) => [id, applied]))).toEqual(
+      new Map([
+        [first.id, JSON.stringify([USERS.name, POSTS.name])],
+        [other.id, JSON.stringify(['other_users.sql'])],
+      ]),
+    );
+
+    await live('DB', USERS.name);
+    expect((await post('/database/restore', { bookmark: restorePoint })).status).toBe(200);
+
+    expect(databases.DB.names()).toEqual([USERS.name]);
+    expect(databases.OTHER_DB.names()).toEqual(['other_users.sql']);
+  });
+
+  it('names the live database before a restore and after it', async () => {
+    const { live, migrate, post, project, user } = await setUpTwo();
+    await live('OTHER_DB', USERS.name);
+    const { restorePoint } = await migrate(USERS);
+
+    const status = await app.fetch(
+      new Request(`http://localhost/projects/${project.id}/migrations?dialect=sqlite`, {
+        headers: { Authorization: `Bearer ${user.jwt}` },
+      }),
+      env,
+    );
+    expect(await status.json()).toMatchObject({ database: 'OTHER_DB' });
+    const restored = await post('/database/restore', { bookmark: restorePoint });
+    expect(await restored.json()).toMatchObject({ ok: true, database: 'OTHER_DB' });
+  });
+
+  it('refuses a restore point of the database that is not live', async () => {
+    const { databases, live, migrate, post } = await setUpTwo();
+    const first = await live('DB', USERS.name);
+    await migrate(USERS);
+    await live('OTHER_DB', USERS.name);
+    const { restorePoint } = await migrate(USERS);
+    const undo = await post('/database/restore', { bookmark: restorePoint });
+    const { previousBookmark } = await undo.json<{ previousBookmark: string }>();
+    const rollback = await post('/rollback', { deploymentId: first.id });
+    expect(rollback.status).toBe(200);
+
+    for (const bookmark of [restorePoint, previousBookmark]) {
+      databases.DB.calls.length = 0;
+      databases.OTHER_DB.calls.length = 0;
+      const response = await post('/database/restore', { bookmark });
+
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({
+        error: 'bookmark_of_another_database',
+        message: expect.stringMatching(/OTHER_DB.* DB/) as string,
+      });
+      expect([...databases.DB.calls, ...databases.OTHER_DB.calls]).toEqual([]);
+    }
+  });
+
+  it('compares a rollback with the database that the deployment uses', async () => {
+    const { live, migrate, post } = await setUpTwo();
+    const first = await live('DB', USERS.name);
+    await migrate(USERS);
+    await live('OTHER_DB', 'other.sql');
+    await migrate({ name: 'other.sql', sql: 'CREATE TABLE other (id)' });
+
+    expect((await post('/rollback', { deploymentId: first.id })).status).toBe(200);
+  });
 });
 
 describe('with a database that an earlier binding name left behind', () => {
@@ -577,10 +742,39 @@ describe('a rollback after a restore', () => {
     expect(await rollback(first)).toMatchObject(done);
   });
 
-  it('checks no D1 database for a deployment that uses PostgreSQL', async () => {
+  it('asks again about a migration that undoing the restore brought back', async () => {
     const { live, migrate, restore, rollback } = await setUpRollback();
-    const { restorePoint } = await migrate(USERS);
-    await restore(restorePoint);
+    await migrate(USERS);
+    const older = await live(build([USERS.name]), [USERS.name]);
+    await live(build([USERS.name, DROP.name]), [USERS.name, DROP.name]);
+    const { restorePoint } = await migrate(DROP);
+    const undo = await restore(restorePoint);
+    expect(await rollback(older)).toMatchObject(done);
+    await restore(undo);
+    await live(build([USERS.name, DROP.name]), [USERS.name, DROP.name]);
+
+    expect(await rollback(older)).toMatchObject({
+      status: 400,
+      body: { error: 'destructive_rollback', destructiveMigrations: [DROP.name] },
+    });
+  });
+
+  it('checks no D1 database when PostgreSQL has the migrations of a deployment with both', async () => {
+    const { database, live, restore, rollback } = await setUpRollback();
+    await restore(database.save());
+    const manifest = {
+      bindings: { d1: ['DB'], hyperdrive: ['HYPERDRIVE'] },
+      migrations: { dialect: 'postgresql', pending: 1, names: ['pg_1.sql'] },
+    };
+    const first = await live(manifest, ['pg_1.sql']);
+    await live(manifest, ['pg_1.sql']);
+
+    expect(await rollback(first)).toMatchObject(done);
+  });
+
+  it('checks no D1 database for a deployment that uses PostgreSQL', async () => {
+    const { database, live, restore, rollback } = await setUpRollback();
+    await restore(database.save());
     const manifest = {
       bindings: { hyperdrive: ['HYPERDRIVE'] },
       migrations: { dialect: 'postgresql', pending: 1 },
@@ -664,7 +858,7 @@ describe('a rollback after a restore', () => {
     await migrate(USERS);
     const { restorePoint } = await migrate(POSTS);
     const both = await live(build([USERS.name, POSTS.name]), [USERS.name, POSTS.name]);
-    const last = await live(build([USERS.name, POSTS.name]), [USERS.name, POSTS.name]);
+    await live(build([USERS.name, POSTS.name]), [USERS.name, POSTS.name]);
     await restore(restorePoint);
     // A platform from before the saved list only writes to the database.
     database.exec(
@@ -672,11 +866,6 @@ describe('a rollback after a restore', () => {
     );
 
     expect(await rollback(both)).toMatchObject(done);
-
-    // It saved what it read, so the next rollback reads nothing.
-    database.calls.length = 0;
-    expect(await rollback(last)).toMatchObject(done);
-    expect(database.calls).toEqual([]);
   });
 
   it('keeps the saved list when it cannot read the database', async () => {

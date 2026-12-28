@@ -62,12 +62,8 @@ import {
   appendProjectMigrations,
   activeDeploymentContainsMigration,
   getProjectMigrationRows,
-  getProjectMigrationNames,
-  renameAppliedMigrationsForProject,
+  renameAppliedMigrations,
   renameProjectMigrations,
-  recordMigrationRenames,
-  migrationRenameExists,
-  invalidateMigrationRenamesForOldName,
   upsertProjectDatabaseUrl,
   getProjectDatabaseUrl,
   tryCreateEmailDestination,
@@ -80,7 +76,13 @@ import { projectAccess } from '../middleware/project-access.ts';
 import {
   addKnownMigrations,
   deployedDatabases,
+  deployedMigrations,
+  findOtherBookmarkDatabase,
+  knownMigrations,
   saveMigrationRenames,
+  saveRestorePoint,
+  usesExternalDatabase,
+  wasMigrationRenamed,
 } from '../migrations/database-migrations.ts';
 import {
   cancelDatabaseRestore,
@@ -92,8 +94,16 @@ import {
   startDatabaseRestore,
 } from '../migrations/database-restore.ts';
 import { validateSubmittedExecutionPlans } from '../migrations/execution-plan.ts';
-import { ensureTrackingTable, queryD1, runRemoteMigrations } from '../migrations/remote-runner.ts';
-import { findMissingRollbackMigrations } from '../migrations/rollback-migrations.ts';
+import {
+  ensureTrackingTable,
+  queryD1,
+  readAppliedMigrations,
+  runRemoteMigrations,
+} from '../migrations/remote-runner.ts';
+import {
+  compareRollbackMigrations,
+  withCurrentMigrations,
+} from '../migrations/rollback-migrations.ts';
 import { readD1Bookmark, restoreD1Database } from '../migrations/time-travel.ts';
 import type { RestoreTarget } from '../migrations/time-travel.ts';
 import { getProjectDeploymentWorkerName } from '../naming.ts';
@@ -361,7 +371,10 @@ async function findLiveDatabase(
   const live = project.active_deployment_id
     ? await getDeployment(db, project.active_deployment_id)
     : null;
-  const databases = deployedDatabases(await getProjectResources(db, project.id), live?.manifest);
+  const databases = deployedDatabases(
+    await getProjectResources(db, project.id),
+    deployedMigrations(live?.manifest),
+  );
   if (databases.length > 1) {
     return apiError(
       context,
@@ -527,18 +540,6 @@ async function resolveRollbackProxyToken(
   throw new Error(
     `rollback: worker "${workerName}" of project ${projectId} predates the __VOID_PROXY_TOKEN binding. Redeploy the project instead of rolling back to this deployment.`,
   );
-}
-
-/**
- * D1 returns "no such table" when a table is missing. GET /:id/migrations
- * probes both `_void_migrations` and `_migrations` and must tolerate either
- * being absent, but must NOT silently swallow unrelated errors (auth failure,
- * timeout, quota, "database is locked", etc.) — those should surface to the
- * caller instead of returning an empty applied set.
- */
-function isMissingTableError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err);
-  return /no such table/i.test(msg);
 }
 
 type LineComment = Readonly<{
@@ -795,7 +796,13 @@ const app = new Hono<ApiEnv>()
     const access = context.get('projectAccess');
     const { project } = access;
 
-    const deployments = await getProjectDeployments(context.get('db'), project.id, 20);
+    const deployments = await withCurrentMigrations(
+      context.get('db'),
+      context.env,
+      project,
+      await getProjectDeployments(context.get('db'), project.id, 20),
+      readBudgetFor(context),
+    );
     // Deploy tokens run untrusted build code, and readers lack configure access.
     // Strip plaintext vars while preserving `live`, which the deploy CLI consumes.
     const sanitized =
@@ -895,28 +902,19 @@ const app = new Hono<ApiEnv>()
         ),
       );
 
-    // Returns the migrations the current active deployment has run that the
-    // target does not include, once the caller has confirmed exactly that set.
+    // Returns the migrations that the target's database has and the target does not
+    // include, once the caller has confirmed exactly that set.
     const confirmedMigrationDiff = async (
       db: Db,
       activeDeploymentId: string | null,
       target: Pick<Deployment, 'applied_migrations' | 'manifest'>,
-    ): Promise<Array<string>> => {
-      const targetMigrations: Array<string> = target.applied_migrations
-        ? (JSON.parse(target.applied_migrations) as Array<string>)
-        : [];
-
-      const projectMigrationNames = await getProjectMigrationNames(db, projectId);
-      const currentActive = activeDeploymentId ? await getDeployment(db, activeDeploymentId) : null;
-      const currentMigrations: Array<string> =
-        projectMigrationNames.length > 0
-          ? [...projectMigrationNames]
-          : currentActive?.applied_migrations
-            ? (JSON.parse(currentActive.applied_migrations) as Array<string>)
-            : [];
-      const diff = currentMigrations.filter((m) => !targetMigrations.includes(m));
-
-      const missing = await findMissingRollbackMigrations(db, context.env, projectId, target);
+    ): Promise<ReadonlyArray<string>> => {
+      const { unreverted: diff, missing } = await compareRollbackMigrations(
+        db,
+        context.env,
+        { id: projectId, active_deployment_id: activeDeploymentId },
+        target,
+      );
       if (missing.length > 0 && !areMigrationsConfirmed(missing, allowMissingMigrations)) {
         throw new RollbackError(
           apiError(
@@ -930,8 +928,8 @@ const app = new Hono<ApiEnv>()
       }
 
       // Reject destructive rollbacks server-side unless the caller
-      // explicitly opts in. `diff` holds migrations the CURRENT active
-      // has run that the TARGET does not know about — typically
+      // explicitly opts in. `diff` holds migrations that the DATABASE
+      // has and the TARGET does not know about — typically
       // forward-only DDL (DROP TABLE, ALTER, etc.) applied after the
       // target was built. Flipping traffic to the target in this state
       // leaves the worker code expecting the OLD schema while D1 still
@@ -1046,8 +1044,7 @@ const app = new Hono<ApiEnv>()
     //
     // target.applied_migrations (and retained, manifest) are re-read
     // inside the lock because a concurrent /rename can rewrite every
-    // deployment's applied_migrations via
-    // renameAppliedMigrationsForProject.
+    // deployment's applied_migrations via renameAppliedMigrations.
     let rollbackResult: { migrationDiff: ReadonlyArray<string> } | undefined;
     try {
       const rollbackLease = await context.get('db').transaction(async (tx) => {
@@ -2083,70 +2080,29 @@ const app = new Hono<ApiEnv>()
       return context.json({ applied: [] });
     }
 
-    // Torn-read safety across an in-flight legacy → _void_migrations upgrade.
-    //
-    // The upgrade sequence is three non-atomic D1 calls:
-    //   1. CREATE TABLE _void_migrations
-    //   2. INSERT OR IGNORE ... FROM _migrations
-    //   3. DROP TABLE _migrations
-    //
-    // Reading _void_migrations first and _migrations second is unsafe: a GET
-    // that sees an empty _void_migrations (pre-upgrade) and then races past
-    // step 3 sees _migrations missing too — and returns `{ applied: [] }`
-    // even though migrations are applied.
-    //
-    // Reading _migrations FIRST is race-free because of the upgrade invariant:
-    // _migrations can only disappear AFTER its rows were copied into
-    // _void_migrations. So:
-    //
-    //   - If legacy read succeeds, we captured the pre-upgrade state.
-    //   - If legacy is missing, either it never existed or the upgrade is
-    //     past step 2, so _void_migrations is authoritative.
-    //
-    // Dedup uses a name → applied_at map with last-write-wins, and
-    // _void_migrations is always read second so its timestamps win on
-    // overlaps.
-    const byName = new Map<string, string>();
     // Every status read takes one unit of the shared read budget per D1
     // query, whatever the caller's role: any member can poll this route, so
     // an uncapped role would be an uncapped Cloudflare read. `void db migrate
     // --remote` reads it before applying and asks the user to retry when the
     // platform is busy. Applying and rolling back stay uncapped.
-    const budget = readBudgetFor(context);
-
-    for (const table of ['_migrations', '_void_migrations'] as const) {
-      try {
-        await budget.spend(1);
-        const result = await queryD1(
-          context.env.CF_ACCOUNT_ID,
-          context.env.CF_API_TOKEN,
-          d1Resource.cf_id,
-          { sql: `SELECT name, applied_at FROM ${table} ORDER BY name` },
-          undefined,
-          async (response) => budget.checkResponse(response),
-        );
-        for (const r of result.results) {
-          byName.set(r.name as string, r.applied_at as string);
-        }
-      } catch (err) {
-        if (err instanceof PlatformBusyError) {
-          return busyResponse(context, err.retryAfterSeconds);
-        }
-        if (!isMissingTableError(err)) {
-          return apiError(
-            context,
-            500,
-            'migration_status_failed',
-            apiErrorSentence(err instanceof Error ? err.message : String(err)),
-          );
-        }
+    try {
+      const applied = await readAppliedMigrations(
+        context.env,
+        d1Resource.cf_id,
+        readBudgetFor(context),
+      );
+      return context.json({ applied, database: d1Resource.binding_name });
+    } catch (err) {
+      if (err instanceof PlatformBusyError) {
+        return busyResponse(context, err.retryAfterSeconds);
       }
+      return apiError(
+        context,
+        500,
+        'migration_status_failed',
+        apiErrorSentence(err instanceof Error ? err.message : String(err)),
+      );
     }
-
-    const applied = Array.from(byName, ([name, applied_at]) => ({ name, applied_at })).sort(
-      (a, b) => a.name.localeCompare(b.name),
-    );
-    return context.json({ applied });
   })
 
   // Apply migrations to a project's remote D1 database
@@ -2286,6 +2242,7 @@ const app = new Hono<ApiEnv>()
           } catch (error) {
             return restorePointFailed(context, error, 'No migration was applied.');
           }
+          await saveRestorePoint(tx, projectId, d1Resource.cf_id, restorePoint);
         }
 
         const result = await runRemoteMigrations(
@@ -2411,10 +2368,8 @@ const app = new Hono<ApiEnv>()
       const active = access.project.active_deployment_id
         ? await getDeployment(tx, access.project.active_deployment_id)
         : null;
-      const dialect = active?.manifest
-        ? (JSON.parse(active.manifest) as DeployManifest).migrations?.dialect
-        : undefined;
-      if (dialect === 'postgresql' || dialect === 'mysql') {
+      const { dialect } = deployedMigrations(active?.manifest);
+      if (usesExternalDatabase(dialect)) {
         return apiError(
           context,
           400,
@@ -2428,6 +2383,21 @@ const app = new Hono<ApiEnv>()
       }
       if (!database) {
         return noD1Database(context);
+      }
+      const other =
+        'bookmark' in target &&
+        findOtherBookmarkDatabase(
+          await getProjectResources(tx, projectId),
+          database,
+          target.bookmark,
+        );
+      if (other) {
+        return apiError(
+          context,
+          409,
+          'bookmark_of_another_database',
+          `This bookmark is from the D1 database ${other.binding_name}, and the live deployment uses ${database.binding_name}. Nothing was restored. To restore ${other.binding_name}, first make a deployment live that uses it, with a rollback or a deploy.`,
+        );
       }
       // A deploy that already migrated would go live on the older schema.
       const operation = await getPendingDeploymentOperation(tx, projectId);
@@ -2447,12 +2417,12 @@ const app = new Hono<ApiEnv>()
           { deployment: (operation ?? running)?.id },
         );
       }
-      return { access, lease };
+      return { access, lease, binding: database.binding_name };
     });
     if (started instanceof Response) {
       return started;
     }
-    const { access, lease } = started;
+    const { access, lease, binding } = started;
     const actor = userActor(context.get('user').id, access.role);
     const restoredTo = 'bookmark' in target ? target.bookmark : target.timestamp;
     // This restore can change nothing, while the one it took over from did.
@@ -2460,6 +2430,11 @@ const app = new Hono<ApiEnv>()
       lease.earlierExpiresAt === undefined
         ? ''
         : ' An earlier restore may have finished, so check the data.';
+
+    const savePreviousBookmark = (tx: Db, bookmark: string) =>
+      saveRestorePoint(tx, projectId, lease.databaseId, bookmark, {
+        corrected: lease.earlierExpiresAt === undefined,
+      });
 
     /** Records how the restore ended. A failure here leaves the lease for the next deploy. */
     const finish = async (
@@ -2470,6 +2445,7 @@ const app = new Hono<ApiEnv>()
         .get('db')
         .transaction(async (tx) => {
           await lockProject(tx);
+          await savePreviousBookmark(tx, previousBookmark);
           await recordProjectAuditEvent(tx, {
             projectId,
             actor,
@@ -2487,7 +2463,13 @@ const app = new Hono<ApiEnv>()
           try {
             // In a savepoint, so a failure here keeps the audit event.
             return await tx.transaction(async (records) => ({
-              applied: await finishDatabaseRestore(records, context.env, projectId, lease),
+              applied: await finishDatabaseRestore(
+                records,
+                context.env,
+                projectId,
+                lease,
+                'bookmark' in target ? target.bookmark : undefined,
+              ),
             }));
           } catch (error) {
             // This restore ended, so the next deploy can correct the records.
@@ -2505,13 +2487,18 @@ const app = new Hono<ApiEnv>()
       // Saved before the restore, so losing Cloudflare's answer doesn't lose the undo bookmark.
       let previousBookmark: string;
       try {
-        previousBookmark = await readD1Bookmark(context.env, lease.databaseId);
-        await recordProjectAuditEvent(context.get('db'), {
-          projectId,
-          actor,
-          action: 'database_restore_started',
-          details: { restoredTo, previousBookmark },
+        const bookmark = await readD1Bookmark(context.env, lease.databaseId);
+        await context.get('db').transaction(async (tx) => {
+          await lockProject(tx);
+          await savePreviousBookmark(tx, bookmark);
+          await recordProjectAuditEvent(tx, {
+            projectId,
+            actor,
+            action: 'database_restore_started',
+            details: { restoredTo, previousBookmark: bookmark },
+          });
         });
+        previousBookmark = bookmark;
       } catch (error) {
         await cancelDatabaseRestore(context.get('db'), lease);
         return restorePointFailed(
@@ -2555,6 +2542,7 @@ const app = new Hono<ApiEnv>()
       return context.json({
         ok: true,
         previousBookmark,
+        database: binding,
         ...(await finish('restored', previousBookmark)),
       });
     };
@@ -2677,9 +2665,10 @@ const app = new Hono<ApiEnv>()
         //
         //   - unknown `from` AND unknown `to`  → 400 (genuine operator error)
         //   - unknown `from` AND known   `to`  → ambiguous: only treat as an
-        //     already-landed rename when pg metadata still references `from`
-        //     somewhere (the fingerprint of a legitimate retry after a prior
-        //     D1-succeeded / pg-failed run). Otherwise 400 — see below.
+        //     already-landed rename when the platform's records say that it
+        //     happened, or still have `from` for this database (the fingerprint
+        //     of a retry after a prior D1-succeeded / pg-failed run). Otherwise
+        //     400 — see below.
         //   - known   `from` AND known   `to`  → 400 (would collide on UPDATE,
         //     unless the existing `to` row is itself also being renamed away —
         //     but batch-level validation already rejects chains, so that case
@@ -2688,7 +2677,10 @@ const app = new Hono<ApiEnv>()
         const missingFrom: Array<string> = [];
         const collidingTo: Array<string> = [];
         const effective: Array<{ from: string; to: string }> = [];
-        const alreadyLanded: Array<{ from: string; to: string }> = [];
+        // Renames that D1 has. Only those in `unsaved` aren't in the records yet.
+        const committed: Array<{ from: string; to: string }> = [];
+        const unsaved: Array<{ from: string; to: string }> = [];
+        const known = knownMigrations(d1Resource);
         for (const { from, to } of body.renames) {
           const fromExists = existing.has(from);
           const toExists = existing.has(to);
@@ -2703,33 +2695,20 @@ const app = new Hono<ApiEnv>()
             // and D1 happens to have `002_add_email.sql` from a different
             // deploy) would silently rewrite pg to a wrong target.
             //
-            // The fingerprint of a legitimate retry after a prior
-            // D1-succeeded / pg-failed run is: D1 has `to`, D1 lacks `from`
-            // (already renamed in D1), and pg STILL has `from` on the
-            // ACTIVE deployment (the failed pg write left it stale).
-            //
-            // Corroboration is restricted to the ACTIVE deployment.
-            // Stale retained rows from older code paths could be
-            // historically inaccurate and are not trustworthy corroboration.
-            //
-            // A second corroboration source (the `migration_renames` audit
-            // log) is required because partial-failure heal writes pg's
-            // `applied_migrations` BEFORE surfacing the later pair's
-            // failure — so once an earlier pair's committed prefix is
-            // persisted, the active deployment no longer references
-            // `from`. A same-payload retry that exercises the
-            // still-failing pair must still be able to pass the
-            // committed prefix through the classifier idempotently, or
-            // the operator is wedged with no way to retry. The audit log
-            // is written in the same locked tx as the heal, so a matching
-            // row is durable proof that this exact (project_id, from, to)
-            // rename was already committed here — which fat-finger
-            // requests will never have.
-            const stalePg = await activeDeploymentContainsMigration(tx, projectId, from);
-            const auditLogged = stalePg
-              ? false
-              : await migrationRenameExists(tx, projectId, from, to);
-            if (!stalePg && !auditLogged) {
+            // Two things show a legitimate retry. The database's own list has
+            // each rename that was saved here, in the same tx as the rest of
+            // the records. After a prior D1-succeeded / pg-failed run, the
+            // records still have `from`: the list that a restore saved for the
+            // database, or without one the ACTIVE deployment. Other deployments
+            // can be historically inaccurate and don't count.
+            if (await wasMigrationRenamed(tx, projectId, d1Resource.cf_id, { from, to })) {
+              committed.push({ from, to });
+              continue;
+            }
+            const unfinished = known
+              ? known.includes(from)
+              : await activeDeploymentContainsMigration(tx, projectId, from);
+            if (!unfinished) {
               return apiError(
                 context,
                 400,
@@ -2739,9 +2718,8 @@ const app = new Hono<ApiEnv>()
                 { ok: false },
               );
             }
-            // Already-landed rename — idempotent no-op, but still record the
-            // pair so pg metadata gets rewritten if it is stale.
-            alreadyLanded.push({ from, to });
+            committed.push({ from, to });
+            unsaved.push({ from, to });
             continue;
           }
           if (fromExists && toExists) {
@@ -2788,7 +2766,7 @@ const app = new Hono<ApiEnv>()
         //
         // Only pairs whose D1 UPDATE actually changed a row (or that
         // classified as already-landed via the recheck) are forwarded to
-        // `renameAppliedMigrationsForProject`.
+        // `renameAppliedMigrations`.
         // Committed pairs MUST be persisted to pg even when a later pair
         // in the same batch fails. Earlier iterations landed their UPDATE
         // in D1 — that state is durable and cannot be rolled back by
@@ -2799,10 +2777,9 @@ const app = new Hono<ApiEnv>()
         // So: stash the per-pair failure, STOP the loop (continuing past
         // a 409 risks later pairs being misclassified against the winner's
         // rewritten rows), persist the committed prefix via
-        // `renameAppliedMigrationsForProject` inside the same locked tx,
+        // `renameAppliedMigrations` inside the same locked tx,
         // and then `return` a 409/500 outcome. A `return` commits the tx
         // (preserving the heal); a `throw` would roll it back.
-        const committed: Array<{ from: string; to: string }> = [...alreadyLanded];
         type PairFailure =
           | { kind: 'conflict'; from: string; to: string }
           | { kind: 'error'; from: string; to: string; error: string };
@@ -2830,6 +2807,7 @@ const app = new Hono<ApiEnv>()
           }
           if ((update.meta?.changes ?? 1) > 0) {
             committed.push({ from, to });
+            unsaved.push({ from, to });
             continue;
           }
           // Zero rows affected — a concurrent rename already moved `from`.
@@ -2859,46 +2837,38 @@ const app = new Hono<ApiEnv>()
           if (!names.has(from) && names.has(to)) {
             // Winner happened to pick the same target — our end state holds.
             committed.push({ from, to });
+            unsaved.push({ from, to });
             continue;
           }
           pairFailure = { kind: 'conflict', from, to };
           break;
         }
 
-        // Rewrite applied_migrations for EVERY deployment of this project,
-        // not just the active one — retained and inactive deployments would
-        // otherwise keep the old names and break rollback diffs that compare
-        // `applied_migrations` arrays across deployments. Only renames whose
+        // Rewrite applied_migrations for every deployment that uses this
+        // database, not just the active one — retained and inactive deployments
+        // would otherwise keep the old names and break rollbacks, which compare
+        // `applied_migrations` with the database. Another database can have a
+        // migration of the same name, which keeps it. Only renames whose
         // D1 UPDATE actually committed (or that we classified as an already-
         // landed retry) are forwarded — conflicted pairs never reach here.
         //
         // This runs BEFORE surfacing any pair-level failure so the
         // committed prefix is persisted atomically with the `return` below.
-        //
-        // The `migration_renames` audit log entry is the durable second
-        // corroboration source that lets a same-payload retry after a
-        // partial-failure heal classify already-committed pairs as
-        // idempotent — `renameAppliedMigrationsForProject` has just erased
-        // any `from` reference from the active deployment, so the
-        // `activeDeploymentContainsMigration` check would otherwise reject
-        // the committed prefix on retry and wedge the operator.
-        //
-        // Before recording each committed pair, invalidate any prior audit
-        // rows whose `to_name` matches the new pair's `from`. Those rows
-        // claim "some earlier rename landed at `from`", but `from` is now
-        // being renamed AWAY — the landing claim is no longer valid, and
-        // a fat-fingered retry quoting a recycled lineage must not be
-        // corroborated by the stale row. Invalidation runs inside the
-        // same locked tx as the heal/record, so a rollback unwinds all
-        // three together.
-        if (committed.length > 0) {
-          await renameProjectMigrations(tx, projectId, committed);
-          await renameAppliedMigrationsForProject(tx, projectId, committed);
-          for (const { from } of committed) {
-            await invalidateMigrationRenamesForOldName(tx, projectId, from);
-          }
-          await recordMigrationRenames(tx, projectId, committed);
-          await saveMigrationRenames(tx, projectId, d1Resource.cf_id, committed);
+        // The database's list of renames then lets a same-payload retry after
+        // that failure classify the prefix as idempotent, although no
+        // deployment has `from` anymore.
+        if (unsaved.length > 0) {
+          const projectResources = await getProjectResources(tx, projectId);
+          await renameProjectMigrations(tx, projectId, unsaved);
+          await renameAppliedMigrations(
+            tx,
+            projectId,
+            unsaved,
+            (deployed) =>
+              !usesExternalDatabase(deployed.dialect) &&
+              deployedDatabases(projectResources, deployed).some(({ id }) => id === d1Resource.id),
+          );
+          await saveMigrationRenames(tx, projectId, d1Resource.cf_id, unsaved);
         }
 
         if (pairFailure) {

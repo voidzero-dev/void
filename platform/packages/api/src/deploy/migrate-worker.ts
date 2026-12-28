@@ -7,7 +7,11 @@ import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { generateId } from '../id.ts';
 import type { InvocationBudget } from '../invocation-budget.ts';
-import { addKnownMigrations } from '../migrations/database-migrations.ts';
+import {
+  addKnownMigrations,
+  saveRestorePoint,
+  usesExternalDatabase,
+} from '../migrations/database-migrations.ts';
 import { isMigrationListApplied, readD1Bookmark } from '../migrations/time-travel.ts';
 import type { DeployLogger } from '../observability/logger.ts';
 import type { provisionBindings } from '../provisioning/provision.ts';
@@ -243,11 +247,9 @@ export async function migrateDeploymentWorker(input: {
     emit({ event: 'migration_start', pending: manifest.migrations.pending });
 
     const migrations = manifest.migrations;
-    // PostgreSQL and MySQL have no bookmark, and an app that uses them can have a D1 database too.
-    const databaseId =
-      migrations.dialect === 'postgresql' || migrations.dialect === 'mysql'
-        ? undefined
-        : workerBindings.find((binding) => binding.type === 'd1')?.id;
+    const databaseId = usesExternalDatabase(migrations.dialect)
+      ? undefined
+      : workerBindings.find((binding) => binding.type === 'd1')?.id;
     const recordApplied = async (tx: Db, names: ReadonlyArray<string>): Promise<void> => {
       if (names.length === 0) {
         return;
@@ -265,7 +267,7 @@ export async function migrateDeploymentWorker(input: {
      * Auth tables that change without an app migration get no point: those changes only add tables
      * and columns, so going back would discard data and fix nothing.
      */
-    const saveRestorePoint = async (): Promise<void> => {
+    const createRestorePoint = async (tx: Db): Promise<void> => {
       if (!databaseId || (await isMigrationListApplied(context.env, databaseId, migrations))) {
         return;
       }
@@ -278,16 +280,32 @@ export async function migrateDeploymentWorker(input: {
           { cause: error },
         );
       }
+      await saveRestorePoint(tx, projectId, databaseId, bookmark);
       logger.info('migrate', 'restore_point_saved', { bookmark });
       emit({ event: 'migration_restore_point', bookmark });
+    };
+    /** Run migrations under the project lock. A failed run keeps its restore point too. */
+    const migrateLocked = async <Outcome>(
+      migrate: (tx: Db) => Promise<Outcome>,
+    ): Promise<Outcome> => {
+      const settled = await context.get('db').transaction(async (tx) => {
+        await lockProjectForDeploy(tx);
+        await createRestorePoint(tx);
+        return migrate(tx).then(
+          (outcome) => ({ outcome }),
+          (error: unknown) => ({ error }),
+        );
+      });
+      if ('error' in settled) {
+        throw settled.error;
+      }
+      return settled.outcome;
     };
 
     const runMigrations = async (): Promise<void> => {
       if (canUseStable) {
         const attemptId = generateId('migatt');
-        const stableOutcome = await context.get('db').transaction(async (tx) => {
-          await lockProjectForDeploy(tx);
-          await saveRestorePoint();
+        const stableOutcome = await migrateLocked(async (tx) => {
           const appResult = await dispatchStableAppMigration(
             migrationWorker(),
             proxyToken,
@@ -329,9 +347,7 @@ export async function migrateDeploymentWorker(input: {
           await dispatchStableAuthMigration(migrationWorker(), proxyToken, budget);
         }
       } else {
-        const result = await context.get('db').transaction(async (tx) => {
-          await lockProjectForDeploy(tx);
-          await saveRestorePoint();
+        const result = await migrateLocked(async (tx) => {
           const externalResult = await retryWithBackoff<UserWorkerMigrationResult>(
             async (attempt) => {
               const attemptStart = Date.now();

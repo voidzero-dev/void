@@ -466,6 +466,7 @@ describe('GET /projects/:id/migrations', () => {
         { name: '001_create.sql', applied_at: '2025-01-01T00:00:00Z' },
         { name: '002_alter.sql', applied_at: '2025-01-02T00:00:00Z' },
       ],
+      database: 'DB',
     });
   });
 
@@ -521,6 +522,7 @@ describe('GET /projects/:id/migrations', () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({
       applied: [{ name: '001_init.sql', applied_at: '2024-06-01T00:00:00Z' }],
+      database: 'DB',
     });
   });
 

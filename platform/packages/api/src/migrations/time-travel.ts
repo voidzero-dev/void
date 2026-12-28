@@ -3,14 +3,9 @@ import type { CloudflareApiResult } from '@void/deploy-cloudflare/api';
 import { retry } from '@void/deploy-core/async';
 import { retryWithBackoff } from '../cf-api.ts';
 import { platformCloudflareApi } from '../cloudflare-client.ts';
-import { getProject, replaceProjectMigrations, setAppliedMigrations } from '../db.ts';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
-import {
-  getMigrationRenames,
-  missingMigrationRenames,
-  saveKnownMigrations,
-} from './database-migrations.ts';
+import { getMissingMigrationRenames, saveKnownMigrations } from './database-migrations.ts';
 import { ensureTrackingTable, queryD1, sqlString } from './remote-runner.ts';
 
 export type CloudflareCredentials = Pick<ApiEnv['Bindings'], 'CF_ACCOUNT_ID' | 'CF_API_TOKEN'>;
@@ -104,14 +99,16 @@ export class RestoredDatabaseUnreadableError extends Error {
 }
 
 /**
- * Make the platform's records match a restored database, which also has the migration table of
- * that time. Call it under the project lock. Returns the names of the applied migrations.
+ * Save what a restored database has, which also has the migration table of that time. `bookmark` is
+ * what it was restored to, if that's known. No deployment's history changes: each still had what it
+ * had. Call it under the project lock. Returns the names of the applied migrations.
  */
 export async function reconcileRestoredMigrations(
   tx: Db,
   env: CloudflareCredentials,
   projectId: string,
   databaseId: string,
+  bookmark: string | undefined,
 ): Promise<Array<string>> {
   const query = (sql: string) =>
     queryD1(env.CF_ACCOUNT_ID, env.CF_API_TOKEN, databaseId, { sql }).catch((cause: unknown) => {
@@ -136,10 +133,7 @@ export async function reconcileRestoredMigrations(
   // A migration renamed after the restored point has its old name again. The files and every
   // deployment have the new one, so the next deploy would run it a second time. D1 runs the
   // statements in one transaction, because half of them would leave names that no point had.
-  const renames = missingMigrationRenames(
-    applied,
-    await getMigrationRenames(tx, projectId, databaseId),
-  );
+  const renames = await getMissingMigrationRenames(tx, projectId, databaseId, applied, bookmark);
   if (renames.length > 0) {
     await query(
       renames
@@ -164,12 +158,5 @@ export async function reconcileRestoredMigrations(
 
   const names = [...applied].sort();
   await saveKnownMigrations(tx, projectId, databaseId, names);
-  await replaceProjectMigrations(tx, projectId, names);
-  const activeDeploymentId = (await getProject(tx, projectId))?.active_deployment_id;
-  if (activeDeploymentId) {
-    // The CLI and older projects read the database's migrations from the live deployment. What
-    // that deployment needs stays in its manifest, except for one that an older CLI made.
-    await setAppliedMigrations(tx, activeDeploymentId, names);
-  }
   return names;
 }

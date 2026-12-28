@@ -132,14 +132,18 @@ export async function cancelDatabaseRestore(
     : leaveDatabaseRestore(tx, restore, restore.earlierExpiresAt));
 }
 
-/** Correct the records after a restore and let deploys go on. Returns the applied migrations. */
+/**
+ * Correct the records after a restore and let deploys go on. Pass `bookmark` only when Cloudflare
+ * confirmed that the database went back to it. Returns the applied migrations.
+ */
 export async function finishDatabaseRestore(
   tx: Db,
   env: CloudflareCredentials,
   projectId: string,
   { id, databaseId }: Pick<StartedDatabaseRestore, 'id' | 'databaseId'>,
+  bookmark?: string,
 ): Promise<ReadonlyArray<string>> {
-  const applied = await reconcileRestoredMigrations(tx, env, projectId, databaseId);
+  const applied = await reconcileRestoredMigrations(tx, env, projectId, databaseId, bookmark);
   await tx.delete(deployments).where(eq(deployments.id, id));
   return applied;
 }
