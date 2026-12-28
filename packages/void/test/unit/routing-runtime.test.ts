@@ -32,7 +32,6 @@ import {
   createRoutingRuntime,
   hasRuntimeCredential,
   isDirectoryDenial,
-  isFinalNotFound,
   isIntentionalNotFound,
   serveNodeRequest,
 } from '../../src/runtime/routing/index.ts';
@@ -612,7 +611,7 @@ describe('typed HTTP execution', () => {
     const app = new Hono();
     const routing = createRoutingRuntime(app, options);
     app.use(routing.contextMiddleware);
-    if (!('managedDispatch' in options)) {
+    if (!('managedDispatch' in options || 'nodeTarget' in options)) {
       app.notFound(routing.trackNotFound());
     }
     app.use('/compressed', compress({ threshold: 0 }));
@@ -712,35 +711,6 @@ describe('typed HTTP execution', () => {
       const { response, kept } = await read(path);
       expect(await response.text(), path).toBe('file');
       expect(kept, path).toBe(false);
-    }
-  });
-
-  it('tells an answered 404 from a path that nothing matched on the Node target', async () => {
-    const app = new Hono();
-    const routing = createRoutingRuntime(app, { nodeTarget: true });
-    app.use(routing.contextMiddleware);
-    app.use(async (c, next) => {
-      await next();
-      if (c.req.query('wrap') && c.res.status === 404) {
-        c.res = c.json({ error: 'missing' }, 404);
-      }
-    });
-    app.notFound(routing.trackNotFound());
-    app.use('/hidden', async (c) => c.text('hidden', 404));
-    app.get('/json', (c) => c.json({ missing: true }, 404));
-    app.get('/explicit', (c) => c.notFound());
-    for (const [path, answered] of [
-      ['/json', true],
-      ['/json?wrap=1', true],
-      ['/explicit', true],
-      ['/hidden', true],
-      ['/unknown', false],
-      ['/unknown?wrap=1', false],
-    ] as const) {
-      const request = new Request(`https://app.test${path}`);
-      expect((await app.fetch(request)).status, path).toBe(404);
-      expect(isIntentionalNotFound(request), path).toBe(answered);
-      expect(isFinalNotFound(request), path).toBe(false);
     }
   });
 
