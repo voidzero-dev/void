@@ -98,69 +98,78 @@ export const GET = defineHandler((c) =>
 
 const backFiles: Record<string, string> = {
   ...sharedFiles('front'),
-  // What a stream sees each time it runs: who called, and how many calls in a row it can start.
+  // What a stream sees each time it runs: who called, and how many calls in a row it can start. It
+  // waits for `/api/release`, which the test calls once it has read the first part of the body.
   'src/note.ts': `import { getCaller } from 'void';
 import { hops } from './hops';
-export async function note() {
+export const released = new Set();
+export async function note(id) {
+  while (!released.has(id)) await scheduler.wait(5);
   return JSON.stringify({ caller: getCaller()?.app ?? null, hops: await hops() }) + '\\n';
 }
 `,
   'src/streams.ts': `import { eventStream } from 'void/sse';
 import { note } from './note';
 const encoder = new TextEncoder();
-const pull = () => {
+const pull = (id) => {
   let pulls = 0;
   return async (controller) => {
-    controller.enqueue(encoder.encode(pulls === 0 ? 'start\\n' : await note()));
+    controller.enqueue(encoder.encode(pulls === 0 ? 'start\\n' : await note(id)));
     if (++pulls === 3) controller.close();
   };
 };
-async function* generate() {
+async function* generate(id) {
   yield encoder.encode('start\\n');
-  yield encoder.encode(await note());
-  yield encoder.encode(await note());
+  yield encoder.encode(await note(id));
+  yield encoder.encode(await note(id));
 }
 export const streams = {
-  pull: () => new Response(new ReadableStream({ pull: pull() })),
-  'pull without a queue': () => new Response(new ReadableStream({ pull: pull() }, { highWaterMark: 0 })),
-  'pull in a byte stream': () => new Response(new ReadableStream({ type: 'bytes', pull: pull() })),
-  'an async generator': () => new Response(ReadableStream.from(generate())),
-  start: () => new Response(new ReadableStream({
+  pull: (id) => new Response(new ReadableStream({ pull: pull(id) })),
+  'pull without a queue': (id) => new Response(new ReadableStream({ pull: pull(id) }, { highWaterMark: 0 })),
+  'pull in a byte stream': (id) => new Response(new ReadableStream({ type: 'bytes', pull: pull(id) })),
+  'an async generator': (id) => new Response(ReadableStream.from(generate(id))),
+  start: (id) => new Response(new ReadableStream({
     async start(controller) {
       controller.enqueue(encoder.encode('start\\n'));
       for (let index = 0; index < 2; index++) {
-        await scheduler.wait(10);
-        controller.enqueue(encoder.encode(await note()));
+        controller.enqueue(encoder.encode(await note(id)));
       }
       controller.close();
     },
   })),
-  'void/sse': () => eventStream(async (stream) => {
+  'void/sse': (id) => eventStream(async (stream) => {
     await stream.send({ data: 'start' });
-    await stream.send({ data: JSON.parse(await note()) });
-    await stream.send({ data: JSON.parse(await note()) });
+    await stream.send({ data: JSON.parse(await note(id)) });
+    await stream.send({ data: JSON.parse(await note(id)) });
   }),
 };
 `,
   'routes/api/stream.ts': `import { defineHandler } from 'void';
 import { streams } from '../../src/streams';
 export const allowApps = ['front'];
-export const GET = defineHandler((c) => streams[c.req.query('kind')]());
+export const GET = defineHandler((c) => streams[c.req.query('kind')](c.req.query('id')));
+`,
+  'routes/api/release.ts': `import { defineHandler } from 'void';
+import { released } from '../../src/note';
+export const allowApps = ['front'];
+export const GET = defineHandler((c) => {
+  released.add(c.req.query('id'));
+  return c.body(null, 204);
+});
 `,
   // An app call reaches a page only through a route.
   'routes/api/page.ts': `import { defineHandler } from 'void';
 export const allowApps = ['front'];
-export const GET = defineHandler((c) => c.rewrite('/' + c.req.query('page')));
+export const GET = defineHandler((c) =>
+  c.rewrite('/' + c.req.query('kind') + '?id=' + c.req.query('id')),
+);
 `,
   'pages/deferred.server.ts': `import { defer, defineHandler } from 'void';
 import type { InferProps } from 'void';
 import { note } from '../src/note';
 export type Props = InferProps<typeof loader>;
-export const loader = defineHandler(() => ({
-  streamed: defer(async () => {
-    await scheduler.wait(20);
-    return 'note:' + btoa(await note());
-  }),
+export const loader = defineHandler((c) => ({
+  streamed: defer(async () => 'note:' + btoa(await note(c.req.query('id')))),
 }));
 `,
   'pages/deferred.tsx': `import { Suspense, use } from 'react';
@@ -174,24 +183,32 @@ export default function DeferredPage({ streamed }: Props) {
 import { note } from '../src/note';
 // The page reads this on the server only. Each call starts when React first renders its component.
 const notes = new Map();
-globalThis.renderNote = (key) => {
-  if (!notes.has(key)) notes.set(key, scheduler.wait(20).then(note).then((text) => 'note:' + btoa(text)));
+globalThis.renderNote = (component, id) => {
+  const key = component + id;
+  if (!notes.has(key)) notes.set(key, note(id).then((text) => 'note:' + btoa(text)));
   return notes.get(key);
 };
-export const loader = defineHandler(() => ({ id: crypto.randomUUID() }));
+export const loader = defineHandler((c) => ({ id: c.req.query('id') }));
 `,
-  // React renders the inner component only after it has streamed the shell.
+  // React renders the inner component only after it has streamed the shell. The heading is there
+  // because React holds back a fallback that would be the page's only content.
   'pages/suspense.tsx': `import { Suspense, use } from 'react';
-const renderNote = (key: string) => (globalThis as any).renderNote(key) as Promise<string>;
-const Inner = ({ id }: { id: string }) => <p>{use(renderNote('inner ' + id))}</p>;
+const renderNote = (component: string, id: string) =>
+  (globalThis as any).renderNote(component, id) as Promise<string>;
+const Inner = ({ id }: { id: string }) => <p>{use(renderNote('inner', id))}</p>;
 const Outer = ({ id }: { id: string }) => (
   <>
-    <p>{use(renderNote('outer ' + id))}</p>
+    <p>{use(renderNote('outer', id))}</p>
     <Suspense fallback={<p>waiting</p>}><Inner id={id} /></Suspense>
   </>
 );
 export default function SuspensePage({ id }: { id: string }) {
-  return <Suspense fallback={<p>waiting</p>}><Outer id={id} /></Suspense>;
+  return (
+    <main>
+      <h1>Notes</h1>
+      <Suspense fallback={<p>waiting</p>}><Outer id={id} /></Suspense>
+    </main>
+  );
 }
 `,
   'routes/api/json.ts': `import { defineHandler } from 'void';
@@ -320,11 +337,30 @@ afterAll(async () => {
 });
 
 /** The back app's response to the front app's call, as the front app's visitor gets it. */
-function call(path: string, init: RequestInit & { method?: 'GET' | 'HEAD' } = {}) {
+function call(path: string, method: 'GET' | 'HEAD' = 'GET') {
   const url = new URL('/call', frontUrl);
   url.searchParams.set('path', path);
-  url.searchParams.set('method', init.method ?? 'GET');
-  return fetch(url, init);
+  url.searchParams.set('method', method);
+  // Otherwise the server compresses the body, which hides its length and can hold back a part.
+  return fetch(url, { method, headers: { 'accept-encoding': 'identity' } });
+}
+
+/** The body of `path`, which makes its calls only once `first` has arrived here. */
+async function readStream(path: string, kind: string, first: string): Promise<string> {
+  const id = crypto.randomUUID();
+  const response = await call(`${path}?${new URLSearchParams({ kind, id }).toString()}`);
+  expect(response.status).toBe(200);
+  let text = '';
+  let released = false;
+  for await (const part of response.body!.pipeThrough(new TextDecoderStream())) {
+    text += part;
+    if (!released && text.includes(first)) {
+      released = true;
+      expect((await call(`/api/release?id=${id}`)).status).toBe(204);
+    }
+  }
+  expect(released, text).toBe(true);
+  return text;
 }
 
 // The front app's call is 1 deep and 4 is the limit, so three more calls in a row get through.
@@ -339,10 +375,7 @@ describe('a response that streams in an app call', () => {
     'start',
     'void/sse',
   ])('keeps its caller and depth: %s', async (kind) => {
-    const response = await call(`/api/stream?${new URLSearchParams({ kind }).toString()}`);
-    const text = await response.text();
-    expect(response.status, text).toBe(200);
-    const lines = text
+    const lines = (await readStream('/api/stream', kind, 'start'))
       .split('\n')
       .map((line) => line.replace('data: ', ''))
       .filter(Boolean);
@@ -354,10 +387,7 @@ describe('a response that streams in an app call', () => {
     ['defer()', 'deferred', 1],
     ['<Suspense>', 'suspense', 2],
   ])('keeps its caller and depth: a page with %s', async (_name, page, count) => {
-    const response = await call(`/api/page?page=${page}`);
-    const html = await response.text();
-    expect(response.status, html).toBe(200);
-    expect(html).toContain('waiting');
+    const html = await readStream('/api/page', page, 'waiting');
     const notes = [...html.matchAll(/note:([\w+/=]+)/g)].map(
       ([, text]) => JSON.parse(atob(text)) as unknown,
     );
@@ -370,13 +400,11 @@ describe('a response that streams in an app call', () => {
   });
 
   it('keeps the Content-Length of a body whose length is known', async () => {
-    // Without this the server compresses the body, and its length isn't known.
-    const plain = { headers: { 'accept-encoding': 'identity' } };
-    const response = await call('/api/json', plain);
+    const response = await call('/api/json');
     expect(response.headers.get('content-length')).toBe('21');
     expect(response.headers.get('content-type')).toContain('application/json');
     expect(await response.json()).toEqual({ greeting: 'héllo' });
-    const head = await call('/api/json', { ...plain, method: 'HEAD' });
+    const head = await call('/api/json', 'HEAD');
     expect(head.status).toBe(200);
     expect(await head.text()).toBe('');
   });
