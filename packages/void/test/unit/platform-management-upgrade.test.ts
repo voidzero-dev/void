@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { Writable } from 'node:stream';
 import { stripVTControlCharacters } from 'node:util';
 import { encodeCloudflareVersionMessage } from '@void/deploy-cloudflare';
 import {
@@ -464,9 +465,71 @@ describe('installed platform upgrade', () => {
 
       await expect(upgrade()).rejects.toBe(refusal);
 
-      const recovery = vi.mocked(note).mock.calls.find(([, title]) => title === 'Recovery');
-      expect(recovery?.[0]).toContain('void platform status ' + installed.id);
-      expect(recovery?.[0]?.includes('void platform upgrade ' + installed.id)).toBe(canResume);
+      expect(note).toHaveBeenCalledWith(expect.any(String), 'Recovery');
+      const lines = vi.mocked(log.info).mock.calls.map(([line]) => line);
+      expect(lines).toContain('Check the state with: void platform status ' + installed.id);
+      expect(lines.includes(`Continue with: void platform upgrade ${installed.id} --yes`)).toBe(
+        canResume,
+      );
+    },
+  );
+
+  it.each(['a failure', 'waitingForDns', 'waitingForSandboxDrain'] as const)(
+    'prints the command to continue on one line after %s',
+    async (stop) => {
+      const prompts = await vi.importActual<typeof import('@voidzero-dev/vite-plus-prompts')>(
+        '@voidzero-dev/vite-plus-prompts',
+      );
+      let printed = '';
+      const write = (chunk: string) => {
+        printed += stripVTControlCharacters(chunk);
+        return true;
+      };
+      vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => write(String(chunk)));
+      const terminal = { columns: 80, write } as unknown as NodeJS.WritableStream & Writable;
+      vi.mocked(note).mockImplementation((message, title) =>
+        prompts.note(message, title, { output: terminal }),
+      );
+      vi.mocked(log.info).mockImplementation((message, options) =>
+        prompts.log.info(message, { output: terminal, ...options }),
+      );
+      vi.mocked(installPlatform).mockImplementationOnce(async (_plan, _secrets, manifest) => {
+        if (stop === 'a failure') {
+          throw new Error('The upload failed.');
+        }
+        return {
+          manifest: manifest!,
+          waitingForDns: false,
+          waitingForSandboxDrain: false,
+          zoneNameServers: [],
+          [stop]: true,
+        };
+      });
+      const runtime = '/Users/administrator/projects/platform/packages/platform/dist/runtime';
+      const run = runInstalledPlatformCommand({
+        givenOptions: {
+          yes: true,
+          'runtime-logs': 'minimal',
+          'storage-location': 'weur',
+          runtime,
+        },
+        subcommand: 'repair',
+        selector: state.manifest!.id,
+        plan: false,
+        runtime,
+        yes: true,
+      });
+
+      await (stop === 'a failure' ? expect(run).rejects.toThrow('The upload failed.') : run);
+
+      expect(printed.split('\n')).toContainEqual(
+        expect.stringMatching(
+          new RegExp(
+            `Continue with: void platform repair ${state.manifest!.id} --yes --runtime-logs minimal --storage-location weur --runtime ${runtime}$`,
+          ),
+        ),
+      );
+      expect(printed.split('void platform repair')).toHaveLength(2);
     },
   );
 
@@ -1297,7 +1360,11 @@ describe('installed platform upgrade', () => {
       expect.objectContaining({ status: 'failed', desiredState: 'enabled' }),
     );
     expect(state.progress.error).toHaveBeenCalledWith('Platform enable failed.');
-    expect(note).toHaveBeenCalledWith(expect.stringContaining('void platform enable'), 'Recovery');
+    expect(note).toHaveBeenCalledWith(expect.any(String), 'Recovery');
+    expect(log.info).toHaveBeenCalledWith(
+      `Continue with: void platform enable ${disabled.id}`,
+      expect.anything(),
+    );
     expect(state.releaseDatabase).toHaveBeenCalledOnce();
     expect(state.events.at(-1)).toBe('local-release');
   });
@@ -1361,9 +1428,9 @@ describe('installed platform upgrade', () => {
       ).toBe('active');
       expect(writeInstallationManifest).not.toHaveBeenCalled();
       expect(state.progress.error).toHaveBeenCalledWith('Platform upgrade failed.');
-      expect(note).toHaveBeenCalledWith(
-        expect.stringContaining('void platform upgrade'),
-        'Recovery',
+      expect(log.info).toHaveBeenCalledWith(
+        `Continue with: void platform upgrade ${installation.id} --yes`,
+        expect.anything(),
       );
       expect(state.events).toEqual(['outer-release', 'local-release']);
     } finally {
@@ -1387,9 +1454,9 @@ describe('installed platform upgrade', () => {
       'local-release',
     ]);
     expect(state.progress.error).toHaveBeenCalledExactlyOnceWith('Platform upgrade failed.');
-    expect(note).toHaveBeenCalledWith(
-      expect.stringContaining(`void platform upgrade ${state.manifest!.id} --yes`),
-      'Recovery',
+    expect(log.info).toHaveBeenCalledWith(
+      `Continue with: void platform upgrade ${state.manifest!.id} --yes`,
+      expect.anything(),
     );
     expect(state.progress.stop).not.toHaveBeenCalled();
   });

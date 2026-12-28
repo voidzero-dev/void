@@ -21,7 +21,7 @@ import type {
 import { ensurePlatformAccessToken } from './cf-access.ts';
 import { optionArguments } from './cli-command.ts';
 import { confirm, isCancel, log, outro, select } from './interactive-prompts.ts';
-import { printSuccess, formatUrl, note, pc } from './output.ts';
+import { printCommand, printSuccess, formatUrl, note, pc } from './output.ts';
 import { activatePlatformAccessCredentials } from './platform-access-setup.ts';
 import { turnOffInstalledProjectZeroTrust } from './platform-app-access.ts';
 import type { PlatformArgs } from './platform-args.ts';
@@ -951,9 +951,10 @@ export async function runInstalledPlatformCommand(
       progress = undefined;
       if (result.waitingForDns) {
         note(
-          `Wait for ${deployment.application.zoneName} to become active, then resume:\n${platformLifecycleResumeCommand(args, manifest.id)}`,
+          `Wait for ${deployment.application.zoneName} to become active, then continue.`,
           'Waiting for nameservers',
         );
+        printCommand('Continue with', platformLifecycleResumeCommand(args, manifest.id));
         return;
       }
       if (result.waitingForSandboxDrain) {
@@ -962,11 +963,12 @@ export async function runInstalledPlatformCommand(
             'Application traffic is paused. Saved progress is ready to resume.',
             '1. Review remaining Sandbox work: void platform system sandbox-drain --plan',
             "2. Apply: void platform system sandbox-drain --yes (follow nextCursor with --cursor '<value>' until complete: true).",
-            `3. Resume: ${platformLifecycleResumeCommand(args, manifest.id)}`,
+            '3. Continue with the command below.',
             `Administrator status: ${plan.apiUrl}/admin/status`,
           ].join('\n'),
           'Waiting for managed Sandbox drain',
         );
+        printCommand('Continue with', platformLifecycleResumeCommand(args, manifest.id));
         return;
       }
       log.info(
@@ -1061,24 +1063,24 @@ export async function runInstalledPlatformCommand(
     }
     progress = undefined;
     if (needsRecovery && args.subcommand !== 'uninstall' && args.subcommand !== 'disable') {
-      const guidance = [
-        'Traffic may remain paused. Inspect the saved state before continuing:',
-        `void platform status ${commandArgument(manifest.id)}`,
-      ];
-      if (
+      const canContinue =
         args.subcommand !== 'upgrade' ||
         upgradeWritten ||
         (interruptedOperation &&
           operation.action === 'upgrade' &&
           operation.toVersion === runtime?.manifest.platformVersion &&
-          operation.runtimeManifestSha256 === runtime.manifestSha256)
-      ) {
-        guidance.push(
-          'After resolving the error, resume with the same runtime:',
-          platformLifecycleResumeCommand(args, manifest.id),
-        );
+          operation.runtimeManifestSha256 === runtime.manifestSha256);
+      note(
+        [
+          'Traffic may remain paused. Check the saved state first.',
+          ...(canContinue ? ['Then resolve the error and continue with the same runtime.'] : []),
+        ].join('\n'),
+        'Recovery',
+      );
+      printCommand('Check the state with', `void platform status ${commandArgument(manifest.id)}`);
+      if (canContinue) {
+        printCommand('Continue with', platformLifecycleResumeCommand(args, manifest.id));
       }
-      note(guidance.join('\n'), 'Recovery');
     }
     throw error;
   } finally {

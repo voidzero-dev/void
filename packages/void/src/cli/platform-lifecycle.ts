@@ -8,7 +8,7 @@ import type { PlatformInstallationManifest } from '@void/platform';
 import { resolve } from 'pathslash';
 import { confirm, isCancel, log, outro, password, select, text } from './interactive-prompts.ts';
 import { Buffer } from './node-buffer.ts';
-import { printSuccess, cliCommandName, formatUrl, note, pc, unwrappedOutput } from './output.ts';
+import { printCommand, printSuccess, cliCommandName, formatUrl, note, pc } from './output.ts';
 import {
   selectInstallationAppAccess,
   prepareInstallationAppAccess,
@@ -504,10 +504,7 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
       id,
       args.runtime ? { runtime: args.runtime } : {},
     );
-  const printResumeCommand = (id: string) => {
-    const line = `Continue with: ${resumeCommand(id)}`;
-    log.info(line, { output: unwrappedOutput(line) });
-  };
+  const printResumeCommand = (id: string) => printCommand('Continue with', resumeCommand(id));
   const release = args.plan ? null : acquirePlatformLifecycleLock(accountId, installationSlug);
   let progress: ReturnType<typeof createPlatformProgress> | undefined;
   // Set while a step uses an unclaimed database URL, which a resume may still replace.
