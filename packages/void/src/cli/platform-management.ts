@@ -19,6 +19,7 @@ import type {
   PlatformInstallationManifest,
 } from '@void/platform';
 import { ensurePlatformAccessToken } from './cf-access.ts';
+import { isOlderPlatformVersion } from './client.ts';
 import { confirm, isCancel, log, outro, select } from './interactive-prompts.ts';
 import { printSuccess, formatUrl, note, pc } from './output.ts';
 import { activatePlatformAccessCredentials } from './platform-access-setup.ts';
@@ -65,6 +66,7 @@ import {
   installPlatform,
   loadPlatformRuntime,
   readPendingProjectCleanup,
+  readPlatformDatabaseLifecycleManifest,
   readPlatformProjectSlugs,
   readPlatformProjectZeroTrustState,
   REMOTE_INSTALLATION_MANIFEST_KEY,
@@ -314,6 +316,51 @@ export function platformLifecycleResumeCommand(
   return command.join(' ');
 }
 
+/**
+ * Fails when the runtime that ships with this CLI is older than the installed one, because the
+ * command would downgrade the platform. Versions of development builds can't be compared and pass.
+ */
+function assertCliNotOlderThanPlatform(
+  args: Extract<PlatformArgs, { subcommand: 'upgrade' | 'repair' | 'disable' | 'enable' }>,
+  installed: PlatformInstallationManifest,
+  cliVersion: string,
+): void {
+  const { id, platformVersion, runtime } = installed;
+  if (isOlderPlatformVersion(cliVersion, platformVersion) !== true) {
+    return;
+  }
+  const ownBuild = runtime?.source === 'custom';
+  const command = [
+    platformLifecycleResumeCommand(args, id).replace(/^void/, `npx void@${platformVersion}`),
+    ...(args.authConfig ? ['--auth-config', commandArgument(args.authConfig)] : []),
+    ...(ownBuild ? ['--runtime <path to your build>'] : []),
+    ...(args.plan ? ['--plan'] : []),
+  ].join(' ');
+  throw new Error(
+    `platform: This platform runs ${ownBuild ? 'your own build of ' : ''}Void ${platformVersion}, but this CLI is ${cliVersion}. Run \`${command}\`.`,
+  );
+}
+
+/** The installation as the database has it. A plan holds no lock, and works without the database. */
+async function readInstallationForPlan(
+  local: PlatformInstallationManifest,
+  databaseUrl: string,
+): Promise<PlatformInstallationManifest> {
+  try {
+    return selectAuthoritativePlatformManifest(
+      local,
+      await withPlatformProgress('Reading platform state', () =>
+        readPlatformDatabaseLifecycleManifest(databaseUrl, local.id, local.ownershipNonce),
+      ),
+    );
+  } catch (error) {
+    log.warn(
+      `${error instanceof Error ? error.message : String(error)}\nThis plan uses the installation record on this computer. It can be out of date if someone else changed the platform.`,
+    );
+    return local;
+  }
+}
+
 export async function runInstalledPlatformCommand(
   args: PlatformArgs,
   dependencies: { fetch?: typeof fetch } = {},
@@ -473,6 +520,13 @@ export async function runInstalledPlatformCommand(
 
     if (!runtime) {
       throw new Error('platform: No runtime loaded for this operation.');
+    }
+    if (args.subcommand !== 'rollback' && !args.runtime) {
+      assertCliNotOlderThanPlatform(
+        args,
+        args.plan ? await readInstallationForPlan(manifest, databaseUrl) : manifest,
+        runtime.manifest.platformVersion,
+      );
     }
 
     // repair --auth-config replaces the login settings of a first administrator

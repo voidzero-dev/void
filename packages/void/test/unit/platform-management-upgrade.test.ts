@@ -45,6 +45,9 @@ const state = vi.hoisted(() => ({
   requiredGatewayToken: '',
   events: [] as Array<string>,
   manifest: undefined as PlatformInstallationManifest | undefined,
+  /** The copy on this computer, when it differs from `manifest` in the database. */
+  localManifest: undefined as PlatformInstallationManifest | undefined,
+  readDatabaseManifest: vi.fn<() => Promise<PlatformInstallationManifest | null>>(),
   prepareDatabase: vi.fn(),
   assertRollbackSafe: vi.fn(),
   preflightDatabaseUpgrade: vi.fn(),
@@ -242,6 +245,7 @@ vi.mock('../../src/cli/platform-installer.ts', async (importOriginal) => {
       };
     }),
     loadPlatformRuntime: vi.fn(() => state.runtime),
+    readPlatformDatabaseLifecycleManifest: state.readDatabaseManifest,
     readPlatformProjectZeroTrustState: state.readPlanZeroTrust,
     resolveBootstrapGitHubId: vi.fn(),
   };
@@ -293,7 +297,7 @@ vi.mock('../../src/cli/platform-registry.ts', async (importOriginal) => {
     listInstallationManifests: vi.fn(() => [state.manifest]),
     readInstallationRecoverySecrets: vi.fn(() => ({ databaseUrl: 'postgres://database' })),
     readPendingInstallationSecrets: vi.fn(),
-    resolveInstallationManifest: vi.fn(() => state.manifest),
+    resolveInstallationManifest: vi.fn(() => state.localManifest ?? state.manifest),
     writeInstallationManifest: vi.fn(),
     writePendingInstallationSecrets: vi.fn(),
   };
@@ -306,6 +310,7 @@ import { recordWorkerCutoverStage } from '../../src/cli/platform-installer-cutov
 import {
   acquirePlatformDatabaseLifecycleLock,
   installPlatform,
+  loadPlatformRuntime,
 } from '../../src/cli/platform-installer.ts';
 import {
   platformLifecycleResumeCommand,
@@ -395,6 +400,8 @@ describe('installed platform upgrade', () => {
     state.aiGatewayStatus = 0;
     state.operatorCredential = undefined;
     state.requiredGatewayToken = '';
+    state.localManifest = undefined;
+    state.readDatabaseManifest.mockReset().mockImplementation(async () => state.manifest!);
     state.listAccounts.mockReset().mockResolvedValue([{ id: 'account', name: 'Account' }]);
     state.listWorkerNames.mockReset().mockResolvedValue([]);
     state.listNamespaceScripts
@@ -916,6 +923,192 @@ describe('installed platform upgrade', () => {
       expect(log.warn).toHaveBeenCalledWith(
         expect.stringContaining(`Run \`void platform repair ${state.manifest!.id}\` to finish.`),
       );
+    });
+  });
+
+  describe('on a platform that is newer than the CLI', () => {
+    type InstallingArgs = Extract<
+      Parameters<typeof runInstalledPlatformCommand>[0],
+      { subcommand: 'upgrade' | 'repair' | 'disable' | 'enable' }
+    >;
+    const run = (args: Partial<InstallingArgs> = {}) =>
+      runInstalledPlatformCommand({
+        subcommand: 'repair',
+        selector: 'example-a1b2c3d4',
+        plan: false,
+        runtime: '',
+        yes: false,
+        ...args,
+      });
+    const useCli = (platformVersion: string) => {
+      const runtime = state.runtime!;
+      state.runtime = { ...runtime, manifest: { ...runtime.manifest, platformVersion } };
+    };
+    /** Someone else upgraded the platform, so only the database has the new version. */
+    const upgradeElsewhere = (change: Partial<PlatformInstallationManifest> = {}) => {
+      state.localManifest = { ...state.manifest!, ...change, platformVersion: '1.21.1' };
+      state.manifest = { ...state.manifest!, ...change, platformVersion: '1.22.0' };
+    };
+    const expectNothingChanged = () => {
+      expect(createPlatformInstallPlan).not.toHaveBeenCalled();
+      expect(installPlatform).not.toHaveBeenCalled();
+      expect(writePendingInstallationSecrets).not.toHaveBeenCalled();
+      expect(state.events.filter((event) => !event.endsWith('-release'))).toEqual([]);
+    };
+
+    beforeEach(() => useCli('1.21.1'));
+
+    it.each([
+      { subcommand: 'upgrade', plan: false },
+      { subcommand: 'upgrade', plan: true },
+      { subcommand: 'repair', plan: false },
+      { subcommand: 'repair', plan: true },
+      { subcommand: 'enable', plan: false },
+      { subcommand: 'enable', plan: true },
+    ] as const)('fails before $subcommand changes anything (plan: $plan)', async (args) => {
+      upgradeElsewhere(
+        args.subcommand === 'enable' ? { desiredState: 'disabled', status: 'disabled' } : {},
+      );
+      await expect(run(args)).rejects.toThrow(
+        `platform: This platform runs Void 1.22.0, but this CLI is 1.21.1. Run \`npx void@1.22.0 platform ${args.subcommand} example-a1b2c3d4${args.plan ? ' --plan' : ''}\`.`,
+      );
+      expectNothingChanged();
+    });
+
+    it('keeps the flags in the command to run', async () => {
+      upgradeElsewhere();
+      await expect(run({ authConfig: './new login.json', plan: true, yes: true })).rejects.toThrow(
+        "Run `npx void@1.22.0 platform repair example-a1b2c3d4 --yes --auth-config './new login.json' --plan`.",
+      );
+      expectNothingChanged();
+    });
+
+    it('asks for the build when the platform runs one', async () => {
+      upgradeElsewhere({
+        runtime: { manifestSha256: 'd'.repeat(64), source: 'custom', sourceRevision: null },
+      });
+      await expect(run()).rejects.toThrow(
+        'platform: This platform runs your own build of Void 1.22.0, but this CLI is 1.21.1. Run `npx void@1.22.0 platform repair example-a1b2c3d4 --runtime <path to your build>`.',
+      );
+      expectNothingChanged();
+    });
+
+    it('installs an older runtime that --runtime names', async () => {
+      upgradeElsewhere();
+      await run({ runtime: './runtime' });
+      expect(installPlatform).toHaveBeenCalledOnce();
+    });
+
+    it.each([
+      { installed: '1.21.1', cli: '1.21.1', fails: false },
+      { installed: '1.21.1', cli: '1.22.0-beta.1', fails: false },
+      { installed: '1.22.0-beta.1', cli: '1.22.0', fails: false },
+      { installed: '1.22.0', cli: '1.22.0-beta.1', fails: true },
+      { installed: '1.22.0-beta.1', cli: '1.21.1', fails: true },
+      { installed: '1.10.0', cli: '1.9.1', fails: true },
+      { installed: 'development', cli: '1.21.1', fails: false },
+    ])(
+      'with $installed installed and CLI $cli, fails: $fails',
+      async ({ installed, cli, fails }) => {
+        useCli(cli);
+        state.manifest = { ...state.manifest!, platformVersion: installed };
+        if (fails) {
+          await expect(run()).rejects.toThrow(`npx void@${installed} platform repair`);
+          expectNothingChanged();
+        } else {
+          await run();
+          expect(installPlatform).toHaveBeenCalledOnce();
+        }
+      },
+    );
+
+    it('compares with the record on this computer when the database has none', async () => {
+      state.manifest = { ...state.manifest!, platformVersion: '1.22.0' };
+      state.readDatabaseManifest.mockResolvedValue(null);
+      await expect(run({ plan: true })).rejects.toThrow('npx void@1.22.0 platform repair');
+    });
+
+    it('still plans when the database cannot be read, and says so', async () => {
+      state.readDatabaseManifest.mockRejectedValue(new Error('platform: connection refused'));
+      await run({ plan: true });
+      expect(createPlatformInstallPlan).toHaveBeenCalledOnce();
+      expect(log.warn).toHaveBeenCalledWith(
+        'platform: connection refused\nThis plan uses the installation record on this computer. It can be out of date if someone else changed the platform.',
+      );
+    });
+
+    const interrupted = (
+      action: 'upgrade' | 'rollback',
+      fromVersion: string,
+      toVersion: string,
+    ) => {
+      const installed = state.manifest!;
+      state.manifest = {
+        ...installed,
+        platformVersion: fromVersion,
+        status: 'failed',
+        operation: {
+          id: 'interrupted-operation',
+          fromVersion,
+          toVersion,
+          runtimeManifestSha256: state.runtime!.manifestSha256,
+          action,
+          phase: 'failed',
+          startedAt: installed.updatedAt,
+          updatedAt: installed.updatedAt,
+        },
+      };
+    };
+
+    it('resumes an interrupted upgrade to the version of the CLI', async () => {
+      interrupted('upgrade', '1.20.0', '1.21.1');
+      await run({ subcommand: 'upgrade' });
+      expect(installPlatform).toHaveBeenCalledOnce();
+    });
+
+    it('does not finish an interrupted rollback with enable', async () => {
+      interrupted('rollback', '1.22.0', '1.21.1');
+      await expect(run({ subcommand: 'enable' })).rejects.toThrow(
+        'npx void@1.22.0 platform enable',
+      );
+      expectNothingChanged();
+    });
+
+    it('resumes an interrupted rollback to an older version', async () => {
+      const target = state.runtime!;
+      const database = target.manifest.database;
+      const source = {
+        ...target,
+        manifestSha256: 'e'.repeat(64),
+        manifest: {
+          ...target.manifest,
+          platformVersion: '1.22.0',
+          database: {
+            ...database,
+            rollbackSafeFrom: [{ platformVersion: '1.21.1', schemaDigest: database.schemaDigest }],
+          },
+        },
+      };
+      interrupted('rollback', '1.22.0', '1.21.1');
+      state.manifest = {
+        ...state.manifest!,
+        databaseSchemaDigest: database.schemaDigest,
+        runtime: {
+          manifestSha256: source.manifestSha256,
+          source: 'package',
+          sourceRevision: null,
+        },
+      };
+      vi.mocked(loadPlatformRuntime).mockReturnValueOnce(target).mockReturnValueOnce(source);
+      await runInstalledPlatformCommand({
+        subcommand: 'rollback',
+        selector: 'example-a1b2c3d4',
+        plan: false,
+        runtime: './earlier',
+        fromRuntime: '',
+        yes: true,
+      });
+      expect(installPlatform).toHaveBeenCalledOnce();
     });
   });
 
