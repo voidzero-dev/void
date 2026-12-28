@@ -923,7 +923,7 @@ A lazy component's chunk loads only when something renders it: React's `lazy()`,
 
 React sends the page once the lazy components in its shell have loaded, along with any lazy components they render, so their markup and stylesheets arrive together. A lazy component that starts loading later, inside a Suspense boundary that waits for data, gets its stylesheets when the browser loads its chunk. Svelte renders an `{#await}` block's pending branch on the server, and the component renders in the browser, already styled. [Island pages](./islands.md) don't link a lazy component's stylesheets yet.
 
-Frameworks keep a lazy component once it loads, so later requests render it without importing it again. With React and Solid, call `import()` inside the function you pass to `lazy()`, and every later page that renders the component links its stylesheets. A loader from `import.meta.glob()`, a computed path such as ``import(`./charts/${name}.tsx`)``, and your own helper that retries all work:
+Frameworks keep a lazy component once it loads, so later requests don't import it again. With React and Solid, call `import()` inside the function you pass to `lazy()`, and every later page links the stylesheets of the modules it loaded. An `import.meta.glob()` loader, a computed path and your own retry helper all work:
 
 ```tsx [pages/dashboard.tsx]
 import { lazy } from 'react'; // or 'solid-js'
@@ -933,13 +933,11 @@ const charts = import.meta.glob<Chart>('../src/charts/*.tsx');
 const Revenue = lazy(charts['../src/charts/Revenue.tsx']);
 ```
 
-The page links the stylesheets of every module that such a function imports, including one the component doesn't use.
+If the function contains anything other than one `import()`, React can send the first page before it knows all the stylesheets, for example when the function waits for something else first. A page that Void [prerenders](../edge/prerendering.md) or [caches](../edge/revalidation.md) keeps that HTML. If it needs the styles, import them from the page.
 
-If the function contains anything other than one `import()`, React can send the first page that renders the component without some of its stylesheets. The server waits for the `import()`, but not for what the function does before it, nor for other lazy components that the component renders. Later pages have the stylesheets. If the first page needs them too, import them from the page. This matters most for a page that Void [prerenders](../edge/prerendering.md) or [caches](../edge/revalidation.md), because visitors get that first HTML until the page renders again.
+Some components get their stylesheets on the first request at most, and later pages arrive unstyled until the browser loads the chunk:
 
-When Void can't tell which module a render used, the page links the component's stylesheets at most on the first request that loads it, and later pages arrive unstyled until the browser loads its chunk. That happens when:
-
-- **React and Solid:** the function you pass to `lazy()` returns a promise from an `import()` that something else started, such as `const chart = import('./Chart.tsx')` at the top of a module. It also happens when `lazy()` is called inside an npm package, when your own module re-exports `lazy`, when you assign `lazy` to another variable, and in a file that declares another variable or prop named `lazy`. A function with one `import()` that also loads a module through a helper links only the module of its own `import()`.
+- **React and Solid:** the function returns a promise that something else started, such as `const chart = import('./Chart.tsx')` at the top of a module. Or the file doesn't call `lazy` directly from `react` or `solid-js`: your own module re-exports it, you assign it to another variable, the file declares another variable or prop named `lazy`, or an npm package calls it.
 - **Vue:** Void learns which components rendered from `@vitejs/plugin-vue`, which lists `.vue` files only. An async component that imports something else misses out, such as a barrel `charts/index.ts` that re-exports `LineChart.vue`, or a render-function component in a `.tsx` file.
 - **Svelte:** an `{#await}` block that reuses a promise created once, in `<script module>` or a caching helper, imports the component only once. Call `import()` in the block instead.
 
