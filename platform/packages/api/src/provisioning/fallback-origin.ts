@@ -1,6 +1,6 @@
 import { apiPath, CloudflareApiError } from '@void/deploy-cloudflare/api';
 import type { CloudflareApi } from '@void/deploy-cloudflare/api';
-import { deadline, sleep } from '@void/deploy-core/async';
+import { deadline, sleep, within } from '@void/deploy-core/async';
 import { readPlatformZone } from '@void/platform';
 import { SITE_DOMAIN } from '../constants.ts';
 import type { ApiEnv } from '../env.ts';
@@ -69,11 +69,12 @@ export function toSentences(messages: ReadonlyArray<string>): string {
 export async function readFallbackOriginState(
   api: CloudflareApi,
   env: Pick<ApiEnv['Bindings'], 'CF_ZONE_ID' | 'SITE_DOMAIN'>,
+  signal?: AbortSignal,
 ): Promise<FallbackOriginState> {
   try {
     return toFallbackOriginState(
       customDomainTarget(env),
-      await api.request<FallbackOriginResult>('GET', fallbackOriginPath(env)),
+      await api.request<FallbackOriginResult>('GET', fallbackOriginPath(env), { signal }),
     );
   } catch (error) {
     if (error instanceof CloudflareApiError && error.status === 404) {
@@ -125,7 +126,8 @@ export async function ensureFallbackOrigin(
   using waiting = deadline(waitMs, { reason: () => fallbackOriginError(env, state, isFeatureOn) });
   while (state.kind !== 'active') {
     await sleep(pollMs, waiting);
-    state = await readFallbackOriginState(api, env);
+    // A check can take longer than what is left of the wait.
+    state = await within(waiting, (signal) => readFallbackOriginState(api, env, signal));
   }
   return mustSet;
 }

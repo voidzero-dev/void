@@ -1,5 +1,6 @@
 import { CloudflareApiError } from '@void/deploy-cloudflare/api';
 import type { CloudflareApi } from '@void/deploy-cloudflare/api';
+import { sleep } from '@void/deploy-core/async';
 import { expect, it } from 'vite-plus/test';
 import { ensureFallbackOrigin } from '../../src/provisioning/fallback-origin.ts';
 
@@ -76,6 +77,30 @@ it("only waits while Cloudflare sets it up, so it doesn't start over", async () 
   );
   await ensureFallbackOrigin(api, ENV, { ...SETS_IT, pollMs: 0 });
   expect(requests).toEqual(['GET', 'GET']);
+});
+
+it('stops a check that is still running when the wait is over', async () => {
+  let aborted = false;
+  const answers = [
+    Promise.resolve({ origin: ORIGIN, status: 'initializing' }),
+    // Cloudflare says that it's active, but only after the wait.
+    sleep(200).then(() => ({ origin: ORIGIN, status: 'active' })),
+  ];
+  const api = {
+    request: (_method: string, _path: string, options?: { signal?: AbortSignal }) => {
+      options?.signal?.addEventListener('abort', () => {
+        aborted = true;
+      });
+      return answers.shift();
+    },
+  } as unknown as CloudflareApi;
+  await expect(
+    ensureFallbackOrigin(api, ENV, { ...SETS_IT, waitMs: 20, pollMs: 0 }),
+  ).rejects.toMatchObject({
+    status: 409,
+    message: expect.stringContaining('Cloudflare is still setting up'),
+  });
+  expect(aborted).toBe(true);
 });
 
 it("names another fallback origin and doesn't replace it", async () => {
