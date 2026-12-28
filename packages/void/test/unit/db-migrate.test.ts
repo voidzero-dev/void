@@ -366,7 +366,14 @@ describe('void db migrate', () => {
       () => {
         throw new TypeError('fetch failed');
       },
-      true,
+      { mayHaveApplied: true, databaseRestore: true },
+    ],
+    [
+      'does not answer and is too old to restore a database',
+      () => {
+        throw new TypeError('fetch failed');
+      },
+      { mayHaveApplied: true, databaseRestore: false },
     ],
     [
       'fails after it applied them',
@@ -375,7 +382,7 @@ describe('void db migrate', () => {
           { error: 'migration_apply_failed', message: 'Connection terminated unexpectedly.' },
           { status: 500 },
         ),
-      true,
+      { mayHaveApplied: true, databaseRestore: true },
     ],
     [
       'saves no restore point',
@@ -384,25 +391,25 @@ describe('void db migrate', () => {
           { error: 'restore_point_failed', message: 'No migration was applied.' },
           { status: 502 },
         ),
-      false,
+      { mayHaveApplied: false, databaseRestore: true },
     ],
   ])(
     'says how to undo remote migrations when the platform %s',
-    async (_, answer, mayHaveApplied) => {
+    async (_, answer, { mayHaveApplied, databaseRestore }) => {
       const root = await createProjectRoot({ '001_users.sql': 'CREATE TABLE users (id INTEGER);' });
       await linkVoidProject(root);
       vi.mocked(getToken).mockReturnValueOnce('test-token');
       vi.stubGlobal(
         'fetch',
-        withPlatformDiscovery(async (input: RequestInfo | URL) =>
-          (input instanceof Request ? input.url : String(input)).endsWith('/apply')
+        withPlatformDiscovery(async (input: RequestInfo | URL) => {
+          const url = input instanceof Request ? input.url : String(input);
+          return url.endsWith('/apply')
             ? answer()
             : // The platform's clock, from before the request. This computer's is years off.
-              Response.json(
-                { applied: [] },
-                { headers: { date: 'Mon, 03 Feb 2020 04:05:06 GMT' } },
-              ),
-        ),
+              Response.json(url.endsWith('/capabilities') ? { databaseRestore } : { applied: [] }, {
+                headers: { date: 'Mon, 03 Feb 2020 04:05:06 GMT' },
+              });
+        }),
       );
 
       const failure = await runDbCommand(root, { action: 'migrate', remote: true }).then(
@@ -411,7 +418,7 @@ describe('void db migrate', () => {
       );
 
       const undo = 'void db restore --project=app --timestamp=2020-02-03T04:05:0';
-      expect(failure?.includes(undo)).toBe(mayHaveApplied);
+      expect(failure?.includes(undo)).toBe(mayHaveApplied && databaseRestore);
       expect(failure?.includes('may have applied them')).toBe(mayHaveApplied);
     },
   );

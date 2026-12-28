@@ -1786,6 +1786,7 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
       });
     }
 
+    const canRestore = await client.supports('databaseRestore').catch(() => false);
     const requestedAt = platformTime(client);
     let result: Awaited<ReturnType<PlatformClient['applyRemoteMigrations']>>;
     try {
@@ -1799,8 +1800,10 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
         throw error;
       }
       throw new Error(
-        `db: The platform did not confirm the migrations, so it may have applied them: ${withoutPeriod(getErrorMessage(error))}. Run \`void db status\` before you run it again.\n` +
-          `To undo them, run \`void db restore --project=${config.slug} --timestamp=${requestedAt}\`. It discards every later write.`,
+        `db: The platform did not confirm the migrations, so it may have applied them: ${withoutPeriod(getErrorMessage(error))}. Run \`void db status\` before you run it again.` +
+          (canRestore
+            ? `\nTo undo them, run \`void db restore --project=${config.slug} --timestamp=${requestedAt}\`. It discards every later write, and can discard those from the second before the migrations.`
+            : ''),
         { cause: error },
       );
     }

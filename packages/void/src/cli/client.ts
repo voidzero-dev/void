@@ -1081,12 +1081,16 @@ export class PlatformClient {
     return this.capabilitiesRequest;
   }
 
+  async supports(capability: PlatformCapability): Promise<boolean> {
+    return (await this.capabilities())?.[capability] === true;
+  }
+
   /**
    * Stop before the build when the platform lacks a capability, since an older platform would
    * refuse the manifest only after the upload starts.
    */
   async requireCapability(capability: PlatformCapability, unavailable: string): Promise<void> {
-    if ((await this.capabilities())?.[capability] !== true) {
+    if (!(await this.supports(capability))) {
       throw new Error(nameInstallationToUpgrade(unavailable, await this.platformProbe()));
     }
   }
