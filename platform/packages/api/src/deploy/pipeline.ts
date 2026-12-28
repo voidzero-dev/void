@@ -18,6 +18,8 @@ import {
   enqueueProjectCleanupJobs,
   getProject,
   getUser,
+  deploymentSubdomains,
+  getCommittedDeployment,
   getDeployment,
   updateDeploymentManifest,
   updateDeploymentStatus,
@@ -340,10 +342,9 @@ export async function runDeploymentPipeline(input: {
           currentOwner.id !== owner.id ||
           currentOwner.plan !== owner.plan ||
           (await getPlatformSetting(txDb, PLAN_CATALOG_SETTING)) !== null;
-        const committedDeployment =
-          refreshPolicy && currentProject.active_deployment_id
-            ? await getDeployment(txDb, currentProject.active_deployment_id)
-            : null;
+        const committedDeployment = refreshPolicy
+          ? await getCommittedDeployment(txDb, currentProject)
+          : null;
         const projectDomain = await getProjectDomain(txDb, projectId);
         const committedManifest = committedDeployment?.manifest
           ? (JSON.parse(committedDeployment.manifest) as DeployManifest)
@@ -378,6 +379,7 @@ export async function runDeploymentPipeline(input: {
                       suspended: routingSuspensionReason(currentOwner.suspended_reason),
                       zeroTrust,
                       projectDomain,
+                      subdomains: deploymentSubdomains(committedDeployment),
                     })
                   : withProjectZeroTrustRouting(value, zeroTrust, projectId);
               }
@@ -616,7 +618,10 @@ export async function runDeploymentPipeline(input: {
       }
 
       if (!hasWorkerFiles && currentLiveDeployment && currentLiveDeployment.status === 'live') {
-        const sameManifest = currentLiveDeployment.manifest === finalManifestRaw;
+        // The same subdomains can also be served in another place now, after a certificate check.
+        const sameManifest =
+          currentLiveDeployment.manifest === finalManifestRaw &&
+          currentLiveDeployment.platform_subdomains === preDeployment.platform_subdomains;
         // Admission found every asset stored, so equal indexes serve equal bytes.
         // A deployment from before segments may serve assets from KV or an
         // unscoped store, so redeploying it always writes a new index.

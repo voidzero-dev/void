@@ -32,6 +32,7 @@ import {
   countUserDeploymentsToday,
   deleteUser,
   getDomainsByProjectId,
+  deploymentSubdomains,
   projectDomainOf,
   shownDomain,
   getProject,
@@ -816,7 +817,10 @@ async function republishProjectOwnerState(
       requireUser(tx, project.user_id),
       project.active_deployment_id
         ? tx
-            .select({ manifest: deployments.manifest })
+            .select({
+              manifest: deployments.manifest,
+              platform_subdomains: deployments.platform_subdomains,
+            })
             .from(deployments)
             .where(eq(deployments.id, project.active_deployment_id))
             .limit(1)
@@ -847,6 +851,7 @@ async function republishProjectOwnerState(
           suspended: routingSuspensionReason(owner.suspended_reason),
           zeroTrust: protection,
           projectDomain: projectDomainOf(domains),
+          subdomains: deploymentSubdomains(activeDeployment),
         }),
       );
     }

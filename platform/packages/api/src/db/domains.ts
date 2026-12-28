@@ -1,9 +1,9 @@
-import { and, asc, eq, gte, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
+import { and, asc, eq, gte, inArray, isNotNull, isNull } from 'drizzle-orm';
 import { generateId } from '../id.ts';
 import type { DomainVerificationData } from '../schema.ts';
 import { domains } from '../schema.ts';
 import type { Domain } from '../types.ts';
-import type { Db, DbOrTx } from './client.ts';
+import type { Db } from './client.ts';
 
 // --- Domains ---
 
@@ -37,7 +37,6 @@ export async function createProjectDomain(
   projectId: string,
   hostname: string,
   zoneId: string,
-  oldSubdomainsServed: boolean,
 ): Promise<Domain> {
   const [row] = await db
     .insert(domains)
@@ -46,7 +45,7 @@ export async function createProjectDomain(
       project_id: projectId,
       hostname,
       cf_hostname_id: zoneId,
-      zone_setup: { step: 'access', error: null, activatedAt: null, oldSubdomainsServed },
+      zone_setup: { step: 'access', error: null, activatedAt: null },
       status: 'active',
     })
     .returning();
@@ -94,15 +93,15 @@ export async function getCustomDomainByHostname(db: Db, hostname: string): Promi
   return domain?.zone_setup ? null : domain;
 }
 
-export async function getDomainByHostnameOrCfHostnameId(
+/** The custom domain with this custom hostname at Cloudflare. */
+export async function getCustomDomainByHostnameId(
   db: Db,
-  hostname: string,
   cfHostnameId: string,
 ): Promise<Domain | null> {
   const [row] = await db
     .select()
     .from(domains)
-    .where(or(eq(domains.hostname, hostname), eq(domains.cf_hostname_id, cfHostnameId)))
+    .where(and(eq(domains.cf_hostname_id, cfHostnameId), isNull(domains.zone_setup)))
     .limit(1);
   return row ?? null;
 }
@@ -129,9 +128,9 @@ export function shownDomain(domain: Domain): ShownDomain {
 
 /** The fields of a project domain that the project's routes need. */
 export type AssignedProjectDomain = Readonly<{
+  /** The ID of this assignment. */
+  id: string;
   hostname: string;
-  /** `*.<slug>.<platform domain>` is served as before. */
-  oldSubdomainsServed: boolean;
   /** `*.<slug>.<platform domain>` is redirected to this domain. */
   redirectsOldSubdomains: boolean;
 }>;
@@ -140,8 +139,8 @@ export function projectDomainOf(rows: ReadonlyArray<Domain>): AssignedProjectDom
   const row = rows.find((domain) => domain.zone_setup);
   return row?.zone_setup
     ? {
+        id: row.id,
         hostname: row.hostname,
-        oldSubdomainsServed: row.zone_setup.oldSubdomainsServed,
         redirectsOldSubdomains: row.zone_setup.activatedAt !== null,
       }
     : null;
@@ -159,22 +158,6 @@ export async function getProjectDomain(
       .where(and(eq(domains.project_id, projectId), isNotNull(domains.zone_setup)))
       .limit(1),
   );
-}
-
-/**
- * The live deployment no longer has `routing.subdomains`, so `*.<slug>.<platform domain>` is not
- * served. A later deployment with the setting must not serve it again without a certificate check.
- */
-export async function stopServingOldSubdomains(db: DbOrTx, projectId: string): Promise<void> {
-  await db
-    .update(domains)
-    .set({ zone_setup: sql`jsonb_set(${domains.zone_setup}, '{oldSubdomainsServed}', 'false')` })
-    .where(
-      and(
-        eq(domains.project_id, projectId),
-        sql`${domains.zone_setup}->>'oldSubdomainsServed' = 'true'`,
-      ),
-    );
 }
 
 export async function getDomain(db: Db, id: string): Promise<Domain | null> {

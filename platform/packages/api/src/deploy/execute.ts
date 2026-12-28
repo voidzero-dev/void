@@ -72,6 +72,7 @@ import {
 import { ProjectAccessDeniedError, projectAccessErrorResponse } from '../project-access.ts';
 import { ProjectRequiresNormalizationError, requireNormalizedProject } from '../project-state.ts';
 import { inspectProjectSubdomains, projectDomainChangedMessage } from '../project-subdomains.ts';
+import type { ProjectSubdomainPlacement } from '../project-subdomains.ts';
 import {
   DurableObjectHostsNotInPlaceError,
   finishAfterHostMoves,
@@ -860,7 +861,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
   }
   // Admission decides. The queued run checks protection again under the cutover lock.
   let certificateWarning = execution?.operation.payload.certificateWarning;
-  let inspectedDomain: string | null | undefined;
+  let inspectedSubdomains: ProjectSubdomainPlacement | undefined;
   if (incomingManifest.subdomains && !execution) {
     const inspected = await inspectProjectSubdomains(context.env, context.get('db'), project);
     if ('refusal' in inspected) {
@@ -868,7 +869,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       return deployRejected(context, status, code, message);
     }
     certificateWarning = inspected.certificateWarning;
-    inspectedDomain = inspected.projectDomain;
+    inspectedSubdomains = inspected.placement;
   }
   if (workerInput && uploadPrefix !== null && !storeInput) {
     const uploadProblem = await uploadedWorkerInputProblem(
@@ -972,8 +973,13 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
           return { receipt: existing.id } as const;
         }
       }
-      if (inspectedDomain !== undefined) {
-        const changed = await projectDomainChangedMessage(tx, lockedProject, inspectedDomain);
+      if (inspectedSubdomains) {
+        const changed = await projectDomainChangedMessage(
+          context.env,
+          tx,
+          lockedProject,
+          inspectedSubdomains,
+        );
         if (changed) {
           return { projectDomainChanged: changed } as const;
         }
@@ -1457,6 +1463,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
         cliVersion,
         billingUserId: lockedAccess.owner.id,
         initiatedByUserId: actor.id,
+        platformSubdomains: inspectedSubdomains?.onPlatformDomain,
       });
       // Protect the stored segments this deploy reuses before admission. Unlike
       // new uploads, they have no pending expiry. GC takes this same project

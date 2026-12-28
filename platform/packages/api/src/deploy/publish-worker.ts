@@ -41,7 +41,7 @@ import { deleteCandidateSandboxController } from '../provisioning/sandbox-contro
 import { getDeployTimeWorker } from '../routing-limits.ts';
 import { queueRouteKey, queueRouteRecord } from '../routing-records.ts';
 import { domainRouteKey, projectRouteKey } from '../routing.ts';
-import { buildRoutingJson, computeDispatchLimits } from '../routing.ts';
+import { buildRoutingJson, computeDispatchLimits, subdomainRouteFields } from '../routing.ts';
 import { finishSecurityScanEnqueue } from '../security/enqueue.ts';
 import { recheckPublicRequestBestEffort } from '../security/public-gate-flow.ts';
 import { REASON_REQUESTS_EXCEEDED } from '../suspension.ts';
@@ -525,7 +525,13 @@ export async function publishWorkerDeployment(input: {
       projectId,
       userId: project.user_id,
       manifest,
-      projectDomain: await getProjectDomain(txDb, projectId),
+      subdomainRoute: subdomainRouteFields(
+        {
+          enabled: manifest.subdomains === true,
+          onPlatformDomain: manifest.subdomains === true && deployment.platform_subdomains,
+        },
+        await getProjectDomain(txDb, projectId),
+      ),
       deploymentId: deployment.id,
       dispatchLimits,
       suspended:

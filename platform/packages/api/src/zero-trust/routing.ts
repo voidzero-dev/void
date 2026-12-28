@@ -1,10 +1,11 @@
 import { canonicalJson } from '@void/deploy-core';
 import type { ProjectZeroTrustRouting } from '@void/edge';
 import { and, eq, gt } from 'drizzle-orm';
-import type { Db, DbOrTx, AssignedProjectDomain } from '../db.ts';
+import type { AssignedProjectDomain, Db, DbOrTx, DeploymentSubdomains } from '../db.ts';
 import {
   getDomainsByProjectId,
   getProject,
+  deploymentSubdomains,
   getProjectDomain,
   getRoutedDeployment,
   getUser,
@@ -13,7 +14,6 @@ import {
 import type { ApiEnv } from '../env.ts';
 import { resolvePlanLimits } from '../plans.ts';
 import { computeDispatchLimits } from '../routing-limits.ts';
-import type { ProjectDomainRoute } from '../routing-records.ts';
 import { domainRouteKey, subdomainRouteFields, projectRouteKey } from '../routing.ts';
 import { domains } from '../schema.ts';
 import { routingSuspensionReason } from '../suspension.ts';
@@ -237,9 +237,8 @@ export function withProjectZeroTrustRouting(
 /**
  * Rewrite the fields of a live route that can change after deployment: the
  * owner, plan limits (Worker routes only), suspension, protection and the
- * project domain. The deployment payload itself is immutable and left as
- * published: whether subdomains are served comes from the route, so a project that
- * lost its domain doesn't serve them on the platform domain again without a deploy.
+ * project domain with the subdomains. The deployment payload itself is
+ * immutable and left as published.
  */
 export function rewriteProjectRouteMetadata(
   entry: Record<string, unknown>,
@@ -250,13 +249,8 @@ export function rewriteProjectRouteMetadata(
     suspended: string | null;
     zeroTrust: ProjectZeroTrustRouting | null;
     projectDomain: AssignedProjectDomain | null;
-    /** The routed deployment has `routing.subdomains`. Without it, the published route decides. */
-    deploymentSubdomains?: boolean;
-    /**
-     * For a project that just lost its domain: whether its subdomains on the platform domain are
-     * served. The published route can't tell when the write that started the redirect was undone.
-     */
-    oldSubdomainsServed?: boolean;
+    /** Of the routed deployment. */
+    subdomains: DeploymentSubdomains;
   }>,
 ): string {
   assertRouteBelongsToProject(entry, metadata.projectId);
@@ -273,16 +267,9 @@ export function rewriteProjectRouteMetadata(
   } else {
     delete entry.suspended;
   }
-  const served = entry.subdomains === true;
-  const published = entry.projectDomain as ProjectDomainRoute | undefined;
   delete entry.subdomains;
   delete entry.projectDomain;
-  if (metadata.projectDomain) {
-    const subdomains = metadata.deploymentSubdomains ?? (served || published?.subdomains === true);
-    Object.assign(entry, subdomainRouteFields(subdomains, metadata.projectDomain));
-  } else if ((metadata.oldSubdomainsServed ?? served) && metadata.deploymentSubdomains !== false) {
-    entry.subdomains = true;
-  }
+  Object.assign(entry, subdomainRouteFields(metadata.subdomains, metadata.projectDomain));
   if (metadata.zeroTrust) {
     entry.zeroTrust = metadata.zeroTrust;
   } else {
@@ -351,7 +338,6 @@ export async function publishProjectRoutesLocked(
   options: Readonly<{
     budget: { remaining: number };
     cursor: string | null;
-    oldSubdomainsServed?: boolean;
     /** Gets every route in place of Workers KV. */
     write?: (published: string, current: string | null) => void;
   }>,
@@ -462,8 +448,7 @@ export async function publishProjectRoutesLocked(
       suspended: suspensionReason,
       zeroTrust: protection,
       projectDomain,
-      deploymentSubdomains: manifest?.subdomains === true,
-      oldSubdomainsServed: options.oldSubdomainsServed,
+      subdomains: deploymentSubdomains(routeDeployment),
     });
     if (options.write) {
       options.write(published, current);

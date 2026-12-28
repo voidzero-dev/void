@@ -6,6 +6,7 @@ import {
   beginDeploymentCompensation,
   getProject,
   getUser,
+  deploymentSubdomains,
   getDeployment,
   holdsDeploymentCompensation,
   refreshRollbackLease,
@@ -48,7 +49,12 @@ import {
   queueRouteRecord,
 } from '../routing-records.ts';
 import { domainRouteKey, projectRouteKey } from '../routing.ts';
-import { buildRoutingJson, buildStaticRoutingJson, computeDispatchLimits } from '../routing.ts';
+import {
+  buildRoutingJson,
+  buildStaticRoutingJson,
+  computeDispatchLimits,
+  subdomainRouteFields,
+} from '../routing.ts';
 import { deployments, projects } from '../schema.ts';
 import { enqueueSecurityScanInTx } from '../security/enqueue.ts';
 import type { SecurityScanEnqueued } from '../security/enqueue.ts';
@@ -383,7 +389,10 @@ export async function replayDeploymentCutover(
     options,
   );
   const hasAssets = deploymentAssetCount(deployment) > 0;
-  const projectDomain = await getProjectDomain(db, project.id);
+  const subdomainRoute = subdomainRouteFields(
+    deploymentSubdomains(deployment),
+    await getProjectDomain(db, project.id),
+  );
   const routingJson = isStatic
     ? buildStaticRoutingJson({
         privatePreview: Boolean(project.preview_client_id),
@@ -396,7 +405,7 @@ export async function replayDeploymentCutover(
             not_found_handling: targetType === 'spa' ? 'single-page-application' : '404-page',
           } as const),
         manifest,
-        projectDomain,
+        subdomainRoute,
         suspended: existingEntry.suspended,
         zeroTrust,
       })
@@ -406,7 +415,7 @@ export async function replayDeploymentCutover(
         projectId: project.id,
         userId: project.user_id,
         manifest,
-        projectDomain,
+        subdomainRoute,
         deploymentId: deployment.id,
         dispatchLimits: computeDispatchLimits(planLimits, manifest.limits),
         suspended: existingEntry.suspended,
