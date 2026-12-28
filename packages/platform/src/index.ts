@@ -113,6 +113,7 @@ export {
   type PlatformInstallationManifest,
   type PlatformLifecycleOperation,
   type PlatformInstallationEndpoints,
+  type PlatformProtocolLevels,
   type PlatformRuntimeProvenance,
   type PlatformResourceOwnershipMarker,
   type ResourceOwnership,

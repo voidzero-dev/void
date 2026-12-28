@@ -76,10 +76,23 @@ export type PlatformInstallationEndpoints = Readonly<{
   proxyUrl: string | null;
 }>;
 
+/** The protocol levels that decide whether an older runtime can replace a newer one. */
+export type PlatformProtocolLevels = Readonly<{
+  authentication: number;
+  usage: number;
+  sandboxDrain: number;
+  headerStrip: number;
+}>;
+
 export type PlatformRuntimeProvenance = Readonly<{
   manifestSha256: string;
   source: 'custom' | 'package';
   sourceRevision: string | null;
+  /**
+   * The levels of this runtime. Missing if an older CLI wrote the manifest last: it replaces
+   * `runtime` with the three fields above, so saved levels always belong to this runtime.
+   */
+  protocolLevels?: PlatformProtocolLevels;
 }>;
 
 /** Saved operator progress; this does not attest application availability. */
@@ -696,5 +709,29 @@ function parsePlatformRuntimeProvenance(value: unknown): PlatformRuntimeProvenan
   if (sourceRevision !== null && !isSourceRevision(sourceRevision)) {
     throw new Error('runtime.sourceRevision is invalid.');
   }
-  return { manifestSha256, source: value.source, sourceRevision };
+  return {
+    manifestSha256,
+    source: value.source,
+    sourceRevision,
+    ...(value.protocolLevels === undefined
+      ? {}
+      : { protocolLevels: parsePlatformProtocolLevels(value.protocolLevels) }),
+  };
+}
+
+function parsePlatformProtocolLevels(value: unknown): PlatformProtocolLevels {
+  assertRecord(value, 'runtime.protocolLevels');
+  const level = (key: keyof PlatformProtocolLevels): number => {
+    const saved = value[key];
+    if (typeof saved !== 'number' || !Number.isInteger(saved) || saved < 0) {
+      throw new Error(`runtime.protocolLevels.${key} must be a protocol level.`);
+    }
+    return saved;
+  };
+  return {
+    authentication: level('authentication'),
+    usage: level('usage'),
+    sandboxDrain: level('sandboxDrain'),
+    headerStrip: level('headerStrip'),
+  };
 }

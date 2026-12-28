@@ -88,6 +88,10 @@ import {
   revalidatePlatformInstallActions,
 } from './platform-plan.ts';
 import { createPlatformProgress, withPlatformProgress } from './platform-progress.ts';
+import {
+  platformProtocolLevels,
+  unsupportedPlatformProtocols,
+} from './platform-protocol-levels.ts';
 import { verifyPlatformR2Credentials } from './platform-r2-credentials.ts';
 import type { PlatformR2CredentialCheck } from './platform-r2-credentials.ts';
 import {
@@ -1064,25 +1068,6 @@ export async function runInstalledPlatformCommand(
   }
 }
 
-/** The protocol fields an installation checkpoint and a runtime manifest both carry. */
-type PlatformProtocolLevels = Pick<
-  PlatformInstallationManifest,
-  'safetyProtocols' | 'usageProtocolVersion'
->;
-
-/**
- * The level of a protocol the installation relies on: the higher of its checkpoint and the
- * verified runtime it runs. An admin CLI from before a protocol field drops the field when it
- * rewrites the checkpoint, so the checkpoint alone can understate what deployed projects rely on.
- */
-function installedProtocolLevel(
-  installation: PlatformProtocolLevels,
-  source: ReturnType<typeof loadPlatformRuntime>,
-  level: (levels: PlatformProtocolLevels) => number,
-): number {
-  return Math.max(level(installation), level(source.manifest));
-}
-
 export function assertPlatformRollbackCompatibility(
   installation: PlatformInstallationManifest,
   target: ReturnType<typeof loadPlatformRuntime>,
@@ -1116,32 +1101,23 @@ export function assertPlatformRollbackCompatibility(
   if (target.manifestSha256 === source.manifestSha256) {
     throw new Error('platform: The rollback target is already the installed runtime artifact.');
   }
+  const sourceLevels = platformProtocolLevels(source.manifest);
+  const targetLevels = platformProtocolLevels(target.manifest);
+  const unsupported = unsupportedPlatformProtocols(installation, sourceLevels, targetLevels);
   // Protocol 3 replaced signed bearers with random tokens stored hashed. An earlier runtime only
   // reads the signed kind, so every login and project credential issued since the upgrade would
   // stop working, and the sessions it can still read could no longer be ended.
-  if (
-    (source.manifest.authenticationProtocolVersion ?? 0) >= 3 &&
-    (target.manifest.authenticationProtocolVersion ?? 0) < 3
-  ) {
+  if (sourceLevels.authentication >= 3 && targetLevels.authentication < 3) {
     throw new Error(
       'platform: The rollback target predates opaque sessions (authentication protocol 3), so it cannot read the logins and project credentials the installed runtime issued. Roll back to a runtime with authentication protocol 3 or later, or upgrade to a fixed release instead.',
     );
   }
-  if (
-    (target.manifest.authenticationProtocolVersion ?? 0) <
-    Math.max(
-      source.manifest.authenticationProtocolVersion ?? 0,
-      installation.deployment.authentication.configurable ? 1 : 0,
-    )
-  ) {
+  if (unsupported.has('authentication')) {
     throw new Error(
       'platform: The rollback target cannot enforce the installed authentication configuration and session revocation protocol. Use a compatible runtime.',
     );
   }
-  if (
-    installedProtocolLevel(installation, source, (levels) => levels.usageProtocolVersion) >= 2 &&
-    target.manifest.usageProtocolVersion < 2
-  ) {
+  if (unsupported.has('usage')) {
     throw new Error(
       'platform: The rollback target predates ownership-aware usage attribution and cannot safely account for transferred projects. Use a runtime with usage protocol version 2 or newer.',
     );
@@ -1173,18 +1149,12 @@ export function assertPlatformRollbackCompatibility(
       'platform: The authoritative installation checkpoint does not record the installed runtime database schema. Repair or roll forward before rollback.',
     );
   }
-  if (
-    target.manifest.safetyProtocols.sandboxDrain <
-    installedProtocolLevel(installation, source, (levels) => levels.safetyProtocols.sandboxDrain)
-  ) {
+  if (unsupported.has('sandboxDrain')) {
     throw new Error(
       'platform: The rollback target predates the installed sandbox-drain safety protocol.',
     );
   }
-  if (
-    target.manifest.safetyProtocols.headerStrip <
-    installedProtocolLevel(installation, source, (levels) => levels.safetyProtocols.headerStrip)
-  ) {
+  if (unsupported.has('headerStrip')) {
     throw new Error(
       'platform: The rollback target predates dispatch stripping forged Void- headers, which deployed projects now rely on. Roll forward with `void platform upgrade` instead.',
     );
