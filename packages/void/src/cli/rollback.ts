@@ -98,8 +98,8 @@ export async function runRollbackCommand(
       });
       s.stop('Rollback complete.');
     } catch (err) {
-      // The platform also counts migrations that no deployment lists anymore, such as one whose
-      // file was replaced after a merge. Ask about its list instead.
+      // After an earlier rollback, the platform still counts the migrations of the newer deployment.
+      // The live one doesn't list them. Ask about the platform's list instead.
       const applied =
         err instanceof PlatformApiError && err.code === 'destructive_rollback'
           ? parsePlatformErrorBody(err.body)?.destructiveMigrations
