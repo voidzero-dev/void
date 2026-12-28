@@ -407,7 +407,7 @@ describe('voidPlugin dev asset routing', () => {
     expect(assets?.not_found_handling).toBe('none');
   });
 
-  it('lets source modules in each top-level directory bypass the worker unless the app answers paths under it', async () => {
+  it('lets source modules in each top-level directory bypass the worker unless a route or rule can match one', async () => {
     const root = await createPagesProjectRoot();
     await writeFile(
       join(root, 'void.json'),
@@ -426,7 +426,7 @@ describe('voidPlugin dev asset routing', () => {
     await writeFile(join(root, 'pages/docs/index.tsx'), 'export default () => null;');
     await mkdir(join(root, 'routes/api'), { recursive: true });
     await writeFile(
-      join(root, 'routes/api/hello.ts'),
+      join(root, 'routes/api/[name].ts'),
       'export const GET = () => Response.json({});',
     );
     for (const directory of [
@@ -447,7 +447,7 @@ describe('voidPlugin dev asset routing', () => {
 
     expect(assets?.run_worker_first).toEqual([
       ...viteInternals,
-      ...sourceModules('docs', 'pages', 'routes', 'src'),
+      ...sourceModules('components', 'docs', 'pages', 'routes', 'src'),
       '/**',
     ]);
   });
