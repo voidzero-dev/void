@@ -79,10 +79,8 @@ describe.each([
         }),
       );
       const { assetConfig, hashedAssetsPrefix } = deployed.sent.manifest;
-      const isAppFirst = [assetConfig?.run_worker_first]
-        .flat()
-        .some((rule) => rule === true || rule === '/*');
-      // An app without built files has no folder that the platform answers for: its routes do.
+      const isAppFirst = [assetConfig?.run_worker_first].flat().includes('/**');
+      // Middleware on every path answers for the folder too. An app without built files has none.
       if (hashedAssetsPrefix && isAppFirst) {
         expect(policies[0]).toBeNull();
       } else if (hashedAssetsPrefix) {
