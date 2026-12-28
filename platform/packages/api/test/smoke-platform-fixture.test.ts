@@ -1,5 +1,6 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import type { DeployManifest } from '@void/deploy-core';
 import spawn from 'cross-spawn';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { analyzeApplicationSync } from '../../../../packages/void/src/application-analysis.ts';
@@ -9,7 +10,7 @@ import { pathExists } from '../../../../test/path-exists.ts';
 import { prepareKitchenSinkPlatformFixture } from '../../../scripts/kitchen-sink-platform-fixture.ts';
 
 // The CLI manifest builder runs in Node; keep its Node types out of the API's Worker context.
-function readDeployManifest(root: string) {
+function readDeployManifest(root: string): DeployManifest {
   const result = spawn.sync(
     process.execPath,
     [
@@ -34,9 +35,7 @@ console.log(JSON.stringify(buildVoidManifest({
     },
   );
   expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
-  return JSON.parse(result.stdout) as ReturnType<
-    typeof import('../../../../packages/void/src/cli/package.ts').buildVoidManifest
-  >;
+  return JSON.parse(result.stdout) as DeployManifest;
 }
 
 describe('hosted kitchen-sink smoke fixture', () => {
