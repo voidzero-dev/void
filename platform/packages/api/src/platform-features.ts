@@ -53,6 +53,13 @@ export type PlatformFeatureChangeResult = Readonly<{
   published: boolean;
 }>;
 
+/**
+ * What a check of the platform's token responds with when Cloudflare refuses it, and when Cloudflare
+ * doesn't say. The audit log keeps the status, which is how the last check of a feature is found.
+ */
+export const TOKEN_PERMISSION_MISSING_STATUS = 424;
+export const TOKEN_CHECK_FAILED_STATUS = 503;
+
 /** The feature a request names, such as `ai-search`. */
 export function parsePlatformFeature(slug: string): PlatformCapabilityName {
   const name = PLATFORM_SWITCH_FEATURES.find((entry) => platformFeatureSlug(entry) === slug);
@@ -228,7 +235,7 @@ async function checkRuntimeToken(
     const details = { feature: platformFeatureSlug(name), permission };
     if (error instanceof CloudflareApiError && (error.status === 401 || error.status === 403)) {
       throw new OperatorError(
-        409,
+        TOKEN_PERMISSION_MISSING_STATUS,
         `Cloudflare refused the platform's token. Add ${permission} to it. The token's value stays the same.`,
         'token_permission_missing',
         details,
@@ -236,7 +243,7 @@ async function checkRuntimeToken(
     }
     console.error('[features] runtime token check failed:', error);
     throw new OperatorError(
-      503,
+      TOKEN_CHECK_FAILED_STATUS,
       `Cloudflare didn't answer, so Void doesn't know if the token has ${permission}. Nothing changed.`,
       'token_check_failed',
       details,

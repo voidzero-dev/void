@@ -9,6 +9,7 @@ import {
   readPlatformFeatureProjects,
   readPlatformFeatureSettings,
 } from '../platform-features.ts';
+import { executeAuditedMutation, operatorAuditIntent } from './audit.ts';
 import { dryRun, OperatorError, preview, readBody, stringField } from './common.ts';
 
 export const featureOperatorRoutes = new Hono<ApiEnv>();
@@ -40,16 +41,26 @@ featureOperatorRoutes.post('/features/:name', async (context) => {
   const budget = readBudgetFor(context);
   if (dryRun(body)) {
     const { title, plural, cost, whenOff } = PLATFORM_FEATURES[name];
-    const details = await previewPlatformFeature(context.get('db'), context.env, budget, change);
-    return context.json(
-      preview('features.set', target, {
-        ...details,
-        title,
-        plural: plural === true,
-        cost: cost ?? "billed to the platform's account",
-        whenOff,
-      }),
-    );
+    const respond = async () => {
+      const details = await previewPlatformFeature(context.get('db'), context.env, budget, change);
+      return context.json(
+        preview('features.set', target, {
+          ...details,
+          title,
+          plural: plural === true,
+          cost: cost ?? "billed to the platform's account",
+          whenOff,
+        }),
+      );
+    };
+    // A refused check is all that is left of an attempt to turn a feature on, so it is logged.
+    return change.on
+      ? executeAuditedMutation(
+          context,
+          operatorAuditIntent(`features/${target.feature}/check`, target),
+          async () => ({ succeeded: true, response: await respond() }),
+        )
+      : respond();
   }
   const result = await changePlatformFeature(context.get('db'), context.env, budget, change);
   return context.json({ action: 'features.set', target, ...result });

@@ -6,7 +6,7 @@ import {
   serializePlatformCapabilities,
 } from '@void/platform';
 import type { PlatformCapabilities, PlatformInstallationManifest } from '@void/platform';
-import { desc, eq, sql } from 'drizzle-orm';
+import { asc, eq, sql } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vite-plus/test';
 import type { ApiEnv } from '../../src/env.ts';
 import app, { FAST_CRON, scheduled } from '../../src/index.ts';
@@ -243,7 +243,7 @@ it('previews a change with the projects whose live version uses the feature', as
 });
 
 it.each([
-  [403, 409, 'token_permission_missing', 'Add Account → Pipelines → Write to it.'],
+  [403, 424, 'token_permission_missing', 'Add Account → Pipelines → Write to it.'],
   [500, 503, 'token_check_failed', "doesn't know if the token has Account → Pipelines → Write"],
 ])('changes nothing when Cloudflare answers the token check with %i', async (...cases) => {
   const [answer, status, error, message] = cases;
@@ -261,8 +261,15 @@ it.each([
   });
   expect(await savedCapabilities()).toMatchObject({ pipelines: false });
   expect(await publishedCapabilities()).toMatchObject({ pipelines: false });
-  const [event] = await env.db.select().from(operatorEvents).orderBy(desc(operatorEvents.id));
-  expect(JSON.stringify(event)).toContain('pipelines');
+
+  // `void platform feature` previews first, and stops there when the token is refused.
+  expect(await setFeature('pipelines', 'on', { dryRun: true })).toMatchObject({ status });
+  const events = await env.db.select().from(operatorEvents).orderBy(asc(operatorEvents.created_at));
+  const target = JSON.stringify({ feature: 'pipelines', state: 'on' });
+  expect(events).toMatchObject([
+    { action: 'features/pipelines', target, status: 'failed', http_status: status },
+    { action: 'features/pipelines/check', target, status: 'failed', http_status: status },
+  ]);
 });
 
 it('refuses AI Search while the account has a service token', async () => {
