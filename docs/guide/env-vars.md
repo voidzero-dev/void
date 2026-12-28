@@ -74,6 +74,8 @@ For bulk upload, prepare a dotenv-formatted file containing only production serv
 void secret sync production-secrets.txt
 ```
 
+To run these commands in CI on a Void platform, create a [token that can only set secrets](./platform/installation/first-deployment.md#set-secrets-from-ci).
+
 Secret commands validate values against `env.ts` before upload. Production values are encrypted and validated again at Worker startup.
 
 Client-prefixed keys are rejected by secret commands. Keep local development credentials and `VITE_*` values out of the production secrets file.
