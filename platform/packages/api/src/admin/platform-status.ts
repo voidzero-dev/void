@@ -10,6 +10,8 @@ import type { ApiEnv } from '../env.ts';
 
 export type PlatformStatusSnapshot = Readonly<{
   checkedAt: string;
+  /** What `runningPlatformVersion` says. The page loads its version data again when it changes. */
+  platformVersion: string | null;
   traffic: 'paused' | 'enabled';
   checkpoint: Readonly<{
     status: InstallationStatus;
@@ -18,6 +20,19 @@ export type PlatformStatusSnapshot = Readonly<{
     operation: PlatformLifecycleOperation | null;
   }> | null;
 }>;
+
+/**
+ * The version that this Worker runs, or `null` outside an installation. A paused platform is in the
+ * middle of a change and offers no other one, so it also has `null`.
+ */
+export function runningPlatformVersion(
+  context: Pick<Context<ApiEnv>, 'env' | 'get'>,
+): string | null {
+  const { PLATFORM_INSTALLATION_ID, PLATFORM_VERSION } = context.env;
+  return PLATFORM_INSTALLATION_ID && PLATFORM_VERSION && !context.get('platformTrafficPaused')
+    ? PLATFORM_VERSION
+    : null;
+}
 
 /** The installer's authoritative record of this installation. */
 export async function readPlatformInstallation(
@@ -53,6 +68,7 @@ export async function readPlatformStatus(
   }
   return {
     checkedAt: new Date().toISOString(),
+    platformVersion: runningPlatformVersion(context),
     traffic: context.get('platformTrafficPaused') ? 'paused' : 'enabled',
     checkpoint,
   };

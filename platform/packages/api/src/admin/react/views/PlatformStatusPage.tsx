@@ -2,6 +2,7 @@
 
 import { Button } from '@nkzw/design';
 import type { PlatformLifecycleOperation } from '@void/platform';
+import { useRouter } from '@void/react';
 import { Activity, Check, Clock, Minus, Pause, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { PlatformStatusSnapshot } from '../../platform-status.ts';
@@ -104,6 +105,16 @@ export function PlatformStatusPage({
       clearTimeout(timer);
     };
   }, [refresh]);
+
+  // The version line, the notice and the arrow in the navigation come with the page. They change
+  // when maintenance starts, and when it ends with another version.
+  const router = useRouter();
+  const pageVersion = version?.platformVersion ?? null;
+  useEffect(() => {
+    if (current && current.platformVersion !== pageVersion) {
+      void router.refresh();
+    }
+  }, [current, pageVersion, router]);
 
   const operation = current?.checkpoint?.operation;
   const waiting =
