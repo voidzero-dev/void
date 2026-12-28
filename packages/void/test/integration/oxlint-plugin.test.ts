@@ -386,7 +386,7 @@ describe('void/import-cloudflare-types', () => {
     });
   });
 
-  it('reports nothing in a package that declares the type or uses the global types', async () => {
+  it('reports nothing in a repository that declares the type or uses the global types', async () => {
     const wrangler = join(playground.root, '.tmp-wrangler-types');
     await mkdir(wrangler);
     await writeFile(
@@ -400,6 +400,8 @@ describe('void/import-cloudflare-types', () => {
     );
     const globalTypes = '@cloudflare/workers-types';
     const dependent = JSON.stringify({ devDependencies: { [globalTypes]: '*' } });
+    const member = { 'app/package.json': '{"type":"module"}', 'app/src/index.ts': useBucket };
+    const ownType = 'interface R2Bucket { mine: true }\n';
     const quiet: Record<string, Record<string, string>> = {
       wrangler: {
         'worker-configuration.d.ts': await readFile(
@@ -414,8 +416,20 @@ describe('void/import-cloudflare-types', () => {
       component: {
         'src/Bucket.vue': '<script lang="ts">\nexport interface R2Bucket { id: 1 }\n</script>\n',
       },
+      'comment-on-the-line': { 'src/env.d.ts': `/** For the tests. */ ${ownType}` },
+      'import-alias': {
+        'src/env.d.ts':
+          'declare namespace Acme { interface Bucket { id: 1 } }\nimport R2Bucket = Acme.Bucket;\n',
+      },
+      'types-at-the-root': { ...member, 'types/env.d.ts': ownType },
+      'nested-package': { ...member, 'app/src/package.json': '{}', 'app/env.d.ts': ownType },
       dependency: { 'package.json': dependent },
-      'workspace/packages/app': {},
+      'dependency-at-the-root': { ...member, 'package.json': dependent },
+      'dependency-of-another-package': { ...member, 'tooling/package.json': dependent },
+      // `wrangler types` hasn't written the file yet.
+      'not-generated': {
+        'tsconfig.json': '{ "compilerOptions": { "types": ["./worker-configuration.d.ts"] } }',
+      },
       config: { 'tsconfig.app.json': `{ "compilerOptions": { "types": ["${globalTypes}"] } }` },
       reference: { 'src/env.d.ts': `/// <reference types="${globalTypes}" />\n` },
     };
@@ -427,17 +441,35 @@ describe('void/import-cloudflare-types', () => {
         // The folder of a route can have a name like a file.
         'src/routes/feed.ts/index.ts': 'export const a = 1;\n',
       },
+      // Another branch of the repository, which isn't part of the app.
+      worktree: {
+        '.claude/worktrees/other/.git': 'gitdir: ../../../.git/worktrees/other\n',
+        '.claude/worktrees/other/src/env.d.ts': ownType,
+      },
     };
-    const files: Record<string, string> = { 'workspace/package.json': dependent };
+    // A home folder can be a repository, with apps that have nothing to do with each other.
+    const files: Record<string, string> = {
+      'home/.git/HEAD': '',
+      'home/other/env.d.ts': ownType,
+      'home/app/package.json': '{"type":"module"}',
+      'home/app/src/index.ts': useBucket,
+    };
     for (const [name, app] of Object.entries({ ...quiet, ...reported })) {
-      const all = { 'package.json': '{"type":"module"}', 'src/index.ts': useBucket, ...app };
+      const all = {
+        '.git/HEAD': '',
+        'package.json': '{"type":"module"}',
+        'src/index.ts': useBucket,
+        ...app,
+      };
       for (const [file, source] of Object.entries(all)) {
         files[`${name}/${file}`] = source;
       }
     }
     const { reports } = await lint('packages', rules, files);
     expect(reports).toEqual([
+      "home/app/src/index.ts: Import R2Bucket from 'void/cloudflare'.",
       "use-in-declarations/src/index.ts: Import R2Bucket from 'void/cloudflare'.",
+      "worktree/src/index.ts: Import R2Bucket from 'void/cloudflare'.",
     ]);
   });
 

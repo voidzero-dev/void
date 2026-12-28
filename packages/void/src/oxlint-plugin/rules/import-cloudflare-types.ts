@@ -1,10 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'pathslash';
 import type { Context, ESTree, Rule, SourceCode } from 'vite-plus/lint/plugins';
-import { addTypeImport } from './add-type-import.ts';
+import { addTypeImport, TYPES_SOURCE } from './add-type-import.ts';
 import { findDeclaredTypes, findPackageRoot, readOtherParts } from './app-files.ts';
 
-const SOURCE = 'void/cloudflare';
 /** With one of these, TypeScript may not report the missing type, or expect the error. */
 const CHECK_COMMENT = /@(?:ts|vue)-(?:expect-error|ignore|nocheck)/;
 
@@ -93,14 +92,14 @@ export const importCloudflareTypesRule: Rule = {
           const also = others.length > 0 ? `, and the same for ${others.join(', ')}` : '';
           context.report({
             node,
-            message: `Write import('${SOURCE}').${first}${also}. An import statement would make this file's own types local.`,
+            message: `Write import('${TYPES_SOURCE}').${first}${also}. An import statement would make this file's own types local.`,
           });
           return;
         }
         context.report({
           node,
-          message: `Import ${names.join(', ')} from '${SOURCE}'.`,
-          fix: isCommonJs(filename, root) ? undefined : addTypeImport(sourceCode, SOURCE, names),
+          message: `Import ${names.join(', ')} from '${TYPES_SOURCE}'.`,
+          fix: isCommonJs(filename, root) ? undefined : addTypeImport(sourceCode, names),
         });
       },
     };

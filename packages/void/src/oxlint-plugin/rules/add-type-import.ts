@@ -1,5 +1,7 @@
 import type { ESTree, Fix, Fixer, SourceCode } from 'vite-plus/lint/plugins';
 
+export const TYPES_SOURCE = 'void/cloudflare';
+
 type ImportPosition = { offset: number; before: string; after: string };
 
 /** Comments that have to come before all code, or that apply to more than the next line. */
@@ -43,12 +45,8 @@ function lineAbove(sourceCode: SourceCode, node: ESTree.Node, newline: string): 
   };
 }
 
-/** Import `names` from `source`, in an existing import if there is one. */
-export function addTypeImport(
-  sourceCode: SourceCode,
-  source: string,
-  names: Array<string>,
-): (fixer: Fixer) => Fix {
+/** Import Cloudflare's types `names`, in an existing import if there is one. */
+export function addTypeImport(sourceCode: SourceCode, names: Array<string>): (fixer: Fixer) => Fix {
   const { text, ast } = sourceCode;
   const imports = ast.body.filter(
     (node) => node.type === 'ImportDeclaration' || node.type === 'TSImportEqualsDeclaration',
@@ -56,7 +54,7 @@ export function addTypeImport(
   const declarations = imports.filter((node) => node.type === 'ImportDeclaration');
   const existing = declarations.find(
     (node) =>
-      node.source.value === source &&
+      node.source.value === TYPES_SOURCE &&
       node.specifiers.some((specifier) => specifier.type === 'ImportSpecifier'),
   );
   const last = existing?.specifiers.at(-1);
@@ -66,7 +64,7 @@ export function addTypeImport(
     return (fixer) => fixer.insertTextAfter(last, added);
   }
   const quote = declarations[0]?.source.raw?.startsWith('"') ? '"' : "'";
-  const statement = `import type { ${names.join(', ')} } from ${quote}${source}${quote};`;
+  const statement = `import type { ${names.join(', ')} } from ${quote}${TYPES_SOURCE}${quote};`;
   const newline = text.includes('\r\n') ? '\r\n' : '\n';
   // 'use client' has to stay the first statement.
   const directives = ast.body.filter((node) => 'directive' in node && node.directive);

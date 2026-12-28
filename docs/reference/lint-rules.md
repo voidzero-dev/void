@@ -26,7 +26,7 @@ Run `vp lint` to see the problems, and `vp lint --fix` to fix them. If your app 
 
 ## `void/import-cloudflare-types` {#import-cloudflare-types}
 
-Reports a Cloudflare type that is used without an import. `vp lint --fix` adds the import.
+Reports a Cloudflare type that is used without an import. `vp lint --fix` adds the import, except in scripts and CommonJS packages.
 
 ```ts
 // Wrong: Cannot find name 'KVNamespace'.
@@ -45,7 +45,9 @@ The rule only knows types whose name clearly belongs to Cloudflare:
 - Names that start with `AnalyticsEngine`, `D1`, `DurableObject`, `Hyperdrive`, `IncomingRequestCf`, `KVNamespace`, `R2`, `Vectorize` or `WorkerLoader`
 - `CfProperties` and `ForwardableEmailMessage`
 
-It doesn't report other names, such as `ExecutionContext`, `HTMLRewriter` or `Queue`, because your app or a library could have its own type with that name. Your type check reports those if the import is missing.
+It doesn't report `D1Database`, `D1PreparedStatement`, `D1Response` and `D1Result`. Void keeps these four types global, so they work without an import.
+
+It also doesn't report other names, such as `ExecutionContext`, `HTMLRewriter` or `Queue`, because your app or a library could have its own type with that name. Your type check reports those if the import is missing.
 
 A file without imports and exports is a script, and its types are global. An import would make them local, so the rule doesn't fix these files. Write the import inside the type instead:
 
@@ -55,7 +57,7 @@ interface AppBindings {
 }
 ```
 
-The rule also reports the type without fixing it in a `.cts` file, and in a `.ts` or `.tsx` file if `package.json` doesn't have `"type": "module"`. With `"module": "Node16"`, TypeScript only accepts the import there with an attribute:
+The rule also reports the type without fixing it in a `.cts` file, and in a `.ts` or `.tsx` file if `package.json` doesn't have `"type": "module"`. Add the import yourself. With `"moduleResolution": "Bundler"`, write the same import as above. With `"module": "Node16"`, TypeScript only accepts it there with an attribute:
 
 ```ts
 import type { KVNamespace } from 'void/cloudflare' with { 'resolution-mode': 'import' };
@@ -63,9 +65,9 @@ import type { KVNamespace } from 'void/cloudflare' with { 'resolution-mode': 'im
 
 The rule reports nothing in these cases:
 
-- A TypeScript, Vue, Svelte or Astro file of the same package declares a type with that name. The output of `wrangler types` does. The package is the folder with the nearest `package.json`.
-- The package mentions `@cloudflare/workers-types` in a `tsconfig.json` or a TypeScript file, or a `package.json` up to the root of the repository lists it. Cloudflare's types can then be global.
+- A TypeScript, Vue, Svelte or Astro file of your repository declares a type with that name. The output of `wrangler types` does.
+- A `package.json`, `tsconfig.json` or TypeScript file of your repository mentions `@cloudflare/workers-types` or `worker-configuration`, the file that `wrangler types` writes. Cloudflare's types can then be global. In a monorepo, one package that mentions it turns the rule off in all packages.
 - The file has a comment such as `@ts-expect-error`, `@ts-ignore` or `@ts-nocheck`. An import could fix the error that the comment expects.
 - Another part of a Vue or Svelte component mentions the type. The rule checks one script block at a time.
 
-A dependency or a shared `tsconfig.json` can also make Cloudflare's types global. The rule doesn't see that, and reports a type that your type check accepts. The import from `void/cloudflare` gives you the same type. If your own global type has one of these names and comes from another package or a JavaScript file, turn the rule off or rename the type. The import would replace it.
+The rule reads your repository from the highest folder with a `package.json`. It doesn't look in `node_modules`, Git submodules or JavaScript files. If an installed package makes Cloudflare's types global, the rule reports a type that your type check accepts. The import from `void/cloudflare` gives you the same type. If one of these places declares a different global type with one of the names above, turn the rule off or rename the type. The import would replace it.
