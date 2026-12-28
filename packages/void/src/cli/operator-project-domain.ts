@@ -16,8 +16,10 @@ type ProjectDomainPlan = {
   active: boolean;
   state: ProjectDomainState;
 };
+/** In the order in which they run. */
+const SETUP_STEPS = ['access', 'dns', 'https', 'done'] as const;
 type ProjectDomainStatus = {
-  setup: { step: 'access' | 'dns' | 'https' | 'done'; oldSubdomainsServed: boolean };
+  setup: { step: (typeof SETUP_STEPS)[number]; oldSubdomainsServed: boolean };
   oldSubdomains: string | null;
   subdomains: boolean;
   state: ProjectDomainState;
@@ -56,7 +58,7 @@ function requestError(error: unknown, json: boolean): Error {
   }
   if (error.code === 'preview_changed') {
     return new OperatorClientError(
-      `${error.message} To do that, run the same command again.`,
+      `${error.message} Run the same command again to review the current changes.`,
       error.code,
       error.status,
     );
@@ -153,6 +155,8 @@ async function confirmChange(
   return false;
 }
 
+const SETUP_RESTARTED = 'The setup started again while this command ran.';
+
 const step = (message: string) => log.message(message, { symbol: pc.green('✔') });
 
 /** Run the HTTPS check. `waiting` is the reason if it hasn't passed yet. */
@@ -173,8 +177,7 @@ async function finishOverHttps(
     const checked = await continueSetup({ responses });
     return {
       status: checked,
-      waiting:
-        checked.setup.step === 'done' ? null : 'The setup started again while this command ran.',
+      waiting: checked.setup.step === 'done' ? null : SETUP_RESTARTED,
     };
   } catch (error) {
     if (error instanceof OperatorClientError && error.code === 'https_check_failed') {
@@ -246,7 +249,8 @@ async function addProjectDomain(client: OperatorClient, args: OperatorArgs): Pro
   };
   const runStep = async (name: 'access' | 'dns', label: string) => {
     const next = await continueSetup();
-    if (next.setup.step === name) {
+    // Another administrator can start the setup again at any time, which goes back to its first step.
+    if (SETUP_STEPS.indexOf(next.setup.step) <= SETUP_STEPS.indexOf(name)) {
       throw new OperatorClientError(
         `This step didn't complete: ${label}. Run the same command again.`,
       );
@@ -263,6 +267,10 @@ async function addProjectDomain(client: OperatorClient, args: OperatorArgs): Pro
   const { status, waiting } = needsCheck
     ? await finishOverHttps(hostname, prepared, continueSetup)
     : { status: prepared, waiting: null };
+  const active = status.setup.step === 'done';
+  if (!active && status.setup.step !== 'https') {
+    throw new OperatorClientError(`${SETUP_RESTARTED} Run the same command again.`);
+  }
   if (args.json) {
     // What applies now. A deployment can have changed it since the plan.
     const { oldSubdomains, subdomains, state } = status;
@@ -273,7 +281,7 @@ async function addProjectDomain(client: OperatorClient, args: OperatorArgs): Pro
           ...result,
           preparation: appPreparation(result),
           dryRun: false,
-          active: !waiting,
+          active,
           waiting,
         },
         null,

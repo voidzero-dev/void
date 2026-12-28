@@ -144,11 +144,13 @@ const plain = (written: string) =>
     .replaceAll(/[│┌└├╭╮╰╯─]/g, ' ')
     .replaceAll(/\s+/g, ' ');
 
-function setupSteps(...steps: Array<'dns' | 'https' | 'done'>) {
+type SetupStep = 'access' | 'dns' | 'https' | 'done';
+
+function setupSteps(...steps: Array<SetupStep>) {
   return () => Response.json({ domain: domainStatus(steps.shift()!) });
 }
 
-function domainStatus(step: 'dns' | 'https' | 'done', subdomains = false) {
+function domainStatus(step: SetupStep, subdomains = false) {
   return {
     hostname: DOMAIN,
     setup: { step, error: null, oldSubdomainsServed: true },
@@ -248,27 +250,37 @@ describe('void platform domain add', () => {
     });
   });
 
-  it("doesn't report success if the setup started again during the HTTPS check", async () => {
-    const plan = { ...PLAN, subdomains: true };
-    servePlatform({
-      '/projects/previews/domain': planned(plan),
-      [`/project-domains/${DOMAIN}/continue`]: setupSteps(
-        ...(['dns', 'https', 'dns', 'dns', 'https', 'dns'] as const),
-      ),
-    });
+  // Another administrator assigns the domain again, which goes back to the first step.
+  it.each<[during: string, steps: Array<SetupStep>, error: string]>([
+    [
+      'the DNS step',
+      ['dns', 'access'],
+      "This step didn't complete: DNS records and Workers routes. Run the same command again.",
+    ],
+    [
+      'the HTTPS check',
+      ['dns', 'https', 'access'],
+      'The setup started again while this command ran. Run the same command again.',
+    ],
+    [
+      'the HTTPS check, and is at the DNS step',
+      ['dns', 'https', 'dns'],
+      'The setup started again while this command ran. Run the same command again.',
+    ],
+  ])('fails if the setup started again during %s', async (_name, steps, error) => {
+    for (const flags of [[], ['--json']]) {
+      output = '';
+      servePlatform({
+        '/projects/previews/domain': planned({ ...PLAN, subdomains: true }),
+        [`/project-domains/${DOMAIN}/continue`]: setupSteps(...steps),
+      });
 
-    await run('add', DOMAIN, '--project', 'previews', '--yes');
-    expect(printed()).toContain(
-      'The setup started again while this command ran. The old subdomains keep working until then. Run the same command again to finish.',
-    );
-    expect(printed()).not.toContain('HTTPS check');
+      await expect(run('add', DOMAIN, '--project', 'previews', '--yes', ...flags)).rejects.toThrow(
+        error,
+      );
 
-    output = '';
-    await run('add', DOMAIN, '--project', 'previews', '--yes', '--json');
-    expect(JSON.parse(output)).toMatchObject({
-      active: false,
-      waiting: 'The setup started again while this command ran.',
-    });
+      expect(printed()).not.toMatch(/already active|"active"|are redirected\. *$|HTTPS check/);
+    }
   });
 
   it('runs one step after the other, then hands on what the domain says over HTTPS', async () => {
@@ -408,13 +420,13 @@ describe('void platform domain add', () => {
         dryRun
           ? Response.json(PLAN)
           : Response.json(
-              { error: 'preview_changed', message: 'It changed. Review it again.' },
+              { error: 'preview_changed', message: 'The project changed. Nothing was assigned.' },
               { status: 409 },
             ),
     });
 
     await expect(run('add', DOMAIN, '--project', 'previews', '--yes')).rejects.toThrow(
-      'It changed. Review it again. To do that, run the same command again.',
+      'The project changed. Nothing was assigned. Run the same command again to review the current changes.',
     );
     expect(requests).toHaveLength(2);
   });
