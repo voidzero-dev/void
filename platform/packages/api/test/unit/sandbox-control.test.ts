@@ -175,7 +175,21 @@ describe('private SandboxControl authority', () => {
       JSON.stringify(['project', 'deployment', 'instance']),
       'run',
       0,
+      undefined,
     );
+    const boot = { startedAt: 1, snapshot: 'snap-1' };
+    await control.started({ ...run, reused: true, boot });
+    expect(counter.started).toHaveBeenLastCalledWith(expect.any(String), 'run', 0, boot);
+    // Null for a start from an image.
+    for (const started of [boot, { ...boot, snapshot: null }]) {
+      expect(await control.heartbeat({ ...run, boot: started })).toEqual({ ok: true });
+      expect(counter.heartbeat).toHaveBeenLastCalledWith(
+        expect.any(String),
+        'run',
+        expect.any(Number),
+        started,
+      );
+    }
     // The identity still comes only from the private binding.
     const anonymous = setup({});
     expect(await anonymous.control.started({ ...run, reused: true })).toEqual({
@@ -350,6 +364,8 @@ describe('private SandboxControl authority', () => {
       JSON.stringify(['project', 'deployment', 'instance']),
       'run',
       1,
+      // An older controller does not say what its container runs from, so the counter keeps what it has.
+      undefined,
     );
     row.owner.suspended_reason = 'admin';
     expect(await control.heartbeat(run)).toEqual({
@@ -401,7 +417,8 @@ describe('private SandboxControl authority', () => {
 
   it("reserves a snapshot only with run authority, within the plan's snapshot count", async () => {
     const { control } = setup();
-    expect(await control.reserveSnapshot({ image: 'image' })).toEqual({
+    const origin = { parent: 'snap-1', diskMb: 4000 };
+    expect(await control.reserveSnapshot({ image: 'image', ...origin })).toEqual({
       ok: true,
       reservation: 'r',
     });
@@ -411,7 +428,19 @@ describe('private SandboxControl authority', () => {
       'image',
       10,
       undefined,
+      origin,
     );
+    // An older controller doesn't say its disk. The app can have asked for another size.
+    await control.reserveSnapshot({ image: 'image' });
+    expect(mocks.reserveSnapshot).toHaveBeenLastCalledWith(
+      expect.anything(),
+      identity,
+      'image',
+      10,
+      undefined,
+      { parent: undefined, diskMb: undefined },
+    );
+    mocks.reserveSnapshot.mockClear();
     const row = authority();
     row.owner.suspended_reason = 'abuse';
     mocks.authority.mockResolvedValue([row]);
@@ -419,7 +448,7 @@ describe('private SandboxControl authority', () => {
       ok: false,
       reason: 'unavailable',
     });
-    expect(mocks.reserveSnapshot).toHaveBeenCalledOnce();
+    expect(mocks.reserveSnapshot).not.toHaveBeenCalled();
   });
 
   it('manages snapshots only for a controller', async () => {
