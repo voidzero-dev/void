@@ -413,7 +413,7 @@ describe('edge cache keying under fallback rewrites', () => {
   // fallback branch builds its own edge cache key. That key must use the path
   // the client requested, not the rewritten target — otherwise future requests
   // to the original path miss the cache entry.
-  it('caches the file that a fallback rule names by its hash', async () => {
+  it('keys fallback-rewrite edge cache on the original (pre-rewrite) pathname', async () => {
     const { env } = createStaticEnv({
       routing: {
         staticDeploymentId: 'dep_1',
@@ -433,9 +433,9 @@ describe('edge cache keying under fallback rewrites', () => {
     // Flush background cache.put
     await waitForBackgroundTasks(ctx);
 
-    expect([...edgeCacheStore.keys()]).toEqual([
-      'https://test.void.app/__void/file/proj_1/h_proxied',
-    ]);
+    // Cache must be keyed under the ORIGINAL path, not the rewrite target.
+    expect(edgeCacheStore.has('https://test.void.app/proxy/foo?_v=dep_1')).toBe(true);
+    expect(edgeCacheStore.has('https://test.void.app/proxied.html?_v=dep_1')).toBe(false);
   });
 });
 

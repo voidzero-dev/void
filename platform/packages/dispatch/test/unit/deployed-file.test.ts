@@ -378,6 +378,28 @@ describe('a deployment that stores what its files are sent with', () => {
     expect(worker).not.toHaveBeenCalled();
   });
 
+  it('looks for a replaced script again when it moved to another object in storage', async () => {
+    const { get, id, store } = createApp();
+    const script = 'export const old = 1;';
+    const recent = `recent-deployments/${PROJECT}.json`;
+    const first = deploy(store, { '/assets/old-9z.js': script, '/robots.txt': 'first' });
+    store.r2.set(recent, JSON.stringify({ deployments: [id, first] }));
+    // Keeps where the file is, without its bytes.
+    expect((await get('/assets/old-9z.js', { headers: { 'If-None-Match': '*' } })).status).toBe(
+      304,
+    );
+    expect((await get('/assets/old-9z.js', { method: 'HEAD' })).status).toBe(200);
+    for (const key of store.r2.keys()) {
+      if (store.r2.get(key)?.includes(script)) {
+        store.r2.delete(key);
+      }
+    }
+    const second = deploy(store, { '/assets/old-9z.js': script, '/robots.txt': 'second' });
+    store.r2.set(recent, JSON.stringify({ deployments: [id, second] }));
+    const response = await get('/assets/old-9z.js');
+    expect([response.status, await response.text()]).toEqual([200, script]);
+  });
+
   it('answers for a missing script within a second when storage hangs', async () => {
     const { env, get } = createApp();
     env.STATIC_ASSETS_R2.get = (async () =>
@@ -505,6 +527,11 @@ describe('a deployment that stores what its files are sent with', () => {
   describe('on a static site', () => {
     const site = (
       fallbackRules: Array<{ source: string; destination: string; status: number }>,
+      assetConfig: Record<string, string> = { not_found_handling: '404-page' },
+      headerRules = [{ pattern: '/fresh.txt', headers: [['Cache-Control', 'no-store']] }] as Array<{
+        pattern: string;
+        headers: Array<Array<string>>;
+      }>,
     ) => {
       const { store, env, get } = createApp({ fallbackRules });
       const id = deploy(
@@ -517,7 +544,7 @@ describe('a deployment that stores what its files are sent with', () => {
           '/fresh.txt': 'fresh',
           '/.vite/manifest.json': '{}',
         },
-        [{ pattern: '/fresh.txt', headers: [['Cache-Control', 'no-store']] }],
+        headerRules as Parameters<typeof deploy>[2],
       );
       const read = env.ROUTING.get.bind(env.ROUTING) as (key: string) => Promise<string | null>;
       env.ROUTING.get = (async (key: string) => {
@@ -531,7 +558,8 @@ describe('a deployment that stores what its files are sent with', () => {
               version: id,
               filesFirst: true,
               hashedAssetsPrefix: 'assets',
-              assetConfig: { not_found_handling: '404-page' },
+              assetConfig,
+              headerRules,
               fallbackRules,
             });
       }) as unknown as typeof env.ROUTING.get;
@@ -555,6 +583,31 @@ describe('a deployment that stores what its files are sent with', () => {
       expect((await get('/old/docs/index.html')).headers.get('Location')).toBe('/docs/');
       expect((await get('/old/a%20b.txt')).status).toBe(200);
       expect((await get('/old/fresh.txt')).headers.get('Cache-Control')).toBe('no-store');
+    });
+
+    it('gives a missing path the page of an SPA without the header rules of the page', async () => {
+      const rules = [
+        {
+          pattern: '/',
+          headers: [
+            ['Link', '</hero.png>; rel=preload'],
+            ['X-Rule', 'home'],
+          ],
+        },
+        { pattern: '/projects', headers: [['X-Rule', 'projects']] },
+      ];
+      const get = site([], { not_found_handling: 'single-page-application' }, rules);
+      const headers = async (path: string) => {
+        const response = await get(path);
+        expect([response.status, await response.text()]).toEqual([200, SITE['/index.html']]);
+        return ['Link', 'X-Rule', 'Content-Type', 'Content-Length'].map((name) =>
+          response.headers.get(name),
+        );
+      };
+      const html = ['text/html; charset=utf-8', '13'];
+      expect(await headers('/')).toEqual(['</hero.png>; rel=preload', 'home', ...html]);
+      expect(await headers('/projects')).toEqual([null, 'projects', ...html]);
+      expect(await headers('/settings')).toEqual([null, null, ...html]);
     });
 
     it("keeps the build's own manifest to itself", async () => {
@@ -651,18 +704,6 @@ describe('a deployment that stores what its files are sent with', () => {
       const missing = await get('/docs/none.js', asked('script'));
       expect([missing.status, await missing.text()]).toEqual([404, 'missing']);
       expect((await get('/assets/none.js')).status).toBe(404);
-    });
-
-    it('gives a missing build file of a static site its header rules, and never the shell', async () => {
-      const get = staticSite({
-        assetConfig: { not_found_handling: 'single-page-application' },
-        headerRules: [rule('/assets/*', 'X-Rule', 'assets')],
-      });
-      for (const path of ['/assets/none.js', '/assets/']) {
-        const missing = await get(path);
-        expect([missing.status, missing.headers.get('X-Rule')], path).toEqual([404, 'assets']);
-        expect(missing.headers.get('Cache-Control')).toBe('no-store');
-      }
     });
 
     it('sends the shell of an SPA to every request, before a fallback rule', async () => {

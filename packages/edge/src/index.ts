@@ -89,6 +89,7 @@ export {
   sendsNamedFile,
   mergeQueryIntoLocation,
   type RedirectRule,
+  type RewriteResult,
   type RoutingRuleResult,
 } from './routing-rules.ts';
 export {

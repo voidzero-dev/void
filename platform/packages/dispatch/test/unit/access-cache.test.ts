@@ -112,19 +112,7 @@ function createHarness(mode: 'hashed' | 'isr') {
   return { edgeEntries, edgeCache, isrEntries, isrCache, origin, routing, request, url };
 }
 
-it("never shares an app's answer below the assets folder", async () => {
-  const { edgeEntries, origin, request, routing } = createHarness('hashed');
-  expect(await (await request()).text()).toBe('profile: anonymous');
-  routing.zeroTrust = protection;
-  const verifier = new ProjectAccessVerifier(async () => Response.json({ keys: [jwk] }));
-  vi.spyOn(projectAccessVerifier, 'verify').mockImplementation(verifier.verify.bind(verifier));
-  expect(await (await request('alice')).text()).toBe('profile: alice');
-  expect(await (await request('bob')).text()).toBe('profile: bob');
-  expect(origin).toHaveBeenCalledTimes(3);
-  expect(edgeEntries.size).toBe(0);
-});
-
-describe.each(['isr'] as const)('Access assertion isolation for %s responses', (mode) => {
+describe.each(['hashed', 'isr'] as const)('Access assertion isolation for %s responses', (mode) => {
   it.each(['empty', 'populated'] as const)(
     'bypasses all shared cache reads and writes with %s caches',
     async (cacheState) => {
@@ -178,8 +166,11 @@ describe.each(['isr'] as const)('Access assertion isolation for %s responses', (
   });
 
   it('replaces edge responses admitted before Access assertions bypassed caching', async () => {
-    const { edgeEntries, origin, request, url } = createHarness(mode);
-    const key = isrEdgeCacheKey(new Request(url), '/profile', 'deployment').url;
+    const { edgeEntries, origin, request, routing, url } = createHarness(mode);
+    const key =
+      mode === 'hashed'
+        ? `${url}?_p=${routing.projectId}`
+        : isrEdgeCacheKey(new Request(url), '/profile', 'deployment').url;
     edgeEntries.set(
       key,
       new Response('profile: alice', {

@@ -1,5 +1,5 @@
 /**
- * Answers a request with a deployed file, before the page cache and the app's Worker. The
+ * Answers a request to a deployment with `filesFirst` with a deployed file, before the page cache and the app's Worker. The
  * deployment's index says whether the path is a file and what it is sent with, so nothing here goes
  * by the URL's shape, the visitor's credentials or the app's answer.
  *
@@ -7,16 +7,14 @@
  */
 import { readJson, readText, within } from '@void/deploy-core/async';
 import {
-  answeredPath,
   decodeFilePath,
   FINGERPRINTED_CACHE_CONTROL,
   isClientManifest,
   isInFolder,
   PUBLIC_FILE_CACHE_CONTROL,
   replaceCachePolicy,
+  replaceNotFound,
   requestsMissingPage,
-  resolveStaticPath,
-  safeDecodePathname,
   sendsNamedFile,
 } from '@void/edge';
 import {
@@ -25,9 +23,13 @@ import {
 } from '@voidcloud/api/routing-records';
 import type { RoutingEntry } from '@voidcloud/api/routing-records';
 import { openDeploymentAssetIndex, StaticAssetReadError } from './asset-index.ts';
-import type { DeployedFileMatch, DeploymentAsset, DeploymentAssetIndex } from './asset-index.ts';
+import type {
+  DeployedFileMatch,
+  DeployedFileOfPath,
+  DeploymentAsset,
+  DeploymentAssetIndex,
+} from './asset-index.ts';
 import type { Env } from './env.ts';
-import { createErrorResponse } from './error-page.ts';
 import { applyDeploymentHeaders } from './headers.ts';
 import { applicationEdgeCache } from './project-hostname.ts';
 import { applyRoutingRules } from './routing-rules.ts';
@@ -48,11 +50,11 @@ const APP_INDEX_TIMEOUT_MS = 2000;
 const APP_INDEX_RETRY_MS = 5000;
 /**
  * For each read of a recent deployment, not for all of them: a search at a location with nothing cached
- * needs four or more in a row, and a file that exists must not become a 404 because they add up.
+ * needs five or more in a row, and a file that exists must not become a 404 because they add up.
  */
 const RECENT_READ_TIMEOUT_MS = 1000;
-/** A search ends after so many deployments that can't be read. Then it's storage, and not one of them. */
-const MAX_UNREADABLE_RECENT = 2;
+/** A search ends after so many timeouts in a row. Then it's storage that hangs, and not one read. */
+const MAX_RECENT_TIMEOUTS = 2;
 const BUILD_MANIFEST = '/.vite/manifest.json';
 /** Headers about the bytes, which no rule of an app can know. */
 const BYTE_HEADERS = [
@@ -108,6 +110,8 @@ type DeployedFile = Readonly<{
   path: string;
   asset: DeploymentAsset;
   deploymentId: string;
+  /** Where the asset layer in front of the app has it. Absent for another deployment's file. */
+  url?: string;
   /** Only another deployment has it: a recent one, or one that is switching over. */
   from?: 'recent' | 'pending';
 }>;
@@ -148,13 +152,6 @@ export type DeployedFileAnswer = Readonly<{
 export async function answerWithFile(options: DeployedFileRequest): Promise<DeployedFileAnswer> {
   const { request, routing } = options;
   const deploymentId = routedDeploymentId(routing);
-  if (deploymentId && !hasApp(routing) && !routing.filesFirst) {
-    return (
-      (await readRoutedIndex(options, deploymentId, (index) =>
-        answerInEarlierOrder(options, index, deploymentId),
-      )) ?? {}
-    );
-  }
   const found = deploymentId && (await findFile(options, deploymentId));
   if (!found) {
     return {};
@@ -240,7 +237,7 @@ async function findFile(
  * The file for a path that a rule names. `/about.html` answers at `/about`, but a rule that names it
  * gets the file, so the visitor's URL stays.
  */
-export async function findNamedFile(
+async function findNamedFile(
   index: DeploymentAssetIndex,
   pathname: string,
   htmlHandling: AssetConfig['html_handling'],
@@ -249,7 +246,7 @@ export async function findNamedFile(
   if (match && 'redirect' in match) {
     const path = decodeFilePath(pathname);
     const asset = await index.file(path);
-    return asset ? { path, asset } : match;
+    return asset ? { path, asset, url: match.redirect } : match;
   }
   return match;
 }
@@ -281,20 +278,6 @@ export async function isDeployedFile(options: DeployedFileRequest): Promise<bool
       async (index) => (await index.find(pathname, routing.assetConfig?.html_handling)) !== null,
     ));
   return isFile === true || isFile === false ? isFile : undefined;
-}
-
-/** Sends a build file from another recent deployment. Null when none has it. */
-async function sendRecentFile(options: DeployedFileRequest): Promise<Response | null> {
-  const recent = await options.budget.exclude(() => findRecentFile(options));
-  try {
-    return recent && (await sendFile(options, recent));
-  } catch (error) {
-    // Storage keeps the files of old deployments only for a while.
-    if (error instanceof MissingFileBytes) {
-      return null;
-    }
-    throw error;
-  }
 }
 
 /** An answer for a missing path with its header rules. */
@@ -348,120 +331,24 @@ async function answerMissing(
   if (!page) {
     return { response: withRules(notFound()) };
   }
-  // What the browser has or wants of this URL says nothing about the page's file.
+  // What the browser has or wants of this URL says nothing about the page's file, and the page's own
+  // header rules say nothing about this URL.
   const asked = new Request(request.url, { method: request.method });
-  const file = await sendFile(
-    { ...options, request: asked, isRewritten: true },
-    { ...page, deploymentId },
-  );
-  const { body, headers } = file;
+  const file = await sendFile({ ...options, request: asked }, { ...page, deploymentId });
   const status = notFoundHandling === 'single-page-application' ? 200 : 404;
-  // Its own validators would let a browser keep the page for this URL.
-  headers.delete('ETag');
-  return { response: withRules(new Response(body, { status, headers })), sendsFile: true };
-}
-
-/** What `resolveStaticPath()` finds in an index, which can only be read a few names at a time. */
-async function resolveInIndex(
-  index: DeploymentAssetIndex,
-  pathname: string,
-  config: AssetConfig,
-): Promise<{ path: string; redirect?: string; notFound?: boolean } | null> {
-  const hashes = new Map<string, string | undefined>();
-  for (;;) {
-    const unread = new Set<string>();
-    const view = new Proxy<Record<string, string>>(
-      {},
-      {
-        get: (_target, name) => {
-          const path = String(name);
-          if (!hashes.has(path)) {
-            unread.add(path);
-          }
-          return hashes.get(path);
-        },
-      },
-    );
-    const resolved = resolveStaticPath(pathname, view, config);
-    if (unread.size === 0) {
-      return resolved;
-    }
-    await Promise.all(
-      [...unread].map(async (path) => hashes.set(path, (await index.file(path))?.hash)),
-    );
-  }
-}
-
-/**
- * Answers for a static deployment without `filesFirst` as it was answered when it was made. Every
- * path without a file gets the shell or `404.html`, whatever asks for it, and a fallback rule comes
- * before `404.html` but after the shell.
- */
-async function answerInEarlierOrder(
-  options: DeployedFileRequest,
-  index: DeploymentAssetIndex,
-  deploymentId: string,
-): Promise<DeployedFileAnswer> {
-  const { request, routing } = options;
-  const config = routing.assetConfig ?? {};
-  let { pathname } = options;
-  let found: Awaited<ReturnType<typeof resolveInIndex>>;
-  const isInBuildFolder =
-    isBuildPath(routing, pathname) || pathname === `/${routing.hashedAssetsPrefix}/`;
-  if (isInBuildFolder && !/\.html?$/i.test(pathname)) {
-    const path = safeDecodePathname(pathname);
-    const asset = await index.file(path);
-    const response = asset
-      ? await sendFile(options, { path, asset, deploymentId })
-      : // The index is read again for a page, and has its own time limit.
-        await index.budget.exclude(() => sendRecentFile(options));
-    if (response) {
-      return { response, sendsFile: true };
-    }
-    // A page in the folder, but not the shell or `404.html` for a missing script.
-    found = await resolveInIndex(index, pathname, { ...config, not_found_handling: 'none' });
-    if (!found) {
-      const missing = createErrorResponse(request, 404, 'Not Found');
-      return { response: missingWithRules(missing, pathname, routing) };
-    }
-  } else {
-    found = await resolveInIndex(index, pathname, config);
-  }
-  if (!found || found.notFound) {
-    const rule = applyRoutingRules(pathname, routing.fallbackRules, new URL(request.url).hostname);
-    if (rule?.type === 'rewrite') {
-      ({ pathname } = rule);
-      found = await resolveInIndex(index, pathname, config);
-    }
-  }
-  if (found?.redirect !== undefined) {
-    return { response: new Response(null, { status: 308, headers: { Location: found.redirect } }) };
-  }
-  const asset = found && (await index.file(found.path));
-  if (!found || !asset) {
-    return { response: createErrorResponse(request, 404, 'Not Found') };
-  }
-  const { path, notFound: isMissing } = found;
-  const file = { path, asset, deploymentId };
-  if (!isMissing) {
-    return { response: await sendFile({ ...options, pathname }, file), sendsFile: true };
-  }
-  // What the browser has or wants of this URL says nothing about the page's file.
-  const asked = new Request(request.url, { method: request.method });
-  const { body, headers } = await sendFile({ ...options, pathname, request: asked }, file);
-  replaceCachePolicy(headers, 'no-store');
-  headers.delete('ETag');
-  return { response: new Response(body, { status: 404, headers }), sendsFile: true };
+  const response = replaceNotFound(new Response(null), file, status);
+  response.headers.set('Content-Type', 'text/html; charset=utf-8');
+  return { response: withRules(response), sendsFile: true };
 }
 
 /** The shell of an SPA, or the `404.html` closest to the path. */
-export async function findMissingPathPage(
+async function findMissingPathPage(
   index: DeploymentAssetIndex,
   routing: RoutingEntry,
   pathname: string,
-): Promise<{ path: string; asset: DeploymentAsset } | null> {
-  const handling = routing.assetConfig?.not_found_handling;
-  const folders = decodeFilePath(pathname).split('/').slice(0, -1);
+): Promise<DeployedFileOfPath | null> {
+  const { html_handling: htmlHandling, not_found_handling: handling } = routing.assetConfig ?? {};
+  const folders = decodeFilePath(pathname).split('/').slice(0, -1).map(encodeURIComponent);
   const names =
     handling === 'single-page-application'
       ? ['/index.html']
@@ -470,52 +357,60 @@ export async function findMissingPathPage(
             (_, depth) => `${folders.slice(0, folders.length - depth).join('/')}/404.html`,
           )
         : [];
-  const assets = await Promise.all(names.map((name) => index.file(name)));
-  const found = assets.findIndex((asset) => asset !== undefined);
-  const asset = assets[found];
-  return asset ? { path: names[found], asset } : null;
+  const pages = await Promise.all(names.map((name) => findNamedFile(index, name, htmlHandling)));
+  return pages.find((page) => page !== null && 'asset' in page) ?? null;
 }
 
 /**
- * A build file that the routed deployment doesn't have, from another recent one.
+ * Sends a build file that the routed deployment doesn't have from another recent one, or null.
  *
  * A page and its files can resolve against different deployments: routing records are read from KV
  * with a 60 s cache, and a page that was open before a deploy keeps asking for its old files. A
  * fingerprinted name says what is in the file, so any recent deployment's is the one that was asked
- * for. Best effort: a failure is a miss.
+ * for.
+ *
+ * Best effort, with a time limit of its own: whatever fails while it looks for the file or reads it
+ * is a miss, so the caller's response stays what it would have been.
  */
-export async function findRecentFile(options: DeployedFileRequest): Promise<DeployedFile | null> {
-  const { ctx, env, request, routing, pathname } = options;
-  const budget = new StaticAssetBudget(options.timeoutMs, RECENT_READ_TIMEOUT_MS);
+export async function sendRecentFile(caller: DeployedFileRequest): Promise<Response | null> {
+  const { ctx, env, request, routing, pathname } = caller;
+  const options = {
+    ...caller,
+    budget: new StaticAssetBudget(caller.timeoutMs, RECENT_READ_TIMEOUT_MS),
+  };
   const path = encodeURIComponent(decodeFilePath(pathname));
   const key = new Request(new URL(`/__void/recent/${routing.projectId}/${path}`, request.url));
   try {
-    // The name of a file says what is in it, so what was found once stays right.
-    const known = options.usesSharedCache ? await readEdgeCache(key) : undefined;
-    if (known) {
-      return await known.json<DeployedFile>();
+    // A GET reads the bytes, so it finds out when they are gone from where they were last time.
+    const known =
+      options.usesSharedCache && request.method === 'GET' ? await readEdgeCache(key) : undefined;
+    const sent = known && (await sendFile(options, await known.json()).catch(() => null));
+    if (sent) {
+      return sent;
     }
     const raw = await within(
-      dispatchDeadline(budget.remaining(), 'static-asset'),
+      dispatchDeadline(options.budget.remaining(), 'static-asset'),
       async (signal) => {
         const list = await env.STATIC_ASSETS_R2.get(recentAssetDeploymentsKey(routing.projectId));
         return list && readText(list.body, { limit: RECENT_LIST_LIMIT, signal });
       },
     );
     const { deployments, pending } = readRecentAssetDeployments(raw);
-    let unreadable = 0;
+    let timeouts = 0;
     // One at a time: the first other deployment usually has the file.
     for (const deploymentId of pending ? [pending, ...deployments] : deployments) {
       if (deploymentId === routedDeploymentId(routing)) {
         continue;
       }
-      const file = await findFingerprintedFile(options, deploymentId, budget).catch(
-        () => undefined,
-      );
-      if (file === undefined && ++unreadable === MAX_UNREADABLE_RECENT) {
-        return null;
-      }
-      if (file) {
+      const from = deploymentId === pending ? 'pending' : 'recent';
+      try {
+        const found = await findFingerprintedFile(options, deploymentId);
+        const file: DeployedFile | null = found && { ...found, from };
+        const response = file && (await sendFile(options, file));
+        timeouts = 0;
+        if (!response) {
+          continue;
+        }
         console.log(
           JSON.stringify({
             event: 'recent-deployment-asset',
@@ -526,15 +421,16 @@ export async function findRecentFile(options: DeployedFileRequest): Promise<Depl
             ts: Date.now(),
           }),
         );
-        if (deploymentId === pending) {
-          return { ...file, from: 'pending' };
+        if (from === 'recent' && options.usesSharedCache) {
+          const headers = { 'Cache-Control': FINGERPRINTED_CACHE_CONTROL };
+          ctx.waitUntil(applicationEdgeCache.put(key, Response.json(file, { headers })));
         }
-        const recent: DeployedFile = { ...file, from: 'recent' };
-        const headers = { 'Cache-Control': FINGERPRINTED_CACHE_CONTROL };
-        if (options.usesSharedCache) {
-          ctx.waitUntil(applicationEdgeCache.put(key, Response.json(recent, { headers })));
+        return response;
+      } catch (error) {
+        // Like a deployment without the file.
+        if (error instanceof DispatchTimeoutError && ++timeouts === MAX_RECENT_TIMEOUTS) {
+          return null;
         }
-        return recent;
       }
     }
   } catch {
@@ -544,9 +440,8 @@ export async function findRecentFile(options: DeployedFileRequest): Promise<Depl
 }
 
 async function findFingerprintedFile(
-  { env, routing, pathname, read }: DeployedFileRequest,
+  { budget, env, routing, pathname, read }: DeployedFileRequest,
   deploymentId: string,
-  budget: StaticAssetBudget,
 ): Promise<DeployedFile | null> {
   const index = await openDeploymentAssetIndex(
     env,
@@ -620,10 +515,7 @@ function headersFromRules(
   return kept;
 }
 
-export async function sendFile(
-  options: DeployedFileRequest,
-  file: DeployedFile,
-): Promise<Response> {
+async function sendFile(options: DeployedFileRequest, file: DeployedFile): Promise<Response> {
   const { request } = options;
   const { asset, path } = file;
   const headers = fileHeaders(options, file);
@@ -673,14 +565,14 @@ async function readBytes(
   hash: string,
 ): Promise<Response> {
   const { ctx, request, routing } = options;
-  const { asset, path, deploymentId, from } = file;
+  const { asset, path, deploymentId } = file;
   const key = new Request(new URL(`/__void/file/${routing.projectId}/${hash}`, request.url));
   const cached = options.usesSharedCache ? await readEdgeCache(key) : undefined;
   if (cached) {
     return cached;
   }
   const bytes =
-    (from ? null : await readWhole(options, file)) ??
+    (await readWhole(options, file)) ??
     (await options.read(asset, path, deploymentId, options.budget.remaining()));
   if (!bytes) {
     throw new MissingFileBytes(path, asset);
@@ -722,13 +614,10 @@ function canBePlaceholder(response: Response, size: number | undefined): boolean
 
 /** The asset layer's copy of a file, unless it can be the placeholder that Cloudflare has for some. */
 async function readWhole(
-  { readFromAssetLayer, routing }: DeployedFileRequest,
-  { path, asset: { segment } }: DeployedFile,
+  { readFromAssetLayer }: DeployedFileRequest,
+  { url, asset: { segment } }: DeployedFile,
 ): Promise<Response | null> {
-  const response = await readFromAssetLayer(
-    answeredPath(path, routing.assetConfig?.html_handling),
-    null,
-  );
+  const response = url === undefined ? null : await readFromAssetLayer(url, null);
   if (response?.status === 200 && !canBePlaceholder(response, segment?.size)) {
     return response;
   }
@@ -738,13 +627,11 @@ async function readWhole(
 
 /** Part of a file, if the asset layer answers with one. Otherwise all of it, which is as valid. */
 async function readRange(options: DeployedFileRequest, file: DeployedFile): Promise<Response> {
-  const { readFromAssetLayer, request, routing } = options;
-  const part = file.from
-    ? null
-    : await readFromAssetLayer(
-        answeredPath(file.path, routing.assetConfig?.html_handling),
-        request.headers.get('Range'),
-      );
+  const { readFromAssetLayer, request } = options;
+  const part =
+    file.url === undefined
+      ? null
+      : await readFromAssetLayer(file.url, request.headers.get('Range'));
   if (part?.status === 206 || part?.status === 416) {
     return part;
   }
