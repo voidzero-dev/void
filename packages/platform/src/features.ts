@@ -49,8 +49,12 @@ export type PlatformTokenCheck = Readonly<{
    * `assertWorkerRoutesWritable` makes instead of a read.
    */
   read: `/${string}` | 'worker-routes';
-  /** Why the feature can't be turned on when the read returns an entry. */
-  refuseWhenFound?: string;
+  /**
+   * What else the read shows that keeps the feature off: that it returns an entry (`found`), or
+   * fails with this Cloudflare error code, which isn't about the permission. An install or upgrade
+   * only stops for `found`.
+   */
+  refuse?: Readonly<{ when: 'found' | number; message: string }>;
   /**
    * `feature` leaves the check out of installs and upgrades. Sandboxes are on after an install,
    * and an account without Containers can still install a platform.
@@ -203,6 +207,12 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
         permission: 'Zone → SSL and Certificates → Edit',
         scope: 'zone',
         read: '/custom_hostnames?per_page=1',
+        // "No quota has been allocated for this zone", with HTTP 403 like a missing permission.
+        refuse: {
+          when: 1404,
+          message:
+            "Cloudflare for SaaS isn't on for the platform's zone. Turn it on in the Cloudflare dashboard under SSL/TLS → Custom Hostnames, then try again.",
+        },
       },
       { permission: 'Zone → Workers Routes → Edit', scope: 'zone', read: 'worker-routes' },
     ],
@@ -389,8 +399,11 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
         read: '/ai-search/tokens?per_page=1',
         // Projects hold their namespace binding directly, and `create({ type: 'r2', source })` reads
         // any bucket in the account through the account's service token.
-        refuseWhenFound:
-          'This Cloudflare account has an AI Search service token, which lets every project that binds AI Search index any R2 bucket in the account, including other projects’ files. Delete the token in the Cloudflare dashboard under AI Search, or install the platform in an account of its own, then retry.',
+        refuse: {
+          when: 'found',
+          message:
+            'This Cloudflare account has an AI Search service token, which lets every project that binds AI Search index any R2 bucket in the account, including other projects’ files. Delete the token in the Cloudflare dashboard under AI Search, or install the platform in an account of its own, then retry.',
+        },
       },
     ],
     deployBinding: 'aiSearch',

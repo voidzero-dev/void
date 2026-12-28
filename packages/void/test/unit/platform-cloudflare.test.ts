@@ -808,6 +808,29 @@ describe('platform Cloudflare client', () => {
     expect(paths.at(-1)).toBe('/client/v4/zones/zone/custom_hostnames');
   });
 
+  it('accepts a token for custom domains before Cloudflare for SaaS is on', async () => {
+    const verify = (code: number) =>
+      verifyPlatformRuntimeTokenPermissions(
+        new PlatformCloudflareClient('token', {
+          fetcher: async (input) =>
+            String(input).includes('custom_hostnames')
+              ? Response.json(
+                  { success: false, errors: [{ code, message: 'Refused' }], result: null },
+                  { status: 403 },
+                )
+              : Response.json({ success: true, result: [] }),
+        }),
+        {
+          accountId: 'account',
+          applicationDomain: 'example.com',
+          capabilities: { customDomains: true },
+          zoneId: 'zone',
+        },
+      );
+    await expect(verify(1404)).resolves.toBeUndefined();
+    await expect(verify(10_000)).rejects.toThrow('Zone → SSL and Certificates → Edit');
+  });
+
   it('checks that the token can edit Workers routes when custom domains use them', async () => {
     const deleted: Array<string> = [];
     // A token with Workers Routes: Read can list the routes, but not delete one.

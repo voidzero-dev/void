@@ -282,6 +282,16 @@ it('refuses AI Search while the account has a service token', async () => {
   expect(await savedCapabilities()).toMatchObject({ aiSearch: false });
 });
 
+it('says that Cloudflare for SaaS is off instead of naming a permission', async () => {
+  await installed();
+  answerCloudflare = () => cfError('No quota has been allocated for this zone.', 403, 1404);
+  expect(await setFeature('custom-domains', 'on')).toMatchObject({
+    status: 409,
+    body: { message: expect.stringContaining("Cloudflare for SaaS isn't on") },
+  });
+  expect(await savedCapabilities()).toMatchObject({ customDomains: false });
+});
+
 it('finishes a change whose publication was lost, when it runs again or at the next cron', async () => {
   await installed({ images: true });
   vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -309,30 +319,33 @@ it('finishes a change whose publication was lost, when it runs again or at the n
 });
 
 it.each([
-  ['upgrading', 'upgrade', 'deploying', 'during an upgrade'],
+  ['installed', 'upgrade', 'deploying', 'during an upgrade'],
   ['failed', 'rollback', 'failed', 'void platform status'],
-] as const)('is read-only while the platform is %s', async (status, action, phase, message) => {
-  await installed();
-  const record = installation({});
-  await saveRecord({
-    ...record,
-    status,
-    operation: {
-      id: 'operation',
-      action,
-      fromVersion: '1.21.0',
-      toVersion: '1.22.0',
-      phase,
-      startedAt: UPDATED,
-      updatedAt: UPDATED,
-    },
-  });
-  expect(await setFeature('images', 'on')).toMatchObject({
-    status: 409,
-    body: { error: 'lifecycle_busy', message: expect.stringContaining(message) },
-  });
-  expect(await savedCapabilities()).toMatchObject({ images: false });
-});
+] as const)(
+  'is read-only while a platform with the status %s runs %s',
+  async (status, action, phase, message) => {
+    await installed();
+    const record = installation({});
+    await saveRecord({
+      ...record,
+      status,
+      operation: {
+        id: 'operation',
+        action,
+        fromVersion: '1.21.0',
+        toVersion: '1.22.0',
+        phase,
+        startedAt: UPDATED,
+        updatedAt: UPDATED,
+      },
+    });
+    expect(await setFeature('images', 'on')).toMatchObject({
+      status: 409,
+      body: { error: 'lifecycle_busy', message: expect.stringContaining(message) },
+    });
+    expect(await savedCapabilities()).toMatchObject({ images: false });
+  },
+);
 
 it('keeps both of two changes made at once', async () => {
   await installed();

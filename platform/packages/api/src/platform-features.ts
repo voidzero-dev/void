@@ -209,7 +209,7 @@ async function checkRuntimeToken(
   env: FeatureEnv,
   budget: ReadBudget,
   name: PlatformCapabilityName,
-  { permission, scope, read, refuseWhenFound }: PlatformTokenCheck,
+  { permission, scope, read, refuse }: PlatformTokenCheck,
 ): Promise<void> {
   const api = platformCloudflareApi(env.CF_API_TOKEN, {
     deadlineMs: 15_000,
@@ -225,12 +225,15 @@ async function checkRuntimeToken(
         ? apiPath`/accounts/${env.CF_ACCOUNT_ID}`
         : apiPath`/zones/${env.CF_ZONE_ID}`;
     const found = await api.request<unknown>('GET', `${base}${read}`);
-    if (refuseWhenFound === undefined || !Array.isArray(found) || found.length === 0) {
+    if (refuse?.when !== 'found' || !Array.isArray(found) || found.length === 0) {
       return;
     }
   } catch (error) {
     if (error instanceof PlatformBusyError) {
       throw error;
+    }
+    if (refuse && error instanceof CloudflareApiError && error.code === refuse.when) {
+      throw new OperatorError(409, refuse.message, 'invalid_state');
     }
     const details = { feature: platformFeatureSlug(name), permission };
     if (error instanceof CloudflareApiError && (error.status === 401 || error.status === 403)) {
@@ -249,7 +252,7 @@ async function checkRuntimeToken(
       details,
     );
   }
-  throw new OperatorError(409, refuseWhenFound, 'invalid_state');
+  throw new OperatorError(409, refuse.message, 'invalid_state');
 }
 
 /** What a change would need and affect. Throws the refusal that `changePlatformFeature` would. */
