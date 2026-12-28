@@ -54,7 +54,7 @@ void secret delete <name> [--project <name>]
 
 Secret commands use the platform saved in `.void/project.json`. Hosted project resolution follows the same order as deploy (`--project`, env var, linked project). Direct Cloudflare targets reject `--project` and use the pinned root Cloudflare config.
 
-On hosted projects, secret writes and deletes return a retryable conflict while a deployment or rollback is in progress. Wait for that operation to finish and retry; the rejected operation leaves the stored secret unchanged.
+On hosted projects, secret writes and deletes return a retryable conflict while a deployment, rollback, or database restore is in progress. Wait for that operation to finish and retry; the rejected operation leaves the stored secret unchanged.
 
 ## Env Schema {#env-schema}
 

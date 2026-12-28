@@ -7,7 +7,10 @@ import { and, asc, eq, sql } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vite-plus/test';
 import { getProjectMigrationNames } from '../../src/db.ts';
 import app from '../../src/index.ts';
-import { settleStoppedDatabaseRestores } from '../../src/migrations/database-restore.ts';
+import {
+  settleStoppedDatabaseRestores,
+  startDatabaseRestore,
+} from '../../src/migrations/database-restore.ts';
 import { isMigrationListApplied } from '../../src/migrations/time-travel.ts';
 import {
   deployments,
@@ -287,10 +290,12 @@ it('refuses to roll back to a deployment that needs a migration the restore remo
   const response = await post('/rollback', { deploymentId: newer.id });
 
   expect(response.status).toBe(409);
-  expect(await response.json()).toMatchObject({
+  const body = await response.json<{ message: string }>();
+  expect(body).toMatchObject({
     error: 'rollback_migrations_missing',
     missingMigrations: [POSTS.name],
   });
+  expect(body.message).toContain(`needs: ${POSTS.name}. Roll back`);
 });
 
 it('releases the lock of a migration that ran at the restored time', async () => {
@@ -485,6 +490,65 @@ it.each([
     expect((await migrate(USERS, POSTS)).applied).toEqual([POSTS.name]);
   },
 );
+
+const DEPLOY = {
+  manifest: { version: 3, assetManifestVersion: 2, bindings: {} },
+  assetManifest: {},
+  workerFiles: { 'index.js': btoa("export default { fetch() { return new Response('ok'); } }") },
+};
+
+it('tells a deploy, a rollback and a second restore how long a restore can take', async () => {
+  const { project, post, migrate } = await setUp();
+  const { restorePoint } = await migrate(USERS);
+  const live = await createTestDeployment(env.db, project.id, 'live');
+  const older = await createTestDeployment(env.db, project.id, 'live');
+  await env.db
+    .update(deployments)
+    .set({ retained: true, manifest: JSON.stringify({ version: 4, type: 'void' }) })
+    .where(eq(deployments.id, older.id));
+  await env.db
+    .update(projects)
+    .set({ active_deployment_id: live.id })
+    .where(eq(projects.id, project.id));
+  await env.db.transaction((tx) => startDatabaseRestore(tx, project.id, 'd1-time-travel'));
+
+  for (const [path, body] of [
+    ['/deploy', DEPLOY],
+    ['/rollback', { deploymentId: older.id }],
+    ['/database/restore', { bookmark: restorePoint }],
+  ] as const) {
+    const response = await post(path, body);
+    // Without `deployment`: the CLI would offer to cancel it, which can't end a restore.
+    expect({ path, status: response.status, body: await response.json() }).toEqual({
+      path,
+      status: 409,
+      body: {
+        ok: false,
+        error: 'deployment_in_progress',
+        message:
+          "This project's database is being restored. Try again when the restore ends, within 10 minutes.",
+      },
+    });
+  }
+});
+
+it('says why a deploy cannot read a restored database', async () => {
+  const { project, database, post, migrate } = await setUp();
+  await migrate(USERS);
+  await env.db.transaction((tx) => startDatabaseRestore(tx, project.id, 'd1-time-travel'));
+  await expireRestore(project.id);
+
+  mockCfApi({ ...database.mocks, queryD1: () => cfError('D1 is overloaded', 400) });
+  const response = await post('/deploy', DEPLOY);
+  expect(response.status).toBe(502);
+  expect(await response.json()).toMatchObject({
+    error: 'restored_database_unreadable',
+    message: expect.stringContaining('D1 is overloaded.') as string,
+  });
+
+  mockCfApi(database.mocks);
+  await migrate(USERS, POSTS);
+});
 
 it('returns the undo bookmark when the answer to a restore is lost', async () => {
   const database = timeTravelDatabase();

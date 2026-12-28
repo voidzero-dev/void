@@ -78,7 +78,7 @@ async function withProjectConfiguration(
         context,
         409,
         'deployment_in_progress',
-        `A deployment or rollback is in progress. Retry ${resource} changes when it completes.`,
+        `A deployment, rollback or database restore is in progress. Retry ${resource} changes when it completes.`,
         { deployment: pending.id },
       );
     }

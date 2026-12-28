@@ -91,6 +91,14 @@ export async function isMigrationListApplied(
   }
 }
 
+/** Cloudflare refused or failed a query to a restored database. The records are unchanged. */
+export class RestoredDatabaseUnreadableError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.name = 'RestoredDatabaseUnreadableError';
+  }
+}
+
 /**
  * Make the platform's records match a restored database, which also has the migration table of
  * that time. Call it under the project lock. Returns the names of the applied migrations.
@@ -102,7 +110,11 @@ export async function reconcileRestoredMigrations(
   databaseId: string,
 ): Promise<Array<string>> {
   const query = (sql: string, params?: ReadonlyArray<unknown>) =>
-    queryD1(env.CF_ACCOUNT_ID, env.CF_API_TOKEN, databaseId, { sql, params });
+    queryD1(env.CF_ACCOUNT_ID, env.CF_API_TOKEN, databaseId, { sql, params }).catch(
+      (cause: unknown) => {
+        throw new RestoredDatabaseUnreadableError(cause);
+      },
+    );
   // Cloudflare cancels queries while it restores, so the first read can fail.
   let failure: unknown;
   const applied = await retryWithBackoff(
@@ -116,7 +128,7 @@ export async function reconcileRestoredMigrations(
     },
     { maxRetries: 3, delayMs: 500, errorMessage: 'The restored database could not be read.' },
   ).catch((error: unknown) => {
-    throw failure ?? error;
+    throw new RestoredDatabaseUnreadableError(failure ?? error);
   });
 
   // A migration renamed after the restored point has its old name again. The files and every

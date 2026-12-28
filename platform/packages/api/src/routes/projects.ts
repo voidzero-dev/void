@@ -79,7 +79,9 @@ import type { ApiEnv } from '../env.ts';
 import { projectAccess } from '../middleware/project-access.ts';
 import {
   cancelDatabaseRestore,
+  databaseRestoreUnsettled,
   finishDatabaseRestore,
+  isDatabaseRestore,
   leaveDatabaseRestore,
   settleDatabaseRestore,
   startDatabaseRestore,
@@ -336,17 +338,7 @@ function noD1Database(context: Context<ApiEnv>) {
   return apiError(context, 400, 'd1_database_not_found', 'This project has no D1 database.');
 }
 
-function databaseRestoring(context: Context<ApiEnv>, deployment: string) {
-  return apiError(
-    context,
-    409,
-    'deployment_in_progress',
-    'The database is being restored. Try again when that completes, or in 10 minutes if it stopped.',
-    { ok: false, deployment },
-  );
-}
-
-/** Cloudflare gave no bookmark to come back to, so the caller changed nothing. */
+/** Cloudflare gave no bookmark to come back to, so this request changed nothing. */
 function restorePointFailed(context: Context<ApiEnv>, error: unknown, unchanged: string) {
   return apiError(
     context,
@@ -899,7 +891,7 @@ const app = new Hono<ApiEnv>()
             context,
             409,
             'rollback_migrations_missing',
-            `The database was restored to a time before migration(s) that this deployment needs: ${JSON.stringify(missing)}. Roll back to an older deployment, undo the restore, or deploy.`,
+            `The database was restored to a time before migrations that this deployment needs: ${missing.join(', ')}. Roll back to an older deployment, undo the restore, or deploy.`,
             { missingMigrations: missing },
           ),
         );
@@ -1060,9 +1052,9 @@ const app = new Hono<ApiEnv>()
         if (pendingOperation) {
           throw deploymentInProgress(pendingOperation.id);
         }
-        const restore = await settleDatabaseRestore(tx, context.env, projectId);
-        if (restore) {
-          throw deploymentInProgress(restore);
+        const unsettled = await settleDatabaseRestore(tx, context.env, projectId);
+        if (unsettled) {
+          throw new RollbackError(databaseRestoreUnsettled(context, unsettled));
         }
         const activeDeploy = await getActiveDeployment(tx, projectId);
         if (activeDeploy) {
@@ -2206,9 +2198,9 @@ const app = new Hono<ApiEnv>()
           return noD1Database(context);
         }
 
-        const restore = await settleDatabaseRestore(tx, context.env, projectId);
-        if (restore) {
-          return databaseRestoring(context, restore);
+        const unsettled = await settleDatabaseRestore(tx, context.env, projectId);
+        if (unsettled) {
+          return databaseRestoreUnsettled(context, unsettled);
         }
 
         // Filter to pending-only before validating destructive patterns
@@ -2382,13 +2374,16 @@ const app = new Hono<ApiEnv>()
         ? undefined
         : await startDatabaseRestore(tx, projectId, database.cf_id);
       if (!lease) {
-        const running = operation ?? (await getActiveDeployment(tx, projectId));
+        const running = operation ? null : await getActiveDeployment(tx, projectId);
+        if (running && isDatabaseRestore(running)) {
+          return databaseRestoreUnsettled(context, { reason: 'running' });
+        }
         return apiError(
           context,
           409,
           'deployment_in_progress',
-          'A deployment, rollback or restore is in progress. Restore the database when it completes. If a deployment stopped halfway, the platform ends it, usually within 90 minutes.',
-          { deployment: running?.id },
+          'A deployment or rollback is in progress. Restore the database when it completes. If a deployment stopped halfway, the platform ends it, usually within 90 minutes.',
+          { deployment: (operation ?? running)?.id },
         );
       }
       return { access, lease };
@@ -2439,7 +2434,10 @@ const app = new Hono<ApiEnv>()
             return uncorrectedRecords(error);
           }
         })
-        .catch(uncorrectedRecords);
+        .catch((error: unknown) => ({
+          // The lease is unchanged, so deploys wait until it expires.
+          migrationsError: `${uncorrectedRecords(error).migrationsError} Deploys wait up to 10 minutes.`,
+        }));
     };
 
     const restore = async (): Promise<Response> => {
@@ -2597,9 +2595,9 @@ const app = new Hono<ApiEnv>()
           return noD1Database(context);
         }
 
-        const restore = await settleDatabaseRestore(tx, context.env, projectId);
-        if (restore) {
-          return databaseRestoring(context, restore);
+        const unsettled = await settleDatabaseRestore(tx, context.env, projectId);
+        if (unsettled) {
+          return databaseRestoreUnsettled(context, unsettled);
         }
 
         // Ensure tracking table exists and upgrade legacy _migrations if needed.

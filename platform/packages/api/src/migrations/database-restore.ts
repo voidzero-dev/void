@@ -1,9 +1,11 @@
 import { and, eq, sql } from 'drizzle-orm';
+import type { Context } from 'hono';
+import { apiError, apiErrorSentence } from '../api-error.ts';
 import { createDeployment, getActiveDeployment } from '../db.ts';
 import type { Db } from '../db.ts';
 import { deployments } from '../schema.ts';
 import type { Deployment } from '../types.ts';
-import { reconcileRestoredMigrations } from './time-travel.ts';
+import { reconcileRestoredMigrations, RestoredDatabaseUnreadableError } from './time-travel.ts';
 import type { CloudflareCredentials } from './time-travel.ts';
 
 /** Longer than Cloudflare's answer and the corrections after it can take. */
@@ -142,31 +144,74 @@ export async function finishDatabaseRestore(
   return applied;
 }
 
+/** Whether `deployment` is the lease of a restore. */
+export function isDatabaseRestore(deployment: Deployment): boolean {
+  return readRestoreLease(deployment) !== undefined;
+}
+
 /** Whether `deployment` is the lease of a restore that stopped, so nobody has to wait for it. */
 export function isStoppedDatabaseRestore(deployment: Deployment): boolean {
   const lease = readRestoreLease(deployment);
   return lease !== undefined && Date.now() >= lease.expiresAt;
 }
 
+/** Why nothing may run after a restore: it still runs, or the restored database can't be read. */
+export type UnsettledDatabaseRestore =
+  | Readonly<{ reason: 'running' }>
+  | Readonly<{ reason: 'unreadable'; detail: string }>;
+
 /**
  * Finish what a restore that stopped left behind: correct the platform's records and the renamed
- * migrations, so that nothing runs a migration a second time. Returns the ID of a restore that
- * may still be running, which the caller has to wait for. Call it under the project lock.
+ * migrations, so that nothing runs a migration a second time. Returns what stands in the way, if
+ * anything. Call it under the project lock.
  */
 export async function settleDatabaseRestore(
   tx: Db,
   env: CloudflareCredentials,
   projectId: string,
-): Promise<string | undefined> {
+): Promise<UnsettledDatabaseRestore | undefined> {
   const held = await heldRestore(tx, projectId);
-  if (!held || Date.now() < held.lease.expiresAt) {
-    return held?.id;
+  if (!held) {
+    return undefined;
   }
-  await finishDatabaseRestore(tx, env, projectId, {
-    id: held.id,
-    databaseId: held.lease.databaseId,
-  });
-  return undefined;
+  if (Date.now() < held.lease.expiresAt) {
+    return { reason: 'running' };
+  }
+  try {
+    await finishDatabaseRestore(tx, env, projectId, {
+      id: held.id,
+      databaseId: held.lease.databaseId,
+    });
+    return undefined;
+  } catch (error) {
+    if (error instanceof RestoredDatabaseUnreadableError) {
+      return { reason: 'unreadable', detail: error.message };
+    }
+    throw error;
+  }
+}
+
+/**
+ * The answer to a request that has to wait for a restore. It names no `deployment`: the CLI offers
+ * to cancel that one, and a restore can't be canceled.
+ */
+export function databaseRestoreUnsettled(context: Context, unsettled: UnsettledDatabaseRestore) {
+  if (unsettled.reason === 'running') {
+    return apiError(
+      context,
+      409,
+      'deployment_in_progress',
+      "This project's database is being restored. Try again when the restore ends, within 10 minutes.",
+      { ok: false },
+    );
+  }
+  return apiError(
+    context,
+    502,
+    'restored_database_unreadable',
+    `The database was restored, but Void could not read which migrations it has. Try again. Cloudflare: ${apiErrorSentence(unsettled.detail)}`,
+    { ok: false },
+  );
 }
 
 /** Finish the restores that stopped in projects that nobody deployed since. */
@@ -188,7 +233,10 @@ export async function settleStoppedDatabaseRestores(
     await db
       .transaction(async (tx) => {
         await tx.execute(sql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
-        await settleDatabaseRestore(tx, env, projectId);
+        const unsettled = await settleDatabaseRestore(tx, env, projectId);
+        if (unsettled?.reason === 'unreadable') {
+          throw new Error(unsettled.detail);
+        }
       })
       .catch((error: unknown) =>
         console.error(`[scheduled] could not finish the restore of project ${projectId}:`, error),
