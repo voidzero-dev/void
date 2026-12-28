@@ -128,6 +128,8 @@ export type CompileOptions = {
    * `x-void-dev-trigger`; every build requires the platform proxy token.
    */
   dev?: boolean;
+  /** Patterns of the URLs that Vite answers in dev, when the Worker gets them too (`routing.subdomains`). */
+  viteUrls?: ReadonlyArray<string>;
   /**
    * Token for local dev manual trigger endpoints (`x-void-dev-trigger`).
    * Stable for a dev-server process so tooling can print paste-ready curl
@@ -431,7 +433,7 @@ export function compileRouteTable(
   } else {
     lines.push(
       'export const __voidFileList = __fileList;',
-      `export const __voidFiles = __createAppFiles(__fileList, ${JSON.stringify({ dev: options.dev === true })});`,
+      `export const __voidFiles = __createAppFiles(__fileList, ${JSON.stringify({ dev: options.dev === true, viteUrls: options.viteUrls })});`,
     );
   }
   lines.push(`const app = new Hono();`);
@@ -499,6 +501,8 @@ export function compileRouteTable(
   // owns routing end-to-end, including native Cloudflare production builds.
   // Managed bundles omit it because dispatch applies the same rules first.
   const emitEdgeRules = !managedDispatch;
+  const exceptViteUrls = (rule: string) =>
+    options.viteUrls ? `__voidFiles.exceptViteUrls(${rule})` : rule;
   const fallbackRulesJson = JSON.stringify(
     emitEdgeRules && options.fallbackRules?.length
       ? options.dev
@@ -507,7 +511,12 @@ export function compileRouteTable(
       : undefined,
   );
   if (emitEdgeRules && options.redirectRules?.length) {
-    compileRoutingRulesMiddleware(lines, options.redirectRules, options.dev === true);
+    compileRoutingRulesMiddleware(
+      lines,
+      options.redirectRules,
+      options.dev === true,
+      exceptViteUrls,
+    );
   }
 
   // After routing rules, which ignore the action key as platform dispatch does,
@@ -532,7 +541,9 @@ export function compileRouteTable(
   }
   if (auth) {
     if (headerRules?.length) {
-      lines.push('app.use("*", __routingRuntime.headerMiddleware(__headerRules, "auth-error"));');
+      lines.push(
+        `app.use("*", ${exceptViteUrls('__routingRuntime.headerMiddleware(__headerRules, "auth-error")')});`,
+      );
     }
     lines.push(
       'app.use(async (c, next) => {',
@@ -543,7 +554,9 @@ export function compileRouteTable(
   }
 
   if (headerRules?.length) {
-    lines.push('app.use("*", __routingRuntime.headerMiddleware(__headerRules));');
+    lines.push(
+      `app.use("*", ${exceptViteUrls('__routingRuntime.headerMiddleware(__headerRules)')});`,
+    );
   }
 
   for (const [i, { paths }] of middleware.entries()) {
@@ -1982,11 +1995,12 @@ function compileRoutingRulesMiddleware(
   lines: Array<string>,
   rules: Array<DevRedirectRule>,
   dev: boolean,
+  exceptViteUrls: (rule: string) => string,
 ): void {
   lines.push(
     '// Routing rules: redirects + rewrites (applied before route handlers)',
     `const __routingRules = ${JSON.stringify(dev ? rules : stripOriginForProd(rules))};`,
-    'app.use("*", __routingRuntime.routingMiddleware(__routingRules));',
+    `app.use("*", ${exceptViteUrls('__routingRuntime.routingMiddleware(__routingRules)')});`,
   );
 }
 

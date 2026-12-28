@@ -1335,6 +1335,11 @@ export function voidPlugin(options?: {
     durableObjectTombstones,
     appCalls: { apps: config.apps, callers: config.callers },
     onDevAssetRoutingPolicyChange: updateDevAssetRoutingPolicy,
+    get viteUrls() {
+      return config.routing?.subdomains && devSourceExclusions
+        ? [...DEV_ASSET_ROUTING_EXCLUSIONS, ...devSourceExclusions].map((rule) => rule.slice(1))
+        : undefined;
+    },
   });
   // Vite can create a separate plugin instance for each environment.
   const routesOf = (environment: BuildEnvironment | undefined) =>

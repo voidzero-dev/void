@@ -4,6 +4,7 @@ import {
   findDeployFile,
   FINGERPRINTED_CACHE_CONTROL,
   isInFolder,
+  matchLiteralPattern,
   matchPattern,
   matchSegmentPattern,
   PUBLIC_FILE_CACHE_CONTROL,
@@ -109,6 +110,8 @@ export type AppFiles = Readonly<{
   policy: (pathname: string) => FilePolicy | undefined;
   /** Runs after `middleware/` and before every route and page. */
   handler: (routing: RoutingRuntime) => MiddlewareHandler;
+  /** Leaves out a routing or header rule for Vite's own URLs, which have none on `localhost`. */
+  exceptViteUrls: (rule: MiddlewareHandler) => MiddlewareHandler;
 }>;
 
 const readsFile = ({ method }: Request): boolean => method === 'GET' || method === 'HEAD';
@@ -117,8 +120,26 @@ const readsFile = ({ method }: Request): boolean => method === 'GET' || method =
  * Decides which requests are for files, from the build's list alone. In dev the list has the names
  * in `public/`, and a page can also load the app's own modules, which only Vite knows.
  */
-export function createAppFiles(list: AppFileList, options: { dev?: boolean } = {}): AppFiles {
+export function createAppFiles(
+  list: AppFileList,
+  options: {
+    dev?: boolean;
+    /**
+     * Patterns of the URLs that Vite answers without the app on `localhost`. Set when the app also
+     * gets them, on a subdomain: only its middleware runs before Vite answers.
+     */
+    viteUrls?: ReadonlyArray<string>;
+  } = {},
+): AppFiles {
   const { buildFolder, htmlHandling } = list;
+  const { viteUrls = [] } = options;
+  const isViteUrl = (request: Request): boolean => {
+    const { pathname } = new URL(request.url);
+    return (
+      !isWebSocketUpgrade(request) &&
+      viteUrls.some((pattern) => matchLiteralPattern(pattern, pathname))
+    );
+  };
   const routed = new Set(list.routed);
   const find = (pathname: string) => findDeployFile(list.files, pathname, htmlHandling);
   const isBuildFile = (pathname: string): boolean => {
@@ -149,7 +170,8 @@ export function createAppFiles(list: AppFileList, options: { dev?: boolean } = {
     const { pathname } = new URL(request.url);
     return (
       !isWebSocketUpgrade(request) &&
-      (policy(pathname) !== undefined ||
+      (isViteUrl(request) ||
+        policy(pathname) !== undefined ||
         isBuildFile(pathname) ||
         (options.dev === true && isPageResource(request)))
     );
@@ -211,6 +233,7 @@ export function createAppFiles(list: AppFileList, options: { dev?: boolean } = {
     isBuildFile,
     isRouted,
     policy,
+    exceptViteUrls: (rule) => (c, next) => (isViteUrl(c.req.raw) ? next() : rule(c, next)),
     handler: (routing) => async (c, next) => {
       const request = c.req.raw;
       const { pathname } = new URL(request.url);
@@ -218,6 +241,14 @@ export function createAppFiles(list: AppFileList, options: { dev?: boolean } = {
       const built = isBuildFile(pathname) && !isWebSocketUpgrade(request);
       if (!assets || !(built || answers(request))) {
         return next();
+      }
+      if (isViteUrl(request)) {
+        // As it is, also when Vite has nothing there: no route or page answers these URLs.
+        const { body, status, headers } = await fetchStaticAsset(
+          assets,
+          fileRequest(request, 'manual'),
+        );
+        return c.newResponse(body, { status: status as StatusCode, headers: new Headers(headers) });
       }
       const match = find(pathname);
       if (match && !readsFile(request)) {

@@ -174,6 +174,8 @@ type RoutingPluginOptions = {
   /** `apps` and `callers` from void.config.ts (record 0105). */
   appCalls?: Pick<VoidConfig, 'apps' | 'callers'>;
   onDevAssetRoutingPolicyChange?: (policy: AssetRoutingPolicy) => boolean;
+  /** Patterns of the URLs that Vite answers in dev, when the Worker gets them too. */
+  readonly viteUrls?: ReadonlyArray<string>;
 };
 
 /**
@@ -1532,6 +1534,7 @@ export function routingPlugin(
           assertPublicFilesFit();
         }
         compileOptions.cspScriptHashes = markdownCspHashes();
+        compileOptions.viteUrls = options.viteUrls;
         compileOptions.appCallers = appCallers(options.appCalls ?? {});
         compileOptions.appCalls = hasAppCalls();
         compileOptions.missingPath = options.target && {

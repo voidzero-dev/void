@@ -1,8 +1,10 @@
 import dns from 'node:dns';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
+import type { IncomingHttpHeaders } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { dirname, join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { createServer } from 'vite';
 import type { ServerOptions, ViteDevServer } from 'vite';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vite-plus/test';
@@ -45,11 +47,13 @@ export default defineMiddleware((c, next) => {
 async function start(
   server: ServerOptions = {},
   routing: Record<string, unknown> = { subdomains: true },
+  files: Record<string, string> = {},
 ): Promise<{ dev: ViteDevServer; port: number }> {
   const root = await createPackageFixtureDir(packageRoot, 'void-dev-subdomains-');
   onTestFinished(() => rm(root, { recursive: true, force: true }));
   for (const [file, source] of Object.entries({
     ...FILES,
+    ...files,
     'void.json': JSON.stringify({ worker: { compatibility_date: '2026-02-24' }, routing }),
   })) {
     await mkdir(dirname(join(root, file)), { recursive: true });
@@ -139,7 +143,179 @@ function openSocket(
   });
 }
 
+/** What a request gets, without the headers that differ for each one. */
+function exchange(
+  port: number,
+  host: string,
+  path: string,
+  method: string,
+  headers: Record<string, string>,
+): Promise<{ status: number | undefined; headers: IncomingHttpHeaders; text: string }> {
+  return new Promise((resolve, reject) => {
+    const request = httpRequest(
+      { host: address, port, path, method, headers: { ...headers, host } },
+      (response) => {
+        let text = '';
+        response.setEncoding('utf8');
+        response.on('data', (chunk: string) => (text += chunk));
+        response.on('end', () => {
+          const {
+            date: _date,
+            connection: _connection,
+            'keep-alive': _keepAlive,
+            'transfer-encoding': _transferEncoding,
+            'content-length': _contentLength,
+            ...rest
+          } = response.headers;
+          // Hono writes `text/plain;charset=UTF-8` with a space when middleware also sets a header.
+          if (rest['content-type']) {
+            rest['content-type'] = rest['content-type'].replace('; ', ';').toLowerCase();
+          }
+          resolve({ status: response.statusCode, headers: rest, text });
+        });
+      },
+    );
+    request.on('error', reject);
+    request.end();
+  });
+}
+
 describe('subdomains in dev', () => {
+  it.each([
+    ['a route that matches every path', '[...slug]'],
+    ['no such route', 'guide'],
+  ])('answers every URL as on localhost, after its middleware, with %s', async (_name, route) => {
+    const { port } = await start(
+      {},
+      {
+        subdomains: true,
+        redirects: { '/old': '/new' },
+        rewrites: { '/@vite/*': '/rewritten' },
+        headers: { '/@*': ['X-Rule: yes'], '/*.txt': ['X-Rule: yes'] },
+      },
+      {
+        'middleware/02.seen.ts': `import { defineMiddleware } from 'void';
+
+export default defineMiddleware(async (c, next) => {
+  if (new URL(c.req.url).hostname !== 'app.localhost') return next();
+  c.header('X-Seen-First', 'yes');
+  await next();
+  c.header('X-Seen-Last', 'yes');
+});
+`,
+        [`routes/${route}.ts`]: "export default (c) => c.text('route ' + c.req.path);\n",
+        'src/view.tsx': 'export const view = () => null;\n',
+        'src/style.css': 'body { color: red }\n',
+        'src/data.json': '{"a":1}\n',
+        'public/logo.svg': '<svg xmlns="http://www.w3.org/2000/svg"/>\n',
+        'public/movie.txt': '0123456789\n',
+      },
+    );
+    const paths = [
+      '/',
+      '/guide',
+      '/old',
+      '/@vite/client',
+      '/@vite/env',
+      '/@vite/missing',
+      '/@id/__x00__virtual:missing',
+      '/@id/void/client',
+      '/@fs/etc/hosts',
+      `/@fs${packageRoot}/package.json`,
+      '/node_modules/void/package.json',
+      '/node_modules/.vite/deps/missing.js',
+      '/src/main.ts',
+      '/src/main.ts?import&t=1',
+      '/src/main',
+      '/src/view.tsx',
+      '/src/missing.ts',
+      '/src/style.css',
+      '/src/style.css?direct',
+      '/src/data.json',
+      '/logo.svg',
+      '/logo.svg?import',
+      '/movie.txt',
+      '/__void/ping',
+      '/__void/missing',
+    ];
+    const requests: Array<[string, Record<string, string>]> = [
+      ['GET', {}],
+      ['GET', { 'sec-fetch-dest': 'script' }],
+      ['GET', { 'sec-fetch-dest': 'document', accept: 'text/html' }],
+      ['GET', { range: 'bytes=0-3' }],
+      ['GET', { 'if-none-match': '*' }],
+      ['HEAD', {}],
+      ['POST', { 'content-length': '0' }],
+      ['PUT', { 'content-length': '0' }],
+      ['DELETE', {}],
+      ['OPTIONS', {}],
+    ];
+    const differences: Array<unknown> = [];
+    const passed = new Set<string>();
+    for (const path of paths) {
+      for (const [method, headers] of requests) {
+        const asked = [path, method, headers] as const;
+        const local = await exchange(port, `localhost:${port}`, ...asked);
+        const subdomain = await exchange(port, `app.localhost:${port}`, ...asked);
+        const { 'x-seen-first': first, 'x-seen-last': last, ...rest } = subdomain.headers;
+        if (first === 'yes' && last === 'yes') {
+          passed.add(path);
+        }
+        if (!isDeepStrictEqual({ ...subdomain, headers: rest }, local)) {
+          differences.push({ asked, local, subdomain });
+        }
+      }
+    }
+    expect(differences).toEqual([]);
+    // A redirect rule comes before middleware everywhere, and the app gets none of Void's own paths.
+    expect(paths.filter((path) => !passed.has(path))).toEqual([
+      '/old',
+      '/__void/ping',
+      '/__void/missing',
+    ]);
+  });
+
+  it('tells a page of the app that the dev server is back after a restart', async () => {
+    const { dev, port } = await start();
+    const own = `own.localhost:${port}`;
+    const preview = `x7k2.localhost:${port}`;
+    await openSocket(port, own, `/?token=${dev.config.webSocketToken}`, 'vite-hmr');
+    await openSocket(port, preview, '/?token=another', 'vite-hmr');
+    await dev.restart();
+    // The page asks without a token, because the new server has another one.
+    expect(await openSocket(port, own, '/', 'vite-ping')).toEqual({
+      protocol: 'vite-ping',
+      // Vite only closes the socket, with code 1000.
+      message: '\u0003\ufffd',
+    });
+    expect(await openSocket(port, preview, '/', 'vite-ping')).toEqual({
+      protocol: 'vite-ping',
+      message: 'worker x7k2.localhost / vite-ping',
+    });
+  });
+
+  it.each<[string, ServerOptions['hmr']]>([
+    ['the defaults', undefined],
+    ['path', { path: '/custom-ws' }],
+    ['overlay', { overlay: false }],
+    ['false', false],
+  ])("connects the app's own hot reload client with server.hmr: %s", async (_name, hmr) => {
+    const { dev, port } = await start({ hmr });
+    const path = (typeof hmr === 'object' && hmr.path) || '/';
+    const own = `${path}?token=${dev.config.webSocketToken}`;
+    const host = `x7k2.localhost:${port}`;
+    expect(await openSocket(port, host, own, 'vite-hmr')).toEqual({
+      protocol: 'vite-hmr',
+      message: '{"type":"connected"}',
+    });
+    // The app that a preview shows has its own Vite, with another token.
+    const preview = `${path}?token=another`;
+    expect(await openSocket(port, host, preview, 'vite-hmr')).toEqual({
+      protocol: 'vite-hmr',
+      message: `worker x7k2.localhost ${preview} vite-hmr`,
+    });
+  });
+
   it('sends every request for a subdomain to the Worker, and none for localhost', async () => {
     const { port } = await start();
     const name = `x7k2.localhost:${port}`;
@@ -171,16 +347,18 @@ describe('subdomains in dev', () => {
 
   it("sends the WebSockets of a subdomain to the Worker, also with Vite's protocol", async () => {
     const { dev, port } = await start();
-    const token = `/?token=${dev.config.webSocketToken}`;
-    for (const protocol of ['vite-hmr', 'vite-ping', 'chat']) {
-      expect(
-        await openSocket(port, `x7k2.localhost:${port}`, token, protocol),
-        `The ${protocol} socket didn't reach the Worker. ${UPSTREAM}`,
-      ).toEqual({
-        protocol,
-        message: `worker x7k2.localhost ${token} ${protocol}`,
-      });
+    for (const path of ['/', '/?token=another']) {
+      for (const protocol of ['vite-hmr', 'vite-ping', 'chat']) {
+        expect(
+          await openSocket(port, `x7k2.localhost:${port}`, path, protocol),
+          `The ${protocol} socket didn't reach the Worker. ${UPSTREAM}`,
+        ).toEqual({
+          protocol,
+          message: `worker x7k2.localhost ${path} ${protocol}`,
+        });
+      }
     }
+    const token = `/?token=${dev.config.webSocketToken}`;
     expect(await openSocket(port, `localhost:${port}`, token, 'vite-hmr')).toEqual({
       protocol: 'vite-hmr',
       message: '{"type":"connected"}',
