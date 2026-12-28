@@ -1099,12 +1099,6 @@ async function runScheduledMaintenance(
     );
   }
 
-  if (env.PLATFORM_INSTALLATION_ID && env.PLATFORM_VERSION) {
-    await runDailyVersionCheck(db, env.PLATFORM_VERSION).catch((error: unknown) =>
-      console.error('[scheduled] version check failed:', error),
-    );
-  }
-
   // Usage rollover: one budgeted slice. A pass that does not fit keeps the
   // two-minute tier armed until it finishes.
   await runUsageRolloverSlice(env, db)
@@ -1112,6 +1106,13 @@ async function runScheduledMaintenance(
       fastTier.unfinished ||= result.unfinished;
     })
     .catch((error: unknown) => console.error('[scheduled] usage rollover failed:', error));
+
+  // Last, so a slow npm delays nothing else.
+  if (env.PLATFORM_INSTALLATION_ID && env.PLATFORM_VERSION) {
+    await runDailyVersionCheck(db, env.PLATFORM_VERSION).catch((error: unknown) =>
+      console.error('[scheduled] version check failed:', error),
+    );
+  }
 }
 
 // Reconcile a set of pending custom domains: for each, re-run the shared

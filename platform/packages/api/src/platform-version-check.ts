@@ -1,12 +1,15 @@
+import { isRecord } from '@void/deploy-core';
 import {
   array,
   boolean,
   fallback,
+  isoTimestamp,
   nullable,
   object,
-  optional,
   parse,
+  pipe,
   record,
+  safeParse,
   string,
   unknown,
 } from 'valibot';
@@ -44,13 +47,15 @@ export type PlatformVersionCheck = Readonly<{
   releases: ReadonlyArray<NewerPlatformRelease>;
 }>;
 
-const releaseUpgrade = fallback(nullable(platformReleaseUpgradeSchema), null);
+const newerRelease = object({
+  version: string(),
+  publishedAt: pipe(string(), isoTimestamp()),
+  deprecated: boolean(),
+  upgrade: fallback(nullable(platformReleaseUpgradeSchema), null),
+});
 const npmPackage = object({
-  time: record(string(), string()),
-  versions: record(
-    string(),
-    object({ deprecated: optional(unknown()), voidUpgrade: optional(releaseUpgrade, null) }),
-  ),
+  time: record(string(), unknown()),
+  versions: record(string(), unknown()),
 });
 /** A version with another format may have saved the record before a rollback. */
 const savedCheck = fallback(
@@ -59,26 +64,22 @@ const savedCheck = fallback(
       platformVersion: string(),
       askedAt: string(),
       answeredAt: nullable(string()),
-      releases: array(
-        object({
-          version: string(),
-          publishedAt: string(),
-          deprecated: boolean(),
-          upgrade: releaseUpgrade,
-        }),
-      ),
+      releases: array(newerRelease),
     }),
   ),
   null,
 );
 
 function isNewer(version: string, platformVersion: string): boolean {
-  const order = compareVersions(version, platformVersion) ?? 0;
+  const order = compareVersions(version, platformVersion);
   // `compareVersions` ignores prerelease suffixes, and 1.22.0 follows 1.22.0-beta.1.
-  return order > 0 || (order === 0 && platformVersion.includes('-'));
+  return order !== null && (order > 0 || (order === 0 && platformVersion.includes('-')));
 }
 
-/** Sends nothing about the platform: no version, installation ID, name or domain. */
+/**
+ * Adds nothing about the platform to the request: no version, installation ID or name. Cloudflare
+ * adds a `CF-Worker` header with the zone that owns the Worker, so npm can see that domain.
+ */
 async function fetchNewerReleases(platformVersion: string): Promise<Array<NewerPlatformRelease>> {
   const response = await fetch(RELEASES_URL, {
     headers: { Accept: 'application/json' },
@@ -90,12 +91,19 @@ async function fetchNewerReleases(platformVersion: string): Promise<Array<NewerP
   const { time, versions } = parse(npmPackage, await response.json());
   return Object.entries(versions)
     .filter(([version]) => !version.includes('-') && isNewer(version, platformVersion))
-    .map(([version, { deprecated, voidUpgrade }]) => ({
-      version,
-      publishedAt: time[version],
-      deprecated: !!deprecated,
-      upgrade: voidUpgrade,
-    }))
+    .flatMap(([version, published]) => {
+      if (!isRecord(published)) {
+        return [];
+      }
+      // Read one by one, so a version with a wrong field doesn't hide the others.
+      const release = safeParse(newerRelease, {
+        version,
+        publishedAt: time[version],
+        deprecated: !!published.deprecated,
+        upgrade: published.voidUpgrade,
+      });
+      return release.success ? [release.output] : [];
+    })
     .sort((left, right) => compareVersions(right.version, left.version) ?? 0);
 }
 
@@ -107,20 +115,32 @@ export async function readVersionCheck(
   return check?.platformVersion === platformVersion ? check : null;
 }
 
-/** Asks npm now. When npm doesn't answer, keeps what it said before. */
+/**
+ * Asks npm now. The time is saved before the request, so the request counts for the day whatever
+ * happens to it. When npm doesn't answer, that leaves the last answer as it is, also one that
+ * another check got in the meantime.
+ */
 export async function checkForNewVersion(db: DbOrTx, platformVersion: string): Promise<void> {
-  const previous = await readVersionCheck(db, platformVersion);
   const askedAt = new Date().toISOString();
+  const previous = await readVersionCheck(db, platformVersion);
+  await setPlatformSetting(db, CHECK_SETTING, {
+    platformVersion,
+    askedAt,
+    answeredAt: previous?.answeredAt ?? null,
+    releases: previous?.releases ?? [],
+  });
   const releases = await fetchNewerReleases(platformVersion).catch((error: unknown) => {
     console.error('[version-check] npm did not answer:', error);
     return null;
   });
-  await setPlatformSetting(db, CHECK_SETTING, {
-    platformVersion,
-    askedAt,
-    answeredAt: releases ? askedAt : (previous?.answeredAt ?? null),
-    releases: releases ?? previous?.releases ?? [],
-  });
+  if (releases) {
+    await setPlatformSetting(db, CHECK_SETTING, {
+      platformVersion,
+      askedAt,
+      answeredAt: askedAt,
+      releases,
+    });
+  }
 }
 
 export async function isDailyVersionCheckOn(db: DbOrTx): Promise<boolean> {
