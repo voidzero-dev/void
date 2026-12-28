@@ -4,7 +4,7 @@ import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { busyBody } from '../cloudflare-read-budget.ts';
 import type { PlatformBusyError } from '../cloudflare-read-budget.ts';
 import type { ApiEnv } from '../env.ts';
-import type { ProjectDomainErrorCode } from '../project-domain.ts';
+import type { ProjectDomainErrorCode } from '../project-domain-error.ts';
 import type { SecurityErrorCode } from '../security/errors.ts';
 
 /**
