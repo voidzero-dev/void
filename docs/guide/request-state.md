@@ -48,7 +48,7 @@ export const GET = defineHandler(async (c) => {
 
 Declare a request local once, at module scope. `init` runs on the first `.get()` in each request, and its return type is the local's type. `.set(value)` replaces the value for the rest of the request. The handle is the key, so another module can't read or overwrite your value unless you export the handle.
 
-A variable at module scope is shared by all requests. The [lint rule `void/no-shared-request-state`](../reference/lint-rules.md#no-shared-request-state) reports some of the handlers that keep a request's data in one.
+A variable at module scope is shared by all requests. The [lint rule `void/no-shared-request-state`](../reference/lint-rules.md#no-shared-request-state) reports a handler that keeps the signed-in user or session in one.
 
 ## Your own AsyncLocalStorage {#async-local-storage}
 

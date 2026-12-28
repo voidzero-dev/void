@@ -89,7 +89,7 @@ The rule doesn't report a class that you use as a value, such as `new HTMLRewrit
 
 ## `void/no-shared-request-state` {#no-shared-request-state}
 
-Reports a handler that keeps data from its request in a module variable. One Worker instance handles requests from many users, so the next request can read the data.
+Reports a module variable that keeps the signed-in user or session. One Worker instance handles requests from many users, so the next request can read it.
 
 ```ts
 // Wrong: the next request can read this user.
@@ -116,13 +116,23 @@ export const loader = defineHandler(() => {
 });
 ```
 
-The rule doesn't report a counter, a client that you create once, or data that is the same for all users. It also doesn't report a `Map` whose key comes from the request, such as `users.set(user.id, user)`.
+The rule reports these, for the user, the session, and a field of them such as `user.id`:
+
+- An assignment to a module variable, such as `user = getUser()`.
+- An assignment to a field with a fixed name, such as `state.user = getUser()`.
+- A `Map` entry with a fixed key, such as `cache.set('current', getUser())`. It doesn't report `cache.set(user.id, user)`, because each user has their own entry.
+
+It knows the user and session from `getUser()`, `requireAuth()`, and `getSession()` in `void/auth`, and from `c.var` and `c.get()` in a Void handler.
+
+It also reports a user ID that you only keep to compare or count. If you do this on purpose, write `// oxlint-disable-next-line void/no-shared-request-state` above the line.
 
 ::: warning
 Code that the rule doesn't report can still share a user's data.
 :::
 
-The most serious case that the rule doesn't report is data that you load for one user:
+The rule doesn't follow other data of the request, such as headers, cookies, the body, or validated input. It can't tell whether that data is for one user or for everyone. For example, an admin can send the text of a banner that all users see.
+
+It also doesn't report data that you load for one user:
 
 ```ts
 // Also wrong, but not reported.
@@ -134,22 +144,20 @@ export const loader = defineHandler(async () => {
 });
 ```
 
-Here, the next request can read this user's orders. The rule doesn't report it because it can't tell this from data that you cache for all users on purpose.
+Here, the next request can read this user's orders. The rule can't tell this from data that you cache for all users on purpose.
 
 The rule also doesn't report:
 
-- A variable that a helper function assigns, or that you import from another file.
-- A value that you first store in a `let` variable or put on `globalThis`.
-- A field when the rule can't tell which value it has, such as `data[name]` or a field of an object with a spread after it.
-- Your own context variables, such as `c.get('team')`. The rule only knows `user` and `session`.
-- Loaders of another framework, and cron, queue, email, and WebSocket handlers.
-- Files that end in `.test.*` or `.spec.*`, because a test often keeps what a handler received.
+- A user inside a new object, array, or string, such as `last = { user }` or `users.push(user)`.
+- A value that you first store in a `let` variable, put on `globalThis`, or assign to a variable from another file.
+- Vue, Svelte, and Astro components. Each one has its own variables.
+- Files that end in `.test.*`, `.spec.*`, or `.stories.*`, and files in folders such as `tests`, `fixtures`, or `mocks`. A test often keeps what a handler received.
 
 See [Request State](../guide/request-state.md).
 
 ## `void/no-server-import-in-page` {#no-server-import-in-page}
 
-Reports a page, layout, or error page that imports a server-only module. A page also runs in the browser, where Void replaces the module with a placeholder that doesn't work.
+Reports a page that imports a server-only module. A page also runs in the browser, where Void replaces the module with a placeholder that doesn't work.
 
 ```tsx
 // Wrong: pages/index.tsx
@@ -172,17 +180,19 @@ export type Props = InferProps<typeof loader>;
 export const loader = defineHandler(async () => ({ posts: await db.select().from(posts) }));
 ```
 
-A layout or an error page has no loader. [Set the data in middleware](../guide/pages-routing/layouts.md#shared-data), and read it with `useShared()`. If middleware throws before it sets the data, the error page doesn't get it. Check for missing data there, or the error page fails too.
-
 The rule reports `void/ai`, `void/db`, `void/email`, `void/email/testing`, `void/isr`, `void/kv`, `void/queues`, `void/sandbox`, and `void/storage`. For `void/apps`, `void/durable`, `void/flags`, `void/live`, and `void/workflows`, the build fails, so the rule doesn't report them.
 
-The rule looks for pages in the folder that [`sourceDir`](./config.md#sourcedir) sets. If your config sets `sourceDir` but can't be loaded, the rule reports nothing.
+The rule looks for pages in the folder that [`sourceDir`](./config.md#sourcedir) sets. It reads the config file without running it. If `sourceDir` isn't a plain string there, or the config spreads another object, the rule reports nothing.
 
 The rule doesn't report:
 
 - An import that the page only uses as a type, because the build removes it.
-- A component outside `pages/`, or a `_Component` file next to a page. An [island page](../guide/pages-routing/islands.md) can use them only on the server.
-- A page that contains `import.meta.env.SSR`, `onServerPrefetch`, `typeof window`, or `typeof document`, because it can use the import only on the server.
+- An `import()`, because code usually checks where it runs before it loads a module.
+- A page that mentions `import.meta.env.SSR`, `isServer`, `BROWSER`, `window`, `document`, `navigator`, `process`, or `onServerPrefetch`. It can use the import only on the server.
+- `SandboxLimitError` and `SandboxUnavailableError` from `void/sandbox`. You can use them in the browser to check an error.
+- Layouts and error pages. If all of your pages are [island pages](../guide/pages-routing/islands.md), these run only on the server. If not, they also run in the browser, and need their data from [middleware](../guide/pages-routing/layouts.md#shared-data).
+- A component outside `pages/`, or a `_Component` file next to a page. An island page can use them only on the server.
+- Files that end in `.test.*`, `.spec.*`, or `.stories.*`.
 - Pages of other frameworks, such as Nuxt or Astro.
 
 ## `void/no-internals` {#no-internals}
