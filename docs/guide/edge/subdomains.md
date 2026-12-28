@@ -64,17 +64,17 @@ export default defineMiddleware(async (c, next) => {
 
 Anyone can make up a name, so answer 404 for the ones you don't know. On a public project the names are public too, so check the visitor here if not everyone may see a page.
 
-On `void dev`, open `http://x7k2.localhost:5173`. It reaches the app without any setup. Every request for a subdomain goes to your middleware, as it does once deployed, including `/src/main.tsx` and `/@vite/client`. WebSockets do too.
+On `void dev`, open `http://x7k2.localhost:5173`. It reaches the app without any setup. With `routing.subdomains`, every request for a subdomain goes to your middleware, as it does once deployed. That includes `/src/main.tsx`, `/@vite/client` and WebSockets.
+
+Your middleware also runs for every source module there. A small page can run it 40 times, so pages load more slowly on a subdomain than on `localhost`.
 
 Your app's own pages hot reload on a subdomain. The browser console shows one failed WebSocket first, which you can ignore.
 
-A script on Windows may not find `x7k2.localhost`, although a browser does. Request `localhost` and send the subdomain as the `Host` header:
+Vite still serves its own files, such as `/src/main.tsx`, before your middleware runs in these cases:
 
-```bash
-curl -H "Host: x7k2.localhost" http://localhost:5173
-```
-
-In a [framework app](../../integrations/frameworks/overview.md), the framework's dev server answers requests for its own files, such as `/src/main.tsx`, before your middleware.
+- The hostname isn't one level below `localhost` or your `server.host`. Examples are `a.b.localhost` and a hostname from `server.allowedHosts`.
+- Your app uses `cloudflare.routes` instead of `routing.subdomains`.
+- Your app uses a [framework](../../integrations/frameworks/overview.md) with its own dev server.
 
 ### On a Protected Project
 

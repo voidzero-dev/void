@@ -266,16 +266,16 @@ Without `paths`, middleware runs for every request, including each script, style
 
 Cron jobs, queue batches and Void's other `/__void` endpoints don't go through global middleware or your routes, so a sign-in redirect or a catch-all route can't answer them. To log or time a job, [do it in the handler](./jobs.md#logging-and-timing).
 
-In development, Vite serves its own files and your source modules, such as `/src/main.tsx`, without running middleware. Requests for pages, API routes and every other path run it.
+In development, Vite serves its own files and your source modules, such as `/src/main.tsx`, without running middleware. Source modules are `.ts`, `.tsx`, `.jsx`, `.vue` and `.svelte` files in a folder of your project. Every other request runs middleware, including those for pages, API routes, and `.js`, `.css`, `.json` and `.mts` files.
 
-If a page with many modules loads slowly in development, a route may be sending every module through your middleware. That happens when a route, redirect, rewrite or header rule can match a file in a source folder:
+If a page with many modules loads slowly in development, a route may be sending every module through your middleware. That happens when a route, redirect, rewrite, header rule or the `paths` of a middleware file (other than `/**`) can match a source module:
 
-| Route               | Modules that run your middleware              |
-| ------------------- | --------------------------------------------- |
-| `/:team/:project`   | All of them. It matches `/src/main.tsx`       |
-| `/src/:file`        | The ones in `/src`                            |
-| `/:slug`, `/~:name` | None. They can't match a file inside a folder |
-| `/t/:team/:project` | None, unless your source is in a folder `/t`  |
+| Route                                   | Source modules that run your middleware      |
+| --------------------------------------- | -------------------------------------------- |
+| `/:team/:project`                       | All of them. It matches `/src/main.tsx`      |
+| `/src/:file`                            | The ones in `/src`                           |
+| `/:slug`, `/~:name`, `/:user/followers` | None. They can't match a source module       |
+| `/t/:team/:project`                     | None, unless your source is in a folder `/t` |
 
 To speed the page up, start the route with fixed text, as `/t/:team/:project` does.
 
