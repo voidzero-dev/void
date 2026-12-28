@@ -721,6 +721,9 @@ describe('void/import-cloudflare-types', () => {
 const handlers =
   "import { defineHandler, defineMiddleware, requestLocal } from 'void';\nimport { getSession, getUser } from 'void/auth';\nimport { kv } from 'void/kv';\n";
 
+const keepUser =
+  "import { getUser } from 'void/auth';\nlet user;\nexport function load() { user = getUser(); return user; }\n";
+
 describe('void/no-shared-request-state', () => {
   const rules = { 'void/no-shared-request-state': 'warn' };
 
@@ -731,28 +734,18 @@ describe('void/no-shared-request-state', () => {
       field:
         'const state = {};\nexport const GET = defineHandler((c) => { state.user = c.var.user; });',
       map: "const cache = new Map();\nexport const GET = defineHandler(() => { cache.set('current', getSession()); });",
-      array:
-        'const seen = [];\nexport const POST = defineHandler(async (c) => { const body = await c.req.json(); seen.push({ body }); });',
-      header:
-        "let token;\nexport default defineMiddleware((c, next) => { token = c.req.header('authorization')?.slice(7); return next(); });",
-      context:
-        'let context;\nexport default defineMiddleware((c, next) => { context = c; return next(); });',
-      input:
-        'let last;\nexport const action = defineHandler.withValidator({})((c, { body }) => { last = body.text.trim(); });',
       required:
         "import { requireAuth } from 'void/auth';\nlet user;\nexport const GET = defineHandler((c) => { user = requireAuth(c); });",
       'required-field':
         "import { requireAuth } from 'void/auth';\nlet name;\nexport const GET = defineHandler((c) => { name = requireAuth(c).name; });",
-      'raw-header':
-        "let language;\nexport const GET = defineHandler((c) => { language = c.req.raw.headers.get('accept-language'); });",
       'constant-key':
         "const key = 'current';\nconst cache = new Map();\nexport const GET = defineHandler(() => { cache.set(key, getUser()); });",
-      'selected-field':
-        "let user;\nexport const GET = defineHandler(() => { const data = { origin: 'https://example.org', user: getUser() }; user = data.user; });",
+      'constant-value':
+        'let id;\nexport const GET = defineHandler(() => { const user = getUser(); id = user?.id; });',
+      session:
+        "const state = { last: null };\nexport const GET = defineHandler(async () => { state['last'] = await getSession(); });",
       destructured:
         'let id;\nexport const GET = defineHandler((c) => { const { user: { id: userId } } = c.var; id = userId; });',
-      'destructured-request':
-        "let token;\nexport const GET = defineHandler((c) => { const { req } = c; token = req.header('authorization'); });",
       callback:
         "let user;\nexport const GET = defineHandler((c) => { [1].forEach(() => { user = c.get('user'); }); });",
     };
@@ -771,8 +764,32 @@ describe('void/no-shared-request-state', () => {
     expect(reports.join('\n')).toContain(
       "'user' is shared by all requests, so the next one can read the signed-in user. Keep it in requestLocal() from 'void', or in a database if other requests need it.",
     );
-    const read = reports.map((report) => /can read (.+?)\. Keep/.exec(report)?.[1]);
-    expect(read).toEqual(expect.arrayContaining(["the request's JSON body", 'a request header']));
+    expect(reports.join('\n')).toContain(
+      "'state' is shared by all requests, so the next one can read the signed-in session.",
+    );
+  });
+
+  it('warns about the signed-in user, and not about other data of the request', async () => {
+    const { reports } = await lint('state-other', rules, {
+      'routes/data.ts': `${handlers}let last;
+const list = [];
+const cache = new Map();
+export const POST = defineHandler.withValidator({})(async (c, { body }) => {
+  last = c;
+  last = body.text.trim();
+  last = await c.req.json();
+  last = c.req.header('authorization')?.slice(7);
+  last = c.req.raw.headers.get('accept-language');
+  last = c.req.query('q');
+  cache.set('last', c.req.param('id'));
+  list.push(getUser());
+  list[0] = getUser();
+  last = { user: getUser() };
+  last = \`Hello \${getUser().name}\`;
+});
+`,
+    });
+    expect(reports).toEqual([]);
   });
 
   it('is quiet about what requests can share', async () => {
@@ -815,16 +832,61 @@ describe('void/no-shared-request-state', () => {
         'const users = new Map();\nexport const GET = defineHandler(() => { const key = getUser().id; const { id } = getUser(); users.set(key, getUser()); users.set(id, getUser()); });',
       cycle:
         'let value;\nexport const GET = defineHandler(() => { const a = () => a; const b = { b }; value = b; value = a; });',
+      'spread-by-user':
+        'let users = {};\nexport const GET = defineHandler(() => { const user = getUser(); users = { ...users, [user.id]: user }; return users[user.id]; });',
+      'memo-token':
+        "let last;\nexport const GET = defineHandler(async (c) => { const token = c.req.header('authorization'); if (last?.token === token) return last.claims; const claims = await kv.get(token); last = { token, claims }; return claims; });",
+      'memo-user':
+        'let last;\nexport const GET = defineHandler(async () => { const { id } = getUser(); if (last?.id === id) return last.settings; last = { id, settings: await kv.get(id) }; return last.settings; });',
+      'log-buffer':
+        "const pending = [];\nexport default defineMiddleware(async (c, next) => { await next(); pending.push({ path: c.req.path, agent: c.req.header('user-agent') }); });",
+      webhook:
+        "const recent = [];\nexport const POST = defineHandler((c) => { const id = c.req.header('x-delivery-id'); if (recent.includes(id)) return { duplicate: true }; recent.push(id); return { duplicate: false }; });",
+      visits:
+        'let visits = [];\nexport const GET = defineHandler(() => { const { id } = getUser(); visits = [...visits.filter((visit) => visit.id !== id), { id, at: Date.now() }]; });',
+      colo: "let colo;\nexport const GET = defineHandler((c) => { colo ??= c.req.header('cf-ray')?.slice(-3); return { colo }; });",
+      host: "let origin;\nexport const GET = defineHandler((c) => { origin ??= `https://${c.req.header('host')}`; return { origin }; });",
+      banner:
+        'let banner;\nexport const PUT = defineHandler(async (c) => { banner = (await c.req.json()).text; return { banner }; });',
+      guestbook:
+        'const messages = [];\nexport const POST = defineHandler(async (c) => { const { text } = await c.req.json(); messages.push({ id: messages.length, text }); return messages; });',
+      trending:
+        "const trending = [];\nexport const GET = defineHandler((c) => { const q = c.req.query('q'); if (q) trending.unshift(q); return { trending }; });",
+      longest:
+        'let longest = 0;\nexport const GET = defineHandler(() => { const size = getUser().name.length; if (size > longest) longest = size; longest = getUser().name.length; });',
+      synchronous:
+        'let current = null;\nexport const GET = defineHandler(() => { current = { user: getUser() }; try { return String(current); } finally { current = null; } });',
+      development:
+        'let lastBody;\nexport const POST = defineHandler(async (c) => { if (import.meta.env.DEV) lastBody = await c.req.json(); });',
+      'signed-in':
+        'let seen = false;\nconst roles = { admin: false };\nexport const GET = defineHandler(() => { seen ||= getUser() !== null; if (getUser()?.role === "admin") roles.admin = true; });',
+      'composite-key':
+        'const cache = new Map();\nexport const GET = defineHandler(() => { const user = getUser(); const key = `${user.id}:profile`; cache.set(key, user); });',
+      'own-function':
+        'const getSession2 = () => ({ name: "robot" });\nlet robot;\nexport const GET = defineHandler(() => { robot ??= getSession2(); });',
+      'store-object':
+        'const store = new Store();\nexport const GET = defineHandler(() => { store.user = getUser(); });',
+      'class-field':
+        'export class Service { user; load() { this.user = getUser(); return this.user; } }',
+      closure:
+        'export function createStore() { let user = null; return { load() { user = getUser(); return user; } }; }',
       'auth.test': 'let user;\nexport const GET = defineHandler(() => { user = getUser(); });',
       'auth.spec': 'let user;\nexport const GET = defineHandler(() => { user = getUser(); });',
     };
-    const { reports } = await lint(
-      'state-right',
-      rules,
-      Object.fromEntries(
+    const { reports } = await lint('state-right', rules, {
+      ...Object.fromEntries(
         Object.entries(right).map(([name, source]) => [`routes/${name}.ts`, handlers + source]),
       ),
-    );
+      // Each component has its own variables.
+      'pages/Widget.vue': `<script setup lang="ts">\n${keepUser}</script>\n<template><p /></template>\n`,
+      'pages/Widget.svelte': `<script lang="ts">\n${keepUser}</script>\n<p />\n`,
+      'src/Widget.astro': `---\n${keepUser}---\n<p />\n`,
+      // Tests keep what a handler received.
+      'tests/server.ts': keepUser,
+      'src/__tests__/server.ts': keepUser,
+      'src/mocks/handlers.ts': keepUser,
+      'test/fixtures/echo.ts': keepUser,
+    });
     expect(reports).toEqual([]);
   });
 });
@@ -833,28 +895,24 @@ describe('void/no-server-import-in-page', () => {
   const rules = { 'void/no-server-import-in-page': 'warn' };
   const useDb = "import { db } from 'void/db';\nexport default () => String(db);\n";
 
-  it('warns about pages, layouts and error pages in every framework', async () => {
+  it('warns about pages in every framework', async () => {
     const { reports } = await lint('pages-wrong', rules, {
       'pages/index.tsx': useDb,
-      'pages/layout.jsx': useDb,
-      'pages/_error.tsx': useDb,
-      'pages/shop/_not-found.tsx': useDb,
-      'pages/_layouts/admin.tsx': useDb,
+      'pages/shop/cart.jsx': useDb,
+      'pages/shop/sandbox.tsx':
+        "import { sandbox, SandboxLimitError } from 'void/sandbox';\nexport default () => [sandbox, SandboxLimitError];\n",
       'pages/about.vue':
         "<script setup>\nimport { kv } from 'void/kv';\n</script>\n<template>{{ kv }}</template>\n",
       'pages/files.svelte':
         "<script>\nimport { storage } from 'void/storage';\n</script>\n{storage}\n",
     });
-    const shared = 'Load the data in middleware, and read it with useShared().';
     const loader = (page: string) => `Use it in ${page}.server.ts, and pass the result as a prop.`;
     expect(reports).toEqual([
-      `pages/_error.tsx: This error page also runs in the browser, where 'void/db' doesn't work. ${shared}`,
-      `pages/_layouts/admin.tsx: This layout also runs in the browser, where 'void/db' doesn't work. ${shared}`,
       `pages/about.vue: This page also runs in the browser, where 'void/kv' doesn't work. ${loader('about')}`,
       `pages/files.svelte: This page also runs in the browser, where 'void/storage' doesn't work. ${loader('files')}`,
       `pages/index.tsx: This page also runs in the browser, where 'void/db' doesn't work. ${loader('index')}`,
-      `pages/layout.jsx: This layout also runs in the browser, where 'void/db' doesn't work. ${shared}`,
-      `pages/shop/_not-found.tsx: This error page also runs in the browser, where 'void/db' doesn't work. ${shared}`,
+      `pages/shop/cart.jsx: This page also runs in the browser, where 'void/db' doesn't work. ${loader('cart')}`,
+      `pages/shop/sandbox.tsx: This page also runs in the browser, where 'void/sandbox' doesn't work. ${loader('sandbox')}`,
     ]);
   });
 
@@ -873,8 +931,34 @@ describe('void/no-server-import-in-page', () => {
         "import { VoidAi } from 'void/ai';\nimport { kv } from 'void/kv';\nexport const f = (a: VoidAi, b: typeof kv) => [a, b];\n",
       'pages/unmarked-type.vue':
         '<script setup lang="ts">\nimport { VoidAi } from \'void/ai\';\ndefineProps<{ ai: VoidAi }>();\n</script>\n<template>VoidAi</template>\n',
-      'pages/window.tsx':
-        "export async function load() {\n  if (typeof window !== 'undefined') return null;\n  return await import('void/kv');\n}\n",
+      'pages/typeof-member.tsx':
+        "import { kv } from 'void/kv';\nimport { db } from 'void/db';\nexport type Theme = Awaited<ReturnType<typeof kv.get>>;\nexport type Posts = typeof db.query.posts;\n",
+      'pages/typeof-member.svelte':
+        '<script lang="ts">\n  import { kv } from \'void/kv\';\n  let { theme }: { theme: ReturnType<typeof kv.get> } = $props();\n</script>\n<p>{theme}</p>\n',
+      'pages/namespace-type.tsx':
+        "import * as Kv from 'void/kv';\nexport const f = (kv: Kv.KVClient) => kv;\n",
+      'pages/other-block.vue':
+        '<script lang="ts">\nimport { kv } from \'void/kv\';\n</script>\n<script setup lang="ts">\ndefineProps<{ theme: ReturnType<typeof kv.get> }>();\n</script>\n<template><p /></template>\n',
+      'pages/unused.tsx':
+        "import { kv } from 'void/kv';\nimport 'void/db';\nexport default () => null;\n",
+      'pages/dynamic.tsx': "export const load = async () => await import('void/kv');\n",
+      'pages/window.tsx': `${useDb}export const isBrowser = 'window' in globalThis;\n`,
+      'pages/solid.tsx': `import { isServer } from 'solid-js/web';\n${useDb}export { isServer };\n`,
+      'pages/process.tsx': `${useDb}export const isNode = typeof process === 'object';\n`,
+      'pages/svelte.svelte':
+        "<script>\nimport { BROWSER } from 'esm-env';\nimport { kv } from 'void/kv';\nconst theme = BROWSER ? null : kv.get('theme');\n</script>\n{#await theme then value}{value}{/await}\n",
+      'pages/prefetch.vue':
+        "<script setup>\nimport { onServerPrefetch, ref } from 'vue';\nimport { kv } from 'void/kv';\nconst theme = ref();\nonServerPrefetch(async () => { theme.value = await kv.get('theme'); });\n</script>\n<template>{{ theme }}</template>\n",
+      'pages/sandbox-error.tsx':
+        "import { SandboxLimitError, SandboxUnavailableError as Unavailable } from 'void/sandbox';\nexport default ({ error }) => error instanceof SandboxLimitError || error instanceof Unavailable;\n",
+      'pages/index.test.tsx': useDb,
+      'pages/index.spec.tsx': useDb,
+      'pages/index.stories.tsx': useDb,
+      // Island pages use layouts and error pages only on the server.
+      'pages/layout.tsx': useDb,
+      'pages/shop/layout.jsx': useDb,
+      'pages/_layouts/docs.tsx': useDb,
+      'pages/_error.tsx': useDb,
       'pages/branch.tsx':
         "import { kv } from 'void/kv';\nexport const n = import.meta.env.SSR ? kv.get('n') : null;\n",
       'src/Component.tsx': useDb,
@@ -884,20 +968,38 @@ describe('void/no-server-import-in-page', () => {
 
   it('finds the pages in the configured source folder', async () => {
     const page = 'src/pages/index.tsx';
-    const config = (sourceDir: string) =>
-      `import { defineConfig } from 'void/config';\nconst sourceDir = ${sourceDir};\nexport default defineConfig({ sourceDir });\n`;
+    const define = "import { defineConfig } from 'void/config';\n";
     const files = { [page]: useDb, 'pages/index.tsx': useDb };
-    const configured = await lint('pages-source', rules, {
-      ...files,
-      'void.config.ts': config("'src'"),
-    });
-    expect(configured.reports.map((report) => report.split(':')[0])).toEqual([page]);
-    // The rule doesn't know where the pages are.
-    const broken = await lint('pages-broken-config', rules, {
-      ...files,
-      'void.config.ts': config('missing'),
-    });
-    expect(broken.reports).toEqual([]);
+    const pagesWith = async (name: string, config: Record<string, string>) => {
+      const { reports } = await lint(`pages-${name}`, rules, { ...files, ...config });
+      return reports.map((report) => report.split(':')[0]);
+    };
+    const typed = (config: string) => ({ 'void.config.ts': define + config });
+    expect(
+      await pagesWith('typed', typed("export default defineConfig({ 'sourceDir': `src` });\n")),
+    ).toEqual([page]);
+    expect(await pagesWith('json', { 'void.json': '{ "sourceDir": "src" }' })).toEqual([page]);
+    expect(
+      await pagesWith('unset', typed('// No sourceDir.\nexport default { target: "node" };\n')),
+    ).toEqual(['pages/index.tsx']);
+    // Only running the config would tell where the pages are, and that can stop the linter.
+    const unknown = [
+      "const sourceDir = 'src';\nexport default defineConfig({ sourceDir });\nprocess.exit(1);\n",
+      'export default defineConfig({ ...shared });\n',
+      'export default defineConfig(() => ({}));\n',
+    ];
+    for (const [index, config] of unknown.entries()) {
+      expect(await pagesWith(`unknown-${index}`, typed(config)), config).toEqual([]);
+    }
+  });
+
+  it('sees a new source folder in an open editor', async () => {
+    const { root } = await lint('pages-editor', rules, { 'pages/index.tsx': useDb });
+    const shown = await lintInEditor(root, 'pages/index.tsx', [
+      async () =>
+        await writeFile(join(root, 'void.config.ts'), "export default { sourceDir: 'src' };\n"),
+    ]);
+    expect(shown.map((messages) => messages.length)).toEqual([1, 0]);
   });
 
   it("is quiet about another framework's pages", async () => {
