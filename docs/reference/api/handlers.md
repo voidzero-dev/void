@@ -323,7 +323,9 @@ In a request that Void started, nothing changes for `fn`. `beginRequest()` doesn
 
 A timer that you create in a route keeps that route's request, with its signed-in user, also when it calls `beginRequest()`.
 
-An event listener doesn't, on Cloudflare. A listener that a route adds to a WebSocket runs outside a request, so `beginRequest()` starts an empty one there, without a user. On other targets, such as Node.js, the listener can still run in the route's request. If a listener needs the user, read it in the route and pass it on.
+A WebSocket listener doesn't, on Cloudflare. It runs outside a request, also when a route added it, so `beginRequest()` starts an empty one there, without a user. On other targets, such as Node.js, it can still run in the route's request.
+
+A listener on your own `EventTarget` or `AbortController` runs in the request that dispatches the event. That can be another user's request, and then `getUser()` returns that other user. If a listener needs the user of the route that added it, read the user in the route and pass it on.
 
 ```ts
 import { beginRequest } from 'void';

@@ -116,7 +116,7 @@ Error: requestLocal.get() ran outside a request. Void begins one for an HTTP req
 
 A [native Durable Object class](./durable-state.md#native-requests) runs outside a request too. Pass its work to `beginRequest()` from `void`.
 
-A timer belongs to the request that created it. One that you create in a route keeps that route's request locals and signed-in user, also when it calls `beginRequest()`. On Cloudflare, an event listener runs outside a request, also when a route added it, such as to a WebSocket it opened with `fetch()`.
+A timer belongs to the request that created it. One that you create in a route keeps that route's request locals and signed-in user, also when it calls `beginRequest()`. On Cloudflare, a listener on a WebSocket runs outside a request, also when a route added it. A listener on your own `EventTarget` or `AbortController` runs in the request that dispatches the event, which can be another user's.
 
 An error at the line that's wrong is easier to fix than a value that's quietly missing. `getUser()` and `getSession()` from `void/auth` still return `null` outside a request.
 

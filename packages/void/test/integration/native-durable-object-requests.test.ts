@@ -33,6 +33,8 @@ import { requestLocal } from 'void';
 export const visit = requestLocal(() => ({ id: crypto.randomUUID() }));
 /** Runs a function outside any request, as a callback that was registered there does. */
 export const outsideRequests = AsyncLocalStorage.snapshot();
+/** The app's own events, which any request can listen to and dispatch. */
+export const news = new EventTarget();
 `,
   'durable-objects/library.ts': `import { DurableObject } from 'cloudflare:workers';
 import { beginRequest, waitUntil } from 'void';
@@ -168,7 +170,7 @@ export default Library;
 `,
   'routes/library.ts': `import { beginRequest, defineHandler } from 'void';
 import { Library } from '../durable-objects/library.ts';
-import { outsideRequests, visit } from '../src/visit.ts';
+import { news, outsideRequests, visit } from '../src/visit.ts';
 export const GET = defineHandler(async (c) => {
   const { name, call, with: argument } = c.req.query();
   const library = Library.get(name);
@@ -176,6 +178,19 @@ export const GET = defineHandler(async (c) => {
     const { id } = visit.get();
     const read = () => beginRequest(() => visit.get().id === id);
     return c.json({ route: read(), outside: outsideRequests(read) });
+  }
+  if (call === 'listen') {
+    const { id } = visit.get();
+    news.addEventListener(name, ({ detail }) => {
+      const seen = beginRequest(() => visit.get().id);
+      detail.push({ listening: seen === id, seen });
+    });
+    return c.json(null);
+  }
+  if (call === 'dispatch') {
+    const detail = [];
+    news.dispatchEvent(new CustomEvent(name, { detail }));
+    return c.json(detail.map(({ listening, seen }) => ({ listening, dispatching: seen === visit.get().id })));
   }
   if (call === 'callbacks') {
     const { id } = visit.get();
@@ -428,10 +443,16 @@ describe.each([
 
   it("keeps a route's request in its timer, and starts one in its WebSocket listener", async () => {
     expect(await library.call(named('callbacks'), 'callbacks')).toEqual({
-      // workerd runs event listeners without the async context they were added in.
+      // workerd delivers a WebSocket message outside the async context the listener was added in.
       listener: false,
       timer: true,
     });
+  });
+
+  it("runs a listener on the app's own EventTarget in the request that dispatches the event", async () => {
+    const name = named('news');
+    await library.call(name, 'listen');
+    expect(await library.call(name, 'dispatch')).toEqual([{ listening: false, dispatching: true }]);
   });
 
   it('says how to begin a request where none is running', async () => {
