@@ -1,4 +1,5 @@
 import { mkdir, readFile, readdir, symlink, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { spawnAsync } from '../../../../test/child-process.ts';
@@ -9,6 +10,11 @@ import { prepareProject } from '../../src/codegen/prepare.ts';
 import { scanWorkflowModules } from '../../src/workflows/scan.ts';
 
 const workspaceRoot = join(import.meta.dirname, '..', '..', '..', '..');
+const typescript7 = join(workspaceRoot, 'node_modules/tsrs/bin/tsrs');
+/** The catalog's TypeScript 6, which svelte-check, vue-tsc and Angular still use. */
+const typescript6 = createRequire(join(workspaceRoot, 'playground/sveltekit/package.json')).resolve(
+  'typescript/lib/tsc.js',
+);
 let playground: IsolatedPlayground;
 
 beforeAll(async () => {
@@ -34,6 +40,7 @@ async function typecheck(
   name: string,
   files: Record<string, string>,
   compilerOptions: Record<string, unknown> = {},
+  compiler = typescript7,
 ): Promise<Array<string>> {
   // Nested in the app, so that `void` resolves to the package the app has installed.
   const root = join(playground.root, `.tmp-${name}`);
@@ -62,7 +69,7 @@ async function typecheck(
   );
   const { error, stdout, stderr } = await spawnAsync(
     process.execPath,
-    [join(workspaceRoot, 'node_modules/tsrs/bin/tsrs'), '--project', root, '--pretty', 'false'],
+    [compiler, '--project', root, '--pretty', 'false'],
     { encoding: 'utf8', timeout: 60_000 },
   );
   expect(error).toBeUndefined();
@@ -201,6 +208,46 @@ export const loader = (value: Cloudflare.WorkerLoader): WorkerLoader => value;
 export const handler = (value: ExportedHandler): Cloudflare.ExportedHandler => value;
 // @ts-expect-error the types are the app's own, not any
 export const wrong = (value: Cloudflare.KVNamespace): R2Bucket => value;
+`;
+
+/** Exports without a type of their own, so TypeScript writes one into the declarations. */
+const libraryCode = `
+import { env } from 'cloudflare:workers';
+import { defineHandler } from 'void';
+import { sandbox } from 'void/sandbox';
+import { storage } from 'void/storage';
+import type { DurableObjectNamespace, Fetcher, Queue, Workflow } from 'void/cloudflare';
+import type { Accounts, Room } from './rooms.ts';
+export const kv = () => env.KV;
+export const upload = () => storage.head('x');
+export const boxes = () => sandbox;
+export const country = defineHandler((c) => c.req.raw.cf);
+export const jobs = (queue: Queue<{ id: 1 }>) => queue;
+export const rooms = (namespace: DurableObjectNamespace<Room>) => namespace;
+export const join = (namespace: DurableObjectNamespace<Room>) => namespace.getByName('x').join();
+export const login = (accounts: Fetcher<Accounts>) => accounts.login();
+export const start = (workflow: Workflow<{ id: string }>) => workflow.create();
+`;
+
+/** Uses the declarations of `libraryCode` in another app. */
+const libraryUserCode = `
+import type { DurableObjectNamespace, KVNamespace, Queue } from 'void/cloudflare';
+import * as library from './dist/library.js';
+import type { Room } from './dist/rooms.js';
+export const kv: KVNamespace = library.kv();
+export const jobs = (queue: Queue<{ id: 1 }>): Queue<{ id: 1 }> => library.jobs(queue);
+export const rooms = (namespace: DurableObjectNamespace<Room>): DurableObjectNamespace<Room> =>
+  library.rooms(namespace);
+export const join = async (namespace: DurableObjectNamespace<Room>) => {
+  using session = await library.join(namespace);
+  // @ts-expect-error the session is typed, not any
+  void session.missing;
+  return await session.name();
+};
+// @ts-expect-error the namespace is typed, not any
+void library.kv().missing;
+// @ts-expect-error the object is typed, not any
+void library.upload().missing;
 `;
 
 const bindings = generateBindingTypes({
@@ -376,6 +423,48 @@ export const GET = defineHandler((c) => {
     );
     expect(errors).toEqual([]);
   });
+
+  it.each([
+    ['7', typescript7],
+    ['6', typescript6],
+  ])(
+    'writes declarations that another app can use, with TypeScript %s',
+    async (version, compiler) => {
+      const library = `library-${version}`;
+      const lib = ['ES2022', 'DOM', 'DOM.Iterable', 'ESNext.Disposable'];
+      const globals = join(workspaceRoot, 'node_modules/@cloudflare/workers-types');
+      expect(
+        await typecheck(
+          library,
+          { 'rooms.ts': disposableCode['rooms.ts'], 'library.ts': libraryCode },
+          {
+            lib,
+            noEmit: false,
+            composite: true,
+            emitDeclarationOnly: true,
+            outDir: 'dist',
+            rewriteRelativeImportExtensions: true,
+          },
+          compiler,
+        ),
+      ).toEqual([]);
+      const read = (file: string) =>
+        readFile(join(playground.root, `.tmp-${library}`, 'dist', file), 'utf8');
+      const files = {
+        'dist/library.d.ts': await read('library.d.ts'),
+        'dist/rooms.d.ts': await read('rooms.d.ts'),
+        'app.ts': libraryUserCode,
+      };
+      // An app that has Cloudflare's global types gets those, and not a copy of them.
+      const [without, withGlobals] = await Promise.all(
+        [['void/env'], ['void/env', globals]].map((types, index) =>
+          typecheck(`library-user-${version}-${index}`, files, { lib, types }, compiler),
+        ),
+      );
+      expect(without).toEqual([]);
+      expect(withGlobals).toEqual([]);
+    },
+  );
 
   it('refuses to use a Cloudflare class as a value', async () => {
     const errors = await typecheck('values', {
