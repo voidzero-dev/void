@@ -379,7 +379,7 @@ const app = new Hono<ApiEnv>()
         const domain = await createDomain(tx, projectId, hostname, cfHostname.id, verificationData);
 
         return context.json({
-          ...domain,
+          ...shownDomain(domain),
           cname_target: `cname.${context.env.SITE_DOMAIN ?? SITE_DOMAIN}`,
           ownership_verification: cfHostname.ownership_verification,
           ssl_validation_records: cfHostname.ssl.validation_records ?? [],
@@ -438,7 +438,7 @@ const app = new Hono<ApiEnv>()
     const certificateErrors = cf.ssl.status === 'active' ? [] : (cf.ssl.validation_errors ?? []);
 
     return context.json({
-      ...domain,
+      ...shownDomain(domain),
       status: activated || domain.status === 'active' ? 'active' : domain.status,
       cname_target: `cname.${context.env.SITE_DOMAIN ?? SITE_DOMAIN}`,
       ssl_status: cf.ssl.status,

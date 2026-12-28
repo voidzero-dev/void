@@ -353,7 +353,10 @@ describe('a custom domain on a platform without a dedicated zone', () => {
     const { body } = await add();
 
     expect(body.cname_target).toBe('cname.apps.example.com');
-    expect(await status(body.id)).toMatchObject({ status: 'active' });
+    expect(body).not.toHaveProperty('zone_setup');
+    const active = await status(body.id);
+    expect(active).toMatchObject({ status: 'active' });
+    expect(active).not.toHaveProperty('zone_setup');
     expect(changes).toEqual([
       'POST custom hostname',
       `POST route ${ROUTE} ${ROUTER}`,
