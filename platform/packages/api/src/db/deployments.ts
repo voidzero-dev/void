@@ -747,25 +747,22 @@ export async function renameAppliedMigrationsForProject(
       .select({
         id: deployments.id,
         applied_migrations: deployments.applied_migrations,
-        manifest: deployments.manifest,
+        // Not the manifests: all of a project's can be too large for a Worker's memory.
+        names: sql<Array<string> | null>`${deployments.manifest}::json #> '{migrations,names}'`,
       })
       .from(deployments)
       .where(eq(deployments.project_id, projectId))
       .for('update');
     for (const row of rows) {
       const applied = rename(JSON.parse(row.applied_migrations ?? '[]') as Array<string>);
-      const manifest = JSON.parse(row.manifest ?? '{}') as Partial<DeployManifest>;
-      const names = rename(manifest.migrations?.names ?? []);
+      const names = rename(row.names ?? []);
       if (applied || names) {
         await tx
           .update(deployments)
           .set({
             ...(applied && { applied_migrations: JSON.stringify(applied) }),
             ...(names && {
-              manifest: JSON.stringify({
-                ...manifest,
-                migrations: { ...manifest.migrations, names },
-              }),
+              manifest: sql`jsonb_set(${deployments.manifest}::jsonb, '{migrations,names}', ${JSON.stringify(names)}::jsonb)::text`,
             }),
           })
           .where(eq(deployments.id, row.id));
