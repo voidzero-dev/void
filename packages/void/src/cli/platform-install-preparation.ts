@@ -132,7 +132,9 @@ async function verifyInstallationAccessSetup(
   });
 }
 
-function installationAccessCredentials(state: PlatformInstallRunState): string | undefined {
+type InstallationAccessState = Pick<PlatformInstallRunState, 'plan' | 'secrets'>;
+
+function installationAccessCredentials(state: InstallationAccessState): string | undefined {
   if (!state.secrets.accessCredentialsJson) {
     return undefined;
   }
@@ -151,6 +153,14 @@ function installationAccessCredentials(state: PlatformInstallRunState): string |
     ),
     origins,
   );
+}
+
+/** Uses the saved Access credentials of the API and the proxy in the requests of this process. */
+export function activateInstallationAccessCredentials(state: InstallationAccessState): void {
+  const credentials = installationAccessCredentials(state);
+  if (credentials !== undefined) {
+    process.env.VOID_ACCESS_CREDENTIALS = credentials;
+  }
 }
 
 export async function preflightInstallationAuthentication(
@@ -207,13 +217,7 @@ export async function prepareInstallationAuthentication(
       ? await releaseDatabaseLock.readAuthenticationState?.()
       : checkedAuthentication;
   applyInstallationAuthentication(input, liveAuthentication);
-  const activateAccessCredentials = () => {
-    const credentials = installationAccessCredentials(state);
-    if (credentials !== undefined) {
-      process.env.VOID_ACCESS_CREDENTIALS = credentials;
-    }
-  };
-  activateAccessCredentials();
+  activateInstallationAccessCredentials(state);
   state.manifest = checkpointAuthenticationResources(state.manifest, state.secrets, now());
   writeInstallationManifest(state.manifest);
   await releaseDatabaseLock.checkpoint?.(state.manifest);
@@ -293,7 +297,7 @@ export async function prepareInstallationAuthentication(
     state.manifest = checkpointAuthenticationResources(state.manifest, state.secrets, now());
     writeInstallationManifest(state.manifest);
     await releaseDatabaseLock.checkpoint?.(state.manifest);
-    activateAccessCredentials();
+    activateInstallationAccessCredentials(state);
     assertRequiredPlatformSecrets(state.plan, state.manifest, state.secrets);
     if (
       state.secrets.authenticationSetupJson &&

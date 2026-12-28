@@ -53,6 +53,7 @@ import {
   readLoginReplacementFile,
   replacePendingInstallationAuthentication,
 } from './platform-install-auth.ts';
+import { activateInstallationAccessCredentials } from './platform-install-preparation.ts';
 import { platformHealthCheckUrls } from './platform-installer-health.ts';
 import {
   findPlatformWorkerOutsideChanges,
@@ -60,6 +61,7 @@ import {
   reviewPlatformWorkerOutsideChanges,
   uploadPlatformWorkerOutsideChanges,
 } from './platform-installer-outside-changes.ts';
+import { mergePlatformLiveAuthenticationDeployment } from './platform-installer-types.ts';
 import {
   acquirePlatformDatabaseLifecycleLock,
   createPlatformHealthProbeToken,
@@ -813,13 +815,20 @@ export async function runInstalledPlatformCommand(
       healthCheckUrls &&
       // Null until the first deployment. The hostnames may not exist before it, and a lookup now
       // could be cached as missing.
-      manifest.endpoints.apiUrl !== null &&
-      !plan.deployment.authentication.accessProtection
+      manifest.endpoints.apiUrl !== null
     ) {
-      await withPlatformProgress('Checking if Cloudflare Access needs a sign-in', () =>
-        signInToCompanyAccess(Object.values(healthCheckUrls)),
-      );
-      markPhase('company access');
+      // `void platform config auth protection` changes the database, not the installation record.
+      const authentication = await databaseLock.readAuthenticationState();
+      const { accessProtection } = authentication
+        ? mergePlatformLiveAuthenticationDeployment(plan.deployment, authentication).authentication
+        : plan.deployment.authentication;
+      if (!accessProtection) {
+        activateInstallationAccessCredentials({ plan, secrets });
+        await withPlatformProgress('Checking if Cloudflare Access needs a sign-in', () =>
+          signInToCompanyAccess(Object.values(healthCheckUrls)),
+        );
+        markPhase('company access');
+      }
     }
     progress = createPlatformProgress();
     progress.start(

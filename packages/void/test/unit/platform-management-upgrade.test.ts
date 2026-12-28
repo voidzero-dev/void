@@ -314,6 +314,7 @@ vi.mock('../../src/cli/platform-registry.ts', async (importOriginal) => {
 });
 
 import { confirm, log, note } from '@voidzero-dev/vite-plus-prompts';
+import { activatePlatformAccessCredentials } from '../../src/cli/platform-access-setup.ts';
 import { PlatformCloudflareApiError } from '../../src/cli/platform-cloudflare.ts';
 import { authenticationSetupRequestHash } from '../../src/cli/platform-install-auth.ts';
 import { recordWorkerCutoverStage } from '../../src/cli/platform-installer-cutover.ts';
@@ -1139,7 +1140,11 @@ describe('installed platform upgrade', () => {
     }
 
     /** The part of the installer that runs after the new Workers are deployed. */
-    const checkHealthAfterDeploy: typeof installPlatform = async (plan, _secrets, manifest) => {
+    const checkHealthAfterDeploy: typeof installPlatform = async (plan, secrets, manifest) => {
+      activatePlatformAccessCredentials(secrets.accessCredentialsJson, [
+        plan.apiUrl,
+        plan.proxyUrl,
+      ]);
       const urls = platformHealthCheckUrls(plan, manifest!, state.runtime!.manifest);
       if (urls) {
         await verifyPlatformHealth(
@@ -1354,6 +1359,117 @@ describe('installed platform upgrade', () => {
       expect(requests).toBe(1);
       expectNoChange();
     });
+
+    describe('when the saved installation differs from the database', () => {
+      /** `void platform config auth protection` changes the database, not the saved deployment. */
+      const setProtection = (protectedByAccess: boolean) => {
+        state.readAuthenticationState.mockResolvedValue({
+          enabledProviders: [],
+          protectedByAccess,
+          sessionsRequired: true,
+        });
+        const { deployment } = state.manifest!;
+        state.manifest = {
+          ...state.manifest!,
+          deployment: createPlatformDeploymentManifest({
+            ...deployment,
+            authentication: {
+              ...deployment.authentication,
+              configurable: true,
+              ...(protectedByAccess ? {} : { accessProtection: true }),
+            },
+          }),
+        };
+      };
+      const saveServiceToken = (secret: string) => {
+        const credentials = { CF_ACCESS_CLIENT_ID: 'id', CF_ACCESS_CLIENT_SECRET: secret };
+        state.createSecrets.mockReturnValue({
+          accessCredentialsJson: JSON.stringify({
+            [`https://${services.api()}`]: credentials,
+            [`https://${services.proxy()}`]: credentials,
+          }),
+        });
+      };
+
+      it.each(['upgrade', 'repair', 'enable', 'rollback'] as const)(
+        'finishes %s with the saved service token after protection was enabled',
+        async (subcommand) => {
+          protectedServices = ['api', 'proxy'];
+          setProtection(true);
+          saveServiceToken('accepted-secret');
+
+          await maintain(subcommand);
+
+          expect(installPlatform).toHaveBeenCalledOnce();
+          expect(state.cloudflared).not.toHaveBeenCalled();
+        },
+      );
+
+      it('sends the saved service token to an Access application of the company', async () => {
+        protectedServices = ['api', 'proxy'];
+        saveServiceToken('accepted-secret');
+
+        await maintain('upgrade');
+
+        expect(installPlatform).toHaveBeenCalledOnce();
+        expect(state.cloudflared).not.toHaveBeenCalled();
+      });
+
+      it('stops before it changes anything when the company protects a platform whose protection was disabled', async () => {
+        setProtection(false);
+
+        await expect(maintain('upgrade')).rejects.toThrow(
+          `requires a sign-in for https://${services.api()}.`,
+        );
+
+        expectNoChange();
+      });
+    });
+
+    /** Headers arrive, and then the connection closes before the end of the body. */
+    const brokenOff = (init: ResponseInit) =>
+      new Response(
+        new ReadableStream({
+          start: (controller) => controller.error(new TypeError('terminated')),
+        }),
+        init,
+      );
+
+    it.each([200, 503])(
+      'repairs a platform whose HTTP %i breaks off in the body',
+      async (status) => {
+        protectedServices = [];
+        vi.stubGlobal('fetch', async () => brokenOff({ status }));
+
+        await maintain('repair');
+
+        expect(installPlatform).toHaveBeenCalledOnce();
+      },
+    );
+
+    it.each([
+      [302, 'Cloudflare Access rejected the service token for'],
+      [403, 'returned HTTP 403 to the service token'],
+    ])(
+      'stops for a rejected service token when the HTTP %i breaks off',
+      async (status, message) => {
+        setServiceToken('old-secret');
+        vi.stubGlobal('fetch', async () =>
+          brokenOff({
+            status,
+            headers: {
+              Location: 'https://team.cloudflareaccess.com/cdn-cgi/access/login/x',
+              Server: 'cloudflare',
+              'Content-Type': 'text/html',
+            },
+          }),
+        );
+
+        await expect(maintain('repair')).rejects.toThrow(message);
+
+        expectNoChange();
+      },
+    );
 
     it('uses an accepted service token for every address of the health check', async () => {
       rejectedTokenStatus = 403;
