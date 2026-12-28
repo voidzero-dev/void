@@ -199,7 +199,7 @@ Anyone who gains control of the running platform can change the DNS records of e
 
 If the app reads the subdomain from the hostname, first deploy a version that accepts both `.previews.example.app` and `.example-previews.dev`. The [subdomains guide](../../edge/subdomains.md#handle-requests-to-a-subdomain) has an example.
 
-**3. Assign the domain to the project.** Sign in at `/admin/`, open the project and go to **Project Domain**. Enter the domain and choose **Review**. Void shows the changes. Choose **Assign domain** to apply them.
+**3. Assign the domain to the project.** Sign in at `/admin/`, open the project and go to **Project Domain**. Enter the domain and choose **Review**. Void shows the changes. Choose **Assign domain** to apply them. If the project changed since you reviewed it, nothing is assigned and Void shows the current changes. Review them again.
 
 You can also use the CLI with an [operator login](../../../reference/cli/platform.md#operator-commands):
 
@@ -209,7 +209,7 @@ void platform domain add example-previews.dev --project previews
 
 Void configures Cloudflare Access and routing first. Then it creates the DNS records and Workers routes. If a step fails, the page shows the error. Choose **Continue** or run the command again. Void also tries the step again every hour.
 
-**4. Wait for the certificate.** Cloudflare can take up to 24 hours to issue it for a new domain. The setup is complete when the domain has passed an HTTPS check. The admin page repeats the check while it is open. The command checks once. To finish later, open the page or run the command again.
+**4. Wait for the certificate.** Cloudflare can take up to 24 hours to issue it for a new domain. The setup is complete when the domain has passed an HTTPS check. Void requests the domain and one of its subdomains, and both must reach this platform. The admin page repeats the check while it is open. The command checks once. To finish later, open the page or run the command again.
 
 The domain is then **active**. Void doesn't repeat the check for an active domain.
 
@@ -251,7 +251,7 @@ The project is no longer served on the domain. Void then deletes the DNS records
 
 If the old subdomains were redirected, they return 404 after the removal. The next deploy or rollback with `routing.subdomains` enables them again, after checking their certificate. To make sure that this check runs, Void removes `routing.subdomains` from the saved configuration of the live deployment. The [project's audit log](../administration/projects.md#project-audit-log) contains the ID of that deployment.
 
-If the domain was never active, the old subdomains keep working.
+If the domain was never active, the old subdomains keep working. There is one exception: they return 404 if a deployment enabled them after you assigned the domain.
 
 **Delete the certificate for `*.previews.example.app`** if you no longer need the old subdomains. Also delete it when you delete the project. Void reserves the name of a deleted project for 30 days. After that, a new project with the same name could use the certificate.
 

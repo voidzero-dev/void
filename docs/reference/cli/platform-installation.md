@@ -80,7 +80,9 @@ void platform domain add <domain> --project <name> [--plan] [--yes] [--json] [--
 
 Assign a separate domain to a project. The project is then served on the domain. If its deployment has [`routing.subdomains`](../../guide/edge/subdomains.md), it is also served on the subdomains. The domain has to be active in the platform's Cloudflare account.
 
-The command needs an [operator login](./platform.md#operator-commands), but no Cloudflare token. It shows the changes and asks for confirmation. `--plan` only shows the changes.
+The command needs an [operator login](./platform.md#operator-commands), but no Cloudflare token. It shows the changes and asks for confirmation. `--plan` only shows the changes. With `--json`, the result is on stdout. The changes and the question are on stderr, unless you also use `--yes`.
+
+The command fails with `preview_changed` if the project changed after the command showed the changes. For example, a deployment enabled `routing.subdomains`. Nothing is assigned. Run the command again to review the current changes.
 
 If the old subdomains will be redirected, the command also tells you to first deploy a version of the app that accepts both suffixes. With `--json`, `preparation` has this text.
 
@@ -95,6 +97,8 @@ void platform domain remove <domain> [--plan] [--yes] [--json] [--connection <sl
 ```
 
 Remove the separate domain of a project. The project is no longer served on the domain. Void then deletes the DNS records and Workers routes that it created. The domain stays in the Cloudflare account.
+
+The command shows the changes and asks for confirmation, like `domain add`. It fails with `preview_changed` if the domain was assigned again in the meantime. It then leaves the domain as it is.
 
 If deleting them fails, the platform tries again automatically. You can also run this command after the project was deleted.
 
