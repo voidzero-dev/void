@@ -490,6 +490,35 @@ describe('ensureWranglerNodejsAlsFlag', () => {
   });
 });
 
+describe('writeProvisionedWranglerConfig compatibility flags', () => {
+  it('preserves inline comments when adding flags', async () => {
+    await setup(
+      'wrangler.jsonc',
+      '{\n  "compatibility_flags": [\n    /* required by SDK */ "nodejs_compat"\n  ]\n}\n',
+    );
+    expect(
+      writeProvisionedWranglerConfig(tmpDir, { compatibilityFlags: ['nodejs_als'] }).modified,
+    ).toBe(true);
+    const raw = await readRaw('wrangler.jsonc');
+    expect(raw).toContain('/* required by SDK */');
+    expect(parseJsoncRaw(raw).compatibility_flags).toEqual(['nodejs_compat', 'nodejs_als']);
+  });
+
+  it('preserves inline comments on retained flags when removing a flag', async () => {
+    await setup(
+      'wrangler.jsonc',
+      '{\n  "compatibility_flags": [\n    /* required by SDK */ "nodejs_compat",\n    "nodejs_als"\n  ]\n}\n',
+    );
+    expect(
+      writeProvisionedWranglerConfig(tmpDir, { removeCompatibilityFlags: ['nodejs_compat'] })
+        .modified,
+    ).toBe(true);
+    const raw = await readRaw('wrangler.jsonc');
+    expect(raw).toContain('/* required by SDK */');
+    expect(parseJsoncRaw(raw).compatibility_flags).toEqual(['nodejs_als']);
+  });
+});
+
 describe('syncFrameworkCompatibility', () => {
   it('reconciles worker flags in typed projects and keeps cloudflare flags', async () => {
     await setup(
@@ -536,6 +565,113 @@ describe('syncFrameworkCompatibility', () => {
       'nodejs_als',
     ]);
     expect(JSON.parse(await readRaw('void.lock.json')).resolved.compatibility_flags).toEqual([
+      'nodejs_als',
+    ]);
+  });
+
+  it('preserves imported flags from a linked Worker', async () => {
+    await setup('void.config.ts', `export default { cloudflare: { name: 'app' } };`);
+    const source = { name: 'app' };
+    const resolved = {
+      name: 'app',
+      compatibility_flags: ['nodejs_als', 'nodejs_compat'],
+    };
+    await writeFile(
+      join(tmpDir, 'void.lock.json'),
+      JSON.stringify(
+        {
+          version: 1,
+          source,
+          resolved,
+          text: `${JSON.stringify(resolved, null, 2)}\n`,
+        },
+        null,
+        2,
+      ),
+    );
+
+    syncFrameworkCompatibility(tmpDir, {
+      compatibilityDate: '2026-03-24',
+      workerFlags: [],
+      cloudflareFlags: [],
+      requiredFlags: ['nodejs_als'],
+    });
+
+    expect(parseJsoncRaw(await readRaw('.void-wrangler.jsonc')).compatibility_flags).toEqual([
+      'nodejs_als',
+      'nodejs_compat',
+    ]);
+    expect(JSON.parse(await readRaw('void.lock.json')).resolved.compatibility_flags).toEqual([
+      'nodejs_als',
+      'nodejs_compat',
+    ]);
+  });
+
+  it('removes only framework-contributed flags when worker flags disappear', async () => {
+    await setup(
+      'void.config.ts',
+      `export default {
+  cloudflare: { name: 'app', compatibility_flags: ['custom_flag'] },
+  worker: { compatibility_flags: ['nodejs_compat'] },
+};
+`,
+    );
+    syncFrameworkCompatibility(tmpDir, {
+      compatibilityDate: '2026-03-24',
+      workerFlags: ['nodejs_compat'],
+      cloudflareFlags: ['custom_flag'],
+      requiredFlags: ['nodejs_als'],
+    });
+    writeProvisionedWranglerConfig(tmpDir, { compatibilityFlags: ['imported_flag'] });
+
+    syncFrameworkCompatibility(tmpDir, {
+      compatibilityDate: '2026-03-24',
+      workerFlags: [],
+      cloudflareFlags: ['custom_flag'],
+      requiredFlags: ['nodejs_als'],
+    });
+
+    expect(parseJsoncRaw(await readRaw('.void-wrangler.jsonc')).compatibility_flags).toEqual([
+      'custom_flag',
+      'nodejs_als',
+      'imported_flag',
+    ]);
+  });
+
+  it('preserves inline comments in a migrated flag array when adding nodejs_als', async () => {
+    await setup(
+      'void.config.ts',
+      `export default {
+  cloudflare: { name: 'app', compatibility_flags: ['nodejs_compat'] },
+};
+`,
+    );
+    const source = { name: 'app', compatibility_flags: ['nodejs_compat'] };
+    await writeFile(
+      join(tmpDir, 'void.lock.json'),
+      JSON.stringify(
+        {
+          version: 1,
+          source,
+          resolved: source,
+          text: '{\n  "name": "app",\n  "compatibility_flags": [\n    /* required by SDK */ "nodejs_compat"\n  ]\n}\n',
+        },
+        null,
+        2,
+      ),
+    );
+
+    syncFrameworkCompatibility(tmpDir, {
+      compatibilityDate: '2026-03-24',
+      workerFlags: [],
+      cloudflareFlags: ['nodejs_compat'],
+      requiredFlags: ['nodejs_als'],
+    });
+
+    const raw = await readRaw('.void-wrangler.jsonc');
+    expect(raw).toContain('/* required by SDK */');
+    expect(parseJsoncRaw(raw).compatibility_flags).toEqual(['nodejs_compat', 'nodejs_als']);
+    expect(JSON.parse(await readRaw('void.lock.json')).frameworkCompatibilityFlags).toEqual([
       'nodejs_als',
     ]);
   });

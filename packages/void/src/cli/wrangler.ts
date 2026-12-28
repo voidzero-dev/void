@@ -19,6 +19,8 @@ import {
   materializeCloudflareConfig,
   MATERIALIZED_CLOUDFLARE_FILE,
   persistCloudflareConfig,
+  readCloudflareConfigState,
+  writeCloudflareFrameworkCompatibilityFlags,
 } from '../cloudflare-config.ts';
 import { TYPED_CONFIG_FILE } from '../config-loader.ts';
 import { writeVoidProjectConfig } from '../config-write.ts';
@@ -935,11 +937,38 @@ export function syncFrameworkCompatibility(
 
   if (existsSync(join(root, TYPED_CONFIG_FILE))) {
     const cloudflareFlags = stringFlags(options.cloudflareFlags, 'cloudflare.compatibility_flags');
-    const flags = [...new Set([...cloudflareFlags, ...workerFlags, ...requiredFlags])];
-    return writeProvisionedWranglerConfig(root, {
+    materializeCloudflareConfig(root);
+    const state = readCloudflareConfigState(root);
+    const existingFlags = stringFlags(
+      state?.resolved.compatibility_flags,
+      'resolved compatibility_flags',
+    );
+    const previousFrameworkFlags = state?.frameworkCompatibilityFlags ?? [];
+    const desiredFrameworkFlags = [...new Set([...workerFlags, ...requiredFlags])];
+    const removeFlags = previousFrameworkFlags.filter(
+      (flag) => !desiredFrameworkFlags.includes(flag) && !cloudflareFlags.includes(flag),
+    );
+    const addFlags = desiredFrameworkFlags.filter((flag) => !existingFlags.includes(flag));
+    const nextFrameworkFlags = [
+      ...new Set([
+        ...previousFrameworkFlags.filter(
+          (flag) => desiredFrameworkFlags.includes(flag) && !cloudflareFlags.includes(flag),
+        ),
+        ...desiredFrameworkFlags.filter(
+          (flag) => !existingFlags.includes(flag) && !cloudflareFlags.includes(flag),
+        ),
+      ]),
+    ];
+    const result = writeProvisionedWranglerConfig(root, {
       setCompatibilityDate: options.compatibilityDate,
-      setCompatibilityFlags: flags,
-    }).modified;
+      removeCompatibilityFlags: removeFlags,
+      compatibilityFlags: addFlags,
+    });
+    const trackingChanged = !isDeepStrictEqual(previousFrameworkFlags, nextFrameworkFlags);
+    if (trackingChanged) {
+      writeCloudflareFrameworkCompatibilityFlags(root, nextFrameworkFlags);
+    }
+    return result.modified || trackingChanged;
   }
 
   return writeProvisionedWranglerConfig(root, {
@@ -981,8 +1010,8 @@ export type ProvisionedWranglerPatch = {
   setCompatibilityDate?: string;
   /** Compatibility flags to add without removing existing flags. */
   compatibilityFlags?: Array<string>;
-  /** Compatibility flags to set exactly, removing any others. */
-  setCompatibilityFlags?: Array<string>;
+  /** Compatibility flags to remove without touching other flags. */
+  removeCompatibilityFlags?: Array<string>;
   /** Fills `migrations_dir` on the existing `d1_databases[]` entry with this binding. */
   d1MigrationsDir?: { binding: string; dir: string };
   /**
@@ -1192,7 +1221,7 @@ export function writeProvisionedWranglerConfig(
   } else if (patch.compatibilityDate !== undefined && parsed.compatibility_date === undefined) {
     set(['compatibility_date'], patch.compatibilityDate);
   }
-  if (patch.setCompatibilityFlags !== undefined) {
+  if (patch.removeCompatibilityFlags !== undefined && patch.removeCompatibilityFlags.length > 0) {
     const existingFlags = parsed.compatibility_flags;
     if (
       existingFlags !== undefined &&
@@ -1203,17 +1232,16 @@ export function writeProvisionedWranglerConfig(
         `deploy: cannot update "${configPath}" — "compatibility_flags" must be an array of strings.`,
       );
     }
-    const currentFlags = existingFlags ?? [];
-    if (
-      !isDeepStrictEqual(currentFlags, patch.setCompatibilityFlags) &&
-      (patch.setCompatibilityFlags.length > 0 || existingFlags !== undefined)
-    ) {
-      text = applyMemberEdit(text, ['compatibility_flags'], patch.setCompatibilityFlags, {
-        formattingOptions,
-      });
+    const flags = existingFlags ?? [];
+    const remove = new Set(patch.removeCompatibilityFlags);
+    for (let index = flags.length - 1; index >= 0; index--) {
+      if (remove.has(flags[index])) {
+        text = removeArrayElement(text, ['compatibility_flags', index], { formattingOptions });
+      }
     }
-  } else if (patch.compatibilityFlags !== undefined) {
-    const existingFlags = parsed.compatibility_flags;
+  }
+  if (patch.compatibilityFlags !== undefined) {
+    const existingFlags = parseJsonc(text).compatibility_flags;
     if (
       existingFlags !== undefined &&
       (!Array.isArray(existingFlags) ||
@@ -2137,6 +2165,79 @@ const isTrivia = (kind: SyntaxKind): boolean =>
   kind === SyntaxKind.LineBreakTrivia ||
   kind === SyntaxKind.LineCommentTrivia ||
   kind === SyntaxKind.BlockCommentTrivia;
+
+/**
+ * Remove the array element at `path`, keeping every comment. `modify(…, undefined)` also
+ * deletes comments between the previous element and this one, so splice out the element,
+ * one separating comma (the following one, else the preceding one, so strict JSON gains no
+ * trailing comma) and its blank line. Falls back to `modify()` when the result's data differs.
+ */
+function removeArrayElement(
+  text: string,
+  path: Array<string | number>,
+  options: { formattingOptions: FormattingOptions },
+): string {
+  const root = parseTree(text, undefined, { allowTrailingComma: true });
+  const valueNode = root ? findNodeAtLocation(root, path) : undefined;
+  if (!root || !valueNode || valueNode.parent?.type !== 'array') {
+    return valueNode ? applyEdits(text, modify(text, path, undefined, options)) : text;
+  }
+  const start = valueNode.offset;
+  const end = valueNode.offset + valueNode.length;
+
+  const scanner = createScanner(text, false);
+  const tokens: Array<{ kind: SyntaxKind; offset: number; length: number }> = [];
+  for (let kind = scanner.scan(); kind !== SyntaxKind.EOF; kind = scanner.scan()) {
+    tokens.push({ kind, offset: scanner.getTokenOffset(), length: scanner.getTokenLength() });
+  }
+  const following = tokens.find((token) => token.offset >= end && !isTrivia(token.kind));
+  const preceding = [...tokens]
+    .reverse()
+    .find((token) => token.offset + token.length <= start && !isTrivia(token.kind));
+  const comma =
+    following?.kind === SyntaxKind.CommaToken
+      ? following
+      : preceding?.kind === SyntaxKind.CommaToken
+        ? preceding
+        : undefined;
+
+  const ranges = [{ offset: start, length: end - start }];
+  if (comma) {
+    ranges.push({ offset: comma.offset, length: comma.length });
+  }
+  ranges.sort((a, b) => b.offset - a.offset);
+  let spliced = text;
+  for (const range of ranges) {
+    spliced = spliced.slice(0, range.offset) + spliced.slice(range.offset + range.length);
+  }
+
+  // Drop the element's line when only whitespace is left (LF, CRLF or CR endings).
+  const cursor = comma && comma.offset < start ? start - comma.length : start;
+  let lineStart = cursor;
+  while (lineStart > 0 && spliced[lineStart - 1] !== '\n' && spliced[lineStart - 1] !== '\r') {
+    lineStart--;
+  }
+  let lineEnd = cursor;
+  while (lineEnd < spliced.length && spliced[lineEnd] !== '\n' && spliced[lineEnd] !== '\r') {
+    lineEnd++;
+  }
+  if (spliced.slice(lineStart, lineEnd).trim() === '') {
+    const terminator = spliced.startsWith('\r\n', lineEnd) ? 2 : lineEnd < spliced.length ? 1 : 0;
+    spliced = spliced.slice(0, lineStart) + spliced.slice(lineEnd + terminator);
+  }
+
+  const plainResult = applyEdits(text, modify(text, path, undefined, options));
+  let splicedParsed: Record<string, unknown>;
+  try {
+    splicedParsed = parseJsonc(spliced);
+  } catch {
+    return plainResult;
+  }
+  if (!isDeepStrictEqual(splicedParsed, parseJsonc(plainResult))) {
+    return plainResult;
+  }
+  return spliced;
+}
 
 /**
  * Remove the object member at `path`, keeping every comment. `modify(…, undefined)` also
