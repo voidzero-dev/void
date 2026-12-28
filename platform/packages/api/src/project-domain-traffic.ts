@@ -4,20 +4,16 @@ import { sql } from 'drizzle-orm';
 import { platformCloudflareApi } from './cloudflare-client.ts';
 import type { DbOrTx, ProjectCleanupJobInput } from './db.ts';
 import type { ApiEnv } from './env.ts';
+import { domainHasRecords, missingPermissions } from './project-domain-error.ts';
+import type { ProjectDomainConflict, ProjectDomainPermission } from './project-domain-error.ts';
 import { projectCleanupJobs } from './schema.ts';
 import type { Domain } from './types.ts';
 import { installationId } from './zero-trust/state.ts';
-
-/** The permissions that the runtime token needs for a project domain. */
-export type ProjectDomainPermission = 'Zone Read' | 'DNS Edit' | 'Workers Routes Write';
 
 export type ProjectDomainZone = Readonly<{ id: string; name: string }>;
 
 /** A DNS record or Workers route that Void creates for a project domain. */
 export type ProjectDomainTraffic = Readonly<{ kind: 'dns-record' | 'route'; name: string }>;
-
-/** A record, route or Worker domain in the zone that already serves one of the hostnames. */
-export type ProjectDomainConflict = Readonly<{ type: string; name: string; target: string }>;
 
 type DnsRecord = Readonly<{
   id: string;
@@ -38,30 +34,6 @@ type TrafficEnv = Pick<
 /** Cloudflare refused the token: it isn't valid, or lacks a permission for this zone. */
 function isDenied(error: unknown): boolean {
   return error instanceof CloudflareApiError && (error.status === 401 || error.status === 403);
-}
-
-export class ProjectDomainPermissionError extends Error {
-  constructor(
-    readonly hostname: string,
-    readonly permissions: ReadonlyArray<ProjectDomainPermission>,
-  ) {
-    super(
-      `The platform's runtime token is missing permissions for ${hostname}: ${permissions.join(', ')}. Add them to the token, then try again.`,
-    );
-    this.name = 'ProjectDomainPermissionError';
-  }
-}
-
-export class ProjectDomainConflictError extends Error {
-  constructor(
-    hostname: string,
-    readonly conflicts: ReadonlyArray<ProjectDomainConflict>,
-  ) {
-    super(
-      `${hostname} is already in use. Remove the conflicting DNS records, Workers routes and Worker domains, or use another domain.`,
-    );
-    this.name = 'ProjectDomainConflictError';
-  }
 }
 
 function dispatchWorker(env: TrafficEnv): string {
@@ -128,7 +100,7 @@ export async function requireProjectDomainPermissions(
     denied(apiPath`/zones/${zone.id}/workers/routes/${absent}`),
   ]);
   if (dns || routes) {
-    throw new ProjectDomainPermissionError(zone.name, [
+    throw missingPermissions(zone.name, [
       ...(dns ? (['DNS Edit'] as const) : []),
       ...(routes ? (['Workers Routes Write'] as const) : []),
     ]);
@@ -144,7 +116,7 @@ async function permitted<T>(
   try {
     return await work();
   } catch (error) {
-    throw isDenied(error) ? new ProjectDomainPermissionError(hostname, [permission]) : error;
+    throw isDenied(error) ? missingPermissions(hostname, [permission]) : error;
   }
 }
 
@@ -235,7 +207,7 @@ export async function createProjectDomainTraffic(
   const api = platformCloudflareApi(env.CF_API_TOKEN);
   const { creates, conflicts } = await inspectProjectDomainTraffic(env, zone);
   if (conflicts.length > 0) {
-    throw new ProjectDomainConflictError(zone.name, conflicts);
+    throw domainHasRecords(zone.name, conflicts);
   }
   try {
     await createMissing(env, api, zone, creates);
@@ -332,11 +304,10 @@ export function projectDomainCleanupJob(
 }
 
 /**
- * Every assigned domain has a cleanup job from the start. While the project has the domain, the job
- * only schedules its next run. When the domain or its project is gone, it deletes what is left at
- * Cloudflare, also when a setup step was still running at that time or an older platform version
- * removed the domain. The first run comes after any running step and after Workers KV returns the
- * current routes.
+ * Every assigned domain has a cleanup job from the start. It doesn't run while the project has the
+ * domain. When the domain or its project is gone, it deletes what is left at Cloudflare, also when a
+ * setup step was still running at that time or an older platform version removed the domain. After a
+ * removal, the first run comes after any running step and after Workers KV returns the current routes.
  */
 export async function scheduleProjectDomainCleanup(
   db: DbOrTx,

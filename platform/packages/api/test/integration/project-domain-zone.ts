@@ -51,6 +51,10 @@ export function cloudflareZone() {
     writes: [] as Array<string>,
     /** Runs once, before the next record or route is created. */
     interrupt: undefined as (() => Promise<unknown>) | undefined,
+    /** `delete`: runs it before a deletion reads the Workers routes instead. */
+    interruptAt: 'create' as 'create' | 'delete',
+    /** Holds the next request for the account's Worker domains until its promise resolves. */
+    hold: undefined as (() => Promise<void>) | undefined,
     /** Breaks the write with this index, before it takes effect or, with `applied`, after it. */
     fail: undefined as { at: number; applied: boolean } | undefined,
     answer(url: URL, init?: RequestInit): Response | undefined {
