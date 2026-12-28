@@ -8,7 +8,7 @@
  */
 import { appCallBindingName, isRecord } from '@void/deploy-core';
 import type { DeliveredAppCall } from '@void/edge/app-call';
-import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
+import type { Miniflare } from 'miniflare';
 import type { WebSocketRouteMap } from 'void/routes';
 import type { AppName } from '../app-names.ts';
 import { analyzeApplicationSync } from '../application-analysis.ts';
@@ -46,7 +46,10 @@ export type { TestLiveApp } from './live-app.ts';
 export type TestEnvOptions = {
   /** Project root. Defaults to `process.cwd()`. */
   root?: string | undefined;
-  /** Plain values or bindings to add to the env. They replace detected bindings of the same name. */
+  /**
+   * Plain values or bindings to add to the env. Void doesn't create or migrate a detected binding
+   * of the same name, and starts Miniflare only if the app has other D1, KV or R2 bindings.
+   */
   vars?: Record<string, unknown> | undefined;
   /**
    * Build the app's rooms so `room()` can connect to them. Off by default because the first
@@ -205,6 +208,21 @@ function detectResources(
   };
 }
 
+/** Leave out the bindings that `vars` replaces, with the migrations and auth tables of Void's D1. */
+function omitReplacedBindings(
+  resources: ReturnType<typeof detectResources>,
+  isReplaced: (name: string) => boolean,
+): ReturnType<typeof detectResources> {
+  const { migratedD1, d1, kv, r2 } = resources;
+  return {
+    ...resources,
+    ...(migratedD1 && isReplaced(migratedD1) ? { migratedD1: undefined, auth: undefined } : {}),
+    d1: d1.filter((name) => !isReplaced(name)),
+    kv: kv.filter((name) => !isReplaced(name)),
+    r2: r2.filter((name) => !isReplaced(name)),
+  };
+}
+
 /** Plain values reach room code as bindings; other values stay in Node. */
 const isPlainVar = (value: unknown): value is string | number | boolean =>
   typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean';
@@ -212,8 +230,12 @@ const isPlainVar = (value: unknown): value is string | number | boolean =>
 async function createMiniflare(
   resources: ReturnType<typeof detectResources>,
   rooms: boolean,
-  vars: Record<string, unknown> = {},
+  vars: Record<string, unknown>,
 ): Promise<Miniflare | undefined> {
+  if (!rooms && resources.d1.length + resources.kv.length + resources.r2.length === 0) {
+    return undefined;
+  }
+  const { convertV4MiniflareOptions, Miniflare } = await import('miniflare');
   const options = {
     modules: true,
     d1Databases: resources.d1,
@@ -250,9 +272,6 @@ async function createMiniflare(
         ),
       }),
     );
-  }
-  if (resources.d1.length + resources.kv.length + resources.r2.length === 0) {
-    return undefined;
   }
   return new Miniflare(
     convertV4MiniflareOptions({
@@ -300,7 +319,16 @@ function testAppCall(caller: TestAppCaller): DeliveredAppCall {
 
 /** Create local bindings for the resources the app uses, with migrations applied. */
 export async function createTestEnv(options: TestEnvOptions = {}): Promise<TestEnv> {
-  const resources = detectResources(options.root ?? process.cwd());
+  const detected = detectResources(options.root ?? process.cwd());
+  const isReplaced = (name: string) => Object.hasOwn(options.vars ?? {}, name);
+  const resources = omitReplacedBindings(detected, isReplaced);
+  const replacedNames = [...detected.d1, ...detected.kv, ...detected.r2].filter(isReplaced);
+  if (options.rooms && replacedNames.length > 0) {
+    const replaced = new Intl.ListFormat('en').format(replacedNames);
+    throw new Error(
+      `testing: vars replaces ${replaced}, but rooms run in a separate Worker that cannot use a fake binding. Remove ${replaced} from vars, or test the code that uses the fake in a test env without rooms.`,
+    );
+  }
   const authSchema = resources.auth
     ? (
         await resolveLocalVoidAuthMigration(
