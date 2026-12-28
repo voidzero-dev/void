@@ -32,6 +32,9 @@ describe.each(['react', 'vue', 'svelte', 'solid'] as const)('%s starter toolchai
     expect(config).toContain('env: cloudflare.env');
     expect(config).toContain('jsPlugins: ["void/oxlint-plugin"]');
     expect(config).toContain('"void/import-cloudflare-types": "error"');
+    expect(config).toContain('"void/no-shared-request-state": "warn"');
+    expect(config).toContain('"void/no-server-import-in-page": "warn"');
+    expect(config).toContain('"void/no-internals": "warn"');
     expect(config).toContain('...cloudflare.ignorePatterns');
     expect(config).toContain('"**/.void/**"');
   });

@@ -281,7 +281,12 @@ import { defineConfig } from "vite-plus";`;
     extends: [cloudflare],
     env: cloudflare.env,
     jsPlugins: ["void/oxlint-plugin"],
-    rules: { "void/import-cloudflare-types": "error" },
+    rules: {
+      "void/import-cloudflare-types": "error",
+      "void/no-shared-request-state": "warn",
+      "void/no-server-import-in-page": "warn",
+      "void/no-internals": "warn",
+    },
     ignorePatterns: [
       ...cloudflare.ignorePatterns,
       "**/dist/**",
