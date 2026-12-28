@@ -52,9 +52,7 @@ vp build apps/storefront
 
 The React, Vue, Svelte and Solid plugins use the same folder. A relative `root` is resolved from the current folder.
 
-`root` also sets [Vite's `root`](https://vite.dev/config/shared-options#root) if nothing else does. Vite's `root` can be a folder inside the app, such as the `app/` folder of Nuxt. If it is outside the app, Void stops with an error that names both folders.
-
-Vite writes the build below its own `root`. With `root: 'client'` in the Vite config, the output is in `client/dist/` and, for Cloudflare, also in `client/.cloudflare/output/`. `vp preview`, `void deploy` and [`createTestApp()`](../../guide/testing.md#built-app) find it there. Paths in `void.config.ts` stay relative to the app's folder. In a React Router, TanStack Start, Solid Start or vinext app, keep Vite's `root` in the app's folder, because `void deploy` looks for the framework's output there.
+[Vite's `root`](https://vite.dev/config/shared-options#root) has to be the same folder. If nothing sets it, Void does. If it is another folder, also one inside the app such as `client/`, Void stops with an error that names both. Frameworks that run their own Vite build can use a folder inside the app, such as the `app/` folder of Nuxt.
 
 `root` works with these frameworks too:
 

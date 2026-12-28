@@ -10,6 +10,7 @@ import {
   startServer,
 } from '../../../../test/integration-helpers.ts';
 import { pathExists } from '../../../../test/path-exists.ts';
+import { createTestApp } from '../../src/testing/app.ts';
 
 const REPO = join(import.meta.dirname, '..', '..', '..', '..');
 const VP = join(REPO, 'node_modules', 'vite-plus', 'bin', 'vp');
@@ -67,6 +68,14 @@ const apps = [
     source: reactPage('node'),
     target: 'node',
     playground: 'node-app',
+  },
+  {
+    name: 'static',
+    adapter: 'React',
+    page: 'index.tsx',
+    source: reactPage('static'),
+    output: 'static',
+    playground: 'react-pages',
   },
 ];
 
@@ -138,18 +147,21 @@ async function expectApp(base: string, name: string): Promise<void> {
 }
 
 /** Fetches the script and the stylesheet that a built page asks for. */
-async function expectPageAssets(base: string, name: string): Promise<void> {
-  const html = await (await fetch(base)).text();
+async function expectPageAssets(
+  name: string,
+  request: (path: string) => Promise<Pick<Response, 'headers' | 'status' | 'text'>>,
+): Promise<void> {
+  const html = await (await request('/')).text();
   const script = /<script\b[^>]*\bsrc="([^"]+)"/.exec(html)?.[1];
   const stylesheet = /<link\b[^>]*\brel="stylesheet"[^>]*\bhref="([^"]+)"/.exec(html)?.[1];
   expect({ script, stylesheet }, html).toEqual({
     script: expect.stringMatching(/^\/assets\/.+\.js$/),
     stylesheet: expect.stringMatching(/^\/assets\/.+\.css$/),
   });
-  const scriptResponse = await fetch(new URL(script!, base));
+  const scriptResponse = await request(script!);
   expect(scriptResponse.status).toBe(200);
   expect(scriptResponse.headers.get('content-type')).toContain('javascript');
-  const styles = await fetch(new URL(stylesheet!, base));
+  const styles = await request(stylesheet!);
   expect(styles.status).toBe(200);
   expect(await styles.text()).toContain(`--page-of:${name}`);
 }
@@ -161,7 +173,7 @@ beforeAll(async () => {
   await write('package.json', JSON.stringify({ private: true, type: 'module' }));
   await write('vite.config.ts', "export default { test: { projects: ['apps/*'] } };\n");
   await Promise.all(
-    apps.map(async ({ name, adapter, page, source, target, playground }) => {
+    apps.map(async ({ name, adapter, page, source, target, output, playground }) => {
       const app = `apps/${name}`;
       await write(`${app}/package.json`, JSON.stringify({ name, private: true, type: 'module' }));
       await write(
@@ -179,12 +191,16 @@ beforeAll(async () => {
       );
       await write(
         `${app}/void.config.ts`,
-        `export default ${JSON.stringify({ target, worker: { compatibility_date: '2026-02-24' } })};\n`,
+        `export default ${JSON.stringify({ target, output, worker: { compatibility_date: '2026-02-24' } })};\n`,
       );
       await write(`${app}/.env`, `APP_NAME=${name} from .env\n`);
       // Node.js apps have no `void/env` and no `@schema`.
       if (target !== 'node') {
-        await write(`${app}/env.ts`, ENV_SCHEMA);
+        // A build renders the pages of a static app without the values in `.env`.
+        await write(
+          `${app}/env.ts`,
+          output ? ENV_SCHEMA.replace('string()', "string().default('built')") : ENV_SCHEMA,
+        );
       }
       await write(
         `${app}/routes/api/name.ts`,
@@ -372,7 +388,15 @@ describe('several apps in a workspace, started from its folder', () => {
     await expectNoStrayFiles();
     const base = await serve('preview', name);
     await expectApp(base, name);
-    await expectPageAssets(base, name);
+    await expectPageAssets(name, (path) => fetch(new URL(path, base)));
+    if (name === 'react') {
+      const testApp = await createTestApp({
+        root: join(workspace, 'apps', name),
+        vars: { APP_NAME: name },
+      });
+      onTestFinished(() => testApp.dispose());
+      await expectPageAssets(name, (path) => testApp.fetch(path));
+    }
     await expectNoStrayFiles();
   });
 });

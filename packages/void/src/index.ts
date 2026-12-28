@@ -166,7 +166,7 @@ const SOLID_START_MODE_ERROR =
 type VoidPluginOptions = {
   /**
    * The app's folder, such as `import.meta.dirname`. Set it to run Vite or Vitest from another
-   * folder. It is also Vite's `root`, unless that is set. Defaults to the current folder.
+   * folder. Vite's `root` has to be the same folder. Defaults to the current folder.
    */
   root?: string | undefined;
   persistTo?: string | undefined;

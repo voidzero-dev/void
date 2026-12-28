@@ -799,4 +799,4 @@ Name a framework that Void can't detect from `package.json`. The only value is `
 
 #### `inference.outputDir`
 
-Set this to the directory your build writes, relative to the project root, when `inference.appType` is `"spa"` or `"static"`. The default is `dist`. In an app that depends on `void`, the default is `dist/client`, where `voidPlugin()` builds the browser files.
+Set this to the directory your build writes, relative to the project root, when `inference.appType` is `"spa"` or `"static"`. The default is `dist`. An app with `voidPlugin()` doesn't need it, also if `build.outDir` in the Vite config moves the files. The build saves where it put them, by default in `dist/client`.
