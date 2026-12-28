@@ -122,7 +122,10 @@ async function domainRemove(
   hostname: string,
 ): Promise<void> {
   const domain = await findProjectDomain(client, projectId, hostname);
-  await client.removeDomain(projectId, domain.id);
+  const { warnings } = await client.removeDomain(projectId, domain.id);
+  for (const warning of warnings ?? []) {
+    log.warn(warning);
+  }
   printSuccess(`Domain ${hostname} removed.`);
 }
 
@@ -149,6 +152,7 @@ export type RolledUpStatus = {
   state:
     | 'error'
     | 'awaiting_deployment'
+    | 'awaiting_platform'
     | 'awaiting_dns'
     | 'verifying_dns'
     | 'issuing_cert'
@@ -174,6 +178,12 @@ export function computeRollup(status: DomainStatusResponse): RolledUpStatus {
       diagnostic:
         'Your project has no live deployment yet. Run `void deploy` to bring the domain online.',
     };
+  }
+
+  // An active domain without a route still works behind a proxied DNS record, so it stays `active`
+  // and `void domain status` shows the reason on a line of its own.
+  if (status.route_problem && status.status !== 'active') {
+    return { state: 'awaiting_platform', diagnostic: status.route_problem };
   }
 
   if (status.cf_status === 'pending' && status.ownership_verification) {
@@ -242,6 +252,10 @@ async function domainStatus(
   const rollupLines = [
     `Hostname: ${status.hostname}`,
     `Status:   ${rollup.state} — ${rollup.diagnostic}`,
+    ...(status.route_problem && rollup.diagnostic !== status.route_problem
+      ? [`Workers route: ${status.route_problem}`]
+      : []),
+    ...(status.certificate_errors ?? []).map((error) => `Certificate error: ${error}`),
   ];
 
   if (verbose) {

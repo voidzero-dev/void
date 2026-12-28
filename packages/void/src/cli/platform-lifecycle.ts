@@ -3,6 +3,7 @@ import {
   createPlatformResourceNames,
   normalizeApplicationDomain,
   normalizeInstallationSlug,
+  platformCustomDomainZone,
 } from '@void/platform';
 import type { PlatformInstallationManifest } from '@void/platform';
 import { resolve } from 'pathslash';
@@ -1108,6 +1109,7 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
             vectorize: plan.deployment.capabilities.vectorize === true,
             artifacts: plan.deployment.capabilities.artifacts === true,
             customDomains: plan.deployment.capabilities.customDomains,
+            customDomainRoutes: platformCustomDomainZone(plan.deployment) !== null,
             ...(plan.deployment.capabilities.email && plan.deployment.emailSharedZoneId
               ? { emailZoneId: plan.deployment.emailSharedZoneId }
               : {}),

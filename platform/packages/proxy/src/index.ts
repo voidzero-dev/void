@@ -1,5 +1,6 @@
 import { PlatformHeader } from '@void/edge/platform-headers';
 import { checkVoidCredential } from '@void/edge/void-header-strip';
+import { platformFeatureOffMessage } from '@void/platform';
 import { verifyEmailReceipt } from '@void/platform/email-protocol';
 import { isProjectId } from '@voidcloud/api/id';
 import type { ProxyAuthorizationGrant } from '@voidcloud/api/proxy-token';
@@ -288,7 +289,7 @@ app.post('/ai/*', async (context, next) => {
       {
         error: 'platform capability unavailable',
         capability: 'ai',
-        message: 'This Void platform does not enable AI.',
+        message: platformFeatureOffMessage('ai', context.env.PLATFORM_INSTALLATION_ID),
       },
       501,
     );
@@ -311,7 +312,7 @@ app.post('/email/*', async (context, next) => {
       {
         error: 'platform capability unavailable',
         capability: 'email',
-        message: 'This Void platform does not enable email.',
+        message: platformFeatureOffMessage('email', context.env.PLATFORM_INSTALLATION_ID),
       },
       501,
     );

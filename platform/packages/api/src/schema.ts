@@ -1007,6 +1007,7 @@ export const projectCleanupJobs = pgTable(
         | 'routing-key'
         | 'routing-put'
         | 'cron'
+        | 'custom-domain-route'
         | 'custom-hostname'
         | 'project-ingress'
         | 'proxy-token-rotation'

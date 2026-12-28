@@ -52,6 +52,8 @@ export {
   PLATFORM_FEATURES,
   PLATFORM_FLAG_FEATURES,
   isPlatformLoginCapability,
+  platformCustomDomainZone,
+  platformFeatureOffMessage,
   mapPlatformCapabilities,
   platformRuntimeTokenPermissions,
   unsupportedPlatformRuntimeRequirement,
@@ -146,12 +148,15 @@ export {
   platformProjectIngressPrefix,
   platformProjectWorkersDevHostname,
   platformWorkersDevAliasKey,
+  platformZone,
   readPlatformApplication,
+  readPlatformZone,
   PLATFORM_APPLICATION_KEY,
   PLATFORM_PROJECT_INGRESS_SOURCE,
   resolvePlatformApplicationEnvironment,
   type PlatformApplication,
   type PlatformApplicationProject,
+  type PlatformZone,
 } from './application.ts';
 
 export * from './plans.ts';

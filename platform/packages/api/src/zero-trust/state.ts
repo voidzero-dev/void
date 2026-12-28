@@ -206,7 +206,7 @@ export async function updateProjectState(
   return row;
 }
 
-/** Every address of the platform itself that a project must not cover. */
+/** The hostnames of the API, dashboard, proxy and email gateway. */
 export function platformServiceHostnames(env: PlatformAddressEnv): ReadonlyArray<string> {
   return urlHostnames([
     env.AUTH_REDIRECT_URI,
@@ -216,6 +216,7 @@ export function platformServiceHostnames(env: PlatformAddressEnv): ReadonlyArray
   ]);
 }
 
+/** The hostnames of the platform's own URLs that are set. An installation may lack some. */
 function urlHostnames(values: ReadonlyArray<string | undefined>): ReadonlyArray<string> {
   return values.flatMap((value) =>
     !!value && URL.canParse(value) ? [new URL(value).hostname.toLowerCase()] : [],

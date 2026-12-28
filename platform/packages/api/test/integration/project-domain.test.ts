@@ -557,6 +557,14 @@ describe('errors before anything changes', () => {
   it.each([
     ['the application domain', 'example.app', {}],
     ['a domain above it', 'app.example.com', { SITE_DOMAIN: 'apps.app.example.com' }],
+    [
+      "a domain in the platform's zone",
+      'previews.example.com',
+      {
+        SITE_DOMAIN: 'apps.example.com',
+        PLATFORM_ZONE: JSON.stringify({ name: 'example.com', dedicated: false }),
+      },
+    ],
     ['the API', 'example.net', { AUTH_REDIRECT_URI: 'https://api.example.net/auth/callback' }],
     ['the dashboard', 'example.net', { DASHBOARD_URL: 'https://example.net' }],
     ['the mail sender', 'example.net', { EMAIL_SENDER_DOMAIN: 'mail.example.net' }],
@@ -673,8 +681,8 @@ describe('a setup that stops halfway', () => {
         await fixture.deploy(true);
         await fixture.add();
         fixture.zone.fail = { at, applied };
-        if (applied && at === CREATED.length - 1) {
-          // Everything is there, so a lost response to the last one doesn't matter.
+        if (applied && at >= RECORDS.length) {
+          // The step lists the routes again after a lost response, and finds the new one.
           await fixture.settle();
         } else {
           // The same text on the open page and after a reload.
@@ -1349,6 +1357,20 @@ describe('a deleted project', () => {
     expect(await fixture.route(`domain:${OWN}`)).toBeNull();
     expect(fixture.atAccess(OWN)).toBe('none');
     expect(fixture.zone.records).toEqual([]);
+    expect(fixture.zone.routes).toEqual([]);
+  });
+
+  it("queues no route deletion in the platform's own zone", async () => {
+    const fixture = await platform({
+      zeroTrust: false,
+      bindings: { PLATFORM_ZONE: JSON.stringify({ name: 'example.app', dedicated: false }) },
+    });
+    await fixture.give();
+
+    expect((await fixture.deleteProject()).status).toBe(200);
+
+    const jobs = await env.db.select({ kind: projectCleanupJobs.kind }).from(projectCleanupJobs);
+    expect(jobs).not.toContainEqual({ kind: 'custom-domain-route' });
     expect(fixture.zone.routes).toEqual([]);
   });
 

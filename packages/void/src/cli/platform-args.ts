@@ -287,9 +287,9 @@ function toPlatformInstallArgs(input: CliInput): Extract<PlatformArgs, { subcomm
       'platform: --workers-dev cannot be combined with a domain, zone, or --dedicated-zone.',
     );
   }
-  if (customDomains && (workersDev || noDedicatedZone)) {
+  if (customDomains && workersDev) {
     throw new Error(
-      'platform: --custom-domains needs a dedicated application zone; it cannot be combined with --workers-dev or --no-dedicated-zone.',
+      "platform: --custom-domains can't be used with --workers-dev. Pass --application-domain instead.",
     );
   }
   return {

@@ -808,6 +808,44 @@ describe('platform Cloudflare client', () => {
     expect(paths.at(-1)).toBe('/client/v4/zones/zone/custom_hostnames');
   });
 
+  it('checks that the token can edit Workers routes when custom domains use them', async () => {
+    const deleted: Array<string> = [];
+    // A token with Workers Routes: Read can list the routes, but not delete one.
+    const verify = async (status: number, code: number, customDomainRoutes = true) =>
+      verifyPlatformRuntimeTokenPermissions(
+        new PlatformCloudflareClient('token', {
+          fetcher: async (input, init) => {
+            if (init?.method !== 'DELETE') {
+              return Response.json({ success: true, result: [] });
+            }
+            deleted.push(new URL(String(input)).pathname);
+            return Response.json(
+              { success: false, errors: [{ code, message: 'Failed' }], result: null },
+              { status },
+            );
+          },
+        }),
+        {
+          accountId: 'account',
+          applicationDomain: 'example.com',
+          customDomains: true,
+          customDomainRoutes,
+          zoneId: 'zone',
+        },
+      );
+    await expect(verify(403, 10_000)).rejects.toThrow('Zone → Workers Routes → Edit');
+    await expect(verify(404, 10_007)).resolves.toBeUndefined();
+    expect(deleted).toHaveLength(2);
+    // Cloudflare could return these before it looks at the token's permissions.
+    await expect(verify(400, 7003)).rejects.toThrow();
+    await expect(verify(405, 10_405)).rejects.toThrow();
+    expect(deleted[0]).toMatch(/^\/client\/v4\/zones\/zone\/workers\/routes\/[0-9a-f]{32}$/);
+    expect(deleted[1]).not.toBe(deleted[0]);
+
+    await expect(verify(403, 10_000, false)).resolves.toBeUndefined();
+    expect(deleted).toHaveLength(4);
+  });
+
   it('checks Artifacts access only when the installation enables it', async () => {
     const probe = async (artifacts: boolean) => {
       const requests: Array<string> = [];

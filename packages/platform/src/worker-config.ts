@@ -1,4 +1,5 @@
 import { DEPLOY_ASSET_LIMIT } from '@void/deploy-core';
+import { platformZone } from './application.ts';
 import { createPlatformResourceOwnershipMarker } from './installation.ts';
 import {
   createApplicationRoutes,
@@ -312,7 +313,7 @@ export function createPlatformWorkerConfigs(input: {
       SITE_DOMAIN: deployment.application.baseDomain,
       ...(deployment.application.workersDev
         ? { PLATFORM_APPLICATION: JSON.stringify(deployment.application) }
-        : {}),
+        : { PLATFORM_ZONE: JSON.stringify(platformZone(deployment.application)) }),
       TAIL_SERVICE_NAME: names.tailWorker,
       ...(outbound ? { PLATFORM_OUTBOUND_POLICY: 'on' } : {}),
       VOID_PROXY_SERVICE: names.proxyWorker,

@@ -42,6 +42,7 @@ export {
 } from './errors.ts';
 export type { CloudflareApiResult } from './schema.ts';
 export { runCloudflareUploads } from './upload-pool.ts';
+export { assertWorkerRoutesWritable } from './worker-routes.ts';
 export {
   addVectorizeMetadataIndexes,
   createVectorizeIndex,
