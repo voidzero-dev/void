@@ -524,7 +524,7 @@ securityOperatorRoutes.post('/projects/:id/security/public-request/bypass', asyn
   const reason = parseBypassReason(body.reason);
   if (dryRun(body)) {
     // The same refusal rules as the real bypass, including Zero Trust readiness.
-    const { open } = await checkBypassable(db, context.env, {
+    const { open } = await checkBypassable(db, {
       projectId,
       slug: project.slug,
       requestId: null,

@@ -1,5 +1,9 @@
+import {
+  createPlatformDeploymentManifest,
+  createPlatformInstallationManifest,
+} from '@void/platform';
 import { createDefaultPlanCatalog, PLAN_LIMITS } from '@void/platform/plans';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'vite-plus/test';
 import type { ApiEnv } from '../../src/env.ts';
 import { app } from '../../src/index.ts';
@@ -26,6 +30,7 @@ import {
   teardownEnv,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
+import { createInstallationTable } from './security-fixtures.ts';
 
 let env: TestEnv;
 let token: string;
@@ -202,11 +207,28 @@ describe('operator installation plans', () => {
         .from(platformSettings)
         .where(eq(platformSettings.key, PLAN_CATALOG_SETTING)),
     ).toHaveLength(0);
+
+    await createInstallationTable(env);
+    const record = createPlatformInstallationManifest({
+      account: { id: 'account', name: 'Account' },
+      createdAt: '2026-10-05T00:00:00.000Z',
+      deployment: createPlatformDeploymentManifest({
+        application: { baseDomain: 'example.app', zoneName: 'example.app' },
+        displayName: 'Team',
+        installationSlug: 'team',
+      }),
+      id: 'team-a1b2c3d4',
+      ownershipNonce: '0123456789abcdef0123456789abcdef',
+      platformVersion: '1.22.0',
+    });
+    await env.db.execute(sql`INSERT INTO __void_platform_installation VALUES
+      (true, 'team-a1b2c3d4', 'owner', ${JSON.stringify({ ...record, managedWorkflows: 1 })}::jsonb)`);
     const result = await req(
       '/add',
       { id: 'team', name: 'Team', copyFrom: 'pro', expectedRevision: 0 },
-      { PLATFORM_INSTALLATION_ID: 'team' },
+      { PLATFORM_INSTALLATION_ID: 'team-a1b2c3d4' },
     );
+    await env.db.execute(sql`DROP TABLE __void_platform_installation`);
     expect(result.status).toBe(200);
     expect(await result.json()).toMatchObject({ catalog: { defaultPlanId: 'standard' } });
   });

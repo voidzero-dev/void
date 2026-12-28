@@ -29,7 +29,8 @@ type Db = Pick<TestEnv, 'db'>;
 /** The installer's table, empty: the switches are then the ones in the bindings. */
 export async function createInstallationTable(env: Db): Promise<void> {
   await env.db.execute(sql`CREATE TABLE __void_platform_installation (
-    singleton boolean PRIMARY KEY, installation_id text NOT NULL, lifecycle_manifest jsonb)`);
+    singleton boolean PRIMARY KEY, installation_id text NOT NULL,
+    ownership_nonce text NOT NULL DEFAULT 'owner', lifecycle_manifest jsonb)`);
 }
 
 /** The bindings with the security audits capability on (plus any other flags). */
