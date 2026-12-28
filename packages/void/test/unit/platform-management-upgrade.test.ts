@@ -242,6 +242,7 @@ vi.mock('../../src/cli/platform-installer.ts', async (importOriginal) => {
       };
     }),
     loadPlatformRuntime: vi.fn(() => state.runtime),
+    readPlatformLifecycleManifest: vi.fn(async () => state.manifest),
     readPlatformProjectZeroTrustState: state.readPlanZeroTrust,
     resolveBootstrapGitHubId: vi.fn(),
   };
@@ -1519,7 +1520,7 @@ describe('installed platform upgrade', () => {
       expect(installPlatform).not.toHaveBeenCalled();
     });
 
-    it('checks the file in a plan without reading the database', async () => {
+    it('checks the file in a plan without taking the lifecycle lock', async () => {
       await repair({ authConfig: authFile, plan: true, yes: false });
       expect(log.info).toHaveBeenCalledWith(
         `Login settings will be replaced from ${authFile}; a new setup code is printed at the end.`,

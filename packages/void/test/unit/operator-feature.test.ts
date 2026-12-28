@@ -23,8 +23,9 @@ const PREVIEW = {
   cost: "billed to the platform's account",
   permissions: ['Account → Vectorize → Write'],
   platform: { name: 'Example', domain: 'example.app' },
+  current: 'off',
   projects: [],
-  setup: null,
+  work: [],
   whenOff: { applies: 'next-deploy', keeps: 'No index is deleted.' },
 };
 const CHANGED = { action: 'features.set', changed: true, published: true };
@@ -35,6 +36,7 @@ const terminals = [process.stdin, process.stderr].map((stream) => ({
 }));
 
 let directory: string;
+let paths: Array<string>;
 let bodies: Array<Record<string, unknown>>;
 let written: string;
 
@@ -52,6 +54,7 @@ beforeEach(async () => {
     kind: 'connected',
     proxyUrl: null,
   });
+  paths = [];
   bodies = [];
   written = '';
   for (const stream of [process.stdout, process.stderr]) {
@@ -82,6 +85,7 @@ afterEach(async () => {
 function serve(...answers: Array<Response>): void {
   vi.stubGlobal('fetch', async (input: URL, init: RequestInit) => {
     expect(input.pathname).toMatch(/^\/operator\/v1\/features\//);
+    paths.push(input.pathname);
     bodies.push(JSON.parse(String(init.body)) as Record<string, unknown>);
     const answer = answers.shift();
     if (!answer) {
@@ -97,6 +101,21 @@ function run(...args: Array<string>): Promise<void> {
 
 const printed = () => stripVTControlCharacters(written);
 
+it('names the permissions that the platform can’t check', async () => {
+  for (const { stream } of terminals) {
+    Object.defineProperty(stream, 'isTTY', { value: true, configurable: true });
+  }
+  serve(
+    Response.json({
+      ...PREVIEW,
+      permissions: ['Account → Containers → Edit'],
+      uncheckedPermissions: ['Account → Cloudchamber → Edit'],
+    }),
+  );
+  await run('sandbox', 'on', '--plan');
+  expect(printed()).toMatch(/also needs Account → Cloudchamber → Edit, which Void can't check/);
+});
+
 it('shows what turning a feature on means, asks, and turns it on', async () => {
   for (const { stream } of terminals) {
     Object.defineProperty(stream, 'isTTY', { value: true, configurable: true });
@@ -106,7 +125,10 @@ it('shows what turning a feature on means, asks, and turns it on', async () => {
   await run('vectorize', 'on');
 
   expect(prompt.confirm).toHaveBeenCalledWith(expect.objectContaining({ message: 'Turn it on?' }));
-  expect(bodies).toEqual([{ state: 'on', dryRun: true }, { state: 'on' }]);
+  expect(bodies).toEqual([
+    { state: 'on', dryRun: true },
+    { state: 'on', confirmed: { current: 'off', projects: [], work: [] } },
+  ]);
   expect(printed()).toContain('Turn on Vectorize');
   expect(printed()).toMatch(/Platform\s+Example \(example\.app\)/);
   expect(printed()).toMatch(/Token\s+can reach Vectorize/);
@@ -115,24 +137,33 @@ it('shows what turning a feature on means, asks, and turns it on', async () => {
 });
 
 it('says what it changes in Cloudflare before it turns on custom domains', async () => {
-  const setup = "sets cname.example.app as the zone's fallback origin";
-  serve(Response.json({ ...PREVIEW, title: 'Custom domains', plural: true, setup }));
+  const work = ["sets cname.example.app as the zone's fallback origin"];
+  serve(Response.json({ ...PREVIEW, title: 'Custom domains', plural: true, work }));
   await run('custom-domains', 'on', '--plan');
-  expect(printed()).toMatch(/Setup\s+sets cname\.example\.app as the zone's fallback origin/);
+  expect(printed()).toMatch(/Also\s+sets cname\.example\.app as the zone's fallback origin/);
 });
 
 it('repairs custom domains that are on without their setup', async () => {
-  const setup = "sets cname.example.app as the zone's fallback origin";
-  const preview = { ...PREVIEW, title: 'Custom domains', plural: true, changed: false, setup };
+  const work = ["sets cname.example.app as the zone's fallback origin"];
+  const preview = {
+    ...PREVIEW,
+    title: 'Custom domains',
+    plural: true,
+    changed: false,
+    current: 'on',
+    work,
+  };
   serve(Response.json(preview));
   await run('custom-domains', 'on', '--plan');
   expect(printed()).toContain('Repair Custom domains');
-  expect(printed()).toMatch(/Setup\s+sets cname\.example\.app/);
+  expect(printed()).toMatch(/Also\s+sets cname\.example\.app/);
   expect(printed()).toContain('Custom domains are already on.');
 
-  serve(Response.json(preview), Response.json({ ...CHANGED, changed: false, repaired: true }));
+  serve(Response.json(preview), Response.json({ published: true, repaired: true }));
   await run('custom-domains', 'on', '--yes');
-  expect(bodies.at(-1)).toEqual({ state: 'on' });
+  // The request that sets the fallback origin can't turn them on.
+  expect(paths.at(-1)).toBe('/operator/v1/features/custom-domains/fallback-origin');
+  expect(bodies.at(-1)).toEqual({});
   expect(printed()).toContain('Void repaired the setup in Cloudflare.');
 });
 
@@ -160,6 +191,27 @@ it('names the projects that use a feature before it is turned off', async () => 
   expect(printed()).toContain('Nothing changed.');
 });
 
+it('sends back what it showed, so the platform can compare it', async () => {
+  const shown = {
+    current: 'on',
+    projects: [{ id: 'project-web', slug: 'web' }],
+    work: ['does something else too'],
+  };
+  serve(
+    Response.json({ ...PREVIEW, ...shown }),
+    Response.json(
+      { error: 'preview_changed', message: 'The platform changed after the preview.' },
+      { status: 409 },
+    ),
+  );
+  await expect(run('images', 'off', '--yes')).rejects.toMatchObject({ code: 'preview_changed' });
+  expect(printed()).toMatch(/Also\s+does something else too/);
+  expect(bodies[1]).toEqual({
+    state: 'off',
+    confirmed: { ...shown, projects: ['project-web'] },
+  });
+});
+
 it('names the command that comes first when a feature needs another one', async () => {
   serve(
     Response.json(
@@ -179,11 +231,12 @@ it('names the command that comes first when a feature needs another one', async 
 
 it('sends the setting again when the feature already is on, without asking', async () => {
   serve(
-    Response.json({ ...PREVIEW, changed: false }),
+    Response.json({ ...PREVIEW, current: 'on', changed: false }),
     Response.json({ ...CHANGED, changed: false }),
   );
   await run('vectorize', 'on', '--yes');
-  expect(bodies).toHaveLength(2);
+  // The platform turns nothing on for this, also when someone turned it off in between.
+  expect(bodies[1]).toMatchObject({ state: 'on', confirmed: { current: 'on' } });
   expect(printed()).toContain('Vectorize is already on.');
   expect(printed()).not.toContain('Turn on Vectorize');
 });

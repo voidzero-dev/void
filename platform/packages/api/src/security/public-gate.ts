@@ -81,6 +81,10 @@ export async function readGateState(
   if (!securityAuditsOn(env)) {
     return { on: false, mode: 'disabled' };
   }
+  return readSavedGate(tx);
+}
+
+async function readSavedGate(tx: DbOrTx): Promise<GateState> {
   await lockSecurityPolicyShared(tx);
   const policy = await readSecurityPolicyStrict(tx);
   return { on: policy.mode !== 'disabled' && policy.publicGate, mode: policy.mode };
@@ -116,12 +120,12 @@ export async function publicGateIsOn(
   return (await readGateState(db, env)).on;
 }
 
-/** Zero Trust off or public-only mode is refused while the gate is on (spec §5.5). */
-export async function assertPublicGateOff(
-  tx: DbOrTx,
-  env: Pick<ApiEnv['Bindings'], 'PLATFORM_CAPABILITIES'>,
-): Promise<void> {
-  if ((await readGateState(tx, env)).on) {
+/**
+ * Zero Trust off, public-only mode and security audits off are refused while the gate is on (spec
+ * §5.5). It reads the saved policy: `env` can still have security audits off for a minute.
+ */
+export async function assertPublicGateOff(tx: DbOrTx): Promise<void> {
+  if ((await readSavedGate(tx)).on) {
     throw SecurityApiError.of(
       'publicGateOn',
       'Turn off "Scan before a project goes public" first: void platform security public-gate off',

@@ -15,10 +15,17 @@ type FeaturePreview = Readonly<{
   changed: boolean;
   cost: string;
   permissions: ReadonlyArray<string>;
+  /** What the token also needs, which the platform can't check. */
+  uncheckedPermissions?: ReadonlyArray<string>;
   platform: Readonly<{ name: string; domain: string }>;
-  projects: ReadonlyArray<Readonly<{ slug: string }>>;
-  /** What Void does in Cloudflare first. Without a change, the feature is on without it. */
-  setup: string | null;
+  /** Whether the feature is on now. */
+  current: 'on' | 'off';
+  projects: ReadonlyArray<Readonly<{ id: string; slug: string }>>;
+  /**
+   * What the change does besides the setting. When `changed` is false, the feature is on without it,
+   * and it can be repaired.
+   */
+  work: ReadonlyArray<string>;
   whenOff: PlatformFeatureWhenOff;
 }>;
 
@@ -36,7 +43,7 @@ function projectList(projects: FeaturePreview['projects']): string {
 }
 
 function printPreview(preview: FeaturePreview, on: boolean): void {
-  const { cost, permissions, platform, projects, setup, whenOff } = preview;
+  const { cost, permissions, platform, projects, uncheckedPermissions, whenOff, work } = preview;
   const title = cleanLine(preview.title);
   const rows: Array<[label: string, value: string]> = [
     ['Platform', `${cleanLine(platform.name)} (${cleanLine(platform.domain)})`],
@@ -45,8 +52,9 @@ function printPreview(preview: FeaturePreview, on: boolean): void {
     if (permissions.length > 0) {
       rows.push(['Token', pc.green(`can reach ${title}`)]);
     }
-    if (setup) {
-      rows.push(['Setup', cleanLine(setup)]);
+    if (uncheckedPermissions?.length) {
+      const names = uncheckedPermissions.map((permission) => cleanLine(permission)).join(' and ');
+      rows.push(['', `also needs ${names}, which Void can't check`]);
     }
     rows.push(['Cost', cleanLine(cost)]);
   } else {
@@ -63,6 +71,7 @@ function printPreview(preview: FeaturePreview, on: boolean): void {
     }
     rows.push(['Stays', cleanLine(keeps)]);
   }
+  rows.push(...work.map((entry): [string, string] => ['Also', cleanLine(entry)]));
   note(
     rows.map(([label, value]) => `${dim(label.padEnd(8))}  ${value}`).join('\n'),
     pc.bold(preview.changed ? `Turn ${on ? 'on' : 'off'} ${title}` : `Repair ${title}`),
@@ -114,18 +123,18 @@ export async function runFeatureCommand(client: OperatorClient, args: OperatorAr
   }
   const on = state === 'on';
   const slug = decodeURIComponent(args.path.slice('/features/'.length));
-  const send = (body: Record<string, unknown>) =>
+  const send = (path: string, body: Record<string, unknown>) =>
     client
-      .request(args.path, { method: 'POST', body, timeoutMs: args.timeoutMs })
+      .request(path, { method: 'POST', body, timeoutMs: args.timeoutMs })
       .catch((error: unknown) => {
         throw error instanceof OperatorClientError ? withNextCommand(error, slug, on) : error;
       });
 
-  const response = await send({ state, dryRun: true });
+  const response = await send(args.path, { state, dryRun: true });
   const preview = response as FeaturePreview;
   const title = cleanLine(preview.title);
   const titleIs = `${title} ${preview.plural ? 'are' : 'is'}`;
-  const isRepair = !preview.changed && !!preview.setup;
+  const isRepair = !preview.changed && preview.work.length > 0;
   const isAsked = preview.changed || isRepair;
   if (args.plan && args.json) {
     console.log(JSON.stringify(response));
@@ -155,9 +164,18 @@ export async function runFeatureCommand(client: OperatorClient, args: OperatorAr
       throw new OperatorClientError('Cancelled.', 'cancelled');
     }
   }
-  // Also when nothing changes, because it sends a setting again that didn't reach the Workers, and
-  // repairs what the feature needs in Cloudflare.
-  const result = await send({ state });
+  // Also when nothing changes, because it sends a setting again that didn't reach the Workers. The
+  // platform compares what was shown, so this never changes more than that.
+  const result = isRepair
+    ? await send(`${args.path}/fallback-origin`, {})
+    : await send(args.path, {
+        state,
+        confirmed: {
+          current: preview.current,
+          projects: preview.projects.map(({ id }) => id),
+          work: preview.work,
+        },
+      });
   if (args.json) {
     console.log(JSON.stringify(result));
     return;

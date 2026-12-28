@@ -91,7 +91,7 @@ To turn on custom domains during installation, pass `--custom-domains` to `void 
 
 The fallback origin is the hostname in your zone that Cloudflare sends all custom domains to. Custom domains only work while it's `cname.example.app`.
 
-- **If it's missing or Cloudflare couldn't set it up,** run `void platform feature custom-domains on` again. This also works when custom domains are already on. In the admin dashboard, use the last step.
+- **If it's missing or Cloudflare couldn't set it up,** run `void platform feature custom-domains on` again. When custom domains are already on, it asks and then only sets the fallback origin. In the admin dashboard, use the last step.
 - **If the zone already has another fallback origin,** Void shows which one and doesn't change it. A zone has one fallback origin for all its custom hostnames, so another service probably uses it. If you change it, Cloudflare sends that service's requests to Void. Change it in **SSL/TLS > Custom Hostnames** only if nothing uses it anymore, then run the command again. If the other service still needs it, projects can't use custom domains in this zone.
 
 ### Add a Domain to a Project {#add-a-project-domain}

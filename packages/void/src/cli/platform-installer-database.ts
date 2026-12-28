@@ -333,6 +333,17 @@ async function readClaimedPlatformDatabase<T>(
   });
 }
 
+/** Read the installation record for a plan, which holds no lifecycle lock. */
+export function readPlatformLifecycleManifest(
+  databaseUrl: string,
+  installationId: string,
+  ownershipNonce: string,
+): Promise<PlatformInstallationManifest | null> {
+  return withPlatformDatabasePool(databaseUrl, (pool) =>
+    readPlatformDatabaseLifecycleManifestConnection(pool, installationId, ownershipNonce),
+  );
+}
+
 /** Read project Zero Trust state for a plan. */
 export function readPlatformProjectZeroTrustState(
   databaseUrl: string,

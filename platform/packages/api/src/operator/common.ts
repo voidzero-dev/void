@@ -25,6 +25,7 @@ export type OperatorErrorCode =
   | 'build_logs_read_failed'
   | 'build_not_found'
   | 'capability_unavailable'
+  | 'confirmation_required'
   | 'conflict'
   | 'custom_plan_reset'
   | 'default_plan'
@@ -106,6 +107,15 @@ export class OperatorError extends Error {
     this.code = code;
     this.details = details;
   }
+}
+
+/** The platform would now do something that whoever confirmed a change didn't see. */
+export function previewChangedError(changes: ReadonlyArray<string>): OperatorError {
+  return new OperatorError(
+    409,
+    `The platform changed after the preview: ${changes.join(', and ')}. Void changed nothing. Preview the change again, then confirm it.`,
+    'preview_changed',
+  );
 }
 
 export function securityOperatorError(error: SecurityApiError): OperatorError {

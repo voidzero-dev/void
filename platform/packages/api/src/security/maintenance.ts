@@ -1,11 +1,11 @@
 /**
- * Hourly security audit jobs (spec §6.1, §6.2, §14, §15.3), with the `securityAudits`
- * capability on. Each job is isolated: a failure is logged and the others still run.
+ * Hourly security audit jobs (spec §6.1, §6.2, §14, §15.3). Each job is isolated: a failure is
+ * logged and the others still run. Earlier scans are cleaned up while `securityAudits` is off too.
  *
- *   always                                  policy not Off
+ *   always                                  `securityAudits` on, policy not Off
  *   ─ reaper, stranded reserves             ─ re-poke stale pending_input, 24 h backlog skip
  *   ─ runtime copies (M30), gateway cost    ─ exposure catch-up, scheduled sweeps, fallback
- *   ─ notification poke                     ─ streak emails, weekly digest, daily probe
+ *   ─ notification poke (audits on)         ─ streak emails, weekly digest, daily probe
  *   ─ raw output sweep (30 d), local checks (M32), scan + request retention
  */
 import { SECURITY_ENTITLEMENT_MAX_AGE_MS } from '@void/platform/security-policy';
@@ -133,10 +133,8 @@ export async function runSecurityMaintenance(
   db: Db,
   now: number,
   deps: SecurityMaintenanceDeps = realDeps(env, db),
-): Promise<SecurityMaintenanceReport | null> {
-  if (!getPlatformCapabilities(env).securityAudits) {
-    return null;
-  }
+): Promise<SecurityMaintenanceReport> {
+  const auditsOn = getPlatformCapabilities(env).securityAudits;
   const policy = await readSecurityPolicyLenient(db);
   const reaped = await step('reaper', 0, async () => {
     const scans = await reapExpiredSecurityScans(db, now);
@@ -165,7 +163,8 @@ export async function runSecurityMaintenance(
   // Email rows wait for the alarm whatever the policy says: a lost poke is retried here.
   const notificationPoke = () =>
     step('notification poke', undefined, async () => {
-      if (await hasPendingSecurityNotifications(db)) {
+      // The scheduler does nothing while audits are off.
+      if (auditsOn && (await hasPendingSecurityNotifications(db))) {
         await deps.poke();
       }
     });
@@ -176,7 +175,7 @@ export async function runSecurityMaintenance(
   let fallbacksQueued = 0;
   let alertsQueued = 0;
   let probed = false;
-  if (policy.mode !== 'disabled') {
+  if (auditsOn && policy.mode !== 'disabled') {
     repoked = await step('re-poke', 0, () => queueStalePendingSecurityScans(db, now));
     backlogged = await step('backlog', 0, () => skipBackloggedSecurityScans(db, now));
     if (policy.mode === 'public') {

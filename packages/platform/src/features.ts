@@ -157,6 +157,8 @@ export type PlatformFeature = PlatformDeploymentEntry &
     runtimeTokenPermissions?: ReadonlyArray<PlatformTokenPermission>;
     /** What the runtime token has to be allowed before the feature can be turned on. */
     tokenChecks?: ReadonlyArray<PlatformTokenCheck>;
+    /** Other permissions it needs, as Cloudflare's dashboard names them, that no check can show. */
+    uncheckedPermissions?: ReadonlyArray<string>;
     /** The deploy manifest's binding, or `sandbox`, that only a platform with the feature accepts. */
     deployBinding?: keyof DeployManifest['bindings'] | 'sandbox';
     /** The field of the API's deploy `/capabilities` response that reports the capability. */
@@ -317,6 +319,7 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
     schemaVersion: 1,
     runtimeTokenPermissions: CONTAINERS_PERMISSIONS,
     tokenChecks: CONTAINERS_CHECKS,
+    uncheckedPermissions: ['Account → Cloudchamber → Edit'],
   },
   securityAudits: {
     title: 'Security audits',
@@ -347,6 +350,7 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
     // The scanner runs on Containers, as Sandbox does.
     runtimeTokenPermissions: CONTAINERS_PERMISSIONS,
     tokenChecks: CONTAINERS_CHECKS,
+    uncheckedPermissions: ['Account → Cloudchamber → Edit'],
   },
   flagship: {
     title: 'Feature flags',
@@ -908,6 +912,24 @@ export function platformFeatureTokenChecks(
   );
 }
 
+/** What the runtime token needs for a feature, as Cloudflare's dashboard names it. */
+export type PlatformFeaturePermissions = Readonly<{
+  /** The ones that Void checks before it turns the feature on. */
+  checked: ReadonlyArray<string>;
+  unchecked: ReadonlyArray<string>;
+}>;
+
+export function platformFeaturePermissions(
+  name: PlatformCapabilityName,
+  options: Readonly<{ customDomainRoutes: boolean }>,
+): PlatformFeaturePermissions {
+  const checks = platformFeatureTokenChecks(name, options);
+  return {
+    checked: [...new Set(checks.map(({ permission }) => permission))],
+    unchecked: PLATFORM_FEATURES[name].uncheckedPermissions ?? [],
+  };
+}
+
 /** Whether projects can use a feature: its setting is on, and so is the feature it is a part of. */
 export function platformFeatureWorks(
   name: PlatformCapabilityName,
@@ -924,24 +946,32 @@ export function platformFeatureWorks(
  */
 export function platformFeatureOffMessage(
   name: PlatformCapabilityName,
-  platform: Readonly<{
-    PLATFORM_DISPLAY_NAME?: string | undefined;
-    /** The Features page. A Worker that an older CLI deployed doesn't have it. */
-    PLATFORM_FEATURES_URL?: string | undefined;
-    PLATFORM_INSTALLATION_ID?: string | undefined;
-  }>,
+  platform:
+    | Readonly<{
+        PLATFORM_DISPLAY_NAME?: string | undefined;
+        /** The Features page. A Worker that an older CLI deployed doesn't have it. */
+        PLATFORM_FEATURES_URL?: string | undefined;
+        PLATFORM_INSTALLATION_ID?: string | undefined;
+      }>
+    // The installation's ID, as this function first took it.
+    | string
+    | undefined,
   { usedByApp = false }: { usedByApp?: boolean } = {},
 ): string {
   const { title, plural, label, change, guide } = PLATFORM_FEATURES[name];
-  if (!platform.PLATFORM_INSTALLATION_ID) {
+  const { PLATFORM_DISPLAY_NAME, PLATFORM_FEATURES_URL, PLATFORM_INSTALLATION_ID } =
+    typeof platform === 'object'
+      ? platform
+      : { PLATFORM_FEATURES_URL: undefined, PLATFORM_INSTALLATION_ID: platform };
+  if (!PLATFORM_INSTALLATION_ID) {
     return `This Void platform does not enable ${label}.`;
   }
-  const isOff = `${plural ? 'are' : 'is'} off on ${platform.PLATFORM_DISPLAY_NAME ?? 'this platform'}`;
+  const isOff = `${plural ? 'are' : 'is'} off on ${PLATFORM_DISPLAY_NAME ?? 'this platform'}`;
   const off = usedByApp ? `This app uses ${title}, which ${isOff}.` : `${title} ${isOff}.`;
   const turnOn = `A platform administrator can turn ${plural ? 'them' : 'it'} on`;
   if (change === 'switch') {
-    return platform.PLATFORM_FEATURES_URL
-      ? `${off} ${turnOn}: ${platform.PLATFORM_FEATURES_URL}${name === 'customDomains' ? '/custom-domains' : ''}`
+    return PLATFORM_FEATURES_URL
+      ? `${off} ${turnOn}: ${PLATFORM_FEATURES_URL}${name === 'customDomains' ? '/custom-domains' : ''}`
       : `${off} ${turnOn} with \`void platform feature ${platformFeatureSlug(name)} on\`.`;
   }
   return guide ? `${off} ${turnOn}. Instructions: ${guide}` : off;

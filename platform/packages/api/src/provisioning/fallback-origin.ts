@@ -4,7 +4,7 @@ import { deadline, sleep } from '@void/deploy-core/async';
 import { readPlatformZone } from '@void/platform';
 import { SITE_DOMAIN } from '../constants.ts';
 import type { ApiEnv } from '../env.ts';
-import { OperatorError } from '../operator/common.ts';
+import { OperatorError, previewChangedError } from '../operator/common.ts';
 
 const ACTIVE_WAIT_MS = 30_000;
 const POLL_MS = 2000;
@@ -28,6 +28,11 @@ export type FallbackOriginState = Readonly<
 /** The hostname that every custom domain points to. */
 export function customDomainTarget(env: Pick<ApiEnv['Bindings'], 'SITE_DOMAIN'>): string {
   return `cname.${env.SITE_DOMAIN ?? SITE_DOMAIN}`;
+}
+
+/** What a preview says when the platform would set the fallback origin, and a confirmation repeats. */
+export function setFallbackOriginWork(env: Pick<ApiEnv['Bindings'], 'SITE_DOMAIN'>): string {
+  return `sets ${customDomainTarget(env)} as the zone's fallback origin`;
 }
 
 const fallbackOriginPath = (env: Pick<ApiEnv['Bindings'], 'CF_ZONE_ID'>) =>
@@ -88,10 +93,17 @@ export async function ensureFallbackOrigin(
   api: CloudflareApi,
   env: Pick<ApiEnv['Bindings'], 'CF_ZONE_ID' | 'PLATFORM_ZONE' | 'SITE_DOMAIN'>,
   {
-    isFeatureOn = false,
+    isFeatureOn,
+    canSet,
     waitMs = ACTIVE_WAIT_MS,
     pollMs = POLL_MS,
-  }: { isFeatureOn?: boolean; waitMs?: number; pollMs?: number } = {},
+  }: {
+    isFeatureOn: boolean;
+    /** Whether an administrator confirmed that Void sets it. Without that, it only waits for it. */
+    canSet: boolean;
+    waitMs?: number;
+    pollMs?: number;
+  },
 ): Promise<boolean> {
   const target = customDomainTarget(env);
   let state = await readFallbackOriginState(api, env);
@@ -99,6 +111,9 @@ export async function ensureFallbackOrigin(
     throw fallbackOriginError(env, state, isFeatureOn);
   }
   const mustSet = state.kind === 'none' || state.kind === 'failed';
+  if (mustSet && !canSet) {
+    throw previewChangedError([`this now also ${setFallbackOriginWork(env)}`]);
+  }
   if (mustSet) {
     state = toFallbackOriginState(
       target,

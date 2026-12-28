@@ -49,7 +49,7 @@ describe('public gate and installation Zero Trust (I6)', () => {
       changeSecurityPolicy(
         env.db,
         { publicGate: true, expectedRevision: 1 },
-        { userId: s.user.id, preview: false },
+        { env: s.platform, userId: s.user.id, preview: false },
       ),
       disablePlatformZeroTrust(s.platform, env.db),
     ]);

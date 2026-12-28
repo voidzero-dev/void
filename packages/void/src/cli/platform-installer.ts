@@ -1252,6 +1252,7 @@ export {
   acquirePlatformDatabaseLifecycleLockConnection,
   readPlatformDatabaseLifecycleManifest,
   readPendingProjectCleanup,
+  readPlatformLifecycleManifest,
   readPlatformProjectSlugs,
   readPlatformProjectZeroTrustState,
 } from './platform-installer-database.ts';

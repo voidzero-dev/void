@@ -136,6 +136,7 @@ securityOperatorRoutes.post('/security/policy', capability, async (context) => {
   const body = await readBody(context);
   const db = context.get('db');
   const result = await changeSecurityPolicy(db, body, {
+    env: context.env,
     userId: context.get('user').id,
     preview: dryRun(body),
     // Leaving `disabled` re-runs the probe (and provisions the scanner) first.

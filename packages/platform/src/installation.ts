@@ -456,6 +456,22 @@ export function recordInstallationStep(
   return { ...manifest, steps, updatedAt: assertTimestamp(updatedAt, 'updatedAt') };
 }
 
+/**
+ * The step that says a platform has had security audits, so its scanner can exist while they're
+ * off. A step, because every CLI keeps the steps when it saves the record.
+ */
+export const SECURITY_SCANNER_STEP = 'security-scanner-created:v1';
+
+/** Whether uninstall has to look for the security scanner. */
+export function canHaveSecurityScanner({
+  deployment,
+  steps,
+}: Pick<PlatformInstallationManifest, 'deployment' | 'steps'>): boolean {
+  return (
+    deployment.capabilities.securityAudits || steps.some(({ key }) => key === SECURITY_SCANNER_STEP)
+  );
+}
+
 export function parsePlatformInstallationManifest(value: unknown): PlatformInstallationManifest {
   assertRecord(value, 'Platform installation manifest');
   if (value.schemaVersion !== 1 && value.schemaVersion !== PLATFORM_INSTALLATION_SCHEMA_VERSION) {

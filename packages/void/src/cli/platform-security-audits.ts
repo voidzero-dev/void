@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { canHaveSecurityScanner } from '@void/platform';
 import type { PlatformInstallationManifest } from '@void/platform';
 import { Buffer } from './node-buffer.ts';
 import { PlatformCloudflareApiError } from './platform-cloudflare.ts';
@@ -281,7 +282,7 @@ export async function deletePlatformSecurityScanner(
   manifest: PlatformInstallationManifest,
   registryFetch: RegistryFetch = (input, init) => fetch(input, init),
 ): Promise<SecurityScannerTeardown> {
-  if (!manifest.deployment.capabilities.securityAudits) {
+  if (!canHaveSecurityScanner(manifest)) {
     return { deleted: [], kept: [] };
   }
   const account = encodeURIComponent(manifest.account.id);

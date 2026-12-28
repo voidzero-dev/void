@@ -4,7 +4,11 @@ import type { ApiEnv } from './env.ts';
 import { OperatorError } from './operator/common.ts';
 import { checkRuntimeToken, runtimeTokenApi } from './platform-features.ts';
 import { usesCustomDomainRoutes } from './provisioning/custom-domain-routes.ts';
-import { customDomainTarget, readFallbackOriginState } from './provisioning/fallback-origin.ts';
+import {
+  customDomainTarget,
+  readFallbackOriginState,
+  setFallbackOriginWork,
+} from './provisioning/fallback-origin.ts';
 import type { FallbackOriginState } from './provisioning/fallback-origin.ts';
 import { lookupPublicDns } from './public-dns.ts';
 
@@ -24,6 +28,8 @@ export type CustomDomainSetup = Readonly<{
   /** What is wrong with the record that exists. */
   recordProblem: string | null;
   fallbackOrigin: FallbackOriginState;
+  /** What turning the feature on does besides the setting. The last step says it. */
+  work: ReadonlyArray<string>;
   /** How many of the first three steps are done, in order. The last one turns the feature on. */
   stepsDone: number;
   /** Whether Cloudflare or DNS didn't answer about the step after those. */
@@ -78,6 +84,7 @@ export async function readCustomDomainSetup(
     record: record.state,
     recordProblem: record.problem,
     fallbackOrigin,
+    work: [setFallbackOriginWork(env)],
     stepsDone: firstOpen === -1 ? states.length : firstOpen,
     isNextUnchecked: states[firstOpen] === 'unchecked',
   };

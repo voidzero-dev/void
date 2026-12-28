@@ -29,6 +29,7 @@ import { routeAdminToApp } from './admin-browser.ts';
 import { clearTables, createTestUser, setupEnv, teardownEnv } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
 import {
+  createInstallationTable,
   insertSecurityFinding,
   liveProject,
   saveSecurityPolicy,
@@ -44,6 +45,7 @@ let cookie: string;
 
 beforeAll(async () => {
   env = await setupEnv();
+  await createInstallationTable(env);
 });
 afterAll(teardownEnv);
 beforeEach(async () => {

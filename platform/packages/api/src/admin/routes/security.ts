@@ -183,7 +183,9 @@ app.post('/policy', async (context) => {
   const db = context.get('db');
   const userId = context.get('user').id;
   if (text(form, 'step') !== 'apply') {
-    const result = await preview(() => changeSecurityPolicy(db, body, { userId, preview: true }));
+    const result = await preview(() =>
+      changeSecurityPolicy(db, body, { env: context.env, userId, preview: true }),
+    );
     if (!('dryRun' in result)) {
       throw new OperatorError(500, 'The preview did not return a plan.');
     }
@@ -201,6 +203,7 @@ app.post('/policy', async (context) => {
   }
   return audited(context, 'security/policy', body, SECURITY_HOME, async () => {
     const result = await changeSecurityPolicy(db, body, {
+      env: context.env,
       userId,
       preview: false,
       // Leaving `disabled` re-runs the probe (and provisions the scanner) first.

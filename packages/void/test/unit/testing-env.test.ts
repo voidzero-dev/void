@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vite-plus/test';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { getSession, getUser } from '../../src/runtime/auth/index.ts';
 import type { AuthState } from '../../src/runtime/auth/index.ts';
 import { db, getBookmark, setSession, sql } from '../../src/runtime/db/index.ts';
@@ -12,6 +12,21 @@ import { kv } from '../../src/runtime/kv/index.ts';
 import { storage } from '../../src/runtime/storage/index.ts';
 import { createTestEnv } from '../../src/testing/index.ts';
 import type { TestEnv } from '../../src/testing/index.ts';
+import { testEnvMiniflare } from '../../src/testing/rooms.ts';
+
+const miniflareStarts = vi.hoisted(() => ({ count: 0 }));
+vi.mock('miniflare', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('miniflare')>();
+  return {
+    ...actual,
+    Miniflare: class extends actual.Miniflare {
+      constructor(options: ConstructorParameters<typeof actual.Miniflare>[0]) {
+        super(options);
+        miniflareStarts.count++;
+      }
+    },
+  };
+});
 
 const roots: Array<string> = [];
 const envs: Array<TestEnv> = [];
@@ -221,6 +236,145 @@ export const GET = () => Response.json({ db, kv, storage });
 
     expect(Object.keys(t.env).sort()).toEqual(['APP_DB', 'KV']);
     expect(t.env.KV).toBe(fake);
+  });
+
+  describe('with bindings that vars replaces', () => {
+    const ALL_BINDINGS = {
+      ...NOTES_MIGRATIONS,
+      'void.config.ts': 'export default { auth: {} };\n',
+      'routes/notes.ts': `import { db } from 'void/db';
+import { kv } from 'void/kv';
+import { storage } from 'void/storage';
+export const GET = () => Response.json({ db, kv, storage });
+`,
+    };
+    /** Answers every query with one row, and records the SQL. */
+    const fakeD1 = () => {
+      const queries: Array<string> = [];
+      const statement = {
+        bind: () => statement,
+        all: async () => ({ results: [{ text: 'fake' }], success: true, meta: {} }),
+      };
+      const database = {
+        queries,
+        prepare(query: string) {
+          queries.push(query);
+          return statement;
+        },
+        withSession: () => database,
+      };
+      return database;
+    };
+    const fakeKV = () => ({ get: vi.fn(async () => '"fake"'), delete: vi.fn() });
+    const fakeR2 = () => ({ head: vi.fn(async () => ({ key: 'fake' })), delete: vi.fn() });
+
+    const bindingsInMiniflare = async (t: TestEnv) =>
+      Object.keys(await testEnvMiniflare.get(t)!.getBindings()).sort();
+
+    beforeEach(() => {
+      miniflareStarts.count = 0;
+    });
+
+    it('serves fakes for every binding without starting Miniflare', async () => {
+      const [DB, KV, STORAGE] = [fakeD1(), fakeKV(), fakeR2()];
+      const t = await start(await project(ALL_BINDINGS), { DB, KV, STORAGE });
+
+      expect(miniflareStarts.count).toBe(0);
+      expect(t.env).toEqual({ DB, KV, STORAGE });
+      expect(DB.queries).toEqual([]);
+      const read = () =>
+        t.run(
+          async () => ({
+            notes: await db.all(sql`select text from notes`),
+            visits: await kv.get('visits'),
+            file: await storage.head('note.txt'),
+            user: getUser()?.id,
+          }),
+          { user },
+        );
+      const expected = {
+        notes: [{ text: 'fake' }],
+        visits: 'fake',
+        file: { key: 'fake' },
+        user: 'u1',
+      };
+      expect(await read()).toEqual(expected);
+      expect(DB.queries).toEqual(['select text from notes']);
+
+      await t.reset();
+      expect(await read()).toEqual(expected);
+      expect(KV.delete).not.toHaveBeenCalled();
+      expect(STORAGE.delete).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['D1', NOTES_MIGRATIONS, 'DB', fakeD1],
+      [
+        'KV',
+        { 'routes/a.ts': "import { kv } from 'void/kv';\nexport const GET = () => kv;\n" },
+        'KV',
+        fakeKV,
+      ],
+      [
+        'R2',
+        {
+          'routes/a.ts':
+            "import { storage } from 'void/storage';\nexport const GET = () => storage;\n",
+        },
+        'STORAGE',
+        fakeR2,
+      ],
+    ])('does not start Miniflare for a replaced %s binding', async (_kind, files, name, fake) => {
+      const value = fake();
+      const t = await start(await project(files), { [name]: value, API_KEY: 'test' });
+      expect(miniflareStarts.count).toBe(0);
+      expect(t.env).toEqual({ [name]: value, API_KEY: 'test' });
+    });
+
+    it('replaces bindings with a configured name and from worker config', async () => {
+      const vars = { APP_DB: fakeD1(), REPORTS: fakeD1() };
+      const t = await start(
+        await project({
+          ...NOTES_MIGRATIONS,
+          'void.config.ts': `export default {
+  inference: { bindings: { db: 'APP_DB' } },
+  worker: { d1_databases: [{ binding: 'REPORTS', database_name: 'reports', database_id: 'x' }] },
+};
+`,
+        }),
+        vars,
+      );
+      expect(miniflareStarts.count).toBe(0);
+      expect(t.env).toEqual(vars);
+    });
+
+    it('starts Miniflare with only the bindings that vars leaves', async () => {
+      const KV = fakeKV();
+      const t = await start(await project(ALL_BINDINGS), { KV });
+      expect(miniflareStarts.count).toBe(1);
+      expect(await bindingsInMiniflare(t)).toEqual(['DB', 'STORAGE']);
+
+      const run = () =>
+        t.run(async () => {
+          const before = await db.all(sql`select text from notes order by id`);
+          await db.run(sql`insert into notes (text) values ('second')`);
+          return { before, visits: await kv.get('visits') };
+        });
+      expect(await run()).toEqual({ before: [{ text: 'first' }], visits: 'fake' });
+      await t.reset();
+      expect(await run()).toEqual({ before: [{ text: 'first' }], visits: 'fake' });
+      expect(KV.delete).not.toHaveBeenCalled();
+    });
+
+    it('does not migrate a fake database when Miniflare starts for another binding', async () => {
+      const DB = fakeD1();
+      const t = await start(await project(ALL_BINDINGS), { DB });
+      expect(await bindingsInMiniflare(t)).toEqual(['KV', 'STORAGE']);
+      await t.run(() => kv.put('visits', 1));
+      await t.reset();
+      expect(await t.run(() => kv.get('visits'))).toBeNull();
+      expect(DB.queries).toEqual([]);
+    });
   });
 
   it.each([

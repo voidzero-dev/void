@@ -3,6 +3,8 @@ import { cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { PGlite } from '@electric-sql/pglite';
+import { parsePlatformInstallationManifest, platformDeploymentSchemaVersion } from '@void/platform';
+import type { PlatformCapabilityName } from '@void/platform';
 import { getPlatformRuntimeDirectory, readPlatformRuntimeManifest } from '@void/platform/installer';
 import type { PlatformRuntimeManifest } from '@void/platform/installer';
 import { afterEach, expect, it, vi } from 'vite-plus/test';
@@ -19,6 +21,9 @@ vi.mock('pg', () => ({
     on() {}
     async connect() {
       return { ...pgQueryConnection(postgres.database!), on() {}, release() {} };
+    }
+    query(...args: Parameters<ReturnType<typeof pgQueryConnection>['query']>) {
+      return pgQueryConnection(postgres.database!).query(...args);
     }
     async end() {}
   },
@@ -43,16 +48,16 @@ function runtimeCopy(manifest: PlatformRuntimeManifest): string {
 }
 
 /**
- * Two releases, as far as a rollback can tell: the older one doesn't create Workers routes for
- * custom domains, and the newer one lists it as safe to roll back to.
+ * Two releases, as far as a rollback can tell: the older one has no Vectorize and doesn't create
+ * Workers routes for custom domains, and the newer one lists it as safe to roll back to.
  */
 function twoRuntimes() {
   const manifest = readPlatformRuntimeManifest();
-  const { customDomainRoutes, ...withoutRoutes } = manifest;
-  expect(customDomainRoutes).toBe(1);
+  const { customDomainRoutes, vectorize, ...earlier } = manifest;
+  expect([customDomainRoutes, vectorize]).toEqual([1, 1]);
   const { schemaDigest } = manifest.database;
   return {
-    older: runtimeCopy({ ...withoutRoutes, platformVersion: '1.0.0' }),
+    older: runtimeCopy({ ...earlier, platformVersion: '1.0.0' }),
     newer: runtimeCopy({
       ...manifest,
       platformVersion: '2.0.0',
@@ -119,12 +124,19 @@ it('installs, upgrades, repairs, rolls back and uninstalls a platform with custo
     (JSON.parse(String(cloudflare.variable(api, 'PLATFORM_CAPABILITIES'))) as Json)[name];
   const customDomains = () => capability('customDomains');
   /** What `void platform feature <name> <on|off>` saves. */
-  const saveFeature = (name: string, on: boolean) =>
-    postgres.database!.query(
-      `UPDATE public.__void_platform_installation SET lifecycle_manifest =
-         jsonb_set(lifecycle_manifest, ARRAY['deployment', 'capabilities', $1], to_jsonb($2::boolean))`,
-      [name, on],
+  const saveFeature = async (name: PlatformCapabilityName, on: boolean) => {
+    const table = 'public.__void_platform_installation';
+    const { rows } = await postgres.database!.query<{ lifecycle_manifest: unknown }>(
+      `SELECT lifecycle_manifest FROM ${table}`,
     );
+    const record = parsePlatformInstallationManifest(rows[0].lifecycle_manifest);
+    const capabilities = { ...record.deployment.capabilities, [name]: on };
+    const deployment = { ...record.deployment, capabilities };
+    const schemaVersion = platformDeploymentSchemaVersion(deployment);
+    await postgres.database!.query(`UPDATE ${table} SET lifecycle_manifest = $1::jsonb`, [
+      JSON.stringify({ ...record, deployment: { ...deployment, schemaVersion } }),
+    ]);
+  };
   expect(customDomains()).toBe(false);
   expect(capability('sandbox')).toBe(true);
   await saveFeature('sandbox', false);
@@ -141,7 +153,13 @@ it('installs, upgrades, repairs, rolls back and uninstalls a platform with custo
   await run('repair', 'team', '--runtime', newer);
   expect(cloudflare.routes()).toEqual(withProjectRoute);
 
-  await run('rollback', 'team', '--runtime', older, '--from-runtime', newer);
+  // Turned on by another administrator, so this computer's copy doesn't have it.
+  await saveFeature('vectorize', true);
+  const rollback = ['rollback', 'team', '--runtime', older, '--from-runtime', newer];
+  await expect(run(...rollback, '--plan')).rejects.toThrow('Vectorize');
+  await saveFeature('vectorize', false);
+  await run(...rollback, '--plan');
+  await run(...rollback);
   expect(cloudflare.variable(api, 'PLATFORM_VERSION')).toBe('1.0.0');
   expect(customDomains()).toBe(true);
   expect(capability('sandbox')).toBe(false);

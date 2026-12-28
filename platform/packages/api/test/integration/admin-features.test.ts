@@ -194,6 +194,111 @@ it('says why a feature stays off once its permission is there', async () => {
   expect(await aiSearch.getByRole('status').count()).toBe(0);
 }, 30_000);
 
+it('shows a change that was saved while the page was still refreshing', async () => {
+  await installed({});
+  await page.goto(`${ORIGIN}/admin/features`);
+  let finishRefresh = () => {};
+  const refreshed = new Promise<void>((resolve) => {
+    finishRefresh = resolve;
+  });
+  // Turning it on starts with a check, and then a refresh that reads it as off.
+  hold = (url) => (url.pathname === '/admin/features/vectorize' ? undefined : refreshed);
+  await featureSwitch('Vectorize').click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: 'Turn on', exact: true }).click();
+  await expect.poll(async () => (await savedCapabilities()).vectorize).toBe(true);
+  await dialog.waitFor({ state: 'detached' });
+  hold = () => {};
+  finishRefresh();
+  await page.getByText('mira turned on Vectorize').waitFor();
+  await expect.poll(() => featureSwitch('Vectorize').isChecked()).toBe(true);
+}, 30_000);
+
+it('changes nothing when a project started to use the feature after the preview', async () => {
+  await installed({ images: true });
+  await page.goto(`${ORIGIN}/admin/features`);
+  await featureSwitch('Images').click();
+  const dialog = page.getByRole('dialog', { name: 'Turn off Images?' });
+  await dialog.waitFor();
+  await deployProject('gallery', { images: 'IMAGES' });
+  await dialog.getByRole('button', { name: 'Turn off' }).click();
+  await dialog.getByText('gallery').waitFor();
+  await dialog.getByText('Preview the change again').waitFor();
+  expect(await savedCapabilities()).toMatchObject({ images: true });
+
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await row('Images').getByText('1 project').waitFor();
+  await featureSwitch('Images').click();
+  await dialog.getByRole('textbox').fill('images');
+  await dialog.getByRole('button', { name: 'Turn off' }).click();
+  await dialog.waitFor({ state: 'detached' });
+  expect(await savedCapabilities()).toMatchObject({ images: false });
+}, 30_000);
+
+it('says that a permission is missing when only the change finds out', async () => {
+  await installed({});
+  await page.goto(`${ORIGIN}/admin/features`);
+  await featureSwitch('Vectorize').click();
+  const dialog = page.getByRole('dialog', { name: 'Turn on Vectorize?' });
+  await dialog.waitFor();
+  answerCloudflare = () => cfError('Forbidden', 403, 10_000);
+  await dialog.getByRole('button', { name: 'Turn on', exact: true }).click();
+  await dialog.getByText('Cloudflare refused the platform').waitFor();
+  await page.getByText('1 needs you').waitFor();
+  expect(await dialog.getByText('Cloudflare refused the platform').count()).toBe(1);
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await row('Vectorize').getByText('Needs a permission').waitFor();
+}, 30_000);
+
+it('keeps what the last token check found when the platform is too busy to check', async () => {
+  await installed({});
+  answerCloudflare = () => cfError('Forbidden', 403, 10_000);
+  await page.goto(`${ORIGIN}/admin/features`);
+  await featureSwitch('Vectorize').click();
+  const vectorize = row('Vectorize');
+  await vectorize.getByText('Needs a permission').waitFor();
+
+  env.SANDBOX_CONCURRENCY_COUNTER = readBudgetNamespace({ limit: 0 }).namespace;
+  await vectorize.getByRole('button', { name: 'Check again' }).click();
+  await expect
+    .poll(async () =>
+      (await env.db.select().from(operatorEvents)).map((event) => event.http_status),
+    )
+    .toEqual([424, 503]);
+  await page.reload();
+  await vectorize.getByText('Needs a permission').waitFor();
+}, 30_000);
+
+it('names every permission, and says which one Void can’t check', async () => {
+  await installed({});
+  answerCloudflare = () => cfError('Forbidden', 403, 10_000);
+  await page.goto(`${ORIGIN}/admin/features`);
+  await featureSwitch('Sandboxes').click();
+  const note = row('Sandboxes').getByRole('status');
+  await note.getByText('Account → Containers → Edit and Account → Cloudchamber → Edit').waitFor();
+  await note.getByText('Void can’t check Cloudchamber.').waitFor();
+
+  answerCloudflare = () => cfSuccess([]);
+  await note.getByRole('button', { name: 'Check again' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Turn on Sandboxes?' });
+  await dialog.getByText('can’t check Cloudchamber').waitFor();
+  await dialog.getByText('Containers and Cloudchamber', { exact: true }).waitFor();
+}, 30_000);
+
+it('says which scans start again with security audits', async () => {
+  await installed({ sandbox: true });
+  await page.goto(`${ORIGIN}/admin/features`);
+  const dialog = page.getByRole('dialog', { name: 'Turn on Security audits?' });
+  await featureSwitch('Security audits').click();
+  await dialog.getByText('It scans nothing until you choose a scan mode').waitFor();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+
+  await saveSecurityPolicy(env, { mode: 'all' });
+  await featureSwitch('Security audits').click();
+  await dialog.getByText('It starts scanning again with the saved mode, All projects.').waitFor();
+  expect(await dialog.getByText('It scans nothing').count()).toBe(0);
+}, 30_000);
+
 it('disables the other switches while a feature is checked', async () => {
   await installed({});
   let finishCheck = () => {};
@@ -368,6 +473,54 @@ it('sets a missing fallback origin when custom domains are already on', async ()
   expect(isActive).toBe(true);
   expect(await lastStep().getByRole('status').count()).toBe(0);
   expect(pageErrors).toEqual([]);
+}, 30_000);
+
+it('doesn’t turn custom domains on again from a page that still shows them as on', async () => {
+  await installed({ customDomains: true });
+  let wasSet = false;
+  answerCloudflare = readyZone((method) => {
+    wasSet ||= method === 'PUT';
+    return cfError('Not found', 404);
+  });
+  await page.goto(`${ORIGIN}/admin/features/custom-domains`);
+  const setOrigin = lastStep().getByRole('button', { name: 'Set fallback origin' });
+  await setOrigin.waitFor();
+  // Another administrator turns them off.
+  await env.db.execute(sql`UPDATE __void_platform_installation SET lifecycle_manifest =
+    jsonb_set(lifecycle_manifest, '{deployment,capabilities,customDomains}', 'false')`);
+  await setOrigin.click();
+  await lastStep().getByRole('alert').getByText('Custom domains are off').waitFor();
+  await expect.poll(() => featureSwitch('Custom domains').isChecked()).toBe(false);
+  expect(await savedCapabilities()).toMatchObject({ customDomains: false });
+  expect(wasSet).toBe(false);
+}, 30_000);
+
+it('says on the setup page that a saved change didn’t reach the Workers yet', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  await installed({});
+  answerCloudflare = readyZone(() => cfSuccess({ origin: 'cname.example.app', status: 'active' }));
+  env.ROUTING.put = async () => {
+    throw new Error('KV is down');
+  };
+  await page.goto(`${ORIGIN}/admin/features/custom-domains`);
+  await featureSwitch('Custom domains').click();
+  await lastStep().getByText('Saved as on, but Void couldn’t tell').waitFor();
+  await expect.poll(() => featureSwitch('Custom domains').isChecked()).toBe(true);
+
+  await featureSwitch('Custom domains').click();
+  const dialog = page.getByRole('dialog', { name: 'Turn off Custom domains?' });
+  await dialog.getByRole('button', { name: 'Turn off', exact: true }).click();
+  await lastStep().getByText('Saved as off, but Void couldn’t tell').waitFor();
+  expect(await savedCapabilities()).toMatchObject({ customDomains: false });
+}, 30_000);
+
+it('links to the setup page while custom domains are on', async () => {
+  await installed({ customDomains: true });
+  answerCloudflare = readyZone(() => cfError('Not found', 404));
+  await page.goto(`${ORIGIN}/admin/features`);
+  expect(await featureSwitch('Custom domains').isChecked()).toBe(true);
+  await row('Custom domains').getByRole('link', { name: 'Setup' }).click();
+  await lastStep().getByRole('button', { name: 'Set fallback origin' }).waitFor();
 }, 30_000);
 
 it('can turn custom domains on again after Cloudflare gave up on the fallback origin', async () => {

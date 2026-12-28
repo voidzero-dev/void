@@ -38,6 +38,7 @@ import {
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
 import {
+  createInstallationTable,
   freshEntitlement,
   insertSecurityFinding,
   insertSecurityScan,
@@ -59,6 +60,7 @@ let adminId: string;
 
 beforeAll(async () => {
   env = await setupEnv();
+  await createInstallationTable(env);
 });
 afterAll(teardownEnv);
 beforeEach(async () => {

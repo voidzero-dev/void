@@ -48,6 +48,7 @@ import { keepsPageInstance } from './page-identity.ts';
 import { createPrefetchScheduler, isConstrainedConnection } from './prefetch-scheduler.ts';
 import type { SchedulePrefetch } from './prefetch-scheduler.ts';
 import type { LinkPrefetchValue } from './prefetch.ts';
+import { keepNamedElementScroll } from './scroll-restoration.ts';
 import { deserializePageData, ISLAND_FRONTMATTER_ID } from './serialize.ts';
 import {
   createHrefCache,
@@ -1055,12 +1056,15 @@ export async function createVoidRouter<Component = unknown>(
         routeUrl = url;
         routeParams = pageData.params ?? {};
         routeQuery = pageData.query ?? {};
+        // The commit decides whether an action keeps scroll, but by then the elements are gone.
+        const { preserveScroll = resource.method !== 'GET' } = resource.options;
+        const keepElementScroll = preserveScroll ? keepNamedElementScroll() : undefined;
         if (!(await renderPage(page, url, preserveState, resource))) {
           return false;
         }
         const rendered = shownPage;
         try {
-          return await resource.commit();
+          return await resource.commit(keepElementScroll);
         } catch (error) {
           if (shownPage === rendered) {
             failedRender = { preserveState };

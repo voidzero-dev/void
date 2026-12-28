@@ -32,7 +32,10 @@ import {
 import type { LucideIcon } from 'lucide-react';
 import { useId, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
-import type { PlatformFeatureProject } from '../../../platform-features.ts';
+import type {
+  PlatformFeatureConfirmation,
+  PlatformFeatureProject,
+} from '../../../platform-features.ts';
 import type { FeatureRowData } from '../../features-data.ts';
 import { formatNumber, formatProjectAge } from './format.ts';
 import { Notice } from './Notice.tsx';
@@ -70,14 +73,13 @@ export const FEATURE_GROUPS: Readonly<
   domains: { title: 'Domains and mail', color: 'blue', Icon: Globe },
 };
 
-export type FeatureChangePreview = Readonly<{
-  changed: boolean;
-  projects: ReadonlyArray<PlatformFeatureProject>;
-}>;
+/** What the dialog shows, and sends back when it is confirmed. */
+export type FeatureChangePreview = Omit<PlatformFeatureConfirmation, 'projects'> &
+  Readonly<{ projects: ReadonlyArray<PlatformFeatureProject> }>;
 export type FeatureChangeDialog = Readonly<{
   feature: FeatureRowData;
   on: boolean;
-  projects: ReadonlyArray<PlatformFeatureProject>;
+  preview: FeatureChangePreview;
 }>;
 export type FeatureRefusal = Readonly<{
   ok: false;
@@ -114,6 +116,11 @@ export async function postFeature<T>(name: string, body: object): Promise<Featur
   }
 }
 
+/** What a page says when a setting is saved, and the platform's Workers don't have it yet. */
+export function savedButNotPublished(on: boolean): string {
+  return `Saved as ${on ? 'on' : 'off'}, but Void couldn’t tell the platform’s Workers yet. It tries again within a few minutes.`;
+}
+
 export function FeatureIcon({ name }: { name: PlatformCapabilityName }) {
   const Icon = FEATURE_ICONS[name];
   return (
@@ -145,13 +152,15 @@ export function FeatureAvatar({ name }: { name: string }) {
 export function FeatureDialog({
   feature,
   on,
-  projects,
+  preview: { current, projects, work },
   tz,
   onClose,
+  onFailed,
   onChanged,
 }: FeatureChangeDialog & {
   tz: string | undefined;
   onClose: () => void;
+  onFailed: () => Promise<void>;
   onChanged: (published: boolean) => Promise<void>;
 }) {
   const { name, capability, title, whenOff } = feature;
@@ -169,12 +178,16 @@ export function FeatureDialog({
     }
     setBusy(true);
     setError(null);
-    const result = await postFeature<{ published: boolean }>(name, { state: on ? 'on' : 'off' });
+    const result = await postFeature<{ published: boolean }>(name, {
+      state: on ? 'on' : 'off',
+      confirmed: { current, projects: projects.map(({ id }) => id), work },
+    });
     setBusy(false);
     if (result.ok) {
       await onChanged(result.body.published);
     } else {
       setError(result.message);
+      await onFailed();
     }
   }
 
@@ -223,7 +236,9 @@ export function FeatureDialog({
                 <b>{slug}</b>
                 <span suppressHydrationWarning>
                   {images === undefined
-                    ? `deployed ${formatProjectAge(deployedAt, tz)}`
+                    ? deployedAt === null
+                      ? 'not deployed yet'
+                      : `deployed ${formatProjectAge(deployedAt, tz)}`
                     : `${formatNumber(images)} ${images === 1 ? 'image' : 'images'} this month`}
                 </span>
               </li>
@@ -232,7 +247,7 @@ export function FeatureDialog({
         )}
         <ul className="void-feature-facts">
           {on ? (
-            <TurnOnFacts feature={feature} />
+            <TurnOnFacts feature={feature} work={work} />
           ) : (
             <TurnOffFacts feature={feature} count={projects.length} />
           )}
@@ -278,18 +293,25 @@ function FeatureFact({ kind, children }: { kind: keyof typeof FACT_ICONS; childr
   );
 }
 
-function TurnOnFacts({ feature }: { feature: FeatureRowData }) {
+/** `Containers and Cloudchamber`, of permissions such as `Account → Containers → Edit`. */
+export function permissionNames(permissions: ReadonlyArray<string>): string {
+  return permissions.map((permission) => permission.split(' → ')[1]).join(' and ');
+}
+
+function TurnOnFacts({ feature, work }: { feature: FeatureRowData; work: ReadonlyArray<string> }) {
   const { title, permissions, cost, projectLimit, warning } = feature;
-  // Each is like `Zone → SSL and Certificates → Edit`, with one level for all that a feature needs.
-  const parts = permissions.map((permission) => permission.split(' → '));
+  const { checked, unchecked } = permissions;
+  const all = [...checked, ...unchecked];
+  // One level for all that a feature needs.
+  const level = checked[0]?.split(' → ').at(-1);
   return (
     <>
       <FeatureFact kind="allowed">
-        {permissions.length > 0 ? (
+        {level ? (
           <>
-            The platform’s token can reach {title}. Void can’t tell Read from {parts[0].at(-1)}, so
-            check that <b>{parts.map(([, permission]) => permission).join(' and ')}</b>{' '}
-            {parts.length === 1 ? 'is' : 'are'} {parts[0].at(-1)}.
+            The platform’s token can reach {title}. Void can’t tell Read from {level}
+            {unchecked.length > 0 && `, and can’t check ${permissionNames(unchecked)}`}, so check
+            that <b>{permissionNames(all)}</b> {all.length === 1 ? 'is' : 'are'} {level}.
           </>
         ) : (
           'The platform’s token needs no other permission.'
@@ -297,7 +319,13 @@ function TurnOnFacts({ feature }: { feature: FeatureRowData }) {
       </FeatureFact>
       <FeatureFact kind="cost">{cost}</FeatureFact>
       {projectLimit && <FeatureFact kind="limit">{projectLimit}</FeatureFact>}
-      {warning && <FeatureFact kind="warning">{warning}</FeatureFact>}
+      {work.length > 0
+        ? work.map((entry) => (
+            <FeatureFact key={entry} kind="warning">
+              It {entry}.
+            </FeatureFact>
+          ))
+        : warning && <FeatureFact kind="warning">{warning}</FeatureFact>}
     </>
   );
 }

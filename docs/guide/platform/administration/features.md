@@ -13,9 +13,11 @@ Suppose a team wants to use [Vectorize](/guide/vectorize#void-platform). First a
 void platform feature vectorize on
 ```
 
-Both check the permission, show what the change means, and ask before they apply it. If the permission is missing, they say which one to add and change nothing. The check can't tell Read from Write, so check in Cloudflare that Vectorize is **Write**.
+Both check the permission, show what the change means, and ask before they apply it. If the permission is missing, they say which one to add and change nothing. The check can't tell Read from Write, so check in Cloudflare that Vectorize is **Write**. It also can't check Cloudchamber, which `sandbox` and `security-audits` need. The page and the command say so.
 
-The page also shows the projects whose live version uses a feature, and the last three changes. [`void platform status`](/reference/cli/platform#platform-features) lists every feature. The CLI, the API and your apps' logs use the same message when an app needs a feature that is off:
+A change does only what you saw. If another administrator changes the feature before you confirm, or another project starts to use a feature you're turning off, nothing changes and you're asked to check again.
+
+The page also shows the projects that use a feature, and the last three changes. [`void platform status`](/reference/cli/platform#platform-features) lists every feature. The CLI, the API and your apps' logs use the same message when an app needs a feature that is off:
 
 ```txt
 This app uses Vectorize, which is off on Example. A platform administrator can turn it on: https://api.example.com/admin/features
@@ -53,9 +55,9 @@ Projects can't use another gateway or name a stored key. The gateway doesn't sho
 
 ### Custom domains {#custom-domains}
 
-In the list, **Continue** opens a page with the four steps: the token's permissions, Cloudflare for SaaS, a DNS record, and the switch. The page checks them each time it opens. If Cloudflare doesn't respond, a step says **Couldn't check**. Select **Check again** after a minute.
+In the list, **Continue** opens a page with the four steps: the token's permissions, Cloudflare for SaaS, a DNS record, and the switch. The page checks them each time it opens. If Cloudflare doesn't respond, a step says **Couldn't check**. Select **Check again** after a minute. While custom domains are on, **Setup** beside the switch opens the same page.
 
-Custom domains only work while Cloudflare uses the platform's hostname as the zone's [fallback origin](../installation/domains.md#fallback-origin). If they're on without it, the last step says why and how to fix it.
+Custom domains only work while Cloudflare uses the platform's hostname as the zone's [fallback origin](../installation/domains.md#fallback-origin). If they're on without it, the last step says why and how to fix it. That sets the fallback origin and never turns custom domains on.
 
 [Project Custom Domains](../installation/domains.md#project-custom-domains) explains each step.
 
@@ -67,7 +69,7 @@ See which projects use a feature before you turn it off:
 void platform feature images off --plan
 ```
 
-It lists the projects whose live version uses the feature, and for custom domains the projects that have one. Void doesn't know which projects search the web.
+It lists the projects whose live version uses the feature. For custom domains, it lists the projects that have one, also before their first deploy. For security audits, it lists the projects that the scan mode covers and those with a scan that hasn't finished. Void doesn't know which projects search the web.
 
 In the admin dashboard, use the switch. For a feature that stops within about a minute, you type its name first when live projects use it. For Images, you also see how many images the platform made for each project this month. The number is missing in the first month that the platform counts them, because it would be too low.
 
@@ -79,7 +81,7 @@ Turning a feature off deletes nothing. When it applies depends on the feature:
 | At the next deploy or rollback that uses it | `ai-search`, `vectorize`, `media`, `analytics-engine`, `pipelines`, `artifacts`, `dynamic-workers` |
 | To new domains only                         | `custom-domains`                                                                                   |
 
-With `ai` off, `web-search` doesn't work either. AI Search can still use a gateway.
+With `ai` off, `web-search` doesn't work either, and an app that uses AI can't be deployed or rolled back to. AI Search can still use a gateway.
 
 With `sandbox` off, no new sandbox starts. Running sandboxes continue, and snapshots stay.
 
@@ -87,14 +89,14 @@ In the second group, live apps keep using the feature until they're deployed aga
 
 With `custom-domains` off, existing domains keep working, and projects can still list and remove them.
 
-`security-audits` can't be turned off while [a scan is required before a project goes public](./security-audits.md#scan-before-public).
+`security-audits` can't be turned off while [a scan is required before a project goes public](./security-audits.md#scan-before-public). A scan that is running when you turn them off ends without a result. Void still deletes old scan output on schedule, and [uninstalling the platform](../installation/uninstall.md) removes the scanner. The scan mode stays saved. When you turn security audits on again, scans start with that mode, and the command says which one it is.
 
 ## Upgrades and rollbacks {#upgrades}
 
 `void platform upgrade`, `repair` and `rollback` keep every feature as it is. While one of them runs, features can't change.
 
 - **Upgrade with a current CLI.** A CLI from before `void platform feature` turns Sandboxes on again when it upgrades a platform.
-- **Roll back to a version that lacks a feature.** The rollback stops and says which feature to turn off first.
+- **Roll back to a version that lacks a feature.** The rollback stops and says which feature to turn off first. `void platform rollback --plan` does too.
 - **Don't roll platform Workers back in the Cloudflare dashboard.** A version from before this setting uses the features it was deployed with. Use `void platform rollback`.
 
 If a platform is too old for `void platform feature`, the command says how to upgrade it.

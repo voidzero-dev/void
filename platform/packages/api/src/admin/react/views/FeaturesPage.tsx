@@ -30,7 +30,9 @@ import {
   FeatureAvatar,
   FeatureDialog,
   FeatureIcon,
+  permissionNames,
   postFeature,
+  savedButNotPublished,
 } from './FeatureDialog.tsx';
 import type { FeatureChangeDialog, FeatureChangePreview } from './FeatureDialog.tsx';
 import { formatEventAge, formatNumber } from './format.ts';
@@ -61,16 +63,26 @@ export function FeaturesPage({ path, platformName, username }: AdminPageProps) {
   const setupSteps = useCustomDomainSteps(
     data?.features.some(({ capability, on }) => capability === 'customDomains' && !on) === true,
   );
+  const refreshing = useRef(Promise.resolve());
   if (!data) {
     throw new Error('Features are unavailable.');
   }
   const { features, readOnlyReason, events, signIn, tokensUrl, tz } = data;
 
-  // The change is saved by now, so a failed refresh only leaves the old state on screen.
-  const refresh = () =>
-    refetch().catch(() => {
-      window.location.reload();
+  // `refetch` joins a request that is already running, whose response can be from before a change. So
+  // each one starts after the last.
+  const refresh = () => {
+    const refreshed = refreshing.current.then(async () => {
+      await refetch();
     });
+    refreshing.current = refreshed.then(
+      () => {},
+      () => {},
+    );
+    return refreshed;
+  };
+  // The change is saved by now, so a failed refresh only leaves the old state on screen.
+  const refreshOrReload = () => refresh().catch(() => window.location.reload());
 
   const check: CheckFeature = async (feature, on) => {
     if (isChecking.current) {
@@ -79,7 +91,7 @@ export function FeaturesPage({ path, platformName, username }: AdminPageProps) {
     isChecking.current = true;
     setChecking(feature.name);
     setMessage(null);
-    const result = await postFeature<FeatureChangePreview>(feature.name, {
+    const result = await postFeature<FeatureChangePreview & { changed: boolean }>(feature.name, {
       state: on ? 'on' : 'off',
       dryRun: true,
     });
@@ -90,12 +102,12 @@ export function FeaturesPage({ path, platformName, username }: AdminPageProps) {
         setMessage({ name: feature.name, text: result.message });
       }
     } else if (result.body.changed) {
-      setDialog({ feature, on, projects: result.body.projects });
+      setDialog({ feature, on, preview: result.body });
     }
     // The check itself changes what the page says about the token, and another administrator can
     // have changed the feature.
     if (on || !result.ok || !result.body.changed) {
-      await refresh();
+      await refreshOrReload();
     }
   };
 
@@ -166,15 +178,18 @@ export function FeaturesPage({ path, platformName, username }: AdminPageProps) {
           {...dialog}
           tz={tz}
           onClose={() => setDialog(null)}
+          // The page can then say that a permission is missing, or what someone else changed. A reload
+          // would lose the dialog's error.
+          onFailed={() => refresh().catch(() => {})}
           onChanged={async (published) => {
             setDialog(null);
             if (!published) {
               setMessage({
                 name: dialog.feature.name,
-                text: `Saved as ${dialog.on ? 'on' : 'off'}, but Void couldn’t tell the platform’s Workers yet. It tries again within a few minutes.`,
+                text: savedButNotPublished(dialog.on),
               });
             }
-            await refresh();
+            await refreshOrReload();
           }}
         />
       )}
@@ -278,8 +293,9 @@ function FeatureRow({
       {label}
     </Button>
   );
-  const hasSteps = capability === 'customDomains' && !on;
-  const permission = <b>{permissions.join(' and ')}</b>;
+  const isCustomDomains = capability === 'customDomains';
+  const hasSteps = isCustomDomains && !on;
+  const { checked, unchecked } = permissions;
   return (
     <li className="void-feature" data-on={on} aria-busy={checking === name}>
       <FeatureIcon name={capability} />
@@ -324,14 +340,21 @@ function FeatureRow({
           <FeatureLink href="/admin/security">Settings</FeatureLink>
         </div>
       ) : (
-        projectCount > 0 && (
+        (projectCount > 0 || (isCustomDomains && on)) && (
           <div className="void-feature-use">
-            <span className="void-feature-avatars" aria-hidden="true">
-              {feature.projects.map((slug) => (
-                <FeatureAvatar key={slug} name={slug} />
-              ))}
-            </span>
-            <span>{countProjects(projectCount)}</span>
+            {projectCount > 0 && (
+              <>
+                <span className="void-feature-avatars" aria-hidden="true">
+                  {feature.projects.map((slug) => (
+                    <FeatureAvatar key={slug} name={slug} />
+                  ))}
+                </span>
+                <span>{countProjects(projectCount)}</span>
+              </>
+            )}
+            {isCustomDomains && on && (
+              <FeatureLink href="/admin/features/custom-domains">Setup</FeatureLink>
+            )}
           </div>
         )
       )}
@@ -379,8 +402,10 @@ function FeatureRow({
       ) : hasSteps ? null : tokenProblem === 'missing' ? (
         <div className="void-feature-note" data-tone="warning" role="status">
           <p>
-            Cloudflare refused the platform’s token. Add {permission} to it. The token’s value stays
-            the same.
+            Cloudflare refused the platform’s token. Add{' '}
+            <b>{[...checked, ...unchecked].join(' and ')}</b> to it.{' '}
+            {unchecked.length > 0 && `Void can’t check ${permissionNames(unchecked)}. `}
+            The token’s value stays the same.
           </p>
           <span>
             <Button
@@ -398,8 +423,8 @@ function FeatureRow({
         tokenProblem === 'unchecked' && (
           <div className="void-feature-note" role="status">
             <p>
-              Cloudflare didn’t answer, so Void doesn’t know if the token has {permission}. Nothing
-              changed.
+              Cloudflare didn’t answer, so Void doesn’t know if the token has{' '}
+              <b>{checked.join(' and ')}</b>. Nothing changed.
             </p>
             <span>{checkAgain('Try again')}</span>
           </div>

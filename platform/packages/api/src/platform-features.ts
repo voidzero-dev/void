@@ -12,26 +12,34 @@ import {
   PLATFORM_SWITCH_FEATURES,
   platformDeploymentSchemaVersion,
   platformFeatureSlug,
+  platformFeaturePermissions,
   platformFeatureTokenChecks,
   platformFeatureWorks,
+  SECURITY_SCANNER_STEP,
 } from '@void/platform';
 import type {
   PlatformCapabilityName,
   PlatformInstallationManifest,
   PlatformTokenCheck,
 } from '@void/platform';
-import { sql } from 'drizzle-orm';
+import { SECURITY_MODE_LABELS } from '@void/platform/security-policy';
+import { eq, sql } from 'drizzle-orm';
 import {
   tryInstallationLifecycleLock,
   waitForInstallationLifecycleLock,
 } from './auth/configuration.ts';
+import { versionUsesFeature } from './capabilities.ts';
+import type { DeployedVersionFeatures } from './capabilities.ts';
 import { platformCloudflareApi } from './cloudflare-client.ts';
 import { PlatformBusyError } from './cloudflare-read-budget.ts';
 import type { ReadBudget } from './cloudflare-read-budget.ts';
 import type { Db, DbOrTx } from './db.ts';
 import type { ApiEnv } from './env.ts';
-import { OperatorError, operatorBusyError } from './operator/common.ts';
+import { readInstallationRecord } from './installation-record.ts';
+import type { InstallationRecord } from './installation-record.ts';
+import { OperatorError, operatorBusyError, previewChangedError } from './operator/common.ts';
 import { hasSqlState } from './pg-errors.ts';
+import { setPlatformSetting } from './platform-settings.ts';
 import { usesCustomDomainRoutes } from './provisioning/custom-domain-routes.ts';
 import {
   customDomainsWithoutOrigin,
@@ -39,47 +47,61 @@ import {
   ensureFallbackOrigin,
   fallbackOriginError,
   readFallbackOriginState,
+  setFallbackOriginWork,
   toSentences,
 } from './provisioning/fallback-origin.ts';
 import { queryProjectImages } from './routes/usage.ts';
+import { platformSettings } from './schema.ts';
+import { installationZeroTrustProtects, readSecurityPolicyLenient } from './security/policy.ts';
+import { securityProjectInScopeSql } from './security/project-policy.ts';
 import { assertPublicGateOff } from './security/public-gate.ts';
 
 type FeatureEnv = ApiEnv['Bindings'];
 
-type InstallationRecord = Readonly<{
-  /** As saved: a newer CLI can have added fields that this version doesn't know. */
-  saved: Record<string, unknown>;
-  manifest: PlatformInstallationManifest;
-}>;
-
 export type PlatformFeatureChange = Readonly<{ name: PlatformCapabilityName; on: boolean }>;
 
-/** A project whose live version uses a feature. */
+/** A project that uses a feature. A project can have a custom domain before its first deploy. */
 export type PlatformFeatureProject = Readonly<{
   id: string;
   slug: string;
-  deployedAt: string;
+  deployedAt: string | null;
   /** The images the platform made for it this month, when it is about to stop making them. */
   images?: number | undefined;
+}>;
+
+/**
+ * What the preview of a change showed to whoever confirmed it. A change that would do more than
+ * this fails, so nobody turns off a feature for a project they didn't see.
+ */
+export type PlatformFeatureConfirmation = Readonly<{
+  /** Whether the feature was on. */
+  current: 'on' | 'off';
+  /** The ids of the projects that use the feature. */
+  projects: ReadonlyArray<string>;
+  /** What the change does besides the setting, as the preview worded it. */
+  work: ReadonlyArray<string>;
+}>;
+
+/** What a change does, apart from the setting itself. */
+type PlatformFeatureImpact = Readonly<{
+  projects: ReadonlyArray<PlatformFeatureProject>;
+  work: ReadonlyArray<string>;
 }>;
 
 export type PlatformFeatureChangeResult = Readonly<{
   /** False when the feature already was on or off. */
   changed: boolean;
-  /** Whether the feature was on without its setup in Cloudflare, which Void now did. */
-  repaired: boolean;
   /** False when the setting is saved, and the next maintenance run has to send it to the Workers. */
   published: boolean;
 }>;
 
 /**
- * What a check of the platform's token responds with when Cloudflare refuses it, and when Cloudflare
- * doesn't say. The audit log keeps the status, which is how the last check of a feature is found.
+ * Why the last check of the platform's token for a feature didn't pass: Cloudflare refused the
+ * token, or didn't say. It stays until a check passes, or the feature changes.
  */
-export const TOKEN_PERMISSION_MISSING_STATUS = 424;
-export const TOKEN_CHECK_FAILED_STATUS = 503;
-/** The token passed, and something else in the Cloudflare account keeps the feature off. */
-export const ACCOUNT_NOT_READY_STATUS = 412;
+export type FeatureTokenProblem = 'missing' | 'unchecked';
+
+const TOKEN_PROBLEM_KEY = 'featureTokenProblem.';
 
 /** The feature a request names, such as `ai-search`. */
 export function parsePlatformFeature(slug: string): PlatformCapabilityName {
@@ -94,7 +116,7 @@ export function parsePlatformFeature(slug: string): PlatformCapabilityName {
   return name;
 }
 
-async function readInstallationRecord(
+async function requireInstallationRecord(
   db: DbOrTx,
   env: Pick<FeatureEnv, 'PLATFORM_INSTALLATION_ID'>,
 ): Promise<InstallationRecord> {
@@ -105,19 +127,15 @@ async function readInstallationRecord(
       'capability_unavailable',
     );
   }
-  const rows = await db.execute<{ lifecycle_manifest: unknown }>(sql`
-    SELECT lifecycle_manifest FROM public.__void_platform_installation
-    WHERE singleton = true AND installation_id = ${env.PLATFORM_INSTALLATION_ID}
-  `);
-  const saved = rows.rows[0]?.lifecycle_manifest;
-  if (!isRecord(saved)) {
+  const record = await readInstallationRecord(db, env.PLATFORM_INSTALLATION_ID);
+  if (!record) {
     throw new OperatorError(
       409,
       'This platform has no installation record. Run `void platform repair`, then try again.',
       'invalid_installation',
     );
   }
-  return { saved, manifest: parsePlatformInstallationManifest(saved) };
+  return record;
 }
 
 /** Why the settings are read-only now, or null. A rollback copies them, so a change could be lost. */
@@ -143,14 +161,16 @@ export type PlatformFeatureSettings = Readonly<{
     }>
   >;
   readOnlyReason: string | null;
+  /** The projects that use each feature. */
+  projects: Awaited<ReturnType<typeof readPlatformFeatureProjects>>;
 }>;
 
-/** Whether projects can use each feature, in table order. */
+/** Whether projects can use each feature, in table order, and which ones do. */
 export async function readPlatformFeatureSettings(
   db: DbOrTx,
   env: Pick<FeatureEnv, 'PLATFORM_INSTALLATION_ID'>,
 ): Promise<PlatformFeatureSettings> {
-  const { manifest } = await readInstallationRecord(db, env);
+  const { manifest } = await requireInstallationRecord(db, env);
   const { capabilities } = manifest.deployment;
   return {
     features: PLATFORM_SWITCH_FEATURES.map((name) => {
@@ -162,46 +182,57 @@ export async function readPlatformFeatureSettings(
       };
     }),
     readOnlyReason: platformFeaturesReadOnlyReason(manifest),
+    projects: await readPlatformFeatureProjects(db, manifest.deployment),
   };
 }
 
-/** The projects whose live version uses each feature, except Web Search, which nothing records. */
+/**
+ * The projects that use each feature: with their live version, a custom domain, or a scan. Nothing
+ * records which ones search the web.
+ */
 export async function readPlatformFeatureProjects(
   db: DbOrTx,
+  { capabilities }: Pick<PlatformInstallationManifest['deployment'], 'capabilities'>,
 ): Promise<ReadonlyMap<PlatformCapabilityName, ReadonlyArray<PlatformFeatureProject>>> {
+  const { mode } = await readSecurityPolicyLenient(db);
+  const isScanned =
+    capabilities.securityAudits && mode !== 'disabled'
+      ? sql`(projects.active_deployment_id IS NOT NULL AND projects.slug NOT LIKE 'preview-%'
+          AND ${securityProjectInScopeSql(mode, await installationZeroTrustProtects(db))})`
+      : sql`false`;
   const live = await db.execute<{
     id: string;
     slug: string;
-    deployed_at: string;
-    bindings: unknown;
-    sandbox: boolean;
+    deployed_at: string | null;
+    bindings: DeployedVersionFeatures['bindings'] | null;
+    sandbox: DeployedVersionFeatures['sandbox'] | null;
     custom_domain: boolean;
+    scanned: boolean;
   }>(sql`
     SELECT projects.id, projects.slug,
       to_char(deployments.created_at, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS deployed_at,
       deployments.manifest::jsonb -> 'bindings' AS bindings,
-      deployments.manifest::jsonb ? 'sandbox' AS sandbox,
-      EXISTS (SELECT 1 FROM domains WHERE domains.project_id = projects.id) AS custom_domain
+      deployments.manifest::jsonb -> 'sandbox' AS sandbox,
+      EXISTS (SELECT 1 FROM domains WHERE domains.project_id = projects.id) AS custom_domain,
+      ${isScanned} OR EXISTS (
+        SELECT 1 FROM security_scans WHERE security_scans.project_id = projects.id
+          AND security_scans.status IN ('pending_input', 'queued', 'running')
+      ) AS scanned
     FROM projects
-    JOIN deployments ON deployments.id = projects.active_deployment_id
-    WHERE projects.status = 'active' AND deployments.manifest IS NOT NULL
-    ORDER BY deployments.created_at DESC
+    LEFT JOIN deployments ON deployments.id = projects.active_deployment_id
+    LEFT JOIN project_zero_trust ON project_zero_trust.project_id = projects.id
+    WHERE projects.status = 'active'
+    ORDER BY deployments.created_at DESC NULLS LAST, projects.slug
   `);
   const users = new Map<PlatformCapabilityName, Array<PlatformFeatureProject>>();
   for (const row of live.rows) {
-    const { id, slug, deployed_at: deployedAt, bindings, sandbox } = row;
-    const used = isRecord(bindings) ? bindings : {};
+    const { id, slug, deployed_at: deployedAt } = row;
+    const version = { bindings: row.bindings ?? undefined, sandbox: row.sandbox ?? undefined };
     for (const name of PLATFORM_SWITCH_FEATURES) {
-      const { deployBinding } = PLATFORM_FEATURES[name];
-      const uses =
-        deployBinding === 'sandbox'
-          ? sandbox
-          : deployBinding !== undefined && used[deployBinding] !== undefined;
-      // `void/ai` calls the platform's proxy without a binding in the app's configuration.
       if (
-        uses ||
-        (name === 'ai' && used.ai === true) ||
-        (name === 'customDomains' && row.custom_domain)
+        versionUsesFeature(name, version) ||
+        (name === 'customDomains' && row.custom_domain) ||
+        (name === 'securityAudits' && row.scanned)
       ) {
         users.set(name, [...(users.get(name) ?? []), { id, slug, deployedAt }]);
       }
@@ -229,6 +260,7 @@ function assertFeatureWouldWork(
 
 /** Throws unless the platform can turn the feature on: what it needs first, then its token. */
 async function assertFeatureCanTurnOn(
+  db: Db,
   env: FeatureEnv,
   budget: ReadBudget,
   { deployment }: PlatformInstallationManifest,
@@ -251,14 +283,51 @@ async function assertFeatureCanTurnOn(
     await budget.spend(checks.length);
     await Promise.all(checks.map((check) => checkRuntimeToken(env, budget, name, check)));
   } catch (error) {
+    // Cloudflare wasn't asked, so what the last check found still holds.
     if (error instanceof PlatformBusyError) {
       throw operatorBusyError(error);
+    }
+    if (error instanceof OperatorError) {
+      await saveTokenProblem(
+        db,
+        name,
+        error.code === 'token_permission_missing'
+          ? 'missing'
+          : error.code === 'token_check_failed'
+            ? 'unchecked'
+            : null,
+      );
     }
     // Only custom domains are checked while they are on, to repair them.
     throw deployment.capabilities[name] && isMissingPermission(error)
       ? whileCustomDomainsAreOn(env, error)
       : error;
   }
+  await saveTokenProblem(db, name, null);
+}
+
+async function saveTokenProblem(
+  db: Db,
+  name: PlatformCapabilityName,
+  problem: FeatureTokenProblem | null,
+): Promise<void> {
+  const key = `${TOKEN_PROBLEM_KEY}${name}`;
+  if (problem) {
+    await setPlatformSetting(db, key, problem);
+  } else {
+    await db.delete(platformSettings).where(eq(platformSettings.key, key));
+  }
+}
+
+/** The features whose last token check didn't pass. */
+export async function readTokenProblems(
+  db: DbOrTx,
+): Promise<ReadonlyMap<string, FeatureTokenProblem>> {
+  const { rows } = await db.execute<{ name: string; problem: FeatureTokenProblem }>(sql`
+    SELECT substr(key, ${TOKEN_PROBLEM_KEY.length + 1}::integer) AS name, value #>> '{}' AS problem
+    FROM platform_settings WHERE starts_with(key, ${TOKEN_PROBLEM_KEY})
+  `);
+  return new Map(rows.map(({ name, problem }) => [name, problem]));
 }
 
 function isMissingPermission(error: unknown): error is OperatorError {
@@ -288,9 +357,10 @@ function isTokenRefusal(error: unknown): boolean {
 }
 
 function tokenPermissionMissing(name: PlatformCapabilityName, permission: string): OperatorError {
+  const { uncheckedPermissions = [] } = PLATFORM_FEATURES[name];
   return new OperatorError(
-    TOKEN_PERMISSION_MISSING_STATUS,
-    `Cloudflare refused the platform's token. Add ${permission} to it. The token's value stays the same.`,
+    424,
+    `Cloudflare refused the platform's token. Add ${[permission, ...uncheckedPermissions].join(' and ')} to it. The token's value stays the same.`,
     'token_permission_missing',
     { feature: platformFeatureSlug(name), permission },
   );
@@ -322,20 +392,86 @@ export async function checkRuntimeToken(
       throw error;
     }
     if (refuse && error instanceof CloudflareApiError && error.code === refuse.when) {
-      throw new OperatorError(ACCOUNT_NOT_READY_STATUS, refuse.message, 'invalid_state');
+      throw new OperatorError(409, refuse.message, 'invalid_state');
     }
     if (isTokenRefusal(error)) {
       throw tokenPermissionMissing(name, permission);
     }
     console.error('[features] runtime token check failed:', error);
     throw new OperatorError(
-      TOKEN_CHECK_FAILED_STATUS,
+      503,
       `Cloudflare didn't answer, so Void doesn't know if the token has ${permission}. Nothing changed.`,
       'token_check_failed',
       { feature: platformFeatureSlug(name), permission },
     );
   }
-  throw new OperatorError(ACCOUNT_NOT_READY_STATUS, refuse.message, 'invalid_state');
+  throw new OperatorError(409, refuse.message, 'invalid_state');
+}
+
+async function readFeatureImpact(
+  db: DbOrTx,
+  { deployment }: PlatformInstallationManifest,
+  { name, on }: PlatformFeatureChange,
+): Promise<PlatformFeatureImpact> {
+  const projects = (await readPlatformFeatureProjects(db, deployment)).get(name) ?? [];
+  if (name !== 'securityAudits' || !on) {
+    return { projects, work: [] };
+  }
+  const { mode } = await readSecurityPolicyLenient(db);
+  return {
+    projects,
+    work:
+      mode === 'disabled'
+        ? []
+        : [`starts scanning again with the saved mode, ${SECURITY_MODE_LABELS[mode]}`],
+  };
+}
+
+function isTextList(list: unknown): list is Array<string> {
+  return Array.isArray(list) && list.every((entry) => typeof entry === 'string');
+}
+
+/** The part of a request that says what was confirmed. */
+export function parseFeatureConfirmation(value: unknown): PlatformFeatureConfirmation {
+  if (value === undefined) {
+    throw new OperatorError(
+      400,
+      "This request doesn't say what was confirmed, so Void changed nothing. Update the Void CLI, then run the command again.",
+      'confirmation_required',
+    );
+  }
+  const { current, projects, work } = isRecord(value) ? value : {};
+  if ((current !== 'on' && current !== 'off') || !isTextList(projects) || !isTextList(work)) {
+    throw new OperatorError(
+      400,
+      'confirmed must have what the preview returned: current (on or off), the ids of the projects, and work.',
+      'invalid_argument',
+    );
+  }
+  return { current, projects, work };
+}
+
+/** Throws when a change would do something that the preview didn't show. */
+function assertFeatureChangeConfirmed(
+  { name, on }: PlatformFeatureChange,
+  confirmed: PlatformFeatureConfirmation,
+  { projects, work }: PlatformFeatureImpact,
+): void {
+  const { title, plural } = PLATFORM_FEATURES[name];
+  const newProjects = on ? [] : projects.filter(({ id }) => !confirmed.projects.includes(id));
+  const newWork = work.filter((entry) => !confirmed.work.includes(entry));
+  const changes = [
+    ...((confirmed.current === 'on') === on
+      ? [`${title} ${plural ? 'are' : 'is'} ${on ? 'off' : 'on'} now`]
+      : []),
+    ...(newProjects.length > 0
+      ? [`more projects use ${title}: ${newProjects.map(({ slug }) => slug).join(', ')}`]
+      : []),
+    ...(newWork.length > 0 ? [`this now also ${newWork.join(' and ')}`] : []),
+  ];
+  if (changes.length > 0) {
+    throw previewChangedError(changes);
+  }
 }
 
 /** What a change would need and affect. Throws the refusal that `changePlatformFeature` would. */
@@ -345,49 +481,46 @@ export async function previewPlatformFeature(
   budget: ReadBudget,
   { name, on }: PlatformFeatureChange,
 ): Promise<
-  Readonly<{
-    changed: boolean;
-    /** What the platform's token was checked for. */
-    permissions: ReadonlyArray<string>;
-    platform: Readonly<{ name: string; domain: string }>;
-    projects: ReadonlyArray<PlatformFeatureProject>;
-    /**
-     * What Void does in Cloudflare before it turns the feature on. When `changed` is false, the
-     * feature is on without it, and turning it on again repairs that.
-     */
-    setup: string | null;
-  }>
+  PlatformFeatureImpact &
+    Readonly<{
+      current: PlatformFeatureConfirmation['current'];
+      changed: boolean;
+      /** What the platform's token was checked for. */
+      permissions: ReadonlyArray<string>;
+      /** What it also needs, which Void can't check. */
+      uncheckedPermissions: ReadonlyArray<string>;
+      platform: Readonly<{ name: string; domain: string }>;
+    }>
 > {
-  const { manifest } = await readInstallationRecord(db, env);
+  const { manifest } = await requireInstallationRecord(db, env);
   assertFeaturesCanChange(manifest);
   assertFeatureWouldWork(manifest, { name, on });
-  const changed = (manifest.deployment.capabilities[name] === true) !== on;
-  let setup: string | null = null;
-  if (on && name === 'customDomains') {
-    await assertFeatureCanTurnOn(env, budget, manifest, name);
-    setup = await previewFallbackOrigin(env, budget, !changed);
-  } else if (changed && on) {
-    await assertFeatureCanTurnOn(env, budget, manifest, name);
+  const wasOn = manifest.deployment.capabilities[name] === true;
+  const changed = wasOn !== on;
+  // Custom domains can be on without their fallback origin, which needs the token to repair it.
+  if (on && (changed || name === 'customDomains')) {
+    await assertFeatureCanTurnOn(db, env, budget, manifest, name);
   } else if (changed && name === 'securityAudits') {
-    await db.transaction((tx) => assertPublicGateOff(tx, env));
+    await db.transaction((tx) => assertPublicGateOff(tx));
   }
   const { application, displayName } = manifest.deployment;
-  let projects = (await readPlatformFeatureProjects(db)).get(name) ?? [];
-  if (name === 'images' && !on && projects.length > 0) {
-    projects = await withImagesThisMonth(env, budget, projects);
-  }
+  const impact = await readFeatureImpact(db, manifest, { name, on });
+  const originWork =
+    on && name === 'customDomains' ? await previewFallbackOrigin(env, budget, wasOn) : [];
+  const permissions = platformFeaturePermissions(name, {
+    customDomainRoutes: usesCustomDomainRoutes(env),
+  });
   return {
+    current: wasOn ? 'on' : 'off',
     changed,
     platform: { name: displayName, domain: application.baseDomain },
-    permissions: [
-      ...new Set(
-        platformFeatureTokenChecks(name, { customDomainRoutes: usesCustomDomainRoutes(env) }).map(
-          (check) => check.permission,
-        ),
-      ),
-    ],
-    projects,
-    setup,
+    permissions: permissions.checked,
+    uncheckedPermissions: permissions.unchecked,
+    work: [...impact.work, ...originWork],
+    projects:
+      name === 'images' && !on && impact.projects.length > 0
+        ? await withImagesThisMonth(env, budget, impact.projects)
+        : impact.projects,
   };
 }
 
@@ -412,13 +545,12 @@ async function withImagesThisMonth(
   }
 }
 
-/** What turning custom domains on would do about the fallback origin, or null when it is active. */
+/** What turning custom domains on, or repairing them, does about the fallback origin. */
 async function previewFallbackOrigin(
   env: FeatureEnv,
   budget: ReadBudget,
   isFeatureOn: boolean,
-): Promise<string | null> {
-  const target = customDomainTarget(env);
+): Promise<ReadonlyArray<string>> {
   const state = await withFallbackOrigin(env, budget, isFeatureOn, (api) =>
     readFallbackOriginState(api, env),
   );
@@ -426,10 +558,12 @@ async function previewFallbackOrigin(
     throw fallbackOriginError(env, state, isFeatureOn);
   }
   return state.kind === 'active'
-    ? null
+    ? []
     : state.kind === 'setting-up'
-      ? `waits until Cloudflare has set up ${target} as the zone's fallback origin`
-      : `sets ${target} as the zone's fallback origin`;
+      ? [
+          `waits until Cloudflare has set up ${customDomainTarget(env)} as the zone's fallback origin`,
+        ]
+      : [setFallbackOriginWork(env)];
 }
 
 /** Read or set the fallback origin with the platform's token, with errors that say what is known. */
@@ -482,29 +616,92 @@ function assertFeaturesCanChange(manifest: PlatformInstallationManifest): void {
  * a repair and a rollback, by any version of the CLI, start from it. The setting is saved under the
  * lock those commands hold, and then published for the Workers.
  *
- * Doing it again finishes a change whose answer or publication was lost. For custom domains, it also
- * sets a fallback origin that is missing.
+ * Doing it again finishes a change whose answer or publication was lost. It only changes what was
+ * `confirmed`, compared under the lock.
  */
 export async function changePlatformFeature(
   db: Db,
   env: FeatureEnv,
   budget: ReadBudget,
-  { name, on }: PlatformFeatureChange,
+  change: PlatformFeatureChange,
+  confirmed: PlatformFeatureConfirmation,
 ): Promise<PlatformFeatureChangeResult> {
-  const before = await readInstallationRecord(db, env);
-  const wasOn = before.manifest.deployment.capabilities[name] === true;
-  let didSetup = false;
-  // Cloudflare can take seconds to respond, so this runs before the lock.
-  if (on && name === 'customDomains') {
-    assertFeaturesCanChange(before.manifest);
-    await assertFeatureCanTurnOn(env, budget, before.manifest, name);
-    didSetup = await withFallbackOrigin(env, budget, wasOn, (api) =>
-      ensureFallbackOrigin(api, env, { isFeatureOn: wasOn }),
-    );
-  } else if (on && !wasOn) {
-    await assertFeatureCanTurnOn(env, budget, before.manifest, name);
+  let saved = await savePlatformFeature(db, env, change, confirmed, { tokenChecked: !change.on });
+  if (saved.result === 'needs-token-check') {
+    // Cloudflare can take seconds to respond, so the lock isn't held for it.
+    await assertFeatureCanTurnOn(db, env, budget, saved.manifest, change.name);
+    if (change.name === 'customDomains') {
+      await withFallbackOrigin(env, budget, false, (api) =>
+        ensureFallbackOrigin(api, env, {
+          isFeatureOn: false,
+          canSet: confirmed.work.includes(setFallbackOriginWork(env)),
+        }),
+      );
+    }
+    saved = await savePlatformFeature(db, env, change, confirmed, { tokenChecked: true });
   }
-  const changed = await db.transaction(async (tx) => {
+  if (saved.result === 'changed' && !change.on) {
+    // A check from before it was on says nothing about the token now.
+    await saveTokenProblem(db, change.name, null);
+  }
+  return { changed: saved.result === 'changed', published: await publishSavedFeatures(db, env) };
+}
+
+export type CustomDomainRepairResult = Readonly<{
+  /** False when the fallback origin was there, or Cloudflare was setting it up already. */
+  repaired: boolean;
+  published: boolean;
+}>;
+
+/**
+ * Set the fallback origin that custom domains need while they are on. This never turns them on, so
+ * a request from a page that shows an old state can't undo that someone turned them off.
+ */
+export async function repairCustomDomains(
+  db: Db,
+  env: FeatureEnv,
+  budget: ReadBudget,
+): Promise<CustomDomainRepairResult> {
+  const { manifest } = await requireInstallationRecord(db, env);
+  assertFeaturesCanChange(manifest);
+  if (!manifest.deployment.capabilities.customDomains) {
+    throw new OperatorError(
+      409,
+      "Custom domains are off, so Void didn't set the fallback origin. Turn them on instead, which also sets it.",
+      'capability_unavailable',
+    );
+  }
+  await assertFeatureCanTurnOn(db, env, budget, manifest, 'customDomains');
+  const repaired = await withFallbackOrigin(env, budget, true, (api) =>
+    ensureFallbackOrigin(api, env, { isFeatureOn: true, canSet: true }),
+  );
+  return { repaired, published: await publishSavedFeatures(db, env) };
+}
+
+/** Sends the settings to the Workers. When that fails, the next maintenance run does. */
+async function publishSavedFeatures(db: Db, env: FeatureEnv): Promise<boolean> {
+  try {
+    return await publishPlatformFeatures(db, env, { always: true });
+  } catch (error) {
+    console.error('[features] publishing the settings failed:', error);
+    return false;
+  }
+}
+
+/** Saves a change under the lifecycle lock, once the token was checked for it. */
+async function savePlatformFeature(
+  db: Db,
+  env: FeatureEnv,
+  { name, on }: PlatformFeatureChange,
+  confirmed: PlatformFeatureConfirmation,
+  { tokenChecked }: Readonly<{ tokenChecked: boolean }>,
+): Promise<
+  Readonly<{
+    result: 'changed' | 'unchanged' | 'needs-token-check';
+    manifest: PlatformInstallationManifest;
+  }>
+> {
+  return db.transaction(async (tx) => {
     try {
       await waitForInstallationLifecycleLock(tx);
     } catch (error) {
@@ -518,50 +715,50 @@ export async function changePlatformFeature(
       );
     }
     // A new statement reads what the previous holder of the lock saved.
-    const { manifest } = await readInstallationRecord(tx, env);
+    const { manifest } = await requireInstallationRecord(tx, env);
     assertFeaturesCanChange(manifest);
     assertFeatureWouldWork(manifest, { name, on });
     if ((manifest.deployment.capabilities[name] === true) === on) {
-      return false;
-    }
-    if (on && wasOn) {
-      // Someone turned it off after this request started, which can wait for Cloudflare.
-      const { title, plural } = PLATFORM_FEATURES[name];
-      throw new OperatorError(
-        409,
-        `${title} ${plural ? 'were' : 'was'} turned off while this request was running, so Void left ${plural ? 'them' : 'it'} off. To turn ${plural ? 'them' : 'it'} on, try again.`,
-        'invalid_state',
-      );
+      return { result: 'unchanged', manifest };
     }
     if (!on && name === 'securityAudits') {
       // Without scans, projects that wait for one could go public unchecked.
-      await assertPublicGateOff(tx, env);
+      await assertPublicGateOff(tx);
+    }
+    assertFeatureChangeConfirmed(
+      { name, on },
+      confirmed,
+      await readFeatureImpact(tx, manifest, { name, on }),
+    );
+    if (!tokenChecked) {
+      return { result: 'needs-token-check', manifest };
     }
     const schemaVersion = platformDeploymentSchemaVersion({
       ...manifest.deployment,
       capabilities: { ...manifest.deployment.capabilities, [name]: on },
     });
+    const updatedAt = new Date().toISOString();
+    // Uninstall has to find the scanner after audits are off.
+    const steps =
+      name === 'securityAudits' && !manifest.steps.some(({ key }) => key === SECURITY_SCANNER_STEP)
+        ? sql`|| jsonb_build_object('steps', lifecycle_manifest -> 'steps' || ${JSON.stringify([
+            { key: SECURITY_SCANNER_STEP, completedAt: updatedAt, resultHash: 'created' },
+          ])}::jsonb)`
+        : sql``;
     // Merged into the saved record, so fields of a newer CLI stay.
     await tx.execute(sql`
       UPDATE public.__void_platform_installation
       SET lifecycle_manifest = jsonb_set(
         jsonb_set(
-          lifecycle_manifest || jsonb_build_object('updatedAt', ${new Date().toISOString()}::text),
+          lifecycle_manifest || jsonb_build_object('updatedAt', ${updatedAt}::text) ${steps},
           ARRAY['deployment', 'capabilities', ${name}::text], to_jsonb(${on}::boolean)
         ),
         '{deployment,schemaVersion}', to_jsonb(${schemaVersion}::integer)
       )
       WHERE singleton = true
     `);
-    return true;
+    return { result: 'changed', manifest };
   });
-  const published = await publishPlatformFeatures(db, env, { always: true }).catch(
-    (error: unknown) => {
-      console.error('[features] publishing the settings failed:', error);
-      return false;
-    },
-  );
-  return { changed, repaired: didSetup && !changed, published };
 }
 
 /**
@@ -579,7 +776,7 @@ export async function publishPlatformFeatures(
     if (!(await tryInstallationLifecycleLock(tx))) {
       return false;
     }
-    const { saved, manifest } = await readInstallationRecord(tx, env);
+    const { saved, manifest } = await requireInstallationRecord(tx, env);
     const published = always
       ? null
       : await env.ROUTING.get(PLATFORM_REMOTE_INSTALLATION_MANIFEST_KEY);

@@ -23,7 +23,7 @@ import type { FallbackOriginState } from '../../../provisioning/fallback-origin.
 import { CustomDomainsView, customDomainsRequest } from '../../fate/views.ts';
 import type { AdminPageProps } from '../page-utils.ts';
 import { AdminCard } from './AdminCard.tsx';
-import { FeatureDialog, postFeature } from './FeatureDialog.tsx';
+import { FeatureDialog, postFeature, savedButNotPublished } from './FeatureDialog.tsx';
 import type { FeatureChangePreview, FeatureRefusal } from './FeatureDialog.tsx';
 import { Layout } from './Layout.tsx';
 import { Notice } from './Notice.tsx';
@@ -37,6 +37,8 @@ export function CustomDomainsSetupPage({ path, platformName, username }: AdminPa
   const refetch = useRefetch(request);
   const [busy, setBusy] = useState<'check' | 'on' | 'off' | null>(null);
   const [refusal, setRefusal] = useState<FeatureRefusal | null>(null);
+  /** The state that is saved, while the platform's Workers don't have it yet. */
+  const [unpublished, setUnpublished] = useState<'on' | 'off' | null>(null);
   const [turnOff, setTurnOff] = useState<FeatureChangePreview | null>(null);
   if (!data) {
     throw new Error('Custom domains are unavailable.');
@@ -56,20 +58,32 @@ export function CustomDomainsSetupPage({ path, platformName, username }: AdminPa
     }
     setBusy(kind);
     setRefusal(null);
+    setUnpublished(null);
     await work();
     setBusy(null);
   };
-  const change = (on: boolean) =>
-    run(on ? 'on' : 'off', async () => {
-      const result = on
-        ? await postFeature<{ published: boolean }>(feature.name, { state: 'on' })
-        : await postFeature<FeatureChangePreview>(feature.name, { state: 'off', dryRun: true });
+  /** Turns custom domains on, or repairs them while they are on. Both set the fallback origin. */
+  const send = (path: string, body: object) =>
+    run('on', async () => {
+      const result = await postFeature<{ published: boolean }>(path, body);
       if (!result.ok) {
         setRefusal(result);
-      } else if ('projects' in result.body) {
+      } else if (!result.body.published) {
+        setUnpublished('on');
+      }
+      await refresh();
+    });
+  const previewTurnOff = () =>
+    run('off', async () => {
+      const result = await postFeature<FeatureChangePreview>(feature.name, {
+        state: 'off',
+        dryRun: true,
+      });
+      if (result.ok) {
         setTurnOff(result.body);
         return;
       }
+      setRefusal(result);
       await refresh();
     });
 
@@ -274,7 +288,15 @@ export function CustomDomainsSetupPage({ path, platformName, username }: AdminPa
                     label="Custom domains"
                     checked={feature.on}
                     disabled={readOnlyReason !== null || (!feature.on && stepsDone < 3)}
-                    onChange={(on) => void change(on)}
+                    onChange={(on) =>
+                      void (on
+                        ? send(feature.name, {
+                            state: 'on',
+                            // This step says what turning them on does.
+                            confirmed: { current: 'off', projects: [], work: setup.work },
+                          })
+                        : previewTurnOff())
+                    }
                   />
                 </span>
               }
@@ -296,7 +318,7 @@ export function CustomDomainsSetupPage({ path, platformName, username }: AdminPa
                         size="small"
                         variant="primary"
                         disabled={readOnlyReason !== null || busy !== null}
-                        onClick={() => void change(true)}
+                        onClick={() => void send(`${feature.name}/fallback-origin`, {})}
                       >
                         {originNote.fix}
                       </Button>
@@ -310,6 +332,11 @@ export function CustomDomainsSetupPage({ path, platformName, username }: AdminPa
                     )}
                     {checkAgain}
                   </span>
+                </div>
+              )}
+              {unpublished && (
+                <div className="void-feature-note" data-tone="warning" role="status">
+                  <p>{savedButNotPublished(unpublished === 'on')}</p>
                 </div>
               )}
               {refusal && !(originNote && refusal.error === 'invalid_state') && (
@@ -360,11 +387,16 @@ export function CustomDomainsSetupPage({ path, platformName, username }: AdminPa
         <FeatureDialog
           feature={feature}
           on={false}
-          projects={turnOff.projects}
+          preview={turnOff}
           tz={tz}
           onClose={() => setTurnOff(null)}
-          onChanged={async () => {
+          // A reload would lose the dialog's error.
+          onFailed={async () => {
+            await refetch().catch(() => {});
+          }}
+          onChanged={async (published) => {
             setTurnOff(null);
+            setUnpublished(published ? null : 'off');
             await refresh();
           }}
         />
