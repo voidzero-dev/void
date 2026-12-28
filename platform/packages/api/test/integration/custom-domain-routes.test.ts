@@ -44,11 +44,11 @@ let routes: Array<WorkerRoute>;
 /** Every change to Cloudflare or the routing entry, in order. */
 let changes: Array<string>;
 let hostname: Record<string, unknown>;
-/** Answers a request to the routes API in place of the zone. */
+/** Answers a request to the routes API in place of the zone. `id` is missing for the whole list. */
 let answerRoutes:
-  | ((method: string) => Response | undefined | Promise<Response | undefined>)
+  | ((method: string, id?: string) => Response | undefined | Promise<Response | undefined>)
   | undefined;
-/** Requests to the routes API, by method. */
+/** Requests to the routes API, by method. `GET one` reads a single route. */
 let routeCalls: Record<string, number>;
 /** Delays Cloudflare's answer about a custom hostname. */
 let holdHostname: (() => Promise<void>) | undefined;
@@ -77,18 +77,23 @@ async function serveCloudflare(
     return cfSuccess({ id: 'ch-1', hostname: HOSTNAME, ...hostname });
   }
   if (pathname.includes('/workers/routes')) {
-    routeCalls[method] = (routeCalls[method] ?? 0) + 1;
-    const answer = await answerRoutes?.(method);
+    const id = pathname.split('/workers/routes/')[1];
+    const call = method === 'GET' && id ? 'GET one' : method;
+    routeCalls[call] = (routeCalls[call] ?? 0) + 1;
+    const answer = await answerRoutes?.(method, id);
     if (answer) {
       return answer;
     }
     if (method === 'GET') {
-      return cfSuccess(routes);
+      if (!id) {
+        return cfSuccess(routes);
+      }
+      const route = routes.find((candidate) => candidate.id === id);
+      return route ? cfSuccess(route) : cfError('Route not found', 404, 10_009);
     }
     if (method === 'POST') {
       return cfSuccess(addRoute(String(body().pattern), String(body().script)));
     }
-    const id = pathname.split('/').at(-1);
     changes.push(`DELETE route ${routes.find((route) => route.id === id)?.pattern}`);
     routes = routes.filter((route) => route.id !== id);
     return cfSuccess({ id });
@@ -537,7 +542,8 @@ describe('a custom domain on a platform without a dedicated zone', () => {
     expect(await callsOf(FAST_CRON)).toEqual({ GET: 1, POST: 1 });
 
     answerRoutes = undefined;
-    expect(await callsOf(FAST_CRON)).toEqual({ GET: 1, POST: 21 });
+    // After the activation, each route is read once more.
+    expect(await callsOf(FAST_CRON)).toEqual({ GET: 1, POST: 21, 'GET one': 21 });
     expect(await callsOf('0 * * * *')).toEqual({ GET: 1 });
 
     await env.db.delete(domains);
@@ -832,12 +838,13 @@ it('creates missing routes past 100 domains whose pattern goes to another Worker
 });
 
 it.each([
-  [429, 1],
-  [500, 1],
-  [400, 100],
+  [429, 1, 1],
+  // Each failure can hide a created route, so the list is read again.
+  [500, 3, 4],
+  [400, 101, 1],
 ])(
-  'stops or limits the hourly run when Cloudflare returns %i for each new route',
-  async (code, creates) => {
+  'stops or continues the hourly run when Cloudflare returns %i for each new route',
+  async (code, creates, lists) => {
     const { project } = await liveProject();
     await env.db.insert(domains).values(
       Array.from({ length: 101 }, (_, index) => ({
@@ -851,7 +858,7 @@ it.each([
     answerRoutes = (method) => (method === 'POST' ? cfError('Failed', code) : undefined);
 
     await run('0 * * * *');
-    expect(routeCalls).toEqual({ GET: creates + 1, POST: creates });
+    expect(routeCalls).toEqual({ GET: lists, POST: creates });
   },
 );
 
@@ -931,4 +938,256 @@ it.each([
   await run('0 * * * *');
 
   expect(routes).toContainEqual(expect.objectContaining({ pattern: ROUTE, script: ROUTER }));
+});
+
+/** Domains of one project, each with its own custom hostname. */
+async function addDomains(
+  count: number,
+  values: Readonly<{ status: 'pending' | 'active'; created_at?: string }>,
+) {
+  const { project } = await liveProject();
+  await env.db.insert(domains).values(
+    Array.from({ length: count }, (_, index) => ({
+      id: `dom_${String(index).padStart(3, '0')}`,
+      project_id: project.id,
+      hostname: `d${index}.corp.test`,
+      cf_hostname_id: `ch-${index}`,
+      ...values,
+    })),
+  );
+}
+
+it.each<[string, Partial<WorkerRoute>]>([
+  ['destination', { script: 'their-worker' }],
+  ['pattern', { pattern: 'theirs.corp.test/*' }],
+])(
+  'leaves a route that got another %s while a project with two domains is deleted',
+  async (_label, change) => {
+    const { add, status, request } = await liveProject();
+    for (const name of ['a.corp.test', 'b.corp.test']) {
+      const { body } = await add(name);
+      expect(await status(body.id)).toMatchObject({ status: 'active' });
+    }
+    answerRoutes = (method, id) => {
+      if (method === 'DELETE') {
+        answerRoutes = undefined;
+        routes = routes.map((route) =>
+          route.id !== id && route.pattern !== '*.apps.example.com/*'
+            ? { ...route, ...change }
+            : route,
+        );
+      }
+      return undefined;
+    };
+
+    expect((await request('', { method: 'DELETE' })).status).toBe(200);
+    await makeJobsDue();
+    await run(FAST_CRON);
+    expect(routes).toEqual([
+      expect.objectContaining({ pattern: '*.apps.example.com/*' }),
+      expect.objectContaining(change),
+    ]);
+    expect(await env.db.select().from(projectCleanupJobs)).toEqual([]);
+  },
+);
+
+describe('the hourly run', () => {
+  const requests = () => vi.mocked(fetch).mock.calls.length;
+  const eightDaysAgo = () => new Date(Date.now() - 8 * 24 * 60 * 60 * 1000).toISOString();
+
+  it('makes at most 300 requests for 200 old domains whose route Cloudflare rejects', async () => {
+    await addDomains(200, { status: 'pending', created_at: eightDaysAgo() });
+    answerRoutes = (method) => (method === 'POST' ? cfError('Failed', 400) : undefined);
+    const read = new Set<string>();
+    let twice = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string, init?: RequestInit) => {
+        if (input.includes('/custom_hostnames/')) {
+          twice += read.has(input) ? 1 : 0;
+          read.add(input);
+        }
+        return serveCloudflare(input, init);
+      }),
+    );
+
+    await run('0 * * * *');
+    expect(requests()).toBeLessThanOrEqual(300);
+    expect(twice).toBe(0);
+    await run('0 * * * *');
+    expect(read.size).toBe(200);
+  });
+
+  it('stops at the first rate limit', async () => {
+    await addDomains(200, { status: 'pending', created_at: eightDaysAgo() });
+    answerRoutes = (method) => (method === 'POST' ? cfError('Slow down', 429) : undefined);
+
+    await run('0 * * * *');
+    // The custom hostname, the zone's routes, and the new route.
+    expect(requests()).toBe(3);
+  });
+
+  it('stops after three failures of Cloudflare in a row', async () => {
+    await addDomains(10, { status: 'pending' });
+    answerRoutes = (method) => (method === 'POST' ? cfError('Unavailable', 503) : undefined);
+
+    await run('0 * * * *');
+    expect(routeCalls.POST).toBe(3);
+  });
+
+  it('gets to every domain when many of them fail each time', async () => {
+    await addDomains(400, { status: 'active' });
+    const tried = new Set<string>();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string, init?: RequestInit) => {
+        if (init?.method === 'POST' && input.endsWith('/workers/routes')) {
+          const { pattern } = JSON.parse(String(init.body)) as { pattern: string };
+          tried.add(pattern);
+          return cfError('Failed', 400);
+        }
+        return serveCloudflare(input, init);
+      }),
+    );
+
+    await run('0 * * * *');
+    await run('0 * * * *');
+    expect(tried.size).toBe(400);
+  });
+
+  it('gets to every domain when each run ends at a rate limit', async () => {
+    await addDomains(3, { status: 'active' });
+    const tried = new Set<string>();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string, init?: RequestInit) => {
+        if (init?.method === 'POST' && input.endsWith('/workers/routes')) {
+          tried.add((JSON.parse(String(init.body)) as { pattern: string }).pattern);
+          return cfError('Slow down', 429);
+        }
+        return serveCloudflare(input, init);
+      }),
+    );
+
+    await run('0 * * * *');
+    await run('0 * * * *');
+    await run('0 * * * *');
+    expect(tried.size).toBe(3);
+  });
+
+  it('keeps an old domain when Cloudflare limits the deletion of its custom hostname', async () => {
+    await addDomains(1, { status: 'pending', created_at: eightDaysAgo() });
+    hostname = { status: 'pending', ssl: { status: 'initializing', method: 'http', type: 'dv' } };
+    answerHostnameDeletion = () => cfError('Slow down', 429);
+    await run('0 * * * *');
+    expect(await env.db.select().from(domains)).toHaveLength(1);
+
+    answerHostnameDeletion = undefined;
+    await run('0 * * * *');
+    expect(await env.db.select().from(domains)).toEqual([]);
+  });
+});
+
+describe('`void domain status` at a rate limit', () => {
+  const rateLimit = () =>
+    new Response('Slow down', { status: 429, headers: { 'Retry-After': '600' } });
+
+  it.each(['GET', 'POST'])(
+    'waits as long as Cloudflare says for a route request (%s)',
+    async (limited) => {
+      const { add, request, status } = await liveProject();
+      const { body } = await add();
+      await status(body.id);
+      routes = [];
+      // The custom hostname, the zone's routes, and the new route.
+      env.SANDBOX_CONCURRENCY_COUNTER = readBudgetNamespace({ limit: 3 }).namespace;
+      answerRoutes = (method) => (method === limited ? rateLimit() : undefined);
+
+      const response = await request(`/domains/${body.id}`);
+      expect(response.status).toBe(503);
+      expect(Number(response.headers.get('Retry-After'))).toBeGreaterThan(590);
+      // The first one is from the activation.
+      expect(routeCalls.GET).toBe(2);
+
+      const before = vi.mocked(fetch).mock.calls.length;
+      const again = await request(`/domains/${body.id}`);
+      expect(again.status).toBe(503);
+      expect(Number(again.headers.get('Retry-After'))).toBeGreaterThan(590);
+      expect(vi.mocked(fetch).mock.calls).toHaveLength(before);
+    },
+  );
+});
+
+describe('a hostname that another project adds while its old route is being deleted', () => {
+  it.each(['void domain delete', 'the cleanup job'])(
+    'gets no route from %s before it is verified',
+    async (cleanup) => {
+      const first = await liveProject();
+      const old = await first.add();
+      await first.status(old.body.id);
+      if (cleanup === 'the cleanup job') {
+        answerRoutes = (method) => (method === 'DELETE' ? cfError('Unavailable', 503) : undefined);
+        await first.remove(old.body.id);
+        await makeJobsDue();
+      }
+      const held = holdRoutes('DELETE');
+      const removal = cleanup === 'the cleanup job' ? run(FAST_CRON) : first.remove(old.body.id);
+      await held.reached;
+      hostname = {
+        status: 'pending',
+        ssl: { status: 'initializing', method: 'http', type: 'dv' },
+      };
+      const second = await liveProject('docs');
+      const { body } = await second.add();
+      held.release();
+      await removal;
+      expect(routesOfDomain()).toEqual([]);
+
+      await makeJobsDue();
+      await run(FAST_CRON);
+      expect(await env.db.select().from(projectCleanupJobs)).toEqual([]);
+      expect(routesOfDomain()).toEqual([]);
+
+      hostname = verified;
+      expect(await second.status(body.id)).toMatchObject({ status: 'active' });
+      expect(routesOfDomain()).toHaveLength(1);
+    },
+  );
+
+  it('loses the old route with the cleanup job', async () => {
+    const first = await liveProject();
+    const old = await first.add();
+    await first.status(old.body.id);
+    answerRoutes = (method) => (method === 'DELETE' ? cfError('Unavailable', 503) : undefined);
+    await first.remove(old.body.id);
+    answerRoutes = undefined;
+    hostname = { status: 'pending', ssl: { status: 'initializing', method: 'http', type: 'dv' } };
+    await (await liveProject('docs')).add();
+
+    await makeJobsDue();
+    await run(FAST_CRON);
+    expect(routesOfDomain()).toEqual([]);
+  });
+
+  it('has a route when the deletion ends just before it becomes active', async () => {
+    const first = await liveProject();
+    const old = await first.add();
+    await first.status(old.body.id);
+    const held = holdRoutes('DELETE');
+    const removal = first.remove(old.body.id);
+    await held.reached;
+    const second = await liveProject('docs');
+    const { body } = await second.add();
+    // Its activation found the old route. Let the deletion end before the domain is active.
+    const transaction = env.db.transaction.bind(env.db);
+    vi.spyOn(env.db, 'transaction').mockImplementationOnce(async (...args) => {
+      held.release();
+      await removal;
+      expect(routesOfDomain()).toEqual([]);
+      return transaction(...args);
+    });
+
+    expect(await second.status(body.id)).toMatchObject({ status: 'active' });
+    expect(routesOfDomain()).toHaveLength(1);
+  });
 });

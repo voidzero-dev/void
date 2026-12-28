@@ -130,6 +130,11 @@ export async function readSecurityPolicyStrict(db: DbOrTx): Promise<SecurityPoli
   return stored.policy;
 }
 
+/** Whether a project's request to go public waits for a scan. */
+export function publicGateApplies({ mode, publicGate }: SecurityPolicy): boolean {
+  return mode !== 'disabled' && publicGate;
+}
+
 /** Every policy writer takes this lock first, then checks the revision it read. */
 export async function lockSecurityPolicy(tx: DbOrTx): Promise<void> {
   await tx.execute(

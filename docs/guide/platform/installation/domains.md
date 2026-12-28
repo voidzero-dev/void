@@ -110,10 +110,10 @@ When Cloudflare has verified a custom domain, Void creates a Workers route for i
 
 Void deletes the route when you delete the domain or its project. If that fails, Void tries again within an hour.
 
-If someone deletes the route of an active domain in Cloudflare, Void creates it again if it can. It does this every hour, for up to 100 domains, and when someone runs `void domain status` for the domain. The domain stays `active` in the meantime, but only works if its DNS record is proxied. If Void can't create the route, for example because the zone has 1,000 routes, `void domain status` shows the reason after `Workers route:`.
+If someone deletes the route of an active domain in Cloudflare, Void creates it again if it can. It looks for missing routes every hour, and when someone runs `void domain status` for the domain. The hourly check makes at most 300 requests to Cloudflare and stops when Cloudflare limits them. The next check continues with the other domains. The domain stays `active` in the meantime, but only works if its DNS record is proxied. If Void can't create the route, for example because the zone has 1,000 routes, `void domain status` shows the reason after `Workers route:`.
 
 - **Reserved hostnames.** A project can't add your zone, any hostname in it, or the hostname of the platform's API, proxy, dashboard, email gateway or mail domain.
-- **Routes you created.** If you already created the route `shop.example.com/*` to the platform's router, Void uses it. Void then deletes it together with the domain. If the route goes to another Worker, Void doesn't change it, and the domain stays pending until you delete the route. Void doesn't change routes for a part of the domain, such as `shop.example.com/api/*`.
+- **Routes you created.** If you already created the route `shop.example.com/*` to the platform's router, Void uses it. Void then deletes it together with the domain. If the route goes to another Worker, Void doesn't change or delete it, and the domain stays pending until you delete the route. Void doesn't change routes for a part of the domain, such as `shop.example.com/api/*`.
 - **Limit.** Cloudflare allows 1,000 routes in a zone. When the zone has 1,000, new domains stay pending and `void domain status` shows the reason.
 - **Dedicated zone.** Void creates no routes on a platform installed with `--dedicated-zone`. Its route `*/*` already sends every request in the zone to the router.
 

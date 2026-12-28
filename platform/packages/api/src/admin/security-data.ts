@@ -30,6 +30,7 @@ import {
   securityBudgetStatus,
 } from '../security/operator.ts';
 import {
+  publicGateApplies,
   readSecurityPolicyLenient,
   readSecurityZeroTrustFact,
   readStoredSecurityPolicy,
@@ -499,11 +500,7 @@ async function loadRequests(
 
 /** Whether "Scan before a project goes public" applies now (the Zero Trust page greys out on it). */
 export async function loadPublicGateOn(context: AdminContext): Promise<boolean> {
-  if (!securityAuditsEnabled(context.env)) {
-    return false;
-  }
-  const policy = await readSecurityPolicyLenient(context.get('db'));
-  return policy.mode !== 'disabled' && policy.publicGate;
+  return publicGateApplies(await readSecurityPolicyLenient(context.get('db')));
 }
 
 /**
@@ -522,9 +519,7 @@ export async function loadProjectGate(
     urgentIds: [] as Array<string>,
   };
   const db = context.get('db');
-  // A request can also wait for approval alone, with security audits off.
-  const policy = securityAuditsEnabled(context.env) ? await readSecurityPolicyLenient(db) : null;
-  const on = !!policy && policy.mode !== 'disabled' && policy.publicGate;
+  const on = await loadPublicGateOn(context);
   const request = await openPublicRequestView(db, project.id);
   if (!request) {
     return { ...off, on };

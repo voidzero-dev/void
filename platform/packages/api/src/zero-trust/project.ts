@@ -198,7 +198,7 @@ async function checkpointProjectReconciliation(
       }
     }
     if (intent?.kind === 'bypass') {
-      step = await gateBypass(lockedDb, env, {
+      step = await gateBypass(lockedDb, {
         projectId,
         slug: project.slug,
         requestId: intent.requestId,
@@ -545,7 +545,7 @@ async function cancelPublicRequestForProtect(
     if (!(await readOpenPublicRequest(lockedDb, projectId))) {
       return null;
     }
-    await readGateState(lockedDb, env);
+    await readGateState(lockedDb);
     const row = await getProjectZeroTrustState(lockedDb, projectId);
     if (!row?.desired_protected) {
       return null;

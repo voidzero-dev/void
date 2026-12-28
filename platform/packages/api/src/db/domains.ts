@@ -1,4 +1,4 @@
-import { and, asc, eq, lt, gte, inArray, or } from 'drizzle-orm';
+import { and, asc, eq, gte, inArray, or } from 'drizzle-orm';
 import { generateId } from '../id.ts';
 import type { DomainVerificationData } from '../schema.ts';
 import { domains } from '../schema.ts';
@@ -81,60 +81,29 @@ export async function getDomain(db: Db, id: string): Promise<Domain | null> {
   return row ?? null;
 }
 
-// Stale custom hostnames that never verified — for the cleanup janitor. Only
-// `pending` rows are eligible; `created_at` is a string-mode timestamp so the
-// cutoff is compared as an ISO string. Capped at `limit` and ordered
-// oldest-first (most overdue cleaned first) so a large stale backlog cannot
-// starve later hourly maintenance.
-export async function getPendingDomainsOlderThan(
-  db: Db,
-  isoCutoff: string,
-  limit: number,
-): Promise<ReadonlyArray<Domain>> {
-  return db
-    .select()
-    .from(domains)
-    .where(and(eq(domains.status, 'pending'), lt(domains.created_at, isoCutoff)))
-    .orderBy(asc(domains.created_at))
-    .limit(limit);
+/** Every pending domain. */
+export async function getPendingDomains(db: Db): Promise<ReadonlyArray<Pick<Domain, 'id'>>> {
+  return db.select({ id: domains.id }).from(domains).where(eq(domains.status, 'pending'));
 }
 
-// All pending custom-hostname rows (cron hourly reconciliation tier). Capped
-// at `limit` and ordered oldest-first so domains nearest the 7-day cleanup are
-// reconciled before the per-run cap truncates the batch.
-export async function getPendingDomains(db: Db, limit: number): Promise<ReadonlyArray<Domain>> {
-  return db
-    .select()
-    .from(domains)
-    .where(eq(domains.status, 'pending'))
-    .orderBy(asc(domains.created_at))
-    .limit(limit);
-}
-
-// Recently-created pending rows (cron fast reconciliation tier).
-// `created_at` is a string-mode timestamp, compared as an ISO string. Capped at
-// `limit` and ordered oldest-first so the per-run cap truncates the newest
-// (least urgent) domains rather than starving older ones.
+/** The pending domains that were added since `isoCutoff`. */
 export async function getPendingDomainsNewerThan(
   db: Db,
   isoCutoff: string,
-  limit: number,
-): Promise<ReadonlyArray<Domain>> {
+): Promise<ReadonlyArray<Pick<Domain, 'id'>>> {
   return db
-    .select()
+    .select({ id: domains.id })
     .from(domains)
-    .where(and(eq(domains.status, 'pending'), gte(domains.created_at, isoCutoff)))
-    .orderBy(asc(domains.created_at))
-    .limit(limit);
+    .where(and(eq(domains.status, 'pending'), gte(domains.created_at, isoCutoff)));
 }
 
-export async function getActiveDomainHostnames(db: Db): Promise<ReadonlyArray<string>> {
-  const rows = await db
-    .select({ hostname: domains.hostname })
+export async function getActiveDomains(
+  db: Db,
+): Promise<ReadonlyArray<Pick<Domain, 'id' | 'hostname'>>> {
+  return db
+    .select({ id: domains.id, hostname: domains.hostname })
     .from(domains)
-    .where(eq(domains.status, 'active'))
-    .orderBy(asc(domains.created_at));
-  return rows.map(({ hostname }) => hostname);
+    .where(eq(domains.status, 'active'));
 }
 
 export async function updateDomainStatus(

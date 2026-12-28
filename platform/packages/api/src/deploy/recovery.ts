@@ -95,7 +95,10 @@ export async function commitCutoverLive(
     deployBuild: string | undefined;
     projectType: Project['type'];
     manifest: DeployManifest;
-    env: Pick<ApiEnv['Bindings'], 'PLATFORM_CAPABILITIES' | 'STATIC_ASSETS_R2'>;
+    env: Pick<
+      ApiEnv['Bindings'],
+      'PLATFORM_CAPABILITIES' | 'PLATFORM_INSTALLATION_ID' | 'STATIC_ASSETS_R2'
+    >;
   }>,
 ): Promise<SecurityScanEnqueued | null> {
   const { projectId, deploymentId, cutoverOwnerId } = input;

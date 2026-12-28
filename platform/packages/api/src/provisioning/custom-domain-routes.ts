@@ -1,16 +1,13 @@
-import { CloudflareApiError } from '@void/deploy-cloudflare/api';
 import { readPlatformZone } from '@void/platform';
 import { sql } from 'drizzle-orm';
-import { getActiveDomainHostnames, getDomainByHostname } from '../db.ts';
+import { getDomainByHostname } from '../db.ts';
 import type { Db, DbOrTx } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { isPlatformAddress } from '../platform-addresses.ts';
 import { projectCleanupJobs } from '../schema.ts';
 import type { Domain } from '../types.ts';
-import { isCloudflareDenied, RouterRoutes, ROUTES_PER_ZONE } from './router-routes.ts';
-
-/** Active domains without a route that one hourly run creates a route for, or fails to. */
-const MISSING_ROUTES_PER_RUN = 100;
+import { isCloudflareDenied, ROUTES_PER_ZONE } from './router-routes.ts';
+import type { RouterRoutes } from './router-routes.ts';
 
 /** Why a domain has no route yet. The message is for the project's team. */
 export class CustomDomainRouteError extends Error {
@@ -20,7 +17,8 @@ export class CustomDomainRouteError extends Error {
   }
 }
 
-const routePattern = (hostname: string) => `${hostname}/*`;
+/** The pattern of a custom domain's Workers route. */
+export const customDomainRoutePattern = (hostname: string) => `${hostname}/*`;
 
 /**
  * Whether each custom domain needs a Workers route. A dedicated zone sends every request to the
@@ -34,10 +32,13 @@ export function usesCustomDomainRoutes(
 }
 
 /**
- * Bring the Workers route of one hostname in line with the database: a hostname that a project has
- * as a custom domain gets a route, and any other hostname loses its route. Everything that creates
- * or deletes the route of a domain calls this. A project can add or delete the domain during the
- * change, so this reads the database again afterwards and repeats the change if that happened.
+ * Bring the Workers route of one hostname in line with the database: the hostname of an active
+ * domain gets a route, and any other hostname loses its route. Everything that creates or deletes
+ * the route of a domain calls this. A project can add or delete the domain during the change, so
+ * this reads the database again afterwards and repeats the change if that happened.
+ *
+ * A pending domain is not verified, so its hostname gets a route only from its own activation,
+ * which passes the domain's ID as `activating`.
  *
  * Read the domains before `routes` lists the zone, when one list is used for several domains.
  *
@@ -48,22 +49,44 @@ export async function syncCustomDomainRoute(
   db: Db,
   routes: RouterRoutes,
   hostname: string,
+  activating?: string,
 ): Promise<void> {
   if (!usesCustomDomainRoutes(env)) {
     return;
   }
-  const isCustomDomain = async () => (await getDomainByHostname(db, hostname)) !== null;
-  let needed = await isCustomDomain();
+  const needsRoute = async () => {
+    const domain = await getDomainByHostname(db, hostname);
+    return domain !== null && (domain.status === 'active' || domain.id === activating);
+  };
+  let needed = await needsRoute();
   let hasRoute: boolean | undefined;
   while (hasRoute !== needed) {
     if (needed) {
       await createRoute(env, routes, hostname);
     } else {
-      await routes.delete(routePattern(hostname));
+      await routes.delete(customDomainRoutePattern(hostname));
     }
     hasRoute = needed;
-    needed = await isCustomDomain();
+    needed = await needsRoute();
   }
+}
+
+/**
+ * Check the route of a domain that just became active, and create it again if it is gone. The
+ * removal of the same hostname from another project can have deleted the route after the activation
+ * found it, while the domain was still pending.
+ */
+export async function confirmCustomDomainRoute(
+  env: ApiEnv['Bindings'],
+  db: Db,
+  routes: RouterRoutes,
+  hostname: string,
+): Promise<void> {
+  if (!usesCustomDomainRoutes(env)) {
+    return;
+  }
+  await routes.refresh(customDomainRoutePattern(hostname));
+  await syncCustomDomainRoute(env, db, routes, hostname);
 }
 
 /**
@@ -83,7 +106,7 @@ async function createRoute(
     );
   }
   const zoneName = readPlatformZone(env)?.name;
-  const pattern = routePattern(hostname);
+  const pattern = customDomainRoutePattern(hostname);
   try {
     const existing = await routes.list();
     const route = existing.get(pattern);
@@ -113,44 +136,8 @@ async function createRoute(
 }
 
 /**
- * Create the missing routes of active domains: those added while an older version ran, and those
- * whose route was deleted in Cloudflare. A domain whose pattern goes to another Worker is left out,
- * because only an administrator can change that route. `void domain status` shows the reason.
- *
- * Stops when Cloudflare limits the requests or fails. Deploys use the same token and its limit.
- */
-export async function createMissingCustomDomainRoutes(
-  env: ApiEnv['Bindings'],
-  db: Db,
-): Promise<void> {
-  if (!usesCustomDomainRoutes(env)) {
-    return;
-  }
-  const hostnames = await getActiveDomainHostnames(db);
-  if (hostnames.length === 0) {
-    return;
-  }
-  const routes = new RouterRoutes(env, env.CF_ZONE_ID);
-  const existing = await routes.list();
-  const withoutRoute = hostnames
-    .filter((hostname) => !existing.has(routePattern(hostname)))
-    .slice(0, MISSING_ROUTES_PER_RUN);
-  for (const hostname of withoutRoute) {
-    try {
-      await syncCustomDomainRoute(env, db, routes, hostname);
-    } catch (error) {
-      console.error(`[scheduled] could not create the Workers route of ${hostname}:`, error);
-      if (error instanceof CloudflareApiError && (error.status === 429 || error.status >= 500)) {
-        return;
-      }
-    }
-  }
-}
-
-/**
  * Record that the route of a deleted domain has to be checked. Pass the transaction that deletes
- * the domain. The job calls `syncCustomDomainRoute` after 15 minutes, unless a project has the
- * domain again. It does so also when the route was deleted right away: a request that was creating
+ * the domain. The job calls `syncCustomDomainRoute` after 15 minutes. It does so also when the route was deleted right away: a request that was creating
  * the route at that time has ended by then.
  */
 export async function queueCustomDomainRouteDeletion(

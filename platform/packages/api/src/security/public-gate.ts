@@ -38,7 +38,7 @@ import { SecurityApiError } from './errors.ts';
 import { SECURITY_FINDINGS_CAPPED_NOTE } from './findings.ts';
 import { securityNotesLeftFilesUnread } from './input/build.ts';
 import { enqueueSecurityNotification } from './notifications.ts';
-import { lockSecurityPolicyShared, readSecurityPolicyStrict } from './policy.ts';
+import { lockSecurityPolicyShared, publicGateApplies, readSecurityPolicyStrict } from './policy.ts';
 import {
   readSecurityProjectType,
   SECURITY_NOT_SELECTED_SKIP_REASON,
@@ -71,23 +71,15 @@ export type GateRequestedVia = 'project' | 'admin' | 'operator';
 export type GateState = Readonly<{ on: boolean; mode: SecurityMode }>;
 
 /**
- * Whether the gate applies now (capability and policy on). Bad policy data throws (503).
- * The shared policy lock makes a gate-off write wait, so it never misses a request.
+ * Whether the gate applies now. Bad policy data throws (503). The shared policy lock makes a
+ * gate-off write wait, so it never misses a request. Only the saved policy decides: security audits
+ * can't be turned off while the gate is on, and `env` can still have them off for a minute after
+ * they are turned on.
  */
-export async function readGateState(
-  tx: DbOrTx,
-  env: Pick<ApiEnv['Bindings'], 'PLATFORM_CAPABILITIES'>,
-): Promise<GateState> {
-  if (!securityAuditsOn(env)) {
-    return { on: false, mode: 'disabled' };
-  }
-  return readSavedGate(tx);
-}
-
-async function readSavedGate(tx: DbOrTx): Promise<GateState> {
+export async function readGateState(tx: DbOrTx): Promise<GateState> {
   await lockSecurityPolicyShared(tx);
   const policy = await readSecurityPolicyStrict(tx);
-  return { on: policy.mode !== 'disabled' && policy.publicGate, mode: policy.mode };
+  return { on: publicGateApplies(policy), mode: policy.mode };
 }
 
 /**
@@ -113,19 +105,16 @@ export async function assertPublicStepAllowed(
 }
 
 /** Whether the gate is on, strictly read (bad policy data throws, 503). */
-export async function publicGateIsOn(
-  db: DbOrTx,
-  env: Pick<ApiEnv['Bindings'], 'PLATFORM_CAPABILITIES'>,
-): Promise<boolean> {
-  return (await readGateState(db, env)).on;
+export async function publicGateIsOn(db: DbOrTx): Promise<boolean> {
+  return (await readGateState(db)).on;
 }
 
 /**
  * Zero Trust off, public-only mode and security audits off are refused while the gate is on (spec
- * §5.5). It reads the saved policy: `env` can still have security audits off for a minute.
+ * §5.5).
  */
 export async function assertPublicGateOff(tx: DbOrTx): Promise<void> {
-  if ((await readSavedGate(tx)).on) {
+  if ((await readGateState(tx)).on) {
     throw SecurityApiError.of(
       'publicGateOn',
       'Turn off "Scan before a project goes public" first: void platform security public-gate off',
@@ -677,7 +666,7 @@ function goPassed(
  */
 export async function gateAsk(
   tx: DbOrTx,
-  env: Pick<ApiEnv['Bindings'], 'PLATFORM_CAPABILITIES' | 'STATIC_ASSETS_R2'>,
+  env: Pick<ApiEnv['Bindings'], 'STATIC_ASSETS_R2'>,
   input: Readonly<{
     project: GateProject;
     via: GateRequestedVia;
@@ -685,7 +674,7 @@ export async function gateAsk(
     effects: GateEffects;
   }>,
 ): Promise<GateStep> {
-  const gate = await readGateState(tx, env);
+  const gate = await readGateState(tx);
   const approval = await publicApprovalRequired(tx);
   const { project, actor, effects } = input;
   const existing = await readOpenPublicRequest(tx, project.id);
@@ -746,7 +735,7 @@ export async function gateFlip(
   env: Pick<ApiEnv['Bindings'], 'PLATFORM_CAPABILITIES' | 'STATIC_ASSETS_R2'>,
   input: Readonly<{ projectId: string; requestId: string; effects: GateEffects }>,
 ): Promise<GateStep | { kind: 'closed' }> {
-  const gate = await readGateState(tx, env);
+  const gate = await readGateState(tx);
   const approval = await publicApprovalRequired(tx);
   const request = await readPublicRequestById(tx, input.projectId, input.requestId);
   if (!request || !SECURITY_PUBLIC_REQUEST_OPEN_STATES.some((state) => state === request.state)) {
@@ -804,10 +793,9 @@ export function parseBypassReason(value: unknown): string {
 /** The refusal rules of a bypass; the operator dry run calls them too. */
 export async function checkBypassable(
   tx: DbOrTx,
-  env: Pick<ApiEnv['Bindings'], 'PLATFORM_CAPABILITIES'>,
   input: Pick<GateBypassInput, 'projectId' | 'slug' | 'requestId'>,
 ) {
-  const gate = await readGateState(tx, env);
+  const gate = await readGateState(tx);
   const open = await readOpenPublicRequest(tx, input.projectId);
   if (!open || (input.requestId !== null && open.id !== input.requestId)) {
     const closed =
@@ -852,13 +840,9 @@ export async function checkBypassable(
 }
 
 /** Bypass (spec §5.5): items 1–2 and no urgent finding; skips the scan and `fixed` proofs. */
-export async function gateBypass(
-  tx: DbOrTx,
-  env: Pick<ApiEnv['Bindings'], 'PLATFORM_CAPABILITIES'>,
-  input: GateBypassInput,
-): Promise<GateStep> {
+export async function gateBypass(tx: DbOrTx, input: GateBypassInput): Promise<GateStep> {
   await assertPublicStepAllowed(tx, input.actor.kind === 'user', BYPASS_NEEDS_ADMINISTRATOR);
-  const { open, state, unproven } = await checkBypassable(tx, env, input);
+  const { open, state, unproven } = await checkBypassable(tx, input);
   const { actor, effects } = input;
   return {
     kind: 'go',

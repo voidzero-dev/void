@@ -33,6 +33,7 @@ import type { PlanAiLoggingSettings } from '../ai-logging-policy.ts';
 import { getPlatformCapabilities } from '../capabilities.ts';
 import type { DbOrTx } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
+import { readCapabilitiesInRecord } from '../installation-record.ts';
 import {
   initialPlanDefaultFor,
   lockPlanCatalog,
@@ -579,7 +580,7 @@ export async function mutateOperatorPlanCatalog(
         .set({ plan: proposal.replacementPlanId })
         .where(eq(users.plan, proposal.removedPlanId));
     }
-    await writePlanCatalog(tx, proposal.catalog, getPlatformCapabilities(context.env));
+    await writePlanCatalog(tx, proposal.catalog, await readCapabilitiesInRecord(tx, context.env));
     const aiLoggingSettings: PlanAiLoggingSettings = {
       modes: aiLoggingModes,
       publish: aiLoggingPublish,
@@ -825,7 +826,7 @@ async function reconcilePlanAccountsPage(
           ...(failure ? { error: failure } : { cursor: account.id, error: undefined }),
         },
       };
-      await writePlanCatalog(tx, next, getPlatformCapabilities(context.env));
+      await writePlanCatalog(tx, next, await readCapabilitiesInRecord(tx, context.env));
       return next;
     });
     if (
@@ -866,7 +867,7 @@ async function reconcilePlanAccountsPage(
         ...current,
         reconciliation: { ...current.reconciliation, complete: true, error: undefined },
       };
-      await writePlanCatalog(tx, next, getPlatformCapabilities(context.env));
+      await writePlanCatalog(tx, next, await readCapabilitiesInRecord(tx, context.env));
       return next;
     });
   }

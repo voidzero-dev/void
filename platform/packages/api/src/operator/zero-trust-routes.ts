@@ -216,7 +216,7 @@ zeroTrustOperatorRoutes.post('/zero-trust/projects/:id', async (context) => {
     // Gate on: turning protection off becomes a public request, not a change (spec §5.5).
     let gateOn = false;
     try {
-      gateOn = await publicGateIsOn(context.get('db'), context.env);
+      gateOn = await publicGateIsOn(context.get('db'));
     } catch (error) {
       operationError(error);
     }
