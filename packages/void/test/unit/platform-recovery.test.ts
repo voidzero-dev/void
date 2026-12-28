@@ -798,7 +798,7 @@ describe('discovery behind Cloudflare Access', () => {
   });
 
   it.each([
-    ['has expired', jwt(1), [accepted]],
+    ['has expired', jwt(1), [null, accepted]],
     ['is rejected before it expires', jwt(inSeconds(600)), [jwt(inSeconds(600)), accepted]],
     ['is missing', null, [null, accepted]],
   ])('signs in with the browser when the saved sign-in %s', async (_case, saved, sent) => {
@@ -900,6 +900,16 @@ describe('discovery behind Cloudflare Access', () => {
     await discover();
 
     expect(api.discovered()).toEqual(['example-a1b2c3d4']);
+    expect(tokensSent(api.requests)).toEqual([null]);
+    expect(accessMocks.cloudflared).not.toHaveBeenCalled();
+  });
+
+  it('ignores an expired sign-in when the platform no longer uses Access', async () => {
+    const api = await simulatePlatformApi((_headers, id) => Response.json({ installationId: id }));
+    api.saveSignIn(jwt(1));
+
+    await discover();
+
     expect(tokensSent(api.requests)).toEqual([null]);
     expect(accessMocks.cloudflared).not.toHaveBeenCalled();
   });

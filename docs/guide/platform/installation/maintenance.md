@@ -70,14 +70,11 @@ and stops if the gate still rejects its checks. Account-wide Default-Deny and
 deployed-application policies remain your responsibility.
 
 If your company put its own Access application in front of the API or the proxy,
-`void platform upgrade`, `repair`, `rollback`, and `enable` send the Access
-sign-ins saved on this machine with the health checks. An expired sign-in is
-renewed before anything changes. If it can't be renewed, the command stops.
-
-These commands don't detect a missing sign-in in advance. Without one, the health
-check fails with HTTP 302 after application traffic is paused. To avoid this, set
-`VOID_ACCESS_CREDENTIALS` with an entry for both the API and the proxy before you
-run the command.
+`void platform upgrade`, `repair`, `rollback`, and `enable` sign in to it before
+they change anything. They use the Access sign-ins saved on this machine, and open
+the browser through `cloudflared` if one is missing or expired. Without a
+terminal, set `VOID_ACCESS_CREDENTIALS` with an entry for each protected origin.
+Otherwise the command stops and the platform keeps running.
 
 ### Accounts with Default-Deny {#default-deny}
 

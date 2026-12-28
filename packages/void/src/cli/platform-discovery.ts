@@ -1,7 +1,10 @@
 import { parsePlatformDiscoveryDocument } from '@void/platform';
 import type { PlatformDiscoveryDocument } from '@void/platform';
-import { cfAccessHeaders } from '../shared/cf-access.ts';
-import { ensurePlatformAccessToken, isCloudflareAccessChallenge } from './cf-access.ts';
+import {
+  ensurePlatformAccessToken,
+  isCloudflareAccessChallenge,
+  readPlatformAccessHeaders,
+} from './cf-access.ts';
 import { platformErrorCode } from './platform-errors.ts';
 import { normalizePlatformApiUrl } from './platform-registry.ts';
 
@@ -18,21 +21,21 @@ export class PlatformDisabledError extends Error {
 }
 
 /**
- * Requests `/.well-known/void-platform` from `apiUrl`, and signs in to Cloudflare Access if Access
- * asks for it. Redirects are not followed, so the credentials go to `apiUrl` only.
+ * Requests `url` on a platform's API or proxy. Signs in to Cloudflare Access only if Access redirects
+ * the request to its login. Redirects are not followed, so the credentials go to that origin only.
  */
-export async function requestPlatformDiscovery(
-  apiUrl: string,
+export async function requestPlatformEndpoint(
+  url: string,
   fetcher: typeof fetch = fetch,
 ): Promise<Response> {
-  ensurePlatformAccessToken(apiUrl);
-  const accessHeaders = cfAccessHeaders(process.env, apiUrl);
-  const request = (headers: Record<string, string>) =>
-    fetcher(`${apiUrl}/.well-known/void-platform`, {
-      headers: { Accept: 'application/json', ...headers },
+  const { origin } = new URL(url);
+  const request = (accessHeaders: Record<string, string>) =>
+    fetcher(url, {
+      headers: { Accept: 'application/json', ...accessHeaders },
       redirect: 'manual',
       signal: AbortSignal.timeout(15_000),
     });
+  const accessHeaders = readPlatformAccessHeaders(origin);
   const response = await request(accessHeaders);
   if (!isCloudflareAccessChallenge(response)) {
     return response;
@@ -40,11 +43,26 @@ export async function requestPlatformDiscovery(
   await response.body?.cancel();
   if (accessHeaders['CF-Access-Client-Id']) {
     throw new Error(
-      `platform: Cloudflare Access rejected the service token for ${apiUrl}. Check CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET, or the entry for this URL in VOID_ACCESS_CREDENTIALS, and check that an Access policy allows the token.`,
+      `platform: Cloudflare Access rejected the service token for ${origin}. Check CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET, or the entry for this URL in VOID_ACCESS_CREDENTIALS, and check that an Access policy allows the token.`,
     );
   }
-  ensurePlatformAccessToken(apiUrl, true);
-  return request(cfAccessHeaders(process.env, apiUrl));
+  ensurePlatformAccessToken(origin, 'cf-access-token' in accessHeaders, true);
+  const retried = await request(readPlatformAccessHeaders(origin));
+  if (isCloudflareAccessChallenge(retried)) {
+    await retried.body?.cancel();
+    throw new Error(
+      `platform: Cloudflare Access rejected the new sign-in for ${origin}. Check that an Access policy allows your account.`,
+    );
+  }
+  return retried;
+}
+
+/** Requests the discovery document of the platform at `apiUrl`. */
+export function requestPlatformDiscovery(
+  apiUrl: string,
+  fetcher?: typeof fetch,
+): Promise<Response> {
+  return requestPlatformEndpoint(`${apiUrl}/.well-known/void-platform`, fetcher);
 }
 
 /** Validates a `GET /.well-known/void-platform` response from `apiUrl`. */

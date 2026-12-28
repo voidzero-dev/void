@@ -6,6 +6,8 @@ import { Buffer } from './node-buffer.ts';
 import { normalizePlatformApiUrl, platformCredentialAccount } from './platform-registry.ts';
 
 const ACCESS_KEYRING_SERVICE = 'dev.void.cli.access';
+const CI_CREDENTIALS_HINT =
+  'set VOID_ACCESS_ORIGIN with scoped CF_ACCESS_CLIENT_ID/CF_ACCESS_CLIENT_SECRET credentials for CI. If Access protects both the API and the proxy, set VOID_ACCESS_CREDENTIALS with an entry for each.';
 const keyringTokens = new Map<string, string | null>();
 
 function usableToken(token: string): boolean {
@@ -64,6 +66,50 @@ export function isCloudflareAccessChallenge(response: Response): boolean {
   }
 }
 
+function readSavedToken(origin: string): string | null {
+  const known = keyringTokens.get(origin);
+  if (known !== undefined) {
+    return known;
+  }
+  if (keyringTokens.size >= 64) {
+    const oldest = keyringTokens.keys().next();
+    if (!oldest.done) {
+      keyringTokens.delete(oldest.value);
+    }
+  }
+  let saved: string | null = null;
+  try {
+    saved = readKeyringPassword(ACCESS_KEYRING_SERVICE, platformCredentialAccount(origin));
+  } catch {
+    // The keychain is optional here: an unreadable entry means signing in again.
+  }
+  keyringTokens.set(origin, saved);
+  return saved;
+}
+
+/**
+ * The Access credentials that can be sent to `origin` now: a service token, or a sign-in that has
+ * not expired. Never signs in, so a platform that no longer uses Access needs no new sign-in.
+ */
+export function readPlatformAccessHeaders(origin: string): Record<string, string> {
+  if (!origin.startsWith('https://')) {
+    return {};
+  }
+  const headers = cfAccessHeaders(process.env, origin);
+  if (
+    headers['CF-Access-Client-Id'] ||
+    (headers['cf-access-token'] && usableToken(headers['cf-access-token']))
+  ) {
+    return headers;
+  }
+  const saved = readSavedToken(origin);
+  if (!saved || !usableToken(saved)) {
+    return {};
+  }
+  rememberOriginToken(origin, saved);
+  return cfAccessHeaders(process.env, origin);
+}
+
 /** Called for a selected origin, never for a redirect destination. */
 export function ensurePlatformAccessToken(
   apiUrl: string,
@@ -79,30 +125,10 @@ export function ensurePlatformAccessToken(
   if (headers['CF-Access-Client-Id']) {
     return;
   }
-  if (!challenged && headers['cf-access-token'] && usableToken(headers['cf-access-token'])) {
+  if (!challenged && Object.keys(readPlatformAccessHeaders(origin)).length > 0) {
     return;
   }
-  const account = platformCredentialAccount(origin);
-  if (!keyringTokens.has(origin)) {
-    if (keyringTokens.size >= 64) {
-      const oldest = keyringTokens.keys().next();
-      if (!oldest.done) {
-        keyringTokens.delete(oldest.value);
-      }
-    }
-    let saved: string | null = null;
-    try {
-      saved = readKeyringPassword(ACCESS_KEYRING_SERVICE, account);
-    } catch {
-      // The keychain is optional here: an unreadable entry means signing in again.
-    }
-    keyringTokens.set(origin, saved);
-  }
-  const stored = keyringTokens.get(origin);
-  if (!challenged && stored && usableToken(stored)) {
-    rememberOriginToken(origin, stored);
-    return;
-  }
+  const stored = readSavedToken(origin);
   if (!challenged && !required && !stored && !headers['cf-access-token']) {
     return;
   }
@@ -116,7 +142,7 @@ export function ensurePlatformAccessToken(
     keyringTokens.set(origin, null);
     if (!canSignIn()) {
       throw new Error(
-        `platform: Cloudflare Access rejected the cached credential for ${origin}. Re-run this command in an interactive terminal to renew it.`,
+        `platform: Cloudflare Access rejected the cached credential for ${origin}. Re-run this command in an interactive terminal to renew it. Or ${CI_CREDENTIALS_HINT}`,
       );
     }
     runCloudflaredLogin(origin, `Renew Cloudflare Access authentication for ${origin}.`);
@@ -131,13 +157,13 @@ export function ensurePlatformAccessToken(
   }
   if (!token || !usableToken(token)) {
     throw new Error(
-      'platform: Cloudflare Access authentication is required. Install cloudflared and sign in interactively, or set VOID_ACCESS_ORIGIN with scoped CF_ACCESS_CLIENT_ID/CF_ACCESS_CLIENT_SECRET credentials for CI.',
+      `platform: Cloudflare Access authentication is required. Install cloudflared and sign in to ${origin} interactively, or ${CI_CREDENTIALS_HINT}`,
     );
   }
   rememberOriginToken(origin, token);
   keyringTokens.set(origin, token);
   // Keychain failure keeps the credential only in process memory, never in a plaintext file.
-  writeKeyringPassword(ACCESS_KEYRING_SERVICE, account, token);
+  writeKeyringPassword(ACCESS_KEYRING_SERVICE, platformCredentialAccount(origin), token);
 }
 
 /**

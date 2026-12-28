@@ -16,6 +16,7 @@ import {
   platformAccessResourceInventory,
 } from './platform-access-setup.ts';
 import { PlatformCloudflareClient } from './platform-cloudflare.ts';
+import { requestPlatformDiscovery, requestPlatformEndpoint } from './platform-discovery.ts';
 import type { PlatformInstallPlan } from './platform-plan.ts';
 
 type CloudflareReader = Partial<
@@ -24,6 +25,25 @@ type CloudflareReader = Partial<
     'request' | 'apiBaseUrl' | 'listWorkerDomains' | 'listWorkerServiceRoutes'
   >
 >;
+
+const fetchIgnoringFailure: typeof fetch = (input, init) =>
+  fetch(input, init).catch(() => Response.error());
+
+/**
+ * Signs in to an Access application that Void did not create, if one protects the API or the proxy.
+ * It sends requests that the health checks send later, but only a redirect to the Access login
+ * matters here: the platform can be down, disabled, or have a missing Worker.
+ */
+export async function signInToCompanyAccess(
+  plan: Pick<PlatformInstallPlan, 'apiUrl' | 'proxyUrl'>,
+): Promise<void> {
+  for (const response of [
+    await requestPlatformDiscovery(plan.apiUrl, fetchIgnoringFailure),
+    await requestPlatformEndpoint(`${plan.proxyUrl}/health`, fetchIgnoringFailure),
+  ]) {
+    await response.body?.cancel();
+  }
+}
 
 /** Recheck live protection without invoking any provisioning or configuration write. */
 export async function verifyInstalledPlatformAccessProtection(input: {

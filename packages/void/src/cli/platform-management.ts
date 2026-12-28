@@ -21,6 +21,7 @@ import type {
 import { ensurePlatformAccessToken } from './cf-access.ts';
 import { confirm, isCancel, log, outro, select } from './interactive-prompts.ts';
 import { printSuccess, formatUrl, note, pc } from './output.ts';
+import { signInToCompanyAccess } from './platform-access-preflight.ts';
 import { activatePlatformAccessCredentials } from './platform-access-setup.ts';
 import { turnOffInstalledProjectZeroTrust } from './platform-app-access.ts';
 import type { PlatformArgs } from './platform-args.ts';
@@ -805,11 +806,12 @@ export async function runInstalledPlatformCommand(
       command: platformLifecycleResumeCommand({ ...args, yes: false }, manifest.id),
     });
     markPhase('outside changes');
-    // A company's own Access application can protect the API and the proxy. The health checks need
-    // the saved sign-ins after traffic pauses, so read or renew them first.
+    // The health checks run after traffic pauses. Sign in to a company's own Access first.
     if (!plan.deployment.authentication.accessProtection) {
-      ensurePlatformAccessToken(plan.apiUrl);
-      ensurePlatformAccessToken(plan.proxyUrl);
+      await withPlatformProgress('Checking access to the API and the proxy', () =>
+        signInToCompanyAccess(plan),
+      );
+      markPhase('company access');
     }
     progress = createPlatformProgress();
     progress.start(
