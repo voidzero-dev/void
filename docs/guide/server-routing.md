@@ -145,6 +145,36 @@ Return values are automatically converted:
 - **`null`/`undefined`** → `204 No Content`
 - **`Response`** → returned as-is
 
+A status, header or cookie that you set on `c` applies to the converted response, except `Content-Type`, which follows the value. Return a `Response` to change it. To answer with `201 Created`:
+
+```ts
+// routes/api/users/index.ts
+import { users } from '@schema';
+import { defineHandler } from 'void';
+import { db } from 'void/db';
+
+export const POST = defineHandler(async (c) => {
+  const { name } = await c.req.json<{ name: string }>();
+  await db.insert(users).values({ name });
+  c.status(201);
+  return { created: true };
+});
+```
+
+`null` and `undefined` always answer `204`. Any other value after `c.status(204)`, `205` or `304` answers `500`, because those statuses can't have a body.
+
+For an error, return `c.json()` with its status:
+
+```ts
+if (!name) {
+  return c.json({ error: 'Name is required' }, 400);
+}
+```
+
+The [typed client](./typed-fetch.md#error-handling) throws a `FetchError` for a `4xx` or `5xx` status, also when you set it with `c.status()`. A `3xx` status doesn't throw: a browser follows its `Location`, and a call on the server returns the value. The response type of a call includes the values a handler returns, but not a `Response`. With `c.json()` for errors, the type is only what a successful call returns, here `{ created: boolean }`.
+
+A handler with middleware or validators returns a `Response` when another handler calls it, so the caller's `c.status()` doesn't apply to that result. Move the shared code to a plain function and call that from both handlers.
+
 ## Validation
 
 `defineHandler.withValidator()` adds input validation for `body`, `query`, and `params`. The recommended approach is to derive validators from your [Drizzle schema](./database.md#schema-derived-validators), which keeps validation in sync with the database.

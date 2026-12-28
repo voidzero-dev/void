@@ -37,10 +37,14 @@ import {
   requestSessionCookies,
   withSessionCookie,
 } from '../auth/response.ts';
-import { runStorableHandler } from '../handler/composition.ts';
+import {
+  executeDefinedHandler,
+  getHandlerComposition,
+  runStorableHandler,
+} from '../handler/composition.ts';
+import type { HandlerLeaf } from '../handler/composition.ts';
 import { VoidAssetRewriteError } from '../handler/index.ts';
 import type { CloudContext } from '../handler/index.ts';
-import { convertReturnValue } from '../handler/response.ts';
 import { getRequestScope, openRequest } from '../request-scope.ts';
 import { ASSET_EXTENSIONS } from './assets.ts';
 import { markRouteResponse, markRuleCachePolicy } from './cache-policy-source.ts';
@@ -507,11 +511,13 @@ export function createRoutingRuntime(
   };
   const contextMiddleware: MiddlewareHandler = async (context, next) => {
     const c = context as RoutingContext;
+    // Middleware can replace `c.req.raw`. The server and a rewrite ask about this one.
+    const received = c.req.raw;
     if (options.segmentParams) {
       stripSegmentParams(c, options.segmentParams);
     }
-    directoryDenials.delete(c.req.raw);
-    unanswered.delete(c.req.raw);
+    directoryDenials.delete(received);
+    unanswered.delete(received);
     const notFound = c.notFound.bind(c);
     // Hono calls its fallback directly when the router runs out of handlers.
     replaceContextMethod(c, 'notFound', () => {
@@ -593,13 +599,12 @@ export function createRoutingRuntime(
       if (isMissingFile || isMissingPath) {
         // A deploy can add what is missing, so no rule may make this last.
         replaceCachePolicy(c.res.headers, 'no-store');
-        // Hono's final HEAD copy keeps this request object.
         if (!(origin === 'miss' && leavesToFallback(c))) {
-          unanswered.set(c.req.raw, isMissingFile ? 'file' : 'path');
+          unanswered.set(received, isMissingFile ? 'file' : 'path');
         }
       }
       if (origin === 'guard') {
-        directoryDenials.add(c.req.raw);
+        directoryDenials.add(received);
       }
       if (options.managedDispatch) {
         // A platform's fallback rules answer for a path that nothing has, as the app's do elsewhere. It
@@ -930,8 +935,58 @@ function keepActionQuery(from: Request, to: Request, destinationSearch: string):
   }
 }
 
+/**
+ * Answers a route with a returned value, and the status and headers on `c` as `c.json()` does.
+ * Not async, because middleware that doesn't await `next()` would then find no response yet.
+ */
+function routeResponse(c: Context, value: unknown): Response {
+  if (value instanceof Response) {
+    return value;
+  }
+  if (value === null || value === undefined) {
+    const empty = c.newResponse(null, 204);
+    empty.headers.delete('Content-Type');
+    return empty;
+  }
+  const answer = (body: string, contentType: string) =>
+    c.newResponse(body, { headers: { 'Content-Type': contentType } });
+  if (typeof value === 'string') {
+    return answer(value, 'text/html; charset=utf-8');
+  }
+  const json = JSON.stringify(value);
+  if (json === undefined) {
+    // Hono 4's c.json() would answer with an empty body.
+    throw new TypeError('Value is not JSON serializable');
+  }
+  return answer(json, 'application/json');
+}
+
+/**
+ * Calls a route's handler. A handler with middleware or a validator converts its value without
+ * `c`, so its parts run here, one level at a time. A wrapper around one, such as a Proxy, is called.
+ */
+function callRouteHandler(
+  c: CloudContext,
+  handler: HandlerLeaf,
+  call: HandlerLeaf = (context) => handler(context),
+  // oxlint-disable-next-line quality/no-unknown-returns -- App handlers can return arbitrary values for routeResponse to normalize.
+): unknown {
+  const composition = getHandlerComposition(handler);
+  const own = composition?.own;
+  if (!own || own.handler !== handler) {
+    return call(c);
+  }
+  // Middleware that doesn't await `next()` answers only if the handler is done by then, so each
+  // case waits as often as calling the handler does.
+  const answer = async () => routeResponse(c, await callRouteHandler(c, own.leaf));
+  if (own.middlewares.length > 0) {
+    return (async () => executeDefinedHandler(c, composition, own.middlewares, own.leaf, answer))();
+  }
+  return getHandlerComposition(own.leaf) ? callRouteHandler(c, own.leaf) : answer();
+}
+
 export function createHttpRouteHandler(
-  // oxlint-disable-next-line quality/no-unknown-returns -- App handlers can return arbitrary values for convertReturnValue to normalize.
+  // oxlint-disable-next-line quality/no-unknown-returns -- App handlers can return arbitrary values for routeResponse to normalize.
   load: () => Promise<Record<string, (c: CloudContext) => unknown>>,
   method: string,
 ): (c: Context) => Promise<Response> {
@@ -940,13 +995,18 @@ export function createHttpRouteHandler(
     // handler's response, so it isn't the handler's own. Reading `c.res` here
     // would create Hono's response early and let middleware headers win.
     const inherited = c.newResponse(null).headers.has('cache-control');
-    const handler = (await load())[method];
+    const routes = await load();
+    const handler = routes[method];
     const sendFile = takeRoutedFile(c);
     if (sendFile) {
       return sendRoutedFile(c, handler, sendFile);
     }
     const response = await runStorableHandler(c as CloudContext, handler, async () =>
-      convertReturnValue(await handler(c as CloudContext)),
+      routeResponse(
+        c,
+        // Called on the module to keep `this`. A handler's own `call` property rules out `.call()`.
+        await callRouteHandler(c as CloudContext, handler, (context) => routes[method](context)),
+      ),
     );
     return markRouteResponse(c, response, inherited);
   });

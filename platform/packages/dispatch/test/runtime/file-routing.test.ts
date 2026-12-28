@@ -16,6 +16,7 @@ import {
   manyRules,
   mixed,
   notFoundPage,
+  page,
   prerendered,
   rewritten,
   singlePage,
@@ -149,6 +150,33 @@ describe.each([
     );
   });
 });
+
+it('keeps the 404 that a route in the folder of the build returns for an earlier script', async () => {
+  const fixture = await writeFileRoutingApp('cloudflare', {
+    files: {
+      'pages/index.tsx': page('home'),
+      'routes/assets/[name].ts': `import { defineHandler } from 'void';
+export const GET = defineHandler((c) => {
+  c.status(404);
+  return { missing: c.req.param('name') };
+});
+`,
+    },
+    routing: {},
+  });
+  let deployed: DeployedApp | undefined;
+  try {
+    deployed = await startDeployedApp(fixture.root);
+    const response = await deployed.ask(EARLIER_SCRIPT);
+    expect([response.status, await response.json()]).toEqual([
+      404,
+      { missing: EARLIER_SCRIPT.slice('/assets/'.length) },
+    ]);
+  } finally {
+    await deployed?.stop();
+    await fixture.cleanup();
+  }
+}, 180_000);
 
 /** What an SPA's fallbacks do on a platform without `filesFirst`, which has no other way to send the shell. */
 describe.each(fallbacks.filter(([kind]) => kind.startsWith('a single-page app')))(

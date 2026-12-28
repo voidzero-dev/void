@@ -1,5 +1,5 @@
 import type { StandardSchemaV1 } from '../../standard-schema.ts';
-import { answerFromPageStore } from '../routing/page-store.ts';
+import { answerFromPageStore, asksPageStore } from '../routing/page-store.ts';
 // Internal: not part of the package exports. `defineHandler(middleware..., leaf)`
 // records its middleware and leaf here so page loaders and actions can build the
 // page response inside the middleware chain, as route handlers do.
@@ -12,7 +12,12 @@ export type LoaderValidationOptions = {
 };
 export type HandlerLeaf = (c: CloudContext, validation?: LoaderValidationOptions) => unknown;
 
-export type HandlerComposition = { middlewares: Array<Middleware>; leaf: HandlerLeaf };
+export type HandlerComposition = {
+  middlewares: Array<Middleware>;
+  leaf: HandlerLeaf;
+  /** The parts before flattening, and the handler they belong to, which a Proxy around it is not. */
+  own: { handler: object; middlewares: Array<Middleware>; leaf: HandlerLeaf };
+};
 
 const compositionKey = '__voidHandlerComposition';
 const ranMiddlewareKey = '__voidRanHandlerMiddleware';
@@ -35,9 +40,10 @@ export function setHandlerComposition<T extends object>(
   options?: { withValidation: true },
 ): T {
   const nested = getHandlerComposition(leaf);
+  const own = { handler, middlewares, leaf };
   const composition = nested
-    ? { middlewares: [...middlewares, ...nested.middlewares], leaf: nested.leaf }
-    : { middlewares, leaf: options?.withValidation ? leaf : (c: CloudContext) => leaf(c) };
+    ? { middlewares: [...middlewares, ...nested.middlewares], leaf: nested.leaf, own }
+    : { middlewares, leaf: options?.withValidation ? leaf : (c: CloudContext) => leaf(c), own };
   Object.defineProperty(handler, compositionKey, { value: composition });
   return handler;
 }
@@ -93,6 +99,10 @@ export function runStorableHandler(
   handler: unknown,
   run: () => Promise<Response>,
 ): Promise<Response> {
+  if (!asksPageStore(c)) {
+    // Middleware that doesn't await `next()` answers only if nothing here waits longer.
+    return run();
+  }
   const composition = getHandlerComposition(handler);
   if (!composition?.middlewares.length) {
     return answerFromPageStore(c, run);

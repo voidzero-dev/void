@@ -486,6 +486,13 @@ export const GET = defineHandler((c) => c.text('route hello'));
   'routes/item/[id].ts': `import { defineHandler } from 'void';
 export const GET = defineHandler((c) => c.text('no item', 404));
 `,
+  'routes/value/[id].ts': `import { defineHandler } from 'void';
+export const GET = defineHandler((c) => {
+  c.status(404);
+  c.header('X-Rule', 'route');
+  return { missing: 'no value' };
+});
+`,
   'vite.config.ts': `import { voidPlugin } from 'void';
 export default { plugins: [voidPlugin()] };
 `,
@@ -509,18 +516,22 @@ const missing = (body: string, status: number): Array<FileRoutingCase> => [
   { path: '/u/john.doe', status, body },
   { path: '/old-script.js', status, body, cache: 'no-store' },
 ];
-const itemRequests: Array<Pick<FileRoutingCase, 'path' | 'init'>> = [
-  { path: '/item/1.js' },
-  { path: '/item/1' },
-  { path: '/item/1', init: { headers: { Accept: '*/*' } } },
-  { path: '/item/1', init: asked('empty') },
-  {
-    path: '/item/1',
-    init: { headers: { 'Sec-Fetch-Dest': 'document', Accept: 'text/html,*/*;q=0.8' } },
-  },
-];
-/** A route that answers 404 itself keeps that answer. */
-const ownNotFound = itemRequests.map((request) => ({ ...request, status: 404, body: 'no item' }));
+/** A route that answers 404 itself keeps that answer: a response, or a value after `c.status(404)`. */
+const ownNotFound = [
+  { route: '/item', body: 'no item' },
+  { route: '/value', body: '{"missing":"no value"}', rule: 'route' },
+].flatMap(({ route, ...answer }): Array<FileRoutingCase> =>
+  [
+    { path: '/1.js' },
+    { path: '/1' },
+    { path: '/1', init: { headers: { Accept: '*/*' } } },
+    { path: '/1', init: asked('empty') },
+    {
+      path: '/1',
+      init: { headers: { 'Sec-Fetch-Dest': 'document', Accept: 'text/html,*/*;q=0.8' } },
+    },
+  ].map(({ path, init }) => ({ path: route + path, init, status: 404, ...answer })),
+);
 
 /** Who gets a plain 404 instead. */
 const refused: Array<FileRoutingCase> = [
@@ -792,6 +803,7 @@ const withFallbacks = (
           '/loop/*': '/shop/none',
           '/robots.txt': '/files/demo.js',
           '/assets/old.js': '/files/demo.js',
+          '/value/*': '/files/demo.js',
           ...kind.fallbacks,
         },
       },
@@ -829,7 +841,15 @@ const withFallbacks = (
     ],
   };
 };
+/** The answer of a route is no miss, so the rule for its path doesn't apply. */
+const returnedNotFound = ['empty', 'document', 'script'].map((kind) => ({
+  path: '/value/1',
+  init: asked(kind),
+  status: 404,
+  body: 'no value',
+}));
 const apiRoute = {
+  'routes/value/[id].ts': api['routes/value/[id].ts'],
   'routes/api/hello.ts': `${api['routes/api/hello.ts']}export const POST = defineHandler((c) => c.text('posted hello'));
 `,
 };
@@ -859,6 +879,7 @@ export const fallbacks: ReadonlyArray<readonly [string, FileRoutingTable]> = [
       missing: shell,
       cases: [
         shellHome,
+        ...returnedNotFound,
         { path: '/old-api/hello', status: 200, body: 'route hello' },
         // Whoever opened this URL in a browser asked for a page.
         { path: '/old-api/none', init: navigation, ...shell },
@@ -893,6 +914,7 @@ export default defineMiddleware(async (c, next) => {
       missing: shell,
       cases: [
         shellHome,
+        ...returnedNotFound,
         // Middleware at the asked path and at the destination decides.
         ...['/team/a', '/prices/a', '/members/old/a'].map((path) => ({ path, ...signIn })),
         { path: '/team/a', init: signedIn, status: 200, body: 'file members' },
@@ -913,7 +935,7 @@ export default defineMiddleware(async (c, next) => { await next(); c.header('X-L
       },
       client: shellClient,
       missing: shell,
-      cases: [shellHome],
+      cases: [shellHome, ...returnedNotFound],
     }),
   ],
   [
@@ -924,6 +946,7 @@ export default defineMiddleware(async (c, next) => { await next(); c.header('X-L
       fallbacks: { '/*': '/index.html' },
       missing: { ...shell, cache: REVALIDATE, rule: 'home' },
       answersAll: true,
+      cases: returnedNotFound,
     }),
   ],
   [
@@ -943,6 +966,7 @@ export default defineMiddleware(async (c, next) => { await next(); c.header('X-L
       client: { '404.html': 'closest root' },
       routing: { notFound: '404-page' },
       missing: closest,
+      cases: returnedNotFound,
     }),
   ],
   [
@@ -952,10 +976,11 @@ export default defineMiddleware(async (c, next) => { await next(); c.header('X-L
         'pages/index.tsx': page('home'),
         'pages/_not-found.tsx': page('missing'),
         'pages/news/[id].tsx': page('news'),
+        'routes/value/[id].ts': api['routes/value/[id].ts'],
       },
       fallbacks: { '/old-news/*': '/news/:splat' },
       missing: { body: 'page missing', status: 404 },
-      cases: [{ path: '/old-news/1', status: 200, body: 'page news' }],
+      cases: [...returnedNotFound, { path: '/old-news/1', status: 200, body: 'page news' }],
     }),
   ],
 ];

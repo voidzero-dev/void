@@ -34,6 +34,12 @@ export function setPageStore(request: Request, store: PageStore): void {
   askedPages.set(request, { asked: request, originalUrl: null, store });
 }
 
+const pageToAnswer = ({ req }: Context): AskedPage | undefined =>
+  req.method === 'GET' ? askedPages.get(req.raw) : undefined;
+
+/** Whether the next page or route that answers this request can send a stored copy. */
+export const asksPageStore = (c: Context): boolean => pageToAnswer(c) !== undefined;
+
 /** A rewritten request uses the store of the one before it. A routing rule names another copy. */
 export function keepPageStore(from: Request, to: Request, ruleOriginal?: URL): void {
   const page = askedPages.get(from);
@@ -60,7 +66,7 @@ export async function answerFromPageStore(
   render: () => Promise<Response>,
 ): Promise<Response> {
   const request = c.req.raw;
-  const page = request.method === 'GET' ? askedPages.get(request) : undefined;
+  const page = pageToAnswer(c);
   if (!page) {
     return render();
   }
