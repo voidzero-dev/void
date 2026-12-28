@@ -516,6 +516,29 @@ describe('with two databases that have a migration of the same name', () => {
     expect(await restored.json()).toMatchObject({ ok: true, database: 'OTHER_DB' });
   });
 
+  it('refuses a restore when another database went live after the user confirmed it', async () => {
+    const { databases, live, migrate, post } = await setUpTwo();
+    await live('DB', USERS.name);
+    await migrate(USERS);
+    await live('OTHER_DB');
+    databases.OTHER_DB.calls.length = 0;
+
+    const timestamp = new Date().toISOString();
+    const response = await post('/database/restore', { timestamp, database: 'DB' });
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({
+      error: 'live_database_changed',
+      message: expect.stringContaining('now uses the D1 database OTHER_DB, not DB') as string,
+    });
+    expect(databases.OTHER_DB.calls).toEqual([]);
+    const again = await post('/database/restore', {
+      bookmark: databases.OTHER_DB.save(),
+      database: 'OTHER_DB',
+    });
+    expect(again.status).toBe(200);
+  });
+
   it('refuses a restore point of the database that is not live', async () => {
     const { databases, live, migrate, post } = await setUpTwo();
     const first = await live('DB', USERS.name);

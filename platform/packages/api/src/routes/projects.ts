@@ -2343,7 +2343,8 @@ const app = new Hono<ApiEnv>()
   // Restore a project's D1 database to an earlier point, discarding every later write
   .post('/:id/database/restore', projectAccess('configure'), async (context) => {
     const projectId = context.get('projectAccess').project.id;
-    const target = parseRestoreTarget(await context.req.json().catch(() => undefined));
+    const body: unknown = await context.req.json().catch(() => undefined);
+    const target = parseRestoreTarget(body);
     if (!target) {
       return apiError(
         context,
@@ -2383,6 +2384,16 @@ const app = new Hono<ApiEnv>()
       }
       if (!database) {
         return noD1Database(context);
+      }
+      // The CLI sends the database that the user confirmed. An older one doesn't.
+      const { database: confirmed } = body as { database?: unknown };
+      if (confirmed !== undefined && confirmed !== database.binding_name) {
+        return apiError(
+          context,
+          409,
+          'live_database_changed',
+          `The live deployment now uses the D1 database ${database.binding_name}, not ${String(confirmed)}. Nothing was restored. Run the command again to see which database it restores.`,
+        );
       }
       const other =
         'bookmark' in target &&

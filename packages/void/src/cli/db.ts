@@ -2030,7 +2030,7 @@ async function openPlatformRestore(
     restore: async (target) => {
       const requestedAt = platformTime(client);
       const restored = await client
-        .restoreDatabase(project.projectId, target)
+        .restoreDatabase(project.projectId, target, binding)
         .catch((error: unknown) => {
           throw saysWhatHappened(error)
             ? error

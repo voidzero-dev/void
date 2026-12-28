@@ -2562,6 +2562,8 @@ export class PlatformClient {
   async restoreDatabase(
     projectId: string,
     target: { bookmark: string } | { timestamp: string },
+    /** The binding that the user confirmed. The platform restores no other database. */
+    database: string | undefined,
   ): Promise<{
     previousBookmark?: string;
     /** The binding of the restored database. */
@@ -2573,7 +2575,7 @@ export class PlatformClient {
     return this.json(
       `${this.baseUrl}/projects/${projectId}/database/restore`,
       'Failed to restore the database',
-      { method: 'POST', body: target, permission: 'configure' },
+      { method: 'POST', body: { ...target, database }, permission: 'configure' },
     );
   }
 

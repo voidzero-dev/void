@@ -1032,7 +1032,7 @@ describe('void db restore', () => {
 
       await runDbCommand(root, { action: 'restore', target: { bookmark }, yes: true });
 
-      expect(requests).toEqual([{ bookmark }]);
+      expect(requests).toEqual([{ bookmark, database: 'DB' }]);
       expect(mockLog.message).toHaveBeenCalledWith(
         `To undo this restore, run \`void db restore --project=app --bookmark=${previous}\`.`,
         expect.anything(),
@@ -1057,7 +1057,7 @@ describe('void db restore', () => {
 
       await runDbCommand(root, { action: 'restore', target: { bookmark }, yes: true, ...args });
 
-      expect(requests).toEqual([{ bookmark }]);
+      expect(requests).toEqual([{ bookmark, database: 'DB' }]);
       expect(mockLog.message).toHaveBeenCalledWith(
         `To undo this restore, run \`void db restore --project=staging --bookmark=${previous}\`.`,
         expect.anything(),
@@ -1090,10 +1090,10 @@ describe('void db restore', () => {
       );
     });
 
-    it('names the database before it asks, and the one it restored', async () => {
+    it('names the database before it asks and afterwards, and restores no other one', async () => {
       const root = await linkedProject();
       const requests = stubRestorePlatform({ databaseRestore: true }, () =>
-        Response.json({ ok: true, previousBookmark: previous, applied: [], database: 'ANALYTICS' }),
+        Response.json({ ok: true, previousBookmark: previous, applied: [], database: 'DB' }),
       );
       mockConfirm.mockResolvedValue(true);
       const stdinTty = process.stdin.isTTY;
@@ -1108,9 +1108,9 @@ describe('void db restore', () => {
         message: `This restores D1 database DB of project app to bookmark ${bookmark} and discards every write made after it. Continue?`,
         initialValue: false,
       });
-      expect(requests).toEqual([{ bookmark }]);
+      expect(requests).toEqual([{ bookmark, database: 'DB' }]);
       expect(output.printSuccess).toHaveBeenCalledWith(
-        `Restored D1 database ANALYTICS of project app to bookmark ${bookmark}.`,
+        `Restored D1 database DB of project app to bookmark ${bookmark}.`,
       );
     });
 
@@ -1126,6 +1126,9 @@ describe('void db restore', () => {
       await runDbCommand(root, { action: 'restore', target: { bookmark }, yes: true });
 
       expect(requests).toEqual([{ bookmark }]);
+      expect(output.printSuccess).toHaveBeenCalledWith(
+        `Restored D1 database DB of project app to bookmark ${bookmark}.`,
+      );
     });
 
     it('names the upgrade before it asks or changes anything on an older platform', async () => {
