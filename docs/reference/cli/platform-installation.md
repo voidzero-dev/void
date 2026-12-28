@@ -86,6 +86,8 @@ void platform enable [id] [--runtime <path>] [--plan] [--yes]
 void platform uninstall [id] [--plan] [--purge-data | --purge-resources] [--yes]
 ```
 
+If apps on the platform use Sandboxes, see [Rolling back a platform with Sandboxes](/guide/platform/installation/maintenance#sandboxes) before you run `rollback`.
+
 `discover --installation` limits recovery and endpoint verification to one installation in a shared Cloudflare account.
 
 Use `upgrade --control-plane-domain <hostname>` to move an installed API from workers.dev to its [first custom hostname](/guide/platform/installation/domains#other-domain-options).

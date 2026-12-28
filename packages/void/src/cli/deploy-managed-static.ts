@@ -3,7 +3,7 @@ import type { NotFoundHandling, RoutingConfig } from '../config.ts';
 import { collectPages } from '../isr-config.ts';
 import type { PageScanResult } from '../pages/types.ts';
 import { buildEnv } from '../shared/untrusted-env.ts';
-import type { PlatformClient } from './client.ts';
+import type { PlatformClient, ProjectSubdomains } from './client.ts';
 import { buildOrExit, runDeployBuild } from './deploy-build.ts';
 import {
   mergeAndLintRoutingRules,
@@ -88,8 +88,8 @@ export async function runStaticDeploy(
   progress: DeployProgress = DeployProgress.forProject(client.apiUrl, config.projectId, {
     build: Boolean(preset.buildCommand) && !skipBuild,
   }),
-  /** `*.<project>.<domain>`, when `routing.subdomains` is on. */
-  subdomains?: string,
+  /** Set when `routing.subdomains` is on. */
+  subdomains?: ProjectSubdomains,
 ): Promise<void> {
   const typeLabel = preset.appType === 'spa' ? 'Static SPA' : 'Static Site';
   cliLog?.info('deploy_mode', { mode: 'static', appType: preset.appType });
@@ -190,6 +190,7 @@ export async function runStaticDeploy(
   printDeploySummary(
     {
       subdomains,
+      certificateWarning: result.certificateWarning,
       typeLabel,
       assets: result.assets,
       unchangedAssets: skipped,

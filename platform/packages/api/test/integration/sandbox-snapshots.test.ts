@@ -247,7 +247,20 @@ describe('Sandbox snapshot store', () => {
     expect(await reserveSandboxSnapshot(env.db, identity, IMAGE, 1)).toMatchObject({ ok: true });
   });
 
-  it("restores only the project's own snapshot of the same image and renews it", async () => {
+  it('reads a legacy idle copy’s seed image without renewing its expiry', async () => {
+    const identity = await owner('snapshot-seed');
+    await take(identity, 'seed');
+    await env.db.update(sandboxSnapshots).set({ expires_at: sql`now() + interval '1 day'` });
+    const expiry = async () => (await env.db.select().from(sandboxSnapshots))[0].expires_at;
+    const before = await expiry();
+    expect(await authorizeSandboxSnapshot(env.db, identity, 'seed', undefined, 'inspect')).toEqual({
+      ok: true,
+      image: IMAGE,
+    });
+    expect(await expiry()).toEqual(before);
+  });
+
+  it("restores only the project's own unexpired snapshot, says its image and renews it", async () => {
     const identity = await owner('snap-a');
     const other = await owner('snap-b');
     await take(identity, 'snap-1');
@@ -256,19 +269,29 @@ describe('Sandbox snapshot store', () => {
       .set({ expires_at: sql`now() + interval '1 day'` })
       .where(eq(sandboxSnapshots.snapshot_id, 'snap-1'));
 
-    expect(await authorizeSandboxSnapshot(env.db, other, 'snap-1', IMAGE)).toEqual({
+    expect(await authorizeSandboxSnapshot(env.db, other, 'snap-1')).toEqual({
       ok: false,
       reason: 'snapshot_unavailable',
     });
-    expect(await authorizeSandboxSnapshot(env.db, identity, 'snap-1', `${IMAGE}-other`)).toEqual({
-      ok: false,
-      reason: 'snapshot_unavailable',
+    // A controller from 1.21 names its own image, and would start another one the wrong way.
+    expect(
+      await authorizeSandboxSnapshot(env.db, identity, 'snap-1', 'cloudflare/debian-trixie'),
+    ).toEqual({ ok: false, reason: 'snapshot_unavailable' });
+    expect((await authorizeSandboxSnapshot(env.db, identity, 'snap-1', IMAGE)).ok).toBe(true);
+    expect(await authorizeSandboxSnapshot(env.db, identity, 'snap-1')).toEqual({
+      ok: true,
+      image: IMAGE,
     });
-    expect(await authorizeSandboxSnapshot(env.db, identity, 'snap-1', IMAGE)).toEqual({ ok: true });
     const [row] = await env.db
       .select({ days: sql<number>`extract(day from ${sandboxSnapshots.expires_at} - now())::int` })
       .from(sandboxSnapshots);
     expect(row.days).toBeGreaterThanOrEqual(29);
+
+    await env.db.update(sandboxSnapshots).set({ expires_at: sql`now() - interval '1 minute'` });
+    expect(await authorizeSandboxSnapshot(env.db, identity, 'snap-1')).toEqual({
+      ok: false,
+      reason: 'snapshot_unavailable',
+    });
   });
 
   it("deletes only the project's own snapshot and retries one Cloudflare can't delete yet", async () => {
@@ -288,7 +311,7 @@ describe('Sandbox snapshot store', () => {
     const [pending] = await env.db.select().from(sandboxSnapshots);
     expect(pending.state).toBe('deleting');
     // A deleting snapshot can't be restored.
-    expect((await authorizeSandboxSnapshot(env.db, identity, 'snap-1', IMAGE)).ok).toBe(false);
+    expect((await authorizeSandboxSnapshot(env.db, identity, 'snap-1')).ok).toBe(false);
 
     busy = false;
     await sweepSandboxSnapshots(env.db, env);

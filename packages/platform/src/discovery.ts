@@ -2,6 +2,8 @@ import { parsePlatformApplication } from './application.ts';
 import type { PlatformApplication } from './application.ts';
 import { parsePlatformLoginDescriptor, parsePlatformLoginId } from './authentication.ts';
 import type { PlatformLoginDescriptor } from './authentication.ts';
+import { PLATFORM_CAPABILITY_NAMES } from './features.ts';
+import type { PlatformCapabilityName } from './features.ts';
 import { parseUsageProtocolVersion } from './installation.ts';
 import {
   normalizeApplicationDomain,
@@ -26,6 +28,11 @@ export type PlatformDiscoveryDocument = Readonly<{
   authenticationProviders: ReadonlyArray<string>;
   authentication?: PlatformAuthenticationDiscovery;
   capabilities: PlatformCapabilities;
+  /**
+   * Set when a document is read: the capabilities it left out, because the platform is older than
+   * them. `capabilities` has them as off.
+   */
+  unreportedCapabilities?: ReadonlyArray<PlatformCapabilityName>;
   displayName: string;
   dashboardUrl?: string;
   /**
@@ -74,6 +81,7 @@ type PlatformDiscoveryInput = Omit<
   | 'assetSegments'
   | 'directWorkerUpload'
   | 'schemaVersion'
+  | 'unreportedCapabilities'
   | 'usageProtocolVersion'
   | 'workerModuleStore'
 > & {
@@ -188,6 +196,9 @@ export function parsePlatformDiscoveryDocument(value: unknown): PlatformDiscover
   }
   assertRecord(capabilities, 'capabilities');
   const parsedCapabilities = readPlatformCapabilities(capabilities, 'capabilities');
+  const unreportedCapabilities = PLATFORM_CAPABILITY_NAMES.filter(
+    (name) => capabilities[name] === undefined,
+  );
   const providers = document.authenticationProviders;
   if (
     !Array.isArray(providers) ||
@@ -249,6 +260,7 @@ export function parsePlatformDiscoveryDocument(value: unknown): PlatformDiscover
   // Report only what the platform said: an older platform omits the fields.
   return {
     ...parsed,
+    ...(unreportedCapabilities.length > 0 && { unreportedCapabilities }),
     ...(directWorkerUpload !== undefined && { directWorkerUpload }),
     ...(workerModuleStore !== undefined && { workerModuleStore }),
     ...(assetSegments !== undefined && { assetSegments }),

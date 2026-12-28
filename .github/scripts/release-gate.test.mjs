@@ -38,7 +38,8 @@ function fixture(published = false) {
     'live-e2e',
     'build and typecheck (windows-latest)',
     'build and typecheck (ubuntu-latest)',
-    ...['unit', '1/2', '2/2'].map((s) => 'test (ubuntu-latest, ' + s + ')'),
+    'test (ubuntu-latest, unit)',
+    ...Array.from({ length: 6 }, (_, i) => 'test (ubuntu-latest, ' + (i + 1) + '/6)'),
     ...[1, 2, 3].map((i) => 'test (windows-latest, unit ' + i + '/3)'),
     ...Array.from({ length: 14 }, (_, i) => 'test (windows-latest, ' + (i + 1) + '/14)'),
   ]);
