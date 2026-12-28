@@ -231,7 +231,8 @@ export function createNodeAssets(
   return {
     async finish(request, app) {
       const file = findSent(request, app);
-      if (!file) {
+      // Middleware compressed it, so its bytes aren't the file's. Only its reader closes the file.
+      if (!file || app.headers.has('Content-Encoding')) {
         return app;
       }
       const { path, start, end, variants } = file;

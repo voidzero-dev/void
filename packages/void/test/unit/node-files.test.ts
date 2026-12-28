@@ -1,10 +1,14 @@
-import { mkdir, mkdtemp, open, rm, writeFile } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { mkdir, mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { gunzipSync } from 'node:zlib';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vite-plus/test';
+import { compress } from 'hono/compress';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vite-plus/test';
 import { defineHandler } from '../../src/runtime/handler/index.ts';
 import { createAppFiles, createFileServer } from '../../src/runtime/routing/files.ts';
 import type { AppFileList } from '../../src/runtime/routing/files.ts';
@@ -188,6 +192,53 @@ describe('createNodeAssets', () => {
     expect(head.headers.get('Content-Length')).toBe(String('compressed'.length));
     expect(await head.text()).toBe('');
     await body.text();
+  });
+
+  describe.each(['node', 'bun'])("a file that the app's middleware compressed (%s)", (runtime) => {
+    it.each(['/note.txt', '/assets/big-1.js'])('stays compressed and closed: %s', async (path) => {
+      if (runtime === 'bun') {
+        // Bun sends a file that it reads itself.
+        vi.stubGlobal('Bun', { file: (name: string) => new Blob([readFileSync(name)]) });
+        onTestFinished(() => {
+          vi.unstubAllGlobals();
+        });
+      }
+      const file = join(directory, 'client', path);
+      // More than the streams of `compress()` hold, so its reader waits with the file open.
+      await writeFile(file, randomBytes(300_000).toString('base64'));
+      onTestFinished(() => rm(file));
+      await writeFile(join(directory, 'br', 'assets/big-1.js'), 'the copy of the build');
+      const files = {
+        ...list,
+        files: { ...list.files, '/note.txt': 0, '/assets/big-1.js': 1 },
+      };
+      const assets = createNodeAssets(
+        url,
+        files,
+        new Map([['br', pathToFileURL(`${join(directory, 'br')}/`)]]),
+      );
+      const app = new Hono();
+      const routing = createRoutingRuntime(app, { nodeTarget: true });
+      app.use(routing.contextMiddleware);
+      app.use(compress());
+      app.use(createAppFiles(files).handler(routing));
+      vi.mocked(open).mockClear();
+
+      const asked = request(path, { headers: { 'Accept-Encoding': 'gzip, br' } });
+      const response = await assets.finish(asked, await app.fetch(asked, { ASSETS: assets }));
+
+      expect(response.headers.get('Content-Encoding')).toBe('gzip');
+      expect(response.headers.get('Cache-Control')).toBe(
+        path === '/note.txt'
+          ? 'public, max-age=0, must-revalidate'
+          : 'public, max-age=31536000, immutable',
+      );
+      expect(gunzipSync(await response.arrayBuffer()).equals(await readFile(file))).toBe(true);
+      const opened = await Promise.all(
+        vi.mocked(open).mock.results.map(({ value }) => value as ReturnType<typeof open>),
+      );
+      expect(opened.map(({ fd }) => fd)).toEqual([-1]);
+    });
   });
 
   it('adds files that a script put in the output after the build', async () => {

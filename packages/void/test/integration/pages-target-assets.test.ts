@@ -1,5 +1,10 @@
+import { once } from 'node:events';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { get as httpGet } from 'node:http';
+import type { IncomingMessage } from 'node:http';
 import { join } from 'node:path';
+import { buffer } from 'node:stream/consumers';
+import { gunzipSync } from 'node:zlib';
 import spawn from 'cross-spawn';
 import { chromium } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
@@ -79,6 +84,16 @@ export default function Home() {
       await writeFile(join(root, 'pages/layout.css'), 'nav { outline-offset: 13px; }');
       await mkdir(join(root, 'public'));
       await writeFile(join(root, 'public/health.txt'), 'public asset');
+      await writeFile(join(root, 'public/long.txt'), 'public asset '.repeat(500));
+      await mkdir(join(root, 'middleware'), { recursive: true });
+      await writeFile(
+        join(root, 'middleware/01.compress.ts'),
+        `import { defineMiddleware } from 'void';
+import { compress } from 'hono/compress';
+const run = compress();
+export default defineMiddleware((c, next) => (c.req.header('x-compress') ? run(c, next) : next()));
+`,
+      );
       await execFileAsync('vp', ['build'], { cwd: root, stdio: 'pipe' });
       const server = await startServer((port) => {
         child = spawnTestServer(command, [...args, 'dist/ssr/index.js'], {
@@ -147,6 +162,22 @@ export default function Home() {
       expect((await fetch(`${base}/assets/..%2f..%2fssr/app.js`)).status).toBe(404);
       expect((await fetch(`${base}/assets/missing.js`, { method: 'POST' })).status).toBe(404);
       expect((await fetch(`${base}/api/hello`)).status).toBe(200);
+    });
+
+    it("sends files that the app's middleware compressed", async () => {
+      const manifest = JSON.parse(
+        await readFile(join(root, 'dist/client/.vite/manifest.json'), 'utf8'),
+      ) as Record<string, { file: string }>;
+      for (const path of ['/long.txt', `/${manifest['pages/index.tsx'].file}`]) {
+        const headers = { 'accept-encoding': 'gzip', 'x-compress': '1' };
+        // `fetch()` would decode the body.
+        const [response] = (await once(httpGet(base + path, { headers }), 'response')) as [
+          IncomingMessage,
+        ];
+        const body = await buffer(response);
+        const sent = response.headers['content-encoding'] === 'gzip' ? gunzipSync(body) : body;
+        expect(sent.equals(await readFile(join(root, 'dist/client', path))), path).toBe(true);
+      }
     });
 
     it('resolves assets from the emitted module when the working directory changes', async () => {
