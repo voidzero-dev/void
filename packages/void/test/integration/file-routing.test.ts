@@ -413,7 +413,9 @@ describe.each(['cloudflare', 'node'] as const)('files that the app changes on %s
     expect([read.status, await read.text()]).toEqual([other.status, await other.text()]);
     expect(read.headers.get('X-Length')).toBe(read.headers.get('X-Again'));
     expect(read.headers.get('ETag')).not.toBeNull();
-    for (const name of ['Cache-Control', 'Content-Range', 'Content-Type']) {
+    // Cloudflare sends a part without it when no middleware runs.
+    expect(read.headers.get('Cache-Control')).toBe(REVALIDATE);
+    for (const name of ['Content-Range', 'Content-Type']) {
       expect(read.headers.get(name), name).toBe(other.headers.get(name));
     }
   });
