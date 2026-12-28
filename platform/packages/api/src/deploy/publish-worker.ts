@@ -19,7 +19,7 @@ import {
   updateDeploymentStatus,
   beginDeploymentCutover,
   getDomainsByProjectId,
-  getProjectOwnDomain,
+  getProjectDomain,
   markDeploymentRetained,
   getRetainedDeploymentsExcluding,
   getProjectResources,
@@ -525,7 +525,7 @@ export async function publishWorkerDeployment(input: {
       projectId,
       userId: project.user_id,
       manifest,
-      ownDomain: await getProjectOwnDomain(txDb, projectId),
+      projectDomain: await getProjectDomain(txDb, projectId),
       deploymentId: deployment.id,
       dispatchLimits,
       suspended:

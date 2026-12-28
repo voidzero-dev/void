@@ -1,7 +1,7 @@
 import { CloudflareApiError, hasActiveCertificateForHostname } from '@void/deploy-cloudflare/api';
 import { platformProjectSubdomains, readPlatformApplication } from '@void/platform';
 import { platformCloudflareApi } from './cloudflare-client.ts';
-import { getDeployment, getDomainsByProjectId, getProjectOwnDomain } from './db.ts';
+import { getDeployment, getDomainsByProjectId, getProjectDomain } from './db.ts';
 import type { Db } from './db.ts';
 import type { ApiEnv } from './env.ts';
 import type { DeployManifest, Project } from './types.ts';
@@ -36,7 +36,7 @@ export async function subdomainsDomainLimitMessage(
   const domains = await getDomainsByProjectId(db, project.id);
   const limit = projectCustomDomainLimit({
     protectedSubdomains: true,
-    ownDomain: domains.some((domain) => domain.zone_id),
+    projectDomain: domains.some((domain) => domain.zone_setup),
   });
   const count = domains.length;
   return count > limit
@@ -54,7 +54,7 @@ export async function projectDomainChangedMessage(
   project: Pick<Project, 'id' | 'slug'>,
   inspectedDomain: string | null,
 ): Promise<string | null> {
-  const current = (await getProjectOwnDomain(db, project.id))?.hostname ?? null;
+  const current = (await getProjectDomain(db, project.id))?.hostname ?? null;
   return current === inspectedDomain
     ? null
     : `The domain of ${project.slug} was assigned or removed while this was starting. Try again.`;
@@ -72,7 +72,7 @@ export async function inspectProjectSubdomains(
   db: Db,
   project: Project,
 ): Promise<
-  | { hostname: string; ownDomain: string | null; certificateWarning?: string }
+  | { hostname: string; projectDomain: string | null; certificateWarning?: string }
   | { refusal: SubdomainRefusal }
 > {
   const refuse = (
@@ -83,15 +83,17 @@ export async function inspectProjectSubdomains(
   if (project.preview_client_id) {
     return refuse(
       'subdomains_unavailable',
-      "routing.subdomains doesn't work in a private preview. Publish the app to a project of its own.",
+      "routing.subdomains doesn't work in a private preview. Publish the app to a regular project first.",
     );
   }
   const application = readPlatformApplication(env);
-  const platformNames = platformProjectSubdomains(project, application);
-  const ownDomain = await getProjectOwnDomain(db, project.id);
-  // Until its own domain has answered, names that were open before stay where they are.
+  const platformSubdomains = platformProjectSubdomains(project, application);
+  const projectDomain = await getProjectDomain(db, project.id);
+  // Until the project domain passed the HTTPS check, subdomains that were served before stay there.
   const hostname =
-    ownDomain && ownDomain.oldNames !== 'answer' ? `*.${ownDomain.hostname}` : platformNames;
+    projectDomain && !projectDomain.oldSubdomainsServed
+      ? `*.${projectDomain.hostname}`
+      : platformSubdomains;
   if (!hostname) {
     return refuse(
       'subdomains_unavailable',
@@ -111,23 +113,23 @@ export async function inspectProjectSubdomains(
   if (domainLimitMessage) {
     return refuse('subdomains_unavailable', domainLimitMessage);
   }
-  // With a domain of its own, Access still lists the names below the platform address.
-  const platformHostname = platformNames && platformHostnameUnder(env, platformNames);
+  // With a project domain, the Access application still has the subdomains of the platform domain.
+  const platformHostname = platformSubdomains && platformHostnameUnder(env, platformSubdomains);
   if (platformHostname) {
     return refuse(
       'subdomains_unavailable',
-      `${platformNames} covers ${platformHostname}, an address of this Void platform. Use a project with another name.`,
+      `${platformSubdomains} covers ${platformHostname}, an address of this Void platform. Use a project with another name.`,
     );
   }
-  // An administrator gave the project this domain, and Cloudflare's own certificate covers it.
-  if (ownDomain) {
-    return { hostname, ownDomain: ownDomain.hostname };
+  // Cloudflare's Universal SSL certificate covers a project domain and its subdomains.
+  if (projectDomain) {
+    return { hostname, projectDomain: projectDomain.hostname };
   }
   const live = project.active_deployment_id
     ? await getDeployment(db, project.active_deployment_id)
     : null;
   if (live?.manifest && (JSON.parse(live.manifest) as DeployManifest).subdomains) {
-    return { hostname, ownDomain: null };
+    return { hostname, projectDomain: null };
   }
   try {
     if (
@@ -137,7 +139,7 @@ export async function inspectProjectSubdomains(
         hostname,
       )
     ) {
-      return { hostname, ownDomain: null };
+      return { hostname, projectDomain: null };
     }
   } catch (error) {
     console.error('[subdomains] certificate check failed', { projectId: project.id, error });
@@ -149,7 +151,7 @@ export async function inspectProjectSubdomains(
     return error instanceof CloudflareApiError && (error.status === 401 || error.status === 403)
       ? {
           hostname,
-          ownDomain: null,
+          projectDomain: null,
           certificateWarning: `Cloudflare didn't let this Void platform check certificates. The project's names open only if a certificate covers ${hostname}. A platform administrator can check that the runtime token is valid and has SSL and Certificates: Read for ${zone}, not only for the account: ${DOMAINS_GUIDE}#project-subdomains.`,
         }
       : refuse(

@@ -70,8 +70,8 @@ export function decodeBase64ToBytes(raw: string): Uint8Array {
 }
 
 /**
- * Public URLs for a project: active custom domains first, then the platform hostname. Its own domain
- * counts once it has answered.
+ * Public URLs for a project: active custom domains first, then the platform hostname. A project
+ * domain counts once it passed the HTTPS check.
  */
 export function projectPublicUrls(
   env: ApiEnv['Bindings'],

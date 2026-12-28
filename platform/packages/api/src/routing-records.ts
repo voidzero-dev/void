@@ -20,13 +20,13 @@ export function previewRouteKey(slug: string): string {
   return `preview:${slug}`;
 }
 
-/** A domain that belongs to one project, with every name one level below it. */
-export type OwnDomainRoute = Readonly<{
+/** A domain that is assigned to one project, with every subdomain one level below it. */
+export type ProjectDomainRoute = Readonly<{
   hostname: string;
-  /** The deployment has `routing.subdomains`, so the names answer. */
-  names: boolean;
-  /** The domain has answered, so `<name>.<slug>.<domain>` forwards to it. */
-  forwards: boolean;
+  /** The deployment has `routing.subdomains`, so the subdomains are served. */
+  subdomains: boolean;
+  /** `<label>.<slug>.<platform domain>` is redirected to `<label>.<hostname>`. */
+  redirectsOldSubdomains: boolean;
 }>;
 
 export type RoutingEntry = Readonly<{
@@ -54,10 +54,10 @@ export type RoutingEntry = Readonly<{
   /** Dispatch also serves this route, with its protection, on every `<name>.<slug>.<domain>`. */
   subdomains?: boolean;
   /**
-   * The project has a domain of its own, and its names answer there. An entry that forwards never
-   * has `subdomains`, so an older dispatch that doesn't know this field answers 404 on both.
+   * The domain that is assigned to the project. A route that redirects its old subdomains never has
+   * `subdomains`, so an older dispatch that doesn't know this field returns 404 for them.
    */
-  ownDomain?: OwnDomainRoute;
+  projectDomain?: ProjectDomainRoute;
   fallbackRules?: ReadonlyArray<RedirectRule>;
   // Per-pathname allowlist of query params that are part of the ISR variant
   // key on a rewrite. Default (no entry / no allowlist) drops every param,
@@ -174,12 +174,12 @@ function isZeroTrust(value: unknown): boolean {
   );
 }
 
-function isOwnDomainRoute(value: unknown): boolean {
+function isProjectDomainRoute(value: unknown): boolean {
   return (
     isRecord(value) &&
     typeof value.hostname === 'string' &&
-    typeof value.names === 'boolean' &&
-    typeof value.forwards === 'boolean'
+    typeof value.subdomains === 'boolean' &&
+    typeof value.redirectsOldSubdomains === 'boolean'
   );
 }
 
@@ -196,7 +196,7 @@ function isRoutingEntry(value: Record<string, unknown>): value is RoutingEntry {
     queryAllowlist,
     assetConfig,
     zeroTrust,
-    ownDomain,
+    projectDomain,
     appCallers,
     appCallRoutes,
     appCallSocketRoutes,
@@ -235,7 +235,7 @@ function isRoutingEntry(value: Record<string, unknown>): value is RoutingEntry {
       (isRecord(queryAllowlist) && Object.values(queryAllowlist).every(isStringArray))) &&
     (assetConfig === undefined || isAssetConfig(assetConfig)) &&
     (zeroTrust === undefined || isZeroTrust(zeroTrust)) &&
-    (ownDomain === undefined || isOwnDomainRoute(ownDomain)) &&
+    (projectDomain === undefined || isProjectDomainRoute(projectDomain)) &&
     (appCallers === undefined ||
       (isRecord(appCallers) &&
         Object.values(appCallers).every((app) => typeof app === 'string'))) &&

@@ -868,7 +868,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       return deployRejected(context, status, code, message);
     }
     certificateWarning = inspected.certificateWarning;
-    inspectedDomain = inspected.ownDomain;
+    inspectedDomain = inspected.projectDomain;
   }
   if (workerInput && uploadPrefix !== null && !storeInput) {
     const uploadProblem = await uploadedWorkerInputProblem(

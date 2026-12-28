@@ -27,7 +27,7 @@ const route = (project: string, extra: object = {}) => ({
 const OWN = 'example-previews.dev';
 const owned = route('owned', {
   subdomains: undefined,
-  ownDomain: { hostname: OWN, names: true, forwards: true },
+  projectDomain: { hostname: OWN, subdomains: true, redirectsOldSubdomains: true },
   zeroTrust: {
     teamDomain,
     audiences: [
@@ -203,7 +203,7 @@ describe('the names of a protected project', () => {
   });
 });
 
-describe('a protected project with its own domain', () => {
+describe('a protected project with a project domain', () => {
   it('checks the sign-in on the domain and on its names', async () => {
     const { received, visit } = createInstallation();
     const token = { 'Cf-Access-Jwt-Assertion': await sign('owned-audience') };
@@ -218,7 +218,7 @@ describe('a protected project with its own domain', () => {
     ]);
   });
 
-  it('forwards an old name only after the sign-in there', async () => {
+  it('redirects an old subdomain only after the sign-in there', async () => {
     const { received, visit } = createInstallation();
     const signedOut = await visit('x7k2.owned.void.app');
     expect(signedOut.status).toBe(403);

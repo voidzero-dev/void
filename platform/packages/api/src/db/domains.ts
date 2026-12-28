@@ -1,6 +1,6 @@
 import { and, asc, eq, lt, gte, inArray, isNotNull, or, sql } from 'drizzle-orm';
 import { generateId } from '../id.ts';
-import type { DomainVerificationData, ProjectDomainSetup } from '../schema.ts';
+import type { DomainVerificationData } from '../schema.ts';
 import { domains } from '../schema.ts';
 import type { Domain } from '../types.ts';
 import type { Db, DbOrTx } from './client.ts';
@@ -29,23 +29,22 @@ export async function createDomain(
 }
 
 /**
- * Give a zone of the platform's own account to a project. It needs no verification, so it is active
- * from the start.
+ * Assign a zone of the platform's Cloudflare account to a project. It needs no verification, so it is
+ * active from the start.
  */
-export async function createOwnDomain(
+export async function createProjectDomain(
   db: Db,
   projectId: string,
   hostname: string,
   zoneId: string,
-  oldNames: ProjectDomainSetup['oldNames'],
+  oldSubdomainsServed: boolean,
 ): Promise<void> {
   await db.insert(domains).values({
     id: generateId('dom'),
     project_id: projectId,
     hostname,
     cf_hostname_id: zoneId,
-    zone_id: zoneId,
-    zone_setup: { step: 'access', error: null, oldNames, answeredAt: null },
+    zone_setup: { step: 'access', error: null, activatedAt: null, oldSubdomainsServed },
     status: 'active',
   });
 }
@@ -99,7 +98,7 @@ export async function getDomainByHostnameOrCfHostnameId(
 }
 
 /** A domain in the API of a project, where every member can read it. */
-export type ShownDomain = Omit<Domain, 'cf_hostname_id' | 'zone_id' | 'zone_setup'> & {
+export type ShownDomain = Omit<Domain, 'cf_hostname_id' | 'zone_setup'> & {
   /** The ID of the custom hostname. */
   readonly cf_hostname_id?: string;
   /** An administrator assigned the domain, so the project can't change it. */
@@ -107,52 +106,64 @@ export type ShownDomain = Omit<Domain, 'cf_hostname_id' | 'zone_id' | 'zone_setu
 };
 
 /**
- * The row of a project's own domain is active from the start, because its route is. Until it has
- * answered over HTTPS, it is still pending for everyone else. Its zone ID and the last error of its
- * setup, which can contain DNS records, are for administrators.
+ * The row of a project domain is active from the start, because its route is. This returns it as
+ * pending until the domain passed the HTTPS check. Only administrators get the zone ID and the last
+ * setup error, which can contain DNS records.
  */
 export function shownDomain(domain: Domain): ShownDomain {
-  const { cf_hostname_id, zone_id: _zone, zone_setup, ...shown } = domain;
+  const { cf_hostname_id, zone_setup, ...shown } = domain;
   return zone_setup
-    ? { ...shown, project_domain: true, status: zone_setup.answeredAt ? shown.status : 'pending' }
+    ? { ...shown, project_domain: true, status: zone_setup.activatedAt ? shown.status : 'pending' }
     : { ...shown, cf_hostname_id };
 }
 
-/** What a project's routes need to know about its own domain. */
-export type ProjectOwnDomain = Readonly<{
+/** The fields of a project domain that the project's routes need. */
+export type AssignedProjectDomain = Readonly<{
   hostname: string;
-  oldNames: ProjectDomainSetup['oldNames'];
+  /** `*.<slug>.<platform domain>` is served as before. */
+  oldSubdomainsServed: boolean;
+  /** `*.<slug>.<platform domain>` is redirected to this domain. */
+  redirectsOldSubdomains: boolean;
 }>;
 
-export function ownDomainOf(rows: ReadonlyArray<Domain>): ProjectOwnDomain | null {
+export function projectDomainOf(rows: ReadonlyArray<Domain>): AssignedProjectDomain | null {
   const row = rows.find((domain) => domain.zone_setup);
-  return row?.zone_setup ? { hostname: row.hostname, oldNames: row.zone_setup.oldNames } : null;
+  return row?.zone_setup
+    ? {
+        hostname: row.hostname,
+        oldSubdomainsServed: row.zone_setup.oldSubdomainsServed,
+        redirectsOldSubdomains: row.zone_setup.activatedAt !== null,
+      }
+    : null;
 }
 
-/** The project's own domain, or null. A project has at most one. */
-export async function getProjectOwnDomain(
+/** The domain that an administrator assigned to the project, or null. A project has at most one. */
+export async function getProjectDomain(
   db: Db,
   projectId: string,
-): Promise<ProjectOwnDomain | null> {
-  return ownDomainOf(
+): Promise<AssignedProjectDomain | null> {
+  return projectDomainOf(
     await db
       .select()
       .from(domains)
-      .where(and(eq(domains.project_id, projectId), isNotNull(domains.zone_id)))
+      .where(and(eq(domains.project_id, projectId), isNotNull(domains.zone_setup)))
       .limit(1),
   );
 }
 
 /**
- * The live deployment doesn't have `routing.subdomains` any more, so nothing answers below the
- * platform address. A later deployment with the setting must not open those names again unchecked.
+ * The live deployment no longer has `routing.subdomains`, so `*.<slug>.<platform domain>` is not
+ * served. A later deployment with the setting must not serve it again without a certificate check.
  */
-export async function closeOldNames(db: DbOrTx, projectId: string): Promise<void> {
+export async function stopServingOldSubdomains(db: DbOrTx, projectId: string): Promise<void> {
   await db
     .update(domains)
-    .set({ zone_setup: sql`jsonb_set(${domains.zone_setup}, '{oldNames}', '"closed"')` })
+    .set({ zone_setup: sql`jsonb_set(${domains.zone_setup}, '{oldSubdomainsServed}', 'false')` })
     .where(
-      and(eq(domains.project_id, projectId), sql`${domains.zone_setup}->>'oldNames' = 'answer'`),
+      and(
+        eq(domains.project_id, projectId),
+        sql`${domains.zone_setup}->>'oldSubdomainsServed' = 'true'`,
+      ),
     );
 }
 

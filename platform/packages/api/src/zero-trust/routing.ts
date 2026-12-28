@@ -1,11 +1,11 @@
 import { canonicalJson } from '@void/deploy-core';
 import type { ProjectZeroTrustRouting } from '@void/edge';
 import { and, eq, gt } from 'drizzle-orm';
-import type { Db, DbOrTx, ProjectOwnDomain } from '../db.ts';
+import type { Db, DbOrTx, AssignedProjectDomain } from '../db.ts';
 import {
   getDomainsByProjectId,
   getProject,
-  getProjectOwnDomain,
+  getProjectDomain,
   getRoutedDeployment,
   getUser,
   routedDeploymentManifest,
@@ -13,8 +13,8 @@ import {
 import type { ApiEnv } from '../env.ts';
 import { resolvePlanLimits } from '../plans.ts';
 import { computeDispatchLimits } from '../routing-limits.ts';
-import type { OwnDomainRoute } from '../routing-records.ts';
-import { domainRouteKey, namesRouteFields, projectRouteKey } from '../routing.ts';
+import type { ProjectDomainRoute } from '../routing-records.ts';
+import { domainRouteKey, subdomainRouteFields, projectRouteKey } from '../routing.ts';
 import { domains } from '../schema.ts';
 import { routingSuspensionReason } from '../suspension.ts';
 import type { DeployManifest, Project, ProjectZeroTrust } from '../types.ts';
@@ -237,9 +237,9 @@ export function withProjectZeroTrustRouting(
 /**
  * Rewrite the fields of a live route that can change after deployment: the
  * owner, plan limits (Worker routes only), suspension, protection and the
- * project's own domain. The deployment payload itself is immutable and left as
- * published: whether its names answer comes from the route, so a project that
- * lost its own domain never answers below its platform address by itself.
+ * project domain. The deployment payload itself is immutable and left as
+ * published: whether subdomains are served comes from the route, so a project that
+ * lost its domain doesn't serve them on the platform domain again without a deploy.
  */
 export function rewriteProjectRouteMetadata(
   entry: Record<string, unknown>,
@@ -249,14 +249,14 @@ export function rewriteProjectRouteMetadata(
     limits: ReturnType<typeof computeDispatchLimits>;
     suspended: string | null;
     zeroTrust: ProjectZeroTrustRouting | null;
-    ownDomain: ProjectOwnDomain | null;
-    /** The routed deployment has `routing.subdomains`. Without it, the route's own answer stands. */
-    names?: boolean;
+    projectDomain: AssignedProjectDomain | null;
+    /** The routed deployment has `routing.subdomains`. Without it, the published route decides. */
+    deploymentSubdomains?: boolean;
     /**
      * For a project that just lost its domain: whether its subdomains on the platform domain are
      * served. The published route can't tell when the write that started the redirect was undone.
      */
-    subdomains?: boolean;
+    oldSubdomainsServed?: boolean;
   }>,
 ): string {
   assertRouteBelongsToProject(entry, metadata.projectId);
@@ -273,14 +273,14 @@ export function rewriteProjectRouteMetadata(
   } else {
     delete entry.suspended;
   }
-  const open = entry.subdomains === true;
-  const published = entry.ownDomain as OwnDomainRoute | undefined;
+  const served = entry.subdomains === true;
+  const published = entry.projectDomain as ProjectDomainRoute | undefined;
   delete entry.subdomains;
-  delete entry.ownDomain;
-  if (metadata.ownDomain) {
-    const names = metadata.names ?? (open || published?.names === true);
-    Object.assign(entry, namesRouteFields(names, metadata.ownDomain));
-  } else if ((metadata.subdomains ?? open) && metadata.names !== false) {
+  delete entry.projectDomain;
+  if (metadata.projectDomain) {
+    const subdomains = metadata.deploymentSubdomains ?? (served || published?.subdomains === true);
+    Object.assign(entry, subdomainRouteFields(subdomains, metadata.projectDomain));
+  } else if ((metadata.oldSubdomainsServed ?? served) && metadata.deploymentSubdomains !== false) {
     entry.subdomains = true;
   }
   if (metadata.zeroTrust) {
@@ -351,7 +351,7 @@ export async function publishProjectRoutesLocked(
   options: Readonly<{
     budget: { remaining: number };
     cursor: string | null;
-    subdomains?: boolean;
+    oldSubdomainsServed?: boolean;
     /** Gets every route in place of Workers KV. */
     write?: (published: string, current: string | null) => void;
   }>,
@@ -360,10 +360,10 @@ export async function publishProjectRoutesLocked(
   // Cutover publishes before committing the project pointer. Read its target
   // once under the project lock so metadata changes can accompany that route,
   // but cannot republish a stale previous deployment from KV.
-  const [routeDeployment, owner, ownDomain] = await Promise.all([
+  const [routeDeployment, owner, projectDomain] = await Promise.all([
     getRoutedDeployment(db, project),
     getUser(db, project.user_id),
-    getProjectOwnDomain(db, project.id),
+    getProjectDomain(db, project.id),
   ]);
   if (!owner) {
     throw new ZeroTrustUnavailableError('Project owner is unavailable.');
@@ -379,7 +379,7 @@ export async function publishProjectRoutesLocked(
   const suspensionReason = routingSuspensionReason(owner.suspended_reason);
   const domainBudget = Math.max(0, budget.remaining - (cursor === null ? 1 : 0));
   const projectDomains = await db
-    .select({ hostname: domains.hostname, status: domains.status, zone_id: domains.zone_id })
+    .select({ hostname: domains.hostname, status: domains.status, setup: domains.zone_setup })
     .from(domains)
     .where(
       and(
@@ -397,26 +397,28 @@ export async function publishProjectRoutesLocked(
             key: projectRouteKey(project),
             expected: !!expectedDeploymentId,
             pending: false,
-            own: false,
+            isProjectDomain: false,
           },
         ]
       : []),
     ...page.map((domain) => ({
       key: domainRouteKey(domain.hostname),
-      // The project's own domain is active before its first deployment, which writes the route.
-      expected: domain.status === 'active' && (!domain.zone_id || !!expectedDeploymentId),
+      // A project domain is active before the first deployment, which writes the route.
+      expected: domain.status === 'active' && (!domain.setup || !!expectedDeploymentId),
       pending: domain.status === 'pending',
-      own: domain.zone_id !== null,
+      isProjectDomain: domain.setup !== null,
     })),
   ];
   let projectRoute: string | null = null;
-  for (const { key, expected, pending, own } of keys) {
+  for (const { key, expected, pending, isProjectDomain } of keys) {
     budget.remaining -= 1;
     const current = await env.ROUTING.get(key);
     const raw =
       current ??
-      // No activation copies the project's route to its own domain, so this does.
-      (own ? (projectRoute ?? (await env.ROUTING.get(projectRouteKey(project)))) : null);
+      // Nothing else copies the project's route to a project domain.
+      (isProjectDomain
+        ? (projectRoute ?? (await env.ROUTING.get(projectRouteKey(project))))
+        : null);
     if (!raw) {
       // KV can return a cached miss even after a route was published. Keep its
       // cleanup checkpoint retryable instead of permanently skipping live keys.
@@ -459,9 +461,9 @@ export async function publishProjectRoutesLocked(
       limits: dispatchLimits,
       suspended: suspensionReason,
       zeroTrust: protection,
-      ownDomain,
-      names: manifest?.subdomains === true,
-      subdomains: options.subdomains,
+      projectDomain,
+      deploymentSubdomains: manifest?.subdomains === true,
+      oldSubdomainsServed: options.oldSubdomainsServed,
     });
     if (options.write) {
       options.write(published, current);

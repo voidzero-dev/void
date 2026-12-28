@@ -33,7 +33,7 @@ export async function createSubdomainPlatform(
     certificate?: () => Response;
     zeroTrust?: boolean;
     bindings?: object;
-    /** Answers other Cloudflare requests, such as those for the zone of a project's own domain. */
+    /** Answers other Cloudflare requests, such as those for the zone of a project domain. */
     cloudflare?: (
       url: URL,
       init?: RequestInit,

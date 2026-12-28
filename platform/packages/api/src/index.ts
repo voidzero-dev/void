@@ -589,7 +589,7 @@ const app = new Hono<ApiEnv>()
       skipMigrations: true,
       // Dispatch answers `<name>.<project>.<domain>` for a deployment with `routing.subdomains`.
       subdomains: true,
-      // An administrator can give a project a domain of its own.
+      // An administrator can assign a separate domain to a project.
       projectDomains: true,
       d1ReadReplication: true,
       browserRun: true,

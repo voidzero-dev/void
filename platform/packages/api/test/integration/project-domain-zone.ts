@@ -1,4 +1,4 @@
-/** The domain a project gets for itself in these tests. */
+/** The project domain in these tests. */
 export const OWN = 'example-previews.dev';
 export const OWN_NAMES = '*.example-previews.dev';
 export const ZONE = 'a'.repeat(32);
@@ -36,7 +36,7 @@ const nameOf = (entry: DnsRecord | WorkerRoute) =>
 const sameName = (first: DnsRecord | WorkerRoute, second: DnsRecord | WorkerRoute) =>
   nameOf(first) === nameOf(second);
 
-/** The zone of the project's own domain at Cloudflare. `writes` lists every change to it. */
+/** The zone of the project domain at Cloudflare. `writes` lists every change to it. */
 export function cloudflareZone() {
   const zone = {
     /** A domain that was deleted at Cloudflare and added again gets another ID. */

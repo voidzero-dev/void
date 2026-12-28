@@ -33,7 +33,7 @@ import {
   getPendingDeploymentOperation,
   getDomainsByProjectId,
   getProject,
-  getProjectOwnDomain,
+  getProjectDomain,
   getProjectResources,
   getUser,
   routedDeploymentManifest,
@@ -771,8 +771,8 @@ async function cleanupBestEffortResources(
 
   // Custom hostnames from CF. Their routing keys were removed above.
   for (const domain of projectDomains) {
-    // The project's own domain has none. Its DNS records and Workers routes go with the project.
-    if (domain.zone_id) {
+    // A project domain has none. Its DNS records and Workers routes are deleted with the project.
+    if (domain.zone_setup) {
       cleanup.push(projectDomainCleanupJob(domain));
       continue;
     }
@@ -1170,8 +1170,8 @@ export async function reconcileProjectCleanupJobs(
 }
 
 /**
- * Void ordered no certificate for the names below the project's platform address, so it can't delete
- * one. While it exists, a later owner of the project's name could open them.
+ * Void doesn't order the certificate for `*.<slug>.<platform domain>`, so it can't delete it either.
+ * While it exists, the next project with this slug can use these subdomains.
  */
 async function subdomainCertificateReminder(
   context: Context<ApiEnv>,
@@ -1179,14 +1179,15 @@ async function subdomainCertificateReminder(
 ): Promise<ReadonlyArray<string>> {
   const db = context.get('db');
   const project = await getProject(db, projectId);
-  const names = project && platformProjectSubdomains(project, readPlatformApplication(context.env));
+  const subdomains =
+    project && platformProjectSubdomains(project, readPlatformApplication(context.env));
   const used =
-    names &&
+    subdomains &&
     ((await routedDeploymentManifest(db, project))?.subdomains ||
-      (await getProjectOwnDomain(db, project.id)));
+      (await getProjectDomain(db, project.id)));
   return used
     ? [
-        `If Cloudflare has a certificate for ${names}, a platform administrator should delete it. Otherwise a later owner of the name ${project.slug} could open those addresses.`,
+        `If Cloudflare has a certificate for ${subdomains}, a platform administrator should delete it. Otherwise the next project named ${project.slug} can use these subdomains.`,
       ]
     : [];
 }

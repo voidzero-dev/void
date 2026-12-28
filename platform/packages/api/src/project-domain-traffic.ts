@@ -8,15 +8,15 @@ import { projectCleanupJobs } from './schema.ts';
 import type { Domain } from './types.ts';
 import { installationId } from './zero-trust/state.ts';
 
-/** What the runtime token needs on a project's own domain. */
+/** The permissions that the runtime token needs for a project domain. */
 export type ProjectDomainPermission = 'Zone Read' | 'DNS Edit' | 'Workers Routes Write';
 
 export type ProjectDomainZone = Readonly<{ id: string; name: string }>;
 
-/** A record or route that Void creates for a project's own domain. */
+/** A DNS record or Workers route that Void creates for a project domain. */
 export type ProjectDomainTraffic = Readonly<{ kind: 'dns-record' | 'route'; name: string }>;
 
-/** Something in the zone that the domain would hide, or that would answer in its place. */
+/** A record, route or Worker domain in the zone that already serves one of the hostnames. */
 export type ProjectDomainConflict = Readonly<{ type: string; name: string; target: string }>;
 
 type DnsRecord = Readonly<{
@@ -46,7 +46,7 @@ export class ProjectDomainPermissionError extends Error {
     readonly permissions: ReadonlyArray<ProjectDomainPermission>,
   ) {
     super(
-      `The platform's runtime token can't manage ${hostname}. Give it ${permissions.join(' and ')} on that domain, then try again.`,
+      `The platform's runtime token is missing permissions for ${hostname}: ${permissions.join(', ')}. Add them to the token, then try again.`,
     );
     this.name = 'ProjectDomainPermissionError';
   }
@@ -76,7 +76,7 @@ function recordComment(env: TrafficEnv): string {
   );
 }
 
-const recordNames = (hostname: string) => [hostname, `*.${hostname}`];
+const recordHostnames = (hostname: string) => [hostname, `*.${hostname}`];
 const routePatterns = (hostname: string) => [`${hostname}/*`, `*.${hostname}/*`];
 
 /** The active zone of the platform's account with exactly this name, or null. */
@@ -163,7 +163,7 @@ function listRoutes(api: CloudflareApi, zone: ProjectDomainZone): Promise<Array<
   );
 }
 
-/** What adding the domain would create, and what stands in its way. It changes nothing. */
+/** What assigning the domain would create, and the conflicts. Changes nothing. */
 export async function inspectProjectDomainTraffic(
   env: TrafficEnv,
   zone: ProjectDomainZone,
@@ -180,23 +180,23 @@ export async function inspectProjectDomainTraffic(
       maxPages: 50,
     }),
   ]);
-  const names = recordNames(zone.name);
+  const hostnames = recordHostnames(zone.name);
   const patterns = routePatterns(zone.name);
   const comment = recordComment(env);
   const isOurRecord = (record: DnsRecord) =>
-    record.comment === comment && names.includes(record.name);
+    record.comment === comment && hostnames.includes(record.name);
   const isOurRoute = (route: WorkerRoute) =>
     route.script === dispatchWorker(env) && patterns.includes(route.pattern);
-  // A Worker's custom domain also has a DNS record, which names no owner.
+  // A Worker's custom domain also has a DNS record, which doesn't say that it belongs to a Worker.
   const workerDomains = workers.filter(
     ({ hostname }) => hostname === zone.name || hostname.endsWith(`.${zone.name}`),
   );
-  const answers = (record: DnsRecord) =>
+  const servesHostname = (record: DnsRecord) =>
     record.proxied === true ||
-    (names.includes(record.name) && ['A', 'AAAA', 'CNAME'].includes(record.type));
+    (hostnames.includes(record.name) && ['A', 'AAAA', 'CNAME'].includes(record.type));
   return {
     creates: [
-      ...names
+      ...hostnames
         .filter((name) => !records.some((record) => isOurRecord(record) && record.name === name))
         .map((name) => ({ kind: 'dns-record' as const, name })),
       ...patterns
@@ -207,7 +207,7 @@ export async function inspectProjectDomainTraffic(
       ...records
         .filter(
           (record) =>
-            answers(record) &&
+            servesHostname(record) &&
             !isOurRecord(record) &&
             !workerDomains.some(({ hostname }) => hostname === record.name),
         )
@@ -225,7 +225,7 @@ export async function inspectProjectDomainTraffic(
 }
 
 /**
- * Send the domain and its names to dispatch. A create whose answer was lost is found again by the
+ * Send the domain and its subdomains to dispatch. A create whose response was lost is found again by the
  * next run, because each one first reads what is there.
  */
 export async function createProjectDomainTraffic(
@@ -240,7 +240,7 @@ export async function createProjectDomainTraffic(
   try {
     await createMissing(env, api, zone, creates);
   } catch (error) {
-    // Another run may have created the rest, or an answer was lost after the last one.
+    // Another run may have created the rest, or the response to the last one was lost.
     const { creates: left } = await inspectProjectDomainTraffic(env, zone);
     if (left.length > 0) {
       throw error;
@@ -308,7 +308,7 @@ export async function deleteProjectDomainTraffic(
   }
   const records = (await listRecords(api, zone).catch(emptyIfZoneIsMissing)).filter(
     (record) =>
-      record.comment === recordComment(env) && recordNames(zone.name).includes(record.name),
+      record.comment === recordComment(env) && recordHostnames(zone.name).includes(record.name),
   );
   for (const { id } of records) {
     await permitted(zone.name, 'DNS Edit', () =>
@@ -326,7 +326,7 @@ export function projectDomainCleanupJob(
     project_id: domain.project_id,
     kind: 'project-domain',
     target: `project-domain:${domain.project_id}:${domain.hostname}`,
-    // For a domain of the project's own, `cf_hostname_id` repeats the zone ID.
+    // For a project domain, `cf_hostname_id` is the zone ID.
     payload: { hostname: domain.hostname, zoneId: domain.cf_hostname_id },
   };
 }

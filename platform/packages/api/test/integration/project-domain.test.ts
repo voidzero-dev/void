@@ -21,6 +21,7 @@ import {
   removeProjectDomain,
 } from '../../src/project-domain.ts';
 import { reconcileProjectCleanupJobs } from '../../src/provisioning/cleanup.ts';
+import type { ProjectDomainRoute } from '../../src/routing-records.ts';
 import { deployments, domains, projectCleanupJobs } from '../../src/schema.ts';
 import { reconcileProjectZeroTrust } from '../../src/zero-trust/project.ts';
 import {
@@ -79,9 +80,9 @@ async function platform(options: Partial<Parameters<typeof createSubdomainPlatfo
       dryRun,
       actorUserId: null,
     });
-  const next = (answer?: Parameters<typeof continueProjectDomain>[3]) =>
-    continueProjectDomain(bindings, env.db, OWN, answer);
-  /** Everything but the last step, which needs an answer from outside. */
+  const next = (response?: Parameters<typeof continueProjectDomain>[3]) =>
+    continueProjectDomain(bindings, env.db, OWN, response);
+  /** All steps except the last one, which needs a response from the domain. */
   const settle = async () => {
     while (!['https', 'done'].includes((await next()).step)) {
       // Each call does one step.
@@ -127,7 +128,7 @@ async function platform(options: Partial<Parameters<typeof createSubdomainPlatfo
         ? (JSON.parse(raw) as {
             version: string;
             subdomains?: boolean;
-            ownDomain?: { hostname: string; names: boolean; forwards: boolean };
+            projectDomain?: ProjectDomainRoute;
             zeroTrust?: { audiences: Array<{ hostname: string; audience: string }> };
           })
         : null;
@@ -140,7 +141,7 @@ const RECORDS = [OWN, OWN_NAMES];
 const ROUTES = [`${OWN}/*`, `${OWN_NAMES}/*`];
 const CREATED = [...RECORDS, ...ROUTES].map((name) => `create ${name}`);
 
-describe('giving a project a domain of its own', () => {
+describe('assigning a domain to a project', () => {
   it('says what it would do and changes nothing', async () => {
     const fixture = await platform();
     await fixture.deploy(true);
@@ -150,8 +151,8 @@ describe('giving a project a domain of its own', () => {
     expect(await fixture.add(true)).toEqual({
       project: { id: fixture.project.id, slug: 'previews', protected: false },
       hostname: OWN,
-      forwards: NAMES,
-      names: true,
+      oldSubdomains: NAMES,
+      subdomains: true,
       creates: [
         { kind: 'dns-record', name: OWN },
         { kind: 'dns-record', name: OWN_NAMES },
@@ -166,7 +167,7 @@ describe('giving a project a domain of its own', () => {
     expect(await fixture.route()).toEqual(before);
   });
 
-  it('settles the routes first, then DNS, and forwards once the domain answered', async () => {
+  it('publishes the routes first, then DNS, and redirects after the HTTPS check', async () => {
     const fixture = await platform();
     const live = await fixture.deploy(true);
 
@@ -174,67 +175,69 @@ describe('giving a project a domain of its own', () => {
     expect(await fixture.next()).toEqual({
       step: 'dns',
       error: null,
-      oldNames: 'answer',
-      answeredAt: null,
+      activatedAt: null,
+      oldSubdomainsServed: true,
     });
     expect(fixture.zone.writes).toEqual([]);
 
     await fixture.settle();
     expect(fixture.zone.writes).toEqual(CREATED);
     expect(fixture.zone.routes.every(({ script }) => script === DISPATCH)).toBe(true);
-    // Nobody has seen the certificate work, so the app still answers on the old names.
+    // The HTTPS check hasn't passed, so the old subdomains are still served.
     await reconcileProjectDomains(fixture.bindings, env.db);
     for (const key of ['previews', `domain:${OWN}`]) {
       expect(await fixture.route(key)).toMatchObject({
         version: live,
         subdomains: true,
-        ownDomain: { hostname: OWN, names: true, forwards: false },
+        projectDomain: { hostname: OWN, subdomains: true, redirectsOldSubdomains: false },
       });
     }
 
     expect(await fixture.confirm()).toEqual({
       step: 'done',
       error: null,
-      oldNames: 'forward',
-      answeredAt: expect.any(String),
+      activatedAt: expect.any(String),
+      oldSubdomainsServed: false,
     });
     for (const key of ['previews', `domain:${OWN}`]) {
       const route = await fixture.route(key);
       expect(route).toMatchObject({
         version: live,
-        ownDomain: { hostname: OWN, names: true, forwards: true },
+        projectDomain: { hostname: OWN, subdomains: true, redirectsOldSubdomains: true },
       });
       // An older dispatch would serve the app below the platform address.
       expect(route).not.toHaveProperty('subdomains');
     }
 
-    const { answeredAt } = (await fixture.row()).zone_setup!;
-    // Running it again repairs what is missing, and never takes the forward back.
+    const { activatedAt } = (await fixture.row()).zone_setup!;
+    // Running it again creates what is missing and keeps the redirect.
     await fixture.add();
-    expect((await fixture.route())?.ownDomain?.forwards).toBe(true);
+    expect((await fixture.route())?.projectDomain?.redirectsOldSubdomains).toBe(true);
     await fixture.settle();
     expect(fixture.zone.writes).toEqual(CREATED);
-    expect((await fixture.row())?.zone_setup).toMatchObject({ step: 'done', answeredAt });
-    expect(await fixture.audit()).toEqual([{ action: 'domain_given', details: { hostname: OWN } }]);
+    expect((await fixture.row())?.zone_setup).toMatchObject({ step: 'done', activatedAt });
+    expect(await fixture.audit()).toEqual([
+      { action: 'domain_assigned', details: { hostname: OWN } },
+    ]);
   });
 
   it.each([
     ['another installation', { installationId: 'installation-other', hostname: OWN }],
     ['another domain', { installationId: 'installation-test', hostname: 'example-other.dev' }],
     ['something that no page can read', 'unreadable' as const],
-  ])('keeps the old names when the answer comes from %s', async (_name, answer) => {
+  ])('keeps the old subdomains when the response comes from %s', async (_name, response) => {
     const fixture = await platform();
     await fixture.deploy(true);
     await fixture.add();
     await fixture.settle();
 
-    await expect(fixture.next(answer)).rejects.toMatchObject({ code: 'answered_elsewhere' });
+    await expect(fixture.next(response)).rejects.toMatchObject({ code: 'https_check_failed' });
 
     expect((await fixture.row())?.zone_setup).toMatchObject({ step: 'https', error: null });
     expect(await fixture.route()).toMatchObject({ subdomains: true });
   });
 
-  it('does not open old names that nothing has checked while it waits', async () => {
+  it('does not serve old subdomains without a certificate check while it waits', async () => {
     const fixture = await platform({
       certificate: () => Response.json({ success: true, result: [] }),
     });
@@ -243,15 +246,15 @@ describe('giving a project a domain of its own', () => {
 
     await fixture.deploy(true);
 
-    expect((await fixture.route())?.ownDomain).toEqual({
+    expect((await fixture.route())?.projectDomain).toEqual({
       hostname: OWN,
-      names: true,
-      forwards: false,
+      subdomains: true,
+      redirectsOldSubdomains: false,
     });
     expect(await fixture.route()).not.toHaveProperty('subdomains');
   });
 
-  it('keeps old names closed that a deployment turned off while it waits', async () => {
+  it('does not serve old subdomains again that a deployment disabled while it waits', async () => {
     let certificates: Array<object> = [
       { certificates: [{ status: 'active', hosts: [NAMES], expires_on: FUTURE }] },
     ];
@@ -266,26 +269,29 @@ describe('giving a project a domain of its own', () => {
 
     await fixture.deploy(true);
 
-    expect((await fixture.row())?.zone_setup?.oldNames).toBe('closed');
+    expect((await fixture.row())?.zone_setup?.oldSubdomainsServed).toBe(false);
     expect(await fixture.route()).not.toHaveProperty('subdomains');
     await fixture.confirm();
-    expect((await fixture.route())?.ownDomain?.forwards).toBe(true);
+    expect((await fixture.route())?.projectDomain?.redirectsOldSubdomains).toBe(true);
   });
 
-  it.each([true, false])('works before the first deployment (names: %s)', async (names) => {
-    const fixture = await platform();
-    await fixture.give();
-    expect(await fixture.route(`domain:${OWN}`)).toBeNull();
+  it.each([true, false])(
+    'works before the first deployment (subdomains: %s)',
+    async (subdomains) => {
+      const fixture = await platform();
+      await fixture.give();
+      expect(await fixture.route(`domain:${OWN}`)).toBeNull();
 
-    const live = await fixture.deploy(names);
+      const live = await fixture.deploy(subdomains);
 
-    for (const key of ['previews', `domain:${OWN}`]) {
-      expect(await fixture.route(key)).toMatchObject({
-        version: live,
-        ownDomain: { hostname: OWN, names, forwards: true },
-      });
-    }
-  });
+      for (const key of ['previews', `domain:${OWN}`]) {
+        expect(await fixture.route(key)).toMatchObject({
+          version: live,
+          projectDomain: { hostname: OWN, subdomains, redirectsOldSubdomains: true },
+        });
+      }
+    },
+  );
 
   it('works on a platform without Zero Trust', async () => {
     const fixture = await platform({ zeroTrust: false });
@@ -293,7 +299,7 @@ describe('giving a project a domain of its own', () => {
     await fixture.give();
 
     expect(await fixture.route(`domain:${OWN}`)).toMatchObject({
-      ownDomain: { hostname: OWN, names: true },
+      projectDomain: { hostname: OWN, subdomains: true },
     });
     expect(await fixture.route()).not.toHaveProperty('subdomains');
   });
@@ -303,25 +309,25 @@ describe('giving a project a domain of its own', () => {
     const withNames = await fixture.deploy(true);
     await fixture.give();
     await fixture.deploy(false);
-    expect((await fixture.route())?.ownDomain).toEqual({
+    expect((await fixture.route())?.projectDomain).toEqual({
       hostname: OWN,
-      names: false,
-      forwards: true,
+      subdomains: false,
+      redirectsOldSubdomains: true,
     });
 
     await fixture.rollback(withNames);
 
     for (const key of ['previews', `domain:${OWN}`]) {
-      expect((await fixture.route(key))?.ownDomain).toEqual({
+      expect((await fixture.route(key))?.projectDomain).toEqual({
         hostname: OWN,
-        names: true,
-        forwards: true,
+        subdomains: true,
+        redirectsOldSubdomains: true,
       });
       expect(await fixture.route(key)).not.toHaveProperty('subdomains');
     }
   });
 
-  it('asks for no certificate, and names the domain to the CLI', async () => {
+  it('checks no certificate, and returns the domain to the CLI', async () => {
     const fixture = await platform({
       certificate: () => Response.json({ success: true, result: [] }),
     });
@@ -339,17 +345,17 @@ describe('giving a project a domain of its own', () => {
     await fixture.deploy(true);
     await fixture.give();
     for (const key of ['previews', `domain:${OWN}`]) {
-      const { ownDomain: _unknown, ...older } = (await fixture.route(key))!;
+      const { projectDomain: _unknown, ...older } = (await fixture.route(key))!;
       await env.ROUTING.put(key, JSON.stringify({ ...older, subdomains: true }));
     }
 
     await reconcileProjectZeroTrust(fixture.bindings, env.db, fixture.project.id);
 
     for (const key of ['previews', `domain:${OWN}`]) {
-      expect((await fixture.route(key))?.ownDomain).toEqual({
+      expect((await fixture.route(key))?.projectDomain).toEqual({
         hostname: OWN,
-        names: true,
-        forwards: true,
+        subdomains: true,
+        redirectsOldSubdomains: true,
       });
       expect(await fixture.route(key)).not.toHaveProperty('subdomains');
     }
@@ -357,7 +363,7 @@ describe('giving a project a domain of its own', () => {
 });
 
 describe('the domain of a protected project', () => {
-  it('asks for a sign-in on the domain and its names, with the audience of one application', async () => {
+  it('needs a sign-in on the domain and its subdomains, with the audience of one application', async () => {
     const fixture = await platform();
     await fixture.protect(true);
     await fixture.deploy(true);
@@ -370,22 +376,25 @@ describe('the domain of a protected project', () => {
       audiences.find((entry) => entry.hostname === hostname)?.audience;
     expect(audience(OWN)).toBeDefined();
     expect(audience(OWN_NAMES)).toBe(audience(OWN));
-    // An old name asks for a sign-in too, before it forwards.
+    // An old subdomain needs a sign-in too, before the redirect.
     expect(audience(NAMES)).toBe(audience(OWN));
     expect(fixture.duplicates).toEqual([]);
   });
 
-  it('is confirmed without reading an answer behind the sign-in, when DNS and routes are ours', async () => {
+  it('passes the HTTPS check with a response behind the sign-in when DNS and routes are ours', async () => {
     const fixture = await platform();
     await fixture.protect(true);
     await fixture.deploy(true);
     await fixture.add();
     await fixture.settle();
     const [route] = fixture.zone.routes.splice(0, 1);
-    await expect(fixture.next('unreadable')).rejects.toMatchObject({ code: 'answered_elsewhere' });
+    await expect(fixture.next('unreadable')).rejects.toMatchObject({ code: 'https_check_failed' });
 
     fixture.zone.routes.push(route);
-    expect(await fixture.next('unreadable')).toMatchObject({ step: 'done', oldNames: 'forward' });
+    expect(await fixture.next('unreadable')).toMatchObject({
+      step: 'done',
+      activatedAt: expect.any(String),
+    });
   });
 
   it('is never open while the project asks for a sign-in', async () => {
@@ -434,7 +443,7 @@ describe('the domain of a protected project', () => {
   });
 });
 
-describe('refusals before anything changes', () => {
+describe('errors before anything changes', () => {
   async function refusal(fixture: Awaited<ReturnType<typeof platform>>) {
     const refusals = [];
     for (const dryRun of [true, false]) {
@@ -458,7 +467,7 @@ describe('refusals before anything changes', () => {
       status: 409,
       code: 'zone_not_found',
       message:
-        "No active domain example-previews.dev in this platform's Cloudflare account, or the platform's runtime token can't read it. Add the domain to the account, then give the token Zone Read, DNS Edit and Workers Routes Write on it.",
+        "example-previews.dev is not an active domain in the platform's Cloudflare account, or the platform's runtime token has no access to it. Add the domain to the account. Then give the token these permissions for the domain: Zone Read, DNS Edit, Workers Routes Write.",
     };
     expect(await refusal(fixture)).toMatchObject(expected);
 
@@ -480,7 +489,7 @@ describe('refusals before anything changes', () => {
 
     expect(await refusal(fixture)).toMatchObject({
       code: 'permission_missing',
-      message: `The platform's runtime token can't manage example-previews.dev. Give it ${permissions.join(' and ')} on that domain, then try again.`,
+      message: `The platform's runtime token is missing permissions for example-previews.dev: ${permissions.join(', ')}. Add them to the token, then try again.`,
       details: { permissions },
     });
   });
@@ -497,11 +506,11 @@ describe('refusals before anything changes', () => {
       status: 503,
       code: 'check_failed',
       message:
-        "Cloudflare didn't answer, so Void couldn't check example-previews.dev. Nothing changed. Try again.",
+        "example-previews.dev couldn't be checked because a Cloudflare API request failed. Nothing changed. Try again.",
     });
   });
 
-  it('lists what the domain already answers, and leaves mail alone', async () => {
+  it('lists the records that already serve the domain, and ignores mail', async () => {
     const fixture = await platform();
     fixture.zone.records.push(
       { id: '1', type: 'MX', name: OWN, content: 'mail.example.org' },
@@ -569,18 +578,18 @@ describe('refusals before anything changes', () => {
         actorUserId: null,
       });
     await expect(add('docs', OWN)).rejects.toThrow(
-      'example-previews.dev belongs to the project previews. Remove it first: void platform domain remove example-previews.dev',
+      'example-previews.dev is already used by the project previews. Remove it first: void platform domain remove example-previews.dev',
     );
     await expect(add('previews', 'example-other.dev')).rejects.toThrow(
       'previews already has example-previews.dev.',
     );
-    // A custom domain below it would answer in its place.
+    // A custom domain below it would be served instead.
     const custom = await fixture.send('/domains', { hostname: `x.${OWN}` }, undefined, docs);
     expect(custom.status).toBe(409);
     expect(await custom.json()).toMatchObject({ error: 'hostname_in_use' });
   });
 
-  it("refuses a domain above another project's custom domain", async () => {
+  it("rejects a domain above another project's custom domain", async () => {
     const fixture = await platform();
     const docs = await createTestProject(env.db, fixture.user.id, 'docs');
     await env.db.insert(domains).values({
@@ -597,7 +606,7 @@ describe('refusals before anything changes', () => {
     });
   });
 
-  it('waits for a running deployment, also to forward and to remove', async () => {
+  it('waits for a running deployment, also to redirect and to remove', async () => {
     const fixture = await platform();
     const building = await createTestDeployment(env.db, fixture.project.id, 'pending');
     expect(await refusal(fixture)).toMatchObject({
@@ -606,7 +615,7 @@ describe('refusals before anything changes', () => {
     });
     await env.db.update(deployments).set({ status: 'cutover' });
     expect(await refusal(fixture)).toMatchObject({
-      message: `Deployment ${building.id} of previews is going live and can't be canceled now. Try again when it's done. If it's stuck, deploy previews again 90 minutes after it began. That finishes it or restores the one before.`,
+      message: `Deployment ${building.id} of previews is going live and can't be canceled now. Try again when it's done. If it's stuck, deploy previews again 90 minutes after it began. That completes it or restores the previous deployment.`,
     });
     await env.db
       .update(deployments)
@@ -626,7 +635,7 @@ describe('refusals before anything changes', () => {
     expect(await fixture.row()).toBeDefined();
   });
 
-  it('refuses a private preview', async () => {
+  it('rejects a private preview', async () => {
     const fixture = await platform({ zeroTrust: false });
     const preview = await createTestPreviewProject(env.db, fixture.user.id, 'preview-abc');
 
@@ -651,7 +660,7 @@ describe('a setup that stops halfway', () => {
         await fixture.add();
         fixture.zone.fail = { at, applied };
         if (applied && at === CREATED.length - 1) {
-          // Everything is there, so a lost answer to the last one doesn't matter.
+          // Everything is there, so a lost response to the last one doesn't matter.
           await fixture.settle();
         } else {
           await expect(fixture.settle()).rejects.toThrow('injected');
@@ -707,7 +716,7 @@ describe('a setup that stops halfway', () => {
   });
 
   it.each([false, true])(
-    'forwards after a second confirmation when a route write breaks (applied: %s)',
+    'redirects after a second HTTPS check when a route write breaks (applied: %s)',
     async (applied) => {
       const fixture = await platform();
       await fixture.deploy(true);
@@ -719,7 +728,7 @@ describe('a setup that stops halfway', () => {
 
       expect((await fixture.row())?.zone_setup?.step).toBe('done');
       for (const key of ['previews', `domain:${OWN}`]) {
-        expect((await fixture.route(key))?.ownDomain?.forwards).toBe(true);
+        expect((await fixture.route(key))?.projectDomain?.redirectsOldSubdomains).toBe(true);
       }
     },
   );
@@ -832,10 +841,9 @@ describe('a domain that changed at Cloudflare', () => {
 describe('the hourly job after a rollback to an older platform', () => {
   async function dropDomainFields() {
     for (const key of ['previews', `domain:${OWN}`]) {
-      const { ownDomain: _unknown, ...older } = JSON.parse((await env.ROUTING.get(key))!) as Record<
-        string,
-        unknown
-      >;
+      const { projectDomain: _unknown, ...older } = JSON.parse(
+        (await env.ROUTING.get(key))!,
+      ) as Record<string, unknown>;
       await env.ROUTING.put(key, JSON.stringify({ ...older, subdomains: true }));
     }
   }
@@ -851,10 +859,10 @@ describe('the hourly job after a rollback to an older platform', () => {
       await fixture.hourly();
 
       for (const key of ['previews', `domain:${OWN}`]) {
-        expect((await fixture.route(key))?.ownDomain).toEqual({
+        expect((await fixture.route(key))?.projectDomain).toEqual({
           hostname: OWN,
-          names: true,
-          forwards: true,
+          subdomains: true,
+          redirectsOldSubdomains: true,
         });
         expect(await fixture.route(key)).not.toHaveProperty('subdomains');
       }
@@ -870,10 +878,10 @@ describe('the hourly job after a rollback to an older platform', () => {
 
     await fixture.hourly();
 
-    expect((await fixture.route(`domain:${OWN}`))?.ownDomain).toEqual({
+    expect((await fixture.route(`domain:${OWN}`))?.projectDomain).toEqual({
       hostname: OWN,
-      names: true,
-      forwards: false,
+      subdomains: true,
+      redirectsOldSubdomains: false,
     });
   });
 
@@ -908,12 +916,12 @@ describe('the hourly job after a rollback to an older platform', () => {
 
     await fixture.cleanUp();
 
-    expect(await fixture.route()).not.toHaveProperty('ownDomain');
+    expect(await fixture.route()).not.toHaveProperty('projectDomain');
     expect(await fixture.route()).not.toHaveProperty('subdomains');
     expect((await fixture.live())?.manifest).not.toContain('subdomains');
     expect((await fixture.audit())[0]).toEqual({
       action: 'domain_removed',
-      details: { hostname: OWN, subdomainsOffIn: live },
+      details: { hostname: OWN, subdomainsDisabledIn: live },
     });
     expect(fixture.zone.records).toEqual([]);
     expect(fixture.zone.routes).toEqual([]);
@@ -997,9 +1005,9 @@ describe('removing the domain', () => {
     });
     await expect(fixture.confirm()).rejects.toThrow('injected failure');
     spy.mockRestore();
-    expect((await fixture.route())?.ownDomain?.forwards).toBe(true);
+    expect((await fixture.route())?.projectDomain?.redirectsOldSubdomains).toBe(true);
 
-    expect(await fixture.remove()).toMatchObject({ oldNamesStay: true });
+    expect(await fixture.remove()).toMatchObject({ oldSubdomainsServed: true });
 
     expect((await fixture.route())?.subdomains).toBe(true);
   });
@@ -1015,7 +1023,7 @@ describe('removing the domain', () => {
     });
   });
 
-  it('closes both sites, cleans up, and leaves what is not ours', async () => {
+  it('stops serving both, cleans up, and keeps what is not ours', async () => {
     const fixture = await platform();
     const live = await fixture.deploy(true);
     await fixture.give();
@@ -1025,15 +1033,15 @@ describe('removing the domain', () => {
     expect(await fixture.remove()).toEqual({
       hostname: OWN,
       removedFrom: { id: fixture.project.id, slug: 'previews', protected: false },
-      forwards: NAMES,
-      oldNamesStay: false,
+      oldSubdomains: NAMES,
+      oldSubdomainsServed: false,
       deleted: { routes: 2, records: 2 },
       unfinished: [],
     });
 
     expect(await fixture.route(`domain:${OWN}`)).toBeNull();
     const route = await fixture.route();
-    expect(route).not.toHaveProperty('ownDomain');
+    expect(route).not.toHaveProperty('projectDomain');
     expect(route).not.toHaveProperty('subdomains');
     expect(fixture.atAccess(NAMES)).toBe('none');
     expect(fixture.zone.records.map(({ id }) => id)).toEqual(['mail']);
@@ -1045,17 +1053,17 @@ describe('removing the domain', () => {
     expect((await fixture.live())?.manifest).not.toContain('subdomains');
     expect((await fixture.audit())[0]).toEqual({
       action: 'domain_removed',
-      details: { hostname: OWN, subdomainsOffIn: live },
+      details: { hostname: OWN, subdomainsDisabledIn: live },
     });
   });
 
-  it('leaves the old names alone when the domain never took them over', async () => {
+  it('keeps serving the old subdomains when they were never redirected', async () => {
     const fixture = await platform();
     await fixture.deploy(true);
     await fixture.add();
     await fixture.settle();
 
-    expect(await fixture.remove()).toMatchObject({ oldNamesStay: true, unfinished: [] });
+    expect(await fixture.remove()).toMatchObject({ oldSubdomainsServed: true, unfinished: [] });
 
     expect(await fixture.route(`domain:${OWN}`)).toBeNull();
     expect(await fixture.route()).toMatchObject({ subdomains: true });
@@ -1088,7 +1096,7 @@ describe('removing the domain', () => {
     expect(await fixture.route()).toMatchObject({ version: earlier, subdomains: true });
   });
 
-  it('opens the names below the platform address again only after a certificate check', async () => {
+  it('serves the old subdomains again only after a certificate check', async () => {
     let certificates: Array<object> = [];
     const fixture = await platform({
       certificate: () => Response.json({ success: true, result: certificates }),
@@ -1197,12 +1205,12 @@ describe('the domain in the project API', () => {
     expect(listed).toEqual([
       expect.objectContaining({ hostname: OWN, status: 'active', project_domain: true }),
     ]);
-    // For administrators only: the zone, and the last error with the records it names.
-    for (const field of ['cf_hostname_id', 'zone_id', 'zone_setup']) {
+    // For administrators only: the zone ID, and the last error, which can contain DNS records.
+    for (const field of ['cf_hostname_id', 'zone_setup']) {
       expect(listed[0]).not.toHaveProperty(field);
     }
 
-    const answer = async (method: string, bindings: object = {}) => {
+    const request = async (method: string, bindings: object = {}) => {
       const response = await app.fetch(
         new Request(`http://localhost/projects/${fixture.project.id}/domains/${listed[0].id}`, {
           method,
@@ -1213,12 +1221,12 @@ describe('the domain in the project API', () => {
       return response.json();
     };
     const customDomains = { PLATFORM_CAPABILITIES: undefined };
-    expect(await answer('GET', customDomains)).toEqual({
+    expect(await request('GET', customDomains)).toEqual({
       error: 'domain_managed_by_platform',
       message:
         'A platform administrator manages example-previews.dev. Ask them about its DNS and certificate.',
     });
-    expect(await answer('DELETE', customDomains)).toEqual({
+    expect(await request('DELETE', customDomains)).toEqual({
       error: 'domain_managed_by_platform',
       message:
         'A platform administrator manages example-previews.dev. Ask them to run: void platform domain remove example-previews.dev',

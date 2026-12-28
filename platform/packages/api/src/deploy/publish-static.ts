@@ -16,7 +16,7 @@ import {
   getProject,
   beginDeploymentCutover,
   getDomainsByProjectId,
-  getProjectOwnDomain,
+  getProjectDomain,
   markDeploymentRetained,
   getRetainedDeploymentsExcluding,
   getProjectResources,
@@ -209,7 +209,7 @@ export async function publishStaticDeployment(input: {
       deploymentId: deployment.id,
       assetConfig,
       manifest,
-      ownDomain: await getProjectOwnDomain(txDb, projectId),
+      projectDomain: await getProjectDomain(txDb, projectId),
       suspended:
         existingEntry?.suspended ??
         (currentOwner.suspended_reason === REASON_REQUESTS_EXCEEDED

@@ -4,7 +4,7 @@ import {
   PROJECT_DOMAIN_CHECK_PATH,
   readPlatformApplication,
 } from '@void/platform';
-import type { ProjectDomainAnswer } from '@void/platform';
+import type { ProjectDomainCheckResponse } from '@void/platform';
 import { domainRouteKey, readProjectAlias, readRoutingEntry } from '@voidcloud/api/routing-records';
 import type { RoutingEntry } from '@voidcloud/api/routing-records';
 import type { Env } from './env.ts';
@@ -37,14 +37,14 @@ export async function resolveProjectHostname(
 
 /**
  * The edge cache of a route's requests. The platform's token purges only its application zone, so
- * workers.dev and a project's own domain do without this layer and keep the shared ISR cache.
+ * workers.dev and project domains don't use this layer and keep the shared ISR cache.
  */
-export function applicationEdgeCache(routing: Pick<RoutingEntry, 'ownDomain'>): Cache {
+export function applicationEdgeCache(routing: Pick<RoutingEntry, 'projectDomain'>): Cache {
   const skips = (request: RequestInfo | URL) => {
     const { hostname } = new URL(
       typeof request === 'string' || request instanceof URL ? request : request.url,
     );
-    return hostname.endsWith('.workers.dev') || hostname === routing.ownDomain?.hostname;
+    return hostname.endsWith('.workers.dev') || hostname === routing.projectDomain?.hostname;
   };
   return {
     async match(request, options) {
@@ -62,39 +62,39 @@ export function applicationEdgeCache(routing: Pick<RoutingEntry, 'ownDomain'>): 
 }
 
 /**
- * The route of a project whose own domain `hostname` is one level below, or null. Ask only for a
- * hostname without a route of its own. A project's other custom domains have no names.
+ * The route of the project whose project domain is one level above `hostname`, or null. Call this only
+ * for a hostname without a route. Custom domains have no subdomains.
  */
-export async function readOwnDomainRoute(
+export async function readProjectDomainRoute(
   hostname: string,
   env: Pick<Env, 'ROUTING'>,
 ): Promise<string | null> {
   const name = splitName(hostname);
   const raw = name && (await env.ROUTING.get(domainRouteKey(name.parent), { cacheTtl: 60 }));
-  return raw && readRoutingEntry(raw)?.ownDomain?.hostname === name.parent ? raw : null;
+  return raw && readRoutingEntry(raw)?.projectDomain?.hostname === name.parent ? raw : null;
 }
 
-/** Whether a request that dispatch answered before it looked for a route is for such a name. */
-export async function isOwnDomainName(hostname: string, env: Env): Promise<boolean> {
+/** For a response that dispatch returned before it read a route. */
+export async function isSubdomainOfProjectDomain(hostname: string, env: Env): Promise<boolean> {
   if (extractSlug(hostname, env.BASE_HOSTNAME) || hostname.endsWith('.workers.dev')) {
     return false;
   }
   try {
     return (
       (await env.ROUTING.get(domainRouteKey(hostname), { cacheTtl: 60 })) === null &&
-      (await readOwnDomainRoute(hostname, env)) !== null
+      (await readProjectDomainRoute(hostname, env)) !== null
     );
   } catch {
-    // The caller only adds a stricter policy to its own answer, so take it for one.
+    // The caller only adds a stricter policy to its response, so assume that it is one.
     return true;
   }
 }
 
 /**
- * Says that a project's own domain reaches this installation, for the page or command that sets it
- * up. It asks for no sign-in: Access is in front of it where the project is protected.
+ * Tells the page or command that sets up a project domain that its requests reach this installation.
+ * This needs no sign-in check, because Access is in front of a protected project.
  */
-export async function answerProjectDomainCheck(url: URL, env: Env): Promise<Response | null> {
+export async function respondToProjectDomainCheck(url: URL, env: Env): Promise<Response | null> {
   if (
     url.pathname !== PROJECT_DOMAIN_CHECK_PATH ||
     url.protocol !== 'https:' ||
@@ -104,8 +104,8 @@ export async function answerProjectDomainCheck(url: URL, env: Env): Promise<Resp
   }
   const raw =
     (await env.ROUTING.get(domainRouteKey(url.hostname))) ??
-    (await readOwnDomainRoute(url.hostname, env));
-  const hostname = raw ? readRoutingEntry(raw)?.ownDomain?.hostname : undefined;
+    (await readProjectDomainRoute(url.hostname, env));
+  const hostname = raw ? readRoutingEntry(raw)?.projectDomain?.hostname : undefined;
   if (!hostname || (url.hostname !== hostname && !url.hostname.endsWith(`.${hostname}`))) {
     return null;
   }
@@ -113,7 +113,7 @@ export async function answerProjectDomainCheck(url: URL, env: Env): Promise<Resp
     {
       installationId: env.PLATFORM_INSTALLATION_ID ?? 'installation',
       hostname,
-    } satisfies ProjectDomainAnswer,
+    } satisfies ProjectDomainCheckResponse,
     { headers: { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' } },
   );
 }

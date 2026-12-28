@@ -1128,22 +1128,25 @@ export type DomainVerificationData = Readonly<{
   >;
 }>;
 
-/** How far a domain of the project's own has come, and why its last step failed. */
+/** The setup of a domain that an administrator assigned to the project. */
 export type ProjectDomainSetup = Readonly<{
   /**
-   * The next step: Access and the routes, then DNS and the Workers routes, then an answer over
-   * HTTPS. Only an administrator's browser or CLI can see that one.
+   * The next step: Access and the project's routes, then DNS records and Workers routes, then the
+   * HTTPS check. An administrator's browser or CLI does the HTTPS check.
    */
   step: 'access' | 'dns' | 'https' | 'done';
+  /** Why the last step failed. */
   error: string | null;
   /**
-   * The names below the platform address. The app keeps answering on them until the domain has
-   * answered once, so no link breaks. Closed when they weren't open before: nothing has checked
-   * their certificate.
+   * When the domain first passed the HTTPS check. From then on, `*.<slug>.<platform domain>` is
+   * redirected to the domain.
    */
-  oldNames: 'answer' | 'closed' | 'forward';
-  /** When the domain first answered over HTTPS. */
-  answeredAt: string | null;
+  activatedAt: string | null;
+  /**
+   * `*.<slug>.<platform domain>` is still served, so existing links work until `activatedAt`. False
+   * when it wasn't served before, because its certificate was never checked.
+   */
+  oldSubdomainsServed: boolean;
 }>;
 
 export const domains = pgTable(
@@ -1155,10 +1158,9 @@ export const domains = pgTable(
       .references(() => projects.id),
     hostname: text('hostname').notNull().unique(),
     cf_hostname_id: text('cf_hostname_id').notNull(),
-    // Set for a domain of the project's own (`void platform domain add`): a whole zone of the platform's
-    // account, which has no custom hostname. `cf_hostname_id` then repeats it, because older
-    // platforms read that column of every row.
-    zone_id: text('zone_id'),
+    // Set for a domain that an administrator assigned to the project (`void platform domain add`). It
+    // is a zone of the platform's account without a custom hostname, and `cf_hostname_id` is its zone
+    // ID.
     zone_setup: jsonb('zone_setup').$type<ProjectDomainSetup | null>(),
     status: text('status').notNull().default('pending').$type<'pending' | 'active'>(),
     verification_data: jsonb('verification_data').$type<DomainVerificationData | null>(),
