@@ -333,7 +333,8 @@ function assertFeatureChangeConfirmed(
   { projects, work }: PlatformFeatureImpact,
 ): void {
   const { title, plural } = PLATFORM_FEATURES[name];
-  const newProjects = on ? [] : projects.filter(({ id }) => !confirmed.projects.includes(id));
+  const confirmedIds = new Set(confirmed.projects);
+  const newProjects = on ? [] : projects.filter(({ id }) => !confirmedIds.has(id));
   const newWork = work.filter((entry) => !confirmed.work.includes(entry));
   const changes = [
     ...((confirmed.current === 'on') === on

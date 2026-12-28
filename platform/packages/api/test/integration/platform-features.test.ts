@@ -692,6 +692,23 @@ it.each([
   expect(await savedCapabilities()).toMatchObject({ images: saved });
 });
 
+it('turns a feature off that 100,000 projects use', async () => {
+  await installed({ images: true });
+  const { project } = await liveProject('web', { bindings: { images: 'IMAGES' } });
+  const others = Array.from(
+    { length: 99_999 },
+    (_, index) => `proj_${String(index).padStart(12, '0')}`,
+  );
+  const confirmed = { projects: [...others, project.id] };
+  expect(await setFeature('images', 'off', { confirmed })).toMatchObject({ status: 200 });
+  expect(await savedCapabilities()).toMatchObject({ images: false });
+
+  const tooLarge = { projects: [...others, ...others] };
+  expect(await setFeature('images', 'on', { confirmed: tooLarge })).toMatchObject({ status: 413 });
+  const { status } = await fetchApi('/operator/v1/bindings/add', operatorToken, confirmed);
+  expect(status).toBe(413);
+});
+
 it('checks the token when a feature is turned off while the request to turn it on waits', async () => {
   await installed({ vectorize: true });
   vi.spyOn(console, 'error').mockImplementation(() => {});
