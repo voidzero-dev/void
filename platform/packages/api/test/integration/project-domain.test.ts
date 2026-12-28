@@ -1054,6 +1054,7 @@ describe('a change that no longer matches what the administrator confirmed', () 
 
   it.each([
     ['assign', ADD, { hostname: OWN }],
+    ['assign with null', ADD, { hostname: OWN, expected: null }],
     ['remove', REMOVE, {}],
     ['continue', CONTINUE, {}],
   ])('needs to know what was confirmed: %s', async (_name, path, body) => {
