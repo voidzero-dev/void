@@ -2353,24 +2353,33 @@ it.each([
     }),
   };
   const routing = manifest.resources.find((resource) => resource.key === 'routing-kv')!;
+  const recovery = readInstallationRecoverySecrets(existing)!;
+  // What `void platform upgrade` passes when no credential is set in the environment.
+  const secrets = createPlatformInstallationSecrets({
+    bootstrapGitHubId: recovery.bootstrapGitHubId,
+    bootstrapGitHubLogin: recovery.bootstrapGitHubLogin,
+    checkpoint: recovery,
+    cloudflareApiToken: '',
+    databaseUrl: DATABASE_URL,
+    emailEnabled: true,
+    emailSigningSecret: '',
+    existingEmailEnabled: true,
+    existingInstallation: true,
+    githubClientId: '',
+    githubClientSecret: '',
+    jwtSecret: '',
+    projectSecretKey: '',
+    r2AccessKeyId: '',
+    r2SecretAccessKey: '',
+    updateExistingWorkers: true,
+  });
+  expect(secrets.workerSecretUpdates).toEqual({});
 
   await expect(
     runInstall(cloud, existing, {
       sharedEmail: true,
       operation: 'upgrade',
-      secrets: createPlatformInstallationSecrets({
-        ...installationSecrets(true),
-        checkpoint: readInstallationRecoverySecrets(existing),
-        cloudflareApiToken: '',
-        githubClientId: '',
-        githubClientSecret: '',
-        r2AccessKeyId: '',
-        r2SecretAccessKey: '',
-        emailEnabled: true,
-        existingEmailEnabled: true,
-        existingInstallation: true,
-        updateExistingWorkers: true,
-      }),
+      secrets,
       verifyHealth: async (_apiUrl, _id, _proxyUrl, _baseDomain, version) => {
         if (step === 'the health check' && newVersionFails(version)) {
           throw new Error('health unavailable');
