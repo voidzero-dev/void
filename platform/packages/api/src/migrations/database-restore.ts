@@ -5,6 +5,7 @@ import { createDeployment, getActiveDeployment } from '../db.ts';
 import type { Db } from '../db.ts';
 import { deployments } from '../schema.ts';
 import type { Deployment } from '../types.ts';
+import { AmbiguousMigrationNamesError } from './database-migrations.ts';
 import { reconcileRestoredMigrations, RestoredDatabaseUnreadableError } from './time-travel.ts';
 import type { CloudflareCredentials } from './time-travel.ts';
 
@@ -159,10 +160,13 @@ export function isStoppedDatabaseRestore(deployment: Deployment): boolean {
   return lease !== undefined && Date.now() >= lease.expiresAt;
 }
 
-/** Why nothing may run after a restore: it still runs, or the restored database can't be read. */
+/**
+ * Why nothing may run after a restore: it still runs, the restored database can't be read, or its
+ * migrations could have two names.
+ */
 export type UnsettledDatabaseRestore =
   | Readonly<{ reason: 'running' }>
-  | Readonly<{ reason: 'unreadable'; detail: string }>;
+  | Readonly<{ reason: 'unreadable' | 'ambiguous'; detail: string }>;
 
 /**
  * Finish what a restore that stopped left behind: correct the platform's records and the renamed
@@ -191,6 +195,9 @@ export async function settleDatabaseRestore(
     if (error instanceof RestoredDatabaseUnreadableError) {
       return { reason: 'unreadable', detail: error.message };
     }
+    if (error instanceof AmbiguousMigrationNamesError) {
+      return { reason: 'ambiguous', detail: error.message };
+    }
     throw error;
   }
 }
@@ -208,6 +215,9 @@ export function databaseRestoreUnsettled(context: Context, unsettled: UnsettledD
       "This project's database is being restored. Try again when the restore ends, usually within 10 minutes.",
       { ok: false },
     );
+  }
+  if (unsettled.reason === 'ambiguous') {
+    return apiError(context, 409, 'restored_migrations_ambiguous', unsettled.detail, { ok: false });
   }
   return apiError(
     context,
@@ -239,7 +249,7 @@ export async function settleStoppedDatabaseRestores(
       .transaction(async (tx) => {
         await tx.execute(sql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
         const unsettled = await settleDatabaseRestore(tx, env, projectId);
-        if (unsettled?.reason === 'unreadable') {
+        if (unsettled && unsettled.reason !== 'running') {
           throw new Error(unsettled.detail);
         }
       })

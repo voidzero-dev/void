@@ -1794,9 +1794,12 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
     const requestedAt = platformTime(client);
     let result: Awaited<ReturnType<PlatformClient['applyRemoteMigrations']>>;
     try {
-      result = await client.applyRemoteMigrations(config.projectId, pendingMigrations, [
-        ...remoteApplied,
-      ]);
+      result = await client.applyRemoteMigrations(
+        config.projectId,
+        pendingMigrations,
+        [...remoteApplied],
+        binding,
+      );
     } catch (error) {
       // Earlier migrations of the batch may have been applied.
       printMigrationRestorePoint(readErrorBookmark(error, 'restorePoint'), config.slug);
@@ -2400,7 +2403,7 @@ async function runRenameMigrations(root: string, dialect: DatabaseDialect): Prom
 
   // Update remote tracking first. If this fails, nothing local has changed yet.
   const token = config ? getToken(root) : null;
-  let remoteRenamed = false;
+  let remoteRenamed: Awaited<ReturnType<PlatformClient['renameMigrations']>> | undefined;
   if (config && !token) {
     throw new Error(
       'Project is linked but you are not logged in.\n' +
@@ -2410,8 +2413,7 @@ async function runRenameMigrations(root: string, dialect: DatabaseDialect): Prom
   if (token && config) {
     try {
       const client = new PlatformClient(token, { root });
-      await client.renameMigrations(config.projectId, renames);
-      remoteRenamed = true;
+      remoteRenamed = await client.renameMigrations(config.projectId, renames);
       log.info('Remote migration records updated.');
     } catch (err) {
       throw new Error(
@@ -2463,7 +2465,7 @@ async function runRenameMigrations(root: string, dialect: DatabaseDialect): Prom
       try {
         const client = new PlatformClient(token, { root });
         const reversed = renames.map(({ from, to }) => ({ from: to, to: from }));
-        await client.renameMigrations(config.projectId, reversed);
+        await client.renameMigrations(config.projectId, reversed, remoteRenamed.database);
       } catch {
         log.warn('db: Could not reverse remote rename. Run `void deploy` to sync remote records.');
       }
@@ -2622,6 +2624,7 @@ async function runRenameMigrations(root: string, dialect: DatabaseDialect): Prom
 // Void and Cloudflare bookkeeping tables. A full export skips them; app tables starting with `_` stay.
 const INTERNAL_TABLES = new Set([
   '_void_migrations',
+  '_void_migration_renames',
   '_void_migration_attempts',
   '_void_migration_lock',
   '_void_migration_fences',

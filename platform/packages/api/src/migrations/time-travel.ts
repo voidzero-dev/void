@@ -6,7 +6,8 @@ import { platformCloudflareApi } from '../cloudflare-client.ts';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { getMissingMigrationRenames, saveKnownMigrations } from './database-migrations.ts';
-import { ensureTrackingTable, queryD1, sqlString } from './remote-runner.ts';
+import { ensureTrackingTable, queryD1 } from './remote-runner.ts';
+import { readRenameLog, repeatRenameSql } from './rename-log.ts';
 
 export type CloudflareCredentials = Pick<ApiEnv['Bindings'], 'CF_ACCOUNT_ID' | 'CF_API_TOKEN'>;
 
@@ -109,7 +110,7 @@ export async function reconcileRestoredMigrations(
   projectId: string,
   databaseId: string,
   bookmark: string | undefined,
-): Promise<Array<string>> {
+): Promise<ReadonlyArray<string>> {
   const query = (sql: string) =>
     queryD1(env.CF_ACCOUNT_ID, env.CF_API_TOKEN, databaseId, { sql }).catch((cause: unknown) => {
       throw new RestoredDatabaseUnreadableError(cause);
@@ -131,22 +132,21 @@ export async function reconcileRestoredMigrations(
   });
 
   // A migration renamed after the restored point has its old name again. The files and every
-  // deployment have the new one, so the next deploy would run it a second time. D1 runs the
-  // statements in one transaction, because half of them would leave names that no point had.
-  const renames = await getMissingMigrationRenames(tx, projectId, databaseId, applied, bookmark);
-  if (renames.length > 0) {
-    await query(
-      renames
-        .map(
-          ({ from, to }) =>
-            `UPDATE _void_migrations SET name = ${sqlString(to)} WHERE name = ${sqlString(from)};`,
-        )
-        .join('\n'),
-    );
-    for (const { from, to } of renames) {
-      applied.delete(from);
-      applied.add(to);
-    }
+  // deployment have the new one, so the next deploy would run it a second time. D1 repeats and logs
+  // the renames in one transaction, so this can stop anywhere and start over.
+  const log = await readRenameLog(env, databaseId).catch((cause: unknown) => {
+    throw new RestoredDatabaseUnreadableError(cause);
+  });
+  const { missing, names } = await getMissingMigrationRenames(
+    tx,
+    projectId,
+    databaseId,
+    applied,
+    log,
+    bookmark,
+  );
+  if (missing.length > 0) {
+    await query(missing.map(repeatRenameSql).join('\n'));
   }
   // A time during a migration has that run's lock, which nobody is left to release.
   const { results: locks } = await query(
@@ -156,7 +156,6 @@ export async function reconcileRestoredMigrations(
     await query('DELETE FROM _void_migration_lock');
   }
 
-  const names = [...applied].sort();
   await saveKnownMigrations(tx, projectId, databaseId, names);
   return names;
 }

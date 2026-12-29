@@ -2546,6 +2546,8 @@ export class PlatformClient {
     migrations: Array<{ name: string; sql: string }>,
     /** What was applied when `migrations` was put together. An older platform ignores it. */
     expectedApplied: ReadonlyArray<string>,
+    /** The binding of the database that has them. The platform migrates no other one. */
+    database: string | undefined,
   ): Promise<{
     ok: boolean;
     applied: Array<string>;
@@ -2557,7 +2559,7 @@ export class PlatformClient {
     return this.json(
       `${this.baseUrl}/projects/${projectId}/migrations/apply`,
       'Failed to apply remote migrations',
-      { method: 'POST', body: { migrations, expectedApplied }, permission: 'configure' },
+      { method: 'POST', body: { migrations, expectedApplied, database }, permission: 'configure' },
     );
   }
 
@@ -2582,11 +2584,17 @@ export class PlatformClient {
   async renameMigrations(
     projectId: string,
     renames: Array<{ from: string; to: string }>,
-  ): Promise<{ ok: boolean }> {
+    /** The binding that the answer to an earlier rename named, to undo it in the same database. */
+    database?: string,
+  ): Promise<{
+    ok: boolean;
+    /** The binding of the D1 database that has the renames. Missing from an older platform. */
+    database?: string;
+  }> {
     return this.json(
       `${this.baseUrl}/projects/${projectId}/migrations/rename`,
       'Failed to rename remote migrations',
-      { method: 'POST', body: { renames }, permission: 'configure' },
+      { method: 'POST', body: { renames, database }, permission: 'configure' },
     );
   }
 

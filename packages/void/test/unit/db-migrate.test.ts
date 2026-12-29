@@ -428,6 +428,32 @@ describe('void db migrate', () => {
     },
   );
 
+  it('sends the binding of the database whose migrations it read', async () => {
+    const root = await createProjectRoot({ '001_users.sql': 'CREATE TABLE users (id INTEGER);' });
+    await linkVoidProject(root);
+    vi.mocked(getToken).mockReturnValueOnce('test-token');
+    const batches: Array<unknown> = [];
+    vi.stubGlobal(
+      'fetch',
+      withPlatformDiscovery(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url.endsWith('/apply')) {
+          batches.push(JSON.parse(String(init?.body)));
+          return Response.json({ ok: true, applied: ['001_users.sql'], skipped: [] });
+        }
+        return Response.json(
+          url.endsWith('/capabilities') ? {} : { applied: [], database: 'OTHER_DB' },
+        );
+      }),
+    );
+
+    await runDbCommand(root, { action: 'migrate', remote: true });
+
+    expect(batches).toEqual([
+      expect.objectContaining({ expectedApplied: [], database: 'OTHER_DB' }),
+    ]);
+  });
+
   it('shows local status and says the platform is busy when remote status is refused', async () => {
     const root = await createProjectRoot({
       '001_create_users.sql': 'CREATE TABLE users (id integer primary key);',

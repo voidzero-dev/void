@@ -138,7 +138,11 @@ const mockReadProjectConfig = vi.fn<() => { projectId: string; slug: string } | 
 const mockReadDeploymentPlatform = vi.fn<() => string | null>(() => 'void');
 const mockRenameMigrations =
   vi.fn<
-    (projectId: string, renames: Array<{ from: string; to: string }>) => Promise<{ ok: boolean }>
+    (
+      projectId: string,
+      renames: Array<{ from: string; to: string }>,
+      database: string | undefined,
+    ) => Promise<{ ok: boolean; database?: string }>
   >();
 
 vi.mock('../../src/cli/auth', () => ({
@@ -155,8 +159,9 @@ vi.mock('../../src/cli/client', () => ({
     renameMigrations(
       projectId: string,
       renames: Array<{ from: string; to: string }>,
-    ): Promise<{ ok: boolean }> {
-      return mockRenameMigrations(projectId, renames);
+      database?: string,
+    ): Promise<{ ok: boolean; database?: string }> {
+      return mockRenameMigrations(projectId, renames, database);
     }
   },
 }));
@@ -1668,6 +1673,27 @@ describe('void db rename-migrations', () => {
     expect(filesAfter).toEqual(['0000_foo.sql', '0001_bar.sql']);
     expect((await readFile(journalPathOnDisk)).equals(originalJournalBytes)).toBe(true);
     expect(await pathExists(join(metaDir, '0000_snapshot.json'))).toBe(true);
+  });
+
+  it('undoes the remote rename in the same database when a file cannot be renamed', async () => {
+    mockGetToken.mockReturnValue('test-token');
+    mockReadProjectConfig.mockReturnValue({ projectId: 'proj-under-test', slug: 'under-test' });
+    const root = await createRenameProjectRoot({ files: { '0000_foo.sql': '-- foo\n' } });
+    await writeFile(
+      join(root, 'db', 'migrations', 'meta', '0000_snapshot.json'),
+      '{"id":"snap-0000","prevId":null}',
+    );
+    mockRenameMigrations.mockImplementation(async () => {
+      await rm(join(root, 'db', 'migrations', '0000_foo.sql'), { force: true });
+      return { ok: true, database: 'DB' };
+    });
+
+    await expect(runDbCommand(root, { action: 'rename-migrations' })).rejects.toThrow(
+      'Failed to rename migration files',
+    );
+
+    const [[, [{ from, to }]], undo] = mockRenameMigrations.mock.calls;
+    expect(undo).toEqual(['proj-under-test', [{ from: to, to: from }], 'DB']);
   });
 
   it('refuses direct Cloudflare deploys before renaming anything', async () => {

@@ -160,8 +160,21 @@ async function setUp(database = timeTravelDatabase()) {
       rows.find(({ id }) => id === activeDeploymentId)!.applied_migrations,
     ) as Array<string>;
   };
+  /** The binding that the CLI gets with the applied migrations. */
+  const readLiveBinding = async () => {
+    const [{ manifest } = { manifest: null }] = await env.db
+      .select({ manifest: deployments.manifest })
+      .from(projects)
+      .innerJoin(deployments, eq(deployments.id, projects.active_deployment_id))
+      .where(eq(projects.id, project.id));
+    const { bindings } = JSON.parse(manifest ?? '{}') as { bindings?: { d1?: Array<string> } };
+    return bindings?.d1?.[0];
+  };
   const migrate = async (...migrations: Array<{ name: string; sql: string }>) => {
-    const response = await post('/migrations/apply', { migrations });
+    const response = await post('/migrations/apply', {
+      migrations,
+      database: await readLiveBinding(),
+    });
     expect(response.status).toBe(200);
     return response.json<{ applied: Array<string>; restorePoint?: string }>();
   };
@@ -545,6 +558,65 @@ describe('with two databases that have a migration of the same name', () => {
       database: 'OTHER_DB',
     });
     expect(again.status).toBe(200);
+  });
+
+  it('migrates nothing when another database went live after the CLI read the migrations', async () => {
+    const { databases, live, post, user, project } = await setUpTwo();
+    const other = await live('OTHER_DB', USERS.name);
+    await live('DB', USERS.name);
+    const status = await app.fetch(
+      new Request(`http://localhost/projects/${project.id}/migrations?dialect=sqlite`, {
+        headers: { Authorization: `Bearer ${user.jwt}` },
+      }),
+      env,
+    );
+    const { applied, database } = await status.json<{ applied: Array<string>; database: string }>();
+    expect({ applied, database }).toEqual({ applied: [], database: 'DB' });
+    expect((await post('/rollback', { deploymentId: other.id })).status).toBe(200);
+    databases.OTHER_DB.calls.length = 0;
+
+    const batch = { migrations: [USERS], expectedApplied: applied };
+    const response = await post('/migrations/apply', { ...batch, database });
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({
+      error: 'live_database_changed',
+      message: expect.stringContaining('No migration was applied') as string,
+    });
+    // An older CLI doesn't say which database it read, so nobody can tell whether it's this one.
+    const older = await post('/migrations/apply', { migrations: [USERS] });
+    expect(older.status).toBe(409);
+    expect(await older.json()).toMatchObject({
+      error: 'd1_database_unconfirmed',
+      message: expect.stringContaining('Update the Void CLI') as string,
+    });
+    expect(databases.OTHER_DB.calls).toEqual([]);
+    expect(databases.DB.names('sqlite_master')).not.toContain('users');
+    const right = await post('/migrations/apply', { ...batch, database: 'OTHER_DB' });
+    expect(await right.json()).toMatchObject({ applied: [USERS.name] });
+  });
+
+  it('undoes no rename in another database than the one that has it', async () => {
+    const { databases, live, migrate, post } = await setUpTwo();
+    const other = await live('OTHER_DB', 'users.sql');
+    await migrate({ ...USERS, name: 'users.sql' });
+    await live('DB', USERS.name);
+    await migrate(USERS);
+    const renamed = await post('/migrations/rename', {
+      renames: [{ from: USERS.name, to: 'users.sql' }],
+    });
+    const { database } = await renamed.json<{ database: string }>();
+    expect(database).toBe('DB');
+    expect((await post('/rollback', { deploymentId: other.id })).status).toBe(200);
+
+    const undo = await post('/migrations/rename', {
+      renames: [{ from: 'users.sql', to: USERS.name }],
+      database,
+    });
+
+    expect(undo.status).toBe(409);
+    expect(await undo.json()).toMatchObject({ error: 'live_database_changed' });
+    expect(databases.OTHER_DB.names()).toEqual(['users.sql']);
   });
 
   it('refuses a restore point of the database that is not live', async () => {
@@ -1158,6 +1230,184 @@ it.each(['the next migration', 'the hourly job'])(
     expect(database.names('plans')).toEqual(['free']);
   },
 );
+
+describe('when a request stops after any of its steps', () => {
+  const insert = (name: string, row: string) => ({
+    name,
+    sql: `CREATE TABLE IF NOT EXISTS ran (name TEXT); INSERT INTO ran VALUES ('${row}')`,
+  });
+  const [A, B, C] = ['001_a.sql', '002_b.sql', '003_c.sql'];
+
+  /**
+   * Stops everything at one of the queries to D1. `when` says whether D1 still ran that one.
+   * Returns how many queries there were.
+   */
+  function stopAt(
+    database: ReturnType<typeof timeTravelDatabase>,
+    step: number,
+    when: 'before' | 'after',
+  ) {
+    let count = 0;
+    mockCfApi({
+      ...database.mocks,
+      queryD1: async (url, init) => {
+        count++;
+        const answer =
+          count < step || (count === step && when === 'after')
+            ? await database.mocks.queryD1!(url, init)
+            : undefined;
+        return count < step ? answer! : cfError('stopped', 403);
+      },
+    });
+    return () => count;
+  }
+
+  /** What has to be the same with and without a stop. */
+  async function readState(projectId: string, database: ReturnType<typeof timeTravelDatabase>) {
+    const rows = await env.db
+      .select({ metadata: resources.metadata })
+      .from(resources)
+      .where(eq(resources.project_id, projectId));
+    const { applied, renames = [] } = rows[0].metadata.migrations as {
+      applied?: Array<string>;
+      renames?: Array<{ from: string; to: string }>;
+    };
+    const histories = await env.db
+      .select({ applied: deployments.applied_migrations })
+      .from(deployments)
+      .where(eq(deployments.project_id, projectId));
+    return {
+      applied: applied && [...applied].sort(),
+      renames: renames.map(({ from, to }) => `${from} ${to}`),
+      histories: histories.map((row) => (JSON.parse(row.applied ?? '[]') as Array<string>).sort()),
+      names: database.names(),
+      ran: database.names('ran'),
+    };
+  }
+
+  it.each<[string, { known: boolean; older: boolean; points: 'first' | 'both' }]>([
+    ['a bookmark', { known: true, older: false, points: 'first' }],
+    ['an unknown bookmark', { known: false, older: false, points: 'first' }],
+    ['an unknown bookmark with both migrations', { known: false, older: false, points: 'both' }],
+    ['a bookmark from before an upgrade', { known: false, older: true, points: 'first' }],
+    ['one with both from before an upgrade', { known: false, older: true, points: 'both' }],
+  ])(
+    'ends as if a restore to %s had not stopped',
+    async (_, { known, older, points: from }) => {
+      const run = async (step: number, when: 'before' | 'after') => {
+        await clearTables(env.db);
+        const context = await setUp();
+        const { project, database, post, migrate } = context;
+        await createTestDeployment(env.db, project.id, 'live');
+        await migrate(insert(A, 'a'));
+        const first = database.save();
+        const { restorePoint } = await migrate(insert(B, 'b'));
+        const both = database.save();
+        for (const [name, to] of [
+          [B, C],
+          [A, B],
+        ]) {
+          if (older) {
+            await renameOnOlderPlatform(context, name, to);
+          } else {
+            const renames = [{ from: name, to }];
+            expect((await post('/migrations/rename', { renames })).status).toBe(200);
+          }
+        }
+        const queries = stopAt(database, step, when);
+        const point = from === 'both' ? both : known ? restorePoint : first;
+        expect((await post('/database/restore', { bookmark: point })).status).toBe(200);
+        const total = queries();
+        mockCfApi(database.mocks);
+        await expireRestore(project.id);
+        await settleStoppedDatabaseRestores(env.db, env);
+        const settled = await readState(project.id, database);
+        await migrate(insert(B, 'a'), insert(C, 'b'));
+        return { total, settled, migrated: await readState(project.id, database) };
+      };
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const { setTimeout: wait } = globalThis;
+      vi.spyOn(globalThis, 'setTimeout').mockImplementation(((later: () => void, ms?: number) =>
+        wait(later, ms! < 5000 ? 0 : ms)) as typeof setTimeout);
+
+      const { total, ...expected } = await run(Infinity, 'before');
+      expect(expected.settled.names).toEqual(from === 'both' ? [B, C] : [B]);
+      expect(expected.migrated.ran).toEqual(['a', 'b']);
+      expect(total).toBeGreaterThan(3);
+      for (let step = 1; step <= total; step++) {
+        for (const when of ['before', 'after'] as const) {
+          const { settled, migrated } = await run(step, when);
+          expect({ step, when, settled, migrated }).toEqual({ step, when, ...expected });
+        }
+      }
+    },
+    120_000,
+  );
+
+  it('finishes renames that stopped when they run again', async () => {
+    const run = async (step: number, when: 'before' | 'after') => {
+      await clearTables(env.db);
+      const { project, database, post, migrate } = await setUp();
+      await createTestDeployment(env.db, project.id, 'live');
+      await migrate(insert(A, 'a'), insert(B, 'b'));
+      const { restorePoint } = await migrate(insert('100_z.sql', 'z'));
+      const renames = [
+        { from: B, to: 'b.sql' },
+        { from: A, to: 'a.sql' },
+      ];
+      const queries = stopAt(database, step, when);
+      await post('/migrations/rename', { renames });
+      const total = queries();
+      mockCfApi(database.mocks);
+      // Reads what D1 has first, so nothing else says that a rename happened.
+      expect((await post('/database/restore', { bookmark: database.save() })).status).toBe(200);
+      expect((await post('/migrations/rename', { renames })).status).toBe(200);
+      const renamed = await readState(project.id, database);
+      expect((await post('/database/restore', { bookmark: restorePoint })).status).toBe(200);
+      return { total, renamed, restored: await readState(project.id, database) };
+    };
+    const { total, ...expected } = await run(Infinity, 'before');
+    expect(expected.restored.names).toEqual(['a.sql', 'b.sql']);
+    for (let step = 1; step <= total; step++) {
+      for (const when of ['before', 'after'] as const) {
+        const { renamed, restored } = await run(step, when);
+        expect({ step, when, renamed, restored }).toEqual({ step, when, ...expected });
+      }
+    }
+  }, 120_000);
+});
+
+it('stops when nobody can tell whether an older platform had already swapped two names', async () => {
+  const context = await setUp();
+  const { project, database, post, migrate } = context;
+  await migrate(USERS, POSTS);
+  const unknown = database.save();
+  await renameOnOlderPlatform(context, USERS.name, 'temporary.sql');
+  await renameOnOlderPlatform(context, POSTS.name, USERS.name);
+  await renameOnOlderPlatform(context, 'temporary.sql', POSTS.name);
+
+  const restored = await post('/database/restore', { bookmark: unknown });
+
+  expect(restored.status).toBe(200);
+  const { migrationsError, previousBookmark } = await restored.json<{
+    migrationsError: string;
+    previousBookmark: string;
+  }>();
+  expect(migrationsError).toContain(`${USERS.name}, ${POSTS.name}`);
+  await expireRestore(project.id);
+  const batch = await post('/migrations/apply', {
+    migrations: [{ name: '3.sql', sql: 'SELECT 1' }],
+  });
+  expect(batch.status).toBe(409);
+  expect(await batch.json()).toMatchObject({
+    error: 'restored_migrations_ambiguous',
+    message: expect.stringContaining('Undo the restore') as string,
+  });
+  // The way out that the message names.
+  const undo = await post('/database/restore', { bookmark: previousBookmark });
+  expect(await undo.json()).toMatchObject({ applied: [USERS.name, POSTS.name] });
+  expect(database.names()).toEqual([USERS.name, POSTS.name]);
+});
 
 it.each([
   ['a rate limit', 429, { restoreD1: () => cfError('not now', 429) }],

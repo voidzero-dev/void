@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vite-plus/test';
 import app from '../../src/index.ts';
+import { settleStoppedDatabaseRestores } from '../../src/migrations/database-restore.ts';
 import {
   cfError,
   cfSuccess,
@@ -114,6 +115,8 @@ async function runSequence(seed: number, log: Array<string>) {
   const deployments: Array<ModelDeployment> = [];
   const points: Array<{ bookmark: string; database: ModelDatabase; has: Set<Migration> }> = [];
   let live: ModelDeployment | undefined;
+  /** After how many more queries to D1 a restore stops, and whether D1 still runs the last one. */
+  let stop: { queries: number; runsLast: boolean } | undefined;
   /** The build that the simulated Worker runs. */
   let building: { database: ModelDatabase; files: ReadonlyArray<Migration>; fail: boolean };
 
@@ -128,17 +131,21 @@ async function runSequence(seed: number, log: Array<string>) {
   mockCfApi({
     createD1: () => cfSuccess({ uuid: building.database.cfId, name: building.database.binding }),
     queryD1: (url, init) => {
+      if (stop && --stop.queries < (stop.runsLast ? 0 : 1)) {
+        return cfError('stopped', 403);
+      }
+      const stopped = stop?.queries === 0;
       const { sqlite } = databaseAt(url);
       const { sql, params } = JSON.parse(String(init?.body)) as {
         sql: string;
         params?: Array<string>;
       };
       try {
-        if (params || /^\s*SELECT/i.test(sql)) {
+        if (!stopped && (params || /^\s*SELECT/i.test(sql))) {
           return cfSuccess([{ results: sqlite.prepare(sql).all(...(params ?? [])) }]);
         }
         sqlite.exec(sql);
-        return cfSuccess([{ results: [] }]);
+        return stopped ? cfError('stopped', 403) : cfSuccess([{ results: [] }]);
       } catch (error) {
         return cfError((error as Error).message, 400);
       }
@@ -286,6 +293,7 @@ async function runSequence(seed: number, log: Array<string>) {
     const { status, text } = await send('POST', '/migrations/apply', {
       migrations: pending.map((migration) => ({ name: migration.name, sql: sqlFor(migration) })),
       expectedApplied: namesOf(database.has),
+      database: database.binding,
     });
     expect({ status, text }).toMatchObject({ status: 200 });
     for (const migration of pending) {
@@ -321,7 +329,14 @@ async function runSequence(seed: number, log: Array<string>) {
     log.push(
       `restore ${point.bookmark} of ${point.database.binding} while ${database.binding} is live`,
     );
+    const stops = point.database === database && chance(0.3);
+    if (stops) {
+      stop = { queries: pick([4, 5, 6, 7]), runsLast: chance(0.7) };
+      log.push(`stop the restore at query ${stop.queries}`);
+    }
     const { status, text } = await send('POST', '/database/restore', { bookmark: point.bookmark });
+    const stopped = stop && stop.queries <= 0;
+    stop = undefined;
     if (point.database !== database) {
       expect({ status, text }).toMatchObject({
         status: 409,
@@ -332,7 +347,14 @@ async function runSequence(seed: number, log: Array<string>) {
     expect({ status, text }).toMatchObject({ status: 200 });
     database.has = new Set(point.has);
     database.restored = true;
-    expect(JSON.parse(text)).toMatchObject({ applied: namesOf(database.has) });
+    if (stopped) {
+      expect(JSON.parse(text)).toMatchObject({
+        migrationsError: expect.stringContaining('stopped'),
+      });
+      await settleStoppedDatabaseRestores(env.db, env);
+    } else {
+      expect(JSON.parse(text)).toMatchObject({ applied: namesOf(database.has) });
+    }
   };
 
   const rollback = async () => {

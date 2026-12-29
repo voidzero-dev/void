@@ -78,12 +78,14 @@ import {
   deployedDatabases,
   deployedMigrations,
   findOtherBookmarkDatabase,
+  findUnsavedRenames,
   knownMigrations,
   saveMigrationRenames,
   saveRestorePoint,
   usesExternalDatabase,
   wasMigrationRenamed,
 } from '../migrations/database-migrations.ts';
+import type { SavedMigrationRename } from '../migrations/database-migrations.ts';
 import {
   cancelDatabaseRestore,
   databaseRestoreUnsettled,
@@ -100,6 +102,7 @@ import {
   readAppliedMigrations,
   runRemoteMigrations,
 } from '../migrations/remote-runner.ts';
+import { readRenameLog, renameSql } from '../migrations/rename-log.ts';
 import {
   compareRollbackMigrations,
   withCurrentMigrations,
@@ -384,6 +387,27 @@ async function findLiveDatabase(
     );
   }
   return databases[0];
+}
+
+/**
+ * A rollback can make another database live between two requests of a command. The error for a
+ * request that names another one than `database`, or undefined.
+ */
+function liveDatabaseChanged(
+  context: Context<ApiEnv>,
+  database: Resource,
+  confirmed: unknown,
+  unchanged: string,
+) {
+  return confirmed === undefined || confirmed === database.binding_name
+    ? undefined
+    : apiError(
+        context,
+        409,
+        'live_database_changed',
+        `The live deployment now uses the D1 database ${database.binding_name}, not ${String(confirmed)}. ${unchanged}`,
+        { ok: false },
+      );
 }
 
 /** Cloudflare gave no bookmark to come back to, so this request changed nothing. */
@@ -2130,6 +2154,8 @@ const app = new Hono<ApiEnv>()
       executionPlans?: ReadonlyArray<Record<string, unknown>>;
       /** The applied migrations that the batch builds on. An older CLI doesn't send them. */
       expectedApplied?: ReadonlyArray<string>;
+      /** The binding of the database that has them. An older CLI doesn't send it either. */
+      database?: unknown;
     }>();
     if (!body.migrations || !Array.isArray(body.migrations)) {
       return apiError(context, 400, 'invalid_request', 'Send a `migrations` array.');
@@ -2212,6 +2238,28 @@ const app = new Hono<ApiEnv>()
         }
         if (!d1Resource) {
           return noD1Database(context);
+        }
+        const changed = liveDatabaseChanged(
+          context,
+          d1Resource,
+          body.database,
+          'No migration was applied. Run the command again.',
+        );
+        if (changed) {
+          return changed;
+        }
+        const projectResources = await getProjectResources(tx, projectId);
+        if (
+          body.database === undefined &&
+          projectResources.filter(({ type }) => type === 'd1').length > 1
+        ) {
+          return apiError(
+            context,
+            409,
+            'd1_database_unconfirmed',
+            'This project has more than one D1 database, and this Void CLI does not say which one it read. No migration was applied. Update the Void CLI and run the command again.',
+            { ok: false },
+          );
         }
 
         const unsettled = await settleDatabaseRestore(tx, context.env, projectId);
@@ -2402,13 +2450,14 @@ const app = new Hono<ApiEnv>()
       }
       // The CLI sends the database that the user confirmed. An older one doesn't.
       const { database: confirmed } = body as { database?: unknown };
-      if (confirmed !== undefined && confirmed !== database.binding_name) {
-        return apiError(
-          context,
-          409,
-          'live_database_changed',
-          `The live deployment now uses the D1 database ${database.binding_name}, not ${String(confirmed)}. Nothing was restored. Run the command again to see which database it restores.`,
-        );
+      const changed = liveDatabaseChanged(
+        context,
+        database,
+        confirmed,
+        'Nothing was restored. Run the command again to see which database it restores.',
+      );
+      if (changed) {
+        return changed;
       }
       const other =
         'bookmark' in target &&
@@ -2582,7 +2631,11 @@ const app = new Hono<ApiEnv>()
   .post('/:id/migrations/rename', projectAccess('configure'), async (context) => {
     const projectId = context.get('projectAccess').project.id;
 
-    const body = await context.req.json<{ renames: Array<{ from: string; to: string }> }>();
+    const body = await context.req.json<{
+      renames: Array<{ from: string; to: string }>;
+      /** The binding that an earlier request answered with. The one that undoes it sends it back. */
+      database?: unknown;
+    }>();
     if (!body.renames || !Array.isArray(body.renames) || body.renames.length === 0) {
       return apiError(context, 400, 'invalid_request', 'Send a non-empty `renames` array.');
     }
@@ -2670,6 +2723,15 @@ const app = new Hono<ApiEnv>()
         if (!d1Resource) {
           return noD1Database(context);
         }
+        const changed = liveDatabaseChanged(
+          context,
+          d1Resource,
+          body.database,
+          'No migration was renamed.',
+        );
+        if (changed) {
+          return changed;
+        }
 
         const unsettled = await settleDatabaseRestore(tx, context.env, projectId);
         if (unsettled) {
@@ -2683,6 +2745,36 @@ const app = new Hono<ApiEnv>()
           context.env.CF_ACCOUNT_ID,
           context.env.CF_API_TOKEN,
           d1Resource.cf_id,
+        );
+
+        // Rewrites the names in the records of every deployment that uses this database, not just
+        // the active one — retained and inactive deployments would otherwise keep the old names and
+        // break rollbacks, which compare `applied_migrations` with the database. Another database
+        // can have a migration of the same name, which keeps it.
+        const saveRenames = async (renames: ReadonlyArray<SavedMigrationRename>): Promise<void> => {
+          if (renames.length === 0) {
+            return;
+          }
+          const projectResources = await getProjectResources(tx, projectId);
+          await renameProjectMigrations(tx, projectId, renames);
+          await renameAppliedMigrations(
+            tx,
+            projectId,
+            renames,
+            (deployed) =>
+              !usesExternalDatabase(deployed.dialect) &&
+              deployedDatabases(projectResources, deployed).some(({ id }) => id === d1Resource.id),
+          );
+          await saveMigrationRenames(tx, projectId, d1Resource.cf_id, renames);
+        };
+        // An earlier request can have stopped after D1 renamed a migration.
+        await saveRenames(
+          await findUnsavedRenames(
+            tx,
+            projectId,
+            d1Resource.cf_id,
+            await readRenameLog(context.env, d1Resource.cf_id),
+          ),
         );
 
         // DB-state validation. The semantics below exist so that retries after
@@ -2704,7 +2796,7 @@ const app = new Hono<ApiEnv>()
         const effective: Array<{ from: string; to: string }> = [];
         // Renames that D1 has. Only those in `unsaved` aren't in the records yet.
         const committed: Array<{ from: string; to: string }> = [];
-        const unsaved: Array<{ from: string; to: string }> = [];
+        const unsaved: Array<SavedMigrationRename> = [];
         const known = knownMigrations(d1Resource);
         for (const { from, to } of body.renames) {
           const fromExists = existing.has(from);
@@ -2721,9 +2813,8 @@ const app = new Hono<ApiEnv>()
             // deploy) would silently rewrite pg to a wrong target.
             //
             // Two things show a legitimate retry. The database's own list has
-            // each rename that was saved here, in the same tx as the rest of
-            // the records. After a prior D1-succeeded / pg-failed run, the
-            // records still have `from`: the list that a restore saved for the
+            // each rename that D1 logged. An older platform logged none, and after
+            // its D1-succeeded / pg-failed run, the records still have `from`: the list that a restore saved for the
             // database, or without one the ACTIVE deployment. Other deployments
             // can be historically inaccurate and don't count.
             if (await wasMigrationRenamed(tx, projectId, d1Resource.cf_id, { from, to })) {
@@ -2744,7 +2835,7 @@ const app = new Hono<ApiEnv>()
               );
             }
             committed.push({ from, to });
-            unsaved.push({ from, to });
+            unsaved.push({ id: crypto.randomUUID(), from, to, unlogged: true });
             continue;
           }
           if (fromExists && toExists) {
@@ -2810,16 +2901,14 @@ const app = new Hono<ApiEnv>()
           | { kind: 'error'; from: string; to: string; error: string };
         let pairFailure: PairFailure | undefined;
         for (const { from, to } of effective) {
+          const rename = { id: crypto.randomUUID(), from, to };
           let update: Awaited<ReturnType<typeof queryD1>>;
           try {
             update = await queryD1(
               context.env.CF_ACCOUNT_ID,
               context.env.CF_API_TOKEN,
               d1Resource.cf_id,
-              {
-                sql: 'UPDATE _void_migrations SET name = ? WHERE name = ?',
-                params: [to, from],
-              },
+              { sql: renameSql(rename) },
             );
           } catch (err) {
             pairFailure = {
@@ -2832,7 +2921,7 @@ const app = new Hono<ApiEnv>()
           }
           if ((update.meta?.changes ?? 1) > 0) {
             committed.push({ from, to });
-            unsaved.push({ from, to });
+            unsaved.push(rename);
             continue;
           }
           // Zero rows affected — a concurrent rename already moved `from`.
@@ -2862,39 +2951,22 @@ const app = new Hono<ApiEnv>()
           if (!names.has(from) && names.has(to)) {
             // Winner happened to pick the same target — our end state holds.
             committed.push({ from, to });
-            unsaved.push({ from, to });
+            unsaved.push({ ...rename, unlogged: true });
             continue;
           }
           pairFailure = { kind: 'conflict', from, to };
           break;
         }
 
-        // Rewrite applied_migrations for every deployment that uses this
-        // database, not just the active one — retained and inactive deployments
-        // would otherwise keep the old names and break rollbacks, which compare
-        // `applied_migrations` with the database. Another database can have a
-        // migration of the same name, which keeps it. Only renames whose
-        // D1 UPDATE actually committed (or that we classified as an already-
-        // landed retry) are forwarded — conflicted pairs never reach here.
+        // Only renames whose D1 UPDATE actually committed (or that we classified
+        // as an already-landed retry) are saved — conflicted pairs never reach here.
         //
         // This runs BEFORE surfacing any pair-level failure so the
         // committed prefix is persisted atomically with the `return` below.
         // The database's list of renames then lets a same-payload retry after
         // that failure classify the prefix as idempotent, although no
         // deployment has `from` anymore.
-        if (unsaved.length > 0) {
-          const projectResources = await getProjectResources(tx, projectId);
-          await renameProjectMigrations(tx, projectId, unsaved);
-          await renameAppliedMigrations(
-            tx,
-            projectId,
-            unsaved,
-            (deployed) =>
-              !usesExternalDatabase(deployed.dialect) &&
-              deployedDatabases(projectResources, deployed).some(({ id }) => id === d1Resource.id),
-          );
-          await saveMigrationRenames(tx, projectId, d1Resource.cf_id, unsaved);
-        }
+        await saveRenames(unsaved);
 
         if (pairFailure) {
           if (pairFailure.kind === 'conflict') {
@@ -2915,7 +2987,7 @@ const app = new Hono<ApiEnv>()
           );
         }
 
-        return context.json({ ok: true });
+        return context.json({ ok: true, database: d1Resource.binding_name });
       });
     } catch (err) {
       return apiError(
