@@ -36,7 +36,8 @@ const mayHaveCreated = (error: unknown): boolean =>
  * Void when it has a pattern that Void uses and goes to the router, whoever created it. So nothing
  * has to record who did, and a lost response can't leave a route that nobody knows.
  *
- * Lists the zone's routes once, so use one instance for a whole request or job.
+ * Lists the zone's routes once, so use one instance for a whole request or job. After a failure
+ * that can be temporary, the next use lists them again.
  */
 export class RouterRoutes {
   readonly #env: Pick<ApiEnv['Bindings'], 'CF_API_TOKEN' | 'DISPATCH_WORKER_NAME'>;
@@ -69,7 +70,14 @@ export class RouterRoutes {
     this.#list ??= this.#request<ReadonlyArray<WorkerRoute>>(
       'GET',
       apiPath`/zones/${this.#zoneId}/workers/routes`,
-    ).then((routes) => new Map(routes.map((route) => [route.pattern, route])));
+    )
+      .then((routes) => new Map(routes.map((route) => [route.pattern, route])))
+      .catch((error: unknown) => {
+        if (!(error instanceof CloudflareApiError && isDefinitiveRefusalStatus(error.status))) {
+          this.#list = undefined;
+        }
+        throw error;
+      });
     return this.#list;
   }
 

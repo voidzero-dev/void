@@ -41,7 +41,11 @@ const concernsOneDomain = (error: unknown): boolean =>
 export class DomainRequestLimit {
   #requests: number;
   #endsAt: number | undefined;
-  #failures = 0;
+  /**
+   * The errors of the last failures in a row. Domains that wait for the same request, such as the
+   * list of the zone's routes, get the same error, so it counts once.
+   */
+  readonly #failures = new Set<unknown>();
   #rateLimit: PlatformBusyError | undefined;
   /** Pass these to every request, so that it counts. */
   readonly options: CfFetchOptions;
@@ -79,7 +83,7 @@ export class DomainRequestLimit {
       this.rateLimited ||
       this.#requests === 0 ||
       (this.#endsAt !== undefined && Date.now() >= this.#endsAt) ||
-      this.#failures >= FAILURES_IN_A_ROW
+      this.#failures.size >= FAILURES_IN_A_ROW
     );
   }
 
@@ -97,7 +101,7 @@ export class DomainRequestLimit {
       // The limit itself ended the work.
       if (!(error instanceof PlatformBusyError)) {
         if (!concernsOneDomain(error)) {
-          this.#failures += 1;
+          this.#failures.add(error);
         } else {
           this.#endRowOfFailures(left);
         }
@@ -108,8 +112,8 @@ export class DomainRequestLimit {
 
   /** After three failures the limit has ended, also when work that started earlier succeeds. */
   #endRowOfFailures(requestsBefore: number): void {
-    if (this.#requests < requestsBefore && this.#failures < FAILURES_IN_A_ROW) {
-      this.#failures = 0;
+    if (this.#requests < requestsBefore && this.#failures.size < FAILURES_IN_A_ROW) {
+      this.#failures.clear();
     }
   }
 }
