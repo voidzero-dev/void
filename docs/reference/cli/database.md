@@ -178,6 +178,8 @@ Apply pending migrations to the local database. To allow a destructive migration
 
 Pass `--remote` to apply pending migrations to the saved target. Hosted projects require a Void login and link. Direct Cloudflare D1 projects use the binding's configured migration directory, table, and pattern. The D1 binding must set `migrations_dir`. Direct PostgreSQL and MySQL projects use the shell `DATABASE_URL`.
 
+On D1, `--remote` saves a restore point before it applies anything and prints the [`void db restore`](#void-db-restore) command for it. If it can't save one, it applies nothing. If a Void platform doesn't answer, the migrations may have been applied. The command then prints a `void db restore --timestamp` command, which can also discard writes from the second before the migrations. Run `void db status` before you run the migration again.
+
 ### Migrations that would delete related rows {#void-db-migrate-related-rows}
 
 On D1, dropping a table deletes the rows that reference it with `onDelete: 'cascade'`, and clears references with `'set null'` or `'set default'`. A migration can't turn this off: D1 ignores `PRAGMA foreign_keys=OFF`. Void refuses a pending migration that would change other tables this way, and says what would happen to each:
@@ -222,15 +224,15 @@ By default, targets the local database. Pass `--remote` to open Studio against t
 ## `void db restore` {#void-db-restore}
 
 ```
-void db restore --bookmark <bookmark> [--platform cloudflare] [--yes]
-void db restore --timestamp <iso-time> [--platform cloudflare] [--yes]
+void db restore --bookmark <bookmark> [options]
+void db restore --timestamp <iso-time> [options]
 ```
 
-Restore a directly deployed Cloudflare D1 database using [Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/). Use the bookmark printed before deployment migrations, or an ISO 8601 timestamp with a timezone, such as `2026-10-16T09:30:00Z`.
+Restore the deployed D1 database using [Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/), on your own Cloudflare account or in a Void platform project. Use the bookmark printed before `void deploy` or `void db migrate --remote` applied migrations, or an ISO 8601 timestamp with a timezone, such as `2026-10-16T09:30:00Z`.
 
-Time Travel keeps 7 days of history on Workers Free and 30 days on Workers Paid. Reverse older migrations with a new migration.
+Time Travel keeps 7 days of history on Workers Free and 30 days on Workers Paid. On a Void platform, the plan of the platform's Cloudflare account counts. Reverse older migrations with a new migration.
 
-Restoring discards every write made after the selected point. Void asks for confirmation and prints a command to undo the restore afterward. Pass `--yes` for scripts and CI.
+Restoring discards every write made after the selected point. Void asks for confirmation and prints a command to undo the restore afterward. Pass `--yes` for scripts and CI. Cloudflare allows 10 restores of a database in 10 minutes.
 
 To recover from a bad migration:
 
@@ -240,13 +242,31 @@ To recover from a bad migration:
 
 For a one-off Cloudflare deployment, add `--platform cloudflare` to restore, rollback, and deploy commands.
 
+On a Void platform, `--project <slug>` selects the project. Without it, the command uses `VOID_PROJECT`, then the linked project. The commands that `void deploy` and `void db migrate --remote` print always include it, so they restore the project whose bookmark they name.
+
+PostgreSQL and MySQL have no restore point. Use your database provider's backups.
+
+On a Void platform:
+
+- You need permission to change the project's configuration: the collaborator, admin, or owner role. The platform's [audit log](../../guide/platform/administration/projects.md#project-audit-log) records who restored the database and the bookmark that undoes it. Only platform administrators can read it.
+- While a deploy or rollback runs, the command stops without restoring. Run it again when that completes. If a deploy stopped halfway, the platform ends it, usually within 90 minutes.
+- If Cloudflare or the platform doesn't confirm the restore, it may have finished. Check the data. To undo it, run the first command that Void prints. If that command has a `--timestamp`, it can also discard writes from the second before the restore. If you run the restore again, the undo command it prints only goes back to the restored data. Deploys, rollbacks, and migrations fail after an unconfirmed restore, usually for up to 10 minutes, also if you run it again and Cloudflare refuses.
+- After a restore, `void project rollback` compares the database with the migration files of the deployment you roll back to. If the database doesn't list one of them, the command names it and asks you to confirm. If its tables are missing, requests that use them fail after the rollback. If Void can't read the database within 5 seconds, it compares with the list of migrations that it saved last, and says so.
+- An older CLI doesn't send the names of the migration files. For its deployments, the command compares the migrations that were applied while the deployment was live.
+- The command restores the database that the live deployment uses. The confirmation and the final message name its binding, also when the platform can't read that database. If the platform doesn't answer, the command restores nothing. Run it again. If you renamed the D1 binding, the project still has the earlier database too. When no live deployment says which one to use, the command fails before it changes anything. Deploy the app, then try again.
+- The platform remembers which database a bookmark belongs to for 30 days. If you pass a bookmark of a database that the live deployment doesn't use, the command names both bindings and restores nothing. A `--timestamp` always restores the database of the live deployment, and so does a bookmark that the platform didn't save, such as one from Wrangler.
+- If you restore to a point before [`void db rename-migrations`](#void-db-rename-migrations), Void renames the migration records again. It can't do that for a rename that an older platform made, if the project has more than one D1 database, the migration was renamed more than once, or a second D1 binding was deployed right after the platform was upgraded. The old names then come back, and the next deploy would apply the renamed files again. Undo that restore with the command it printed, and restore to a point after the rename.
+- If a restore finishes or another D1 database goes live after `void db migrate --remote` read which migrations are applied, that command applies nothing and fails. Run it again.
+- An older CLI doesn't tell the platform which D1 database it read. If the project has more than one, for example because you renamed the binding, `void db migrate --remote` then applies nothing and fails. Update the CLI.
+- An older platform can't restore a database. The command says so before it changes anything. Ask the platform's administrator to run `void platform upgrade`.
+
 ## `void db rename-migrations` {#void-db-rename-migrations}
 
 For linked Void platform projects, rename migrations from numeric prefixes (`0001_name.sql`) to timestamps and update local and remote migration records. Sign in and run `void project link` first.
 
 The new timestamps are on `2000-01-01`, so these migrations run before the ones you generate later. They don't show when a migration was created. The new name depends only on the old one. For example, `0001_name.sql` always becomes `20000101000001_name.sql`.
 
-If an existing timestamp would fall between the renamed files, Void stops before changing any records. Keep the current filenames so a new database runs the migrations in the same order.
+Void stops before changing any records if an existing timestamp would fall between the renamed files or if a previous deployment still needs a different migration with the new name. This can happen after a database restore. Keep the current filenames so a new database runs the migrations in the same order.
 
 The command renames the records on the platform first, then the records in the local database, then the files. If the platform refuses, for example because you don't have access, nothing changes.
 
