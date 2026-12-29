@@ -132,8 +132,10 @@ export async function findDevReceiver(
   server: ViteDevServer,
   request: Pick<IncomingMessage, 'url' | 'method' | 'headers'>,
 ): Promise<'app' | 'module' | 'vite'> {
-  const target = URL.parse(`http://${authorityOf(request.headers) || 'localhost'}${request.url}`);
-  if (!target) {
+  const authority = authorityOf(request.headers) || 'localhost';
+  const target = URL.parse(`http://${authority}${request.url}`);
+  // In `Host: localhost/src/main.ts?` a program can send the path of another file.
+  if (!target || /[/?#\\@]/.test(authority)) {
     return 'app';
   }
   const { pathname } = target;

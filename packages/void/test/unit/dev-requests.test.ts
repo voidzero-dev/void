@@ -194,6 +194,17 @@ describe('who a request in dev is for', () => {
     }
   });
 
+  it('is the app for a Host that has more than a hostname and a port', async () => {
+    for (const host of [
+      'localhost/src/main.ts?',
+      'localhost/src/main.ts#',
+      String.raw`localhost\src/main.ts?`,
+    ]) {
+      expect(await receive(appWith(), '/draft.txt', { host }), host).toBe('app');
+    }
+    expect(await receive(appWith(), '/src/main.ts', { host: 'a@localhost' })).toBe('app');
+  });
+
   it('is the app where a redirect matches', async () => {
     const app = appWith({ redirects: ['/src/*'] });
     expect(await receive(app, '/src/main.ts', module)).toBe('app');
