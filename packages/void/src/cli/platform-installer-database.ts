@@ -166,7 +166,7 @@ export function assertVoidCreatedHyperdriveTrustsDatabase(databaseUrl: string): 
 }
 
 /** Make pg's current strict TLS behavior explicit without rewriting saved connection details. */
-export function platformDatabaseClientUrl(databaseUrl: string): string {
+export function platformDatabaseClientUrl(databaseUrl: string, queryTimeout?: number): string {
   let url: URL;
   try {
     url = new URL(databaseUrl);
@@ -175,6 +175,14 @@ export function platformDatabaseClientUrl(databaseUrl: string): string {
   }
   if (url.protocol !== 'postgres:' && url.protocol !== 'postgresql:') {
     return databaseUrl;
+  }
+  // pg gives URL options precedence over pool defaults. A zero timeout disables the limit.
+  if (queryTimeout && url.searchParams.has('query_timeout')) {
+    const timeout = Number(url.searchParams.getAll('query_timeout').at(-1));
+    if (!(timeout > 0 && timeout <= queryTimeout)) {
+      url.searchParams.delete('query_timeout');
+      databaseUrl = url.toString();
+    }
   }
   // Match pg's last-value-wins query parsing. libpq reads `sslrootcert=system` as the system
   // trust store and requires verify-full with it, while pg would open it as a file path. Node's
@@ -208,7 +216,7 @@ export async function createPlatformDatabasePool(
 ): Promise<Pool> {
   const { Pool } = await import('pg');
   const pool = new Pool({
-    connectionString: platformDatabaseClientUrl(databaseUrl),
+    connectionString: platformDatabaseClientUrl(databaseUrl, timeouts.query_timeout),
     max: 1,
     ...timeouts,
   });
