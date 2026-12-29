@@ -41,6 +41,8 @@ type HonoApp = {
   fetch: (request: Request) => Promise<Response>;
   /** Whether no route or page answered a request, so its 404 isn't one that the app chose. */
   isMissingPath?: (request: Request) => boolean;
+  /** The request at the URL that nothing has, where a rewrite can have led it. */
+  missedRequest?: (request: Request) => Request;
 };
 
 /**
@@ -106,7 +108,7 @@ function honoMiddleware(
         if (isFile || (isMissing && !rendered)) {
           if (!isFile) {
             // Vite decides from `Accept` who gets an SPA's shell.
-            const asksForPage = requestsMissingPage(request);
+            const asksForPage = requestsMissingPage(app.missedRequest?.(request) ?? request);
             req.headers.accept = asksForPage ? 'text/html' : 'application/octet-stream';
             if (asksForPage) {
               res.setHeaders(replaceNotFound(response, new Response(), 200).headers);
@@ -332,6 +334,7 @@ export function nodeTargetPlugin(
             __voidFileList: AppFileList;
             __voidServeNode(request: Request, env: { ASSETS: AssetBinding }): Promise<Response>;
             __voidIsMissingPath: HonoApp['isMissingPath'];
+            __voidMissedRequest: HonoApp['missedRequest'];
           };
           const assets = assetsFor(createNodeAssets(publicUrl, mod.__voidFileList));
           return {
@@ -339,6 +342,7 @@ export function nodeTargetPlugin(
             // Node server and Workers do (record 0103).
             fetch: (request: Request) => mod.__voidServeNode(request, { ASSETS: assets }),
             isMissingPath: mod.__voidIsMissingPath,
+            missedRequest: mod.__voidMissedRequest,
           };
         }, isOnDisk),
       );

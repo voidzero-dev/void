@@ -54,11 +54,14 @@ describe('stored pages on a platform', () => {
     const second = await deployed.ask('/any/b');
     expect(second.headers.get('X-ISR-Cache')).toBe('HIT');
     expect(await second.text()).toBe(page);
+    expect([first, second].map(({ headers }) => headers.get('X-Rule'))).toEqual(['page', 'page']);
   });
 
   it('says at the deploy that middleware runs for stored pages', () => {
     const output = stripVTControlCharacters(deployed.sent.output).replaceAll(/\s+/g, ' ');
-    expect(output).toContain('also run for 18 stored pages, and each one starts the app.');
+    expect(output).toContain(
+      'also run for 18 stored pages and 4 stored routes, and each one starts the app.',
+    );
   });
 
   it('warns when the platform is too old to run middleware for stored pages', async () => {
@@ -67,10 +70,52 @@ describe('stored pages on a platform', () => {
       skipBuild: true,
     });
     const text = stripVTControlCharacters(output).replaceAll(/[\s│]+/g, ' ');
-    // The 17 that middleware/ covers, and the three with a check of their own.
-    expect(text).toContain('sends 21 stored pages without running middleware, checks included.');
+    // The ones that middleware/ covers, and three pages and four routes with a check of their own.
+    expect(text).toContain(
+      'sends 21 stored pages and 8 stored routes without running middleware, checks included.',
+    );
     expect(text).not.toContain('each one starts the app');
   }, 60_000);
+
+  it.each([
+    // A path that the page's pattern matches, and none that a sample of the pattern has.
+    [['/catalog/blue'], '1 stored page'],
+    [['/catalog/:item/', '/other'], undefined],
+    [['/catalog/**', '!/catalog/blue'], '1 stored page'],
+    [['/catalog/**', '!/catalog/**'], undefined],
+    [['/:section/blue'], '1 stored page and 1 stored route'],
+    [['/catalog/blue/:more'], undefined],
+    [['/stamp/7'], '1 stored route'],
+    // It only takes a POST.
+    [['/order/7'], undefined],
+  ])(
+    'warns about a page or route that middleware on %j covers in part',
+    async (paths, skipped) => {
+      const app = await writeFileRoutingApp('cloudflare', {
+        files: {
+          'middleware/01.check.ts': `export const paths = ${JSON.stringify(paths)};
+export default (c, next) => (c.req.header('X-Name') ? next() : c.text('sign in', 401));
+`,
+          'pages/index.tsx': 'export default () => <main>home</main>;\n',
+          'pages/catalog/[item].tsx': 'export default () => <main>item</main>;\n',
+          'pages/catalog/[item].server.ts':
+            'export const revalidate = 60;\nexport const loader = () => ({});\n',
+          'routes/stamp/[id].ts': 'export const GET = (c) => c.text("stamp");\n',
+          'routes/order/[id].ts': 'export const POST = (c) => c.text("order");\n',
+        },
+        routing: { revalidate: { '/stamp/*': 60, '/order/*': 60 } },
+      });
+      try {
+        const { output } = await deployToFakePlatform(app.root, { filesFirst: false });
+        const text = stripVTControlCharacters(output).replaceAll(/[\s│]+/g, ' ');
+        const found = /platform sends (.+?) without running middleware/.exec(text)?.[1];
+        expect(found, text).toBe(skipped);
+      } finally {
+        await app.cleanup();
+      }
+    },
+    90_000,
+  );
 
   it('goes by the middleware in the build when the files change after it', async () => {
     const built = deployed.sent.manifest.pageMiddleware;

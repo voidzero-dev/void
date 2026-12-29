@@ -134,10 +134,13 @@ export function pageToStore(
       return null;
     }
   }
-  if (!app.pageMiddleware) {
+  if (!app.pageMiddleware && fallbackFrom === undefined) {
     return answer;
   }
-  const headers = storedPageHeaders(answer);
+  const headers = app.pageMiddleware ? storedPageHeaders(answer) : new Headers(answer.headers);
+  if (fallbackFrom !== undefined) {
+    headers?.set(VoidHeader.PagePath.name, path);
+  }
   const page = { status: answer.status, headers };
   return headers && isSharedCacheableResponse(new Response(null, page))
     ? new Response(answer.clone().body, page)

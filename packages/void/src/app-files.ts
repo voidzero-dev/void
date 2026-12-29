@@ -1,9 +1,11 @@
 import { readdirSync, statSync } from 'node:fs';
 import {
   decodeFilePath,
+  deployFileRedirects,
   deployFileUrls,
   findDeployFile,
   FINGERPRINTED_CACHE_CONTROL,
+  isInFolder,
   matchSegmentPattern,
   resolveDeployFiles,
 } from '@void/edge';
@@ -18,8 +20,16 @@ export const FILE_LIST_MODULE = 'virtual:void-files';
 /** Its file in the server output. The build writes it again once the client output is complete. */
 export const FILE_LIST_OUTPUT = 'void-files.js';
 
-/** A file as the build found it. `source` is where the app's author can find it. */
-export type AppFile = Readonly<{ path: string; source: string; fingerprinted: boolean }>;
+/** A file as the build found it. */
+export type AppFile = Readonly<{
+  path: string;
+  /** Where the app's author can find it. */
+  source: string;
+  /** Whether its name changes with its content. */
+  fingerprinted: boolean;
+  /** Whether the bundler wrote it, and not a copy of a file in `public/`. */
+  built: boolean;
+}>;
 
 /** A route or page, as far as it matters for the files beside it. */
 export type FileOwner = Readonly<{
@@ -31,6 +41,8 @@ export type FileOwner = Readonly<{
   ownMiddleware?: Exclude<OwnMiddleware, 'none'> | undefined;
 }>;
 
+type OwnedFile = Pick<AppFile, 'path' | 'fingerprinted' | 'built'>;
+
 /** Every file under `dir`, following links as Vite does when it copies the folder. */
 export function listPublicFiles(dir: string, prefix = '/'): Array<string> {
   return readdirSync(join(dir, prefix)).flatMap((name) => {
@@ -41,22 +53,36 @@ export function listPublicFiles(dir: string, prefix = '/'): Array<string> {
 }
 
 /**
- * The folder that holds all of the build's scripts, such as `/assets/`. Undefined when that is the
- * root: with chunks named `docs/[hash].js`, `/docs/` belongs to the pages as well.
+ * The folder that holds the build's scripts, such as `/assets/`: the one that Vite's `build.assetsDir`
+ * names, or else the folder that all of the scripts share. Undefined when that is the root: with chunks
+ * named `docs/[hash].js`, `/docs/` belongs to the pages as well.
  */
 export function findBuildFolder(
-  files: Iterable<Pick<AppFile, 'path' | 'fingerprinted'>>,
+  files: ReadonlyArray<OwnedFile>,
+  assetsDir = '',
 ): string | undefined {
+  const scripts = files.filter(({ path, built }) => built && /\.m?js$/.test(path));
+  const named = join('/', assetsDir, '/');
+  if (named !== '/' && scripts.some(({ path }) => path.startsWith(named))) {
+    return named;
+  }
+  // A plugin's `/sw.js` says nothing about the folder, unless no script has a hash in its name.
+  const hashed = scripts.filter(({ fingerprinted }) => fingerprinted);
   let common: Array<string> | undefined;
-  for (const { path, fingerprinted } of files) {
-    if (fingerprinted && /\.m?js$/.test(path)) {
-      const folder = path.split('/').slice(1, -1);
-      const differs = common?.findIndex((name, index) => name !== folder[index]) ?? -1;
-      common = differs === -1 ? (common ?? folder) : common?.slice(0, differs);
-    }
+  for (const { path } of hashed.length > 0 ? hashed : scripts) {
+    const folder = path.split('/').slice(1, -1);
+    const differs = common?.findIndex((name, index) => name !== folder[index]) ?? -1;
+    common = differs === -1 ? (common ?? folder) : common?.slice(0, differs);
   }
   return common?.length ? `/${common.join('/')}/` : undefined;
 }
+
+/** The routes and pages in the build's folder, and so not one for every path. */
+const ownersInFolder = (
+  owners: ReadonlyArray<FileOwner>,
+  buildFolder: string | undefined,
+): Array<FileOwner> =>
+  owners.filter(({ pattern }) => buildFolder !== undefined && pattern.startsWith(buildFolder));
 
 export function createAppFileList(options: {
   files: ReadonlyArray<AppFile>;
@@ -76,6 +102,7 @@ export function createAppFileList(options: {
       fingerprinted: fingerprinted && !revalidated(path),
     }))
     .sort((a, b) => (a.path < b.path ? -1 : 1));
+  const inFolder = ownersInFolder(options.owners, buildFolder);
   if (omitFingerprinted) {
     const all = resolveDeployFiles(files, headerRules, htmlHandling);
     // A file with another policy than the default has to be in the list.
@@ -92,11 +119,11 @@ export function createAppFileList(options: {
           buildFolder !== undefined &&
           path.startsWith(buildFolder) &&
           // A page in the folder would answer for this file if the app didn't know it.
-          !options.owners.some(({ pattern }) => matchSegmentPattern(pattern, path))
+          !inFolder.some(({ pattern }) => matchSegmentPattern(pattern, path))
         ),
     );
   }
-  const routed = findRoutedFiles(options.files, options.owners, htmlHandling);
+  const routed = findRoutedFiles(options.files, options.owners, buildFolder, htmlHandling);
   return {
     ...resolveDeployFiles(files, headerRules, htmlHandling),
     ...(htmlHandling !== undefined && { htmlHandling }),
@@ -105,8 +132,7 @@ export function createAppFileList(options: {
       buildFolder: {
         path: buildFolder,
         // The app also redirects from the other spelling, with or without the last slash.
-        patterns: options.owners
-          .filter(({ pattern }) => pattern.startsWith(buildFolder))
+        patterns: inFolder
           .map(({ pattern }) => withoutTrailingSlash(pattern))
           .flatMap((pattern) => [pattern, `${pattern}/`]),
       },
@@ -172,28 +198,18 @@ export function findPathConflict(
   ].join('\n\n');
 }
 
-const fileUrls = (
-  files: ReadonlyArray<Pick<AppFile, 'path'>>,
-  htmlHandling: AssetConfig['html_handling'],
-) =>
-  deployFileUrls(
-    files.map(({ path }) => path),
-    htmlHandling,
-  );
-
 /**
  * The files that a route or page with a parameter also matches, and whose own middleware has to run
- * before the file is sent. The build's fingerprinted files aren't among them.
+ * before the file is sent.
  */
 function findRoutedFiles(
-  files: ReadonlyArray<Pick<AppFile, 'path' | 'fingerprinted'>>,
+  files: ReadonlyArray<OwnedFile>,
   owners: ReadonlyArray<FileOwner>,
+  buildFolder: string | undefined,
   htmlHandling: AssetConfig['html_handling'],
 ): Array<string> {
-  const urlOf = fileUrls(files, htmlHandling);
-  return files.flatMap(({ path, fingerprinted }) =>
-    !fingerprinted && findFileOwners(path, owners, urlOf).length > 0 ? [path] : [],
-  );
+  const ownersOf = fileOwnerFinder(files, owners, buildFolder, htmlHandling);
+  return files.flatMap((file) => (ownersOf(file).length > 0 ? [file.path] : []));
 }
 
 /** The files at the URL of a WebSocket route. The app has to see a request there to open one. */
@@ -202,33 +218,48 @@ export function findSocketFiles(
   webSockets: ReadonlyArray<Pick<FileOwner, 'pattern'>>,
   htmlHandling?: AssetConfig['html_handling'],
 ): Array<string> {
-  const urlOf = fileUrls(files, htmlHandling);
-  return files.flatMap(({ path }) => {
-    const url = decodeFilePath(urlOf(path));
-    return webSockets.some(({ pattern }) => matchSegmentPattern(pattern, url)) ? [path] : [];
-  });
+  const paths = files.map(({ path }) => path);
+  const urlOf = deployFileUrls(paths, htmlHandling);
+  const redirectsOf = deployFileRedirects(paths, htmlHandling);
+  return paths.filter((path) =>
+    [urlOf(path), ...redirectsOf(path)].some((url) =>
+      webSockets.some(({ pattern }) => matchSegmentPattern(pattern, decodeFilePath(url))),
+    ),
+  );
 }
 
-/** The routes and pages that match a file's URLs and can have middleware of their own. */
-function findFileOwners(
-  path: string,
+/** Finds the routes and pages that match a file's URLs and can have middleware of their own. */
+function fileOwnerFinder(
+  files: ReadonlyArray<OwnedFile>,
   owners: ReadonlyArray<FileOwner>,
-  urlOf: (path: string) => string,
-): Array<FileOwner> {
+  buildFolder: string | undefined,
+  htmlHandling: AssetConfig['html_handling'],
+): (file: OwnedFile) => Array<FileOwner> {
+  const urlOf = deployFileUrls(
+    files.map(({ path }) => path),
+    htmlHandling,
+  );
   const answering = owners.filter(({ answersGet }) => answersGet);
-  // At the file's own name, and where that redirects.
-  const spellings = [path, decodeFilePath(urlOf(path))];
-  return spellings.flatMap((spelling) => {
-    // A page has a slash that the file lacks with `trailingSlash`, and a folder's file has one that
-    // the page or route lacks.
-    const unslashed = spelling.replace(/(.)\/$/, '$1');
-    const owner = answering.find(({ pattern }) =>
-      pattern.endsWith('/')
-        ? matchSegmentPattern(pattern, `${unslashed}/`)
-        : [spelling, unslashed].some((url) => matchSegmentPattern(pattern, url)),
-    );
-    return owner?.ownMiddleware ? [owner] : [];
-  });
+  const inFolder = ownersInFolder(answering, buildFolder);
+  return ({ path, fingerprinted, built }) => {
+    // A page for every path isn't about the build's own files. A route in their folder is.
+    const isInBuild =
+      fingerprinted || (built && buildFolder !== undefined && isInFolder(path, buildFolder));
+    const candidates = isInBuild ? inFolder : answering;
+    // At the file's own name, and where that redirects.
+    const spellings = [path, decodeFilePath(urlOf(path))];
+    return spellings.flatMap((spelling) => {
+      // A page has a slash that the file lacks with `trailingSlash`, and a folder's file has one that
+      // the page or route lacks.
+      const unslashed = spelling.replace(/(.)\/$/, '$1');
+      const owner = candidates.find(({ pattern }) =>
+        pattern.endsWith('/')
+          ? matchSegmentPattern(pattern, `${unslashed}/`)
+          : [spelling, unslashed].some((url) => matchSegmentPattern(pattern, url)),
+      );
+      return owner?.ownMiddleware ? [owner] : [];
+    });
+  };
 }
 
 /**
@@ -237,14 +268,16 @@ function findFileOwners(
  * inside the helper doesn't cover it.
  */
 export function findUncheckedFiles(
-  files: ReadonlyArray<Pick<AppFile, 'path' | 'source' | 'fingerprinted'>>,
+  files: ReadonlyArray<OwnedFile & Pick<AppFile, 'source'>>,
   owners: ReadonlyArray<FileOwner>,
+  buildFolder: string | undefined,
   htmlHandling?: AssetConfig['html_handling'],
 ): Array<string> {
   const found = new Map<string, Array<string>>();
-  const urlOf = fileUrls(files, htmlHandling);
-  for (const { path, source, fingerprinted } of files) {
-    for (const owner of fingerprinted ? [] : findFileOwners(path, owners, urlOf)) {
+  const ownersOf = fileOwnerFinder(files, owners, buildFolder, htmlHandling);
+  for (const file of files) {
+    const { source } = file;
+    for (const owner of ownersOf(file)) {
       const sources = found.get(owner.source) ?? [];
       if (owner.ownMiddleware === 'unknown' && !sources.includes(source)) {
         found.set(owner.source, [...sources, source]);

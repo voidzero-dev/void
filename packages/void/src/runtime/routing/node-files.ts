@@ -3,7 +3,12 @@ import { existsSync, readdirSync } from 'node:fs';
 import { open, stat } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { findDeployFile, PUBLIC_FILE_CACHE_CONTROL, resolveDeployFiles } from '@void/edge';
+import {
+  deployFileUrls,
+  findDeployFile,
+  PUBLIC_FILE_CACHE_CONTROL,
+  resolveDeployFiles,
+} from '@void/edge';
 import type { HeaderRule } from '@void/edge';
 import { parseAccept } from 'hono/utils/accept';
 import mime from 'mime';
@@ -126,18 +131,23 @@ export function readNodeFileList(
     return list;
   }
   const added = [...names.keys()];
-  // With the files of the build: `about.html` has another URL beside one named `about`.
+  const known = Object.keys(list.files);
+  const all = [...known, ...added];
   const { files, policies } = resolveDeployFiles(
-    [...Object.keys(list.files), ...added].map((path) => ({ path, fingerprinted: false })),
+    all.map((path) => ({ path, fingerprinted: false })),
     rules,
   );
-  const shifted = added.map((path) => [path, files[path] + list.policies.length] as const);
+  // Beside an added file named `about`, the build's `about.html` has another URL than before.
+  const builtUrl = deployFileUrls(known);
+  const url = deployFileUrls(all);
+  const changed = [...known.filter((path) => url(path) !== builtUrl(path)), ...added];
+  const shifted = changed.map((path) => [path, files[path] + list.policies.length] as const);
   return {
     ...list,
     policies: [...list.policies, ...policies],
     files: Object.fromEntries([...Object.entries(list.files), ...shifted]),
     // The build couldn't compare these with the routes and pages, so the router does it.
-    routed: [...(list.routed ?? []), ...added],
+    routed: [...(list.routed ?? []), ...changed],
     notFoundPages: list.notFoundPages?.concat(added.filter((path) => path.endsWith('/404.html'))),
     portableNames: {
       ...list.portableNames,

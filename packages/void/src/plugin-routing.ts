@@ -422,9 +422,10 @@ export function routingPlugin(
   }
   const runtimeEmailPath = resolveFile('#self/email');
   let cspBuildWarned = false;
-  const htmlHandling = options.target
-    ? undefined
-    : readConfig(root).cloudflare?.assets?.html_handling;
+  const authoredHtmlHandling = readConfig(root).cloudflare?.assets?.html_handling;
+  /** The setting that the build is deployed with. Only a Worker of the user's own account has it. */
+  const htmlHandling = (): AssetConfig['html_handling'] =>
+    options.target || compileOptions.managedDispatch ? undefined : authoredHtmlHandling;
   const compileOptions: CompileOptions = {
     trailingSlash: options.routing?.trailingSlash,
     runtimeEnvPath: resolveFile('#self/_env'),
@@ -800,7 +801,12 @@ export function routingPlugin(
     const ignored = cloudflareAssetIgnore(dir);
     return listPublicFiles(dir)
       .filter((path) => !ignored.ignores(path.slice(1)))
-      .map((path) => ({ path, source: relative(root, dir) + path, fingerprinted: false }));
+      .map((path) => ({
+        path,
+        source: relative(root, dir) + path,
+        fingerprinted: false,
+        built: false,
+      }));
   }
 
   /** The rules for files. `dir` has the `_headers` file that counts: a build command can change it. */
@@ -828,7 +834,7 @@ export function routingPlugin(
       owners: fileOwners(),
       // A platform applies the rules itself.
       headerRules: compileOptions.managedDispatch ? [] : headerRules,
-      htmlHandling,
+      htmlHandling: htmlHandling(),
       revalidated: isRevalidated,
       omitFingerprinted: !options.target,
     });
@@ -845,7 +851,7 @@ export function routingPlugin(
   }
 
   function assertPublicFilesFit(): void {
-    const conflict = findPathConflict(publicFiles(), fileOwners(), htmlHandling);
+    const conflict = findPathConflict(publicFiles(), fileOwners(), htmlHandling());
     if (conflict) {
       throw new Error(conflict);
     }
@@ -853,8 +859,8 @@ export function routingPlugin(
 
   const warnedFiles = new Set<string>();
   /** A build that renders pages lists its files again after that, so a line is printed once. */
-  function warnUncheckedFiles(files: ReadonlyArray<AppFile>): void {
-    for (const line of findUncheckedFiles(files, fileOwners(), htmlHandling)) {
+  function warnUncheckedFiles(files: ReadonlyArray<AppFile>, buildFolder?: string): void {
+    for (const line of findUncheckedFiles(files, fileOwners(), buildFolder, htmlHandling())) {
       if (!warnedFiles.has(line)) {
         warnedFiles.add(line);
         (resolvedConfig?.logger ?? console).warn(`[void] ${line}`);
@@ -912,21 +918,23 @@ export function routingPlugin(
           path,
           source: `${relative(root, clientDir)}${path}, which a build plugin wrote`,
           fingerprinted: fingerprinted.has(path),
+          built,
         },
       );
     }
-    const conflict = findPathConflict(files, fileOwners(), htmlHandling);
+    const conflict = findPathConflict(files, fileOwners(), htmlHandling());
     if (conflict) {
       throw new Error(conflict);
     }
-    warnUncheckedFiles(files);
-    recordClientBuildFiles(
-      clientDir,
-      files.flatMap((file) => (file.fingerprinted ? [file.path] : [])),
-    );
+    const buildFolder = findBuildFolder(files, assetsDir);
+    warnUncheckedFiles(files, buildFolder);
+    recordClientBuildFiles(clientDir, {
+      fingerprinted: new Set(files.flatMap((file) => (file.fingerprinted ? [file.path] : []))),
+      buildFolder,
+    });
     const rules = fileRules(clientDir);
     const list: AppFileList = {
-      ...appFileList(files, findBuildFolder(files), rules, internal),
+      ...appFileList(files, buildFolder, rules, internal),
       // Only Node.js, Bun and Deno read the folder themselves.
       ...(options.target && { internal, ignored: leftOut }),
       ...(Object.keys(portableNames).length > 0 && { portableNames }),
@@ -939,6 +947,8 @@ export function routingPlugin(
     }
     if (assets) {
       const managed = compileOptions.managedDispatch === true;
+      // A deploy can use this build again, and then has to send files as the build expects.
+      assets.html_handling = htmlHandling();
       const paths = appFirstPatterns(internal);
       const plan = planCloudflareFiles({
         files: [
@@ -952,7 +962,7 @@ export function routingPlugin(
         ],
         // A platform has the header rules, redirects and rewrites itself.
         headerRules: managed ? [] : rules.headerRules,
-        htmlHandling,
+        htmlHandling: htmlHandling(),
         middleware: paths.middleware,
         appFirst: [
           ...paths.appFirst,
@@ -968,7 +978,7 @@ export function routingPlugin(
         routed: [
           ...(list.routed ?? []),
           // Cloudflare and a platform would answer a WebSocket request with the file.
-          ...findSocketFiles(files, completedScan().websockets ?? [], htmlHandling),
+          ...findSocketFiles(files, completedScan().websockets ?? [], htmlHandling()),
         ],
         buildFolder: list.buildFolder?.path,
         httpFolder:

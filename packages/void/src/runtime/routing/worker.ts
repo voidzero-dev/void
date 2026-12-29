@@ -33,6 +33,13 @@ import type { VoidRuntimeEntry } from './void-header-boundary.ts';
  */
 export const unanswered: WeakMap<Request, 'file' | 'path'> = new WeakMap();
 export const isMissingPath = (request: Request): boolean => unanswered.get(request) === 'path';
+/** Where rewrites led the requests in `unanswered`. One that isn't here kept its URL. */
+export const missedUrls: WeakMap<Request, string> = new WeakMap();
+/** A request that nothing answered, at the URL that nothing has and without its body. */
+export const missedRequest = (request: Request): Request => {
+  const { method, headers } = request;
+  return new Request(missedUrls.get(request) ?? request.url, { method, headers });
+};
 
 export type { AssetBinding } from '../env/bindings.ts';
 export type RuntimeEnvironment = Record<string, unknown> & { ASSETS?: AssetBinding };
@@ -79,16 +86,19 @@ export function createAssetFallback(
   // Then the binding has the shell for every path without a file, whoever asks.
   const sendsShell = options.notFound === 'single-page-application' && !options.isFramework;
   return async (request, env, response, runApp) => {
+    const { url, method, headers } = request;
     if (
       !isMiss(request, response) ||
       !env.ASSETS ||
-      isBuildRecord(new URL(request.url).pathname) ||
-      (sendsShell && !requestsMissingPage(request)) ||
-      (request.method !== 'GET' && request.method !== 'HEAD')
+      isBuildRecord(new URL(url).pathname) ||
+      (method !== 'GET' && method !== 'HEAD')
     ) {
       return response;
     }
-    const { url, method, headers } = request;
+    const missingRequest = missedRequest(request);
+    if (sendsShell && !requestsMissingPage(missingRequest)) {
+      return response;
+    }
     const asset = await fetchStaticAsset(env.ASSETS, new Request(url, { method, headers }));
     if (runApp && asset.redirected && asset.status !== 404) {
       // The binding followed a redirect, for example from `/admin.html` to `/admin`, so middleware
@@ -121,10 +131,10 @@ export function createAssetFallback(
     if (asset.status !== 404) {
       return asset;
     }
-    if (!requestsMissingPage(request)) {
+    if (!requestsMissingPage(missingRequest)) {
       return response;
     }
-    const page = await fetchMissingPathPage(env.ASSETS, request, response, options);
+    const page = await fetchMissingPathPage(env.ASSETS, missingRequest, response, options);
     if (page) {
       return page;
     }
@@ -146,15 +156,14 @@ export function withMissingPathPages(
 ): Pick<WorkerFetchOptions['app'], 'fetch'> {
   const fetch: WorkerFetchOptions['app']['fetch'] = async (request, env, context) => {
     const response = await app.fetch(request, env, context);
-    if (
-      response.status !== 404 ||
-      !isMissingPath(request) ||
-      !env.ASSETS ||
-      !requestsMissingPage(request)
-    ) {
+    if (response.status !== 404 || !isMissingPath(request) || !env.ASSETS) {
       return response;
     }
-    return (await fetchMissingPathPage(env.ASSETS, request, response, pages)) ?? response;
+    const missed = missedRequest(request);
+    const page =
+      requestsMissingPage(missed) &&
+      (await fetchMissingPathPage(env.ASSETS, missed, response, pages));
+    return page || response;
   };
   return { fetch };
 }

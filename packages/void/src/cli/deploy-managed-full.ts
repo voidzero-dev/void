@@ -417,7 +417,7 @@ export async function runFullDeploy(
   if (builtMiddleware) {
     const deployed = {
       middleware: builtMiddleware,
-      pages: routeScan.pages,
+      scan: routeScan,
       config: voidConfig,
       clientDir: outputDir,
       runsForStoredPages: sendsFilesFirst,
