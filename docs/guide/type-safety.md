@@ -619,7 +619,7 @@ export async function readTheme(settings: KVNamespace) {
 
 You can pass a binding to this function: `readTheme(c.env.KV)`. The module only contains types, so use `import type`.
 
-`Request`, `Response`, `ReadableStream`, and other classes that browsers also have are the global types of your project. You can therefore pass the `body` of an R2 object to `new Response(object.body)`.
+`Response`, `ReadableStream`, and other classes that browsers also have are the global types of your project. You can therefore pass the `body` of an R2 object to `new Response(object.body)`. `Request` extends the global `Request`, and you can give it the type of `cf`, as in `Request<unknown, Tenant>`.
 
 `D1Database`, `D1PreparedStatement`, `D1Response` and `D1Result` are also global, because the types of `drizzle-orm/d1` use them without an import. The `Cloudflare` namespace is global too, so that you can add to `Cloudflare.Env`.
 
@@ -690,7 +690,7 @@ Or [add `@cloudflare/workers-types` and turn on `skipLibCheck`](#global-cloudfla
 
 Void 1.21 and earlier made all of Cloudflare's types global. After you upgrade:
 
-1. Run `void prepare` to update the files in `.void/`.
+1. Run `void prepare` in each app of your repository to update the files in `.void/`.
 2. Turn on the [lint rule `void/import-cloudflare-types`](../reference/lint-rules.md#import-cloudflare-types) and run `vp lint --fix`. It imports the types whose name clearly belongs to Cloudflare, such as `KVNamespace`, `R2Bucket` and `DurableObjectNamespace`.
 3. Run your type check. TypeScript reports the other types, such as `ExecutionContext`, `Queue` and `WorkflowInstance`, with `Cannot find name 'ExecutionContext'`. Add the import yourself: `import type { ExecutionContext } from 'void/cloudflare'`.
 4. Check your own `.d.ts` files, such as `env.d.ts`. With `skipLibCheck`, TypeScript doesn't report a missing type there and uses `any`. Run `npx tsc --noEmit --skipLibCheck false` once, ignore the errors in `node_modules`, and add the missing imports. If the file has no imports or exports, write `import('void/cloudflare').KVNamespace` instead. An import would make the file a module, and its declarations would no longer be global.

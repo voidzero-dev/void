@@ -371,12 +371,13 @@ import { env } from 'cloudflare:workers';
 import { defineHandler } from 'void';
 import { sandbox } from 'void/sandbox';
 import { storage } from 'void/storage';
-import type { DurableObjectNamespace, Fetcher, Queue, Workflow } from 'void/cloudflare';
+import type { DurableObjectNamespace, Fetcher, Queue, Request, Workflow } from 'void/cloudflare';
 import type { Accounts, Room } from './rooms.ts';
 export const kv = () => env.KV;
 export const upload = () => storage.head('x');
 export const boxes = () => sandbox;
 export const country = defineHandler((c) => c.req.raw.cf);
+export const copy = (request: Request<unknown, { tenant: string }>) => request.clone();
 export const jobs = (queue: Queue<{ id: 1 }>) => queue;
 export const rooms = (namespace: DurableObjectNamespace<Room>) => namespace;
 export const join = (namespace: DurableObjectNamespace<Room>) => namespace.getByName('x').join();
@@ -386,7 +387,7 @@ export const start = (workflow: Workflow<{ id: string }>) => workflow.create();
 
 /** Uses the declarations of `libraryCode` in another app. */
 const libraryUserCode = `
-import type { DurableObjectNamespace, KVNamespace, Queue } from 'void/cloudflare';
+import type { DurableObjectNamespace, KVNamespace, Queue, Request } from 'void/cloudflare';
 import * as library from './dist/library.js';
 import type { Room } from './dist/rooms.js';
 export const kv: KVNamespace = library.kv();
@@ -399,6 +400,8 @@ export const join = async (namespace: DurableObjectNamespace<Room>) => {
   void session.missing;
   return await session.name();
 };
+export const tenant = (request: Request<unknown, { tenant: string }>): string | undefined =>
+  library.copy(request).cf?.tenant;
 // @ts-expect-error the namespace is typed, not any
 void library.kv().missing;
 // @ts-expect-error the object is typed, not any
@@ -429,6 +432,26 @@ export const tenantField = (cf: Tenant): Pick<TenantRequest, 'cf'> => ({ cf });
 export const tenant = (value: TenantRequest): string | undefined => value.cf?.tenant;
 // @ts-expect-error the tenant has no such field
 export const wrongTenant = (value: TenantRequest) => value.cf?.tennant;
+// instanceof has to remove the class from the other branch.
+export const narrowed = (
+  a: Cloudflare.RequestInfo | URL,
+  b: TenantRequest | string,
+  c: Cloudflare.Request<unknown, Cloudflare.IncomingRequestCfProperties> | string,
+  d: Cloudflare.Response | string,
+  e: Cloudflare.Headers | string,
+  f: Cloudflare.ReadableStream<Uint8Array> | string,
+  g: Cloudflare.Blob | string,
+  h: Cloudflare.WebSocket | string,
+) => [
+  a instanceof Request ? a.url : a instanceof URL ? a.href : a.toUpperCase(),
+  b instanceof Request ? b.cf?.tenant : b.toUpperCase(),
+  c instanceof Request ? c.cf?.country : c.toUpperCase(),
+  d instanceof Response ? d.status : d.toUpperCase(),
+  e instanceof Headers ? e.get('a') : e.toUpperCase(),
+  f instanceof ReadableStream ? f.locked : f.toUpperCase(),
+  g instanceof Blob ? g.size : g.toUpperCase(),
+  h instanceof WebSocket ? h.readyState : h.toUpperCase(),
+];
 const takesGlobal = (value: Request) => value.url;
 const takesCloudflare = (value: Cloudflare.Request) => value.url;
 export const pass = (value: Cloudflare.Request, incoming: Cloudflare.Request<unknown, Cloudflare.IncomingRequestCfProperties>, stub: Cloudflare.DurableObjectStub, api: Cloudflare.Fetcher) =>
