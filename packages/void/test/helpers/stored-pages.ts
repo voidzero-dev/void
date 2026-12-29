@@ -1,3 +1,4 @@
+import { VoidHeader } from '@void/edge';
 import { describe, expect, it, vi } from 'vite-plus/test';
 import type { FileRoutingApp, FileRoutingServer } from './file-routing.ts';
 
@@ -771,7 +772,7 @@ export function checkStoredPages(findServer: () => FileRoutingServer): void {
     'refreshes %s with the headers of the visitor, which middleware removed',
     async (path) => {
       // workerd lets middleware change a request that Void's entry copied, here to delete a header.
-      const init = { headers: { 'X-Region': 'eu', 'Void-Test': '1' } };
+      const init = { headers: { 'X-Region': 'eu', [VoidHeader.AccessName.name]: 'Eve' } };
       const old = await get(path, 'ada', init);
       expect(old.render).toBeTruthy();
       await wait(1200);

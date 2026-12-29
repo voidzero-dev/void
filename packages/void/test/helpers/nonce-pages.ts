@@ -1,4 +1,5 @@
 import { setTimeout } from 'node:timers/promises';
+import { VoidHeader } from '@void/edge';
 import { expect, it, vi } from 'vite-plus/test';
 import type { FileRoutingApp, FileRoutingServer } from './file-routing.ts';
 
@@ -124,7 +125,7 @@ export function checkNoncePages(findServer: () => FileRoutingServer): void {
       headers: {
         'X-Visit': String(++visits),
         'X-Locale': 'en',
-        'Void-Test': '1',
+        [VoidHeader.AccessName.name]: 'Eve',
         ...(embed && { 'X-Embed': '1' }),
         ...headers,
       },
