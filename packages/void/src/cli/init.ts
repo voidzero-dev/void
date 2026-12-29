@@ -3334,22 +3334,29 @@ async function runInitSteps(root: string, report: InitReport, initArgs?: InitArg
         : './node_modules/.bin/void'
       : PACKAGE_MANAGERS[state.packageManager].voidRunner;
   const manualMigration = `${voidRunner} db generate`;
-  if (scaffoldAddedDependencies && initArgs?.install === false) {
-    const install = resolveProjectInstall(root, state.packageManager);
-    const manualInstall = commandInProject(root, install.manualCommand);
-    report.next(`Run \`${manualInstall}\` to install dependencies`);
-  } else if (scaffoldAddedDependencies) {
-    const install = resolveProjectInstall(root, state.packageManager);
-    const manualInstall = commandInProject(root, install.manualCommand);
-    report.unfinished = migrationMode
-      ? `Run \`${manualInstall}\`, then \`${manualMigration}\` to finish setup`
-      : `Run \`${manualInstall}\` to finish setup`;
-    const duration = await installProjectDependencies(root, install, report);
-    didInstall = true;
-    report.done(`Installed dependencies in ${formatDuration(duration)}`);
-    // The workflow was written before this install, which decides its pnpm version.
-    if (workflowCreated && state.packageManager === 'pnpm') {
-      patchWorkflowPnpmVersion(root);
+  try {
+    if (scaffoldAddedDependencies && initArgs?.install === false) {
+      const install = resolveProjectInstall(root, state.packageManager);
+      const manualInstall = commandInProject(root, install.manualCommand);
+      report.next(`Run \`${manualInstall}\` to install dependencies`);
+    } else if (scaffoldAddedDependencies) {
+      const install = resolveProjectInstall(root, state.packageManager);
+      const manualInstall = commandInProject(root, install.manualCommand);
+      report.unfinished = migrationMode
+        ? `Run \`${manualInstall}\`, then \`${manualMigration}\` to finish setup`
+        : `Run \`${manualInstall}\` to finish setup`;
+      const duration = await installProjectDependencies(root, install, report);
+      didInstall = true;
+      report.done(`Installed dependencies in ${formatDuration(duration)}`);
+      // The workflow was written before this install, which decides its pnpm version.
+      if (workflowCreated && state.packageManager === 'pnpm') {
+        patchWorkflowPnpmVersion(root);
+      }
+    }
+  } finally {
+    // After a failed install, this adds a next step to what init prints.
+    if (didScaffoldStarter && scaffoldedPagesFramework) {
+      loadLintRules(root, scaffoldedPagesFramework, didInstall, report);
     }
   }
   if (migrationMode && initArgs?.install === false) {
@@ -3361,9 +3368,6 @@ async function runInitSteps(root: string, report: InitReport, initArgs?: InitArg
     report.done('Generated the initial database migration');
   }
   report.unfinished = undefined;
-  if (didScaffoldStarter && scaffoldedPagesFramework) {
-    loadLintRules(root, scaffoldedPagesFramework, didInstall, report);
-  }
   // After every step that writes project files.
   if (didScaffoldStarter && !workspaceSubpackageSkip && initArgs?.install !== false) {
     formatVitePlusStarter(root);

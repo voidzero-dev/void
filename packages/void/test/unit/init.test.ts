@@ -692,6 +692,29 @@ describe('init summary', () => {
     },
   );
 
+  it('says how to load the lint rules after a failed install', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-init-lint-rules-fails-'));
+    const write = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+    try {
+      await writeFile(
+        join(root, 'package.json'),
+        JSON.stringify({ name: 'app', type: 'module', devDependencies: { void: '^1.0.0' } }),
+      );
+      mockSpawnSync.mockReturnValue({ status: 1, stdout: '', stderr: '' });
+      const flags = ['--framework', 'react', '--starter', 'static', '--deploy', 'none'];
+
+      await expect(runInitCommand(root, parseInitArgs(flags))).rejects.toThrow('exit code 1');
+
+      expect(summaryMessages('→')).toEqual([
+        expect.stringContaining("vite.config.ts doesn't load Void's lint rules"),
+        expect.stringContaining('to finish setup'),
+      ]);
+    } finally {
+      write.mockRestore();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('keeps the output of the install and of drizzle-kit off the terminal', async () => {
     const root = await mkdtemp(join(tmpdir(), 'void-init-summary-quiet-'));
     const write = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
