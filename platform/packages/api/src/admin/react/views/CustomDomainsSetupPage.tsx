@@ -25,6 +25,7 @@ import type { AdminPageProps } from '../page-utils.ts';
 import { AdminCard } from './AdminCard.tsx';
 import { FeatureDialog, postFeature, savedButNotPublished } from './FeatureDialog.tsx';
 import type { FeatureChangePreview, FeatureRefusal } from './FeatureDialog.tsx';
+import { InlineCode } from './InlineCode.tsx';
 import { Layout } from './Layout.tsx';
 import { Notice } from './Notice.tsx';
 import { PageStack } from './PageStack.tsx';
@@ -191,7 +192,9 @@ export function CustomDomainsSetupPage({ path, platformName, username }: AdminPa
     <Layout title="Custom domains" platformName={platformName} username={username}>
       <PageStack>
         {header}
-        {readOnlyReason && <Notice status="info" title={readOnlyReason} />}
+        {readOnlyReason && (
+          <Notice status="info" title={<InlineCode>{readOnlyReason}</InlineCode>} />
+        )}
         <div className="void-setup-columns">
           <ol className="void-setup-steps nkzw-panel void-admin-card">
             <SetupStep
@@ -261,8 +264,9 @@ export function CustomDomainsSetupPage({ path, platformName, username }: AdminPa
               status={badge(3, record, 'Found')}
             >
               <p>
-                The address that every custom domain points to. Void doesn’t have permission to
-                change your DNS, so you add it.
+                The address that every custom domain points to.
+                {record !== 'done' &&
+                  ' Void doesn’t have permission to change your DNS, so you add it.'}
               </p>
               {record !== 'done' && (
                 <dl className="void-setup-record">
@@ -326,11 +330,17 @@ export function CustomDomainsSetupPage({ path, platformName, username }: AdminPa
                   custom domains are on.
                 </p>
               )}
-              <p>
-                Void sets <code>{target}</code> as the fallback origin, waits until Cloudflare says
-                it’s active, then turns the feature on. If the zone already has another fallback
-                origin, it stops and shows you which.
-              </p>
+              {stepState(4) === 'done' ? (
+                <p>
+                  The fallback origin of {zone} is <code>{target}</code>, and it’s active.
+                </p>
+              ) : (
+                <p>
+                  Void sets <code>{target}</code> as the fallback origin, waits until Cloudflare
+                  says it’s active, then turns the feature on. If the zone already has another
+                  fallback origin, it stops and shows you which.
+                </p>
+              )}
               {busy === 'on' && (
                 <p role="status">Waiting for Cloudflare. This can take up to a minute.</p>
               )}
@@ -366,7 +376,9 @@ export function CustomDomainsSetupPage({ path, platformName, username }: AdminPa
               )}
               {refusal && !(originNote && refusal.error === 'invalid_state') && (
                 <div className="void-feature-note" data-tone="warning" role="alert">
-                  <p>{refusal.message}</p>
+                  <p>
+                    <InlineCode>{refusal.message}</InlineCode>
+                  </p>
                 </div>
               )}
             </SetupStep>

@@ -383,7 +383,7 @@ function FeatureRow({
             data-icon="end"
             href="/admin/features/custom-domains"
           >
-            Continue
+            {setupSteps ? 'Continue' : 'Set up'}
             <span className="nkzw-button-icon">
               <ArrowRight aria-hidden="true" />
             </span>

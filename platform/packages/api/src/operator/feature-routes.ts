@@ -36,7 +36,7 @@ export async function respondToFeatureChange(
     const confirmed = parseFeatureConfirmation(body.confirmed);
     const repair = `features/${slug}/repair`;
     // Only the intent: the feature can have changed since the preview.
-    const action = confirmed.current === state ? repair : `features/${slug}`;
+    const action = change.on && confirmed.current === 'on' ? repair : `features/${slug}`;
     return executeAuditedMutation(context, operatorAuditIntent(action, target), async () => {
       const result = await changePlatformFeature(
         context.get('db'),

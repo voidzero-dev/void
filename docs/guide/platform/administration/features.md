@@ -55,7 +55,7 @@ Projects can't use another gateway or name a stored key. The gateway doesn't sho
 
 ### Custom domains {#custom-domains}
 
-In the list, **Continue** opens a page with the four steps: the token's permissions, Cloudflare for SaaS, a DNS record, and the switch. The page checks them each time it opens. If Cloudflare doesn't respond, a step says **Couldn't check**. Select **Check again** after a minute. While custom domains are on, **Setup** beside the switch opens the same page.
+In the list, **Set up** opens a page with the four steps: the token's permissions, Cloudflare for SaaS, a DNS record, and the switch. Once a step is done, the button says **Continue**. The page checks the steps each time it opens. If Cloudflare doesn't respond, a step says **Couldn't check**. Select **Check again** after a minute. While custom domains are on, **Setup** beside the switch opens the same page.
 
 Custom domains only work while Cloudflare uses the platform's hostname as the zone's [fallback origin](../installation/domains.md#fallback-origin). If they're on without it, the last step says why and how to fix it. `void platform feature custom-domains on` does the same: it shows that it would set the fallback origin, and asks first. If someone turned custom domains off in the meantime, both stop and leave them off.
 

@@ -767,6 +767,17 @@ it('logs a repair when the page still showed custom domains as off', async () =>
   ]);
 });
 
+it('logs a refused change to off as a change, not as a repair', async () => {
+  await installed({ images: true });
+  // Another administrator turned Images on after this one saw it as off.
+  expect(await setFeature('images', 'off', { confirmed: { current: 'off' } })).toMatchObject({
+    status: 409,
+  });
+  expect(await env.db.select().from(operatorEvents)).toMatchObject([
+    { action: 'features/images', status: 'failed', http_status: 409 },
+  ]);
+});
+
 it('keeps custom domains off when they are turned off during a repair', async () => {
   await installed({ customDomains: true });
   let answerPut = (_response: Response) => {};

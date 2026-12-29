@@ -468,7 +468,7 @@ it('shows which steps of custom domains are done, and turns them on after the la
 
   await page.goto(`${ORIGIN}/admin/features`);
   await row('Custom domains').getByText('0 of 4 steps').waitFor();
-  await row('Custom domains').getByRole('link', { name: 'Continue' }).click();
+  await row('Custom domains').getByRole('link', { name: 'Set up' }).click();
   await page.getByRole('heading', { name: 'Custom domains', level: 1 }).waitFor();
   const step = page.locator('[aria-current="step"]');
   await step.getByRole('heading', { name: 'Give the platform’s token two permissions' }).waitFor();
@@ -479,13 +479,19 @@ it('shows which steps of custom domains are done, and turns them on after the la
   await step.getByRole('button', { name: 'Check again' }).click();
   await step.getByRole('heading', { name: 'Add one DNS record' }).waitFor();
   await step.getByText('Your turn').waitFor();
+  const youAddIt = page.getByText('so you add it');
+  const willSet = page.getByText('then turns the feature on');
+  expect([await youAddIt.count(), await willSet.count()]).toEqual([1, 1]);
   expect(await featureSwitch('Custom domains').isDisabled()).toBe(true);
 
   hasRecord = true;
   await step.getByRole('button', { name: 'Check again' }).click();
   await step.getByRole('heading', { name: 'Turn on' }).waitFor();
+  expect([await youAddIt.count(), await willSet.count()]).toEqual([0, 1]);
   await featureSwitch('Custom domains').click();
   await expect.poll(() => featureSwitch('Custom domains').isChecked()).toBe(true);
+  await page.getByText('The fallback origin of example.app is cname.example.app').waitFor();
+  expect(await willSet.count()).toBe(0);
   expect(isActive).toBe(true);
   expect(await savedCapabilities()).toMatchObject({ customDomains: true });
 
@@ -493,6 +499,9 @@ it('shows which steps of custom domains are done, and turns them on after the la
   const dialog = page.getByRole('dialog', { name: 'Turn off Custom domains?' });
   await dialog.getByRole('button', { name: 'Turn off', exact: true }).click();
   await expect.poll(() => featureSwitch('Custom domains').isChecked()).toBe(false);
+
+  await page.goto(`${ORIGIN}/admin/features`);
+  await row('Custom domains').getByRole('link', { name: 'Continue' }).waitFor();
   expect(pageErrors).toEqual([]);
 }, 30_000);
 
@@ -564,13 +573,17 @@ it.each([
       cfSuccess({ origin: 'cname.example.app', status: 'active' }),
     );
     await page.goto(`${ORIGIN}/admin/features/custom-domains`);
-    await lastStep().getByText('as the fallback origin, waits until').waitFor();
+    await lastStep().getByRole('paragraph').first().waitFor();
     const paragraphs = await lastStep().getByRole('paragraph').allTextContents();
     const line =
       'First update the Void CLI of everyone who manages this platform, and of every CI job that does. In older versions, void platform upgrade, repair, enable and rollback fail once custom domains are on.';
     expect(paragraphs.filter((text) => text === line)).toHaveLength(count);
     // It comes before what the switch does.
-    expect(paragraphs[count]).toContain('as the fallback origin, waits until');
+    expect(paragraphs[count]).toContain(
+      customDomains
+        ? 'The fallback origin of example.app is cname.example.app'
+        : 'as the fallback origin, waits until',
+    );
     expect(pageErrors).toEqual([]);
   },
   30_000,
