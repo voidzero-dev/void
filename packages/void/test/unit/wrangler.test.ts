@@ -601,6 +601,49 @@ describe('syncFrameworkCompatibility', () => {
     expect(JSON.parse(await readRaw('void.lock.json')).frameworkCompatibilityFlags).toBeUndefined();
   });
 
+  it('tracks an explicit empty worker flag override until it is removed', async () => {
+    await setup(
+      'void.config.ts',
+      `export default {
+  worker: { compatibility_flags: ['nodejs_compat'] },
+};
+`,
+    );
+    syncFrameworkCompatibility(tmpDir, {
+      compatibilityDate: '2026-03-24',
+      workerFlags: ['nodejs_compat'],
+      cloudflareFlags: undefined,
+      requiredFlags: [],
+    });
+    await writeFile(
+      join(tmpDir, 'void.config.ts'),
+      `export default {
+  worker: { compatibility_flags: [] },
+};
+`,
+    );
+    syncFrameworkCompatibility(tmpDir, {
+      compatibilityDate: '2026-03-24',
+      workerFlags: [],
+      cloudflareFlags: undefined,
+      requiredFlags: [],
+    });
+    expect(parseJsoncRaw(await readRaw('.void-wrangler.jsonc')).compatibility_flags).toEqual([]);
+    expect(JSON.parse(await readRaw('void.lock.json')).frameworkCompatibilityFlags).toEqual([]);
+
+    await writeFile(join(tmpDir, 'void.config.ts'), `export default {};\n`);
+    syncFrameworkCompatibility(tmpDir, {
+      workerFlags: undefined,
+      cloudflareFlags: undefined,
+      requiredFlags: [],
+      onlyWhenTracked: true,
+    });
+    expect(
+      parseJsoncRaw(await readRaw('.void-wrangler.jsonc')).compatibility_flags,
+    ).toBeUndefined();
+    expect(JSON.parse(await readRaw('void.lock.json')).frameworkCompatibilityFlags).toBeUndefined();
+  });
+
   it('keeps an explicitly authored empty compatibility_flags array', async () => {
     await setup(
       'void.config.ts',

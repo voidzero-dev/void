@@ -916,6 +916,20 @@ function stringFlags(value: unknown, field: string): Array<string> {
   return value;
 }
 
+/** Compatibility flags a framework needs from Void in its generated config. */
+export function frameworkRequiredCompatibilityFlags(
+  frameworkName: string | undefined,
+  command: 'serve' | 'build' | 'deploy',
+): Array<string> {
+  if (!frameworkName) {
+    return [];
+  }
+  if (command === 'serve') {
+    return ['nodejs_als'];
+  }
+  return frameworkName === 'nuxt' ? [] : ['nodejs_als'];
+}
+
 /**
  * Sync compatibility settings into the Wrangler config that framework adapters read.
  *
@@ -940,22 +954,23 @@ export function syncFrameworkCompatibility(
     const cloudflareFlags = stringFlags(options.cloudflareFlags, 'cloudflare.compatibility_flags');
     materializeCloudflareConfig(root);
     const state = readCloudflareConfigState(root);
-    const previousFrameworkFlags = state?.frameworkCompatibilityFlags ?? [];
-    if (options.onlyWhenTracked && previousFrameworkFlags.length === 0) {
+    const previousFrameworkFlags = state?.frameworkCompatibilityFlags;
+    if (options.onlyWhenTracked && previousFrameworkFlags === undefined) {
       return false;
     }
+    const previousFlags = previousFrameworkFlags ?? [];
     const existingFlags = stringFlags(
       state?.resolved.compatibility_flags,
       'resolved compatibility_flags',
     );
     const desiredFrameworkFlags = [...new Set([...workerFlags, ...requiredFlags])];
-    const removeFlags = previousFrameworkFlags.filter(
+    const removeFlags = previousFlags.filter(
       (flag) => !desiredFrameworkFlags.includes(flag) && !cloudflareFlags.includes(flag),
     );
     const addFlags = desiredFrameworkFlags.filter((flag) => !existingFlags.includes(flag));
-    const nextFrameworkFlags = [
+    const contributedFlags = [
       ...new Set([
-        ...previousFrameworkFlags.filter(
+        ...previousFlags.filter(
           (flag) => desiredFrameworkFlags.includes(flag) && !cloudflareFlags.includes(flag),
         ),
         ...desiredFrameworkFlags.filter(
@@ -963,8 +978,15 @@ export function syncFrameworkCompatibility(
         ),
       ]),
     ];
-    const keepEmptyArray =
-      options.cloudflareFlags !== undefined || options.workerFlags !== undefined;
+    const authoredEmptyArray = options.cloudflareFlags !== undefined;
+    const workerOverrideActive = options.workerFlags !== undefined;
+    const nextFrameworkFlags =
+      contributedFlags.length > 0
+        ? contributedFlags
+        : workerOverrideActive && !authoredEmptyArray
+          ? []
+          : undefined;
+    const keepEmptyArray = authoredEmptyArray || workerOverrideActive;
     const removed = new Set(removeFlags);
     const resultingFlags = [
       ...existingFlags.filter((flag) => !removed.has(flag)),

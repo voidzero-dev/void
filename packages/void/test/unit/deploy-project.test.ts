@@ -239,6 +239,52 @@ describe('resolveDeployWranglerCompat', () => {
       compatibilityFlags: ['custom_flag', 'nodejs_als'],
     });
   });
+
+  it('keeps Astro nodejs_als when a skipped build has stale nodejs_compat', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-test-'));
+    tempDirs.push(root);
+    await writeFile(
+      join(root, 'void.config.ts'),
+      `export default {
+  cloudflare: { name: 'app' },
+  worker: { compatibility_flags: ['nodejs_compat'] },
+};
+`,
+    );
+    syncFrameworkCompatibility(root, {
+      compatibilityDate: '2026-04-01',
+      workerFlags: ['nodejs_compat'],
+      cloudflareFlags: undefined,
+      requiredFlags: ['nodejs_als'],
+    });
+    await writeFile(
+      join(root, 'void.config.ts'),
+      `export default {
+  cloudflare: { name: 'app' },
+};
+`,
+    );
+    const buildDir = join(root, 'dist', 'ssr');
+    await mkdir(buildDir, { recursive: true });
+    await writeFile(
+      join(buildDir, 'wrangler.json'),
+      JSON.stringify({
+        compatibility_date: '2026-04-01',
+        compatibility_flags: ['nodejs_compat', 'nodejs_als'],
+      }),
+    );
+
+    expect(
+      resolveDeployWranglerCompat(root, { cloudflare: { name: 'app' } }, buildDir, {
+        dialect: 'sqlite',
+        framework: true,
+        frameworkName: 'astro',
+      }),
+    ).toEqual({
+      compatibilityDate: '2026-04-01',
+      compatibilityFlags: ['nodejs_als'],
+    });
+  });
 });
 
 describe('resolveDeployWorkerMain', () => {

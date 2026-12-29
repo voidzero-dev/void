@@ -8,6 +8,7 @@ import type { ApplicationAnalysis } from './application-analysis.ts';
 import type { resolveLiveBindingConfig } from './cli/wrangler.ts';
 import {
   ensureWranglerCompat,
+  frameworkRequiredCompatibilityFlags,
   readWranglerCompat,
   syncFrameworkCompatibility,
   syncWranglerBindings,
@@ -205,7 +206,7 @@ export function createFrameworkPlugins(input: {
       compatibilityDate: compat.compatibilityDate,
       workerFlags: config.worker?.compatibility_flags,
       cloudflareFlags: config.cloudflare?.compatibility_flags,
-      requiredFlags: command === 'serve' || detected.name !== 'nuxt' ? ['nodejs_als'] : [],
+      requiredFlags: frameworkRequiredCompatibilityFlags(detected.name, command),
     });
     if (synced) {
       voidLog('Synced compatibility settings to Cloudflare config');

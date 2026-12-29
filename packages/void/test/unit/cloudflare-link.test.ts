@@ -227,6 +227,39 @@ describe('verified existing Worker link', () => {
       'nodejs_als',
     ]);
   });
+  it('keeps Astro nodejs_als when linking a Worker with both flags', async () => {
+    const deps = options();
+    await rm(deps.configPath);
+    await writeFile(
+      join(root, 'package.json'),
+      JSON.stringify({ dependencies: { astro: '^5.0.0' } }),
+    );
+    await writeFile(
+      join(root, 'void.config.ts'),
+      `export default { cloudflare: { name: 'site', compatibility_flags: ['nodejs_compat'] } };\n`,
+    );
+    syncFrameworkCompatibility(root, {
+      compatibilityDate: '2026-02-24',
+      workerFlags: undefined,
+      cloudflareFlags: ['nodejs_compat'],
+      requiredFlags: ['nodejs_als'],
+    });
+    deps.configPath = materializeCloudflareConfig(root);
+    deps.readExistingWorker.mockResolvedValue({
+      ...worker,
+      runtime: {
+        compatibility_date: '2026-02-24',
+        compatibility_flags: ['nodejs_als', 'nodejs_compat'],
+      },
+    });
+
+    await prepareExistingCloudflareDeploy(deps);
+
+    expect(JSON.parse(await readFile(deps.configPath, 'utf8')).compatibility_flags).toEqual([
+      'nodejs_compat',
+      'nodejs_als',
+    ]);
+  });
   it.each([
     ['legacy', '__VOID_VERSION_METADATA'],
     ['legacy', 'APP_VERSION'],

@@ -146,20 +146,19 @@ export function readCloudflareConfigState(root: string): CloudflareState | undef
 /** Record the flags the framework compatibility sync contributed. */
 export function writeCloudflareFrameworkCompatibilityFlags(
   root: string,
-  flags: Array<string>,
+  flags: Array<string> | undefined,
 ): void {
   const state = readState(root);
   if (!state) {
     return;
   }
-  const next = flags.length > 0 ? flags : undefined;
-  if (isDeepStrictEqual(state.frameworkCompatibilityFlags, next)) {
+  if (isDeepStrictEqual(state.frameworkCompatibilityFlags, flags)) {
     return;
   }
   const nextState: CloudflareState =
-    next === undefined
+    flags === undefined
       ? { version: state.version, source: state.source, resolved: state.resolved, text: state.text }
-      : { ...state, frameworkCompatibilityFlags: next };
+      : { ...state, frameworkCompatibilityFlags: flags };
   writeState(root, nextState);
 }
 

@@ -5,6 +5,7 @@ import { findEnvFile } from '../codegen/env-types.ts';
 import { isNodeTarget } from '../config.ts';
 import type { DatabaseDialect, VoidConfig } from '../config.ts';
 import type { JobDefinition } from '../crons/scan.ts';
+import { detectFramework } from '../plugin-inference.ts';
 import type { QueueDefinition } from '../queues/scan.ts';
 import { resolveSandboxConfig, sandboxImagesWithoutPlatformImage } from '../sandbox/config.ts';
 import type { ResolvedSandboxConfig } from '../sandbox/config.ts';
@@ -37,6 +38,7 @@ import type { QueueMeta, ScheduleMeta } from './types.ts';
 import {
   normalizeWranglerCompatibilityFlags,
   ensureWranglerCompat,
+  frameworkRequiredCompatibilityFlags,
   syncFrameworkCompatibility,
 } from './wrangler.ts';
 import type { WranglerCompat } from './wrangler.ts';
@@ -118,6 +120,7 @@ export function resolveDeployWranglerCompat(
     authEnabled?: boolean;
     dialect?: DatabaseDialect;
     framework?: boolean;
+    frameworkName?: string;
     needsSandbox?: boolean;
   },
 ): WranglerCompat | undefined {
@@ -126,10 +129,13 @@ export function resolveDeployWranglerCompat(
   }
   // A framework build records the flags it added so a later deploy can drop ones
   // that are no longer configured, even when the build is reused with --skip-build.
+  const frameworkName = requirements?.framework
+    ? (requirements.frameworkName ?? detectFramework(root)?.name)
+    : undefined;
   syncFrameworkCompatibility(root, {
     workerFlags: config.worker?.compatibility_flags,
     cloudflareFlags: config.cloudflare?.compatibility_flags,
-    requiredFlags: [],
+    requiredFlags: frameworkRequiredCompatibilityFlags(frameworkName, 'deploy'),
     onlyWhenTracked: true,
   });
   const compat = ensureWranglerCompat(root, config, buildOutputDir, {
