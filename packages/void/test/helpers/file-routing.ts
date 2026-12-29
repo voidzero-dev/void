@@ -1282,9 +1282,21 @@ export default defineMiddleware(async (c, next) => {
 });
 `,
     'pages/index.tsx': page('home'),
+    'middleware/02.replace.ts': `import { defineMiddleware } from 'void';
+export const paths = ['/copied/**', '/assets/copied.js', '/emptied/**'];
+export default defineMiddleware(async (c, next) => {
+  await next();
+  c.res = c.req.path.startsWith('/emptied/') ? new Response(null) : new Response(c.res.body, c.res);
+});
+`,
+    'public/copied/a.txt': 'file in a new response',
+    'public/copied/empty.txt': '',
+    'public/emptied/a.txt': 'file that middleware drops',
+    'public/emptied/empty.txt': '',
     'public/read/a.txt': 'file read by middleware',
     'public/a.txt': 'file read by middleware',
     'public/assets/demo.js': `// ${'demo '.repeat(6000)}`,
+    'public/assets/copied.js': `// ${'copied '.repeat(6000)}`,
     'public/assets/varied.js': `// ${'varied '.repeat(6000)}`,
   },
   routing: {

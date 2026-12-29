@@ -507,6 +507,43 @@ describe.each(['cloudflare', 'node'] as const)('files that the app changes on %s
     }
   });
 
+  /** The body, and the headers that describe it. */
+  const describeFile = async (path: string, method: string) => {
+    const response = await fetch(servers.get('production')! + path, { method });
+    const described = ['Content-Length', 'ETag', 'Cache-Control'].map((name) =>
+      response.headers.get(name),
+    );
+    return { status: response.status, body: await response.text(), described };
+  };
+
+  it.each([
+    ['a.txt', 'file in a new response'],
+    ['empty.txt', ''],
+  ])('keeps the headers of %s in a new response with its body', async (name, body) => {
+    const get = await describeFile(`/copied/${name}`, 'GET');
+    expect(get).toEqual({
+      status: 200,
+      body,
+      described: [String(body.length), expect.any(String), REVALIDATE],
+    });
+    const head = await describeFile(`/copied/${name}`, 'HEAD');
+    // workerd sends no length without a body.
+    const length = target === 'node' ? get.described[0] : null;
+    expect(head).toEqual({ ...get, body: '', described: [length, ...get.described.slice(1)] });
+  });
+
+  it.each(['a.txt', 'empty.txt'])(
+    'drops the headers of %s when middleware sends an empty response instead',
+    async (name) => {
+      for (const method of ['GET', 'HEAD']) {
+        const { status, body, described } = await describeFile(`/emptied/${name}`, method);
+        const [length, ...others] = described;
+        expect([status, body, ...others], method).toEqual([200, '', null, null]);
+        expect(['0', null], method).toContain(length);
+      }
+    },
+  );
+
   it.each(['production', 'dev'] as const)('adds the cookie of a rule once in %s', async (mode) => {
     const read = await fetch(`${servers.get(mode)}/read/a.txt`);
     await read.text();
@@ -517,7 +554,9 @@ describe.each(['cloudflare', 'node'] as const)('files that the app changes on %s
   });
 
   // Cloudflare compresses files itself.
-  it.runIf(target === 'node').each(['/assets/demo.js', '/latest.js', '/any.js'])(
+  it
+    .runIf(target === 'node')
+    .each(['/assets/demo.js', '/assets/copied.js', '/latest.js', '/any.js'])(
     'describes the compressed file of %s in HEAD as in GET',
     async (path) => {
       const [body, head] = await Promise.all(

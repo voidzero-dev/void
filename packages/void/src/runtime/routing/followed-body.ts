@@ -33,10 +33,20 @@ export function onPipeThrough(
   });
 }
 
-/** Without a body, as for HEAD, nothing shows that two responses are of the same page. */
-const hasSameBody = (one: Response, other: Response): boolean =>
-  one === other ||
-  (one.body !== null && (one.body === other.body || compressedBodies.get(one.body) === other.body));
+/**
+ * Whether two responses have the same body. Neither has one for HEAD or an empty file. A copy of a file's
+ * response still has its `ETag` then, and a new response doesn't: Hono adds that after this.
+ */
+function hasSameBody(one: Response, other: Response): boolean {
+  if (one === other) {
+    return true;
+  }
+  if (one.body === null) {
+    const tag = one.headers.get('ETag');
+    return other.body === null && tag !== null && tag === other.headers.get('ETag');
+  }
+  return one.body === other.body || compressedBodies.get(one.body) === other.body;
+}
 
 /**
  * Follows a response's body through the context. Only something that assigns `c.res` can replace it. A
