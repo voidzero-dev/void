@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
 import { isolateCache } from '@void/deploy-core/async';
 import type { IsolateCache } from '@void/deploy-core/async';
-import { hasAccessIdentityHeaders } from '@void/edge';
+import { hasSignInHeader } from '@void/edge';
 import { betterAuth } from 'better-auth';
 import type { BetterAuthOptions, BetterAuthPlugin } from 'better-auth';
 import { createAuthMiddleware } from 'better-auth/api';
@@ -931,10 +931,7 @@ export function createVoidAuthRuntime(
       requestUrl,
     );
 
-    const credentialed =
-      ['cookie', 'authorization', 'cf-access-jwt-assertion'].some((header) =>
-        c.req.raw.headers.has(header),
-      ) || hasAccessIdentityHeaders(c.req.raw.headers);
+    const credentialed = hasSignInHeader(c.req.raw.headers);
     appendAuthHeaders(
       c,
       headers,

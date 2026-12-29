@@ -1,3 +1,4 @@
+import { ACCESS_ASSERTION_HEADER } from '@void/edge';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import type { JWTPayload, JWTVerifyGetKey } from 'jose';
 import { ASCII_EMAIL, INVALID, MISSING, UNAVAILABLE, dispatchCheck } from './access-session.ts';
@@ -16,8 +17,6 @@ export type AccessIdentityOptions = {
   teamDomain: string;
   audience: string | ReadonlyArray<string>;
 };
-
-const ACCESS_JWT_HEADER = 'cf-access-jwt-assertion';
 
 /** Access tokens are a few kilobytes; anything far larger isn't one. */
 const MAX_TOKEN_LENGTH = 32 * 1024;
@@ -186,7 +185,7 @@ export async function verifyAccessJwt(
  */
 function accessJwtSource(teamDomain: string, audiences: Array<string>): AccessIdentitySource {
   return async (headers) => {
-    const token = nonEmptyString(headers.get(ACCESS_JWT_HEADER));
+    const token = nonEmptyString(headers.get(ACCESS_ASSERTION_HEADER));
     if (!token) {
       return MISSING;
     }

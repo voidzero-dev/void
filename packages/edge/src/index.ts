@@ -1,6 +1,7 @@
 export { isClientManifest } from './client-manifest.ts';
 export type { ClientManifest } from './client-manifest.ts';
 export {
+  ACCESS_ASSERTION_HEADER,
   ACCESS_ASSERTION_PLACEHOLDER,
   ACCESS_AUDIENCE_HEADER,
   ACCESS_EMAIL_HEADER,
@@ -10,6 +11,9 @@ export {
   ACCESS_PROJECT_HEADER,
   ACCESS_SUB_HEADER,
   hasAccessIdentityHeaders,
+  hasSignInHeader,
+  isAccessHeader,
+  isSignInHeader,
   type ProjectZeroTrustRouting,
 } from './access.ts';
 export {
