@@ -49,7 +49,7 @@ export type DevAppPaths = Readonly<{
   isRedirected: (url: URL) => boolean;
   /** Whether a route, a page or a fallback matches. */
   isRouted: (pathname: string) => boolean;
-  /** Whether a route or a WebSocket route matches. */
+  /** Whether a route that answers GET matches. A page can answer the GET of any other. */
   isRoute: (pathname: string) => boolean;
   hasHeaderRule: (pathname: string) => boolean;
   /** Whether middleware has a path in its `paths` that matches, other than `/**`. */
@@ -80,6 +80,14 @@ async function isForVite(
   app: DevAppPaths,
   server: ViteDevServer,
 ): Promise<boolean> {
+  const kind = headers['sec-fetch-dest'];
+  const isFile = existsSync(file) && statSync(file).isFile();
+  const isImport =
+    /work(?:er|let)$/.test(String(kind)) ||
+    (kind === 'script' && headers['sec-fetch-mode'] === 'cors');
+  if (isFile && isImport) {
+    return true;
+  }
   const asked = new Headers();
   if (!LOCAL_HOST.test(target.hostname)) {
     // There may be no `Referer` either: `secureHeaders()` turns it off.
@@ -94,15 +102,9 @@ async function isForVite(
   if (!isPageResource(new Request(target, { method, headers: asked }))) {
     return false;
   }
-  const isFile = existsSync(file) && statSync(file).isFile();
   if (app.isRoute(target.pathname)) {
-    const kind = headers['sec-fetch-dest'];
-    const isImport =
-      typeof kind === 'string'
-        ? /work(?:er|let)$/.test(kind) ||
-          (kind === 'script' && headers['sec-fetch-mode'] === 'cors')
-        : SOURCE_MODULE.test(file);
-    return isFile && isImport;
+    // On plain HTTP the browser doesn't say what it loads. Such a file is one that pages import.
+    return isFile && kind === undefined && SOURCE_MODULE.test(file);
   }
   if (isFile) {
     return true;
