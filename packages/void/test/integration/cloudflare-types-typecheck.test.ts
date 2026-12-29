@@ -388,6 +388,27 @@ void library.kv().missing;
 void library.upload().missing;
 `;
 
+/** Passes what Cloudflare's types hand out to the classes that the app has from another library. */
+const sharedTypesCode = `
+import type * as Cloudflare from 'void/cloudflare';
+type ImageOptions = NonNullable<Parameters<Cloudflare.ImageTransformationResult['response']>[0]>;
+export const headers = (options: ImageOptions) => new Headers(options.headers);
+export const image = (result: Cloudflare.ImageTransformationResult, headers: Headers) =>
+  [result.response({ headers }), result.response({ headers: { a: 'b' } })];
+// @ts-expect-error the headers are typed, not any
+export const wrongHeaders = (options: ImageOptions): number | undefined => options.headers;
+export const respond = (body: Cloudflare.BodyInit, init: Cloudflare.ResponseInit) =>
+  [new Response(body, init), new Request('https://example.com', { body, headers: init.headers })];
+// @ts-expect-error the body is typed, not any
+export const wrongBody = (body: Cloudflare.BodyInit): number => body;
+// @ts-expect-error the options are typed, not any
+export const wrongInit = (init: Cloudflare.ResponseInit) => init.missing;
+export const upgrade = (init: Cloudflare.ResponseInit): Cloudflare.WebSocket | null | undefined => init.webSocket;
+export const request = (value: Cloudflare.Request, init: Cloudflare.RequestInit) => new Request(value, init);
+export const same = (a: Cloudflare.Response, b: Cloudflare.ReadableStream, c: Cloudflare.Blob): [Response, ReadableStream, Blob] => [a, b, c];
+export const back = (a: Response, b: ReadableStream, c: Blob): [Cloudflare.Response, Cloudflare.ReadableStream, Cloudflare.Blob] => [a, b, c];
+`;
+
 const bindings = generateBindingTypes({
   cloudflare: { services: [{ binding: 'JOBS_API' }] },
 })!;
@@ -520,6 +541,37 @@ describe("Cloudflare's types in an app", () => {
         ),
       );
       expect(results).toEqual([[], []]);
+    },
+  );
+
+  it.each([
+    ['7', typescript7],
+    ['6', typescript6],
+  ])(
+    "fits the app's own Headers, Request and Response, with TypeScript %s",
+    async (version, compiler) => {
+      const node = join(workspaceRoot, 'node_modules/@types/node');
+      const setups = {
+        browser: {},
+        'browser-and-node': { types: ['void/env', node] },
+        node: { lib: ['ES2022'], types: ['void/env', node] },
+      };
+      const results = await Promise.all(
+        Object.entries(setups).map(async ([setup, options]) => [
+          setup,
+          await typecheck(
+            `shared-types-${version}-${setup}`,
+            { 'app.ts': sharedTypesCode },
+            options,
+            compiler,
+          ),
+        ]),
+      );
+      expect(Object.fromEntries(results)).toEqual({
+        browser: [],
+        'browser-and-node': [],
+        node: [],
+      });
     },
   );
 
