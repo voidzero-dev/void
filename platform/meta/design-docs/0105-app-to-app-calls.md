@@ -648,7 +648,10 @@ export const live = defineLiveStream({
   dashboard no more than an open one and tabs that stayed come back within 15 minutes, told they may
   have missed events. (Changed in review: a refusal first stopped the relay until any subscribe,
   which left stayed tabs stale indefinitely and let every page load retry.) The relay backs off only
-  while the dashboard is unavailable or the stream dropped, and stops once its last tab leaves.
+  while the dashboard is unavailable, the stream dropped, or the dashboard's `onSubscribe` returned
+  a 5xx or threw an error, and stops once its last tab leaves. (Changed later: a 5xx from
+  `onSubscribe` first counted as a refusal, so a service that was temporarily down stopped the
+  relay. A 401 or 403 is a refusal whether it's returned or thrown.)
 - **What a topic relays is the stream's definition, not what it stored.** The definition reaches a
   topic with each subscribe, and the newest one wins: without `relay`, or with another `path`, the
   topic ends the old relay and forgets it. The stored row only lets a restarted topic object open the

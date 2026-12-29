@@ -1,7 +1,7 @@
 import { and, asc, eq, sql } from 'drizzle-orm';
 import { generateId } from '../id.ts';
 import { recordProjectAuditEvent } from '../project-audit.ts';
-import type { ProjectAuditActor } from '../project-audit.ts';
+import type { ProjectAuditActor, ProjectAuditDetails } from '../project-audit.ts';
 import { projectSecrets, projectDatabaseCredentials } from '../schema.ts';
 import type { ProjectDatabaseCredentials, ProjectSecret } from '../types.ts';
 import type { Db } from './client.ts';
@@ -41,6 +41,7 @@ export async function upsertProjectSecret(
     keyVersion: string;
     managedReason?: string;
     actor: ProjectAuditActor;
+    projectToken?: ProjectAuditDetails['projectToken'];
   }>,
 ): Promise<ProjectSecret> {
   const { projectId, name, ciphertext, iv, keyVersion } = args;
@@ -49,7 +50,7 @@ export async function upsertProjectSecret(
     projectId,
     actor: args.actor,
     action: 'secret_set',
-    details: { secret: name },
+    details: { secret: name, projectToken: args.projectToken },
   });
   const [row] = await db
     .insert(projectSecrets)

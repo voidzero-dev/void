@@ -1,10 +1,12 @@
 import type { PlatformDiscoveryDocument, PlatformInstallationManifest } from '@void/platform';
-import { cfAccessHeaders } from '../shared/cf-access.ts';
-import { ensurePlatformAccessToken, isCloudflareAccessChallenge } from './cf-access.ts';
 import { isCancel, log, select, text } from './interactive-prompts.ts';
 import { printSuccess, formatUrl, pc } from './output.ts';
 import type { PlatformArgs } from './platform-args.ts';
-import { PlatformDisabledError, readPlatformDiscoveryResponse } from './platform-discovery.ts';
+import {
+  PlatformDisabledError,
+  readPlatformDiscoveryResponse,
+  requestPlatformDiscovery,
+} from './platform-discovery.ts';
 import { platformFeatureStates } from './platform-features.ts';
 import {
   getActivePlatformConnection,
@@ -31,20 +33,7 @@ export async function discoverPlatform(
   fetcher: typeof fetch = fetch,
 ): Promise<PlatformDiscoveryDocument> {
   const apiUrl = normalizePlatformInputUrl(input);
-  ensurePlatformAccessToken(apiUrl);
-  const request = () =>
-    fetcher(`${apiUrl}/.well-known/void-platform`, {
-      headers: { Accept: 'application/json', ...cfAccessHeaders(process.env, apiUrl) },
-      redirect: 'manual',
-      signal: AbortSignal.timeout(15_000),
-    });
-  let response = await request();
-  if (isCloudflareAccessChallenge(response)) {
-    await response.body?.cancel();
-    ensurePlatformAccessToken(apiUrl, true);
-    response = await request();
-  }
-  return readPlatformDiscoveryResponse(apiUrl, response);
+  return readPlatformDiscoveryResponse(apiUrl, await requestPlatformDiscovery(apiUrl, fetcher));
 }
 
 export async function promptPlatformUrl(): Promise<string> {

@@ -13,7 +13,7 @@ import type {
 import { platformDatabaseSchemaDigest } from '@void/platform/installer';
 import { missingPlanLimitDefaults, planLimitsIntroducedBy } from '@void/platform/plans';
 import type { PlanLimits } from '@void/platform/plans';
-import type { Pool } from 'pg';
+import type { Pool, PoolConfig } from 'pg';
 import { projectPlatformAiLoggingConnection } from './platform-ai-logging-projection.ts';
 import { verifyPlatformDatabaseArtifacts } from './platform-installer-runtime.ts';
 import type {
@@ -38,6 +38,18 @@ import type {
   PlatformProjectZeroTrustState,
   QueryConnection,
 } from './platform-zero-trust-uninstall.ts';
+
+/** How long a pool waits for the server. Pools that run migrations or hold a lock have no limit. */
+type PlatformDatabaseTimeouts = Pick<PoolConfig, 'connectionTimeoutMillis' | 'query_timeout'>;
+
+/** A server can also stop responding after the sign-in, so the query has a limit too. */
+export const PLAN_DATABASE_TIMEOUTS: PlatformDatabaseTimeouts = {
+  connectionTimeoutMillis: 10_000,
+  query_timeout: 10_000,
+};
+
+/** No answer from the database. An error that the server sends is not one of these. */
+export class PlatformDatabaseUnreachableError extends Error {}
 
 function platformDatabaseSchemaStep(database: PlatformRuntimeDatabaseManifest): string {
   return `database-schema:${database.schemaDigest}`;
@@ -190,9 +202,16 @@ export function platformDatabaseClientUrl(databaseUrl: string): string {
  * already rejects with the error, and a later query on the dead client fails,
  * so the step that used the connection still reports it.
  */
-export async function createPlatformDatabasePool(databaseUrl: string): Promise<Pool> {
+export async function createPlatformDatabasePool(
+  databaseUrl: string,
+  timeouts: PlatformDatabaseTimeouts = {},
+): Promise<Pool> {
   const { Pool } = await import('pg');
-  const pool = new Pool({ connectionString: platformDatabaseClientUrl(databaseUrl), max: 1 });
+  const pool = new Pool({
+    connectionString: platformDatabaseClientUrl(databaseUrl),
+    max: 1,
+    ...timeouts,
+  });
   pool.on('error', () => {});
   pool.on('connect', (client) => {
     client.on('error', () => {});
@@ -203,8 +222,9 @@ export async function createPlatformDatabasePool(databaseUrl: string): Promise<P
 async function withPlatformDatabasePool<T>(
   databaseUrl: string,
   run: (pool: Pool) => Promise<T>,
+  timeouts?: PlatformDatabaseTimeouts,
 ): Promise<T> {
-  const pool = await createPlatformDatabasePool(databaseUrl);
+  const pool = await createPlatformDatabasePool(databaseUrl, timeouts);
   try {
     return await run(pool);
   } finally {
@@ -297,24 +317,58 @@ export async function readPlatformDatabaseLifecycleManifest(
   databaseUrl: string,
   installationId: string,
   ownershipNonce: string,
+  timeouts?: PlatformDatabaseTimeouts,
 ): Promise<PlatformInstallationManifest | null> {
-  return withPlatformDatabasePool(databaseUrl, async (pool) => {
-    try {
-      return await readPlatformDatabaseLifecycleManifestConnection(
-        pool,
-        installationId,
-        ownershipNonce,
-      );
-    } catch (error) {
-      if (error instanceof Error && error.message.startsWith('platform:')) {
-        throw error;
+  if (!databaseUrl) {
+    // pg would connect to localhost.
+    throw new PlatformDatabaseUnreachableError(
+      'platform: The installation database URL is not recorded on this computer.',
+    );
+  }
+  const { DatabaseError } = await import('pg');
+  return withPlatformDatabasePool(
+    databaseUrl,
+    async (pool) => {
+      const connection: QueryConnection = {
+        query: async <Row extends Record<string, unknown>>(
+          sql: string,
+          values?: ReadonlyArray<unknown>,
+        ) => {
+          try {
+            return await pool.query<Row>(sql, values ? [...values] : undefined);
+          } catch (error) {
+            throw error instanceof DatabaseError
+              ? error
+              : new PlatformDatabaseUnreachableError(checkpointReadFailure(error), {
+                  cause: error,
+                });
+          }
+        },
+      };
+      try {
+        return await readPlatformDatabaseLifecycleManifestConnection(
+          connection,
+          installationId,
+          ownershipNonce,
+        );
+      } catch (error) {
+        if (error instanceof Error && error.message.startsWith('platform:')) {
+          throw error;
+        }
+        throw new Error(checkpointReadFailure(error), { cause: error });
       }
-      throw new Error(
-        `platform: Could not read the PostgreSQL lifecycle checkpoint: ${error instanceof Error ? error.message : String(error)}`,
-        { cause: error },
-      );
-    }
-  });
+    },
+    timeouts,
+  );
+}
+
+function checkpointReadFailure(error: unknown): string {
+  // For a host with several addresses, Node's error has a code and no message.
+  const reason =
+    error instanceof Error
+      ? error.message || ('code' in error ? String(error.code) : error.name)
+      : String(error);
+  return `platform: Could not read the PostgreSQL lifecycle checkpoint: ${reason}`;
 }
 
 /** Plans hold no lifecycle lock, so verify the installation claim before reading. */

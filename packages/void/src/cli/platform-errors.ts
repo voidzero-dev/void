@@ -9,6 +9,7 @@ type PlatformErrorPayload = {
   minVersion?: string;
   clientVersion?: string;
   reason?: string;
+  destructiveMigrations?: Array<string>;
 };
 
 /**
@@ -115,6 +116,10 @@ export function parsePlatformErrorBody(body: string): PlatformErrorPayload | nul
       if (typeof value === 'string') {
         result[key] = value;
       }
+    }
+    const { destructiveMigrations } = parsed as Record<string, unknown>;
+    if (Array.isArray(destructiveMigrations)) {
+      result.destructiveMigrations = destructiveMigrations.map(String);
     }
     return result;
   } catch {

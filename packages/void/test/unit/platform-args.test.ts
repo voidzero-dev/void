@@ -1,8 +1,53 @@
-import { describe, expect, it } from 'vite-plus/test';
+import { execFileSync } from 'node:child_process';
+import { assert, describe, expect, it } from 'vite-plus/test';
+import { platformCommand } from '../../src/cli/commands/platform.ts';
 import { parsePlatformArgs } from '../../src/cli/platform-argv.ts';
 import { assertNoninteractivePlatformMutationAcknowledged } from '../../src/cli/platform-lifecycle.ts';
+import { platformLifecycleResumeCommand } from '../../src/cli/platform-management.ts';
+import { formatPlatformResumeCommand } from '../../src/cli/platform-setup.ts';
 
 describe('platform args', () => {
+  const optionValues: Record<string, string> = {
+    'control-plane-domain': 'api.example.com',
+    'dashboard-url': 'https://dash.example.com:8443',
+    'display-name': "-Team's Void",
+    'login-methods': 'github,google',
+    'outbound-deny': '',
+    'storage-location': 'weur',
+  };
+  it
+    .skipIf(process.platform === 'win32')
+    .each(['install', 'upgrade', 'repair', 'rollback', 'enable', 'disable'] as const)(
+    'prints a %s command with every option it was given',
+    (name) => {
+      const options = Object.entries(platformCommand.subcommands![name].options!);
+      expect(options.length).toBeGreaterThan(0);
+      for (const [option, { type, choices }] of options) {
+        const value = choices?.[0] ?? optionValues[option] ?? "it's $HOME";
+        const given = parsePlatformArgs([
+          name,
+          ...(name === 'install' ? ['--resume', '--name=id'] : ['id']),
+          ...(name === 'rollback' && option !== 'runtime' ? ['--runtime=./earlier'] : []),
+          ...(option === 'name'
+            ? []
+            : [type === 'boolean' ? `--${option}` : `--${option}=${value}`]),
+        ]);
+        assert('givenOptions' in given);
+        const command =
+          given.subcommand === 'install'
+            ? formatPlatformResumeCommand('void', 'id', given.givenOptions)
+            : platformLifecycleResumeCommand(given, 'id');
+        // The shell takes the command apart, as it does when someone pastes it.
+        const [, , ...args] = execFileSync('sh', ['-c', String.raw`printf '%s\n' ` + command], {
+          encoding: 'utf8',
+        })
+          .slice(0, -1)
+          .split('\n');
+        expect(parsePlatformArgs(args), command).toEqual(given);
+      }
+    },
+  );
+
   // As before the command table, show takes the change options; its runner ignores them.
   it('accepts the change options on protection show', () => {
     expect(
@@ -210,6 +255,7 @@ describe('platform args', () => {
       plan: false,
       runtime: '',
       yes: false,
+      givenOptions: { 'auth-config': 'auth.json' },
       authConfig: 'auth.json',
     });
     expect(parsePlatformArgs(['repair'])).not.toHaveProperty('authConfig');
@@ -259,6 +305,7 @@ describe('platform args', () => {
     expect(() => parsePlatformArgs(['connect', 'https://api.example.com'])).toThrow();
     expect(parsePlatformArgs(['repair', 'example-a1b2c3d4', '--plan'])).toEqual({
       subcommand: 'repair',
+      givenOptions: { plan: true },
       selector: 'example-a1b2c3d4',
       plan: true,
       runtime: '',
@@ -266,6 +313,7 @@ describe('platform args', () => {
     });
     expect(parsePlatformArgs(['enable', 'example-a1b2c3d4'])).toEqual({
       subcommand: 'enable',
+      givenOptions: {},
       selector: 'example-a1b2c3d4',
       plan: false,
       runtime: '',
@@ -302,6 +350,7 @@ describe('platform args', () => {
       ]),
     ).toEqual({
       subcommand: 'upgrade',
+      givenOptions: { runtime: 'packages/platform/dist/runtime', yes: true },
       selector: 'example-a1b2c3d4',
       plan: false,
       runtime: 'packages/platform/dist/runtime',
@@ -324,6 +373,11 @@ describe('platform args', () => {
         '--plan',
       ]),
     ).toEqual({
+      givenOptions: {
+        runtime: '/tmp/earlier-runtime',
+        'from-runtime': '/tmp/current-runtime',
+        plan: true,
+      },
       fromRuntime: '/tmp/current-runtime',
       plan: true,
       runtime: '/tmp/earlier-runtime',
