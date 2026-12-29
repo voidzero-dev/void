@@ -1012,7 +1012,7 @@ describe('Pages build recovery', () => {
     stubClientGlobals();
     stubPageBuild('build-2');
     stubReloadGuard();
-    sessionStorage.setItem('__void_pages_reload', JSON.stringify({ url: '/next', at: Date.now() }));
+    sessionStorage.setItem('__void_pages_reload:/next', String(Date.now()));
     vi.stubGlobal('navigator', { userActivation: { hasBeenActive: true } });
     vi.stubGlobal(
       'fetch',
@@ -1033,10 +1033,7 @@ describe('Pages build recovery', () => {
     stubPageBuild('build-2');
     stubReloadGuard();
     if (reloadSpent) {
-      sessionStorage.setItem(
-        '__void_pages_reload',
-        JSON.stringify({ url: '/old', at: Date.now() }),
-      );
+      sessionStorage.setItem('__void_pages_reload:/old', String(Date.now()));
     }
     // The old visit's response arrives after the newer visit aborted it, as a
     // fetch that already resolved does.
@@ -1140,7 +1137,7 @@ describe('Pages build recovery', () => {
     await router.visit('/b#h', { preserveState: true, _popstate: true });
 
     expect(reload).toHaveBeenCalledOnce();
-    expect(history.replaceState).not.toHaveBeenCalled();
+    expect(history.replaceState).toHaveBeenCalledWith(history.state, '', '/b#h');
   });
 
   it('reloads a back/forward visit whose prefetch was answered by another build', async () => {
@@ -3556,10 +3553,7 @@ describe('createVoidRouter', () => {
   it('shows the failure on the fallback screen in dev when the boundary layout fails too', async () => {
     const documentStub = stubClientGlobals();
     stubReloadGuard();
-    sessionStorage.setItem(
-      '__void_pages_reload',
-      JSON.stringify({ url: '/users', at: Date.now() }),
-    );
+    sessionStorage.setItem('__void_pages_reload:/users', String(Date.now()));
     window.location.href = 'http://localhost/';
     vi.stubGlobal(
       'fetch',

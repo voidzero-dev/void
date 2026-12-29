@@ -419,7 +419,8 @@ function abortError(): DOMException {
   return new DOMException('Navigation aborted', 'AbortError');
 }
 
-const DOCUMENT_RELOAD_KEY = '__void_pages_reload';
+/** With the URL, a session storage key. Pages in frames share the storage, so each has its own. */
+const DOCUMENT_RELOAD_KEY = '__void_pages_reload:';
 /** A reload that lands on the same failure must not reload again. */
 const DOCUMENT_RELOAD_WINDOW_MS = 10_000;
 
@@ -438,22 +439,14 @@ function claimDocumentReload(url: string, { startup = false } = {}): boolean {
   try {
     // The initial load names the document's URL, a navigation its path.
     const target = resolveRenderedPageUrl(url, window.location.origin);
-    url = target.pathname + target.search + target.hash;
+    const key = DOCUMENT_RELOAD_KEY + target.pathname + target.search + target.hash;
     const now = Date.now();
-    const previous = JSON.parse(sessionStorage.getItem(DOCUMENT_RELOAD_KEY) ?? 'null') as {
-      url?: unknown;
-      at?: unknown;
-    } | null;
-    if (
-      previous?.url === url &&
-      typeof previous.at === 'number' &&
-      now - previous.at < DOCUMENT_RELOAD_WINDOW_MS
-    ) {
+    if (now - Number(sessionStorage.getItem(key)) < DOCUMENT_RELOAD_WINDOW_MS) {
       // Safari before 16.4 and Firefox before 120 don't have `userActivation`.
       const { userActivation } = navigator as { userActivation?: UserActivation };
       return !startup && userActivation?.hasBeenActive === true;
     }
-    sessionStorage.setItem(DOCUMENT_RELOAD_KEY, JSON.stringify({ url, at: now }));
+    sessionStorage.setItem(key, String(now));
     return true;
   } catch {
     return !startup;
@@ -476,7 +469,7 @@ function clearMissingFilesReloads(): void {
  */
 function loadDocument(url: string): void {
   url = pageRequestUrl(url);
-  const { origin, pathname, search, hash } = window.location;
+  const { origin, pathname, search } = window.location;
   const target = new URL(url, `${origin}${pathname}${search}`);
   const sameDocument =
     isSameOrigin(target, origin) && target.pathname === pathname && target.search === search;
@@ -484,9 +477,8 @@ function loadDocument(url: string): void {
     window.location.href = url;
     return;
   }
-  if (target.hash !== hash) {
-    history.replaceState(history.state, '', url);
-  }
+  // On a page that answered a form, Chromium's reload sends the form again unless the URL was set.
+  history.replaceState(history.state, '', url);
   window.location.reload();
 }
 
