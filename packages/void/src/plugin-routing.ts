@@ -266,6 +266,10 @@ function invalidateRouteModule(environment: DevEnvironment): void {
   }
 }
 
+/** Whether a route file answers GET. Without a list of its methods, it answers all of them. */
+const answersGet = (methods: ReadonlyArray<string>): boolean =>
+  methods.length === 0 || methods.includes('GET');
+
 /**
  * Vite plugin that provides file-based routing.
  * - Scans routes/ and middleware/ directories
@@ -789,7 +793,7 @@ export function routingPlugin(
       ...routes.map(({ pattern, filePath, methods, ownMiddleware }) => ({
         pattern,
         source: routeSource(filePath),
-        answersGet: methods.length === 0 || methods.includes('GET'),
+        answersGet: answersGet(methods),
         // A `_middleware` file is sure to run. A helper that makes the handler can still hide a check.
         ownMiddleware:
           ownMiddleware ??
@@ -872,11 +876,14 @@ export function routingPlugin(
     const { redirectRules = [], fallbackRules = [], headerRules = [] } = compileOptions;
     const { routes: routeFiles, websockets = [], pages } = completedScan();
     const routes = [
-      ...[...routeFiles, ...websockets].map(({ pattern }) => segmentPatternMatcher(pattern)),
+      ...routeFiles
+        .filter(({ methods }) => answersGet(methods))
+        .map(({ pattern }) => segmentPatternMatcher(pattern)),
       ...(compileOptions.auth ? [segmentPatternMatcher('/api/auth/*')] : []),
     ];
     const routed = [
       ...routes,
+      ...[...routeFiles, ...websockets].map(({ pattern }) => segmentPatternMatcher(pattern)),
       ...pages.pages.map(({ pattern }) => segmentPatternMatcher(pattern)),
       ...fallbackRules.map(({ source }) => patternMatcher(source)),
     ];
