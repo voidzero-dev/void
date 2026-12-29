@@ -1,4 +1,5 @@
 import { and, eq, isNull } from 'drizzle-orm';
+import type { SQL } from 'drizzle-orm';
 import type { Db } from '../db/client.ts';
 import type { ApiEnv } from '../env.ts';
 import {
@@ -55,6 +56,7 @@ type BearerContext = Readonly<{
 
 const INVALID: BearerAuthentication = { refusal: { reason: 'invalid' } };
 const SESSION_ENDED: BearerAuthentication = { refusal: { reason: 'session-ended' } };
+const CREDENTIAL_ENDED: BearerAuthentication = { refusal: { reason: 'credential-ended' } };
 
 /**
  * The one entry point for every bearer the platform accepts: a person's session (`void_s_`), a
@@ -71,14 +73,29 @@ export async function authenticateBearer(
     return authenticateSession(db, { tokenHash: await hashLoginProof(token) }, context);
   }
   if (token.startsWith(CREDENTIAL_BEARER_PREFIX)) {
-    return authenticateCredential(db, { tokenHash: await hashLoginProof(token) }, context);
+    return authenticateCredential(
+      db,
+      eq(projectCredentials.token_hash, await hashLoginProof(token)),
+      context.companyIdentity,
+    );
   }
   const legacy = await readLegacyBearer(token, context.root);
   if (legacy?.kind === 'session') {
     return authenticateSession(db, { legacy }, context);
   }
   if (legacy?.kind === 'credential') {
-    return authenticateCredential(db, { legacy }, context);
+    const authentication = await authenticateCredential(
+      db,
+      and(
+        eq(projectCredentials.id, legacy.credential),
+        eq(projectCredentials.project_id, legacy.project),
+        eq(projectCredentials.issued_by, legacy.sub),
+        eq(projectCredentials.kind, 'ci'),
+        isNull(projectCredentials.token_hash),
+      ),
+      context.companyIdentity,
+    );
+    return authentication === INVALID ? CREDENTIAL_ENDED : authentication;
   }
   return INVALID;
 }
@@ -138,12 +155,27 @@ async function authenticateSession(
   return { principal: { kind: 'session', session, user, adminSessionGeneration: generation } };
 }
 
+/**
+ * Check a credential that this request already authenticated once more. Under the project lock, its
+ * answer holds until the transaction ends: revoking, renewing and transferring all take that lock.
+ */
+export async function recheckCredential(
+  db: Db,
+  credentialId: string,
+  companyIdentity: BearerContext['companyIdentity'],
+): Promise<BearerAuthentication> {
+  const authentication = await authenticateCredential(
+    db,
+    eq(projectCredentials.id, credentialId),
+    companyIdentity,
+  );
+  return authentication === INVALID ? CREDENTIAL_ENDED : authentication;
+}
+
 async function authenticateCredential(
   db: Db,
-  lookup:
-    | Readonly<{ tokenHash: string }>
-    | Readonly<{ legacy: { sub: string; project: string; credential: string } }>,
-  { companyIdentity }: BearerContext,
+  match: SQL | undefined,
+  companyIdentity: BearerContext['companyIdentity'],
 ): Promise<BearerAuthentication> {
   const [row] = await db
     .select({
@@ -156,22 +188,12 @@ async function authenticateCredential(
     // The previous runtime keeps revoking in its own table until the upgrade switches over, after
     // the migration copied it. Honour those revocations until that table is dropped.
     .leftJoin(projectDeployCredentials, eq(projectDeployCredentials.id, projectCredentials.id))
-    .where(
-      'tokenHash' in lookup
-        ? eq(projectCredentials.token_hash, lookup.tokenHash)
-        : and(
-            eq(projectCredentials.id, lookup.legacy.credential),
-            eq(projectCredentials.project_id, lookup.legacy.project),
-            eq(projectCredentials.issued_by, lookup.legacy.sub),
-            eq(projectCredentials.kind, 'ci'),
-            isNull(projectCredentials.token_hash),
-          ),
-    );
+    .where(match);
   if (!row) {
-    return 'tokenHash' in lookup ? INVALID : { refusal: { reason: 'credential-ended' } };
+    return INVALID;
   }
   if (row.previousRevokedAt !== null) {
-    return { refusal: { reason: 'credential-ended' } };
+    return CREDENTIAL_ENDED;
   }
   if (isAdminSuspended(row.user.suspended_reason)) {
     return { refusal: { reason: 'suspended' } };

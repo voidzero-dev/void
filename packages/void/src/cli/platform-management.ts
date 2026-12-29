@@ -19,11 +19,14 @@ import type {
   InstallationResource,
   InstallationResourceKind,
   PlatformCapabilityName,
+  PlatformDeploymentManifest,
   PlatformInstallationManifest,
 } from '@void/platform';
 import { ensurePlatformAccessToken } from './cf-access.ts';
+import { optionArguments } from './cli-command.ts';
 import { confirm, isCancel, log, outro, select } from './interactive-prompts.ts';
-import { printSuccess, formatUrl, note, pc } from './output.ts';
+import { printCommand, printSuccess, formatUrl, note, pc } from './output.ts';
+import { signInToCompanyAccess } from './platform-access-preflight.ts';
 import { activatePlatformAccessCredentials } from './platform-access-setup.ts';
 import { turnOffInstalledProjectZeroTrust } from './platform-app-access.ts';
 import type { PlatformArgs } from './platform-args.ts';
@@ -34,6 +37,7 @@ import {
   resolvePlatformCloudflareCredential,
   verifyPlatformCloudflareCredential,
 } from './platform-auth.ts';
+import { assertCliNotOlderThanPlatform } from './platform-cli-version.ts';
 import {
   hyperdriveOriginConfigHash,
   hyperdriveOriginFromConnectionString,
@@ -47,7 +51,6 @@ import {
   assertPlatformRuntimeSupportsDeployment,
   assertRollbackTargetSupportsDeployment,
   enabledPlatformCapabilities,
-  platformFeatureFlagArguments,
   requestedPlatformFeatures,
 } from './platform-features.ts';
 import {
@@ -55,12 +58,15 @@ import {
   readLoginReplacementFile,
   replacePendingInstallationAuthentication,
 } from './platform-install-auth.ts';
+import { activateInstallationAccessCredentials } from './platform-install-preparation.ts';
+import { platformHealthCheckUrls } from './platform-installer-health.ts';
 import {
   findPlatformWorkerOutsideChanges,
   formatPlatformWorkerOutsideChanges,
   reviewPlatformWorkerOutsideChanges,
   uploadPlatformWorkerOutsideChanges,
 } from './platform-installer-outside-changes.ts';
+import { mergePlatformLiveAuthenticationDeployment } from './platform-installer-types.ts';
 import {
   acquirePlatformDatabaseLifecycleLock,
   createPlatformHealthProbeToken,
@@ -113,6 +119,7 @@ import {
 } from './platform-runtime-logs.ts';
 import { deletePlatformSecurityScanner } from './platform-security-audits.ts';
 import type { SecurityScannerTeardown } from './platform-security-audits.ts';
+import { commandArgument } from './platform-setup.ts';
 import {
   assertPlatformProjectsGone,
   checkPurgeResourcesCredentials,
@@ -270,12 +277,6 @@ export function selectAuthoritativePlatformManifest(
   return authoritative;
 }
 
-function commandArgument(value: string): string {
-  return /^[a-zA-Z0-9_./:@-]+$/.test(value)
-    ? value
-    : `'${value.replaceAll("'", String.raw`'\''`)}'`;
-}
-
 export function platformLifecycleResumeCommand(
   args: Extract<
     PlatformArgs,
@@ -283,41 +284,15 @@ export function platformLifecycleResumeCommand(
   >,
   installationId: string,
 ): string {
-  const command = ['void', 'platform', args.subcommand, commandArgument(installationId)];
-  if (args.runtime) {
-    command.push('--runtime', commandArgument(args.runtime));
-  }
-  if (args.subcommand === 'rollback' && args.fromRuntime) {
-    command.push('--from-runtime', commandArgument(args.fromRuntime));
-  }
-  if ('dashboardUrl' in args && args.dashboardUrl) {
-    command.push('--dashboard-url', commandArgument(args.dashboardUrl));
-  }
-  if (args.subcommand === 'upgrade' && args.controlPlaneDomain) {
-    command.push('--control-plane-domain', commandArgument(args.controlPlaneDomain));
-  }
-  if (args.subcommand === 'upgrade' || args.subcommand === 'repair') {
-    command.push(...platformFeatureFlagArguments(requestedPlatformFeatures(args), args.subcommand));
-  }
-  if ('runtimeLogs' in args && args.runtimeLogs) {
-    command.push('--runtime-logs', args.runtimeLogs);
-  }
-  if (args.subcommand === 'upgrade' && args.bindings) {
-    command.push('--bindings', commandArgument(args.bindings));
-  }
-  if ('outbound' in args && args.outbound) {
-    command.push('--outbound', args.outbound);
-  }
-  if ('outboundDeny' in args && args.outboundDeny) {
-    command.push('--outbound-deny', commandArgument(args.outboundDeny.join(',')));
-  }
-  if ('storageLocation' in args && args.storageLocation) {
-    command.push('--storage-location', args.storageLocation);
-  }
-  if (args.yes) {
-    command.push('--yes');
-  }
-  return command.join(' ');
+  return [
+    'void',
+    'platform',
+    args.subcommand,
+    installationId,
+    ...optionArguments(args.givenOptions),
+  ]
+    .map(commandArgument)
+    .join(' ');
 }
 
 /**
@@ -429,6 +404,11 @@ export async function runInstalledPlatformCommand(
       }
       assertPlatformRollbackCompatibility(manifest, runtime, rollbackSourceRuntime);
     }
+    // `void platform config auth protection` changes the database, not the installation record.
+    const withLiveAuthentication = async (deployment: PlatformDeploymentManifest) => {
+      const live = await databaseLock?.readAuthenticationState?.();
+      return live ? mergePlatformLiveAuthenticationDeployment(deployment, live) : deployment;
+    };
     const recovery = readInstallationRecoverySecrets(manifest);
     const gatewayToken =
       process.env.VOID_PLATFORM_RUNTIME_CLOUDFLARE_API_TOKEN || recovery?.cloudflareApiToken;
@@ -476,6 +456,8 @@ export async function runInstalledPlatformCommand(
         ...(apiUrl && appAccessSetupToken
           ? {
               turnOffProjectZeroTrust: async () => {
+                const { authentication } = await withLiveAuthentication(manifest.deployment);
+                const protectedByAccess = authentication.accessProtection === true;
                 const saved: unknown = recovery?.accessCredentialsJson
                   ? JSON.parse(recovery.accessCredentialsJson)
                   : {};
@@ -483,10 +465,11 @@ export async function runInstalledPlatformCommand(
                   activatePlatformAccessCredentials(
                     JSON.stringify({ [apiUrl]: (saved as Record<string, unknown>)[apiUrl] }),
                     [apiUrl],
+                    protectedByAccess,
                   );
                 }
-                if (manifest.deployment.authentication.accessProtection) {
-                  ensurePlatformAccessToken(apiUrl, false, true);
+                if (protectedByAccess) {
+                  ensurePlatformAccessToken(apiUrl, true);
                 }
                 await turnOffInstalledProjectZeroTrust({
                   apiUrl,
@@ -514,6 +497,13 @@ export async function runInstalledPlatformCommand(
 
     if (!runtime) {
       throw new Error('platform: No runtime loaded for this operation.');
+    }
+    if (args.subcommand !== 'rollback' && !args.runtime) {
+      assertCliNotOlderThanPlatform(
+        manifest,
+        runtime.manifest.platformVersion,
+        platformLifecycleResumeCommand(args, manifest.id),
+      );
     }
 
     // repair --auth-config replaces the login settings of a first administrator
@@ -843,9 +833,32 @@ export async function runInstalledPlatformCommand(
         readAuthenticationState: databaseLock.readAuthenticationState,
       },
       interactive: process.stdin.isTTY === true && process.stdout.isTTY === true && !args.yes,
-      command: platformLifecycleResumeCommand({ ...args, yes: false }, manifest.id),
+      command: platformLifecycleResumeCommand(
+        { ...args, givenOptions: { ...args.givenOptions, yes: false } },
+        manifest.id,
+      ),
     });
     markPhase('outside changes');
+    // The health check runs after the Workers are deployed. Sign in to a company's own Access first.
+    const healthCheckUrls = platformHealthCheckUrls(plan, installation, runtime.manifest);
+    if (
+      healthCheckUrls &&
+      // Null until the first deployment. The hostnames may not exist before it, and a lookup now
+      // could be cached as missing.
+      manifest.endpoints.apiUrl !== null
+    ) {
+      const deployment = await withLiveAuthentication(plan.deployment);
+      if (!deployment.authentication.accessProtection) {
+        const access = activateInstallationAccessCredentials({
+          plan: { ...plan, deployment },
+          secrets,
+        });
+        await withPlatformProgress('Checking if Cloudflare Access needs a sign-in', () =>
+          signInToCompanyAccess(Object.values(healthCheckUrls), access),
+        );
+        markPhase('company access');
+      }
+    }
     progress = createPlatformProgress();
     progress.start(
       args.subcommand === 'upgrade'
@@ -974,9 +987,10 @@ export async function runInstalledPlatformCommand(
       progress = undefined;
       if (result.waitingForDns) {
         note(
-          `Wait for ${deployment.application.zoneName} to become active, then resume:\n${platformLifecycleResumeCommand(args, manifest.id)}`,
+          `Wait for ${deployment.application.zoneName} to become active, then continue.`,
           'Waiting for nameservers',
         );
+        printCommand('Continue with', platformLifecycleResumeCommand(args, manifest.id));
         return;
       }
       if (result.waitingForSandboxDrain) {
@@ -985,11 +999,12 @@ export async function runInstalledPlatformCommand(
             'Application traffic is paused. Saved progress is ready to resume.',
             '1. Review remaining Sandbox work: void platform system sandbox-drain --plan',
             "2. Apply: void platform system sandbox-drain --yes (follow nextCursor with --cursor '<value>' until complete: true).",
-            `3. Resume: ${platformLifecycleResumeCommand(args, manifest.id)}`,
+            '3. Continue with the command below.',
             `Administrator status: ${plan.apiUrl}/admin/status`,
           ].join('\n'),
           'Waiting for managed Sandbox drain',
         );
+        printCommand('Continue with', platformLifecycleResumeCommand(args, manifest.id));
         return;
       }
       log.info(
@@ -1077,24 +1092,24 @@ export async function runInstalledPlatformCommand(
     }
     progress = undefined;
     if (needsRecovery && args.subcommand !== 'uninstall' && args.subcommand !== 'disable') {
-      const guidance = [
-        'Traffic may remain paused. Inspect the saved state before continuing:',
-        `void platform status ${commandArgument(manifest.id)}`,
-      ];
-      if (
+      const canContinue =
         args.subcommand !== 'upgrade' ||
         upgradeWritten ||
         (interruptedOperation &&
           operation.action === 'upgrade' &&
           operation.toVersion === runtime?.manifest.platformVersion &&
-          operation.runtimeManifestSha256 === runtime.manifestSha256)
-      ) {
-        guidance.push(
-          'After resolving the error, resume with the same runtime:',
-          platformLifecycleResumeCommand(args, manifest.id),
-        );
+          operation.runtimeManifestSha256 === runtime.manifestSha256);
+      note(
+        [
+          'Traffic may remain paused. Check the saved state first.',
+          ...(canContinue ? ['Then resolve the error and continue with the same runtime.'] : []),
+        ].join('\n'),
+        'Recovery',
+      );
+      printCommand('Check the state with', `void platform status ${commandArgument(manifest.id)}`);
+      if (canContinue) {
+        printCommand('Continue with', platformLifecycleResumeCommand(args, manifest.id));
       }
-      note(guidance.join('\n'), 'Recovery');
     }
     throw error;
   } finally {

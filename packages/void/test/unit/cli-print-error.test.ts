@@ -1,3 +1,4 @@
+import { stripVTControlCharacters } from 'node:util';
 import { afterEach, expect, it, vi } from 'vite-plus/test';
 import { CliCommandError } from '../../src/cli/cli-command.ts';
 import { printCliError } from '../../src/cli/cli-run.ts';
@@ -46,4 +47,34 @@ it('reports any other failure as invalid_command', async () => {
     error: 'invalid_command',
     message: 'db: Unknown option',
   });
+});
+
+/** What an 80-column terminal, or a log without one, gets. */
+async function printed(message: string): Promise<string> {
+  const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+  const write = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+  Object.defineProperty(process.stderr, 'columns', { value: 80, configurable: true });
+  await printCliError(new Error(message), false);
+  expect(stdout).not.toHaveBeenCalled();
+  return stripVTControlCharacters(write.mock.calls.map(([chunk]) => String(chunk)).join(''));
+}
+
+it('prints a command to run without a line break in it', async () => {
+  const message =
+    'platform: This platform runs Void 1.22.0, but this CLI is 1.21.1. Run `npx void@1.22.0 platform repair example-a1b2c3d4 --yes`.';
+  expect(await printed(message)).toBe(`■ ${message}\n`);
+});
+
+it('still wraps an error that has no command', async () => {
+  expect(
+    await printed(
+      'deploy: Set `name` in void.config.ts. A project needs a name before its first deploy, and `account` too.',
+    ),
+  ).toBe(
+    [
+      '■ deploy: Set `name` in void.config.ts. A project needs a name before its first ',
+      '  deploy, and `account` too.',
+      '',
+    ].join('\n'),
+  );
 });

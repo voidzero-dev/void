@@ -20,8 +20,14 @@ import type {
   ProjectAnalyticsSettingsBody,
 } from './analytics-api-types.ts';
 import { getApiUrl } from './auth.ts';
-import { ensurePlatformAccessToken, isCloudflareAccessChallenge } from './cf-access.ts';
+import {
+  ensurePlatformAccessToken,
+  PlatformSignInCancelledError,
+  isCloudflareAccessChallenge,
+  retryWithAccessSignIn,
+} from './cf-access.ts';
 import { CliCommandError } from './cli-command.ts';
+import { discardResponse } from './discard-response.ts';
 import type { CliLogger } from './log-file.ts';
 import { Buffer } from './node-buffer.ts';
 import { sanitizeTerminalText } from './output.ts';
@@ -111,17 +117,14 @@ type PlatformVersionProbe =
   | { kind: 'unknown' };
 
 /**
- * Returns whether `version` is older than the release `minimumVersion`, or null
- * when it is not a release version. A prerelease sorts before its release.
+ * Returns whether `version` is older than `minimumVersion`, or null when one of them
+ * is not a release version. A prerelease sorts before its release.
  */
 export function isOlderPlatformVersion(version: string, minimumVersion: string): boolean | null {
   const actual = RELEASE_VERSION.exec(version);
   const minimum = RELEASE_VERSION.exec(minimumVersion);
-  if (!actual) {
+  if (!actual || !minimum) {
     return null;
-  }
-  if (!minimum) {
-    throw new Error(`Invalid minimum platform release version: ${minimumVersion}.`);
   }
   for (const part of [1, 2, 3]) {
     const difference = Number(actual[part]) - Number(minimum[part]);
@@ -487,9 +490,14 @@ type ProjectInvitationDelivery = {
   status: 'sent' | 'not_configured' | 'rate_limited' | 'failed';
 };
 
+/** Tells the platform that this CLI shows what each project token can do. */
+const KNOWN_TOKEN_SCOPES = 'scopes=deploy,secrets';
+
 export type ProjectDeployCredentialResponse = {
   id: string;
   name: string;
+  /** What the token can do. Absent on older platforms, whose tokens all deploy. */
+  scopes?: ReadonlyArray<string>;
   createdAt: string;
   expiresAt: string;
   revokedAt: string | null;
@@ -969,6 +977,8 @@ export class PlatformClient {
   private capabilitiesRequest: Promise<Record<string, unknown> | null> | undefined;
   /** Set when preflight refused per-asset uploads, which only a segment platform does. */
   private assetSegmentsRequired = false;
+  /** Whether the token acts for one project, such as one from `void project token create`. */
+  readonly hasProjectToken: boolean;
   private readonly baseUrl: string;
   private readonly authHeaders: Record<string, string>;
   private readonly accessHeaders: Record<string, string>;
@@ -995,6 +1005,7 @@ export class PlatformClient {
     this.apiUrl = this.baseUrl;
     ensurePlatformAccessToken(this.baseUrl);
     this.accessHeaders = cfAccessHeaders(process.env, this.baseUrl);
+    this.hasProjectToken = token.startsWith('void_p_');
     this.authHeaders = {
       Authorization: `Bearer ${token}`,
       ...(VOID_CLI_VERSION !== null && { 'X-Void-CLI-Version': VOID_CLI_VERSION }),
@@ -1063,7 +1074,7 @@ export class PlatformClient {
         signal: AbortSignal.timeout(15_000),
       });
       if (response.status === 404) {
-        await response.body?.cancel();
+        discardResponse(response);
         return null;
       }
       if (!response.ok) {
@@ -1155,13 +1166,16 @@ export class PlatformClient {
         headers: { Accept: 'application/json' },
         signal: AbortSignal.timeout(15_000),
       });
-    } catch {
-      // A network error or timeout says nothing about the version. The real
+    } catch (error) {
+      if (error instanceof PlatformSignInCancelledError) {
+        throw error;
+      }
+      // A network error, a timeout or a missing sign-in says nothing about the version. The real
       // request reports its own error if the platform is unreachable.
       return { kind: 'unknown' };
     }
     if (response.status === 404) {
-      await response.body?.cancel();
+      discardResponse(response);
       return { kind: 'missing' };
     }
     try {
@@ -1218,11 +1232,14 @@ export class PlatformClient {
       return response;
     }
 
-    await response.body?.cancel();
-    ensurePlatformAccessToken(this.baseUrl, true, false, first.accessHeaders['cf-access-token']);
-    // One retry only, at the exact original endpoint. `redirect: 'manual'`
-    // above means credentials are never forwarded to the challenge Location.
-    return send().response;
+    discardResponse(response);
+    // Only at the exact original endpoint. `redirect: 'manual'` above means
+    // credentials are never forwarded to the challenge Location.
+    return retryWithAccessSignIn(
+      this.baseUrl,
+      first.accessHeaders['cf-access-token'],
+      () => send().response,
+    );
   }
 
   /** Sends an authenticated request and throws `PlatformApiError` unless it succeeds. */
@@ -1335,7 +1352,7 @@ export class PlatformClient {
 
   async listProjectTokens(projectId: string): Promise<Array<ProjectDeployCredentialResponse>> {
     return this.json(
-      `${this.baseUrl}/projects/${projectId}/tokens`,
+      `${this.baseUrl}/projects/${projectId}/tokens?${KNOWN_TOKEN_SCOPES}`,
       'Failed to list project tokens',
       {
         permission: 'owner',
@@ -1648,6 +1665,56 @@ export class PlatformClient {
     );
   }
 
+  /** Older platforms don't have this route. On the one above they would create a deploy token. */
+  async createSecretsToken(
+    { projectId, slug }: Readonly<{ projectId: string; slug: string }>,
+    input: { name?: string; expiresInDays?: number },
+  ): Promise<IssuedProjectDeployCredentialResponse> {
+    let issued: IssuedProjectDeployCredentialResponse | null;
+    try {
+      issued = await this.json(
+        `${this.baseUrl}/projects/${projectId}/tokens/secrets`,
+        'Failed to create project token',
+        { method: 'POST', body: input, permission: 'owner' },
+      );
+    } catch (error) {
+      if (
+        error instanceof PlatformApiError &&
+        error.status === 404 &&
+        error.code !== 'project_not_found'
+      ) {
+        throw new Error(
+          nameInstallationToUpgrade(
+            'project: This Void platform cannot create a token that only sets secrets, so no token was created. Ask its administrator to upgrade with `void platform upgrade`.',
+            await this.platformProbe(),
+          ),
+          { cause: error },
+        );
+      }
+      throw error;
+    }
+    if (!issued?.id) {
+      throw new Error(
+        `project: The platform gave an unexpected answer, so no token is shown. If \`void project token list --project ${slug}\` shows a new one, revoke it.`,
+      );
+    }
+    if (issued.scopes?.length === 1 && issued.scopes[0] === 'secrets') {
+      return issued;
+    }
+    const wrongToken = 'project: The platform created a token that can do more than set secrets.';
+    try {
+      await this.revokeProjectToken(projectId, issued.id);
+    } catch (error) {
+      throw new Error(
+        `${wrongToken} Void could not revoke it. Revoke it now with \`void project token revoke ${issued.id} --project ${slug}\`.`,
+        { cause: error },
+      );
+    }
+    throw new Error(
+      `${wrongToken} Void revoked it. Ask the platform's administrator to upgrade with \`void platform upgrade\`, then run the command again.`,
+    );
+  }
+
   async listProjectMembers(projectId: string): Promise<ProjectMemberListResponse> {
     const body = await this.json<ProjectMemberListResponse>(
       `${this.baseUrl}/projects/${projectId}/members`,
@@ -1688,7 +1755,7 @@ export class PlatformClient {
     expiresInDays?: number,
   ): Promise<IssuedProjectDeployCredentialResponse> {
     return this.json(
-      `${this.baseUrl}/projects/${projectId}/tokens/${encodeURIComponent(credentialId)}/renew`,
+      `${this.baseUrl}/projects/${projectId}/tokens/${encodeURIComponent(credentialId)}/renew?${KNOWN_TOKEN_SCOPES}`,
       'Failed to renew project token',
       { method: 'POST', body: expiresInDays ? { expiresInDays } : {}, permission: 'owner' },
     );
@@ -2232,7 +2299,7 @@ export class PlatformClient {
     const receipt = res.headers.get('x-void-deployment-id');
     const observationDeadline = Date.now() + DEPLOY_OBSERVATION_DEADLINE_MS;
     if (receipt === null || !/^[A-Za-z0-9_-]{1,128}$/.test(receipt)) {
-      void res.body?.cancel().catch(() => {});
+      discardResponse(res);
       throw new Error(
         receipt === null
           ? 'Platform returned no deployment receipt.'
@@ -2473,12 +2540,26 @@ export class PlatformClient {
     });
   }
 
-  async setSecret(projectId: string, name: string, value: string): Promise<SecretResponse> {
-    return this.json(
-      `${this.baseUrl}/projects/${projectId}/secrets/${encodeURIComponent(name)}`,
-      'Failed to set secret',
-      { method: 'PUT', body: { value }, permission: 'configure' },
-    );
+  /** `project` is the project's ID, or its slug with a project token. */
+  async setSecret(project: string, name: string, value: string): Promise<SecretResponse> {
+    try {
+      return await this.json(
+        `${this.baseUrl}/projects/${encodeURIComponent(project)}/secrets/${encodeURIComponent(name)}`,
+        'Failed to set secret',
+        { method: 'PUT', body: { value }, permission: 'configure' },
+      );
+    } catch (error) {
+      if (
+        this.hasProjectToken &&
+        error instanceof PlatformApiError &&
+        (error.status === 401 || error.status === 403)
+      ) {
+        // The platform's sentence says what the token can do, and who can replace it.
+        const message = platformErrorMessage(parsePlatformErrorBody(error.body));
+        error.message = message ? `secret: ${message}` : error.message;
+      }
+      throw error;
+    }
   }
 
   async setFlag(

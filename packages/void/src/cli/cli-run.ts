@@ -185,12 +185,14 @@ export async function printCliError(error: unknown, json: boolean): Promise<void
       )}\n`,
     );
   } else {
-    const { log } = await import('./output.ts');
-    log.error(
+    const { log, unwrappedOutput } = await import('./output.ts');
+    const text =
       error instanceof OperatorClientError && error.details !== undefined
         ? `${message}\n${error.partial ? 'Partial result' : 'Details'}:\n${JSON.stringify(error.details, null, 2)}`
-        : message,
-    );
+        : message;
+    // A line break inside a command in backticks would split it when it's pasted.
+    const hasCommand = [...text.matchAll(/`([^`\n]+)`/g)].some(([, code]) => code.includes(' '));
+    log.error(text, hasCommand ? { output: unwrappedOutput(text, process.stderr) } : undefined);
   }
 }
 

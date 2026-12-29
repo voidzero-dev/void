@@ -384,6 +384,7 @@ describe('assertJournalCoherence', () => {
     expect(message).toContain('db/migrations/meta/_journal.json is missing');
     expect(message).toContain('db/migrations/meta/0000_snapshot.json');
     expect(message).toContain('partial drizzle-kit state');
+    expect(message).toContain('guide/database#merged-migrations');
   });
 
   it('throws when _journal.json is missing but migrations.js (bundled mode) is present', async () => {
