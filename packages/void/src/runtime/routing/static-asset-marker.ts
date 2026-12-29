@@ -24,6 +24,8 @@ type ServedFile = {
   headers: ReadonlyArray<readonly [name: string, value: string | null]>;
 };
 
+const FILE_STATUSES = new Set([200, 206, 304]);
+
 const servedFiles = new WeakMap<Request, ServedFile>();
 
 const servedFile = (c: Context): ServedFile | undefined =>
@@ -103,7 +105,7 @@ export function findServedFile(request: Request): Response | undefined {
  * which matters for caching but not for what the file holds.
  */
 export function sendsStaticAssetBody(c: Context): boolean {
-  return servedFile(c)?.body.isSent === true && [200, 206, 304].includes(c.res.status);
+  return servedFile(c)?.body.isSent === true && FILE_STATUSES.has(c.res.status);
 }
 
 /**
@@ -113,6 +115,10 @@ export function sendsStaticAssetBody(c: Context): boolean {
 export function dropReplacedFileHeaders(c: Context): void {
   const file = servedFile(c);
   if (!file || sendsStaticAssetBody(c)) {
+    return;
+  }
+  // Without a body, as for HEAD, this can be a copy of the file's response.
+  if (c.res.body === null && FILE_STATUSES.has(c.res.status)) {
     return;
   }
   for (const [name, value] of file.headers) {

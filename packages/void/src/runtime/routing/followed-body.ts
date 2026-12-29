@@ -33,10 +33,10 @@ export function onPipeThrough(
   });
 }
 
+/** Without a body, as for HEAD, nothing shows that two responses are of the same page. */
 const hasSameBody = (one: Response, other: Response): boolean =>
   one === other ||
-  one.body === other.body ||
-  (one.body !== null && compressedBodies.get(one.body) === other.body);
+  (one.body !== null && (one.body === other.body || compressedBodies.get(one.body) === other.body));
 
 /**
  * Follows a response's body through the context. Only something that assigns `c.res` can replace it. A

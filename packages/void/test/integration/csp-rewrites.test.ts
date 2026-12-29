@@ -24,6 +24,10 @@ const FILES = {
   'routes/index.ts': "export const GET = () => 'home';\n",
   'routes/new.ts': page,
   'routes/people/[name].ts': page,
+  'routes/empty/[status].ts': `export const GET = (c) =>
+  new Response(null, { status: Number(c.req.param('status')), headers: { 'content-type': 'text/html' } });
+`,
+  'public/note.html': '<p>note</p>\n',
   'middleware/02.rewrite.ts': `import { defineMiddleware } from 'void';
 export default defineMiddleware((c, next) => (c.req.path === '/old' ? c.rewrite('/new') : next()));
 `,
@@ -57,6 +61,29 @@ export default defineMiddleware(async (c, next) => {
   await next();
   c.header('Content-Security-Policy', "script-src 'nonce-" + c.get('secureHeadersNonce') + "'");
   c.set('csp', false);
+});
+`;
+
+/** Sends a page without a policy, or its own response in place of that page. */
+const replacing = `import { defineMiddleware } from 'void';
+const html = { 'content-type': 'text/html' };
+export default defineMiddleware(async (c, next) => {
+  const [, sent, page] = c.req.path.split('/');
+  if (sent === 'note') {
+    await next();
+    c.res = new Response(c.res.body, c.res);
+    return;
+  }
+  if (sent === 'people' || sent === 'empty') c.set('csp', false);
+  if (!page || !['forwards', 'empties', 'answers', 'denies'].includes(sent)) return next();
+  const forwarded = await c.rewrite(page === 'ada' ? '/people/ada' : '/empty/' + page);
+  if (sent === 'forwards') return forwarded;
+  // As a proxy does, which has no body for HEAD.
+  if (sent === 'empties') return new Response(null, { headers: html });
+  c.res = forwarded;
+  c.res = c.req.method === 'HEAD'
+    ? new Response(null, { status: sent === 'denies' ? 403 : 200, headers: html })
+    : c.html('<p>own</p>', sent === 'denies' ? 403 : 200);
 });
 `;
 
@@ -170,6 +197,43 @@ describe.each(['dev', 'cloudflare', 'node'] as const)(
           `'nonce-${nonce}'`,
           `'nonce-${nonce}'`,
         ]);
+      }
+    }, 120_000);
+
+    it('is there for a response in place of a page without one, also when both are empty', async () => {
+      const base = await serve(mode, replacing, { csp: true });
+      const expected: Record<string, unknown> = {};
+      const sent: Record<string, unknown> = {};
+      for (const method of ['GET', 'HEAD']) {
+        for (const [page, status] of [
+          ['ada', 200],
+          ['204', 204],
+          ['304', 304],
+        ] as const) {
+          for (const [answer, answerStatus, policy] of [
+            ['forwards', status, false],
+            ['empties', 200, true],
+            ['answers', 200, true],
+            ['denies', 403, true],
+          ] as const) {
+            const visit = `${method} /${answer}/${page}`;
+            const response = await fetch(`${base}/${answer}/${page}`, { method });
+            expected[visit] = [answerStatus, policy];
+            sent[visit] = [response.status, response.headers.has('content-security-policy')];
+          }
+        }
+      }
+      expect(sent).toEqual(expected);
+      if (mode !== 'dev') {
+        // Middleware that copies the response of a file keeps the file's own headers.
+        const [get, head] = await Promise.all(
+          ['GET', 'HEAD'].map(async (method) => {
+            const { headers } = await fetch(`${base}/note`, { method });
+            return ['cache-control', 'etag'].map((name) => headers.get(name));
+          }),
+        );
+        expect(get[0]).toBeTruthy();
+        expect(head).toEqual(get);
       }
     }, 120_000);
   },
