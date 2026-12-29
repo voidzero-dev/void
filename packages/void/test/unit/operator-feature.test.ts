@@ -38,6 +38,7 @@ const terminals = [process.stdin, process.stderr].map((stream) => ({
 let directory: string;
 let bodies: Array<Record<string, unknown>>;
 let written: string;
+let printedTo: { stdout: string; stderr: string };
 
 beforeEach(async () => {
   directory = await mkdtemp(join(tmpdir(), 'void-operator-feature-'));
@@ -55,14 +56,17 @@ beforeEach(async () => {
   });
   bodies = [];
   written = '';
-  for (const stream of [process.stdout, process.stderr]) {
-    vi.spyOn(stream, 'write').mockImplementation((chunk) => {
+  printedTo = { stdout: '', stderr: '' };
+  for (const name of ['stdout', 'stderr'] as const) {
+    vi.spyOn(process[name], 'write').mockImplementation((chunk) => {
       written += String(chunk);
+      printedTo[name] += String(chunk);
       return true;
     });
   }
   vi.spyOn(console, 'log').mockImplementation((line) => {
     written += `${line}\n`;
+    printedTo.stdout += `${line}\n`;
   });
 });
 afterEach(async () => {
@@ -245,6 +249,23 @@ it("says so when the setting is saved but hasn't reached the Workers", async () 
   serve(Response.json(PREVIEW), Response.json({ ...CHANGED, published: false }));
   await run('vectorize', 'on', '--yes');
   expect(printed()).toContain("is saved as on, but Void couldn't tell the platform's Workers yet");
+});
+
+it('shows the change on stderr before it asks with --json', async () => {
+  for (const { stream } of terminals) {
+    Object.defineProperty(stream, 'isTTY', { value: true, configurable: true });
+  }
+  serve(Response.json(PREVIEW), Response.json(CHANGED));
+  let shown = '';
+  prompt.confirm.mockImplementation(async () => {
+    shown = stripVTControlCharacters(printedTo.stderr);
+    return true;
+  });
+  await run('vectorize', 'on', '--json');
+  expect(prompt.confirm).toHaveBeenCalledWith(expect.objectContaining({ output: process.stderr }));
+  expect(shown).toContain('Turn on Vectorize');
+  expect(shown).toMatch(/Cost\s+billed to the platform's account/);
+  expect(JSON.parse(printedTo.stdout)).toEqual(CHANGED);
 });
 
 it('prints only JSON with --json', async () => {

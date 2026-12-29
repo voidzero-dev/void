@@ -883,24 +883,21 @@ const app = new Hono<ApiEnv>()
       return deploymentNotRetained(context, deploymentId);
     }
     let certificateWarning: string | undefined;
-    if (preCheck.manifest) {
+    // Why this platform can't start a rollback to the target. A rollback that started earlier
+    // doesn't ask: its lease blocks the project until a retry finishes it.
+    const newRollbackRefusal = (): Response | null => {
+      if (!preCheck.manifest) {
+        return null;
+      }
       const manifest = JSON.parse(preCheck.manifest) as DeployManifest;
       const unavailable = unavailableDeployFeature(context.env, manifest);
       if (unavailable) {
         return capabilityUnavailable(context, unavailable, { usedByApp: true });
       }
-      if (manifest.sandbox && (!isManagedSandbox(manifest) || admissionProtocol(preCheck) < 3)) {
-        return sandboxRedeployRequired(context);
-      }
-      if (manifest.subdomains) {
-        const inspected = await inspectProjectSubdomains(context.env, context.get('db'), project);
-        if ('refusal' in inspected) {
-          const { status, code, message } = inspected.refusal;
-          return apiError(context, status, code, message);
-        }
-        certificateWarning = inspected.certificateWarning;
-      }
-    }
+      return manifest.sandbox && (!isManagedSandbox(manifest) || admissionProtocol(preCheck) < 3)
+        ? sandboxRedeployRequired(context)
+        : null;
+    };
 
     // A committed rollback lease blocks deploys and other rollbacks while
     // the cutover transaction commits or external compensation runs. Keeping
@@ -1050,6 +1047,10 @@ const app = new Hono<ApiEnv>()
           }
           throw deploymentInProgress(activeDeploy.id);
         }
+        const refusal = newRollbackRefusal();
+        if (refusal) {
+          throw new RollbackError(refusal);
+        }
         const lease = await createDeployment(
           tx,
           projectId,
@@ -1103,6 +1104,18 @@ const app = new Hono<ApiEnv>()
             ? (JSON.parse(unlockedTarget.manifest) as DeployManifest)
             : null;
           await rollbackLimits(context, context.get('db'), rollbackLease.ownerPlan, targetManifest);
+          if (targetManifest?.subdomains) {
+            const inspected = await inspectProjectSubdomains(
+              context.env,
+              context.get('db'),
+              project,
+            );
+            if ('refusal' in inspected) {
+              const { status, code, message } = inspected.refusal;
+              throw new RollbackError(apiError(context, status, code, message));
+            }
+            certificateWarning = inspected.certificateWarning;
+          }
           await checkpointProjectSubdomains(
             context.env,
             context.get('db'),
@@ -1148,12 +1161,6 @@ const app = new Hono<ApiEnv>()
           }
           if (target.manifest) {
             const manifest = JSON.parse(target.manifest) as DeployManifest;
-            const unavailable = unavailableDeployFeature(context.env, manifest);
-            if (unavailable) {
-              throw new RollbackError(
-                capabilityUnavailable(context, unavailable, { usedByApp: true }),
-              );
-            }
             if (manifest.sandbox) {
               if (!isManagedSandbox(manifest) || admissionProtocol(target) < 3) {
                 throw new RollbackError(sandboxRedeployRequired(context));

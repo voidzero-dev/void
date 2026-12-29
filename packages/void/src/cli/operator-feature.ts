@@ -142,14 +142,16 @@ export async function runFeatureCommand(client: OperatorClient, args: OperatorAr
     console.log(JSON.stringify(response));
     return;
   }
-  if (preview.changed && !args.json) {
+  const asks = preview.changed && !args.plan && !args.yes;
+  // On stderr, so with --json stdout still only has the result.
+  if (preview.changed && (asks || !args.json)) {
     printPreview(preview, on);
   }
   if (args.plan) {
     log.info(preview.changed ? 'Nothing changed.' : `${titleIs} already ${state}.`);
     return;
   }
-  if (preview.changed && !args.yes) {
+  if (asks) {
     const confirmed = await confirm({
       message: `Turn ${preview.plural ? 'them' : 'it'} ${state}?`,
       initialValue: on,

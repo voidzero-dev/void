@@ -13,6 +13,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vite
 import type { ApiEnv } from '../../src/env.ts';
 import app, { FAST_CRON, scheduled } from '../../src/index.ts';
 import { resolvePlan, writePlanCatalog } from '../../src/plans.ts';
+import { readPlatformFeatureProjects } from '../../src/platform-features.ts';
 import { SandboxControl } from '../../src/sandbox-control.ts';
 import {
   deployments,
@@ -22,6 +23,7 @@ import {
   sandboxDrainCheckpoints,
   securityScans,
 } from '../../src/schema.ts';
+import { securityLocalTreeKey } from '../../src/security/local-check.ts';
 import { securityRawOutputPrefix } from '../../src/security/maintenance.ts';
 import {
   cfError,
@@ -51,6 +53,7 @@ import {
 
 const INSTALLATION_ID = 'team-a1b2c3d4';
 const UPDATED = '2026-10-05T00:00:00.000Z';
+const VECTORS = { name: 'VECTORS', indexName: 'vectors', dimensions: 768, metric: 'cosine' };
 
 type InstalledEnv = TestEnv & {
   PLATFORM_CAPABILITIES?: string;
@@ -668,6 +671,99 @@ it('says what to turn off before security audits', async () => {
   ]);
 });
 
+it.each(['applied', 'retryable'])(
+  'finishes a rollback that stopped as %s after a feature it uses is turned off',
+  async (state) => {
+    await installed({ vectorize: true });
+    const { project, deployment: target } = await liveProject('web', {
+      bindings: { vectorize: [VECTORS] },
+    });
+    const plain = await createTestDeployment(env.db, project.id, 'live');
+    await env.db.update(deployments).set({ retained: true });
+    const rollBack = (deploymentId: string) =>
+      fetchApi(`/projects/${project.id}/rollback`, userJwt, { deploymentId });
+    expect((await rollBack(plain.id)).status).toBe(200);
+    expect((await rollBack(target.id)).status).toBe(200);
+    // What a Worker leaves that stops right after the commit, or that can't release the lease.
+    const lease = await createTestDeployment(env.db, project.id, 'pending', 'rollback-lease');
+    await env.db
+      .update(deployments)
+      .set({
+        manifest: JSON.stringify({
+          version: 1,
+          targetDeploymentId: target.id,
+          state,
+          ownerId: 'stopped',
+          migrationDiff: [],
+        }),
+      })
+      .where(eq(deployments.id, lease.id));
+    const confirmed = await previewFeature('vectorize', 'off');
+    expect(await setFeature('vectorize', 'off', { confirmed })).toMatchObject({ status: 200 });
+    otherIsolate();
+
+    const retried = await rollBack(target.id);
+    expect({ status: retried.status, body: await retried.json() }).toMatchObject({
+      status: 200,
+      body: { ok: true, deploymentId: target.id },
+    });
+    expect(await env.db.select().from(deployments).where(eq(deployments.id, lease.id))).toEqual([]);
+    // The project isn't blocked, and a new rollback still needs the feature.
+    expect((await rollBack(plain.id)).status).toBe(200);
+    expect((await rollBack(target.id)).status).toBe(501);
+    expect(
+      await env.db.select().from(deployments).where(eq(deployments.source, 'rollback-lease')),
+    ).toEqual([]);
+  },
+);
+
+it('returns the receipt of a deploy that was accepted before a feature it uses was turned off', async () => {
+  await installed({ vectorize: true });
+  Object.assign(env, { DEPLOYMENTS_QUEUE: { send: async () => {} } });
+  const project = await createTestProject(env.db, userId, 'web');
+  const deploy = (key: string) =>
+    Promise.resolve(
+      app.fetch(
+        new Request(`http://localhost/projects/${project.id}/deploy`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${userJwt}`,
+            'Content-Type': 'application/json',
+            'x-void-deploy-idempotency-key': key,
+          },
+          body: JSON.stringify({
+            manifest: {
+              version: 17,
+              assetManifestVersion: 2,
+              type: 'void',
+              workerMain: 'index.js',
+              bindings: { vectorize: [VECTORS] },
+            },
+            assetManifest: {},
+            workerFiles: { 'index.js': btoa('export default {}') },
+            source: 'manual',
+            commit: null,
+            preflight: null,
+          }),
+        }),
+        env,
+      ),
+    );
+  const accepted = await deploy('first');
+  expect(accepted.status).toBe(200);
+  await accepted.body?.cancel();
+  const id = accepted.headers.get('x-void-deployment-id');
+  expect(id).toMatch(/^dpl_/);
+
+  expect(await setFeature('vectorize', 'off')).toMatchObject({ status: 200 });
+  otherIsolate();
+  const retried = await deploy('first');
+  await retried.body?.cancel();
+  expect(retried.status).toBe(200);
+  expect(retried.headers.get('x-void-deployment-id')).toBe(id);
+  expect((await deploy('second')).status).toBe(501);
+});
+
 it('needs to know what was confirmed', async () => {
   await installed({ images: true });
   const send = (confirmed: unknown) =>
@@ -730,20 +826,40 @@ it.each([
 
 it('turns a feature off that 100,000 projects use', async () => {
   await installed({ images: true });
-  const { project } = await liveProject('web', { bindings: { images: 'IMAGES' } });
-  const others = Array.from(
-    { length: 99_999 },
-    (_, index) => `proj_${String(index).padStart(12, '0')}`,
-  );
-  const confirmed = { projects: [...others, project.id] };
+  const manifest = JSON.stringify({
+    version: 11,
+    bindings: { ai: true, images: 'IMAGES', vectorize: [VECTORS] },
+  });
+  await env.db.execute(sql`
+    INSERT INTO projects (id, user_id, slug)
+    SELECT 'proj_' || lpad(n::text, 12, '0'), ${userId}, 'app-' || n
+    FROM generate_series(1, 100000) AS n`);
+  await env.db.execute(sql`
+    INSERT INTO deployments (id, project_id, status, manifest)
+    SELECT 'dpl_' || id, id, 'live', ${manifest} FROM projects`);
+  await env.db.execute(sql`UPDATE projects SET active_deployment_id = 'dpl_' || id`);
+
+  // CPU time, so other work on the machine doesn't count. Copying the list for every project
+  // takes far longer than this limit.
+  const before = process.cpuUsage();
+  const users = await readPlatformFeatureProjects(env.db, {
+    capabilities: await savedCapabilities(),
+  });
+  const { user, system } = process.cpuUsage(before);
+  expect(users.get('images')).toHaveLength(100_000);
+  expect((user + system) / 1_000_000).toBeLessThan(10);
+
+  const confirmed = await previewFeature('images', 'off');
+  expect(confirmed.projects).toHaveLength(100_000);
   expect(await setFeature('images', 'off', { confirmed })).toMatchObject({ status: 200 });
   expect(await savedCapabilities()).toMatchObject({ images: false });
 
-  const tooLarge = { projects: [...others, ...others] };
+  const tooLarge = { projects: [...confirmed.projects, ...confirmed.projects] };
   expect(await setFeature('images', 'on', { confirmed: tooLarge })).toMatchObject({ status: 413 });
   const { status } = await fetchApi('/operator/v1/bindings/add', operatorToken, confirmed);
   expect(status).toBe(413);
-});
+  await env.db.execute(sql`TRUNCATE projects, deployments CASCADE`);
+}, 240_000);
 
 it('checks the token when a feature is turned off while the request to turn it on waits', async () => {
   await installed({ vectorize: true });
@@ -868,6 +984,10 @@ it('asks before it resumes scans with the saved mode', async () => {
     },
   });
   expect(await setFeature('security-audits', 'on', { confirmed })).toMatchObject({ status: 200 });
+  // Nothing is left to confirm when they are on.
+  expect(await setFeature('security-audits', 'on', { dryRun: true })).toMatchObject({
+    body: { changed: false, work: [] },
+  });
 });
 
 it('still cleans up earlier scans after security audits are turned off', async () => {
@@ -884,6 +1004,23 @@ it('still cleans up earlier scans after security audits are turned off', async (
   });
   const raw = `${securityRawOutputPrefix(earlier.project.id, 'old')}report.json`;
   await env.STATIC_ASSETS_R2.put(raw, '{}');
+  // A local check that has waited 30 hours, and one from now.
+  const source: Record<string, string> = {};
+  for (const [id, hours] of [
+    ['waited', 30],
+    ['waits', 1],
+  ] as const) {
+    source[id] = securityLocalTreeKey(earlier.project.id, id);
+    await env.STATIC_ASSETS_R2.put(source[id], 'source');
+    await insertSecurityScan(env, earlier.project.id, null, {
+      id,
+      status: 'queued',
+      trigger: 'local',
+      input_r2_key: source[id],
+      first_queued_at: new Date(Date.now() - hours * 60 * 60_000).toISOString(),
+      finished_at: null,
+    });
+  }
   const confirmed = await previewFeature('security-audits', 'off');
   expect(await setFeature('security-audits', 'off', { confirmed })).toMatchObject({ status: 200 });
 
@@ -891,6 +1028,8 @@ it('still cleans up earlier scans after security audits are turned off', async (
   vi.spyOn(console, 'error').mockImplementation(() => {});
   await runCron('0 * * * *');
   expect(await env.STATIC_ASSETS_R2.head(raw)).toBeNull();
+  expect(await env.STATIC_ASSETS_R2.head(source.waited)).toBeNull();
+  expect(await env.STATIC_ASSETS_R2.head(source.waits)).not.toBeNull();
   const scans = await env.db
     .select({ id: securityScans.id, status: securityScans.status })
     .from(securityScans)
@@ -898,6 +1037,8 @@ it('still cleans up earlier scans after security audits are turned off', async (
   expect(scans).toEqual([
     { id: 'expired', status: 'timed_out' },
     { id: 'old', status: 'succeeded' },
+    { id: 'waited', status: 'skipped' },
+    { id: 'waits', status: 'queued' },
   ]);
   // Uninstall finds the scanner by this.
   expect(canHaveSecurityScanner(parsePlatformInstallationManifest(await savedRecord()))).toBe(true);

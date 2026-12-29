@@ -222,17 +222,19 @@ export async function readPlatformFeatureProjects(
     WHERE projects.status = 'active'
     ORDER BY deployments.created_at DESC NULLS LAST, projects.slug
   `);
-  const users = new Map<PlatformCapabilityName, Array<PlatformFeatureProject>>();
+  const users = new Map(
+    PLATFORM_SWITCH_FEATURES.map((name) => [name, new Array<PlatformFeatureProject>()] as const),
+  );
   for (const row of live.rows) {
     const { id, slug, deployed_at: deployedAt } = row;
     const version = { bindings: row.bindings ?? undefined, sandbox: row.sandbox ?? undefined };
-    for (const name of PLATFORM_SWITCH_FEATURES) {
+    for (const [name, projects] of users) {
       if (
         versionUsesFeature(name, version) ||
         (name === 'customDomains' && row.custom_domain) ||
         (name === 'securityAudits' && row.scanned)
       ) {
-        users.set(name, [...(users.get(name) ?? []), { id, slug, deployedAt }]);
+        projects.push({ id, slug, deployedAt });
       }
     }
   }
@@ -486,7 +488,8 @@ export async function previewPlatformFeature(
     platform: { name: displayName, domain: application.baseDomain },
     permissions: permissions.checked,
     uncheckedPermissions: permissions.unchecked,
-    ...impact,
+    // What starts with the feature isn't left to do when it is on already.
+    work: changed ? impact.work : [],
     projects:
       name === 'images' && !on && impact.projects.length > 0
         ? await withImagesThisMonth(env, budget, impact.projects)

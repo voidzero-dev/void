@@ -81,7 +81,7 @@ In the second group, live apps keep using the feature until they're deployed aga
 
 With `custom-domains` off, existing domains keep working, and projects can still list and remove them.
 
-`security-audits` can't be turned off while [a scan is required before a project goes public](./security-audits.md#scan-before-public). A scan that is running when you turn them off ends without a result. Void still deletes old scan output on schedule, and [uninstalling the platform](../installation/uninstall.md) removes the scanner. The scan mode stays saved. When you turn security audits on again, scans start with that mode, and the command says which one it is.
+`security-audits` can't be turned off while [a scan is required before a project goes public](./security-audits.md#scan-before-public). A scan that is running when you turn them off ends without a result. A queued scan is skipped when it has waited for 24 hours, and Void then deletes the code that `void project security check` uploaded for it. Void still deletes old scan output on schedule, and [uninstalling the platform](../installation/uninstall.md) removes the scanner. The scan mode stays saved. When you turn security audits on again, scans start with that mode, and the command says which one it is.
 
 ## Upgrades and rollbacks {#upgrades}
 
