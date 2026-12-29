@@ -1166,6 +1166,39 @@ describe('the hourly run', { timeout: 20_000 }, () => {
     expect(read.size).toBe(160);
   });
 
+  // Cloudflare's documentation has no pages for this list.
+  it('reads the other pages when Cloudflare splits the list of routes', async () => {
+    await addDomains(2, { status: 'active' });
+    const rows = await env.db.select().from(domains);
+    const listed = rows.map(({ hostname: name }, index) => ({
+      id: `listed-${index}`,
+      pattern: `${name}/*`,
+      script: ROUTER,
+    }));
+    const pages: Array<string> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string, init?: RequestInit) => {
+        const { pathname, search, searchParams } = new URL(input);
+        if (!pathname.endsWith('/workers/routes') || init?.method !== 'GET') {
+          return serveCloudflare(input, init);
+        }
+        pages.push(search);
+        const page = Number(searchParams.get('page') ?? 1);
+        return Response.json({
+          success: true,
+          errors: [],
+          result: [listed[page - 1]],
+          result_info: { page, per_page: 1, total_pages: 2 },
+        });
+      }),
+    );
+
+    await run('0 * * * *');
+    expect(pages).toEqual(['', '?page=2']);
+    expect(routeCalls.POST).toBeUndefined();
+  });
+
   it('stops at the first rate limit', async () => {
     await addDomains(200, { status: 'pending', created_at: eightDaysAgo() });
     answerRoutes = (method) => (method === 'POST' ? cfError('Slow down', 429) : undefined);
