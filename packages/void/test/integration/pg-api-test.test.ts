@@ -43,15 +43,18 @@ export const GET = defineHandler(async (c) => {
 // Goes on for half a second after its calls, less than an unused connection stays open.
 const CALLS = `import { defineHandler } from 'void';
 import { fetch } from 'void/client';
+import { db } from 'void/db';
 export const POST = defineHandler(async (c) => {
-  const { kind, headers } = await c.req.json();
-  const one = (query = {}) => fetch('/api/one', { headers, query, retry: 0 });
+  const { kind } = await c.req.json();
+  const one = (query = {}) => fetch('/api/one', { query, retry: 0 });
   if (kind === 'at once') {
     await Promise.all(Array.from({ length: 20 }, () => one()));
   }
   for (let call = 0; kind !== 'at once' && call < 20; call++) {
     if (kind === 'in turn') {
       await one();
+    } else if (kind === 'in a transaction') {
+      await db.transaction(() => one());
     } else if (kind === 'failed') {
       await one({ end: 'fail' }).then(() => { throw new Error('did not fail'); }, () => {});
     } else {
@@ -159,17 +162,17 @@ describe('playground/pg-api-test', () => {
   });
 
   it.each(['dev', 'preview'] as const)(
-    'shares its connection with ordinary calls of the app to itself, and closes that of any other when it ends (%s)',
+    'gives each call of the app to itself a connection, and closes it when the call ends (%s)',
     async (script) => {
       if (script === 'preview') {
         await execFileAsync('vp', ['run', 'build'], { cwd: fixture.root, stdio: 'pipe' });
       }
       const { base, output } = await start(script);
-      const calls = async (kind: string, headers: Record<string, string>) => {
+      const calls = async (kind: string) => {
         const response = await fetch(`${base}/api/calls`, {
           method: 'POST',
           headers: { 'content-type': 'application/json', origin: new URL(base).origin },
-          body: JSON.stringify({ kind, headers }),
+          body: JSON.stringify({ kind }),
         });
         expect(await response.text(), `${kind}\n${output().slice(-4000)}`).toBe('done');
       };
@@ -178,29 +181,26 @@ describe('playground/pg-api-test', () => {
         Object.assign(connections, { total: 0, most: 0 });
       };
       try {
-        // Void signs a user in by one of these headers, and an app can by any other.
-        for (const [kind, header] of [
-          ['in turn', 'authorization'],
-          ['at once', 'authorization'],
-          ['streamed', 'authorization'],
-          ['failed', 'authorization'],
-          ['cancelled', 'authorization'],
-          ['in turn', 'x-api-key'],
+        for (const kind of [
+          'in turn',
+          'at once',
+          'streamed',
+          'failed',
+          'cancelled',
+          'in a transaction',
         ]) {
-          await reset();
-          await calls(kind, { accept: 'text/plain' });
-          expect(connections.total, kind).toBe(1);
-
+          // The caller's own connection stays open for its next transaction.
+          const own = kind === 'in a transaction' ? 1 : 0;
           await reset();
           let ended = false;
-          const answer = calls(kind, { [header]: 'service' }).finally(() => (ended = true));
-          await vi.waitFor(() => expect({ ...connections }).toMatchObject({ total: 20, open: 0 }), {
-            timeout: 10_000,
-            interval: 5,
-          });
+          const answer = calls(kind).finally(() => (ended = true));
+          await vi.waitFor(
+            () => expect({ ...connections }).toMatchObject({ total: 20 + own, open: own }),
+            { timeout: 10_000, interval: 5 },
+          );
           expect(ended, `${kind}: closed before the caller ended`).toBe(false);
           if (kind !== 'at once') {
-            expect(connections.most, kind).toBeLessThanOrEqual(2);
+            expect(connections.most, kind).toBeLessThanOrEqual(2 + own);
           }
           await answer;
         }
