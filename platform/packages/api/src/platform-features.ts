@@ -675,21 +675,29 @@ export async function changePlatformFeature(
   let saved = await savePlatformFeature(db, env, change, confirmed, { tokenChecked: !change.on });
   let hasSetOrigin = false;
   if (saved.result === 'needs-token-check') {
-    // Cloudflare can take seconds to respond, so the lock isn't held for it.
-    await assertFeatureCanTurnOn(db, env, budget, saved.manifest, change.name);
-    if (change.name === 'customDomains') {
-      const isFeatureOn = saved.manifest.deployment.capabilities.customDomains;
-      hasSetOrigin = await withFallbackOrigin(env, budget, isFeatureOn, (api) =>
-        ensureFallbackOrigin(api, env, {
-          isFeatureOn,
-          canSet: confirmed.work.includes(setFallbackOriginWork(env)),
-        }),
-      );
+    const isFeatureOn = saved.manifest.deployment.capabilities[change.name] === true;
+    try {
+      // Cloudflare can take seconds to respond, so the lock isn't held for it.
+      await assertFeatureCanTurnOn(db, env, budget, saved.manifest, change.name);
+      if (change.name === 'customDomains') {
+        hasSetOrigin = await withFallbackOrigin(env, budget, isFeatureOn, (api) =>
+          ensureFallbackOrigin(api, env, {
+            isFeatureOn,
+            canSet: confirmed.work.includes(setFallbackOriginWork(env)),
+          }),
+        );
+      }
+      saved = await savePlatformFeature(db, env, change, confirmed, {
+        tokenChecked: true,
+        hasSetOrigin,
+      });
+    } catch (error) {
+      if (isFeatureOn) {
+        // It was saved before, and the Workers may not have it yet. A failed repair doesn't stop that.
+        await publishSavedFeatures(db, env);
+      }
+      throw error;
     }
-    saved = await savePlatformFeature(db, env, change, confirmed, {
-      tokenChecked: true,
-      hasSetOrigin,
-    });
   }
   return {
     changed: saved.result === 'changed',

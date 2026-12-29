@@ -877,6 +877,19 @@ it.each([false, true])(
   },
 );
 
+it('publishes custom domains that are on when Cloudflare refuses to repair them', async () => {
+  await installed();
+  // Turned on, but the Workers didn't get the setting.
+  await saveRecord(installation({ customDomains: true }));
+  expect(await publishedCapabilities()).toMatchObject({ customDomains: false });
+  answerCloudflare = zoneAnswers(null, () => cfError('Forbidden', 403, 10_000));
+  expect(await repairCustomDomains()).toMatchObject({
+    status: 424,
+    body: { message: expect.stringContaining('Custom domains stay on') },
+  });
+  expect(await publishedCapabilities()).toMatchObject({ customDomains: true });
+});
+
 it('turns nothing off when it fails to clear what the last token check found', async () => {
   await installed({ images: true });
   vi.spyOn(console, 'error').mockImplementation(() => {});
