@@ -146,13 +146,14 @@ function planLines(plan: ProjectDomainPlan): string {
 
 /**
  * Show what the command would do and ask for a confirmation. Returns false if it should end here.
- * With `--json`, stdout only contains the result, so this uses stderr.
+ * Only a plan that was asked for with `--plan` is a result. Otherwise this uses stderr, so that
+ * the question is visible when stdout goes to a file.
  */
 async function confirmChange(
   args: OperatorArgs,
   change: Readonly<{ title: string; plan: string; notes: Array<string>; question: string }>,
 ): Promise<boolean> {
-  const output = args.json ? process.stderr : process.stdout;
+  const output = args.plan ? process.stdout : process.stderr;
   // A script with `--json --yes` reads stderr only for an error.
   if (!args.json || !args.yes) {
     note(change.plan, change.title, { output });
@@ -168,7 +169,7 @@ async function confirmChange(
   if (args.json) {
     throw new OperatorClientError('Cancelled. Nothing changed.', 'cancelled');
   }
-  log.info('Nothing changed.');
+  log.info('Nothing changed.', { output });
   return false;
 }
 

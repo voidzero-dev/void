@@ -212,7 +212,7 @@ describe('void platform domain add', () => {
       await run('add', DOMAIN, '--project', 'previews');
 
       expect(asked).toHaveBeenCalledOnce();
-      expect(before.stdout).toContain(PREPARATION);
+      expect(before.stderr).toContain(PREPARATION);
       expect(requests).toEqual(['/projects/previews/domain (plan)']);
     });
 
@@ -664,8 +664,10 @@ describe('void platform domain remove', () => {
     await run('remove', DOMAIN, '--yes');
 
     expect(requests).toEqual([`${path} (plan)`, path]);
-    for (const line of [
+    expect(plain(errorOutput)).toContain(
       'previews will no longer be served on example-previews.dev and *.example-previews.dev.',
+    );
+    for (const line of [
       'previews is no longer served on example-previews.dev',
       '2 Workers routes and 2 DNS records deleted',
       'If you no longer need the subdomains *.previews.example.app, delete their certificate in Cloudflare.',
@@ -692,6 +694,26 @@ describe('void platform domain remove', () => {
     await expect(run('remove', DOMAIN, '--yes')).rejects.toThrow(
       'If no project uses the domain, it was removed.',
     );
+  });
+
+  it('asks on stderr, so that the question is visible with stdout in a file', async () => {
+    const { asked, before } = await answerConfirmation(false);
+    servePlatform({
+      [path]: () => Response.json({ target, removedFrom: { slug: 'previews' }, state: ASSIGNED }),
+    });
+
+    await run('remove', DOMAIN);
+
+    expect(asked).toHaveBeenCalledOnce();
+    expect(before.stderr).toContain('previews will no longer be served');
+    expect(plain(errorOutput)).toContain(`Remove ${DOMAIN}?`);
+    expect(plain(errorOutput)).toContain('Nothing changed.');
+    expect(output).toBe('');
+
+    errorOutput = '';
+    await run('remove', DOMAIN, '--plan');
+    expect(printed()).toContain('previews will no longer be served');
+    expect(errorOutput).toBe('');
   });
 
   it('says what the platform still has to finish', async () => {

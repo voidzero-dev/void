@@ -80,7 +80,7 @@ void platform domain add <domain> --project <name> [--plan] [--yes] [--json] [--
 
 Assign a separate domain to a project. The project is then served on the domain. If its deployment has [`routing.subdomains`](../../guide/edge/subdomains.md), it is also served on the subdomains. The domain has to be active in the platform's Cloudflare account.
 
-The command needs an [operator login](./platform.md#operator-commands), but no Cloudflare token. It shows the changes and asks for confirmation. `--plan` only shows the changes. With `--json`, the result is on stdout. The changes and the question are on stderr, unless you also use `--yes`.
+The command needs an [operator login](./platform.md#operator-commands), but no Cloudflare token. It shows the changes and asks for confirmation. Both are on stderr. The result is on stdout. `--plan` only shows the changes, on stdout. With `--json` and `--yes`, the changes aren't shown.
 
 The command fails with `preview_changed` if the project changed after the command showed the changes. For example, a deployment enabled `routing.subdomains`. Nothing is assigned. Run the command again to review the current changes.
 
