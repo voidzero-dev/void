@@ -2,9 +2,9 @@ import { readRequestResource } from '../request-local.ts';
 import { getRequestScope, openRequest, runRequestToCompletion } from '../request-scope.ts';
 import type { WaitUntilHost } from '../request-scope.ts';
 /**
- * Public runtime env API — exposed via "void/_env".
+ * The runtime env for Void's own packages, through the internal entry "void/_env". Apps use
+ * `void/env`.
  *
- * All exports from this module are accessible to user code.
  * Internal platform bindings (__VOID_*, __PROJECT_*) are filtered
  * from getRuntimeEnv() and blocked in getRuntimeBinding().
  */

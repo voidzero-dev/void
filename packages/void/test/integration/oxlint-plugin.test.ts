@@ -1,16 +1,14 @@
 import { spawn } from 'node:child_process';
-import { globSync } from 'node:fs';
 import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { spawnAsync } from '../../../../test/child-process.ts';
 import { createIsolatedPlayground } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts';
-import { INTERNAL_ENTRIES } from '../../src/oxlint-plugin/rules/no-internals.ts';
 
 const workspaceRoot = join(import.meta.dirname, '..', '..', '..', '..');
 const typescript7 = join(workspaceRoot, 'node_modules/tsrs/bin/tsrs');
@@ -846,6 +844,14 @@ describe('void/no-shared-request-state', () => {
       namespace: 'let user;\nexport const currentUser = () => (user ||= auth.getUser());',
       unset:
         'let user;\nexport function currentUser() { if (!user) user = getUser(); return user; }',
+      'unset-block':
+        "let user;\nexport const GET = defineHandler(async () => { if (typeof user === 'undefined') { user = getUser(); await kv.get('theme'); } return { user }; });",
+      'unset-and':
+        'let user;\nexport function currentUser() { !user && (user = getUser()); return user; }',
+      'unset-or':
+        'let user;\nexport function currentUser() { user || (user = getUser()); return user; }',
+      'used-in-a-branch':
+        'let user;\nexport function previous(all) { const shown = all ? user : null; user = getUser(); return shown; }',
       'read-first':
         'let user;\nexport function logPrevious() { console.log(user); user = getUser(); }',
       // The first `await` is safe, and the second one isn't.
@@ -888,6 +894,25 @@ describe('void/no-shared-request-state', () => {
         'let last;\nlet switches = 0;\nexport const GET = defineHandler(() => { if (last?.id !== getUser()?.id) switches++; last = getUser(); return { switches }; });',
       'compared-with-types':
         'let previous: string | undefined;\nlet last: { id: string } | undefined;\nlet switches = 0;\nexport const GET = defineHandler(() => { if (previous! !== getUser()?.id) switches++; if ((previous as string) !== "a") switches++; if ("b" !== (previous satisfies unknown)) switches++; if ((last as { id: string }).id! !== "c") switches++; previous = getUser()?.id; last = getUser(); return { switches }; });',
+      // A test shows no one the user of another request.
+      'tested-and-compared':
+        'let last;\nlet changes = 0;\nexport const GET = defineHandler(() => { if (last && last !== getUser()?.id) changes++; last = getUser()?.id; return { changes }; });',
+      'tested-then-returned':
+        'let last;\nlet changes = 0;\nexport const GET = defineHandler(() => { if (last) changes++; last = getUser()?.id; return { last, changes }; });',
+      'set-if-different':
+        'let last;\nexport const GET = defineHandler(() => { if (!last || last !== getUser()?.id) last = getUser()?.id; return { last }; });',
+      'first-user':
+        "let firstUser;\nexport const GET = defineHandler(() => { if (!firstUser) { firstUser = getUser(); console.log('first'); } return null; });",
+      'tested-with-not':
+        'let seen;\nexport const GET = defineHandler(() => { const first = !seen; seen = getUser(); return { first }; });',
+      'tested-with-typeof':
+        "let seen;\nexport const GET = defineHandler(() => { const first = typeof seen === 'undefined'; seen = getUser(); return { first }; });",
+      'tested-with-boolean':
+        'let seen;\nexport const GET = defineHandler(() => { const again = Boolean(seen); seen = getUser(); return { again }; });',
+      'tested-with-object-is':
+        'let last;\nlet changes = 0;\nexport const GET = defineHandler(() => { if (!Object.is(last, getUser()?.id)) changes++; last = getUser()?.id; return { changes }; });',
+      'tested-for-a-value':
+        "let seen;\nexport const GET = defineHandler(() => { const text = seen ? 'again' : 'first'; const greet = seen && 'hi'; seen = getUser(); return { text, greet }; });",
       'set-then-read':
         'let user;\nexport const loader = defineHandler(() => { user = getUser(); return user; });',
       'set-after-await':
@@ -975,7 +1000,7 @@ describe('void/no-shared-request-state', () => {
 
 describe('void/no-server-import-in-page', () => {
   const rules = { 'void/no-server-import-in-page': 'warn' };
-  const useDb = "import { db } from 'void/db';\nexport default () => String(db);\n";
+  const useDb = "import { db } from 'void/db';\nexport default () => String(db.select());\n";
 
   it('warns about pages in every framework', async () => {
     const { reports } = await lint('pages-wrong', rules, {
@@ -984,14 +1009,21 @@ describe('void/no-server-import-in-page', () => {
       // These strings say nothing about where the code runs.
       'pages/shop/strings.tsx': `'use client';\nimport type { Props } from './strings.server';\n${useDb}`,
       'pages/shop/sandbox.tsx':
-        "import { sandbox, SandboxLimitError } from 'void/sandbox';\nexport default () => [sandbox, SandboxLimitError];\n",
+        "import { sandbox, SandboxLimitError } from 'void/sandbox';\nexport default () => [sandbox.get('x'), SandboxLimitError];\n",
       'pages/shop/namespace.tsx':
-        "import * as box from 'void/sandbox';\nexport default ({ error }) => error instanceof box.SandboxLimitError || box.sandbox.get('x');\n",
+        "import * as box from 'void/sandbox';\nexport default ({ error }) => [error instanceof box.SandboxLimitError, box.sandbox.get('x')];\n",
       // Text on the page says nothing about it either.
       'pages/shop/text.tsx':
-        "import { db } from 'void/db';\nexport default () => <p>Don't restart the server {String(db)}</p>;\n",
+        "import { db } from 'void/db';\nexport default () => <p>Don't restart the server {String(db.select())}</p>;\n",
       'pages/shop/path.vue':
         "<script setup lang=\"ts\">\nimport type { Props } from './path.server';\nimport { kv } from 'void/kv';\ndefineProps<Props>();\nconst theme = kv.get('theme');\n</script>\n<template>{{ theme }}</template>\n",
+      // A name that says something about the server is no check either.
+      'pages/shop/names.tsx':
+        "import { kv } from 'void/kv';\nimport { QueryClient } from '../../src/query';\nconst queryClient = new QueryClient();\nfunction Page() {\n  const theme = kv.get('theme');\n  return <p>{[theme, queryClient, typeof theme]}</p>;\n}\nexport default Page;\n",
+      'pages/shop/handler.tsx':
+        "import { kv } from 'void/kv';\nexport default () => <button onClick={async () => { await kv.put('theme', 'dark'); }}>Dark</button>;\n",
+      'pages/shop/condition.tsx':
+        "import { kv } from 'void/kv';\nconst Page = () => { if (kv.get('theme')) return <p />; return null; };\nexport default Page;\n",
       'pages/about.vue':
         "<script setup>\nimport { kv } from 'void/kv';\nconst theme = kv.get('theme');\n</script>\n<template>{{ theme }}</template>\n",
       'pages/files.svelte':
@@ -1003,6 +1035,9 @@ describe('void/no-server-import-in-page', () => {
       `pages/files.svelte: This page also runs in the browser, where 'void/storage' doesn't work. ${loader('files')}`,
       `pages/index.tsx: This page also runs in the browser, where 'void/db' doesn't work. ${loader('index')}`,
       `pages/shop/cart.jsx: This page also runs in the browser, where 'void/db' doesn't work. ${loader('cart')}`,
+      `pages/shop/condition.tsx: This page also runs in the browser, where 'void/kv' doesn't work. ${loader('condition')}`,
+      `pages/shop/handler.tsx: This page also runs in the browser, where 'void/kv' doesn't work. ${loader('handler')}`,
+      `pages/shop/names.tsx: This page also runs in the browser, where 'void/kv' doesn't work. ${loader('names')}`,
       `pages/shop/namespace.tsx: This page also runs in the browser, where 'void/sandbox' doesn't work. ${loader('namespace')}`,
       `pages/shop/path.vue: This page also runs in the browser, where 'void/kv' doesn't work. ${loader('path')}`,
       `pages/shop/sandbox.tsx: This page also runs in the browser, where 'void/sandbox' doesn't work. ${loader('sandbox')}`,
@@ -1042,25 +1077,12 @@ describe('void/no-server-import-in-page', () => {
       'pages/unused.tsx':
         "import { kv } from 'void/kv';\nimport 'void/db';\nexport default () => null;\n",
       'pages/dynamic.tsx': "export const load = async () => await import('void/kv');\n",
-      'pages/window.tsx': `${useDb}export const isBrowser = 'window' in globalThis;\n`,
       'pages/on-server.tsx':
         "import { kv } from 'void/kv';\nimport { onServer } from '../src/env';\nexport default () => { if (onServer) void kv.get('x'); return null; };\n",
-      'pages/in-browser.tsx':
-        "import { kv } from 'void/kv';\nimport { inBrowser } from '../src/env';\nexport const theme = inBrowser ? null : kv.get('theme');\n",
-      'pages/runtime.tsx':
-        "import { kv } from 'void/kv';\nimport { runtime } from '../src/env';\nexport const theme = runtime.server && kv.get('theme');\n",
       'pages/location.tsx':
         "import { kv } from 'void/kv';\nexport default () => <p>Don't {typeof location === 'undefined' ? String(kv.get('x')) : ''}</p>;\n",
-      'pages/apostrophe.tsx':
-        "import { kv } from 'void/kv';\nexport default () => <p>Don't {import.meta.env.SSR ? String(kv.get('key')) : ''}</p>;\n",
-      'pages/quoted-key.tsx':
-        "import { kv } from 'void/kv';\nexport const theme = import.meta.env['SSR'] ? kv.get('theme') : null;\n",
-      'pages/template-key.tsx':
-        "import { kv } from 'void/kv';\nexport const theme = import.meta.env[`SSR`] ? kv.get('theme') : null;\n",
       'pages/component.tsx':
         "import * as Ui from '../src/ui';\nimport { kv } from 'void/kv';\nexport default () => <Ui.ServerOnly>{() => String(kv.get('theme'))}</Ui.ServerOnly>;\n",
-      'pages/compared-string.tsx':
-        "import { kv } from 'void/kv';\nimport { runtime } from '../src/env';\nexport const theme = runtime() === 'server' ? kv.get('theme') : null;\n",
       'pages/template-guard.vue':
         "<script setup>\nimport { kv } from 'void/kv';\nconst load = () => kv.get('theme');\n</script>\n<template><p>Don't {{ $isServer ? load() : '' }}</p></template>\n",
       // A word before quoted text doesn't make it an import.
@@ -1068,23 +1090,46 @@ describe('void/no-server-import-in-page', () => {
         "<script setup>\nimport { kv } from 'void/kv';\nconst load = () => kv.get('theme');\n</script>\n<template><p>A theme from \"{{ $isServer ? load() : 0 }}\"</p></template>\n",
       'pages/template-guard.svelte':
         "<script>\nimport { kv } from 'void/kv';\nconst load = () => kv.get('theme');\n</script>\n<p>Don't {import.meta.env['SSR'] ? load() : ''}</p>\n",
+      // Any condition can check where the page runs, whatever its name is.
+      ...Object.fromEntries(
+        Object.entries({
+          if: "export default () => { if (onWorker) void kv.get('x'); return null; };",
+          else: "export default () => { if (hasDOM) return null; else return String(kv.get('x')); };",
+          ternary: "export default ({ hydrated }) => <p>{hydrated ? '' : String(kv.get('x'))}</p>;",
+          compared: "export const theme = runtime === 'workerd' ? kv.get('x') : null;",
+          and: "export const theme = onWorker && kv.get('x');",
+          or: "export const theme = hasDOM || kv.get('x');",
+          nullish: "export const theme = cached ?? kv.get('x');",
+          assignment: "let theme = cached;\ntheme ??= kv.get('x');\nexport { theme };",
+          switch:
+            "switch (runtime) { case 'workerd': void kv.get('x'); }\nexport default () => null;",
+          loop: 'for (const key of keys) void kv.get(key);\nexport default () => null;',
+          try: "export default () => { try { return String(kv.get('x')); } catch { return null; } };",
+          return: "export default () => { if (hasDOM) return null; return String(kv.get('x')); };",
+          'return-in-a-block':
+            "function Page() { if (hasDOM) { console.log('browser'); return null; } const x = kv.get('x'); return <p>{String(x)}</p>; }\nexport default Page;",
+          throws: "export default () => { if (hasDOM) stop(); return String(kv.get('x')); };",
+          default: "export default ({ theme = kv.get('x') }) => String(theme);",
+          optional: "export default () => cached?.set(kv.get('x'));",
+          // Another function can check it before it calls this one.
+          function:
+            "const load = () => kv.get('x');\nexport default () => (onWorker ? String(load()) : null);",
+          callback: "export default () => { onWorker(() => kv.get('x')); return null; };",
+          'handler-of-a-component': "export default () => <Guard onWorker={() => kv.get('x')} />;",
+          // Solid runs the children only if the component renders them.
+          children: "export default () => <Show when={onWorker}>{String(kv.get('x'))}</Show>;",
+          passed: 'export default () => String(loadTheme(kv));',
+          class: "export default class { load() { return kv.get('x'); } }",
+        }).map(([name, source]) => [
+          `pages/check-${name}.tsx`,
+          `import { kv } from 'void/kv';\nimport { cached, hasDOM, keys, loadTheme, onWorker, runtime, stop } from '../src/env';\nimport { Guard, Show } from '../src/ui';\n${source}\n`,
+        ]),
+      ),
       // The page scanner skips these.
       'pages/.pieces/info.tsx': useDb,
       'pages/shop/.draft.tsx': useDb,
-      'pages/storage.tsx':
-        "import { kv } from 'void/kv';\nexport const theme = typeof localStorage === 'undefined' ? kv.get('theme') : null;\n",
-      'pages/global.tsx':
-        "import { kv } from 'void/kv';\nexport const theme = 'caches' in globalThis ? null : kv.get('theme');\n",
-      'pages/can-use-dom.tsx':
-        "import { kv } from 'void/kv';\nimport { canUseDOM } from '../src/dom';\nexport const theme = canUseDOM ? null : kv.get('theme');\n",
-      'pages/worker.tsx':
-        "import { kv } from 'void/kv';\nimport { isWorker } from '../src/dom';\nexport const theme = isWorker && kv.get('theme');\n",
-      'pages/node.tsx':
-        "import { kv } from 'void/kv';\nimport { isNode } from '../src/dom';\nexport const theme = isNode && kv.get('theme');\n",
       'pages/inline-test.tsx':
         "import { createEmailTestHarness } from 'void/email/testing';\nexport default () => null;\nif (import.meta.vitest) import.meta.vitest.it('mails', () => createEmailTestHarness());\n",
-      'pages/solid.tsx': `import { isServer } from 'solid-js/web';\n${useDb}export { isServer };\n`,
-      'pages/process.tsx': `${useDb}export const isNode = typeof process === 'object';\n`,
       'pages/svelte.svelte':
         "<script>\nimport { BROWSER } from 'esm-env';\nimport { kv } from 'void/kv';\nconst theme = BROWSER ? null : kv.get('theme');\n</script>\n{#await theme then value}{value}{/await}\n",
       'pages/prefetch.vue':
@@ -1155,49 +1200,32 @@ describe('void/no-server-import-in-page', () => {
 });
 
 describe('void/no-internals', () => {
-  it('warns about internal entries, and names what to use', async () => {
+  it('warns about an internal entry only if a public one exports the same names', async () => {
     const { reports } = await lint(
       'internals',
       { 'void/no-internals': 'warn' },
       {
         'src/wrong.ts':
-          "import { db } from 'void/_db';\nexport * from 'void/edge';\nexport const load = () => import('void/pages-client');\nexport { db };\n",
-        'src/types.ts':
-          "export type Db = typeof import('void/_db');\nexport type Client = import('void/_db-pg').Client;\n",
-        'src/template.ts': 'export const load = () => import(`void/_env`);\n',
+          "import { db } from 'void/_db';\nexport * from 'void/_db';\nexport const load = () => import('void/_db');\nexport { db };\n",
+        'src/types.ts': "export type Db = typeof import('void/_db');\n",
+        'src/template.ts': 'export const load = () => import(`void/_db`);\n',
+        // No public entry exports these names.
+        'src/no-replacement.ts':
+          "export type { VoidRouter } from 'void/pages-client';\nexport { requireRuntimeBinding, withRuntimeEnv } from 'void/_env';\nexport { parseCacheFor } from 'void/pages-prefetch';\nexport type { NodePgDatabase } from 'void/_db-pg';\nexport * from 'void/_sandbox-container';\nexport * from 'void/_unknown';\n",
         'src/built.ts': 'export const load = (name: string) => import(`void/${name}`);\n',
         'src/right.ts':
           "import { db } from 'void/db';\nexport type Db = typeof import('void/db');\nimport type { KVNamespace } from 'void/cloudflare';\nexport const state = Symbol.for('void.authState.v1');\nexport { db, type KVNamespace };\n",
         '.void/db.d.ts': "export type { DrizzleD1Database } from 'void/_db';\n",
       },
     );
-    const warning = 'is internal to Void, and an upgrade can change it without notice.';
+    const warning =
+      "'void/_db' is internal to Void, and an upgrade can change it without notice. Import from 'void/db' instead.";
     expect(reports).toEqual([
-      `src/template.ts: 'void/_env' ${warning} Import from void/env instead.`,
-      `src/types.ts: 'void/_db' ${warning} Import from void/db instead.`,
-      `src/types.ts: 'void/_db-pg' ${warning} Import from void/db instead.`,
-      `src/wrong.ts: 'void/_db' ${warning} Import from void/db instead.`,
-      `src/wrong.ts: 'void/edge' ${warning}`,
-      `src/wrong.ts: 'void/pages-client' ${warning} Import from your adapter, such as @void/react instead.`,
+      `src/template.ts: ${warning}`,
+      `src/types.ts: ${warning}`,
+      `src/wrong.ts: ${warning}`,
+      `src/wrong.ts: ${warning}`,
+      `src/wrong.ts: ${warning}`,
     ]);
-  });
-
-  it('lists every entry that the docs leave out', async () => {
-    const { exports } = JSON.parse(
-      await readFile(join(workspaceRoot, 'packages/void/package.json'), 'utf8'),
-    ) as { exports: Record<string, unknown> };
-    const docs = join(workspaceRoot, 'docs');
-    const text = await Promise.all(
-      globSync('{guide,integrations,reference}/**/*.md', { cwd: docs })
-        .filter((page) => basename(page) !== 'lint-rules.md')
-        .map(async (page) => await readFile(join(docs, page), 'utf8')),
-    );
-    const documented = new Set(text.join('\n').match(/(?<=['"`])void(?:\/[\w/-]+)?(?=['"`])/g));
-    const undocumented = Object.keys(exports)
-      .map((entry) => entry.replace(/^\./, 'void'))
-      // The compiler writes the JSX imports, and editors read the schema.
-      .filter((entry) => !/^void\/(?:jsx\/|schema\.json$|client\/)/.test(entry))
-      .filter((entry) => !documented.has(entry));
-    expect(undocumented.sort()).toEqual([...INTERNAL_ENTRIES.keys()].sort());
   });
 });

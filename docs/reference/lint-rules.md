@@ -141,7 +141,7 @@ For example, it doesn't report any of these:
 
 The rule skips code that can be correct:
 
-- A variable that you only compare with `===` or `!==`, such as the ID of the last user.
+- A variable that you only test or compare, such as `if (last && last !== getUser()?.id)` or `const first = !seen`. A test counts only if it decides whether the function sets the variable, as in `if (!user) user = getUser()`.
 - A variable that the file also sets to another value, such as `user = null` at the end of the handler. This is only safe if no `await` runs in between.
 - Files and folders with `test`, `spec`, `mock`, `fixture`, `stories`, or `e2e` as a word in their name, such as `test-utils/` or `createTestApp.ts`. A test often keeps what a handler received.
 
@@ -151,7 +151,7 @@ See [Request State](../guide/request-state.md).
 
 ## `void/no-server-import-in-page` {#no-server-import-in-page}
 
-Reports a page that imports a server-only module. A page also runs in the browser, where Void replaces the module with a placeholder that doesn't work.
+Reports a page that calls a server-only module each time it runs. A page also runs in the browser, where Void replaces the module with a placeholder that doesn't work.
 
 ```tsx
 // Wrong: pages/index.tsx
@@ -176,15 +176,27 @@ export const loader = defineHandler(async () => ({ posts: await db.select().from
 
 The rule reports `void/ai`, `void/db`, `void/email`, `void/email/testing`, `void/isr`, `void/kv`, `void/queues`, `void/sandbox`, and `void/storage`. For `void/apps`, `void/durable`, `void/flags`, `void/live`, and `void/workflows`, the build fails, so the rule doesn't report them.
 
-The rule reports only an import that the page's script uses as a value, and misses the rest. For example, it doesn't report an import that only the template of a Vue or Svelte page uses. It also reports an import in code that the page never runs, such as a function that nothing calls.
+The rule reports an import only if the page calls it, as in `kv.get('theme')`, in one of these places:
+
+- At the top level of the script
+- In the component that the page exports by default
+- In an event handler of an HTML element, such as `<button onClick={() => kv.delete('theme')}>`
+
+The page can check where it runs before it makes the call. The rule can't tell what a check means, so it doesn't report a call in any of these places:
+
+- Inside an `if`, `switch`, `try` or loop, or in a part of `?:`, `&&`, `||` or `??` that may not run
+- After an `if`, `switch`, `try` or loop in the same block, because that can return first
+- In any other function, such as `load()` or a callback of `useEffect()`
+- In the children or props of a component, such as `<ServerOnly>`
+
+A clean result therefore doesn't show that a page works in the browser. Open the page to check it.
 
 The rule looks for pages in the folder that [`sourceDir`](./config.md#sourcedir) sets. It reads the config file without running it. If `sourceDir` isn't a plain string there, or the config spreads another object, the rule reports nothing.
 
 The rule also doesn't report:
 
-- An import that the page only uses as a type, because the build removes it.
 - An `import()`, because code usually checks where it runs before it loads a module.
-- A page that can check where it runs, because it can use the import only on the server. The rule looks for `typeof`, `window`, `document`, `navigator`, `localStorage`, `globalThis`, `self`, `process`, and `import.meta.vitest`, and for any name or string that contains `server`, `browser`, `client`, `ssr`, `canUseDOM`, `isWorker`, or `isNode`, such as `import.meta.env.SSR`. Such a name can also have another meaning, such as `queryClient`, and the rule then misses the page. In a Vue or Svelte page, one of these words anywhere in the template is enough, also in its text.
+- An import that only the template of a Vue or Svelte page uses.
 - `SandboxLimitError` and `SandboxUnavailableError` from `void/sandbox`. You can use them in the browser to check an error.
 - Layouts and error pages. If all of your pages are [island pages](../guide/pages-routing/islands.md), these run only on the server. If not, they also run in the browser, and need their data from [middleware](../guide/pages-routing/layouts.md#shared-data).
 - A component outside `pages/`, or a `_Component` file next to a page. An island page can use them only on the server.
@@ -194,7 +206,7 @@ The rule also doesn't report:
 
 ## `void/no-internals` {#no-internals}
 
-Reports an import that Void exports only for its own packages, such as `void/_db` or `void/pages-client`. A Void upgrade can change it without notice.
+Reports an import from an internal entry of Void if a public entry exports the same names. An internal entry starts with `void/_`, and a Void upgrade can change it without notice.
 
 ```ts
 // Wrong
@@ -206,4 +218,4 @@ import { db } from 'void/_db';
 import { db } from 'void/db';
 ```
 
-You can use every [documented import](./api.md#user-facing-imports). The rule also checks `import()` and types such as `typeof import('void/_db')`. It doesn't report `require()`, or an import path that your code builds at runtime.
+At the moment, `void/_db` is the only internal entry with such a public entry. The rule doesn't report the others, such as `void/_env`, because no public entry has their names. They can also change without notice, so use a [documented import](./api.md#user-facing-imports) where you can. The rule also checks `import()` and types such as `typeof import('void/_db')`. It doesn't report `require()`, or an import path that your code builds at runtime.

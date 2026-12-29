@@ -67,26 +67,93 @@ function signedInValue(assignment: ESTree.Node | null, module: Scope): string | 
     : undefined;
 }
 
-/** Whether code uses the value. To compare it, or only set it, doesn't show it to anyone. */
+/** The largest expression that has the value of `identifier` or of its field. */
+function findValue(identifier: ESTree.Node): ESTree.Node {
+  const { parent } = identifier;
+  return parent &&
+    (/^(?:Member|Chain)Expression$/.test(parent.type) ||
+      isTransparentExpression(parent) ||
+      (parent.type === 'LogicalExpression' &&
+        !(parent.operator === '&&' && parent.left === identifier)) ||
+      (parent.type === 'ConditionalExpression' && parent.test !== identifier))
+    ? findValue(parent)
+    : identifier;
+}
+
+/** Whether `node` is `name`, or `object.name`. */
+function isNamed(node: ESTree.Node, name: string, object?: string): boolean {
+  return node.type === 'MemberExpression'
+    ? !node.computed &&
+        object !== undefined &&
+        node.property.name === name &&
+        isNamed(node.object, object)
+    : node.type === 'Identifier' && object === undefined && node.name === name;
+}
+
+function isCompared({ identifier }: Reference): boolean {
+  const { parent } = findValue(identifier);
+  return (
+    (parent?.type === 'BinaryExpression' && /^[!=]==?$/.test(parent.operator)) ||
+    (parent?.type === 'CallExpression' && isNamed(parent.callee, 'is', 'Object'))
+  );
+}
+
+/** Whether code only checks if there is a value, such as `!user` or `if (user)`. */
+function isTested({ identifier }: Reference): boolean {
+  const value = findValue(identifier);
+  const { parent } = value;
+  return (
+    parent !== null &&
+    // Only the left side of `&&` still has a logical expression around it.
+    (/^(?:Unary|Logical)Expression$|^ExpressionStatement$/.test(parent.type) ||
+      ('test' in parent && parent.test === value) ||
+      (parent.type === 'CallExpression' && isNamed(parent.callee, 'Boolean')))
+  );
+}
+
+/** Whether code uses the value. To test it, compare it or only set it doesn't show it to anyone. */
 function isUse(reference: Reference): boolean {
   const { identifier } = reference;
-  let parent: ESTree.Node | null = identifier.parent;
-  while (
-    parent &&
-    (/^(?:Member|Chain)Expression$/.test(parent.type) || isTransparentExpression(parent))
-  ) {
-    ({ parent } = parent);
-  }
+  const { parent } = identifier;
   return (
     reference.isRead() &&
     !isTypeOnly(reference) &&
-    !(parent?.type === 'BinaryExpression' && /^[!=]==?$/.test(parent.operator)) &&
+    !isCompared(reference) &&
+    !isTested(reference) &&
     !(
       parent?.type === 'AssignmentExpression' &&
       parent.left === identifier &&
       parent.parent.type === 'ExpressionStatement'
     )
   );
+}
+
+function contains({ range: [start, end] }: ESTree.Node, { range }: ESTree.Node): boolean {
+  return start <= range[0] && range[1] <= end;
+}
+
+/** Whether a check of the variable decides if it's set, as in `if (!user) user = getUser()`. */
+function decidesWrite(
+  reference: Reference,
+  references: Array<Reference>,
+  writes: Array<Reference>,
+): boolean {
+  let node: ESTree.Node = reference.identifier;
+  while (node.parent && !/(?:Statement|Declaration|Function\w*)$/.test(node.type)) {
+    const { parent }: { parent: ESTree.Node } = node;
+    const condition: ESTree.Node | null | undefined =
+      parent.type === 'LogicalExpression' ? parent.left : 'test' in parent ? parent.test : null;
+    if (
+      condition === node &&
+      writes.some((write) => contains(parent, write.identifier)) &&
+      // After `if (id !== getUser()?.id) id = …`, it's the user of this request either way.
+      !references.some((other) => isCompared(other) && contains(node, other.identifier))
+    ) {
+      return true;
+    }
+    node = parent;
+  }
+  return false;
 }
 
 /** Where the code starts and ends that runs only after `pause`. Nothing if a branch can skip it. */
@@ -154,7 +221,13 @@ export const noSharedRequestStateRule: Rule = {
               other.from.variableScope === from.variableScope;
             const sets = writes.filter(inFunction).map((write) => write.identifier.parent.range);
             const reads = variable.references
-              .filter((read) => inFunction(read) && (isUse(read) || keepsOther(read)))
+              .filter(
+                (read) =>
+                  inFunction(read) &&
+                  (isUse(read) ||
+                    keepsOther(read) ||
+                    decidesWrite(read, variable.references, writes)),
+              )
               .map((read) => read.identifier.range[0]);
             // Another request can set the variable before the function starts and at each `await`.
             const canReadOther = [block.range, ...codeAfterPauses].some(([start, end]) =>

@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import type { ESTree, Rule } from 'vite-plus/lint/plugins';
 import { staticLiteral } from '../../shared/static-exports.ts';
 
@@ -8,28 +9,37 @@ type ImportNode =
   | ESTree.ImportExpression
   | ESTree.TSImportType;
 
-const ADAPTER = 'your adapter, such as @void/react';
+const INTERNAL_ENTRY = /^\.\/_/;
+let publicEntries: ReadonlyMap<string, string> | undefined;
 
-/** The entries that Void exports for its own packages and generated code, and what apps use instead. */
-export const INTERNAL_ENTRIES: ReadonlyMap<string, string | undefined> = new Map([
-  ['void/_db', 'void/db'],
-  ['void/_db-mysql', 'void/db'],
-  ['void/_db-pg', 'void/db'],
-  ['void/_email-protocol', 'void/email'],
-  ['void/_env', 'void/env'],
-  ['void/_pages-render', undefined],
-  ['void/_sandbox-container', 'void/sandbox'],
-  ['void/edge', undefined],
-  ['void/pages-client', ADAPTER],
-  ['void/pages-head', undefined],
-  ['void/pages-islands-plugin', undefined],
-  ['void/pages-prefetch', ADAPTER],
-  ['void/pages-protocol', undefined],
-  ['void/pages-server', undefined],
-  ['void/remote', undefined],
-]);
+/**
+ * The public entry for each internal one that is the same file, so that it exports every name. Most
+ * internal entries have none, and an app that needs one of their names can't do anything about it.
+ */
+function readPublicEntries(): ReadonlyMap<string, string> {
+  if (!publicEntries) {
+    const { exports } = JSON.parse(
+      readFileSync(new URL('../../package.json', import.meta.url), 'utf8'),
+    ) as { exports: Record<string, unknown> };
+    const entries = Object.entries(exports).map(([entry, files]) => ({
+      entry,
+      files: JSON.stringify(files),
+    }));
+    publicEntries = new Map(
+      entries.flatMap(({ entry, files }) => {
+        const same = entries.find(
+          (other) => !INTERNAL_ENTRY.test(other.entry) && other.files === files,
+        );
+        return INTERNAL_ENTRY.test(entry) && same
+          ? [[entry.replace('.', 'void'), same.entry.replace('.', 'void')]]
+          : [];
+      }),
+    );
+  }
+  return publicEntries;
+}
 
-/** Reports imports of Void's internal entries. */
+/** Reports imports of Void's internal entries that a public one can replace. */
 export const noInternalsRule: Rule = {
   meta: { type: 'problem' },
   create(context) {
@@ -39,11 +49,13 @@ export const noInternalsRule: Rule = {
     }
     const visit = ({ source }: ImportNode) => {
       const specifier = String(staticLiteral(source ?? undefined));
-      if (source && (INTERNAL_ENTRIES.has(specifier) || specifier.startsWith('void/_'))) {
-        const instead = INTERNAL_ENTRIES.get(specifier);
+      const instead = specifier.startsWith('void/_')
+        ? readPublicEntries().get(specifier)
+        : undefined;
+      if (source && instead !== undefined) {
         context.report({
           node: source,
-          message: `'${specifier}' is internal to Void, and an upgrade can change it without notice.${instead ? ` Import from ${instead} instead.` : ''}`,
+          message: `'${specifier}' is internal to Void, and an upgrade can change it without notice. Import from '${instead}' instead.`,
         });
       }
     };
