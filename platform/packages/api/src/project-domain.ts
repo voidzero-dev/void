@@ -744,7 +744,7 @@ async function requirePlatformResponses(
     throw new ProjectDomainError(
       409,
       'https_check_failed',
-      `${hostname} responds over HTTPS, but the response isn't from this Void platform. DNS changes can take a few minutes. Try again later.`,
+      `${hostname} responds over HTTPS, but the response isn't from this Void platform. DNS changes can take a few minutes.`,
     );
   }
 }

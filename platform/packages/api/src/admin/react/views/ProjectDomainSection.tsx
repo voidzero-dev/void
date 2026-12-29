@@ -253,7 +253,7 @@ function DomainPlan({
       <dl className="void-admin-domain-facts">
         <Fact icon={<Globe size={15} aria-hidden="true" />} label="Hostnames">
           <code>{plan.hostname}</code>
-          <code>*.{plan.hostname}</code>
+          {plan.state.subdomains && <code>*.{plan.hostname}</code>}
         </Fact>
         {plan.oldSubdomains && plan.state.subdomains && (
           <SubdomainRedirect
@@ -303,7 +303,7 @@ function DomainPlan({
   );
 }
 
-type StepState = 'waiting' | 'running' | 'done' | 'failed' | 'issuing';
+type StepState = 'waiting' | 'running' | 'done' | 'failed' | 'issuing' | 'retrying';
 
 const STEP_ICONS: Record<StepState, ReactNode> = {
   waiting: <CircleDashed size={18} aria-hidden="true" />,
@@ -311,6 +311,7 @@ const STEP_ICONS: Record<StepState, ReactNode> = {
   done: <CircleCheck size={18} aria-hidden="true" />,
   failed: <CircleAlert size={18} aria-hidden="true" />,
   issuing: <Clock size={18} aria-hidden="true" />,
+  retrying: <Clock size={18} aria-hidden="true" />,
 };
 const STEP_LABELS: Record<StepState, string> = {
   waiting: 'not started',
@@ -318,6 +319,7 @@ const STEP_LABELS: Record<StepState, string> = {
   done: 'done',
   failed: 'failed',
   issuing: 'waiting for Cloudflare',
+  retrying: 'waiting for the next check',
 };
 
 function Step({ state, children }: { state: StepState; children: ReactNode }) {
@@ -696,7 +698,15 @@ export function ProjectDomainSection({
               <Step state={stepState('access')}>Cloudflare Access and routing</Step>
               <Step state={stepState('dns')}>DNS records and Workers routes</Step>
               <Step
-                state={!checking ? 'waiting' : wait.kind === 'certificate' ? 'issuing' : 'running'}
+                state={
+                  !checking
+                    ? 'waiting'
+                    : wait.kind === 'certificate'
+                      ? 'issuing'
+                      : wait.kind === 'failed'
+                        ? 'retrying'
+                        : 'running'
+                }
               >
                 HTTPS check for <code>{domain.hostname}</code>
               </Step>

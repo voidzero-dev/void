@@ -343,6 +343,12 @@ describe('the admin page of a separate project domain', () => {
     await page.reload();
 
     await section.getByText("the response isn't from this Void platform").waitFor();
+    // The page repeats the check itself, so nothing runs until then and nobody has to try again.
+    expect(await section.locator('li[data-state="retrying"]').textContent()).toContain(
+      'waiting for the next check',
+    );
+    expect(await section.locator('.void-admin-domain-spin').count()).toBe(0);
+    expect(await section.textContent()).not.toContain('Try again');
 
     expect(await route()).toMatchObject({
       subdomains: true,
@@ -1032,6 +1038,8 @@ describe('the admin page of a separate project domain', () => {
     const button = section.getByRole('button', { name: 'Assign domain' });
     await button.waitFor();
     expect(await section.textContent()).not.toContain('first deploy a version');
+    const hostnames = section.locator('dl > div').filter({ hasText: 'Hostnames' });
+    expect(await hostnames.locator('code').allTextContents()).toEqual([OWN]);
     await button.click();
 
     await section.getByText('active', { exact: true }).waitFor();
