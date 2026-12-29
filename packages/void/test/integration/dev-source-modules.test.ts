@@ -1,10 +1,10 @@
 import { mkdir, rm, writeFile } from 'node:fs/promises';
-import { createServer as createHttpServer } from 'node:http';
+import { createServer as createHttpServer, request as httpRequest } from 'node:http';
 import type { IncomingHttpHeaders } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { dirname, join } from 'node:path';
 import { createServer } from 'vite';
-import type { ServerOptions, ViteDevServer } from 'vite';
+import type { Plugin, ServerOptions, ViteDevServer } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { createPackageFixtureDir } from '../../../../test/integration-helpers.ts';
 import { voidPlugin } from '../../src/index.ts';
@@ -59,12 +59,16 @@ async function createApp(): Promise<string> {
   return root;
 }
 
-async function startDevServer(root: string, options?: ServerOptions): Promise<ViteDevServer> {
+async function startDevServer(
+  root: string,
+  options?: ServerOptions,
+  plugins: Array<Plugin> = [],
+): Promise<ViteDevServer> {
   const server = await createServer({
     root,
     configFile: false,
     logLevel: 'silent',
-    plugins: [voidPlugin()],
+    plugins: [voidPlugin(), ...plugins],
     server: { host: '127.0.0.1', port: 0, ...options },
   });
   await server.listen();
@@ -77,6 +81,28 @@ async function writeFiles(root: string, files: Record<string, string>): Promise<
     await writeFile(join(root, file), source);
   }
 }
+
+/** Sends `path` and the headers as they are. `fetch()` resolves `..` and sets `Sec-Fetch-Mode`. */
+function send(
+  server: ViteDevServer,
+  path: string,
+  headers: Record<string, string>,
+): Promise<{ status: number | undefined; text: string }> {
+  const { address: host, port } = server.httpServer!.address() as AddressInfo;
+  return new Promise((resolve, reject) => {
+    httpRequest({ host, port, path, headers }, (response) => {
+      let text = '';
+      response.setEncoding('utf8');
+      response.on('data', (chunk: string) => (text += chunk));
+      response.on('end', () => resolve({ status: response.statusCode, text: text.trim() }));
+    })
+      .on('error', reject)
+      .end();
+  });
+}
+
+const textOf = async (...asked: Parameters<typeof send>): Promise<string> =>
+  (await send(...asked)).text;
 
 /** The status of `path`, or 0 while the server restarts. */
 async function statusOf(server: ViteDevServer, path: string): Promise<number> {
@@ -330,35 +356,109 @@ export default defineMiddleware(async (c, next) => {
     }
   });
 
-  it('answers fetch() with a route whose path is also a file or a folder', async () => {
-    const root = await createApp();
-    await writeFiles(root, {
-      'routes/docs/[...path].ts': "export const GET = (c) => 'route ' + c.req.path;\n",
-      'docs/guide.md': '# Guide\n',
-      'docs/welcome.html': '<p>Welcome</p>\n',
-      'docs/v1.2/index.md': '# Version 1.2\n',
-      // Vite adds the extension of a file to find one.
-      'docs/v1.3.json': '{}\n',
-      'docs/logo.svg': '<svg xmlns="http://www.w3.org/2000/svg"/>\n',
-      'docs/page.ts': "import logo from './logo.svg?url';\nexport default logo;\n",
-    });
-    const server = await startDevServer(root);
-    const ask = async (path: string, kind = 'empty') => {
-      const response = await fetch(new URL(path, server.resolvedUrls!.local[0]), {
-        redirect: 'manual',
-        headers: { 'Sec-Fetch-Dest': kind },
+  it.each(['cloudflare', 'node'] as const)(
+    'answers with a route beside a file whatever a page loaded before, with target %s',
+    async (target) => {
+      const root = await createApp();
+      await writeFiles(root, {
+        ...(target === 'node' && { 'void.json': JSON.stringify({ target }) }),
+        'routes/docs/[...path].ts': "export const GET = (c) => 'route ' + c.req.path;\n",
+        'docs/guide.md': '# Guide\n',
+        'docs/movie.mp4': 'movie',
+        'docs/v1.2/index.md': '# Version 1.2\n',
+        // Vite adds the extension of a file to find one.
+        'docs/v1.3.json': '{}\n',
+        'docs/logo.svg': '<svg xmlns="http://www.w3.org/2000/svg"/>\n',
+        'docs/page.ts': "import logo from './logo.svg?url';\nexport default logo;\n",
+        'docs/page.css': 'main { color: red }\n',
       });
-      return (await response.text()).trim();
-    };
-    try {
-      for (const path of ['/guide.md', '/welcome.html', '/v1.2', '/v1.3', '/logo.svg']) {
-        expect(await ask(`/docs${path}`)).toBe(`route /docs${path}`);
+      // As Tailwind does for each file that can have class names.
+      const scan: Plugin = {
+        name: 'scan',
+        transform(_code, id) {
+          if (id.includes('page.css')) {
+            for (const file of ['guide.md', 'movie.mp4', 'logo.svg', 'page.ts']) {
+              this.addWatchFile(join(root, 'docs', file));
+            }
+          }
+        },
+      };
+      const server = await startDevServer(root, {}, [scan]);
+      const ask = (path: string, headers: Record<string, string>, host = 'localhost') =>
+        textOf(server, `/docs${path}`, { host, ...headers });
+      const asModule = { 'sec-fetch-dest': 'script', 'sec-fetch-mode': 'cors' };
+      const expectRoute = async () => {
+        for (const path of ['/guide.md', '/movie.mp4', '/v1.2', '/v1.3', '/logo.svg', '/page.ts']) {
+          for (const kind of ['empty', 'image', 'video', 'style', 'script', 'document']) {
+            const headers = { 'sec-fetch-dest': kind, 'sec-fetch-mode': 'no-cors' };
+            expect(await ask(path, headers), `${kind} ${path}`).toBe(`route /docs${path}`);
+          }
+        }
+        // Plain HTTP from another computer, where the browser doesn't say what it loads.
+        const plain = { accept: '*/*', referer: 'http://192.0.2.1/' };
+        expect(await ask('/guide.md', plain, '192.0.2.1')).toBe('route /docs/guide.md');
+        expect(await ask('/page.ts', plain, '192.0.2.1')).toContain('/docs/logo.svg');
+        expect(await ask('/page.ts', {})).toBe('route /docs/page.ts');
+      };
+      try {
+        await expectRoute();
+        expect(await ask('/page.css', asModule)).toContain('color: red');
+        expect(await ask('/page.ts', asModule)).toContain('/docs/logo.svg');
+        expect(await ask('/logo.svg?import&url', asModule)).toContain('export default');
+        for (const kind of ['worker', 'serviceworker']) {
+          const headers = { 'sec-fetch-dest': kind };
+          expect(await ask('/page.ts', headers)).toContain('/docs/logo.svg');
+        }
+        await expectRoute();
+
+        await rm(join(root, 'docs/guide.md'));
+        await expect
+          .poll(() => ask('/guide.md', { 'sec-fetch-dest': 'script', 'sec-fetch-mode': 'cors' }))
+          .toBe('route /docs/guide.md');
+        await expectRoute();
+      } finally {
+        await server.close();
       }
-      // Code of a page imports it now, so `fetch()` can be for the file.
-      expect(await ask('/docs/page.ts', 'script')).toContain('/docs/logo.svg');
-      expect(await ask('/docs/logo.svg?import&url', 'script')).toContain('export default');
-      expect(await ask('/docs/logo.svg')).toContain('<svg');
-      expect(await ask('/docs/guide.md')).toBe('route /docs/guide.md');
+    },
+  );
+
+  it.each(['cloudflare', 'node'] as const)(
+    'finds a module without its extension where the app has nothing, with target %s',
+    async (target) => {
+      const root = await createApp();
+      await writeFiles(root, {
+        ...(target === 'node' && { 'void.json': JSON.stringify({ target }) }),
+        'src/view.v2.ts': "export const view = 'second';\n",
+      });
+      const server = await startDevServer(root);
+      const headers = { host: 'localhost', 'sec-fetch-dest': 'script', 'sec-fetch-mode': 'cors' };
+      try {
+        expect(await textOf(server, '/src/greeting', headers)).toContain('hello');
+        expect(await textOf(server, '/src/view.v2', headers)).toContain('second');
+        expect(await textOf(server, '/src/view.v2?import', headers)).toContain('second');
+      } finally {
+        await server.close();
+      }
+    },
+  );
+
+  it('answers a URL that it cannot decode', async () => {
+    const server = await startDevServer(await createApp());
+    try {
+      for (const name of ['%00', '%', '%zz', '%c3%28', '%ff', '%2500']) {
+        for (const path of [
+          `/${name}`,
+          `/src/${name}.ts`,
+          `/src/${name}.css`,
+          `/none/a.png${name}`,
+        ]) {
+          for (const kind of ['script', 'image', 'empty', 'document']) {
+            const headers = { host: 'localhost', 'sec-fetch-dest': kind };
+            expect((await send(server, path, headers)).status, `${kind} ${path}`).toBe(404);
+          }
+        }
+      }
+      expect(await textOf(server, '/', { host: 'localhost' })).toBe('home');
     } finally {
       await server.close();
     }

@@ -7,7 +7,7 @@ import { dirname, join, relative, resolve } from 'pathslash';
 import { isFileServingAllowed } from 'vite';
 import type { Plugin } from 'vite';
 import { findVoidDependentPackages } from './installed-packages.ts';
-import { isViteModule } from './plugin-dev-config.ts';
+import { findViteModule } from './plugin-dev-config.ts';
 import { findDevReceiver, isViteUrl } from './plugin-dev-requests.ts';
 import type { DevAppPaths } from './plugin-dev-requests.ts';
 import type { RoutingPluginApi } from './plugin-routing.ts';
@@ -320,12 +320,12 @@ export function nodeTargetPlugin(
           }
           const { pathname, search, searchParams } = new URL(request.url);
           // A module that imports a file from `public/` gets a module.
-          if (searchParams.has('import') && (await isViteModule(server, pathname + search))) {
+          if (searchParams.has('import') && (await findViteModule(server, pathname + search))) {
             return inVite();
           }
           const file = await publicFiles.fetch(request);
           return file.status === 404 &&
-            ((await isOnDisk(request)) || (await isViteModule(server, pathname + search)))
+            ((await isOnDisk(request)) || (await findViteModule(server, pathname + search)))
             ? inVite()
             : file;
         },

@@ -31,6 +31,7 @@ const NO_PATHS: DevAppPaths = {
   isPublicFile: () => false,
   isRedirected: () => false,
   isRouted: () => false,
+  isRoute: () => false,
   hasHeaderRule: () => false,
   isNamedByMiddleware: () => false,
 };

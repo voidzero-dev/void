@@ -1,7 +1,7 @@
 import { existsSync, statSync } from 'node:fs';
 import type { IncomingHttpHeaders, IncomingMessage } from 'node:http';
 import { decodeFilePath, matchLiteralPattern, VoidHeader } from '@void/edge';
-import { join } from 'pathslash';
+import { extname, join } from 'pathslash';
 import type { Plugin, ViteDevServer } from 'vite';
 import { isPathInside, realPathThroughMissing } from './path-inside.ts';
 import { findViteModule } from './plugin-dev-config.ts';
@@ -49,6 +49,8 @@ export type DevAppPaths = Readonly<{
   isRedirected: (url: URL) => boolean;
   /** Whether a route, a page or a fallback matches. */
   isRouted: (pathname: string) => boolean;
+  /** Whether a route or a WebSocket route matches. */
+  isRoute: (pathname: string) => boolean;
   hasHeaderRule: (pathname: string) => boolean;
   /** Whether middleware has a path in its `paths` that matches, other than `/**`. */
   isNamedByMiddleware: (pathname: string) => boolean;
@@ -58,31 +60,25 @@ export type DevAppPaths = Readonly<{
 const authorityOf = (headers: IncomingHttpHeaders): string =>
   String(headers[':authority'] ?? headers.host ?? '').toLowerCase();
 
-/** What a page loads files as, in `Sec-Fetch-Dest`. The other names are for pages and for `fetch()`. */
-const FILE_KINDS = new Set(
-  'script style image font audio video track worker sharedworker audioworklet'.split(' '),
-);
-
 /** Where a browser says what it loads on plain HTTP too. A request that doesn't is from another program. */
 const LOCAL_HOST = /^(?:(?:.+\.)?localhost|127\.0\.0\.1|\[::1\])$/;
 
-/** What this file needs from the dev server. */
-type DevRequestServer = Pick<ViteDevServer, 'config' | 'environments'>;
-
 /**
- * Whether a page loads one of Vite's files at a URL that a route matches too, as `/[...slug]` matches
- * the modules of its own page. The browser names what it loads, except for `fetch()` and on plain HTTP
- * from another computer. Then the route answers, unless the page's code imports the file.
+ * Whether Vite answers a URL that a route or a page matches too, as `/[...slug]` matches the modules of
+ * its own page:
  *
- * Vite's module graph can't decide for every request: it lacks an image that only the HTML names, and
- * what an open page loads after a restart.
+ * 1. An `import` of a file on disk is Vite's.
+ * 2. Otherwise a route answers what it matches.
+ * 3. A page only answers a request for a page. Any other file is Vite's, also one that a plugin makes up.
+ *
+ * Nothing here may depend on what Vite has loaded before, or the same request gets different answers.
  */
-async function loadsViteFile(
+async function isForVite(
   { method = 'GET', headers }: Pick<IncomingMessage, 'method' | 'headers'>,
   target: URL,
   file: string,
-  publicDir: string | null,
-  server: DevRequestServer,
+  app: DevAppPaths,
+  server: ViteDevServer,
 ): Promise<boolean> {
   const asked = new Headers();
   if (!LOCAL_HOST.test(target.hostname)) {
@@ -98,18 +94,24 @@ async function loadsViteFile(
   if (!isPageResource(new Request(target, { method, headers: asked }))) {
     return false;
   }
-  const isNamed = FILE_KINDS.has(asked.get('sec-fetch-dest') ?? '');
-  if (existsSync(file)) {
-    const { moduleGraph } = server.environments.client;
-    return statSync(file).isFile() && (isNamed || moduleGraph.getModulesByFile(file) !== undefined);
+  const isFile = existsSync(file) && statSync(file).isFile();
+  if (app.isRoute(target.pathname)) {
+    const kind = headers['sec-fetch-dest'];
+    const isImport =
+      typeof kind === 'string'
+        ? /work(?:er|let)$/.test(kind) ||
+          (kind === 'script' && headers['sec-fetch-mode'] === 'cors')
+        : SOURCE_MODULE.test(file);
+    return isFile && isImport;
   }
-  if (publicDir !== null && existsSync(join(publicDir, decodeFilePath(target.pathname)))) {
-    // `.assetsignore` leaves it out, or it would be one of the app's public files.
-    return false;
+  if (isFile) {
+    return true;
   }
-  // A plugin can make a file up. Vite also finds `/releases/1.2.json` for `/releases/1.2`.
   const id = await findViteModule(server, target.pathname + target.search);
-  return id !== undefined && (isNamed || !existsSync(id.replace(/\?.*$/s, '')));
+  // For `/releases/1.2` Vite also finds `releases/1.2.json`. A file on disk whose extension differs from
+  // the URL's isn't at that URL.
+  const found = id?.replace(/\?.*$/s, '');
+  return found !== undefined && (extname(found) === extname(file) || !existsSync(found));
 }
 
 /**
@@ -119,13 +121,13 @@ async function loadsViteFile(
  * - `module`: a file that Vite serves, once the app's middleware has run;
  * - `vite`: Vite, and nothing in the app has a say.
  *
- * Middleware that leaves out the build's files skips a `module`, so only Vite answers one. No page,
- * route or public file can be reached that way.
+ * Middleware that leaves out the build's files skips a `module`, so only Vite answers one. A URL that
+ * can lead to a public file is never one, because Vite would send that file.
  */
 export async function findDevReceiver(
   root: string,
   app: DevAppPaths,
-  server: DevRequestServer,
+  server: ViteDevServer,
   request: Pick<IncomingMessage, 'url' | 'method' | 'headers'>,
 ): Promise<'app' | 'module' | 'vite'> {
   const target = URL.parse(`http://${authorityOf(request.headers) || 'localhost'}${request.url}`);
@@ -147,15 +149,11 @@ export async function findDevReceiver(
   }
   const folder = /^\/([\w~-][\w.~-]*)\//.exec(path)?.[1];
   const isSource =
-    SOURCE_MODULE.test(path) &&
-    folder !== undefined &&
-    // Void's own endpoints are below `/__void/`.
-    !folder.startsWith('_') &&
-    existsSync(join(root, folder));
+    SOURCE_MODULE.test(path) && folder !== undefined && existsSync(join(root, folder));
   if (isSource && !app.isRouted(pathname)) {
     return app.hasHeaderRule(pathname) || app.isNamedByMiddleware(pathname) ? 'module' : 'vite';
   }
-  return (await loadsViteFile(request, target, file, app.publicDir, server)) ? 'module' : 'app';
+  return (await isForVite(request, target, file, app, server)) ? 'module' : 'app';
 }
 
 /** A path that always goes to the Worker: no dev middleware answers it and no rule excludes it. */
