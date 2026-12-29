@@ -2005,7 +2005,7 @@ ${envImport}export { auth, createAuthClient } from ${JSON.stringify(authClientPa
 
 export const fetch = createServerFetch(
   (request, store) => ${dispatch},
-  requestContext,
+  () => requestContext,
   "${nodeTarget ? 'http://localhost' : 'http://worker.local'}",
 );
 `;

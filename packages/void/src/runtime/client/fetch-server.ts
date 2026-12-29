@@ -9,13 +9,17 @@ export { FetchError } from './fetch-error.ts';
 /**
  * Keep local calls in the app while using the browser client's request and error handling. Each one
  * is a request of its own (`openLocalRequest()`), for the visitor unless it brings other credentials.
+ *
+ * `getRequestContext` runs at the call. A file that loads with the app, such as middleware, can
+ * import `void/client`, and then this runs before the app has created its context.
  */
 export function createServerFetch<Context extends { request: Request }>(
   dispatch: (request: Request, context: Context | undefined) => Response | Promise<Response>,
-  requestContext: AsyncLocalStorage<Context>,
+  getRequestContext: () => AsyncLocalStorage<Context>,
   fallbackOrigin: string,
 ): (path: string, options?: UntypedFetchOptions) => Promise<unknown> {
   return createRouteFetch(async (input, init) => {
+    const requestContext = getRequestContext();
     const store = requestContext.getStore();
     const origin = store ? new URL(store.request.url).origin : fallbackOrigin;
     const request = new Request(new URL(String(input), origin), init);

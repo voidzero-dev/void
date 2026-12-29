@@ -50,10 +50,13 @@ export function atTop(file) {
   tops[file] = { user: signedIn(), name };
 }
 `,
+  // It loads before the routes, so `void/client` does too.
   'middleware/01.who.ts': `import { defineMiddleware } from 'void';
+import { fetch } from 'void/client';
 import { who } from '../src/who.ts';
 export default defineMiddleware(async (c, next) => {
   who.set({ name: c.req.header('authorization') ?? 'nobody' });
+  if (c.req.path === '/from-middleware') return c.json(await fetch('/me'));
   await next();
 });
 `,
@@ -264,6 +267,10 @@ describe.each(targets)('$target', ({ node, start }) => {
       page: outside,
       layout: outside,
     });
+  });
+
+  it('calls a route from middleware', async () => {
+    expect(await get('/from-middleware', 'ada')).toEqual(seen('ada'));
   });
 
   it('answers each request for a file whose top reads a request local with an error', async () => {

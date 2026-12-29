@@ -29,7 +29,7 @@ function callingItself(route: () => unknown) {
   const requestContext = new AsyncLocalStorage<{ request: Request }>();
   const fetch = createServerFetch(
     async () => Response.json((await route()) ?? null),
-    requestContext,
+    () => requestContext,
     'http://localhost',
   );
   const visit = <T>(caller: () => T): T =>
