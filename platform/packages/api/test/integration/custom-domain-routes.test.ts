@@ -240,6 +240,9 @@ beforeEach(async () => {
   await clearTables(database.db);
   env = { ...database, ...PLATFORM };
   await env.ROUTING.delete(`domain:${HOSTNAME}`);
+  for (const tier of ['hourly', 'fast']) {
+    await env.ROUTING.delete(`__void/platform/custom-domain-maintenance/v1/${tier}`);
+  }
   routes = [{ id: 'route-1', pattern: '*.apps.example.com/*', script: ROUTER }];
   changes = [];
   hostname = verified;
@@ -1422,6 +1425,220 @@ describe('the hourly run', { timeout: 20_000 }, () => {
     // One domain takes three requests: its custom hostname, the zone's routes, and the new route.
     await run(FAST_CRON);
     expect(startedAt).toEqual([0, 35]);
+  });
+
+  type FailedCall =
+    | 'GET hostname'
+    | 'PATCH hostname'
+    | 'DELETE hostname'
+    | 'GET routes'
+    | 'GET route'
+    | 'POST route'
+    | 'DELETE route';
+  type Failure = 400 | 408 | 429 | 500 | 'timeout';
+  const FAILURES: ReadonlyArray<Failure> = [400, 408, 429, 500, 'timeout'];
+
+  /** Calls `fail` for each request of this kind. The other requests get Cloudflare's answer. */
+  function interceptCall(
+    call: FailedCall,
+    fail: (input: string, init?: RequestInit) => Response | Promise<Response>,
+  ) {
+    const [method, resource] = call.split(' ');
+    const paths = {
+      hostname: /\/custom_hostnames\/[^/]+$/,
+      routes: /\/workers\/routes$/,
+      route: method === 'POST' ? /\/workers\/routes$/ : /\/workers\/routes\/[^/]+$/,
+    };
+    const path = paths[resource as keyof typeof paths];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string, init?: RequestInit) =>
+        (init?.method ?? 'GET') === method && path.test(new URL(input).pathname)
+          ? fail(input, init)
+          : serveCloudflare(input, init),
+      ),
+    );
+  }
+  function failWith(failure: Failure): Response {
+    if (failure === 'timeout') {
+      throw new DOMException('The operation timed out.', 'TimeoutError');
+    }
+    return cfError('Failed', failure);
+  }
+
+  it.each(
+    (
+      ['GET hostname', 'PATCH hostname', 'DELETE hostname', 'GET routes', 'POST route'] as const
+    ).flatMap((call) => FAILURES.map((failure) => [call, failure] as const)),
+  )('goes on or ends as it should when %s fails with %s', async (call, failure) => {
+    hostname = call === 'GET routes' || call === 'POST route' ? verified : unverified;
+    await addDomains(4, {
+      status: 'pending',
+      ...(call === 'DELETE hostname' && { created_at: eightDaysAgo() }),
+    });
+    let failed = 0;
+    interceptCall(call, () => {
+      failed += 1;
+      return failWith(failure);
+    });
+    await run('0 * * * *');
+    // A 4xx is about one domain, so all four have their turn. The list of the routes is the same
+    // for all, so a 4xx for it isn't repeated. A rate limit ends the run, and so do three failures.
+    const turns = { 400: 4, 408: 3, 429: 1, 500: 3, timeout: 3 }[failure];
+    expect(failed).toBe(call === 'GET routes' && failure === 400 ? 1 : turns);
+    expect(await env.db.select().from(domains)).toHaveLength(4);
+
+    // The next run starts after the last domain tried, or with the second one after a whole pass.
+    vi.stubGlobal('fetch', vi.fn(serveCloudflare));
+    await run('0 * * * *');
+    expect(String(vi.mocked(fetch).mock.calls[0][0])).toMatch(
+      new RegExp(`/ch-${turns === 4 ? 1 : turns}$`),
+    );
+    const left = await env.db.select().from(domains);
+    expect(left.map(({ status }) => status)).toEqual(
+      call === 'DELETE hostname' ? [] : Array(4).fill(hostname === verified ? 'active' : 'pending'),
+    );
+  });
+
+  it.each(
+    (['GET routes', 'GET route', 'DELETE route'] as const).flatMap((call) =>
+      [...FAILURES, 'time'].map((failure) => [call, failure] as [typeof call, Failure | 'time']),
+    ),
+  )('keeps a cleanup job when %s fails with %s', async (call, failure) => {
+    hostname = unverified;
+    await dueCleanups(1, 'custom-domain-route');
+    await addDomains(1, { status: 'pending' });
+    const clock = stubClock();
+    interceptCall(call, (input, init) => {
+      if (failure !== 'time') {
+        return failWith(failure);
+      }
+      clock.pass(301);
+      return serveCloudflare(input, init);
+    });
+
+    await run('0 * * * *');
+    const jobs = await env.db.select().from(projectCleanupJobs);
+    // The deletion is the last request, so its time over leaves nothing to do.
+    const finished = call === 'DELETE route' && failure === 'time';
+    expect(jobs.map(({ last_error }) => typeof last_error)).toEqual(finished ? [] : ['string']);
+    expect(hostnameCalls('GET')).toBe(failure === 429 || failure === 'time' ? 0 : 1);
+
+    vi.stubGlobal('fetch', vi.fn(serveCloudflare));
+    await makeJobsDue();
+    await run('0 * * * *');
+    expect(await env.db.select().from(projectCleanupJobs)).toEqual([]);
+    expect(routes).toHaveLength(1);
+    expect(hostnameCalls('GET')).toBe(1);
+  });
+
+  it('gets to the other domains when one is always too slow, and then to that one again', async () => {
+    hostname = unverified;
+    await addDomains(3, { status: 'pending' });
+    const clock = stubClock();
+    let read: Array<string> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string, init?: RequestInit) => {
+        const id = input.split('/custom_hostnames/')[1];
+        if (!id) {
+          return serveCloudflare(input, init);
+        }
+        read.push(id);
+        if (id !== 'ch-0') {
+          return serveCloudflare(input, init);
+        }
+        // Its minute is over before the request for the zone's routes.
+        clock.pass(61);
+        return cfSuccess({ id, ...verified });
+      }),
+    );
+    const readInRun = async () => {
+      read = [];
+      await run(FAST_CRON);
+      return read;
+    };
+
+    expect(await readInRun()).toEqual(['ch-0']);
+    expect(await readInRun()).toEqual(['ch-1', 'ch-2', 'ch-0']);
+    // The other domains had used a part of the time, so it gets a whole minute once.
+    expect(await readInRun()).toEqual(['ch-0']);
+    expect(await readInRun()).toEqual(['ch-1', 'ch-2', 'ch-0']);
+  });
+
+  it('starts with another domain after a run that was stopped in the middle', async () => {
+    hostname = unverified;
+    await addDomains(2, { status: 'pending' });
+    const held = holdRequest();
+    holdHostname = held.hold;
+    const stopped = run(FAST_CRON);
+    await held.reached;
+    holdHostname = undefined;
+    vi.mocked(fetch).mockClear();
+
+    await run(FAST_CRON);
+    expect(String(vi.mocked(fetch).mock.calls[0][0])).toMatch(/\/ch-1$/);
+    held.release();
+    await stopped;
+  });
+
+  it('lists the routes again after a failure, and still deletes expired domains', async () => {
+    await addDomains(4, { status: 'pending' });
+    await env.db.update(domains).set({ status: 'active' }).where(eq(domains.id, 'dom_000'));
+    await env.db
+      .update(domains)
+      .set({ created_at: eightDaysAgo() })
+      .where(eq(domains.id, 'dom_003'));
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string, init?: RequestInit) =>
+        input.endsWith('/custom_hostnames/ch-3') && (init?.method ?? 'GET') === 'GET'
+          ? cfSuccess({ id: 'ch-3', ...unverified })
+          : serveCloudflare(input, init),
+      ),
+    );
+    let lists = 0;
+    answerRoutes = (method, id) => {
+      lists += method === 'GET' && !id ? 1 : 0;
+      return lists === 1 ? cfError('Bad gateway', 502) : undefined;
+    };
+
+    await run('0 * * * *');
+    expect(lists).toBe(2);
+    const left = await env.db.select().from(domains).orderBy(domains.id);
+    expect(left.map(({ id, status }) => `${id} ${status}`)).toEqual([
+      'dom_000 active',
+      'dom_001 active',
+      'dom_002 active',
+    ]);
+  });
+
+  it('counts a failed list once when several cleanups wait for it', async () => {
+    hostname = unverified;
+    await dueCleanups(5, 'custom-domain-route');
+    await addDomains(1, { status: 'pending' });
+    answerRoutes = async (method, id) => {
+      if (method !== 'GET' || id) {
+        return undefined;
+      }
+      answerRoutes = undefined;
+      // All five jobs have started, so they wait for this list.
+      await vi.waitFor(async () => {
+        const jobs = await env.db.select().from(projectCleanupJobs);
+        expect(jobs.map(({ attempts }) => attempts)).toEqual([1, 1, 1, 1, 1]);
+      });
+      await new Promise((resolve) => {
+        setTimeout(resolve, 100);
+      });
+      return cfError('Bad gateway', 502);
+    };
+
+    await run('0 * * * *');
+    expect(hostnameCalls('GET')).toBe(1);
+    await makeJobsDue();
+    await run('0 * * * *');
+    expect(await env.db.select().from(projectCleanupJobs)).toEqual([]);
+    expect(routes).toHaveLength(1);
   });
 
   it('counts the time of cleanups that run at once only once', async () => {
