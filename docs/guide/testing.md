@@ -420,7 +420,7 @@ const t = await createTestEnv({ root: join(import.meta.dirname, '..') });
 
 ### Share environment variables between apps {#shared-env}
 
-Call [`defineEnv()`](./env-vars.md) in the `env.ts` of each app. To declare the same variables in several apps, share only the fields:
+To declare the same variables in several apps, put their fields in a shared file and pass them to [`defineEnv()`](./env-vars.md) in the `env.ts` of each app:
 
 ```ts
 // shared/env-fields.ts
@@ -438,5 +438,3 @@ export default defineEnv({ ...sharedFields, STORE_NAME: string() });
 ```
 
 Install `void` in the workspace's folder too, so that the shared file can import it.
-
-If two apps import a file that calls `defineEnv()` itself, the test run stops with an error. Node runs that file only once, so Void can't tell which app its schema belongs to.

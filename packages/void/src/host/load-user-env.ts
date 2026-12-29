@@ -16,69 +16,61 @@
  * Node-only (lives under `host/`). Must not be imported from anything
  * that ships in worker bundles.
  */
+import { registerHooks } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import type { AppEnvSchema } from '../runtime/env/public.ts';
 import { aliasHint } from './alias-hint.ts';
 
 let loadCounter = 0;
 
-/** Apps of one workspace can have their own copy of Void, but the schema registry is for all. */
-const ENV_FILE_LOADS = Symbol.for('void.env.file-loads');
-type EnvFileLoads = {
-  /** Files load one after another: `defineEnv` doesn't tell which file called it. */
-  last: Promise<unknown>;
-  /** The schema of each env.ts that was loaded before. */
-  schemas: Map<string, AppEnvSchema | null>;
-};
-const loadsGlobal = globalThis as typeof globalThis & { [ENV_FILE_LOADS]?: EnvFileLoads };
-const loads: EnvFileLoads = (loadsGlobal[ENV_FILE_LOADS] ??= {
-  last: Promise.resolve(),
-  schemas: new Map(),
-});
-
 /**
- * Several apps import the file that calls `defineEnv()`. Node runs it for the first app only, so
- * nothing says which of the registered schemas the other apps mean.
+ * Files load one after another: `defineEnv` doesn't tell which file called it. Apps of one workspace
+ * can have their own copy of Void, but the schema registry is for all.
  */
-export class SharedEnvSchemaError extends Error {
-  constructor(envFile: string) {
-    super(
-      `env: '${envFile}' doesn't call defineEnv(), and another app already has a schema. ` +
-        'If apps share a file, export only the fields from it, and call defineEnv() in the env.ts of each app.',
-    );
-  }
-}
+const LAST_ENV_FILE_LOAD = Symbol.for('void.env.last-file-load');
+const loads = globalThis as typeof globalThis & { [LAST_ENV_FILE_LOAD]?: Promise<unknown> };
 
-/**
- * Loads an app's env.ts and returns its schema, or null when there is none.
- *
- * Node runs a file that env.ts imports only once, so a schema declared in one isn't registered
- * again when the config loads again. It is then the schema that this env.ts had before.
- */
+/** Loads an app's env.ts and returns its schema, or null when it doesn't declare one. */
 export function loadAppEnvSchema(envFile: string): Promise<AppEnvSchema | null> {
-  const load = loads.last.then(async () => {
-    const { _getRegisteredSchema, _readSchemaFrom } = await import('../runtime/env/public.ts');
-    const { schemas } = loads;
-    let schema = (await _readSchemaFrom(() => loadUserEnvFile(envFile))) ?? schemas.get(envFile);
-    if (schema === undefined) {
-      // For one app, something else has imported the shared file first, such as void.config.ts.
-      schema = _getRegisteredSchema();
-      if (schema && schemas.size > 0) {
-        throw new SharedEnvSchemaError(envFile);
-      }
+  const load = Promise.resolve(loads[LAST_ENV_FILE_LOAD]).then(async () => {
+    const { _readSchemaFrom } = await import('../runtime/env/public.ts');
+    const url = envFileUrl(envFile);
+    const { search } = new URL(url);
+    // Node runs a file only once, so a schema in a file that env.ts imports would be declared for
+    // the first load only. Load those files anew with it, but not the packages it uses.
+    const hooks = registerHooks({
+      resolve(specifier, context, nextResolve) {
+        const resolved = nextResolve(specifier, context);
+        const again =
+          context.parentURL?.endsWith(search) &&
+          resolved.url.startsWith('file:') &&
+          !resolved.url.includes('/node_modules/');
+        return again ? { ...resolved, url: resolved.url + search } : resolved;
+      },
+    });
+    try {
+      return await _readSchemaFrom(() => importEnvFile(envFile, url));
+    } finally {
+      hooks.deregister();
     }
-    schemas.set(envFile, schema);
-    return schema;
   });
-  loads.last = load.catch(() => undefined);
+  loads[LAST_ENV_FILE_LOAD] = load.catch(() => undefined);
   return load;
 }
 
 /** Runs env.ts, which registers its schema. For a process with one app, such as the CLI. */
 export async function loadUserEnvFile(envFile: string): Promise<void> {
+  await importEnvFile(envFile, envFileUrl(envFile));
+}
+
+/** A URL that Node hasn't loaded env.ts from yet. */
+function envFileUrl(envFile: string): string {
   // Counter + timestamp so back-to-back HMR reloads in the same millisecond
   // still produce distinct URLs (Node's ESM loader caches by URL).
-  const url = pathToFileURL(envFile).href + `?t=${Date.now()}-${++loadCounter}`;
+  return pathToFileURL(envFile).href + `?t=${Date.now()}-${++loadCounter}`;
+}
+
+async function importEnvFile(envFile: string, url: string): Promise<void> {
   try {
     await import(/* @vite-ignore */ url);
   } catch (err) {

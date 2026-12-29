@@ -94,18 +94,14 @@ async function edit(path: string, change: (source: string) => string): Promise<v
   await write(path, change(source));
 }
 
-/** Runs `vp` from the workspace's folder. */
-async function runVp(...args: Array<string>): Promise<{ status: number | null; output: string }> {
+/** Runs `vp` from the workspace's folder and returns its output. */
+async function vp(...args: Array<string>): Promise<string> {
   const { status, stdout, stderr } = await spawnAsync(process.execPath, [VP, ...args], {
     cwd: workspace,
     encoding: 'utf8',
     env: { ...process.env, VOID_INSPECTOR_PORT: 'false' },
   });
-  return { status, output: stripVTControlCharacters(`${stdout}\n${stderr}`) };
-}
-
-async function vp(...args: Array<string>): Promise<string> {
-  const { status, output } = await runVp(...args);
+  const output = stripVTControlCharacters(`${stdout}\n${stderr}`);
   expect(status, output).toBe(0);
   return output;
 }
@@ -307,17 +303,25 @@ describe('several apps in a workspace, started from its folder', () => {
     expect(output).toMatch(/Tests\s+2 passed/);
   });
 
-  // Node runs the shared file once, for the app that comes first.
-  it('stops when two apps share the file that calls defineEnv()', async () => {
-    await write('apps/react/shared/env.ts', ENV_SCHEMA);
+  it('gives two apps the defaults of a file that both use as their env.ts', async () => {
+    await write(
+      'apps/react/shared/env.ts',
+      ENV_SCHEMA.replace('string() }', "string(), VITE_APP: string().default('shared') }"),
+    );
     onTestFinished(() => rm(join(workspace, 'apps/react/shared'), { recursive: true }));
-    await edit('apps/react/env.ts', () => "export { default } from './shared/env.ts';\n");
-    await vp('test', 'run', '--project', 'react');
-
-    await edit('apps/vue/env.ts', () => "export { default } from '../react/shared/env.ts';\n");
-    const { status, output } = await runVp('test', 'run', '--project', 'react');
-    expect(status, output).toBe(1);
-    expect(output).toMatch(/apps\/(?:react|vue)\/env\.ts' doesn't call defineEnv\(\)/);
+    for (const [app, shared] of [
+      ['react', './shared/env.ts'],
+      ['vue', '../react/shared/env.ts'],
+    ]) {
+      await edit(`apps/${app}/env.ts`, () => `export { default } from '${shared}';\n`);
+      await edit(
+        `apps/${app}/src/app.test.ts`,
+        () =>
+          "import { expect, it } from 'vite-plus/test';\n\nit('has its default', () => expect(import.meta.env.VITE_APP).toBe('shared'));\n",
+      );
+    }
+    const output = await vp('test', 'run', '--project', 'react', '--project', 'vue');
+    expect(output).toMatch(/Tests\s+2 passed/);
   });
 
   it("uses an app's edited env.ts in watch mode", async () => {

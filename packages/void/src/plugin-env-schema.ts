@@ -1,11 +1,11 @@
-import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { parseEnv } from 'node:util';
 import { join, resolve } from 'pathslash';
 import { loadEnv, normalizePath, resolveEnvPrefix } from 'vite';
 import type { Plugin, ResolvedConfig, ViteDevServer } from 'vite';
 import { findEnvFile, generateEnvTypes } from './codegen/env-types.ts';
 import { writeFileIfChanged } from './codegen/write-if-changed.ts';
-import { loadAppEnvSchema, SharedEnvSchemaError } from './host/load-user-env.ts';
+import { loadAppEnvSchema } from './host/load-user-env.ts';
 import { voidLog, voidWarn } from './log.ts';
 import { afterServerReady } from './plugin-dev-config.ts';
 import { onProjectChange } from './project/index.ts';
@@ -38,9 +38,10 @@ type EnvSchemaPlugin = Plugin & {
 export type EnvSchemaPluginOptions = {
   /**
    * Called after env.ts is imported with the structural facts needed to
-   * configure production bindings. Values never cross this callback.
+   * configure production bindings, or undefined when the app has no schema.
+   * Values never cross this callback.
    */
-  onSchema?: (facts: EnvSchemaFacts) => void;
+  onSchema?: (facts: EnvSchemaFacts | undefined) => void;
 };
 
 export type EnvSchemaFacts = {
@@ -219,6 +220,7 @@ export function envSchemaPlugin(
   async function emitSchemaFacts() {
     const { schema } = appEnv;
     if (!schema || !options.onSchema) {
+      options.onSchema?.(undefined);
       return;
     }
     const keys = Object.keys(schema);
@@ -237,22 +239,26 @@ export function envSchemaPlugin(
   }
 
   function regenerateTypes() {
+    const typesFile = join(outDir, 'env.d.ts');
     if (!envFile) {
+      rmSync(typesFile, { force: true });
       return;
     }
     mkdirSync(outDir, { recursive: true });
     const { dts } = generateEnvTypes(envFile, outDir);
-    writeFileIfChanged(join(outDir, 'env.d.ts'), dts);
+    writeFileIfChanged(typesFile, dts);
   }
 
   async function importUserEnv(strict = false) {
     if (!envFile) {
+      // A dev server can restart with the same plugins after env.ts was deleted.
+      appEnv.schema = null;
       return;
     }
     try {
       appEnv.schema = await loadAppEnvSchema(envFile);
     } catch (err) {
-      if (strict || err instanceof SharedEnvSchemaError) {
+      if (strict) {
         throw err;
       }
       voidWarn((err as Error).message);
@@ -357,9 +363,6 @@ export function envSchemaPlugin(
       }
       envFile = findEnvFile(root);
       envFileIds = envFileIdsFor(envFile);
-      if (!envFile) {
-        return;
-      }
       regenerateTypes();
       // Import env.ts at config time so onSchema can configure required
       // secrets before the Cloudflare plugin resolves worker bindings.
@@ -426,9 +429,7 @@ export function envSchemaPlugin(
     async buildStart() {
       // `config` runs once per `vite build --watch` session; re-import so
       // each rebuild checks client code against the current env.ts.
-      if (envFile) {
-        await importUserEnv();
-      }
+      await importUserEnv();
     },
     ...(envFileIds.size > 0 && { transform: keepEnvFileImport }),
   };

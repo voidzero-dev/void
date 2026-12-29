@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -321,15 +321,6 @@ describe('envSchemaPlugin auto-discovery', () => {
 
     expect(code).not.toContain('local-');
     expect(code).toContain('"production"');
-  });
-
-  it('uses a schema from a file that env.ts imports in every environment of an app build', async () => {
-    const root = await createTempRoot();
-    await writeSchema(root, '{ VITE_TITLE: string().default("From the schema") }');
-    await rename(join(root, 'env.ts'), join(root, 'schema.ts'));
-    await writeFile(join(root, 'env.ts'), "export { default } from './schema.ts';\n");
-    await writeFile(join(root, 'entry.js'), 'export const title = import.meta.env.VITE_TITLE;\n');
-    expect(await buildEntry(root, { app: true })).toContain('From the schema');
   });
 
   it('keeps values Vite loads from another envDir', async () => {

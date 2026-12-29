@@ -534,7 +534,7 @@ function createProjectPlugins(root: string, options?: VoidPluginOptions): Array<
     return merged.patch;
   }
 
-  function applyEnvSchema(facts: EnvSchemaFacts): void {
+  function applyEnvSchema(facts: EnvSchemaFacts | undefined): void {
     envSchemaFacts = facts;
   }
 
@@ -649,7 +649,8 @@ function createProjectPlugins(root: string, options?: VoidPluginOptions): Array<
           }
         }
         workerConfig.vars = {
-          ...(workerConfig.vars as Record<string, string> | undefined),
+          // Not the ones of an earlier start: a dev server can restart with the same plugins.
+          ...config.worker?.vars,
           ...env,
         };
         // The Cloudflare preview server runs the already-built wrangler

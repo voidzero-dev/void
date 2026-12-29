@@ -3,8 +3,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
+import { spawnAsync } from '../../../../test/child-process.ts';
 import { pathExists } from '../../../../test/path-exists.ts';
-import { loadAppEnvSchema, loadUserEnvFile } from '../../src/host/load-user-env.ts';
+import { loadUserEnvFile } from '../../src/host/load-user-env.ts';
 
 /**
  * Coverage for the env.ts loader. The loader uses Node's native `import()`,
@@ -69,32 +70,51 @@ describe('loadUserEnvFile', () => {
     expect(await readFile(sentinel, 'utf8')).toBe('second');
   });
 
-  it('keeps the schema of an app that declares it in a file that env.ts imports', async () => {
+  // In its own process, because Vitest loads these files itself and an app's Vite config doesn't.
+  it('reads a schema from a file that env.ts imports on every load', async () => {
     const root = await createTempProject();
-    const envModule = pathToFileURL(
-      join(import.meta.dirname, '../../src/runtime/env/public.ts'),
-    ).href;
-    const writeSchema = (file: string, key: string) =>
-      writeFile(
-        join(root, file),
-        `import { defineEnv, string } from ${JSON.stringify(envModule)};\nexport const env = defineEnv({ ${key}: string() });\n`,
-      );
-    await writeSchema('schema.ts', 'FIRST');
-    await writeFile(join(root, 'first.ts'), "export * from './schema.ts';\n");
-    await writeSchema('second.ts', 'SECOND');
-    const load = async (file: string) =>
-      Object.keys((await loadAppEnvSchema(join(root, file))) ?? {});
+    const source = (file: string) =>
+      JSON.stringify(pathToFileURL(join(import.meta.dirname, '../../src', file)).href);
+    const script = join(root, 'load.ts');
+    await writeFile(
+      script,
+      `import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { loadAppEnvSchema } from ${source('host/load-user-env.ts')};
 
-    expect(await load('first.ts')).toEqual(['FIRST']);
-    expect(await load('second.ts')).toEqual(['SECOND']);
-    // A restarted dev server and each environment of a build load the file again.
-    expect(await load('first.ts')).toEqual(['FIRST']);
-    // Another app of the workspace that uses the same file. Node doesn't run the file again.
-    await writeFile(join(root, 'same.ts'), "export * from './schema.ts';\n");
-    await expect(load('same.ts')).rejects.toThrow(
-      /same\.ts' doesn't call defineEnv\(\), .* call defineEnv\(\) in the env\.ts of each app/,
+const write = (file, text) => writeFileSync(join(import.meta.dirname, file), text);
+const declare = (file, key) =>
+  write(file, 'import { defineEnv, string } from ${source('runtime/env/public.ts')};' +
+    'export const env = defineEnv({ ' + key + ': string() });');
+const load = async (file) =>
+  Object.keys((await loadAppEnvSchema(join(import.meta.dirname, file))) ?? {}).join();
+
+declare('schema.ts', 'FIRST');
+write('first.ts', "export * from './schema.ts';");
+declare('second.ts', 'SECOND');
+// Another app of the workspace that uses the same file.
+write('same.ts', "import './schema.ts';");
+const loaded = [await load('first.ts'), await load('second.ts')];
+// A restarted dev server and each environment of a build load the file again.
+loaded.push(...(await Promise.all([load('first.ts'), load('second.ts'), load('same.ts')])));
+declare('schema.ts', 'EDITED');
+loaded.push(await load('first.ts'));
+write('first.ts', '');
+loaded.push(await load('first.ts'));
+console.log(JSON.stringify(loaded));
+`,
     );
-    expect(await load('first.ts')).toEqual(['FIRST']);
+    const { stdout, stderr } = await spawnAsync(process.execPath, [script], { encoding: 'utf8' });
+    expect(stderr).toBe('');
+    expect(JSON.parse(stdout)).toEqual([
+      'FIRST',
+      'SECOND',
+      'FIRST',
+      'SECOND',
+      'FIRST',
+      'EDITED',
+      '',
+    ]);
   });
 
   it('wraps runtime failures with the source file path', async () => {
