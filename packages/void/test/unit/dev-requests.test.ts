@@ -25,6 +25,7 @@ const FILES = [
   'public/media/part.ts',
   'public/src/hello.ts.html',
   'public/src/demo.ts/index.html',
+  'public/draft.txt',
 ];
 
 beforeAll(async () => {
@@ -42,7 +43,10 @@ function appWith(
 ): DevAppPaths {
   const { routes = [], redirects = [], paths = [] } = options;
   const files = Object.fromEntries(
-    FILES.flatMap((file) => (file.startsWith('public/') ? [[file.slice(6), 0]] : [])),
+    FILES.flatMap((file) =>
+      // `.assetsignore` can leave a file out.
+      file.startsWith('public/') && file !== 'public/draft.txt' ? [[file.slice(6), 0]] : [],
+    ),
   );
   return {
     publicDir: `${root}/public`,
@@ -66,7 +70,7 @@ const server = {
       },
       pluginContainer: {
         resolveId: async (id: string) => {
-          if (id === '/styles/made-up.css') {
+          if (id === '/styles/made-up.css' || id === '/draft.txt') {
             return { id };
           }
           return id === '/releases/1.2' ? { id: `${root}/releases/1.2.json` } : null;
@@ -166,7 +170,7 @@ describe('who a request in dev is for', () => {
     // What `fetch()` asks for can be a route whose file only the server reads.
     const fetched = { 'sec-fetch-dest': 'empty', accept: '*/*' };
     // `secureHeaders()` keeps the browser from sending `Referer` too.
-    const plainHttp = { accept: '*/*' };
+    const plainHttp = { accept: '*/*', host: '192.0.2.1:5173' };
     for (const headers of [fetched, plainHttp]) {
       const notes = { url: '/src/notes.md', method: 'GET', headers };
       expect(await findDevReceiver(root, app, server, notes)).toBe('app');
@@ -176,9 +180,16 @@ describe('who a request in dev is for', () => {
       const madeUp = { url: '/styles/made-up.css?t=1766700000000', method: 'GET', headers };
       expect(await findDevReceiver(root, app, server, madeUp)).toBe('module');
       // Vite adds the extension of a file to find one.
+      const draft = { url: '/draft.txt', method: 'GET', headers };
+      expect(await findDevReceiver(root, app, server, draft)).toBe('app');
       const release = { url: '/releases/1.2', method: 'GET', headers };
       expect(await findDevReceiver(root, app, server, release)).toBe('app');
     }
+    // Not a browser, which would say what it loads here.
+    imported.add(`${root}/src/notes.md`);
+    const curl = { url: '/src/notes.md', method: 'GET', headers: { host: 'localhost:5173' } };
+    expect(await findDevReceiver(root, app, server, curl)).toBe('app');
+    imported.clear();
     // A folder that is named like a file.
     const folder = { url: '/docs/v1.2', method: 'GET', headers: script };
     expect(await findDevReceiver(root, app, server, folder)).toBe('app');
