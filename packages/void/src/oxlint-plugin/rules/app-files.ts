@@ -5,6 +5,8 @@ import { dirname, join } from 'pathslash';
 const DECLARATION = /\b(?:(?:interface|class|enum|namespace|import)\s+(\w+)|type\s+(\w+)\s*[<=])/g;
 /** What makes Cloudflare's types global. `wrangler types` writes the second one, often not to Git. */
 const GLOBAL_TYPES_SOURCE = /["']@cloudflare\/workers-types["'/]|worker-configuration/;
+/** The file types whose declarations count. */
+const SOURCE_FILES = '*.{ts,tsx,mts,cts,vue,svelte,astro}';
 /** A lint run reads the files once or a few times, and an editor sees a change after this time. */
 const MAX_AGE_MS = 1000;
 
@@ -19,30 +21,45 @@ export function findPackageRoot(directory: string): string | undefined {
   return parent === directory ? undefined : findPackageRoot(parent);
 }
 
+function isWorkspaceRoot(packageRoot: string): boolean {
+  return (
+    existsSync(join(packageRoot, 'pnpm-workspace.yaml')) ||
+    /"workspaces"\s*:/.test(readFileSync(join(packageRoot, 'package.json'), 'utf8'))
+  );
+}
+
 /**
  * The highest folder with a `package.json` in the repository, because an app can use the types of
  * the packages next to it. The repository itself can be a home folder with unrelated apps.
+ * Without Git, only the workspace setting shows which packages belong together.
  */
 function findWorkspaceRoot(packageRoot: string): string {
-  let root = packageRoot;
+  let highest = packageRoot;
+  let workspace = packageRoot;
   for (let folder = packageRoot; ; folder = dirname(folder)) {
     if (existsSync(join(folder, 'package.json'))) {
-      root = folder;
+      highest = folder;
+      workspace = isWorkspaceRoot(folder) ? folder : workspace;
     }
     if (existsSync(join(folder, '.git'))) {
-      return root;
+      return highest;
     }
     if (dirname(folder) === folder) {
-      return packageRoot;
+      return workspace;
     }
   }
 }
 
 function readDeclaredTypes(root: string): ReadonlySet<string> | undefined {
   const declared = new Set<string>();
-  // A pattern skips folders that start with a dot, and frameworks write declarations to one.
+  // `*` skips names that start with a dot, and frameworks write declarations to such a folder.
   const files = globSync(
-    ['**/*.{ts,tsx,mts,cts,vue,svelte,astro}', '**/.*/**/*.ts', '**/{package,tsconfig*}.json'],
+    [
+      `**/${SOURCE_FILES}`,
+      `**/.${SOURCE_FILES}`,
+      `**/.*/**/${SOURCE_FILES}`,
+      '**/{package,tsconfig*}.json',
+    ],
     {
       cwd: root,
       // A folder with its own `.git` is another repository, or a worktree with another branch.

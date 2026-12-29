@@ -38,10 +38,20 @@ function findMissingTypes({ scopeManager }: SourceCode): Map<string, ESTree.Node
   return missing;
 }
 
-/** Whether the file has its own scope, so that an import doesn't change what is global. */
+/** Whether the file also uses one of `names` as a value. A type import would hide that value. */
+function usesAsValue({ scopeManager }: SourceCode, names: Array<string>): boolean {
+  return ((scopeManager.globalScope?.through ?? []) as Array<TypeReference>).some(
+    ({ identifier, isTypeReference }) => !isTypeReference && names.includes(identifier.name),
+  );
+}
+
+/**
+ * Whether the file has its own scope, so that an import doesn't change what is global. An `.mts` file
+ * without an import or export can be global too, with `"moduleDetection": "legacy"`.
+ */
 function isModule(filename: string, { ast }: SourceCode): boolean {
   return (
-    /\.(?:vue|svelte|astro|mts|cts)$/.test(filename.replace(/\.d\.[mc]ts$/, '')) ||
+    /\.(?:vue|svelte|astro)$/.test(filename) ||
     ast.body.some(
       (node) =>
         /^(?:Import|Export|TSExportAssignment)/.test(node.type) ||
@@ -92,14 +102,17 @@ export const importCloudflareTypesRule: Rule = {
           const also = others.length > 0 ? `, and the same for ${others.join(', ')}` : '';
           context.report({
             node,
-            message: `Write import('${TYPES_SOURCE}').${first}${also}. An import statement would make this file's own types local.`,
+            message: `Write import('${TYPES_SOURCE}').${first}${also}. An import statement can make this file's own types local.`,
           });
           return;
         }
         context.report({
           node,
           message: `Import ${names.join(', ')} from '${TYPES_SOURCE}'.`,
-          fix: isCommonJs(filename, root) ? undefined : addTypeImport(sourceCode, names),
+          fix:
+            isCommonJs(filename, root) || usesAsValue(sourceCode, names)
+              ? undefined
+              : addTypeImport(sourceCode, names),
         });
       },
     };

@@ -21,6 +21,14 @@ function lineBelow(text: string, node: ESTree.Node, newline: string): ImportPosi
   };
 }
 
+/** The first part of `statement`. The range of an exported class starts after its decorators. */
+function firstPart(statement: ESTree.Node): ESTree.Node {
+  const declaration = 'declaration' in statement ? statement.declaration : undefined;
+  const decorator =
+    declaration?.type === 'ClassDeclaration' ? declaration.decorators[0] : undefined;
+  return decorator && decorator.range[0] < statement.range[0] ? decorator : statement;
+}
+
 /** A new line above `node` and the comments that belong to it. */
 function lineAbove(sourceCode: SourceCode, node: ESTree.Node, newline: string): ImportPosition {
   const { text } = sourceCode;
@@ -71,6 +79,6 @@ export function addTypeImport(sourceCode: SourceCode, names: Array<string>): (fi
   const previous = imports.at(-1) ?? directives.at(-1);
   const { offset, before, after } = previous
     ? lineBelow(text, previous, newline)
-    : lineAbove(sourceCode, ast.body[0] ?? ast, newline);
+    : lineAbove(sourceCode, firstPart(ast.body[0] ?? ast), newline);
   return (fixer) => fixer.insertTextAfterRange([offset, offset], `${before}${statement}${after}`);
 }

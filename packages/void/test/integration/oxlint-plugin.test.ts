@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
@@ -252,16 +253,31 @@ const fixes: Record<string, { before: string; after?: string }> = {
     before: 'export {};\nconst f = (bucket: R2Bucket) => bucket;\nvoid f;\n',
     after: `${bucketImport}export {};\nconst f = (bucket: R2Bucket) => bucket;\nvoid f;\n`,
   },
-  // TypeScript treats it as a module, also without an import or export.
-  'named-module.mts': {
-    before: 'const g = (id: DurableObjectId) => id;\nvoid g;\n',
-    after:
-      "import type { DurableObjectId } from 'void/cloudflare';\nconst g = (id: DurableObjectId) => id;\nvoid g;\n",
+  // The decorators of an exported class start before the export.
+  'decorated.ts': {
+    before: `@Object.freeze\nexport class Holder { bucket?: R2Bucket }\n`,
+    after: `${bucketImport}@Object.freeze\nexport class Holder { bucket?: R2Bucket }\n`,
+  },
+  'decorated-default.ts': {
+    before: `// é 🪣\n\n/** Holds the bucket. */\n@Object.seal // first\n@Object.freeze /* second */ export default class { bucket?: R2Bucket }\n`,
+    after: `// é 🪣\n\n${bucketImport}/** Holds the bucket. */\n@Object.seal // first\n@Object.freeze /* second */ export default class { bucket?: R2Bucket }\n`,
+  },
+  'decorated-inside.ts': {
+    before: `export @Object.freeze class Holder { bucket?: R2Bucket }\n`,
+    after: `${bucketImport}export @Object.freeze class Holder { bucket?: R2Bucket }\n`,
+  },
+  'decorated-local.ts': {
+    before: `@Object.freeze\nclass Holder { bucket?: R2Bucket }\nexport { Holder };\n`,
+    after: `${bucketImport}@Object.freeze\nclass Holder { bucket?: R2Bucket }\nexport { Holder };\n`,
   },
   'windows.ts': {
     before:
       "import { x } from './plain-value.ts';\r\nexport const f = (b: R2Bucket) => [b, x];\r\n",
     after: `import { x } from './plain-value.ts';\r\n${bucketImport.trimEnd()}\r\nexport const f = (b: R2Bucket) => [b, x];\r\n`,
+  },
+  // The import would hide a global value with the same name.
+  'value.ts': {
+    before: `${useBucket}export const isBucket = (b: unknown) => b instanceof R2Bucket;\n`,
   },
   // With `module: Node16`, the import needs an attribute in a CommonJS file.
   'require.cts': {
@@ -276,8 +292,10 @@ const fixes: Record<string, { before: string; after?: string }> = {
     before:
       'import Settings = Intl.DateTimeFormat;\ninterface Alias { a: Settings; b: R2Bucket }\n',
   },
+  // With `moduleDetection: legacy`, the extension doesn't make it a module.
+  'script-named.mts': { before: 'interface Named { id: DurableObjectId }\n' },
   'script-user.ts': {
-    before: 'export const h = (holder: BucketHolder, alias: Alias) => [holder, alias];\n',
+    before: 'export const h = (...all: [BucketHolder, Alias, Named]) => all;\n',
   },
   // An import could fix the error that such a comment expects.
   'expected-type.ts': { before: `// @ts-expect-error no import\n${useBucket}` },
@@ -343,11 +361,13 @@ describe('void/import-cloudflare-types', () => {
         errors.filter((error) => !fixed.includes(error.split(':')[0] ?? '')),
       );
     }
-    const local = "An import statement would make this file's own types local.";
+    const local = "An import statement can make this file's own types local.";
     expect(reports).toEqual([
       "src/require.cts: Import R2Bucket from 'void/cloudflare'.",
       `src/script-alias.ts: Write import('void/cloudflare').R2Bucket. ${local}`,
+      `src/script-named.mts: Write import('void/cloudflare').DurableObjectId. ${local}`,
       `src/script.ts: Write import('void/cloudflare').KVNamespace, and the same for R2Bucket. ${local}`,
+      "src/value.ts: Import R2Bucket from 'void/cloudflare'.",
     ]);
   });
 
@@ -413,6 +433,9 @@ describe('void/import-cloudflare-types', () => {
         'src/types.ts': 'export {};\ndeclare global { export interface R2Bucket { mine: true } }\n',
       },
       generated: { '.app/types/globals.d.ts': 'declare class R2Bucket {}\n' },
+      'generated-module': { 'src/.app/globals.d.mts': ownType },
+      'generated-commonjs': { 'src/.app/globals.d.cts': ownType },
+      'hidden-file': { 'src/.globals.d.ts': ownType },
       component: {
         'src/Bucket.vue': '<script lang="ts">\nexport interface R2Bucket { id: 1 }\n</script>\n',
       },
@@ -471,6 +494,39 @@ describe('void/import-cloudflare-types', () => {
       "use-in-declarations/src/index.ts: Import R2Bucket from 'void/cloudflare'.",
       "worktree/src/index.ts: Import R2Bucket from 'void/cloudflare'.",
     ]);
+  });
+
+  it('reads the workspace of an app that has no Git repository', async () => {
+    const folder = await mkdtemp(join(tmpdir(), 'void-lint-'));
+    const files = {
+      'npm/package.json': '{ "workspaces": ["app"] }',
+      'npm/types/env.d.ts': 'interface R2Bucket { mine: true }\n',
+      'pnpm/package.json': '{}',
+      'pnpm/pnpm-workspace.yaml': 'packages: [app]\n',
+      'pnpm/types/env.d.ts': 'interface R2Bucket { mine: true }\n',
+      // A home folder can have a `package.json` that has nothing to do with the app.
+      'home/package.json': '{}',
+      'home/types/env.d.ts': 'interface R2Bucket { mine: true }\n',
+    };
+    const apps = ['npm', 'pnpm', 'home'];
+    try {
+      for (const app of apps) {
+        await mkdir(join(folder, app, 'app/src'), { recursive: true });
+        await mkdir(join(folder, app, 'types'));
+        await writeFile(join(folder, app, 'app/package.json'), '{ "type": "module" }');
+        await writeFile(join(folder, app, 'app/src/index.ts'), useBucket);
+      }
+      for (const [file, source] of Object.entries(files)) {
+        await writeFile(join(folder, file), source);
+      }
+      await lint('no-git', rules, {}, { args: ['--fix', folder] });
+      const written = await Promise.all(
+        apps.map(async (app) => await readFile(join(folder, app, 'app/src/index.ts'), 'utf8')),
+      );
+      expect(written).toEqual([useBucket, useBucket, bucketImport + useBucket]);
+    } finally {
+      await rm(folder, { recursive: true });
+    }
   });
 
   // TypeScript refuses the import in CommonJS with `module: Node16`.
