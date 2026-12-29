@@ -48,7 +48,7 @@ const text = sanitizeTerminalText;
  * change that project without a question.
  */
 const CHECK_PLAN =
-  'Run this command with `--plan` instead of `--yes`, and check which project has the domain and what would change.';
+  'Run this command with `--plan`, and check which project has the domain and what would change.';
 const CHECK_THEN_FINISH = `${CHECK_PLAN} If that's still right, run it again to finish the setup.`;
 
 /**

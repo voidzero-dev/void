@@ -211,9 +211,11 @@ You can also use the CLI with an [operator login](../../../reference/cli/platfor
 void platform domain add example-previews.dev --project previews
 ```
 
-Void configures Cloudflare Access and routing first. Then it creates the DNS records and Workers routes. If a step fails, the page shows the error. Choose **Continue**, or check the changes with `--plan` and run the command again. Void also tries the step again every hour.
+Void configures Cloudflare Access and routing first. Then it creates the DNS records and Workers routes. If a step fails, the page or the command shows the error. Void also tries the step again every hour.
 
-**4. Wait for the certificate.** Cloudflare can take up to 24 hours to issue it for a new domain. The setup is complete when the domain has passed an HTTPS check. Void requests the domain and one of its subdomains. Both must reach this platform directly, without a redirect. The admin page repeats the check while it is open. The command checks once. To finish later, open the page, or check the changes with `--plan` and run the command again. If another administrator starts the setup again during the check, the check changes nothing. The page then shows the current step. Choose **Continue** to go on.
+**4. Wait for the certificate.** Cloudflare can take up to 24 hours to issue it for a new domain. The setup is complete when the domain has passed an HTTPS check. Void requests the domain and one of its subdomains. Both must reach this platform directly, without a redirect. The admin page repeats the check while it is open. The command checks once.
+
+**To continue the setup** after an error or later, open the page and choose **Continue** if it is shown. With the CLI, check the changes with `--plan` and run the command again. If another administrator starts the setup again during the HTTPS check, the check changes nothing, and the page shows the current step.
 
 If the project is protected or has no deployment yet, the page and the command can't read the responses. Void then checks the domain's DNS records, Workers routes, certificates and SSL/TLS encryption mode in Cloudflare instead. It can't read the domain's rules. Make sure that no rule redirects the domain or its subdomains.
 

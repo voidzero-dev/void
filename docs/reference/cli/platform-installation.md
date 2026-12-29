@@ -82,7 +82,7 @@ Assign a separate domain to a project. The project is then served on the domain.
 
 The command needs an [operator login](./platform.md#operator-commands), but no Cloudflare token. It shows the changes and asks for confirmation. Both are on stderr. The result is on stdout. `--plan` only shows the changes, on stdout. With `--json` and `--yes`, the changes aren't shown.
 
-Before you run the command again, use `--plan` instead of `--yes`. Check which project has the domain and what would change. Someone can have removed the domain or assigned it to another project in the meantime.
+Before you run the command again, use `--plan`. Check which project has the domain and what would change. Someone can have removed the domain or assigned it to another project in the meantime.
 
 The command fails with `preview_changed` if the project changed after the command showed the changes. For example, a deployment enabled `routing.subdomains`. Nothing is assigned. Review the current changes with `--plan`.
 
