@@ -1247,12 +1247,14 @@ export type PlatformRollbackGuardedProtocol = Extract<
   | 'aiSearch'
   | 'vectorize'
   | 'pipelines'
+  | 'customDomainRoutes'
 >;
 
 /**
  * What a runtime without the protocol cannot handle: rows an `inUse` query finds, plan limits a
  * saved catalog sets, or the `resource` that projects have of a feature, which only a runtime with
- * the protocol can delete. Older runtimes require exactly their own plan limit keys.
+ * the protocol can delete. Older runtimes require exactly their own plan limit keys. An `inUse`
+ * query can also return the `last_error` of what the platform tries to finish.
  *
  * `always` checks the database whenever the runtime lacks the protocol. Otherwise it's only checked
  * when the installation record or the installed runtime has the protocol.
@@ -1306,10 +1308,17 @@ const PLATFORM_ROLLBACK_GUARDS: Readonly<
       WHERE key='plans:catalog' AND (plan->'limits') ?| ARRAY['workflowsPerProject','workflowSchedulesPerProject','workflowMaxConcurrentInstances'])
     AS in_use`,
     refusal:
-      'platform: This installation has Workflow resources or saved Workflow plan limits. Choose a rollback runtime that supports managed Workflows.',
+      'This installation has Workflow resources or saved Workflow plan limits. Choose a rollback runtime that supports managed Workflows.',
   },
   projectLimits: { planLimits: planLimitsIntroducedBy(['projectLimits']) },
   sandboxSnapshotLimits: { planLimits: planLimitsIntroducedBy(['sandboxSnapshotLimits']) },
+  // Older runtimes never run these jobs, and `uninstall --purge-resources` waits for them.
+  customDomainRoutes: {
+    inUse: `SELECT count(*) > 0 AS in_use, max(last_error) AS last_error
+    FROM project_cleanup_jobs WHERE kind='custom-domain-route'`,
+    refusal:
+      'The platform still has to check the Workers routes of removed custom domains, and the chosen runtime cannot do that. The platform does it within 75 minutes after a domain is removed. Try again then, with `--plan` to only check. If the platform is disabled or does not work, see https://void.cloud/guide/platform/installation/uninstall#custom-domain-route-jobs.',
+  },
   // Older runtimes read a catalog with a Sandbox size limit, but don't apply it. An older CLI can
   // drop the marker when it saves the installation record.
   sandboxSizeLimit: {
@@ -1318,7 +1327,7 @@ const PLATFORM_ROLLBACK_GUARDS: Readonly<
       WHERE key='plans:catalog' AND coalesce(plan->>'sandboxMaxInstanceType', 'standard-4') <> 'standard-4')
     AS in_use`,
     refusal:
-      'platform: A plan on this installation limits the Sandbox size, and the rollback runtime would ignore the limit. Choose a rollback runtime that supports it, or first set `sandboxMaxInstanceType` back to `standard-4` on every plan with `void platform config plans set <plan-id> --file <file>`.',
+      'A plan on this installation limits the Sandbox size, and the rollback runtime would ignore the limit. Choose a rollback runtime that supports it, or first set `sandboxMaxInstanceType` back to `standard-4` on every plan with `void platform config plans set <plan-id> --file <file>`.',
   },
 };
 
@@ -1355,12 +1364,13 @@ export function assertPlatformRollbackSafe(
 
 /**
  * Refuses a rollback to a runtime without `protocols` while the platform database still
- * needs them. Plan limits are checked together, so one error names every blocking limit.
+ * needs them. One error has every reason, because some take an hour to go away.
  */
 export async function assertRollbackSafe(
   client: QueryConnection,
   protocols: ReadonlyArray<PlatformRollbackGuardedProtocol>,
 ): Promise<void> {
+  const reasons: Array<string> = [];
   const planLimits: Array<keyof PlanLimits> = [];
   for (const protocol of protocols) {
     const guard = PLATFORM_ROLLBACK_GUARDS[protocol];
@@ -1369,16 +1379,30 @@ export async function assertRollbackSafe(
       continue;
     }
     if ('resource' in guard) {
-      await assertProjectResourcesGone(client, guard);
+      reasons.push(...(await findProjectResources(client, guard)));
       continue;
     }
-    const result = await client.query<{ in_use: boolean }>(guard.inUse);
-    if (result.rows[0]?.in_use !== false) {
-      throw new Error(guard.refusal);
+    const result = await client.query<{ in_use: boolean; last_error?: string | null }>(guard.inUse);
+    const [row] = result.rows;
+    if (row?.in_use !== false) {
+      reasons.push(
+        row?.last_error ? `${guard.refusal} Last error: ${row.last_error}` : guard.refusal,
+      );
     }
   }
   if (planLimits.length > 0) {
-    await assertPlanLimitsRollbackSafe(client, planLimits);
+    reasons.push(...(await findSavedPlanLimits(client, planLimits)));
+  }
+  if (reasons.length === 1) {
+    throw new Error(`platform: ${reasons[0]}`);
+  }
+  if (reasons.length > 1) {
+    throw new Error(
+      [
+        `platform: ${reasons.length} things prevent this rollback:`,
+        ...reasons.map((reason, index) => `${index + 1}. ${reason}`),
+      ].join('\n\n'),
+    );
   }
 }
 
@@ -1396,30 +1420,30 @@ export function listedProjects(slugs: ReadonlyArray<string>): Array<string> {
  * Turning a feature off keeps what projects have of it. A runtime without the feature can't delete
  * that with a project, or finish a deletion that already started, so it would stay in the account.
  */
-async function assertProjectResourcesGone(
+async function findProjectResources(
   client: QueryConnection,
   { feature, resource, title, jobs = [] }: Extract<PlatformRollbackGuard, { resource: string }>,
-): Promise<void> {
+): Promise<Array<string>> {
   const projects = await client.query<{ slug: string }>(
     `SELECT slug FROM projects WHERE id IN (SELECT project_id FROM resources WHERE type = $1)
      ORDER BY slug`,
     [resource],
   );
   if (projects.rows.length > 0) {
-    throw new Error(
+    return [
       [
-        `platform: The chosen runtime can't delete ${title}, and these projects have some:`,
+        `The chosen runtime can't delete ${title}, and these projects have some:`,
         ...listedProjects(projects.rows.map(({ slug }) => slug)),
         `They would stay in the Cloudflare account. Choose a runtime that supports ${PLATFORM_FEATURES[feature].title}, or delete each of these projects first with \`void project delete <name>\`, then try again.`,
       ].join('\n'),
-    );
+    ];
   }
   // An upgrade can start from a platform that is older than the table.
   const table = await client.query<{ present: boolean }>(
     `SELECT to_regclass('public.project_cleanup_jobs') IS NOT NULL AS "present"`,
   );
   if (table.rows[0]?.present !== true) {
-    return;
+    return [];
   }
   const pending = await client.query<{ jobs: number; last_error: string | null }>(
     `SELECT count(*)::int AS jobs, max(last_error) AS last_error FROM project_cleanup_jobs
@@ -1427,11 +1451,11 @@ async function assertProjectResourcesGone(
     [resource, [...jobs]],
   );
   const [{ jobs: count, last_error: lastError }] = pending.rows;
-  if (count > 0) {
-    throw new Error(
-      `platform: The platform is still deleting ${title} that projects no longer use, and the chosen runtime can't finish that. The platform usually does it within minutes. Try again then, with \`--plan\` to only check.${lastError ? ` Last error: ${lastError}` : ''}`,
-    );
-  }
+  return count > 0
+    ? [
+        `The platform is still deleting ${title} that projects no longer use, and the chosen runtime can't finish that. The platform usually does it within minutes. Try again then, with \`--plan\` to only check. If the platform is disabled, run \`void platform enable\` first.${lastError ? ` Last error: ${lastError}` : ''}`,
+      ]
+    : [];
 }
 
 /**
@@ -1439,10 +1463,10 @@ async function assertProjectResourcesGone(
  * The catalog omits a limit at its plan's default, so only limits an operator changed
  * block the rollback, and the error names each one with the default that clears it.
  */
-async function assertPlanLimitsRollbackSafe(
+async function findSavedPlanLimits(
   client: QueryConnection,
   blocking: ReadonlyArray<keyof PlanLimits>,
-): Promise<void> {
+): Promise<Array<string>> {
   const result = await client.query<{
     id: string;
     builtin: boolean;
@@ -1456,7 +1480,7 @@ async function assertPlanLimitsRollbackSafe(
     [blocking],
   );
   if (result.rows.length === 0) {
-    return;
+    return [];
   }
   const plans = result.rows.map((plan) => {
     const defaults = missingPlanLimitDefaults({
@@ -1470,7 +1494,7 @@ async function assertPlanLimitsRollbackSafe(
     );
     return `${plan.id} (${limits.join('; ')})`;
   });
-  throw new Error(
-    `platform: The rollback runtime cannot read the project, resource or Sandbox snapshot limits saved on these plans: ${plans.join(', ')}. Choose a rollback runtime that supports them, or first set each limit back to its default with \`void platform config plans set <plan-id> --file <file>\`, or reset a built-in plan with \`void platform config plans reset <plan-id>\`.`,
-  );
+  return [
+    `The rollback runtime cannot read the project, resource or Sandbox snapshot limits saved on these plans: ${plans.join(', ')}. Choose a rollback runtime that supports them, or first set each limit back to its default with \`void platform config plans set <plan-id> --file <file>\`, or reset a built-in plan with \`void platform config plans reset <plan-id>\`.`,
+  ];
 }

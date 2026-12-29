@@ -232,9 +232,9 @@ export function reopenDeploymentAdmission(
 
 /**
  * For a runtime that can't finish or clean up what a deployment does: closes admission, waits for the
- * running deployments, and then runs `check`. Its answer holds while admission is closed, because
- * only a deployment creates what it looks for. When a step fails, or on Ctrl+C, admission opens
- * again.
+ * running deployments, and then runs `check`. While admission is closed, projects get nothing new
+ * that it looks for. A custom domain can still be deleted, and the guide says what that leaves.
+ * When a step fails, or on Ctrl+C, admission opens again.
  */
 export async function drainDeployments(
   input: InstallationAuthenticationInput &

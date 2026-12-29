@@ -696,6 +696,11 @@ export async function assertPlatformProjectsGone(
             `  ${cleanup.kind}: ${cleanup.jobs === 1 ? '1 job' : `${cleanup.jobs} jobs`}${cleanup.lastError ? ` (last error: ${cleanup.lastError})` : ''}`,
         ),
         'The running platform finishes these on its own, usually within minutes; emptying a large storage bucket or Artifacts namespace can take an hour or more, and a bucket with an unfinished multipart upload waits about a week for Cloudflare to discard it. --purge-resources deletes the platform, which would leave those resources behind.',
+        ...(pending.some(({ kind }) => kind === 'custom-domain-route')
+          ? [
+              'A custom-domain-route job runs within 75 minutes after a domain is removed. It never runs after a rollback to a version that does not create these routes: upgrade the platform, or see https://void.cloud/guide/platform/installation/uninstall#custom-domain-route-jobs.',
+            ]
+          : []),
         'Retry once they finish. To uninstall without waiting, delete those Cloudflare resources yourself, remove their rows from the "project_cleanup_jobs" table, then retry.',
       ].join('\n'),
     );

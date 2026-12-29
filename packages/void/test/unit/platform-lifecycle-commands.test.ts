@@ -221,7 +221,8 @@ it('installs, upgrades, repairs, rolls back and uninstalls a platform with custo
   await postgres.database.exec('DELETE FROM project_cleanup_jobs');
   await run(...rollback, '--plan');
 
-  // A deployment that started before the rollback, and creates its index while the rollback waits.
+  // While the rollback waits, a deployment that started before it creates its index, and someone
+  // removes a custom domain.
   await postgres.database.exec(
     "INSERT INTO projects (id, user_id, slug) VALUES ('project', 'user', 'search')",
   );
@@ -233,9 +234,15 @@ it('installs, upgrades, repairs, rolls back and uninstalls a platform with custo
     );
     recordWhileWaiting = rows[0].lifecycle_manifest;
     await createIndex();
+    await postgres.database!.exec(`
+      INSERT INTO project_cleanup_jobs (target, project_id, kind, payload)
+        VALUES ('route', 'project', 'custom-domain-route', '{"hostname":"old.example.test"}');
+    `);
     return 1;
   });
-  await expect(run(...rollback)).rejects.toThrow(cannotDelete);
+  await expect(run(...rollback)).rejects.toThrow(
+    /^platform: 2 things prevent this rollback:\n\n1\. The chosen runtime can't delete Vectorize indexes[^]*\n\n2\. The platform still has to check the Workers routes of removed custom domains/,
+  );
   expect(runningDeployments).toHaveBeenCalledTimes(2);
   expect(cloudflare.variable(api, 'PLATFORM_VERSION')).toBe(deployed);
   expect(await recordedStatus()).toBe('installed');
@@ -249,7 +256,9 @@ it('installs, upgrades, repairs, rolls back and uninstalls a platform with custo
   expect(await recordedStatus()).toBe('provisioning');
   await expect(run(...rollback)).rejects.toThrow(cannotDelete);
   expect(await recordedStatus()).toBe('installed');
-  await postgres.database.exec('DELETE FROM resources; DELETE FROM projects;');
+  await postgres.database.exec(
+    'DELETE FROM project_cleanup_jobs; DELETE FROM resources; DELETE FROM projects;',
+  );
 
   // Ctrl+C while it waits.
   runningDeployments.mockImplementationOnce(async () => {

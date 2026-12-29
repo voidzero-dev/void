@@ -116,7 +116,7 @@ Void prints the DNS records to publish: a `CNAME` to `cname.example.app` and som
 
 When Cloudflare has verified a custom domain, Void creates a Workers route for it in your zone, such as `shop.example.com/*`. The route sends the domain's requests to the platform's router. If the domain's DNS record is DNS only, Cloudflare uses this route. If the record is proxied, Cloudflare uses the route for `*.example.app/*` that your platform already has.
 
-Void deletes the route when you delete the domain or its project. If that fails, Void tries again within an hour.
+Void deletes the route when you delete the domain or its project. If that fails, Void tries again within 75 minutes.
 
 If someone deletes the route of an active domain in Cloudflare, Void creates it again if it can. It looks for missing routes every hour, and when someone runs `void domain status` for the domain. The hourly check makes at most 300 requests to Cloudflare and stops when Cloudflare limits them. The next check continues with the other domains. The domain stays `active` in the meantime, but only works if its DNS record is proxied. If Void can't create the route, for example because the zone has 1,000 routes, `void domain status` shows the reason after `Workers route:`.
 
