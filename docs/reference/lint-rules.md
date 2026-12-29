@@ -86,7 +86,7 @@ An open editor notices a new global type after about a second. In a large reposi
 
 ## `void/no-shared-request-state` {#no-shared-request-state}
 
-Reports a module variable that holds the signed-in user or session, if a function can read the user of another request from it. One Worker instance handles many requests at the same time. All of them share its module variables, and another request can run during each `await`.
+Reports a module variable that holds the signed-in user or session, if one request can read the user of another from it. One Worker instance handles many requests at the same time. All of them share its module variables, and another request can run during each `await`.
 
 ```ts
 // Wrong: another request can replace the user during the await.
