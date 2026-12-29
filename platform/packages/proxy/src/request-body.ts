@@ -24,6 +24,7 @@ export function requestBodyMaxBytes(path: string): number {
     case '/ai/run':
     case '/ai/provider':
     case '/ai/toMarkdown':
+    case '/ai/toMarkdown-files':
     case '/kv/put':
     case '/r2/put':
     case '/r2/put-conditional':
@@ -31,6 +32,11 @@ export function requestBodyMaxBytes(path: string): number {
     default:
       return DEFAULT_JSON_BODY_MAX_BYTES;
   }
+}
+
+/** The size of the files that fit into a request as base64, for a route that takes only files. */
+export function requestFilesMaxBytes(path: string): number | undefined {
+  return path === '/ai/toMarkdown-files' ? (requestBodyMaxBytes(path) / 4) * 3 : undefined;
 }
 
 /** Bound public request bodies before JSON parsing or authentication. */

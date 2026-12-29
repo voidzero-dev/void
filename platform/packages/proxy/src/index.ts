@@ -22,7 +22,12 @@ import { checkUsageBlock } from './metered.ts';
 import { isPlatformDisabled } from './platform-lifecycle.ts';
 import { verifyTenantProxyToken } from './proxy-token.ts';
 import { r2, r2DownloadBlocks } from './r2.ts';
-import { readRequestJson, requestBodyMaxBytes, RequestBodyError } from './request-body.ts';
+import {
+  readRequestJson,
+  requestBodyMaxBytes,
+  RequestBodyError,
+  requestFilesMaxBytes,
+} from './request-body.ts';
 import { revalidate } from './revalidate.ts';
 import type { ProxyBody, ProxyEnv } from './types.ts';
 
@@ -197,7 +202,8 @@ app.post('/*', async (context, next) => {
     body = await readRequestJson(context.req.raw, maxBytes);
   } catch (error) {
     if (path !== '/email' && !path.startsWith('/email/') && error instanceof RequestBodyError) {
-      return context.json({ error: error.message }, error.status);
+      const maxFileBytes = error.status === 413 ? requestFilesMaxBytes(path) : undefined;
+      return context.json({ error: error.message, maxFileBytes }, error.status);
     }
     return context.json({ error: 'invalid JSON body' }, 400);
   }

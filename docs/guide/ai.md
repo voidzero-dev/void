@@ -92,11 +92,23 @@ const textModels = await ai.models({ task: 'Text Generation' });
 
 ## Markdown Conversion
 
-Use `ai.toMarkdown()` to convert documents to markdown:
+Use `ai.toMarkdown()` to convert documents to Markdown. Pass each document as a `Blob` or `File` with its type:
 
 ```ts
-const result = await ai.toMarkdown([{ name: 'document.pdf', blob: pdfBytes }]);
+import { defineHandler } from 'void';
+import { ai } from 'void/ai';
+
+export const POST = defineHandler(async (c) => {
+  const pdfBytes = await c.req.arrayBuffer();
+  const blob = new Blob([pdfBytes], { type: 'application/pdf' });
+
+  return ai.toMarkdown([{ name: 'document.pdf', blob }]);
+});
 ```
+
+Bytes that aren't in a `Blob`, such as an `ArrayBuffer` or `Uint8Array`, throw a `TypeError`. Cloudflare lists the [supported formats](https://developers.cloudflare.com/workers-ai/features/markdown-conversion/).
+
+On a team platform, the files in one call can be about 6 MiB together. Converting files there needs an upgraded platform. On an older one, `ai.toMarkdown()` throws an error that asks for `void platform upgrade`.
 
 ## Calling the Binding Directly
 
@@ -112,6 +124,8 @@ export default defineConfig({
 ```
 
 Then `c.env.AI.run()` works on a direct deployment and on a team platform. On a team platform, the binding goes through the platform, like `void/ai`: `run()`, `models()` and `toMarkdown()` work and share the same allowance and gateway, while `gateway()` and `autorag()` throw. [`websearch()`](#web-search) needs its own switch. Over the allowance, a call rejects with the error `AI usage limit exceeded`. The platform must enable AI, or `void deploy` stops before building.
+
+On a team platform, `toMarkdown()` on the binding takes a `Blob` but not a `File`. Convert a `File` first with `new Blob([file], { type: file.type })`.
 
 ## Usage Limits
 

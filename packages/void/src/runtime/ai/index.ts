@@ -114,6 +114,15 @@ function fileNameFromBlob(value: Blob): string | undefined {
   return typeof name === 'string' && name.length > 0 ? name : undefined;
 }
 
+async function serializeFile(file: Blob, name: string | undefined): Promise<SerializedFileInput> {
+  return {
+    [VOID_FILE_MARKER]: true,
+    data: arrayBufferToBase64(await file.arrayBuffer()),
+    name,
+    type: file.type || undefined,
+  };
+}
+
 async function serializeFormData(form: FormData): Promise<SerializedProviderBody> {
   const entries: Array<{ name: string; value: string | SerializedFileInput }> = [];
   for (const [name, value] of form.entries()) {
@@ -121,17 +130,20 @@ async function serializeFormData(form: FormData): Promise<SerializedProviderBody
       entries.push({ name, value });
       continue;
     }
-    entries.push({
-      name,
-      value: {
-        [VOID_FILE_MARKER]: true,
-        data: arrayBufferToBase64(await value.arrayBuffer()),
-        name: fileNameFromBlob(value) ?? name,
-        type: value.type || undefined,
-      },
-    });
+    entries.push({ name, value: await serializeFile(value, fileNameFromBlob(value) ?? name) });
   }
   return { type: 'form', entries };
+}
+
+/** A document for `toMarkdown()`. Cloudflare's binding also reads only `blob`'s bytes and type. */
+async function serializeDocument(document: unknown): Promise<SerializedFileInput> {
+  const { name, blob } = (document ?? {}) as { name?: string; blob?: Blob };
+  if (typeof blob?.arrayBuffer !== 'function') {
+    throw new TypeError(
+      `ai: ai.toMarkdown() needs a Blob for '${name}'. For bytes, pass new Blob([bytes], { type: 'application/pdf' }) with the file's own type.`,
+    );
+  }
+  return serializeFile(blob, name);
 }
 
 async function serializeProviderBody(body: unknown): Promise<SerializedProviderBody> {
@@ -368,6 +380,29 @@ async function providerRequestBody(
   };
 }
 
+/** Why the proxy didn't convert the files, from a response that isn't OK. */
+async function toMarkdownError(response: Response): Promise<Error> {
+  const text = await response.text();
+  // Only a proxy that has this route names its limit.
+  const maxFileBytes = /"maxFileBytes":(\d+)/.exec(text)?.[1];
+  if (response.status === 413 && maxFileBytes) {
+    return new Error(
+      `ai: The files for ai.toMarkdown() are too large. This Void platform takes about ${Number(maxFileBytes) / 1024 / 1024} MiB of files in one call.`,
+    );
+  }
+  // An older proxy has no route for files. It also reads at most 1 MiB for a route it doesn't know.
+  if (text === '404 Not Found' || text === '{"error":"request body too large"}') {
+    return new Error(
+      'ai: This Void platform cannot convert files with ai.toMarkdown() yet. Ask its administrator to upgrade with `void platform upgrade`.',
+    );
+  }
+  return proxyError(response.status, text);
+}
+
+function proxyError(status: number, text: string): Error {
+  return new Error(`ai: Proxy request failed with ${status}: '${text}'.`);
+}
+
 type ProxySend = (
   action: string,
   payload: Record<string, unknown>,
@@ -394,8 +429,7 @@ function makeProxyBackend(send: ProxySend, runtimeEnv: RuntimeEnv): AiBackend {
       throw limit;
     }
     if (options.throwOnError !== false && !res.ok) {
-      const text = await res.text();
-      throw new Error(`ai: Proxy request failed with ${res.status}: '${text}'.`);
+      throw proxyError(res.status, await res.text());
     }
     return res;
   }
@@ -423,7 +457,21 @@ function makeProxyBackend(send: ProxySend, runtimeEnv: RuntimeEnv): AiBackend {
       return res.json();
     },
     async toMarkdown(items, options) {
-      const res = await proxyFetch('toMarkdown', { inputs: items, options });
+      if (!items || (Array.isArray(items) && items.length === 0)) {
+        return (await proxyFetch('toMarkdown', { inputs: items, options })).json();
+      }
+      const inputs = Array.isArray(items)
+        ? await Promise.all(items.map(serializeDocument))
+        : await serializeDocument(items);
+      // A separate route, so an older proxy can't pass the encoded files on as they are.
+      const res = await proxyFetch(
+        'toMarkdown-files',
+        { inputs, options },
+        { throwOnError: false },
+      );
+      if (!res.ok) {
+        throw await toMarkdownError(res);
+      }
       return res.json();
     },
   };

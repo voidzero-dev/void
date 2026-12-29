@@ -1618,8 +1618,8 @@ describe('proxy worker', () => {
 
   describe('AI platform capability', () => {
     it.each(
-      ['/ai/run', '/ai/models', '/ai/toMarkdown', '/ai/provider'].flatMap((path) =>
-        ['project token', 'user token'].map((credential) => ({ path, credential })),
+      ['/ai/run', '/ai/models', '/ai/toMarkdown', '/ai/toMarkdown-files', '/ai/provider'].flatMap(
+        (path) => ['project token', 'user token'].map((credential) => ({ path, credential })),
       ),
     )('denies $path with a valid $credential when AI is disabled', async ({ path, credential }) => {
       const env = { ...createEnv(), PLATFORM_CAPABILITIES: '{"ai":false}' };
@@ -1707,13 +1707,18 @@ describe('proxy worker', () => {
   describe('operator-controlled AI logging', () => {
     const PROJECT = 'proj_000000000042';
     const POLICY_KEY = `ai-logging:${PROJECT}`;
-    const AI_LOGGING_PATHS = ['/ai/run', '/ai/toMarkdown', '/ai/provider'] as const;
+    const AI_LOGGING_PATHS = [
+      '/ai/run',
+      '/ai/toMarkdown',
+      '/ai/toMarkdown-files',
+      '/ai/provider',
+    ] as const;
 
     function aiBody(path: string, extra: Record<string, unknown> = {}) {
       const base: Record<string, unknown> =
         path === '/ai/provider'
           ? { provider: 'openai', providerKey: 'test-key', path: 'chat/completions', body: {} }
-          : { model: 'm', inputs: {} };
+          : { model: 'm', inputs: path === '/ai/toMarkdown-files' ? [] : {} };
       return { projectId: PROJECT, aiToken: aiTokens[PROJECT], ...base, ...extra };
     }
 
