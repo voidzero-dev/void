@@ -101,16 +101,22 @@ export type ClientBuildFiles = Readonly<{
   buildFolder: string | undefined;
 }>;
 
-/** One path on each line. Beside the client directory, so no deploy uploads it. */
+/**
+ * One path on each line. The build's folder is the one that ends with a slash. The file is beside the
+ * client directory, so no deploy uploads it.
+ */
 const clientBuildFilesPath = (clientDir: string) =>
   `${clientDir.replace(/\/+$/, '')}.fingerprinted.txt`;
 
-/** Records which files of the build are fingerprinted, also when none is. */
-export function recordClientBuildFiles(clientDir: string, fingerprinted: Array<string>): void {
+/** Records what a deploy has to know about the build's files, also when none is fingerprinted. */
+export function recordClientBuildFiles(
+  clientDir: string,
+  { fingerprinted = new Set(), buildFolder }: ClientBuildFiles,
+): void {
   const path = clientBuildFilesPath(clientDir);
   // An app without public files has no client directory.
   mkdirSync(dirname(path), { recursive: true });
-  writeFileAtomic(path, fingerprinted.join('\n'));
+  writeFileAtomic(path, [...(buildFolder ? [buildFolder] : []), ...fingerprinted].join('\n'));
 }
 
 /**
@@ -119,14 +125,18 @@ export function recordClientBuildFiles(clientDir: string, fingerprinted: Array<s
  */
 export function readClientBuildFiles(clientDir: string): ClientBuildFiles {
   const path = clientBuildFilesPath(clientDir);
-  const recorded = existsSync(path)
-    ? new Set(readFileSync(path, 'utf8').split('\n').filter(Boolean))
-    : undefined;
-  const marked = recorded ?? readMarkedFiles(clientDir);
-  if (!recorded && marked.size === 0) {
+  if (existsSync(path)) {
+    const recorded = readFileSync(path, 'utf8').split('\n').filter(Boolean);
+    return {
+      fingerprinted: new Set(recorded.filter((name) => !name.endsWith('/'))),
+      buildFolder: recorded.find((name) => name.endsWith('/')),
+    };
+  }
+  const marked = readMarkedFiles(clientDir);
+  if (marked.size === 0) {
     return { fingerprinted: undefined, buildFolder: '/assets/' };
   }
-  const files = [...marked].map((file) => ({ path: file, fingerprinted: true }));
+  const files = [...marked].map((file) => ({ path: file, fingerprinted: true, built: true }));
   return { fingerprinted: marked, buildFolder: findBuildFolder(files) };
 }
 

@@ -77,6 +77,8 @@ export type FileRoutingCase = {
   /** Only in a build. In dev the browser always asks again. */
   cache?: string | null;
   rule?: string | null;
+  /** What middleware put into `X-Ran`. */
+  ran?: string | null;
   /** The other origin that may read it. */
   sharedWith?: string;
   /** Whether the answer names its version. */
@@ -521,6 +523,17 @@ const missing = (body: string, status: number): Array<FileRoutingCase> => [
   { path: '/u/john.doe', status, body },
   { path: '/old-script.js', status, body, cache: 'no-store' },
 ];
+/** A rewrite decides which path is missing, and the visitor's request says what it needs. */
+const missingRewrites = { '/api/view': '/store', '/order': '/api/pay' };
+const opened = { headers: { Accept: 'text/html,*/*;q=0.8' } };
+const rewrittenMissing = (body: string, status: number): Array<FileRoutingCase> => [
+  { path: '/api/view', status, body, cache: 'no-store' },
+  { path: '/api/view', init: { method: 'HEAD' }, status },
+  { path: '/api/view', init: asked('document'), status, body },
+  { path: '/api/view', init: asked('script'), status: 404, lacks: '<' },
+  { path: '/order', status: 404, lacks: '<', cache: 'no-store' },
+  { path: '/order', init: asked('empty'), status: 404, lacks: '<' },
+];
 /** A route that answers 404 itself keeps that answer: a response, or a value after `c.status(404)`. */
 const ownNotFound = [
   { route: '/item', body: 'no item' },
@@ -658,9 +671,12 @@ export const singlePage: FileRoutingTable = {
         '/old-script.js': ['Cache-Control: public, max-age=31536000, immutable'],
         '/assets/old.js': ['Cache-Control: public, max-age=31536000, immutable'],
       },
+      rewrites: missingRewrites,
     },
   },
   cases: [
+    ...rewrittenMissing('shell', 200),
+    { path: '/order', init: opened, status: 200, body: 'shell' },
     { path: '/', init: asked('document'), status: 200, body: 'shell', cache: REVALIDATE },
     { path: '/robots.txt', status: 200, body: 'file robots' },
     { path: '/api/hello', status: 200, body: 'route hello' },
@@ -680,6 +696,8 @@ const shellFiles = {
   'vite.config.ts': api['vite.config.ts'],
 };
 const shellCases: Array<FileRoutingCase> = [
+  ...rewrittenMissing('shell', 200),
+  { path: '/order', init: opened, status: 200, body: 'shell' },
   ...missing('shell', 200),
   ...refused,
   { path: '/api/nope', status: 404, lacks: '<' },
@@ -697,7 +715,7 @@ export const staticSinglePage: FileRoutingTable = {
     files: shellFiles,
     nodeClient: { 'index.html': '<title>shell</title>' },
     output: 'static',
-    routing: {},
+    routing: { rewrites: missingRewrites },
   },
   cases: shellCases,
 };
@@ -706,7 +724,7 @@ export const apiSinglePage: FileRoutingTable = {
   app: {
     files: { ...shellFiles, 'routes/api/hello.ts': api['routes/api/hello.ts'] },
     nodeClient: { 'index.html': '<title>shell</title>' },
-    routing: {},
+    routing: { rewrites: missingRewrites },
   },
   cases: [{ path: '/api/hello', status: 200, body: 'route hello' }, ...shellCases],
 };
@@ -719,9 +737,14 @@ export const withPages: FileRoutingTable = {
     },
     routing: {
       headers: { '/*.js': ['Cache-Control: public, max-age=31536000, immutable'] },
+      rewrites: missingRewrites,
     },
   },
   cases: [
+    ...rewrittenMissing('page missing', 404),
+    // The app's not-found page is never for the API, whoever opens it.
+    { path: '/order', init: opened, status: 404, lacks: '<' },
+    { path: '/api/pay', init: opened, status: 404, lacks: '<' },
     { path: '/assets/report', status: 200, body: 'page report' },
     { path: '/assets/report/', status: 301, location: '/assets/report' },
     ...missing('page missing', 404),
@@ -736,10 +759,13 @@ export const notFoundPage: FileRoutingTable = {
       'public/docs/404.html': 'closest docs',
     },
     nodeClient: { '404.html': 'closest root', 'docs/404.html': 'closest docs' },
-    routing: { notFound: '404-page' },
+    routing: { notFound: '404-page', rewrites: { ...missingRewrites, '/help/*': '/docs/:splat' } },
   },
   cases: [
+    ...rewrittenMissing('closest root', 404),
+    { path: '/order', init: opened, status: 404, body: 'closest root' },
     { path: '/docs/a/b', status: 404, body: 'closest docs' },
+    { path: '/help/a/b', status: 404, body: 'closest docs' },
     ...missing('closest root', 404),
     ...ownNotFound,
     ...refused,
@@ -1144,6 +1170,104 @@ export async function checkStableNames(
   expect(answers).toEqual(wanted);
 }
 
+/** Where a build puts its scripts, with and without a hash in their names. */
+const viteConfig = (build: string): string => `import { voidReact } from '@void/react/plugin';
+import { defineConfig } from 'vite-plus';
+import { voidPlugin } from 'void';
+export default defineConfig({ environments: { client: { ${build} } }, plugins: [voidPlugin(), voidReact()] });
+`;
+const PLAIN_NAMES = `rollupOptions: { output: { entryFileNames: '%/[name].js', chunkFileNames: '%/[name].js', assetFileNames: '%/[name][extname]' } }`;
+export type BuildFolderApp = Readonly<{
+  app: FileRoutingApp;
+  /** Undefined when the scripts are at the root. */
+  folder: string | undefined;
+  hashed: boolean;
+  /** Whether a route in the folder checks who asks. */
+  guarded: boolean;
+}>;
+export const buildFolders: ReadonlyArray<readonly [string, BuildFolderApp]> = [
+  { folder: 'assets', hashed: true, guarded: false },
+  { folder: 'assets', hashed: true, guarded: true },
+  { folder: 'scripts', hashed: true, guarded: false },
+  { folder: 'scripts', hashed: true, guarded: true },
+  { folder: 'assets', hashed: false, guarded: false },
+  { folder: 'scripts', hashed: false, guarded: false },
+  { folder: 'scripts', hashed: false, guarded: true },
+].map(({ folder, hashed, guarded }) => [
+  `/${folder}/ ${hashed ? 'with' : 'without'} hashes${guarded ? ', behind a route' : ''}`,
+  {
+    folder,
+    hashed,
+    guarded,
+    app: {
+      files: {
+        'src/guard.ts': checks['src/guard.ts'],
+        'pages/index.tsx': page('home'),
+        // Its middleware is about its own URLs, not about the scripts.
+        'pages/[...slug].tsx': page('any'),
+        'pages/[...slug].server.ts': checks['pages/[...slug].server.ts'],
+        [`public/${folder}/plain.txt`]: 'file plain',
+        ...(guarded && { [`routes/${folder}/[name].ts`]: checks['routes/direct/[name].ts'] }),
+        'vite.config.ts': viteConfig(
+          hashed
+            ? `build: { assetsDir: '${folder}' }`
+            : `build: { assetsDir: '${folder}', ${PLAIN_NAMES.replaceAll('%', folder)} }`,
+        ),
+      },
+      routing: {},
+    },
+  },
+]);
+
+/** `files` are the client's files, relative to its root. */
+export async function checkBuildFolder(
+  { folder, guarded, hashed }: BuildFolderApp,
+  files: ReadonlyArray<string>,
+  { ask, origin }: FileRoutingServer,
+): Promise<void> {
+  const scripts = files.filter((file) => file.startsWith(`${folder}/`) && file.endsWith('.js'));
+  expect(scripts.length).toBeGreaterThan(0);
+  const answers: Record<string, unknown> = {};
+  const wanted: typeof answers = {};
+  const send = async (path: string, headers: Record<string, string> = {}) => {
+    const response = await ask(path, {
+      headers: { Origin: origin, ...headers },
+      redirect: 'manual',
+    });
+    const body = await response.text();
+    const kind = /^(?:sign in|route|file plain|<!doctype)/i.exec(body)?.[0] ?? 'other';
+    return [
+      response.status,
+      kind,
+      response.headers.get('Cache-Control'),
+      // The page's middleware sets it.
+      response.headers.get('X-Rule'),
+    ];
+  };
+  const year = 'public, max-age=31536000, immutable';
+  for (const [path, body, cache, rule] of [
+    ...scripts.map((file) => [`/${file}`, 'other', hashed ? year : REVALIDATE, null] as const),
+    // The page for every path also covers a public file.
+    [`/${folder}/plain.txt`, 'file plain', REVALIDATE, guarded ? null : 'logged'] as const,
+  ]) {
+    answers[path] = [await send(path), await send(path, signedIn.headers)];
+    const allowed = [200, body, cache, rule];
+    wanted[path] = [guarded ? [401, 'sign in', null, null] : allowed, allowed];
+  }
+  const gone = `/${folder}/gone.js`;
+  answers[gone] = [await send(gone), await send(gone, signedIn.headers)];
+  wanted[gone] = guarded
+    ? [
+        [401, 'sign in', null, null],
+        [200, 'route', null, null],
+      ]
+    : [
+        [404, 'other', 'no-store', null],
+        [404, 'other', 'no-store', null],
+      ];
+  expect(answers).toEqual(wanted);
+}
+
 /** Files whose response middleware reads, and whose headers rules change. */
 export const changed: FileRoutingApp = {
   files: {
@@ -1487,6 +1611,9 @@ export function checkFileRouting(
       }
       if (expected.rule !== undefined) {
         expect(response.headers.get('X-Rule')).toBe(expected.rule);
+      }
+      if (expected.ran !== undefined) {
+        expect(response.headers.get('X-Ran')).toBe(expected.ran);
       }
       if (expected.sharedWith !== undefined) {
         expect(response.headers.get('Access-Control-Allow-Origin')).toBe(expected.sharedWith);

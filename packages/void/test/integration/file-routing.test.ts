@@ -13,6 +13,8 @@ import { prepareDeployArtifact } from '../../src/deploy.ts';
 import { deployToFakePlatform } from '../helpers/deploy-to-fake-platform.ts';
 import {
   apiSinglePage,
+  buildFolders,
+  checkBuildFolder,
   checked,
   checkFileRouting,
   checkStableNames,
@@ -42,7 +44,11 @@ import type { FileRoutingApp, FileRoutingCase } from '../helpers/file-routing.ts
 import { startStaticWorker } from '../helpers/static-worker.ts';
 
 /** Builds an app and starts it both ways: the built one, and the dev server. */
-function serveApp(target: 'cloudflare' | 'node', app: FileRoutingApp) {
+function serveApp(
+  target: 'cloudflare' | 'node',
+  app: FileRoutingApp,
+  modes: ReadonlyArray<'dev' | 'production'> = ['dev', 'production'],
+) {
   let fixture: IsolatedPlayground;
   const children: Array<ReturnType<typeof spawn>> = [];
   const servers = new Map<'dev' | 'production', string>();
@@ -65,7 +71,7 @@ function serveApp(target: 'cloudflare' | 'node', app: FileRoutingApp) {
       }
     }
     // One after the other: both open the same local database when they start.
-    for (const mode of ['dev', 'production'] as const) {
+    for (const mode of modes) {
       const built = target === 'node' && mode === 'production';
       const server = await startServer((port) => {
         const child = spawnTestServer(
@@ -798,6 +804,21 @@ export default defineConfig({ base: '/app/', plugins: [voidPlugin(), voidReact()
     expect([file.status, await file.text()]).toEqual([200, 'file notes']);
     const missing = await fetch(`${base}/app/gone.txt`);
     expect(missing.status).toBe(404);
+  });
+});
+
+describe.each(['cloudflare', 'node'] as const)('the folder of the build on %s', (target) => {
+  describe.each(buildFolders)('%s', (_name, table) => {
+    const app = serveApp(target, table.app, ['production']);
+
+    it('runs the check of a route in the folder, and gives missing files no page', async () => {
+      const origin = app.servers.get('production')!;
+      const files = await readdir(join(app.root, 'dist/client'), { recursive: true });
+      await checkBuildFolder(table, files.map(toSlash), {
+        origin,
+        ask: async (path, init) => fetch(origin + path, init),
+      });
+    });
   });
 });
 
