@@ -77,7 +77,7 @@ A platform administrator does these steps once, in this order. `example.app` sta
 2. **Turn on Cloudflare for SaaS.** In the zone, open **SSL/TLS > Custom Hostnames** and enable it. On plans below Enterprise, Cloudflare asks for payment details.
 3. **Add a proxied DNS record for `cname.example.app`**, for example an `AAAA` record that points to `100::`. Every custom domain points to this hostname. If the installer already added a proxied record for `*.example.app`, you can skip this step at first. If Cloudflare then refuses `cname.example.app` in the last step, add the record and do that step again.
 4. **Update the CLI** of everyone who manages the platform, and of every CI job that does. On a platform installed without `--dedicated-zone`, [older CLIs can't manage it](./maintenance.md#custom-domains) after the next step.
-5. **Turn on custom domains.** The command first checks the token, and fails without changing anything if a permission is missing or Cloudflare for SaaS is off. It then sets `cname.example.app` as the zone's [fallback origin](#fallback-origin) and waits until it's active.
+5. **Turn on custom domains.** The command first checks the token, and fails without changing anything if a permission is missing or Cloudflare for SaaS is off. For SSL and Certificates, it can't tell Read from Edit. If the fallback origin is already set, a token with only Read turns custom domains on, and adding a domain fails later. The command then sets `cname.example.app` as the zone's [fallback origin](#fallback-origin) and waits until it's active.
 
    ```sh
    void platform feature custom-domains on
