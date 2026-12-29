@@ -603,20 +603,24 @@ describe('target workerd with an output directory that its build would overwrite
             },
           ] satisfies [string, Overwrite],
         ]),
-    [
-      'the external directory where workerd keeps its data through a link',
-      {
-        settings: "environments: { client: { build: { outDir: 'state-volume' } } },",
-        environment: 'client',
-        directory: 'state-volume',
-        async prepare(root) {
-          const data = join(root, '.void/workerd/.cloudflare');
-          const volume = join(root, 'state-volume');
-          await rename(data, volume);
-          await symlink(volume, data, 'junction');
+    // A link at any place on the way to the data can lead to another volume: of the data that
+    // workerd reads now, and of the data that an earlier version left.
+    ...['.cloudflare', '.cloudflare/state/workerd/v1', '.wrangler', '.wrangler/state/workerd'].map(
+      (link): [string, Overwrite] => [
+        `the external directory where workerd keeps its data through a link at ${link}`,
+        {
+          settings: "environments: { client: { build: { outDir: 'state-volume' } } },",
+          environment: 'client',
+          directory: 'state-volume',
+          async prepare(root) {
+            const data = join(root, '.void/workerd', link);
+            const volume = join(root, 'state-volume');
+            await rename(data, volume);
+            await symlink(volume, data, 'junction');
+          },
         },
-      },
-    ],
+      ],
+    ),
     // On many volumes a name in another case names the same directory.
     [
       'the data of the app, under a name in another case',
@@ -654,11 +658,16 @@ describe('target workerd with an output directory that its build would overwrite
     async (_title, { settings, environment, directory, setting = 'outDir', prepare }) => {
       const playground = await createIsolatedPlayground(ROOT, 'playground/workerd-app');
       try {
-        // What workerd keeps of an app that ran before, and the build that it ran.
-        const state = '.void/workerd/.cloudflare/state/workerd/v1/kv/data.sqlite';
-        const worker = '.void/workerd/worker/index.js';
-        await write(playground.root, state, 'kept');
-        await write(playground.root, worker, 'kept');
+        // What workerd keeps of an app that ran before, what an earlier version of it kept, and
+        // the build that it ran.
+        const kept = [
+          '.void/workerd/.cloudflare/state/workerd/v1/kv/data.sqlite',
+          '.void/workerd/.wrangler/state/workerd/kv/data.sqlite',
+          '.void/workerd/worker/index.js',
+        ];
+        for (const path of kept) {
+          await write(playground.root, path, 'kept');
+        }
         await prepare?.(playground.root);
         await write(
           playground.root,
@@ -671,8 +680,9 @@ describe('target workerd with an output directory that its build would overwrite
         expect(built.output).toContain(
           `output: The output directory of the "${environment}" environment ("${directory}") overlaps the workerd build or its persistent data directory. Set another directory as build.${setting} or environments.${environment}.build.${setting} in the Vite config.`,
         );
-        expect(await readFile(join(playground.root, state), 'utf8')).toBe('kept');
-        expect(await readFile(join(playground.root, worker), 'utf8')).toBe('kept');
+        for (const path of kept) {
+          expect(await readFile(join(playground.root, path), 'utf8'), path).toBe('kept');
+        }
         // Nothing was built: the build stops while Vite resolves its config, or when the build
         // of an environment that the app builds itself starts.
         expect(await pathExists(join(playground.root, 'dist'))).toBe(false);

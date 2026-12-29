@@ -137,6 +137,22 @@ function overlap(first: string, second: string): boolean {
   return ones.some((one) => others.some((other) => holds(one, other) || holds(other, one)));
 }
 
+/**
+ * The directories in `.void/workerd/` where workerd keeps the data of the app, and those on the
+ * way to them: each can be a link to a volume elsewhere. Earlier versions of workerd, such as
+ * 1.20261210.1, use `.wrangler/`. A later one leaves that data there until somebody moves it, with
+ * a command that moves a link as it is.
+ */
+const WORKERD_DATA_DIRS = [
+  '.cloudflare',
+  '.cloudflare/state',
+  '.cloudflare/state/workerd',
+  '.cloudflare/state/workerd/v1',
+  '.wrangler',
+  '.wrangler/state',
+  '.wrangler/state/workerd',
+];
+
 /** The option of the Vite config that names an output directory, when `build.outDir` does not. */
 const ROLLDOWN_OUTPUT_DIRECTORY = 'rolldownOptions.output.dir';
 
@@ -203,26 +219,28 @@ export function viteOutputDirectories(
  * replaces `worker/` and `assets/` in `.void/workerd/`. An output directory that holds
  * `.void/workerd/` or lies in it would lose the data that workerd keeps there, or the Worker
  * that was just built. That is also so for one that reaches the directory through a link, or
- * under a name in another case (`overlap`).
+ * under a name in another case (`overlap`), and for a volume elsewhere that a link in the
+ * directory leads to (`WORKERD_DATA_DIRS`).
  */
 export function findWorkerdOutputDirectoryProblems(
   root: string,
   directories: ReadonlyArray<WorkerdOutputDirectory>,
 ): Array<string> {
   const output = join(root, WORKERD_OUTPUT_DIR);
-  // The state directory can be a link to a volume outside the artifact.
-  const state = join(output, '.cloudflare');
-  const managed = [WORKERD_WORKER_DIR, WORKERD_ASSETS_DIR].find((name) =>
-    overlap(state, join(output, name)),
-  );
-  if (managed) {
-    return [
-      `output: workerd's .cloudflare data directory overlaps ${WORKERD_OUTPUT_DIR}/${managed}, which every build replaces. Keep the data in a separate directory.`,
-    ];
+  for (const data of WORKERD_DATA_DIRS) {
+    const managed = [WORKERD_WORKER_DIR, WORKERD_ASSETS_DIR].find((name) =>
+      overlap(join(output, data), join(output, name)),
+    );
+    if (managed) {
+      return [
+        `output: workerd's ${data} data directory overlaps ${WORKERD_OUTPUT_DIR}/${managed}, which every build replaces. Keep the data in a separate directory.`,
+      ];
+    }
   }
+  const kept = [output, ...WORKERD_DATA_DIRS.map((data) => join(output, data))];
   return directories.flatMap(({ environment, directory, setting = 'outDir' }) => {
     const path = resolve(root, directory);
-    return overlap(output, path) || overlap(state, path)
+    return kept.some((one) => overlap(one, path))
       ? [
           `output: The output directory of the ${JSON.stringify(environment)} environment (${JSON.stringify(directory === '' ? '.' : directory)}) overlaps the workerd build or its persistent data directory. Set another directory as build.${setting} or environments.${environment}.build.${setting} in the Vite config.`,
         ]
