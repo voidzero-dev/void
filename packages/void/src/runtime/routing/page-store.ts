@@ -1,5 +1,5 @@
-import { STORED_PAGE_PATH, VoidHeader } from '@void/edge';
-import { readHeaderList, usesCspNonce } from '@void/isr/core';
+import { PAGES_BUILD_HEADER, STORED_PAGE_PATH, VoidHeader } from '@void/edge';
+import { readHeaderList, shouldBypassIsr, usesCspNonce } from '@void/isr/core';
 import type { StoredPageStep } from '@void/isr/core';
 import type { Context } from 'hono';
 import { replaceContextMethod } from '../../pages/context-method.ts';
@@ -37,8 +37,12 @@ export type PageStore = (page: PageToAnswer) => Promise<Response>;
 type AskedPage = Pick<PageToAnswer, 'asked' | 'originalUrl'> & { store: PageStore };
 const askedPages = new WeakMap<Request, AskedPage>();
 
-/** `asked` is a copy of the request that no middleware gets, for a store that reads its headers. */
-function setPageStore(request: Request, store: PageStore, asked = request): void {
+/** `asked` is a copy of the request that no middleware gets, with the headers that the store goes by. */
+function setPageStore(
+  request: Request,
+  store: PageStore,
+  asked = request.clone() as Request,
+): void {
   askedPages.set(request, { asked, originalUrl: null, store });
 }
 
@@ -59,6 +63,18 @@ export function keepPageStore(from: Request, to: Request, ruleOriginal?: URL): v
     askedPages.set(to, page);
   }
 }
+
+/** Headers that say which form of a page a request gets: its HTML, or its data for a build of the app. */
+const PAGE_FORM_HEADERS = ['X-VoidPages', 'X-VoidPages-Version', PAGES_BUILD_HEADER];
+
+/**
+ * Whether a request can still use the store after middleware changed its headers. The store goes by the
+ * headers of the visitor, and has the copy for those.
+ */
+const asksForStoredForm = (request: Request, asked: Request): boolean =>
+  !shouldBypassIsr(request) &&
+  !request.headers.has('Range') &&
+  PAGE_FORM_HEADERS.every((name) => request.headers.get(name) === asked.headers.get(name));
 
 const renderedBodies = new WeakMap<Request, FollowedBody>();
 
@@ -84,8 +100,14 @@ export async function answerFromPageStore(
   }
   askedPages.delete(request);
   const { asked, originalUrl, store } = page;
-  const path = new URL(request.url).pathname;
-  const askedPath = new URL(asked.url).pathname;
+  if (!asksForStoredForm(request, asked)) {
+    return render();
+  }
+  const { pathname, search } = new URL(request.url);
+  const { pathname: askedPath, search: askedSearch } = new URL(asked.url);
+  // Middleware can rewrite to another query of the same page. The visitor's own query isn't in here:
+  // the store knows it.
+  const path = search === askedSearch ? pathname : pathname + search;
   // Without a policy, a nonce in the HTML does nothing.
   const hasNonce = requestNonce(c) !== undefined && c.get('csp') !== false;
   // Reading `c.res` instead would create Hono's response early.

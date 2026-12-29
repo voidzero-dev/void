@@ -58,7 +58,7 @@ describe('stored pages on a platform', () => {
 
   it('says at the deploy that middleware runs for stored pages', () => {
     const output = stripVTControlCharacters(deployed.sent.output).replaceAll(/\s+/g, ' ');
-    expect(output).toContain('also run for 17 stored pages, and each one starts the app.');
+    expect(output).toContain('also run for 18 stored pages, and each one starts the app.');
   });
 
   it('warns when the platform is too old to run middleware for stored pages', async () => {
@@ -67,8 +67,8 @@ describe('stored pages on a platform', () => {
       skipBuild: true,
     });
     const text = stripVTControlCharacters(output).replaceAll(/[\s│]+/g, ' ');
-    // The 16 that middleware/ covers, and the three with a check of their own.
-    expect(text).toContain('sends 20 stored pages without running middleware, checks included.');
+    // The 17 that middleware/ covers, and the three with a check of their own.
+    expect(text).toContain('sends 21 stored pages without running middleware, checks included.');
     expect(text).not.toContain('each one starts the app');
   }, 60_000);
 

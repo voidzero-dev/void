@@ -133,13 +133,15 @@ Requests with `Cookie`, `Authorization`, Cloudflare Access's `Cf-Access-Jwt-Asse
 
 Requests for other formats, such as `Accept: text/event-stream` or `Accept: text/markdown`, run your handler on each request.
 
+This also applies to the headers that middleware sets on the request. For example, middleware can set `Accept: text/markdown` for some visitors. They get Markdown from your handler, it isn't stored, and other visitors still get the cached HTML. If middleware removes one of these headers, the request still bypasses the cache.
+
 A response whose Content Security Policy uses a nonce is never stored, because every visitor would get the same nonce. With [`csp`](../pages-routing/content-security-policy.md#cached-and-static-pages) set, pages render on every request, and `void build` lists the pages that set `revalidate`.
 
 ## Cache keys and rewrites
 
 For a dispatch rewrite, the cache key includes both the destination and original pathname. A direct request to `/en/docs/foo` therefore uses a different entry from `/docs/foo` rewritten to that destination.
 
-Query parameters are excluded by default. Add `routing.revalidateQueryAllowlist` when specific parameters should produce separate cached responses. Requests with other query parameters get the cached page. If nothing is cached yet, they render live and are not stored, so add every parameter a page reads to `routing.revalidateQueryAllowlist`. A `c.rewrite()` in middleware doesn't create another variant: the cached page keeps the pathname that the visitor asked for. If middleware sends the next visitor to a different page, such as one in another language, that page renders live.
+Query parameters are excluded by default. Add `routing.revalidateQueryAllowlist` when specific parameters should produce separate cached responses. Requests with other query parameters get the cached page. If nothing is cached yet, they render live and are not stored, so add every parameter a page reads to `routing.revalidateQueryAllowlist`. A `c.rewrite()` in middleware doesn't create another variant: the cached page keeps the pathname that the visitor asked for. If middleware sends the next visitor to a different page, such as one in another language, or to the same page with another query, that page renders live.
 
 Write `routing.revalidate` for the destination, and purge the destination pathname with `revalidate({ paths })`. Purging `/docs/foo` leaves the copy. Purging `/en/docs/foo` clears both direct and rewritten variants.
 

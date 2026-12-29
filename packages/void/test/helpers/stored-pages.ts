@@ -144,6 +144,30 @@ ${Object.entries(responseEdits)
 });
 `;
 
+/** What a page or route gets of its request, after middleware changed it. */
+const saw = `'saw ' + [
+  c.req.header('Accept')?.includes('markdown') && 'markdown',
+  ...['Cookie', 'Authorization', 'Range', 'X-VoidPages'].filter((name) => c.req.header(name)),
+  c.req.query('tab') && 'tab',
+].filter(Boolean).join(', ') + '.'`;
+
+/**
+ * How middleware can change the request before the page gets it, and what the page gets then. The page
+ * for it isn't the one for other visitors.
+ */
+const requestChanges: Array<{ change: string; sees: string; headers?: Record<string, string> }> = [
+  { change: 'Accept=text/markdown', sees: 'markdown' },
+  { change: 'Cookie=session=1', sees: 'Cookie' },
+  { change: 'Authorization=Bearer 1', sees: 'Authorization' },
+  { change: 'Range=bytes=0-3', sees: 'Range' },
+  { change: 'X-VoidPages=true', sees: 'X-VoidPages', headers: { 'X-VoidPages-Version': '2' } },
+  {
+    change: 'X-VoidPages=',
+    sees: '',
+    headers: { 'X-VoidPages': 'true', 'X-VoidPages-Version': '2' },
+  },
+];
+
 /** Pages that are stored, behind every kind of middleware. */
 export const storedPagesApp: FileRoutingApp & { cloudflare: Record<string, unknown> } = {
   files: {
@@ -342,6 +366,30 @@ export default defineMiddleware((c, next) => {
   return next();
 });
 `,
+    'middleware/17.request.ts': `import { defineMiddleware } from 'void';
+export const paths = ['/asked/**', '/route-asked/**', '/to-asked/**', '/to-route-asked/**'];
+export default defineMiddleware((c, next) => {
+  // Middleware can change the headers of a rewritten request. Those of others can be immutable.
+  if (c.req.path.startsWith('/to-')) return c.rewrite('/' + c.req.path.slice(4));
+  const change = c.req.header('X-Change');
+  if (!change) return next();
+  if (change.startsWith('?')) return c.isRewritten() ? next() : c.rewrite(c.req.path + change);
+  const [name, ...value] = change.split('=');
+  if (c.req.header('X-How') === 'copy') c.req.raw = new Request(c.req.raw, { headers: [...c.req.raw.headers] });
+  if (value.join('=')) c.req.raw.headers.set(name, value.join('='));
+  else c.req.raw.headers.delete(name);
+  return next();
+});
+`,
+    ...page('asked/[id]', 60, `(c) => ({ id: crypto.randomUUID() + ' ' + ${saw} })`),
+    'routes/route-asked/[id].ts': `import { defineHandler } from 'void';
+export const GET = defineHandler((c) => {
+  const text = 'render ' + crypto.randomUUID() + ' ' + ${saw};
+  return c.req.header('Accept')?.includes('markdown')
+    ? c.body('# ' + text, 200, { 'Content-Type': 'text/markdown' })
+    : c.html('<main>' + text + '</main>');
+});
+`,
     'routes/route-response/[edit]/[id].ts': `import { defineHandler } from 'void';
 export const GET = defineHandler((c) => c.html('<main>render ' + crypto.randomUUID() + '</main>'));
 `,
@@ -384,6 +432,9 @@ export const GET = defineHandler(signedIn, (c) => c.html('<main>render ' + crypt
       '/folder/*': 60,
       '/route-edits/*': 60,
       '/route-response/*': 60,
+      '/route-asked/*': 60,
+      '/to-asked/*': 60,
+      '/to-route-asked/*': 60,
       '/bytes/*': 60,
       '/helped/*': 60,
       '/nested/*': 60,
@@ -793,6 +844,58 @@ export function checkStoredPages(findServer: () => FileRoutingServer): void {
     expect([part.status, part.store]).toEqual([200, null]);
     const signedIn = await get('/named/b', 'bob', { headers: { Cookie: 'a=b' } });
     expect([signedIn.status, signedIn.store]).toEqual([200, null]);
+  });
+
+  it('sends a stored page only for the query that middleware picks', async () => {
+    const tab = (path: string) => get(path, undefined, { headers: { 'X-Change': '?tab=2' } });
+    const stored = await storedAnswer('/asked/plain-first');
+    expect(stored.body).toContain('saw .');
+    const other = await tab('/asked/plain-first');
+    expect([other.store, other.body]).toEqual([null, expect.stringContaining('saw tab.')]);
+    expect((await get('/asked/plain-first')).render).toBe(stored.render);
+
+    await tab('/asked/tab-first');
+    await expect
+      .poll(async () => (await tab('/asked/tab-first')).store, { timeout: 5000 })
+      .toBe('HIT');
+    const plain = await get('/asked/tab-first');
+    expect([plain.store, plain.body]).toEqual([null, expect.stringContaining('saw .')]);
+  });
+
+  describe.each([
+    ['/to-asked', 'in place'],
+    ['/to-route-asked', 'in place'],
+    ['/asked', 'copy'],
+  ])('a request that middleware changes, at %s, %s', (folder, how) => {
+    it.each(requestChanges)(
+      'gets and stores no page of another request: $change',
+      async ({ change, sees, headers }) => {
+        const path = `${folder}/${encodeURIComponent(`${how} ${change}`)}`;
+        const visit = () =>
+          get(path, undefined, {
+            headers: {
+              ...headers,
+              'X-Change': change,
+              'X-How': how,
+            },
+          });
+        const asHtml = !sees.includes('X-VoidPages');
+        const expectOwn = ({ store, body, headers: sent }: StoredPageAnswer) => {
+          expect(store).toBeNull();
+          expect(body).toContain(`saw ${sees}.`);
+          if (!folder.includes('route')) {
+            expect(sent.get('Content-Type')).toContain(asHtml ? 'text/html' : 'application/json');
+          }
+        };
+        expectOwn(await visit());
+        expectOwn(await visit());
+        const stored = await storedAnswer(path);
+        expect(stored.body).toContain('saw .');
+        expect(stored.headers.get('Content-Type')).toContain('text/html');
+        expectOwn(await visit());
+        expect((await get(path)).render).toBe(stored.render);
+      },
+    );
   });
 
   it('takes no page from a visitor', async () => {
