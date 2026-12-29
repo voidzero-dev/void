@@ -666,7 +666,7 @@ describe('the admin page of a separate project domain', () => {
     const refusal = section.getByRole('alert');
     await refusal.waitFor();
     expect(await refusal.textContent()).toBe(
-      `The project’s domain has changedThe project or its domain ${OWN} changed after you reviewed this change. Nothing changed. Reload the page and review it again.`,
+      `The project’s domain has changedThe project or its domain ${OWN} is different from what you reviewed. Void changed nothing. Reload the page and review it again.`,
     );
     expect(await env.db.select({ id: domains.id }).from(domains)).toEqual([{ id: 'dom_later' }]);
   }, 60_000);
@@ -688,7 +688,7 @@ describe('the admin page of a separate project domain', () => {
     await confirm.click();
 
     await section
-      .getByText('Nothing changed. Reload the page and review it again.', { exact: false })
+      .getByText('Void changed nothing. Reload the page and review it again.', { exact: false })
       .waitFor();
     expect(await env.db.select().from(domains)).toHaveLength(1);
 
@@ -724,7 +724,7 @@ describe('the admin page of a separate project domain', () => {
       const [row] = await env.db.select().from(domains).where(eq(domains.hostname, OWN));
       expect(row).toMatchObject({ project_id: docs.id, zone_setup: { step: 'dns' } });
       expect(zone.records).toEqual([]);
-      await section.getByText('changed after you reviewed this change').waitFor();
+      await section.getByText('is different from what you reviewed').waitFor();
     },
     60_000,
   );
