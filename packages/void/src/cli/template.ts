@@ -257,6 +257,11 @@ export function createPagesStarterTemplate(options: {
   };
 }
 
+/** What loads Void's lint rules in `lint` of a Vite config. */
+export const LINT_RULES_CONFIG = `    jsPlugins: ["void/oxlint-plugin"],
+    rules: { "void/import-cloudflare-types": "error" },
+`;
+
 export function getViteConfig(framework: ScaffoldFramework, lintRules: boolean): string {
   const config = SCAFFOLD_FRAMEWORKS[framework];
   const imports = `import cloudflare from "@cloudflare/oxlint-config/vite-plus";
@@ -280,16 +285,11 @@ import { defineConfig } from "vite-plus";`;
   const overrides = frameworkLintOverrides.length
     ? `    overrides: ${indent(JSON.stringify(frameworkLintOverrides, null, 2), 4).trimStart()},\n`
     : '';
-  const plugin = lintRules
-    ? `    jsPlugins: ["void/oxlint-plugin"],
-    rules: { "void/import-cloudflare-types": "error" },
-`
-    : '';
   const lint = `  lint: {
     options: { typeAware: true, typeCheck: true },
     extends: [cloudflare],
     env: cloudflare.env,
-${plugin}    ignorePatterns: [
+${lintRules ? LINT_RULES_CONFIG : ''}    ignorePatterns: [
       ...cloudflare.ignorePatterns,
       "**/dist/**",
       "**/.void/**",
