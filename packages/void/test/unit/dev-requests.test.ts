@@ -70,6 +70,9 @@ describe('who a request in dev is for', () => {
     ['/src/demo.ts', 'app'],
     ['/src/demo.ts/', 'app'],
     ['/src//hello.ts', 'app'],
+    // One segment for a route such as `/:slug`, and no file for Vite.
+    ['/src%2Fmain.ts', 'app'],
+    ['/src/%6Dain.ts', 'vite'],
     ['/src/h%65llo.ts', 'app'],
     // Its folder is not a way around that.
     ['/public/account/list.ts', 'app'],
