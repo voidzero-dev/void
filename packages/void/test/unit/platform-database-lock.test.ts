@@ -251,6 +251,26 @@ it('refuses a rollback past custom domain routes until every removed domain is c
   ]);
 });
 
+it('refuses a rollback past project domains only while a removed one is left to clean up', async () => {
+  await database.exec(`
+    CREATE TABLE domains (id text);
+    CREATE TABLE project_cleanup_jobs (kind text, payload jsonb, last_error text);
+    INSERT INTO domains VALUES ('dom_1');
+    INSERT INTO project_cleanup_jobs VALUES ('project-domain', '{"assignment":"dom_1"}', NULL);
+  `);
+  const check = () =>
+    assertRollbackSafe(
+      pgQueryConnection(database),
+      removedRollbackProtocols({ sandboxSizeLimit: 1 }, [{ projectDomains: 1 }]),
+    );
+  // A project still has the domain, and an older runtime can go on serving it.
+  await check();
+  await database.exec('DELETE FROM domains');
+  await expect(check()).rejects.toThrow('separate domains that were removed from projects');
+  await database.exec('DELETE FROM project_cleanup_jobs');
+  await check();
+});
+
 it('refuses a rollback past project limits only while the catalog saves one', async () => {
   await database.exec('CREATE TABLE platform_settings (key text, value jsonb)');
   const check = () =>

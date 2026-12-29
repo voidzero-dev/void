@@ -6371,7 +6371,11 @@ describe('platform installer', () => {
     const current = resolvePlatformRuntime(getPlatformRuntimeDirectory());
     const guard = vi.fn().mockRejectedValue(new Error('route cleanups left'));
     const deployWorker = vi.fn();
-    const { customDomainRoutes: _routes, ...withoutRoutes } = current.manifest;
+    const {
+      customDomainRoutes: _routes,
+      projectDomains: _domains,
+      ...withoutRoutes
+    } = current.manifest;
     await expect(
       installPlatform(upgradedPlan, secrets, upgraded.manifest, {
         acquireDatabaseLifecycleLock: async () =>
@@ -6385,7 +6389,7 @@ describe('platform installer', () => {
         runtime: { ...current, manifest: withoutRoutes, manifestSha256: 'f'.repeat(64) },
       }),
     ).rejects.toThrow('route cleanups left');
-    expect(guard).toHaveBeenCalledExactlyOnceWith(['customDomainRoutes']);
+    expect(guard).toHaveBeenCalledExactlyOnceWith(['customDomainRoutes', 'projectDomains']);
     expect(deployWorker).not.toHaveBeenCalled();
   });
 

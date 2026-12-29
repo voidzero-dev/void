@@ -1219,7 +1219,11 @@ describe('installed platform upgrade', () => {
     const rollback = (plan: boolean, unreachable?: Error) => {
       const installed = state.runtime!;
       const { database } = installed.manifest;
-      const { customDomainRoutes: _routes, ...withoutRoutes } = installed.manifest;
+      const {
+        customDomainRoutes: _routes,
+        projectDomains: _domains,
+        ...withoutRoutes
+      } = installed.manifest;
       const target = { ...installed, manifest: { ...withoutRoutes, platformVersion: '1.21.1' } };
       const source = {
         ...installed,
@@ -1260,12 +1264,18 @@ describe('installed platform upgrade', () => {
       const left = new Error('platform: The platform still has to check the Workers routes');
       state.assertPlanRollbackSafe.mockRejectedValueOnce(left);
       await expect(rollback(true)).rejects.toThrow(left);
-      expect(state.assertPlanRollbackSafe.mock.lastCall?.at(-1)).toEqual(['customDomainRoutes']);
+      expect(state.assertPlanRollbackSafe.mock.lastCall?.at(-1)).toEqual([
+        'customDomainRoutes',
+        'projectDomains',
+      ]);
       expect(acquirePlatformDatabaseLifecycleLock).not.toHaveBeenCalled();
 
       state.assertRollbackSafe.mockRejectedValueOnce(left);
       await expect(rollback(false)).rejects.toThrow(left);
-      expect(state.assertRollbackSafe).toHaveBeenCalledExactlyOnceWith(['customDomainRoutes']);
+      expect(state.assertRollbackSafe).toHaveBeenCalledExactlyOnceWith([
+        'customDomainRoutes',
+        'projectDomains',
+      ]);
       expect(installPlatform).not.toHaveBeenCalled();
     });
 

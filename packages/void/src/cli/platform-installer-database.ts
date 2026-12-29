@@ -1239,6 +1239,7 @@ export type PlatformRollbackGuardedProtocol = Extract<
   | 'sandboxSnapshotLimits'
   | 'sandboxSizeLimit'
   | 'customDomainRoutes'
+  | 'projectDomains'
 >;
 
 /**
@@ -1284,6 +1285,15 @@ const PLATFORM_ROLLBACK_GUARDS: Readonly<
     FROM project_cleanup_jobs WHERE kind='custom-domain-route'`,
     refusal:
       'platform: The platform still has to check the Workers routes of removed custom domains, and the rollback runtime cannot do that. The platform does it within 75 minutes after a domain is removed. Try again then, with `--plan` to only check. If the platform is disabled or does not work, see https://void.cloud/guide/platform/installation/uninstall#custom-domain-route-jobs.',
+  },
+  // Each separate domain has a job from the start, which has nothing to do before its removal. An
+  // older runtime can keep serving such a domain, but can't finish its removal.
+  projectDomains: {
+    inUse: `SELECT count(*) > 0 AS in_use, max(last_error) AS last_error
+    FROM project_cleanup_jobs WHERE kind='project-domain'
+      AND NOT EXISTS (SELECT 1 FROM domains WHERE id = payload->>'assignment')`,
+    refusal:
+      'platform: The platform still has to delete the DNS records and Workers routes of separate domains that were removed from projects, and the rollback runtime cannot do that. The platform does it within 75 minutes after a domain is removed. Try again then, with `--plan` to only check. If the platform is disabled or does not work, see https://void.cloud/guide/platform/installation/uninstall#custom-domain-route-jobs.',
   },
   // Older runtimes read a catalog with a Sandbox size limit, but don't apply it. An older CLI can
   // drop the marker when it saves the installation record.

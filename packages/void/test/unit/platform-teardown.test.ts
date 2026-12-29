@@ -1600,18 +1600,21 @@ describe('uninstall --purge-resources', () => {
     expect(listInstallationManifests()[0]?.status).toBe('installed');
   });
 
-  it('says how to finish the route checks that a rolled back platform never runs', async () => {
-    const manifest = installedManifest();
-    await persistInstallation(manifest, directories);
-    const pending = dependencies({
-      readPendingCleanup: async () => [{ kind: 'custom-domain-route', jobs: 1, lastError: null }],
-    });
-    await expect(
-      uninstallPlatform(cloudflare(manifest), manifest, purgeResourcesArgs, pending),
-    ).rejects.toThrow(
-      'It never runs after a rollback to a version that does not create these routes: upgrade the platform, or see https://void.cloud/guide/platform/installation/uninstall#custom-domain-route-jobs.',
-    );
-  });
+  it.each(['custom-domain-route', 'project-domain'])(
+    'says how to finish a %s job that a rolled back platform never runs',
+    async (kind) => {
+      const manifest = installedManifest();
+      await persistInstallation(manifest, directories);
+      const pending = dependencies({
+        readPendingCleanup: async () => [{ kind, jobs: 1, lastError: null }],
+      });
+      await expect(
+        uninstallPlatform(cloudflare(manifest), manifest, purgeResourcesArgs, pending),
+      ).rejects.toThrow(
+        'It never runs after a rollback to a version without support for it: upgrade the platform, or see https://void.cloud/guide/platform/installation/uninstall#custom-domain-route-jobs.',
+      );
+    },
+  );
 
   it('refuses before any change while deleted projects still have cleanup jobs, in the plan too', async () => {
     const manifest = installedManifest();
