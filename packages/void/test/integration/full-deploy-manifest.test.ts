@@ -1,5 +1,15 @@
 import { createHash } from 'node:crypto';
-import { chmod, copyFile, cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import {
+  chmod,
+  copyFile,
+  cp,
+  mkdir,
+  readFile,
+  readdir,
+  rename,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 import spawn from 'cross-spawn';
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
@@ -117,24 +127,28 @@ type Captured = {
   } | null;
 };
 
-// Every static asset is reported as present, so only Worker modules are uploaded. The platform
-// keeps original sources unless `originalSources` is false (a platform from before them).
 /**
- * A framework-mode deploy wraps the shared built Worker in place, as it always wraps a framework
- * Worker. Puts the Void build back once the test finishes, for the tests that deploy it as a Void
- * app.
+ * Copies the built app into a folder below it, where it finds the same `node_modules`. A deploy with a
+ * framework wraps the built Worker in place, and each preset has its own folders.
  */
-async function restoreBuiltWorkerAfterTest(): Promise<void> {
-  const { serverDir: workerDir } = readBuildOutputDirs(fixture);
-  const backup = `${workerDir}.backup`;
-  await cp(workerDir, backup, { recursive: true });
-  onTestFinished(async () => {
-    await rm(workerDir, { recursive: true, force: true });
-    await cp(backup, workerDir, { recursive: true });
-    await rm(backup, { recursive: true, force: true });
-  });
+async function copyFixture(name: string): Promise<string> {
+  const root = join(fixture, name);
+  onTestFinished(async () => await rm(root, { recursive: true, force: true }));
+  const entries = await readdir(fixture);
+  await mkdir(root);
+  for (const entry of entries) {
+    if (entry !== 'node_modules') {
+      await cp(join(fixture, entry), join(root, entry), {
+        recursive: true,
+        preserveTimestamps: true,
+      });
+    }
+  }
+  return root;
 }
 
+// Every static asset is reported as present, so only Worker modules are uploaded. The platform
+// keeps original sources unless `originalSources` is false (a platform from before them).
 function installPlatformMocks(
   role: ProjectRole = 'owner',
   {
@@ -661,10 +675,10 @@ export default { plugins: [voidPlugin()], build: { manifest: false } };`,
   it('suppresses manifest.pages in framework mode (Class-A framework forced via detectFramework)', async () => {
     // The vinext-pages preset uses the same dist layout as this Void build.
     mockDetectFramework.mockReturnValue({ name: 'vinext-pages', class: 'a' });
-    await restoreBuiltWorkerAfterTest();
+    const root = await copyFixture('vinext-pages');
     const captured = installPlatformMocks();
 
-    await runDeploy(fixture, { skipBuild: true });
+    await runDeploy(root, { skipBuild: true });
 
     expect(captured.finalizeBody).not.toBeNull();
     expect(captured.finalizeBody!.manifest).toBeDefined();
@@ -705,15 +719,9 @@ export default { plugins: [voidPlugin()], build: { manifest: false } };`,
     'includes configured worker.vars and HTTPS policy in the %s deployment request',
     async (_, detected) => {
       mockDetectFramework.mockReturnValue(detected);
-      if (detected) {
-        await restoreBuiltWorkerAfterTest();
-      }
-      const configPath = join(fixture, 'void.config.ts');
+      const root = await copyFixture(detected?.name ?? 'void');
+      const configPath = join(root, 'void.config.ts');
       const original = await readFile(configPath, 'utf8');
-      const dotenvPath = join(fixture, '.env');
-      const originalDotenv = (await pathExists(dotenvPath))
-        ? await readFile(dotenvPath)
-        : undefined;
       const alwaysUseHttps = detected?.class !== 'a';
       const vars = { API_URL: 'https://api.example.test', EMPTY_SETTING: '' };
       await writeFile(
@@ -722,28 +730,20 @@ export default { plugins: [voidPlugin()], build: { manifest: false } };`,
           .replace('worker: {', `worker: { vars: ${JSON.stringify(vars)},`)
           .replace('routing: {', `routing: { alwaysUseHttps: ${alwaysUseHttps},`),
       );
-      await writeFile(dotenvPath, 'API_URL=https://local.example.test\nADMIN_TOKEN=local-secret\n');
+      await writeFile(
+        join(root, '.env'),
+        'API_URL=https://local.example.test\nADMIN_TOKEN=local-secret\n',
+      );
       if (detected?.name === 'astro') {
         // Reuse the built Worker at the Class C preset's output paths.
-        await cp(join(fixture, 'dist/ssr'), join(fixture, 'dist/server'), { recursive: true });
-        await copyFile(
-          join(fixture, 'dist/server/index.js'),
-          join(fixture, 'dist/server/entry.mjs'),
-        );
+        const server = join(root, 'dist/server');
+        await rename(join(root, 'dist/ssr'), server);
+        await copyFile(join(server, 'index.js'), join(server, 'entry.mjs'));
       }
-      try {
-        const captured = installPlatformMocks();
-        await runDeploy(fixture, { skipBuild: true });
-        expect(captured.finalizeBody?.manifest?.vars).toEqual(vars);
-        expect(captured.finalizeBody?.manifest?.alwaysUseHttps).toBe(alwaysUseHttps);
-      } finally {
-        await writeFile(configPath, original);
-        if (originalDotenv === undefined) {
-          await rm(dotenvPath, { force: true });
-        } else {
-          await writeFile(dotenvPath, originalDotenv);
-        }
-      }
+      const captured = installPlatformMocks();
+      await runDeploy(root, { skipBuild: true });
+      expect(captured.finalizeBody?.manifest?.vars).toEqual(vars);
+      expect(captured.finalizeBody?.manifest?.alwaysUseHttps).toBe(alwaysUseHttps);
     },
   );
 
