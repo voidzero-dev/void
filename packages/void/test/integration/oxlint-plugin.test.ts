@@ -626,31 +626,31 @@ const handlers =
   "import { defineHandler, defineMiddleware, requestLocal } from 'void';\nimport * as auth from 'void/auth';\nimport { getSession, getUser, requireAuth } from 'void/auth';\nimport { kv } from 'void/kv';\n";
 
 const keepUser =
-  "import { getUser } from 'void/auth';\nlet user;\nexport function load() { user = getUser(); return user; }\n";
+  "import { getUser } from 'void/auth';\nlet user;\nexport function load() { user ??= getUser(); return user; }\n";
 
 describe('void/no-shared-request-state', () => {
   const rules = { 'void/no-shared-request-state': 'warn' };
 
-  it('warns about a module variable that is set to the signed-in user or session', async () => {
+  it('warns about a function that can read the user or session of another request', async () => {
     const wrong = {
-      user: 'let user;\nexport const loader = defineHandler(() => { user = getUser(); return user; });',
+      user: "let user;\nexport const loader = defineHandler(async () => { user = getUser(); const theme = await kv.get('theme'); return { theme, user }; });",
       var: 'var user;\nexport const GET = defineHandler((c) => { user ??= requireAuth(c); return user; });',
       session:
-        'let session;\nexport const GET = defineHandler(async () => { session = await getSession(); return session; });',
+        "let session;\nexport const GET = defineHandler(async () => { session = await getSession(); await kv.get('theme'); return session; });",
       email:
-        'let email;\nexport const GET = defineHandler(async () => { email = (await getSession())?.user.email; return email; });',
+        "let email;\nexport const GET = defineHandler(async () => { email = (await getSession())?.user.email; await kv.get('theme'); return email; });",
       fallback:
-        "let name;\nexport const GET = defineHandler(() => { name = getUser()?.name ?? 'Guest'; return name; });",
+        "let name;\nexport const GET = defineHandler(async () => { name = getUser()?.name ?? 'Guest'; await kv.get('theme'); return name; });",
       typed:
-        'let id: string;\nexport const GET = defineHandler(() => { id = getUser()!.id as string; return id; });',
-      namespace:
-        'let user;\nexport const GET = defineHandler(() => { user = auth.getUser(); return user; });',
-      nested:
-        'let user;\nexport const GET = defineHandler(() => { [1].forEach(() => { user = getUser(); }); return user; });',
-      // Only another file reads these.
-      exported: 'export let user;\nexport const GET = defineHandler(() => { user = getUser(); });',
-      listed:
-        'let user;\nexport const GET = defineHandler(() => { user = getUser(); });\nexport { user };',
+        "let id: string;\nexport const GET = defineHandler(async () => { id = getUser()!.id as string; await kv.get('theme'); return id; });",
+      namespace: 'let user;\nexport const currentUser = () => (user ||= auth.getUser());',
+      unset:
+        'let user;\nexport function currentUser() { if (!user) user = getUser(); return user; }',
+      'read-first':
+        'let user;\nexport function logPrevious() { console.log(user); user = getUser(); }',
+      // The first `await` is safe, and the second one isn't.
+      'set-between':
+        "let user;\nexport const GET = defineHandler(async () => { await kv.get('a'); user = getUser(); await kv.get('b'); return user; });",
     };
     const { reports } = await lint(
       'state-wrong',
@@ -665,10 +665,10 @@ describe('void/no-shared-request-state', () => {
         .sort(),
     );
     expect(reports).toContain(
-      "routes/user.ts: 'user' is shared by all requests, so the next one can read the signed-in user. Keep it in requestLocal() from 'void', or in a database if other requests need it.",
+      "routes/user.ts: 'user' is shared by all requests, so one request can read the signed-in user of another. Keep it in requestLocal() from 'void', or in a database if other requests need it.",
     );
     expect(reports.join('\n')).toContain(
-      "'session' is shared by all requests, so the next one can read the signed-in session.",
+      "'session' is shared by all requests, so one request can read the signed-in session of another.",
     );
   });
 
@@ -686,6 +686,43 @@ describe('void/no-shared-request-state', () => {
         'let previous: string | undefined;\ntype Previous = typeof previous;\nlet switches = 0;\nexport const GET = defineHandler(() => { const next: Previous = getUser()?.id; if (previous !== next) switches++; previous = getUser()?.id; return { switches }; });',
       'compared-field':
         'let last;\nlet switches = 0;\nexport const GET = defineHandler(() => { if (last?.id !== getUser()?.id) switches++; last = getUser(); return { switches }; });',
+      'set-then-read':
+        'let user;\nexport const loader = defineHandler(() => { user = getUser(); return user; });',
+      'set-after-await':
+        "let user;\nexport const GET = defineHandler(async (c) => { const theme = await kv.get('theme'); user = requireAuth(c); return { theme, user }; });",
+      'set-by-await':
+        'let session;\nexport const GET = defineHandler(async () => { session = await getSession(); return session; });',
+      'set-again':
+        'let user;\nexport const GET = defineHandler(async () => { user = getUser(); await kv.get(user.id); user = getUser(); return user; });',
+      'await-after-reads':
+        'let id;\nexport const GET = defineHandler(async () => { id = getUser()?.id; if (!id) return null; const key = id; return await kv.get(key); });',
+      'await-in-a-branch':
+        "let user;\nexport const GET = defineHandler(async () => { user = getUser(); if (!user) { await kv.get('guests'); return null; } return user; });",
+      helpers:
+        "let name = 'Guest';\nconst header = () => `Hi ${name}`;\nexport const GET = defineHandler((c) => { name = getUser()?.name ?? 'Guest'; return c.html(header()); });",
+      callback:
+        'let user;\nexport const GET = defineHandler(() => { [1].forEach(() => { user = getUser(); }); return user; });',
+      // Nothing in the file shows whether another request can read it.
+      exported: 'export let user;\nexport const GET = defineHandler(() => { user = getUser(); });',
+      middleware:
+        'let user;\nexport const currentUser = () => user;\nexport default defineMiddleware(async (_c, next) => { user = getUser(); await next(); });',
+      'last-editor':
+        "let last = 'nobody';\nexport function save() { last = getUser()?.name ?? last; }\nexport const lastEditor = () => last;",
+      // This code runs once.
+      script:
+        "let who = getUser()?.name;\nwho = getUser()?.name ?? 'nobody';\nawait kv.get('theme');\nconsole.log(who);\nfor (const title of ['a', 'b']) { console.log(who); who = getUser()?.id ?? title; }",
+      'cleared-by-pattern':
+        'let user = null;\nexport async function load() { user = getUser(); try { return await kv.get(user.id) + user.name; } finally { [user] = [null]; } }',
+      'cleared-by-loop':
+        "let user = null;\nexport function clear() { for (user of [null]); }\nexport async function load() { user = getUser(); await kv.get('theme'); return user; }",
+      class:
+        'export class RequestInfo { user = null; load() { this.user ??= getUser(); return this.user; } }',
+      'variable-of-a-function':
+        'export function createSession() { let user; return { get user() { return (user ??= getUser()); } }; }',
+      parameter:
+        'let user;\nexport function load(getUser: () => string) { user ??= getUser(); return user; }',
+      'only-a-type':
+        "let user: ReturnType<typeof getUser>;\nexport async function load() { user = getUser(); await kv.get('theme'); type Current = typeof user; return null as Current; }",
       'write-only': 'let user;\nexport const GET = defineHandler(() => { user = getUser(); });',
       cleared:
         'let user = null;\nexport const GET = defineHandler(() => { user = getUser(); try { return String(user); } finally { user = null; } });',
@@ -704,7 +741,9 @@ describe('void/no-shared-request-state', () => {
       'other-data':
         'let last;\nexport const PUT = defineHandler(async (c) => { last = await c.req.json(); last = await loadPlans(getUser()); return last; });',
       'other-module':
-        "import { getUser as getRobot } from './robots';\nlet robot;\nexport const GET = defineHandler(() => { robot = getRobot(); return robot; });",
+        "import { getUser as getRobot } from './robots';\nlet robot;\nexport const GET = defineHandler(() => { robot ??= getRobot(); return robot; });",
+      'browser-client':
+        "import { getSession as loadSession } from 'void/auth/client';\nlet session;\nexport async function load() { session ??= await loadSession(); return session; }",
     };
     const { reports } = await lint('state-right', rules, {
       ...Object.fromEntries(
@@ -715,8 +754,20 @@ describe('void/no-shared-request-state', () => {
       'routes/auth.test.ts': keepUser,
       'tests/server.ts': keepUser,
       'src/mocks/handlers.ts': keepUser,
+      'src/test-helpers/app.ts': keepUser,
+      'src/createTestApp.ts': keepUser,
+      'test-utils/app.ts': keepUser,
+      'vitest/setup.ts': keepUser,
+      // Not names of tests.
+      'src/latest.ts': keepUser,
+      'src/inspector/contest.ts': keepUser,
+      'src/specials.ts': keepUser,
     });
-    expect(reports).toEqual([]);
+    expect(reports.map((report) => report.split(':')[0])).toEqual([
+      'src/inspector/contest.ts',
+      'src/latest.ts',
+      'src/specials.ts',
+    ]);
   });
 });
 
@@ -795,6 +846,14 @@ describe('void/no-server-import-in-page', () => {
         "import { kv } from 'void/kv';\nexport const theme = typeof localStorage === 'undefined' ? kv.get('theme') : null;\n",
       'pages/global.tsx':
         "import { kv } from 'void/kv';\nexport const theme = 'caches' in globalThis ? null : kv.get('theme');\n",
+      'pages/can-use-dom.tsx':
+        "import { kv } from 'void/kv';\nimport { canUseDOM } from '../src/dom';\nexport const theme = canUseDOM ? null : kv.get('theme');\n",
+      'pages/worker.tsx':
+        "import { kv } from 'void/kv';\nimport { isWorker } from '../src/dom';\nexport const theme = isWorker && kv.get('theme');\n",
+      'pages/node.tsx':
+        "import { kv } from 'void/kv';\nimport { isNode } from '../src/dom';\nexport const theme = isNode && kv.get('theme');\n",
+      'pages/inline-test.tsx':
+        "import { createEmailTestHarness } from 'void/email/testing';\nexport default () => null;\nif (import.meta.vitest) import.meta.vitest.it('mails', () => createEmailTestHarness());\n",
       'pages/solid.tsx': `import { isServer } from 'solid-js/web';\n${useDb}export { isServer };\n`,
       'pages/process.tsx': `${useDb}export const isNode = typeof process === 'object';\n`,
       'pages/svelte.svelte':
