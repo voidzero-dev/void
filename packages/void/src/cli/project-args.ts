@@ -96,6 +96,8 @@ export type ProjectArgs =
       credentialId: string;
       projectSlug: string;
       name: string;
+      /** `create --secrets`: the token can only set the project's secrets. */
+      secrets?: true;
       expiresInDays?: number;
       json: boolean;
     }
@@ -285,6 +287,7 @@ function toTokenArgs(
     credentialId: (input.args['credential-id'] as string | undefined) ?? '',
     projectSlug: base.projectSlug,
     name: (input.values.name as string | undefined) ?? '',
+    ...(input.values.secrets === true ? { secrets: true } : {}),
     expiresInDays,
     json: base.json,
   };

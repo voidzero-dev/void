@@ -11,9 +11,11 @@ import {
   transitionInstallation,
 } from '@void/platform';
 import type { InstallationResourceKind, PlatformInstallationManifest } from '@void/platform';
-import { afterEach, describe, expect, it } from 'vite-plus/test';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { Buffer } from '../../src/cli/node-buffer.ts';
 import { hyperdriveOriginConfigHash } from '../../src/cli/platform-cloudflare.ts';
 import { REMOTE_INSTALLATION_MANIFEST_KEY } from '../../src/cli/platform-installer.ts';
+import { runPlatformLifecycleCommand } from '../../src/cli/platform-lifecycle.ts';
 import {
   createPlatformInstallPlan,
   platformProvisionIntentHash,
@@ -25,9 +27,44 @@ import {
 import {
   listInstallationManifests,
   listPlatformConnections,
+  platformCredentialAccount,
   writeInstallationManifest,
 } from '../../src/cli/platform-registry.ts';
 import { ownershipMarker } from '../helpers/platform-installation.ts';
+
+const accessMocks = vi.hoisted(() => ({
+  client: undefined as object | undefined,
+  cloudflared: vi.fn(),
+  keychain: new Map<string, string>(),
+}));
+
+vi.mock('node:child_process', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('node:child_process')>()),
+  spawnSync: accessMocks.cloudflared,
+}));
+vi.mock('../../src/cli/keyring.ts', () => ({
+  readKeyringPassword: (_service: string, account: string) =>
+    accessMocks.keychain.get(account) ?? null,
+  writeKeyringPassword: (_service: string, account: string, token: string) => {
+    accessMocks.keychain.set(account, token);
+    return true;
+  },
+}));
+vi.mock('../../src/cli/platform-auth.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/cli/platform-auth.ts')>()),
+  resolvePlatformCloudflareCredential: async () => ({
+    source: 'environment',
+    token: 'cloudflare-token',
+  }),
+}));
+vi.mock('../../src/cli/platform-cloudflare.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/cli/platform-cloudflare.ts')>()),
+  PlatformCloudflareClient: class {
+    constructor() {
+      return accessMocks.client!;
+    }
+  },
+}));
 
 const directories: Array<string> = [];
 
@@ -43,7 +80,7 @@ afterEach(async () => {
   );
 });
 
-function remoteManifest() {
+function remoteManifest(workersSubdomain = 'example-workers') {
   const deployment = createPlatformDeploymentManifest({
     application: { baseDomain: 'apps.example.com', zoneName: 'example.com' },
     displayName: 'Example',
@@ -153,9 +190,9 @@ function remoteManifest() {
   return setInstallationEndpoints(
     manifest,
     {
-      apiUrl: 'https://void-example-api.example-workers.workers.dev',
+      apiUrl: `https://void-example-api.${workersSubdomain}.workers.dev`,
       dashboardUrl: null,
-      proxyUrl: 'https://void-example-proxy.example-workers.workers.dev',
+      proxyUrl: `https://void-example-proxy.${workersSubdomain}.workers.dev`,
     },
     '2026-09-14T00:00:03.000Z',
   );
@@ -168,7 +205,7 @@ async function useRegistryDir(): Promise<string> {
   return directory;
 }
 
-function client(manifest = remoteManifest()) {
+function client(manifest = remoteManifest(), workersSubdomain = 'example-workers') {
   const byName = new Map(manifest.resources.map((resource) => [resource.name, resource]));
   return {
     deleteKvValue: async () => {},
@@ -176,7 +213,7 @@ function client(manifest = remoteManifest()) {
     deleteR2Object: async () => {},
     emptyR2Bucket: async () => {},
     listAccounts: async () => [{ id: 'account', name: 'Account' }],
-    getWorkersSubdomain: async () => 'example-workers',
+    getWorkersSubdomain: async () => workersSubdomain,
     hasActiveCertificateForHostname: async () => true,
     listAiGateways: async () => [
       {
@@ -649,5 +686,340 @@ describe('platform recovery', () => {
       recoverPlatformInstallations(client(remote), 'account', async () => {}),
     ).resolves.toEqual([local]);
     expect(listPlatformConnections()).toHaveLength(1);
+  });
+});
+
+describe('discovery behind Cloudflare Access', () => {
+  const inSeconds = (seconds: number) => Math.floor(Date.now() / 1000) + seconds;
+  const jwt = (expiry: number) =>
+    `e30.${Buffer.from(JSON.stringify({ exp: expiry })).toString('base64url')}.signature`;
+  const accepted = jwt(inSeconds(900));
+  const loginUrl = 'https://team.cloudflareaccess.com/cdn-cgi/access/login/platform';
+  const terminals = (['stdin', 'stdout', 'stderr'] as const).map(
+    (name) => [name, process[name].isTTY] as const,
+  );
+  let installations = 0;
+  let directory = '';
+
+  beforeEach(async () => {
+    directory = await useRegistryDir();
+    accessMocks.cloudflared.mockReset().mockReturnValue({ status: 1, stdout: '' });
+    accessMocks.keychain.clear();
+    for (const name of [
+      'CF_ACCESS_CLIENT_ID',
+      'CF_ACCESS_CLIENT_SECRET',
+      'CF_ACCESS_TOKEN',
+      'VOID_ACCESS_CREDENTIALS',
+      'VOID_ACCESS_ORIGIN',
+    ]) {
+      vi.stubEnv(name, '');
+    }
+    setTerminal(false);
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+    for (const [name, value] of terminals) {
+      Object.defineProperty(process[name], 'isTTY', { configurable: true, value });
+    }
+  });
+
+  /** Standard output stays redirected, so progress prints as plain lines. */
+  function setTerminal(interactive: boolean) {
+    for (const [name, value] of [
+      ['stdin', interactive],
+      ['stdout', false],
+      ['stderr', interactive],
+    ] as const) {
+      Object.defineProperty(process[name], 'isTTY', { configurable: true, value });
+    }
+  }
+
+  /** `cloudflared` prints the token that a sign-in in the browser gives. */
+  function signInWithBrowser(token: string) {
+    let signedIn = false;
+    accessMocks.cloudflared.mockImplementation((_command: string, args: Array<string>) => {
+      if (args[1] === 'login') {
+        signedIn = true;
+        return { status: 0, stdout: '' };
+      }
+      return signedIn ? { status: 0, stdout: token } : { status: 1, stdout: '' };
+    });
+  }
+
+  /** One installation in the account, and what its API answers. */
+  async function simulatePlatformApi(
+    answer?: (headers: Headers, installationId: string) => Response | undefined,
+  ) {
+    // Sign-ins are remembered per origin while the process runs, so each test has its own origin.
+    const subdomain = `access-${++installations}`;
+    const manifest = remoteManifest(subdomain);
+    const requests: Array<{ url: string; headers: Headers; redirect?: RequestRedirect }> = [];
+    accessMocks.client = client(manifest, subdomain);
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      requests.push({ url, headers, redirect: init?.redirect });
+      const passed =
+        headers.get('cf-access-token') === accepted ||
+        headers.get('CF-Access-Client-Secret') === 'accepted-secret';
+      return (
+        answer?.(headers, manifest.id) ??
+        (passed
+          ? Response.json({ installationId: manifest.id })
+          : new Response(null, { status: 302, headers: { Location: loginUrl } }))
+      );
+    });
+    const apiUrl = manifest.endpoints.apiUrl!;
+    return {
+      apiUrl,
+      requests,
+      saveSignIn: (token: string, origin = apiUrl) =>
+        accessMocks.keychain.set(platformCredentialAccount(origin), token),
+      savedSignIn: () => accessMocks.keychain.get(platformCredentialAccount(apiUrl)),
+      discovered: () => listInstallationManifests(directory).map(({ id }) => id),
+    };
+  }
+
+  const discover = () =>
+    runPlatformLifecycleCommand({ subcommand: 'discover', account: 'account', selector: '' });
+
+  const tokensSent = (requests: ReadonlyArray<{ headers: Headers }>) =>
+    requests.map(({ headers }) => headers.get('cf-access-token'));
+
+  it('uses the saved sign-in', async () => {
+    const api = await simulatePlatformApi();
+    api.saveSignIn(accepted);
+
+    await discover();
+
+    expect(api.discovered()).toEqual(['example-a1b2c3d4']);
+    expect(tokensSent(api.requests)).toEqual([accepted]);
+    expect(accessMocks.cloudflared).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['has expired', jwt(1), [null, accepted]],
+    ['is rejected before it expires', jwt(inSeconds(600)), [jwt(inSeconds(600)), accepted]],
+    ['is missing', null, [null, accepted]],
+  ])('signs in with the browser when the saved sign-in %s', async (_case, saved, sent) => {
+    const api = await simulatePlatformApi();
+    if (saved) {
+      api.saveSignIn(saved);
+    }
+    setTerminal(true);
+    signInWithBrowser(accepted);
+
+    await discover();
+
+    expect(api.discovered()).toEqual(['example-a1b2c3d4']);
+    expect(tokensSent(api.requests)).toEqual(sent);
+    // Never the redirect target, and never followed with the credentials attached.
+    expect(new Set(api.requests.map(({ url }) => url))).toEqual(
+      new Set([`${api.apiUrl}/.well-known/void-platform`]),
+    );
+    expect(api.requests.every(({ redirect }) => redirect === 'manual')).toBe(true);
+    expect(accessMocks.cloudflared).toHaveBeenCalledWith(
+      'cloudflared',
+      ['access', 'login', '--quiet', api.apiUrl],
+      expect.anything(),
+    );
+    expect(api.savedSignIn()).toBe(accepted);
+  });
+
+  it.each([
+    ['has expired', jwt(1)],
+    ['is missing', null],
+  ])(
+    'says which credentials to set without a terminal when the saved sign-in %s',
+    async (_case, saved) => {
+      const api = await simulatePlatformApi();
+      if (saved) {
+        api.saveSignIn(saved);
+      }
+
+      await expect(discover()).rejects.toThrow(
+        `set VOID_ACCESS_CREDENTIALS with an entry for ${api.apiUrl}. See https://void.cloud/guide/platform/installation/maintenance#company-access`,
+      );
+
+      expect(api.discovered()).toEqual([]);
+      expect(
+        accessMocks.cloudflared.mock.calls.some(
+          ([, args]) => (args as Array<string>)[1] === 'login',
+        ),
+      ).toBe(false);
+    },
+  );
+
+  describe('with a sign-in in the cache of cloudflared', () => {
+    const cached = jwt(inSeconds(700));
+    const logins = () =>
+      accessMocks.cloudflared.mock.calls.filter(
+        ([, args]) => (args as Array<string>)[1] === 'login',
+      );
+    /** `cloudflared access token` prints the cached token until a sign-in in the browser. */
+    function cacheSignIn(inCache: string, fromBrowser: string) {
+      let printed = inCache;
+      accessMocks.cloudflared.mockImplementation((_command: string, args: Array<string>) => {
+        if (args[1] === 'login') {
+          printed = fromBrowser;
+          return { status: 0, stdout: '' };
+        }
+        return { status: 0, stdout: printed };
+      });
+    }
+
+    it.each([
+      ['has expired', jwt(1), [null, accepted]],
+      ['is rejected', jwt(inSeconds(600)), [jwt(inSeconds(600)), accepted]],
+      ['is missing', null, [null, accepted]],
+    ])('uses it without the browser when the saved one %s', async (_case, saved, sent) => {
+      const api = await simulatePlatformApi();
+      if (saved) {
+        api.saveSignIn(saved);
+      }
+      cacheSignIn(accepted, accepted);
+
+      await discover();
+
+      expect(tokensSent(api.requests)).toEqual(sent);
+      expect(logins()).toEqual([]);
+      expect(api.savedSignIn()).toBe(accepted);
+    });
+
+    it.each([
+      ['has expired', jwt(1), [null, cached, accepted]],
+      ['is rejected', jwt(inSeconds(600)), [jwt(inSeconds(600)), cached, accepted]],
+      ['is missing', null, [null, cached, accepted]],
+    ])(
+      'opens the browser once when Access rejects it and the saved one %s',
+      async (_case, saved, sent) => {
+        const api = await simulatePlatformApi();
+        if (saved) {
+          api.saveSignIn(saved);
+        }
+        setTerminal(true);
+        cacheSignIn(cached, accepted);
+
+        await discover();
+
+        expect(api.discovered()).toEqual(['example-a1b2c3d4']);
+        expect(tokensSent(api.requests)).toEqual(sent);
+        expect(logins()).toHaveLength(1);
+        expect(api.savedSignIn()).toBe(accepted);
+      },
+    );
+
+    it('fails when Access also rejects the sign-in from the browser', async () => {
+      const api = await simulatePlatformApi();
+      const fromBrowser = jwt(inSeconds(800));
+      setTerminal(true);
+      cacheSignIn(cached, fromBrowser);
+
+      await expect(discover()).rejects.toThrow(
+        `Cloudflare Access rejected the new sign-in for ${api.apiUrl}.`,
+      );
+
+      expect(tokensSent(api.requests)).toEqual([null, cached, fromBrowser]);
+      expect(logins()).toHaveLength(1);
+    });
+
+    it('does not open a browser without a terminal when Access rejects it', async () => {
+      const api = await simulatePlatformApi();
+      cacheSignIn(cached, accepted);
+
+      await expect(discover()).rejects.toThrow(
+        `Cloudflare Access rejected the saved sign-in for ${api.apiUrl}. Run this command in a terminal to sign in`,
+      );
+
+      expect(tokensSent(api.requests)).toEqual([null, cached]);
+      expect(logins()).toEqual([]);
+    });
+  });
+
+  it('sends the service token from the environment instead of the saved sign-in', async () => {
+    const api = await simulatePlatformApi();
+    api.saveSignIn(accepted);
+    vi.stubEnv('VOID_ACCESS_ORIGIN', api.apiUrl);
+    vi.stubEnv('CF_ACCESS_CLIENT_ID', 'service-id');
+    vi.stubEnv('CF_ACCESS_CLIENT_SECRET', 'accepted-secret');
+
+    await discover();
+
+    expect(api.discovered()).toEqual(['example-a1b2c3d4']);
+    expect(tokensSent(api.requests)).toEqual([null]);
+    expect(api.requests[0].headers.get('CF-Access-Client-Id')).toBe('service-id');
+  });
+
+  it.each([
+    [302, undefined, 'Cloudflare Access rejected the service token in CF_ACCESS_CLIENT_ID for'],
+    [
+      401,
+      () => new Response('Unauthorized', { status: 401 }),
+      'returned HTTP 401 to the service token in CF_ACCESS_CLIENT_ID',
+    ],
+    [
+      403,
+      () => new Response('Forbidden', { status: 403 }),
+      'returned HTTP 403 to the service token in CF_ACCESS_CLIENT_ID',
+    ],
+  ])('says that the API rejected the service token with %s', async (_status, answer, message) => {
+    const api = await simulatePlatformApi(answer);
+    vi.stubEnv('VOID_ACCESS_ORIGIN', api.apiUrl);
+    vi.stubEnv('CF_ACCESS_CLIENT_ID', 'service-id');
+    vi.stubEnv('CF_ACCESS_CLIENT_SECRET', 'old-secret');
+    setTerminal(true);
+    signInWithBrowser(accepted);
+
+    await expect(discover()).rejects.toThrow(message);
+
+    expect(api.requests).toHaveLength(1);
+    expect(accessMocks.cloudflared).not.toHaveBeenCalled();
+  });
+
+  it('does not sign in when the API redirects somewhere else', async () => {
+    const api = await simulatePlatformApi(
+      () => new Response(null, { status: 302, headers: { Location: 'https://example.com/login' } }),
+    );
+    setTerminal(true);
+    signInWithBrowser(accepted);
+
+    await expect(discover()).rejects.toThrow('is not reachable (HTTP 302)');
+
+    expect(api.requests).toHaveLength(1);
+    expect(accessMocks.cloudflared).not.toHaveBeenCalled();
+  });
+
+  it('sends one request without credentials to a platform without Access', async () => {
+    const api = await simulatePlatformApi((_headers, id) => Response.json({ installationId: id }));
+    api.saveSignIn(accepted, 'https://void-other-api.example.workers.dev');
+
+    await discover();
+
+    expect(api.discovered()).toEqual(['example-a1b2c3d4']);
+    expect(tokensSent(api.requests)).toEqual([null]);
+    expect(accessMocks.cloudflared).not.toHaveBeenCalled();
+  });
+
+  it('ignores an expired sign-in when the platform no longer uses Access', async () => {
+    const api = await simulatePlatformApi((_headers, id) => Response.json({ installationId: id }));
+    api.saveSignIn(jwt(1));
+
+    await discover();
+
+    expect(tokensSent(api.requests)).toEqual([null]);
+    expect(accessMocks.cloudflared).not.toHaveBeenCalled();
+  });
+
+  it('rejects an API that belongs to another installation after signing in', async () => {
+    const api = await simulatePlatformApi((headers) =>
+      headers.get('cf-access-token') === accepted
+        ? Response.json({ installationId: 'another-installation' })
+        : undefined,
+    );
+    api.saveSignIn(accepted);
+
+    await expect(discover()).rejects.toThrow('endpoint identity does not match');
+
+    expect(api.discovered()).toEqual([]);
   });
 });

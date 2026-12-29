@@ -1,3 +1,4 @@
+import { CloudflareApiError, isDefinitiveRefusalStatus } from '@void/deploy-cloudflare/api';
 import { readPlatformZone } from '@void/platform';
 import { sql } from 'drizzle-orm';
 import { getDomainByHostname } from '../db.ts';
@@ -94,6 +95,9 @@ export async function confirmCustomDomainRoute(
  * domain's DNS record is DNS only. For a proxied record, it uses the platform's route for
  * `*.<application domain>/*`. The router returns 404 until the domain is active, so a route that
  * exists earlier opens nothing.
+ *
+ * When Cloudflare rejects a request, repeating it doesn't help, so that is a `CustomDomainRouteError`
+ * with Cloudflare's reason. A rate limit, a timeout or a failure of Cloudflare is thrown as it is.
  */
 async function createRoute(
   env: ApiEnv['Bindings'],
@@ -107,14 +111,13 @@ async function createRoute(
   }
   const zoneName = readPlatformZone(env)?.name;
   const pattern = customDomainRoutePattern(hostname);
+  const usedByAnotherWorker = `The zone ${zoneName} already has a route for ${pattern} that doesn't go to this platform. A platform administrator has to delete that route in Cloudflare.`;
   try {
     const existing = await routes.list();
     const route = existing.get(pattern);
     if (route) {
       if (!routes.goesToRouter(route)) {
-        throw new CustomDomainRouteError(
-          `The zone ${zoneName} already has a route for ${pattern} that doesn't go to this platform. A platform administrator has to delete that route in Cloudflare.`,
-        );
+        throw new CustomDomainRouteError(usedByAnotherWorker);
       }
       return;
     }
@@ -131,7 +134,21 @@ async function createRoute(
         { cause: error },
       );
     }
-    throw error;
+    if (!(error instanceof CloudflareApiError) || !isDefinitiveRefusalStatus(error.status)) {
+      throw error;
+    }
+    // After a 409, `create` read the routes again. It throws if none of them is the platform's.
+    if (error.status === 409 && (await routes.list()).has(pattern)) {
+      throw new CustomDomainRouteError(usedByAnotherWorker, { cause: error });
+    }
+    const reason = [
+      `HTTP ${error.status}`,
+      ...error.messages.map(({ message }) => message.replace(/\.$/, '')),
+    ].join(': ');
+    throw new CustomDomainRouteError(
+      `Cloudflare didn't accept the Workers route ${pattern} in the zone ${zoneName} (${reason}). A platform administrator has to fix this in Cloudflare. The platform then tries again automatically.`,
+      { cause: error },
+    );
   }
 }
 

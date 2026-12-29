@@ -46,11 +46,11 @@ function fetch<P extends keyof RouteMap, M extends MethodsOf<P>>(
 
 Omitting `method` sends GET. Non-GET calls require an explicit `method`, including calls that specify the method as a generic type argument.
 
-Returns the parsed JSON response body, or `undefined` for 204 responses. Throws `FetchError` on non-2xx responses.
+Returns the parsed JSON response body, or `undefined` for 204 responses. Throws `FetchError` on `4xx` and `5xx` responses.
 
 ## `FetchError` {#fetcherror}
 
-Error class thrown by `fetch` on non-2xx responses.
+Error class thrown by `fetch` on `4xx` and `5xx` responses.
 
 ```ts
 import { fetch, FetchError } from 'void/client';
@@ -80,7 +80,7 @@ The typed client is built on [ofetch](https://github.com/unjs/ofetch) with a typ
 | Behavior               | Native `fetch`                                       | `void/client` `fetch`                                                                                                  |
 | ---------------------- | ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
 | **Return type**        | `Promise<Response>`, so you call `.json()` yourself  | `Promise<T>`, which auto-parses JSON and returns the typed result directly (`undefined` for `204`)                     |
-| **Error handling**     | Resolves on any HTTP status; you check `response.ok` | Throws `FetchError` on non-2xx responses                                                                               |
+| **Error handling**     | Resolves on any HTTP status; you check `response.ok` | Throws `FetchError` on `4xx` and `5xx` responses                                                                       |
 | **URL construction**   | Raw URL string                                       | Route path with `[param]` interpolation from `options.params` + query string from `options.query`                      |
 | **Body serialization** | Manual `JSON.stringify()` + `Content-Type` header    | Auto-serializes `options.body` as JSON and sets `Content-Type: application/json`                                       |
 | **Type safety**        | Accepts any URL or method                            | Constrains paths to `RouteMap` keys and methods to those defined per route. Invalid combinations fail at compile time. |

@@ -9,7 +9,7 @@ import type { PlatformInstallationManifest } from '@void/platform';
 import { resolve } from 'pathslash';
 import { confirm, isCancel, log, outro, password, select, text } from './interactive-prompts.ts';
 import { Buffer } from './node-buffer.ts';
-import { printSuccess, cliCommandName, formatUrl, note, pc } from './output.ts';
+import { printCommand, printSuccess, cliCommandName, formatUrl, note, pc } from './output.ts';
 import {
   selectInstallationAppAccess,
   prepareInstallationAppAccess,
@@ -27,6 +27,10 @@ import {
   resolvePlatformCloudflareCredential,
   resolvePlatformCloudflareCredentialWithInput,
 } from './platform-auth.ts';
+import {
+  assertCliNotOlderThanPlatform,
+  PlatformNewerThanCliError,
+} from './platform-cli-version.ts';
 import {
   hyperdriveOriginLocationMatches,
   PlatformCloudflareClient,
@@ -88,13 +92,14 @@ import {
   removeSavedPlatformInstallPlan,
 } from './platform-saved-plans.ts';
 import {
-  completePlatformSetupDraft,
+  startPlatformInstall,
   isPlatformSetupDraft,
   isPlatformInstallInProgress,
   savePlatformSetupDraft,
 } from './platform-setup-draft.ts';
 import {
   formatPlatformInstallCommand,
+  formatPlatformResumeCommand,
   formatPlatformSetupPlan,
   openPlatformSetupPage,
   platformManagementSetupPage,
@@ -493,6 +498,14 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
     }
     dedicatedZone = catchAll;
   }
+  // The installation saves the other options, but not the path of its runtime.
+  const resumeCommand = (id: string) =>
+    formatPlatformResumeCommand(
+      cliCommandName(),
+      id,
+      args.runtime ? { runtime: args.runtime } : {},
+    );
+  const printResumeCommand = (id: string) => printCommand('Continue with', resumeCommand(id));
   const release = args.plan ? null : acquirePlatformLifecycleLock(accountId, installationSlug);
   let progress: ReturnType<typeof createPlatformProgress> | undefined;
   // Set while a step uses an unclaimed database URL, which a resume may still replace.
@@ -545,6 +558,13 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
             `platform: Installation ${existing.id} is no longer unfinished. Run \`void platform status ${existing.id}\` to inspect it.`,
           );
         }
+      }
+      if (!args.runtime) {
+        assertCliNotOlderThanPlatform(
+          existing,
+          runtime.manifest.platformVersion,
+          formatPlatformResumeCommand('void', existing.id, args.givenOptions),
+        );
       }
     }
     const externalHyperdriveId = process.env.VOID_PLATFORM_HYPERDRIVE_ID?.trim() || '';
@@ -857,7 +877,6 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
         : {}),
       // A resume keeps the recorded value, so only a new install repeats it.
       ...(!existing && plan.deployment.runtimeLogs ? { runtimeLogs: 'minimal' as const } : {}),
-      ...(existing ? { resumeId: existing.id } : {}),
       yes: args.yes || process.stdin.isTTY !== true,
     };
     if (!existing) {
@@ -900,7 +919,14 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
       outro('Plan complete and ready to execute.');
       console.log(
         `\n${pc.bold(existing ? 'Next step: run this command to resume' : 'Next, run this command to install the platform')}\n\n${pc.blue(
-          formatPlatformInstallCommand(commandOptions),
+          existing
+            ? formatPlatformResumeCommand(commandOptions.commandName, existing.id, {
+                ...args.givenOptions,
+                ...(commandOptions.hyperdrive ? { hyperdrive: commandOptions.hyperdrive } : {}),
+                plan: false,
+                yes: commandOptions.yes,
+              })
+            : formatPlatformInstallCommand(commandOptions),
         )}\n`,
       );
       return;
@@ -1366,7 +1392,7 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
       runtime,
       installation: { manifest: existing },
       interactive: process.stdin.isTTY === true && process.stdout.isTTY === true && !args.yes,
-      command: `${cliCommandName()} platform install --resume --name ${existing.id}`,
+      command: resumeCommand(existing.id),
     });
     progress = createPlatformProgress('Installing the platform');
     if (credentialSetup) {
@@ -1376,7 +1402,10 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
         projectSecretKey: secrets.projectSecretKey,
         ...(secrets.emailEnabled ? { emailSigningSecret: secrets.emailSigningSecret } : {}),
       });
-      existing = completePlatformSetupDraft(existing);
+    }
+    // The installer saves the runtime of a later run itself, once it has the database lock.
+    if (!authoritativeProvisionIntents && isPlatformInstallInProgress(existing)) {
+      existing = startPlatformInstall(existing, runtime);
     }
     usingUnboundDatabase = !isPlatformInstallDatabaseBound(checkpoint, existing);
     const result = await installPlatform(plan, secrets, existing, {
@@ -1400,7 +1429,7 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
           }
         : {}),
       runtime,
-      healthCheckResumeCommand: `${cliCommandName()} platform install --resume --name ${existing.id}`,
+      healthCheckResumeCommand: resumeCommand(existing.id),
       onProgress: (message) => progress?.message(message),
       ...(deferAuthentication
         ? {
@@ -1499,10 +1528,11 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
     if (result.waitingForDns) {
       note(
         result.zoneNameServers.length > 0
-          ? `Update the domain at your registrar to use:\n${result.zoneNameServers.join('\n')}\n\nThen rerun: void platform install --resume --name ${result.manifest.id}`
-          : `Wait for ${zoneName} to become active, then rerun:\nvoid platform install --resume --name ${result.manifest.id}`,
+          ? `Update the domain at your registrar to use:\n${result.zoneNameServers.join('\n')}\n\nThen continue the installation.`
+          : `Wait for ${zoneName} to become active, then continue the installation.`,
         pc.bold('Waiting for nameservers'),
       );
+      printResumeCommand(result.manifest.id);
       outro(`Installation ${result.manifest.id} is safely checkpointed.`);
       return;
     }
@@ -1542,10 +1572,11 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
   } catch (error) {
     progress?.error('Platform installation failed.');
     progress = undefined;
-    if (existing && !args.plan && !(error instanceof PlatformAccessBlockedError)) {
-      log.info(
-        `Continue with: ${cliCommandName()} platform install --resume --name ${existing.id}`,
-      );
+    // These errors name the command to run.
+    const namesCommand =
+      error instanceof PlatformAccessBlockedError || error instanceof PlatformNewerThanCliError;
+    if (existing && !args.plan && !namesCommand) {
+      printResumeCommand(existing.id);
       if (usingUnboundDatabase) {
         log.info(
           'To use another PostgreSQL database, set VOID_PLATFORM_DATABASE_URL to its URL first.',

@@ -207,22 +207,51 @@ export function countedSandboxSnapshotBytes(rows: ReadonlyArray<CountedSandboxSn
       certain.set(layer, Math.max(certain.get(layer) ?? 0, least));
     }
   }
-  let total = 0;
-  for (const part of certain.values()) {
-    total += part;
-  }
-  for (const copies of slots.values()) {
-    let most = 0;
-    for (const copy of copies) {
-      let added = 0;
-      for (const [layer, part] of copy) {
-        added += Math.max(0, part - (certain.get(layer) ?? 0));
-      }
-      most = Math.max(most, added);
+  // Any set of layers charged once up front gives an upper bound: each slot then
+  // contributes at most the largest remainder of any of its copies.
+  function count(prepaid: Map<SandboxSnapshotLayer, number>) {
+    let total = 0;
+    for (const part of prepaid.values()) {
+      total += part;
     }
-    total += most;
+    for (const copies of slots.values()) {
+      let most = 0;
+      for (const copy of copies) {
+        let added = 0;
+        for (const [layer, part] of copy) {
+          added += Math.max(0, part - (prepaid.get(layer) ?? 0));
+        }
+        most = Math.max(most, added);
+      }
+      total += most;
+    }
+    return total;
   }
-  return total;
+  const total = count(certain);
+  const replacing = [...slots.values()].filter((copies) => copies.length > 1);
+  if (replacing.length < 2) {
+    return total;
+  }
+
+  // Two slots can both keep the same template or both switch to independent saves.
+  // Charge the overlapping bytes once, leaving any excess with the one slot that
+  // holds it. Keep the smaller bound in case the independent saves are larger.
+  const largest = new Map<SandboxSnapshotLayer, number>();
+  const shared = new Map(certain);
+  for (const copies of replacing) {
+    const held = new Map<SandboxSnapshotLayer, number>();
+    for (const copy of copies) {
+      for (const [layer, part] of copy) {
+        held.set(layer, Math.max(held.get(layer) ?? 0, part));
+      }
+    }
+    for (const [layer, part] of held) {
+      const previous = largest.get(layer) ?? 0;
+      largest.set(layer, Math.max(previous, part));
+      shared.set(layer, Math.max(shared.get(layer) ?? 0, Math.min(previous, part)));
+    }
+  }
+  return Math.min(total, count(shared));
 }
 
 async function projectSandboxSnapshots(
