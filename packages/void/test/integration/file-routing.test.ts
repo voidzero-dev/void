@@ -25,6 +25,7 @@ import {
   manyRules,
   mixed,
   notFoundPage,
+  notFoundPageBelowBase,
   buildFilePolicy,
   changed,
   page,
@@ -32,6 +33,7 @@ import {
   prerendered,
   REVALIDATE,
   rewritten,
+  shellBelowBase,
   signedIn,
   singlePage,
   sockets,
@@ -810,6 +812,15 @@ export default defineConfig({ base: '/app/', plugins: [voidPlugin(), voidReact()
     expect([file.status, await file.text()]).toEqual([200, 'file notes']);
     const missing = await fetch(`${base}/app/gone.txt`);
     expect(missing.status).toBe(404);
+  });
+});
+
+describe.each(['cloudflare', 'node'] as const)("Vite's base without pages on %s", (target) => {
+  describe.each([
+    ['index.html', shellBelowBase],
+    ['404.html', notFoundPageBelowBase],
+  ])('with %s', (_name, table) => {
+    checkCases(serveApp(target, table.app, ['dev']).servers, table.cases, ['dev']);
   });
 });
 

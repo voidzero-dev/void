@@ -43,7 +43,11 @@ export const missedRequest = (request: Request): Request => {
 
 export type { AssetBinding } from '../env/bindings.ts';
 export type RuntimeEnvironment = Record<string, unknown> & { ASSETS?: AssetBinding };
-export type AssetFallbackOptions = MissingPathPages & {
+type DevMissingPathPages = MissingPathPages & {
+  /** In dev, Vite's `base` if it isn't `/`. Vite has the app's files only below it. */
+  viteBase?: string;
+};
+export type AssetFallbackOptions = DevMissingPathPages & {
   /** The app is a framework's, which doesn't record what it left unanswered. Any 404 can be a miss. */
   isFramework?: boolean;
   notFound?: 'none' | '404-page' | 'single-page-application';
@@ -67,6 +71,23 @@ export async function fetchStaticAsset(assets: AssetBinding, request: Request): 
     : assets.fetch(request);
 }
 
+/** Redirects `/` to Vite's `base`, as Vite does, when the app has nothing there. */
+function redirectToBase({ url }: Request, viteBase: string | undefined): Response | undefined {
+  const { pathname, search } = new URL(url);
+  return viteBase !== undefined && (pathname === '/' || pathname === '/index.html')
+    ? new Response(null, { status: 302, headers: { Location: viteBase + search } })
+    : undefined;
+}
+
+/** Asks for files below Vite's `base`. */
+const belowBase = (assets: AssetBinding, viteBase: string): Pick<AssetBinding, 'fetch'> => ({
+  fetch: (request) => {
+    const url = new URL(request.url);
+    url.pathname = viteBase + url.pathname.slice(1);
+    return assets.fetch(new Request(url, request));
+  },
+});
+
 /**
  * Look for a static file when the app has answered 404: a framework's app doesn't look for its files
  * itself, and a Void app's list has only what the build wrote. The file can have another path than
@@ -85,6 +106,7 @@ export function createAssetFallback(
     status === 404 && (options.isFramework === true || isMissingPath(request));
   // Then the binding has the shell for every path without a file, whoever asks.
   const sendsShell = options.notFound === 'single-page-application' && !options.isFramework;
+  const { viteBase } = options;
   return async (request, env, response, runApp) => {
     const { url, method, headers } = request;
     if (
@@ -94,6 +116,10 @@ export function createAssetFallback(
       (method !== 'GET' && method !== 'HEAD')
     ) {
       return response;
+    }
+    const redirect = redirectToBase(request, viteBase);
+    if (redirect) {
+      return redirect;
     }
     const missingRequest = missedRequest(request);
     if (sendsShell && !requestsMissingPage(missingRequest)) {
@@ -134,7 +160,12 @@ export function createAssetFallback(
     if (!requestsMissingPage(missingRequest)) {
       return response;
     }
-    const page = await fetchMissingPathPage(env.ASSETS, missingRequest, response, options);
+    if (viteBase !== undefined && !new URL(url).pathname.startsWith(viteBase)) {
+      // Vite's answer says where the app is.
+      return asset;
+    }
+    const assets = viteBase === undefined ? env.ASSETS : belowBase(env.ASSETS, viteBase);
+    const page = await fetchMissingPathPage(assets, missingRequest, response, options);
     if (page) {
       return page;
     }
@@ -152,12 +183,16 @@ export function createAssetFallback(
 /** Adds the pages for missing paths on a server whose app already knows every file. */
 export function withMissingPathPages(
   app: Pick<WorkerFetchOptions['app'], 'fetch'>,
-  pages: MissingPathPages,
+  pages: DevMissingPathPages,
 ): Pick<WorkerFetchOptions['app'], 'fetch'> {
   const fetch: WorkerFetchOptions['app']['fetch'] = async (request, env, context) => {
     const response = await app.fetch(request, env, context);
     if (response.status !== 404 || !isMissingPath(request) || !env.ASSETS) {
       return response;
+    }
+    const redirect = redirectToBase(request, pages.viteBase);
+    if (redirect) {
+      return redirect;
     }
     const missed = missedRequest(request);
     const page =
