@@ -45,6 +45,11 @@ headers: { '/news/*': ['Cache-Control: public, max-age=60'] }
 c.header('Cache-Control', 'private'); // stays private
 ```
 
+Void also sends `no-store` in two cases, and a rule can't make those answers public either:
+
+- A page with [`defer()`](../pages-routing/loaders.md#deferred-props) in an app with an `_error` or `_not-found` page. Such a page can still turn into an error after its status was sent.
+- A signed-in page in an app with [authentication](../auth.md#caching-signed-in-responses). To let the browser revalidate it, set `private, no-cache` in the page. A rule with that value has no effect on a Void platform.
+
 This doesn't apply to a framework app on a Void platform. Some frameworks send `no-store` for every page, and a rule is then the way to cache them.
 
 On a platform that hasn't been upgraded, a rule still replaces the policy of your app. The same goes for an app that was deployed with an earlier CLI, until you deploy it again.
