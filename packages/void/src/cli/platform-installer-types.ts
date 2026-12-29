@@ -474,5 +474,4 @@ export type PlatformHealthCheckContext = Readonly<{
   accessProtected?: boolean;
   workers: ReadonlyArray<string>;
   resumeCommand?: string;
-  emailGatewayUrl?: string;
 }>;

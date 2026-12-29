@@ -642,7 +642,7 @@ describe('platform Workers changed outside Void', () => {
           'No platform Worker changed. This command did not pause application traffic.',
           'This command replaces their configuration with the Void configuration. It can ask for your approval only in a terminal.',
           'Run this command once in a terminal to review them:',
-          'void platform upgrade example-a1b2c3d4',
+          '`void platform upgrade example-a1b2c3d4`',
         ].join('\n'),
       );
       expect(confirm).not.toHaveBeenCalled();
