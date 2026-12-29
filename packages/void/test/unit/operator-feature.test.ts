@@ -20,7 +20,9 @@ const PREVIEW = {
   changed: true,
   title: 'Vectorize',
   plural: false,
-  cost: "billed to the platform's account",
+  cost: 'Cloudflare bills the platform’s account.',
+  projectLimit: null,
+  warning: null,
   permissions: ['Account → Vectorize → Write'],
   platform: { name: 'Example', domain: 'example.app' },
   current: 'off',
@@ -118,8 +120,30 @@ it('shows what turning a feature on means, asks, and turns it on', async () => {
   expect(printed()).toContain('Turn on Vectorize');
   expect(printed()).toMatch(/Platform\s+Example \(example\.app\)/);
   expect(printed()).toMatch(/Token\s+can reach Vectorize/);
-  expect(printed()).toMatch(/Cost\s+billed to the platform's account/);
+  expect(printed()).toMatch(/Cost\s+Cloudflare bills the platform’s account\./);
+  expect(printed()).not.toMatch(/Limit|Note/);
   expect(printed()).toContain('Vectorize is on. It reaches every location within about a minute.');
+});
+
+it('shows the limit and the warning of a feature before it is turned on', async () => {
+  const answer = { ...PREVIEW, projectLimit: '20 projects at most.', warning: 'Read this first.' };
+  serve(
+    Response.json(answer),
+    Response.json({ ...answer, work: ['starts scanning again'] }),
+    Response.json({ ...answer, current: 'on' }),
+  );
+  await run('pipelines', 'on', '--plan');
+  expect(printed()).toMatch(/Limit\s+20 projects at most\./);
+  expect(printed()).toMatch(/Note\s+Read this first\./);
+
+  written = '';
+  await run('pipelines', 'on', '--plan');
+  expect(printed()).toMatch(/Also\s+starts scanning again/);
+  expect(printed()).not.toContain('Read this first.');
+
+  written = '';
+  await run('pipelines', 'off', '--plan');
+  expect(printed()).not.toMatch(/Limit|Note/);
 });
 
 it('names the projects that use a feature before it is turned off', async () => {
@@ -132,7 +156,7 @@ it('names the projects that use a feature before it is turned off', async () => 
       whenOff: {
         applies: 'now',
         stops: 'getting images',
-        because: 'The platform makes each one for them.',
+        because: 'Void resizes and converts their images, so live apps stop showing them.',
         keeps: 'Nothing is deleted.',
       },
     }),
@@ -141,7 +165,11 @@ it('names the projects that use a feature before it is turned off', async () => 
   expect(bodies).toEqual([{ state: 'off', dryRun: true }]);
   expect(printed()).toMatch(/Used by\s+2 projects: web, docs/);
   expect(printed()).toMatch(/Applies\s+within about a minute/);
-  expect(printed()).toMatch(/Stops\s+getting images\. The platform makes each one for them\./);
+  // A long value continues below itself, inside the box.
+  expect(printed()).toMatch(/│ {12}\w/);
+  expect(printed().replaceAll(/[\s│]+/g, ' ')).toMatch(
+    /Stops\s+getting images\. Void resizes and converts their images, so live apps stop showing them\./,
+  );
   expect(printed()).toMatch(/Stays\s+Nothing is deleted\./);
   expect(printed()).toContain('Nothing changed.');
 });
@@ -249,7 +277,7 @@ it('shows the change on stderr before it asks with --json', async () => {
   await run('vectorize', 'on', '--json');
   expect(prompt.confirm).toHaveBeenCalledWith(expect.objectContaining({ output: process.stderr }));
   expect(shown).toContain('Turn on Vectorize');
-  expect(shown).toMatch(/Cost\s+billed to the platform's account/);
+  expect(shown).toMatch(/Cost\s+Cloudflare bills the platform’s account\./);
   expect(JSON.parse(printedTo.stdout)).toEqual(CHANGED);
 });
 

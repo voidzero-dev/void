@@ -13,7 +13,7 @@ Suppose a team wants to use [Vectorize](/guide/vectorize#void-platform). First a
 void platform feature vectorize on
 ```
 
-The command checks the permission, shows what the change means, and asks before it applies it. If the permission is missing, it says which one to add and changes nothing. The check can't tell Read from Write, so check in Cloudflare that Vectorize is **Write**.
+The command checks the permission, shows what the change means, and asks before it applies it. If the permission is missing, it says which one to add and changes nothing. The check can't tell Read from Write, so check in Cloudflare that Vectorize is **Write**. For Sandboxes and security audits, Cloudflare also refuses the token when the account has no Workers Paid plan.
 
 A change does only what the command showed. If another administrator changes the feature before you confirm, or another project starts to use a feature you're turning off, the command fails and changes nothing. Run it again to see the difference.
 
@@ -40,7 +40,7 @@ Cloudflare charges the platform's account for what projects use. Unless the tabl
 | `artifacts`        | Account → Artifacts → Write                                                                    | [Git repositories](/guide/artifacts#void-platform) that an app can create. Workers Free includes 1,000 operations a day, so use it with Workers Paid.                                                        |
 | `sandbox`          | Account → Containers → Edit and Account → Cloudchamber → Edit                                  | [Sandboxes](/guide/sandboxes). Plans set limits. Needs Workers Paid. On after an installation.                                                                                                               |
 | `dynamic-workers`  | None                                                                                           | [Dynamic Workers](/guide/dynamic-workers#void-platform). Needs Workers Paid, which includes 1,000 a month. The [outbound network policy](./operations.md#outbound-network-policy) checks their requests too. |
-| `security-audits`  | Account → Containers → Edit and Account → Cloudchamber → Edit                                  | A review of each deploy. It scans nothing until you [choose a scan mode](./security-audits.md).                                                                                                              |
+| `security-audits`  | Account → Containers → Edit and Account → Cloudchamber → Edit                                  | A review of each deploy. Needs Workers Paid. It scans nothing until you [choose a scan mode](./security-audits.md).                                                                                          |
 | `custom-domains`   | Zone → SSL and Certificates → Edit and, without a dedicated zone, Zone → Workers Routes → Edit | [Domains of their own](../installation/domains.md#project-custom-domains). Needs a few steps in Cloudflare first.                                                                                            |
 
 [Email](../installation/credentials.md#enable-email) needs a mail domain and a mail Worker, so an upgrade sets it up. It can't be turned off. Sign-in methods are part of the platform's [authentication configuration](/reference/cli/platform-config).

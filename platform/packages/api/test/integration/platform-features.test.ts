@@ -325,6 +325,50 @@ it('previews a change with the projects whose live version uses the feature', as
   expect(await savedCapabilities()).toMatchObject({ images: true });
 });
 
+it('previews what to know before a feature is turned on', async () => {
+  await installed();
+  const notices: Record<string, unknown> = {};
+  for (const name of ['ai-search', 'analytics-engine', 'dynamic-workers', 'security-audits']) {
+    const { body } = await setFeature(name, 'on', { dryRun: true });
+    const { cost, projectLimit, warning } = body;
+    notices[name] = { cost, projectLimit, warning };
+  }
+  const unlimited = (title: string) =>
+    `Cloudflare bills the platform’s account. Plans don’t limit ${title}, so one busy project can run up the bill.`;
+  expect(notices).toEqual({
+    'ai-search': {
+      cost: unlimited('AI Search'),
+      projectLimit: '100 projects at most, one namespace each.',
+      warning:
+        'A project that uses it can also call any AI Gateway in the account, outside its AI limit.',
+    },
+    'analytics-engine': { cost: 'Free for now.', projectLimit: null, warning: null },
+    'dynamic-workers': {
+      cost: unlimited('Dynamic Workers'),
+      projectLimit: null,
+      warning: 'It needs the Workers Paid plan.',
+    },
+    'security-audits': {
+      cost: 'Cloudflare bills the platform’s account. Plans can limit what a project uses.',
+      projectLimit: null,
+      warning:
+        'It needs the Workers Paid plan. It scans nothing until you choose a scan mode in Security.',
+    },
+  });
+});
+
+it.each([
+  ['pipelines', ''],
+  ['sandbox', ' Sandboxes also need Workers Paid.'],
+  ['security-audits', ' Security audits also need Workers Paid.'],
+])('names all that a refused token can mean: %s', async (name, plan) => {
+  await installed();
+  answerCloudflare = () => cfError('Failed', 403, 10_000);
+  const { body } = await setFeature(name, 'on');
+  expect(body.error).toBe('token_permission_missing');
+  expect(body.message).toMatch(new RegExp(`The token's value stays the same\\.${plan}$`));
+});
+
 it.each([
   [403, 424, 'token_permission_missing', 'Add Account → Pipelines → Write to it.'],
   [500, 503, 'token_check_failed', "doesn't know if the token has Account → Pipelines → Write"],

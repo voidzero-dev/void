@@ -1,4 +1,4 @@
-import { PLATFORM_FEATURES, platformFeatureSlug } from '@void/platform';
+import { PLATFORM_FEATURES, platformFeatureNotice, platformFeatureSlug } from '@void/platform';
 import { Hono } from 'hono';
 import { readBudgetFor } from '../cloudflare-read-budget.ts';
 import type { ApiEnv } from '../env.ts';
@@ -24,7 +24,7 @@ featureOperatorRoutes.post('/features/:name', async (context) => {
   const target = { feature: platformFeatureSlug(name), state };
   const budget = readBudgetFor(context);
   if (dryRun(body)) {
-    const { title, plural, cost, whenOff } = PLATFORM_FEATURES[name];
+    const { title, plural, whenOff } = PLATFORM_FEATURES[name];
     const respond = async () => {
       const details = await previewPlatformFeature(context.get('db'), context.env, budget, change);
       const response = context.json(
@@ -32,7 +32,7 @@ featureOperatorRoutes.post('/features/:name', async (context) => {
           ...details,
           title,
           plural: plural === true,
-          cost: cost ?? "billed to the platform's account",
+          ...platformFeatureNotice(name),
           whenOff,
         }),
       );

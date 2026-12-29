@@ -10,6 +10,7 @@ import {
   PLATFORM_REMOTE_INSTALLATION_MANIFEST_KEY,
   PLATFORM_SWITCH_FEATURES,
   platformDeploymentSchemaVersion,
+  platformFeaturePlanNote,
   platformFeatureSlug,
   platformFeatureTokenChecks,
   SECURITY_SCANNER_STEP,
@@ -267,9 +268,10 @@ async function checkRuntimeToken(
     }
     const details = { feature: platformFeatureSlug(name), permission };
     if (error instanceof CloudflareApiError && (error.status === 401 || error.status === 403)) {
+      const planNote = platformFeaturePlanNote(name);
       throw new OperatorError(
         TOKEN_PERMISSION_MISSING_STATUS,
-        `Cloudflare refused the platform's token. Add ${permission} to it. The token's value stays the same.`,
+        `Cloudflare refused the platform's token. Add ${permission} to it. The token's value stays the same.${planNote ? ` ${planNote}` : ''}`,
         'token_permission_missing',
         details,
       );

@@ -55,7 +55,9 @@ export {
   isPlatformLoginCapability,
   platformCustomDomainZone,
   platformDeploymentSchemaVersion,
+  platformFeatureNotice,
   platformFeatureOffMessage,
+  platformFeaturePlanNote,
   platformFeatureSlug,
   platformFeatureTokenChecks,
   platformFeatureWorks,
@@ -65,6 +67,7 @@ export {
   type PlatformCapabilityName,
   type PlatformDeployCapability,
   type PlatformFeatureCommand,
+  type PlatformFeatureNotice,
   type PlatformFeatureWhenOff,
   type PlatformTokenCheck,
 } from './features.ts';
