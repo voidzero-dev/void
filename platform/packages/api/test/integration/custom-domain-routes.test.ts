@@ -1,3 +1,7 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 import { eq, lte } from 'drizzle-orm';
 import {
   afterAll,
@@ -7,8 +11,11 @@ import {
   describe,
   expect,
   it,
+  onTestFinished,
   vi,
 } from 'vite-plus/test';
+import { runDomainCommand } from '../../../../../packages/void/src/cli/domain.ts';
+import { savePlatformConnection } from '../../../../../packages/void/src/cli/platform-registry.ts';
 import type { ApiEnv } from '../../src/env.ts';
 import app, { FAST_CRON, scheduled } from '../../src/index.ts';
 import { domains, projectCleanupJobs, projects, users } from '../../src/schema.ts';
@@ -193,6 +200,7 @@ async function liveProject(slug = 'wiki') {
   return {
     project,
     request,
+    token: user.jwt,
     async add(name = HOSTNAME) {
       const response = await request('/domains', {
         method: 'POST',
@@ -885,6 +893,8 @@ it.each([
   // Each failure can hide a created route, so the list is read again.
   [500, 3, 4],
   [400, 101, 1],
+  // Another request can have created the route, so the list is read again.
+  [409, 101, 102],
 ])(
   'stops or continues the hourly run when Cloudflare returns %i for each new route',
   async (code, creates, lists) => {
@@ -958,6 +968,134 @@ it('`void domain status` of an active domain creates its missing route, or retur
   answerRoutes = undefined;
   expect(await status(body.id)).not.toHaveProperty('route_problem');
   expect(routesOfDomain()).toHaveLength(1);
+});
+
+/** `void domain status`, sent to this API. Returns what it prints. */
+async function domainStatusInCli(token: string): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'void-domain-status-'));
+  onTestFinished(() => rm(root, { recursive: true, force: true }));
+  vi.stubEnv('VOID_API_URL', 'http://localhost');
+  vi.stubEnv('VOID_TOKEN', token);
+  vi.stubEnv('VOID_PLATFORM_REGISTRY_DIR', root);
+  onTestFinished(() => void vi.unstubAllEnvs());
+  savePlatformConnection({
+    accountId: null,
+    apiUrl: 'http://localhost',
+    applicationDomain: PLATFORM.SITE_DOMAIN,
+    displayName: 'Test platform',
+    installationId: null,
+    kind: 'connected',
+    proxyUrl: null,
+  });
+  vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+    const request = new Request(input, init);
+    return new URL(request.url).hostname === 'localhost'
+      ? app.fetch(request, env)
+      : serveCloudflare(input, init);
+  });
+  let printed = '';
+  const stdout = vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+    printed += String(chunk);
+    return true;
+  });
+  try {
+    await runDomainCommand(root, {
+      subcommand: 'status',
+      hostname: HOSTNAME,
+      projectSlug: 'wiki',
+    });
+  } finally {
+    stdout.mockRestore();
+  }
+  return stripVTControlCharacters(printed).replaceAll('│', ' ').replaceAll(/\s+/g, ' ');
+}
+
+describe('a route that Cloudflare rejects', () => {
+  /** Another Worker gets the pattern after the API read the list. */
+  const takenAfterTheList = () => {
+    routes.push({ id: 'theirs', pattern: ROUTE, script: 'their-worker' });
+    return cfError('A route with the same pattern already exists.', 409, 10_020);
+  };
+  const REJECTED = `Cloudflare didn't accept the Workers route ${ROUTE} in the zone example.com (HTTP 400: Invalid route pattern). A platform administrator has to fix this in Cloudflare. The platform then tries again automatically.`;
+  const TAKEN = `already has a route for ${ROUTE} that doesn't go to this platform`;
+
+  describe.each<[name: string, reject: () => Response, reason: string]>([
+    ['with a 400', () => cfError('Invalid route pattern.', 400, 10_022), REJECTED],
+    ['with a 409, because another Worker has it', takenAfterTheList, TAKEN],
+  ])('%s', (_name, reject, reason) => {
+    it.each(['pending', 'active'] as const)(
+      'is the reason in the status of a domain that is %s',
+      async (state) => {
+        const { add, request, status, token } = await liveProject();
+        const { body } = await add();
+        if (state === 'active') {
+          await status(body.id);
+          routes = [];
+        }
+        answerRoutes = (method) => (method === 'POST' ? reject() : undefined);
+
+        const printed = await domainStatusInCli(token);
+        const response = await request(`/domains/${body.id}`);
+
+        expect(response.status).toBe(200);
+        expect(await response.json()).toMatchObject({
+          status: state,
+          route_problem: expect.stringContaining(reason),
+        });
+        expect(printed).toContain(
+          state === 'pending'
+            ? 'Status: awaiting_platform — '
+            : 'Status: active — Live. Workers route: ',
+        );
+        expect(printed).toContain(reason);
+      },
+    );
+
+    it('leaves the domain pending in the scheduled check, until Cloudflare accepts it', async () => {
+      const { add } = await liveProject();
+      await add();
+      answerRoutes = (method) => (method === 'POST' ? reject() : undefined);
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      await run(FAST_CRON);
+
+      expect(await env.db.select().from(domains)).toMatchObject([{ status: 'pending' }]);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining(reason));
+
+      answerRoutes = undefined;
+      routes = [];
+      await run(FAST_CRON);
+      expect(await env.db.select().from(domains)).toMatchObject([{ status: 'active' }]);
+      expect(routesOfDomain()).toHaveLength(1);
+    });
+  });
+
+  it('is no problem after a 409 if another request of this platform created it', async () => {
+    const { add, status } = await liveProject();
+    const { body } = await add();
+    answerRoutes = (method) => {
+      if (method !== 'POST') {
+        return undefined;
+      }
+      addRoute(ROUTE, ROUTER);
+      return cfError('A route with the same pattern already exists.', 409, 10_020);
+    };
+
+    const answer = await status(body.id);
+    expect(answer).toMatchObject({ status: 'active' });
+    expect(answer).not.toHaveProperty('route_problem');
+    expect(routesOfDomain()).toHaveLength(1);
+  });
+
+  it.each([408, 500])('is not the reason after a %i, which can be temporary', async (code) => {
+    const { add, request } = await liveProject();
+    const { body } = await add();
+    answerRoutes = (method) => (method === 'POST' ? cfError('Try again', code) : undefined);
+
+    const response = await request(`/domains/${body.id}`);
+    expect(response.status).toBeGreaterThanOrEqual(500);
+    expect(await env.db.select().from(domains)).toMatchObject([{ status: 'pending' }]);
+  });
 });
 
 it.each([

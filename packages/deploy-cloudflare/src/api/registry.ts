@@ -135,8 +135,8 @@ async function send(
     },
     ...(signal ? { signal } : {}),
   });
-  // Only statuses and headers are read; release the connection.
-  await response.body?.cancel();
+  // Only statuses and headers are read; release the connection. It can already be closed.
+  void response.body?.cancel().catch(() => {});
   return response;
 }
 

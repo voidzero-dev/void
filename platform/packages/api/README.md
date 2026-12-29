@@ -102,9 +102,12 @@ drizzle/
     - Secret changes hold the project row lock through active-Worker propagation. A nonterminal deployment or rollback lease returns HTTP 409 before storage changes; retry after that operation completes. Propagation requests time out after 30 seconds so an unavailable upstream cannot hold the project fence indefinitely.
   - domains
   - usage
-  - project-scoped CI deploy credentials (`GET|POST /projects/:id/tokens`,
+  - project tokens that deploy or set secrets (`GET|POST /projects/:id/tokens`,
+    `POST /projects/:id/tokens/secrets`,
     `POST /projects/:id/tokens/:credentialId/renew`, and
-    `DELETE /projects/:id/tokens/:credentialId`)
+    `DELETE /projects/:id/tokens/:credentialId`). Listing and renewing include
+    tokens that set secrets only with `?scopes=deploy,secrets`, because older
+    CLIs call every token a deploy token.
   - project members and invitations
   - project Zero Trust status and owner/admin overrides
   - PostgreSQL and MySQL project database provisioning/update
