@@ -6,8 +6,8 @@ import { platformCloudflareApi } from '../cloudflare-client.ts';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { getMissingMigrationRenames, saveKnownMigrations } from './database-migrations.ts';
-import { ensureTrackingTable, queryD1 } from './remote-runner.ts';
-import { readRenameLog, repeatRenameSql } from './rename-log.ts';
+import { ensureTrackingTable, queryD1, readAppliedMigrations } from './remote-runner.ts';
+import { CREATE_RENAME_LOG_SQL, readRenameLog, repeatRenameSql } from './rename-log.ts';
 
 export type CloudflareCredentials = Pick<ApiEnv['Bindings'], 'CF_ACCOUNT_ID' | 'CF_API_TOKEN'>;
 
@@ -99,54 +99,52 @@ export class RestoredDatabaseUnreadableError extends Error {
   }
 }
 
+function unreadable(cause: unknown): never {
+  throw new RestoredDatabaseUnreadableError(cause);
+}
+
 /**
- * Save what a restored database has, which also has the migration table of that time. `bookmark` is
- * what it was restored to, if that's known. No deployment's history changes: each still had what it
- * had. Call it under the project lock. Returns the names of the applied migrations.
+ * Save what a restored database has, which also has the migration table of that time. No
+ * deployment's history changes: each still had what it had. It writes to the database only to
+ * repeat a rename or to release a lock. Call it under the project lock. Returns the names of the
+ * applied migrations.
  */
 export async function reconcileRestoredMigrations(
   tx: Db,
   env: CloudflareCredentials,
   projectId: string,
   databaseId: string,
-  bookmark: string | undefined,
 ): Promise<ReadonlyArray<string>> {
   const query = (sql: string) =>
-    queryD1(env.CF_ACCOUNT_ID, env.CF_API_TOKEN, databaseId, { sql }).catch((cause: unknown) => {
-      throw new RestoredDatabaseUnreadableError(cause);
-    });
+    queryD1(env.CF_ACCOUNT_ID, env.CF_API_TOKEN, databaseId, { sql }).catch(unreadable);
   // Cloudflare cancels queries while it restores, so the first read can fail.
   let failure: unknown;
   const applied = await retryWithBackoff(
     async () => {
       try {
-        return await ensureTrackingTable(env.CF_ACCOUNT_ID, env.CF_API_TOKEN, databaseId);
+        return await readAppliedMigrations(env, databaseId);
       } catch (error) {
         failure = error;
         return undefined;
       }
     },
     { maxRetries: 3, delayMs: 500, errorMessage: 'The restored database could not be read.' },
-  ).catch((error: unknown) => {
-    throw new RestoredDatabaseUnreadableError(failure ?? error);
-  });
+  ).catch((error: unknown) => unreadable(failure ?? error));
 
   // A migration renamed after the restored point has its old name again. The files and every
   // deployment have the new one, so the next deploy would run it a second time. D1 repeats and logs
   // the renames in one transaction, so this can stop anywhere and start over.
-  const log = await readRenameLog(env, databaseId).catch((cause: unknown) => {
-    throw new RestoredDatabaseUnreadableError(cause);
-  });
+  const log = await readRenameLog(env, databaseId).catch(unreadable);
   const { missing, names } = await getMissingMigrationRenames(
     tx,
     projectId,
     databaseId,
-    applied,
+    applied.map(({ name }) => name),
     log,
-    bookmark,
   );
   if (missing.length > 0) {
-    await query(missing.map(repeatRenameSql).join('\n'));
+    await ensureTrackingTable(env.CF_ACCOUNT_ID, env.CF_API_TOKEN, databaseId).catch(unreadable);
+    await query([CREATE_RENAME_LOG_SQL, ...missing.map(repeatRenameSql)].join('\n'));
   }
   // A time during a migration has that run's lock, which nobody is left to release.
   const { results: locks } = await query(

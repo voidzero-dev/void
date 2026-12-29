@@ -85,7 +85,7 @@ import {
   usesExternalDatabase,
   wasMigrationRenamed,
 } from '../migrations/database-migrations.ts';
-import type { SavedMigrationRename } from '../migrations/database-migrations.ts';
+import type { LoggedMigrationRename } from '../migrations/database-migrations.ts';
 import {
   cancelDatabaseRestore,
   databaseRestoreUnsettled,
@@ -102,7 +102,7 @@ import {
   readAppliedMigrations,
   runRemoteMigrations,
 } from '../migrations/remote-runner.ts';
-import { readRenameLog, renameSql } from '../migrations/rename-log.ts';
+import { CREATE_RENAME_LOG_SQL, readRenameLog, renameSql } from '../migrations/rename-log.ts';
 import {
   compareRollbackMigrations,
   withCurrentMigrations,
@@ -391,6 +391,51 @@ async function findLiveDatabase(
     );
   }
   return databases[0];
+}
+
+/**
+ * Rewrites the names in the records of every deployment that uses this database, not just the
+ * active one: retained and inactive deployments would otherwise keep the old names and break
+ * rollbacks, which compare `applied_migrations` with the database. Another database can have a
+ * migration of the same name, which keeps it.
+ */
+async function saveRenames(
+  tx: Db,
+  projectId: string,
+  database: Resource,
+  renames: ReadonlyArray<LoggedMigrationRename>,
+): Promise<void> {
+  if (renames.length === 0) {
+    return;
+  }
+  const projectResources = await getProjectResources(tx, projectId);
+  await renameProjectMigrations(tx, projectId, renames);
+  await renameAppliedMigrations(
+    tx,
+    projectId,
+    renames,
+    (deployed) =>
+      !usesExternalDatabase(deployed.dialect) &&
+      deployedDatabases(projectResources, deployed).some(({ id }) => id === database.id),
+  );
+  await saveMigrationRenames(tx, projectId, database.cf_id, renames);
+}
+
+/** A restore goes on without the log, so a database that doesn't answer mustn't hold it up. */
+const RENAME_LOG_TIMEOUT_MS = 5000;
+
+/**
+ * Saves the renames that a request made without getting to save them. Call it before the next
+ * rename and before a restore: the records have to list the renames in the order they happened.
+ */
+async function saveLoggedRenames(
+  tx: Db,
+  projectId: string,
+  database: Resource,
+  log: ReadonlyArray<LoggedMigrationRename>,
+): Promise<void> {
+  const unsaved = await findUnsavedRenames(tx, projectId, database.cf_id, log);
+  await saveRenames(tx, projectId, database, unsaved);
 }
 
 /**
@@ -2496,6 +2541,10 @@ const app = new Hono<ApiEnv>()
           { deployment: (operation ?? running)?.id },
         );
       }
+      const log = await readRenameLog(context.env, database.cf_id, RENAME_LOG_TIMEOUT_MS).catch(
+        () => [],
+      );
+      await saveLoggedRenames(tx, projectId, database, log);
       return { access, lease };
     });
     if (started instanceof Response) {
@@ -2510,11 +2559,6 @@ const app = new Hono<ApiEnv>()
         ? ''
         : ' An earlier restore may have finished, so check the data.';
 
-    const savePreviousBookmark = (tx: Db, bookmark: string) =>
-      saveRestorePoint(tx, projectId, lease.databaseId, bookmark, {
-        corrected: lease.earlierExpiresAt === undefined,
-      });
-
     /** Records how the restore ended. A failure here leaves the lease for the next deploy. */
     const finish = async (
       outcome: 'restored' | 'refused' | 'unconfirmed',
@@ -2524,7 +2568,7 @@ const app = new Hono<ApiEnv>()
         .get('db')
         .transaction(async (tx) => {
           await lockProject(tx);
-          await savePreviousBookmark(tx, previousBookmark);
+          await saveRestorePoint(tx, projectId, lease.databaseId, previousBookmark);
           await recordProjectAuditEvent(tx, {
             projectId,
             actor,
@@ -2542,13 +2586,7 @@ const app = new Hono<ApiEnv>()
           try {
             // In a savepoint, so a failure here keeps the audit event.
             return await tx.transaction(async (records) => ({
-              applied: await finishDatabaseRestore(
-                records,
-                context.env,
-                projectId,
-                lease,
-                'bookmark' in target ? target.bookmark : undefined,
-              ),
+              applied: await finishDatabaseRestore(records, context.env, projectId, lease),
             }));
           } catch (error) {
             // This restore ended, so the next deploy can correct the records.
@@ -2569,7 +2607,7 @@ const app = new Hono<ApiEnv>()
         const bookmark = await readD1Bookmark(context.env, lease.databaseId);
         await context.get('db').transaction(async (tx) => {
           await lockProject(tx);
-          await savePreviousBookmark(tx, bookmark);
+          await saveRestorePoint(tx, projectId, lease.databaseId, bookmark);
           await recordProjectAuditEvent(tx, {
             projectId,
             actor,
@@ -2751,34 +2789,11 @@ const app = new Hono<ApiEnv>()
           d1Resource.cf_id,
         );
 
-        // Rewrites the names in the records of every deployment that uses this database, not just
-        // the active one — retained and inactive deployments would otherwise keep the old names and
-        // break rollbacks, which compare `applied_migrations` with the database. Another database
-        // can have a migration of the same name, which keeps it.
-        const saveRenames = async (renames: ReadonlyArray<SavedMigrationRename>): Promise<void> => {
-          if (renames.length === 0) {
-            return;
-          }
-          const projectResources = await getProjectResources(tx, projectId);
-          await renameProjectMigrations(tx, projectId, renames);
-          await renameAppliedMigrations(
-            tx,
-            projectId,
-            renames,
-            (deployed) =>
-              !usesExternalDatabase(deployed.dialect) &&
-              deployedDatabases(projectResources, deployed).some(({ id }) => id === d1Resource.id),
-          );
-          await saveMigrationRenames(tx, projectId, d1Resource.cf_id, renames);
-        };
-        // An earlier request can have stopped after D1 renamed a migration.
-        await saveRenames(
-          await findUnsavedRenames(
-            tx,
-            projectId,
-            d1Resource.cf_id,
-            await readRenameLog(context.env, d1Resource.cf_id),
-          ),
+        await saveLoggedRenames(
+          tx,
+          projectId,
+          d1Resource,
+          await readRenameLog(context.env, d1Resource.cf_id),
         );
 
         // DB-state validation. The semantics below exist so that retries after
@@ -2800,7 +2815,7 @@ const app = new Hono<ApiEnv>()
         const effective: Array<{ from: string; to: string }> = [];
         // Renames that D1 has. Only those in `unsaved` aren't in the records yet.
         const committed: Array<{ from: string; to: string }> = [];
-        const unsaved: Array<SavedMigrationRename> = [];
+        const unsaved: Array<LoggedMigrationRename> = [];
         const known = knownMigrations(d1Resource);
         for (const { from, to } of body.renames) {
           const fromExists = existing.has(from);
@@ -2817,10 +2832,11 @@ const app = new Hono<ApiEnv>()
             // deploy) would silently rewrite pg to a wrong target.
             //
             // Two things show a legitimate retry. The database's own list has
-            // each rename that D1 logged. An older platform logged none, and after
-            // its D1-succeeded / pg-failed run, the records still have `from`: the list that a restore saved for the
-            // database, or without one the ACTIVE deployment. Other deployments
-            // can be historically inaccurate and don't count.
+            // each rename that D1 logged. An older platform logged none, and
+            // after its D1-succeeded / pg-failed run, the records still have
+            // `from`: the list that a restore saved for the database, or
+            // without one the ACTIVE deployment. Other deployments can be
+            // historically inaccurate and don't count.
             if (await wasMigrationRenamed(tx, projectId, d1Resource.cf_id, { from, to })) {
               committed.push({ from, to });
               continue;
@@ -2839,7 +2855,7 @@ const app = new Hono<ApiEnv>()
               );
             }
             committed.push({ from, to });
-            unsaved.push({ id: crypto.randomUUID(), from, to, unlogged: true });
+            unsaved.push({ id: crypto.randomUUID(), from, to });
             continue;
           }
           if (fromExists && toExists) {
@@ -2904,6 +2920,11 @@ const app = new Hono<ApiEnv>()
           | { kind: 'conflict'; from: string; to: string }
           | { kind: 'error'; from: string; to: string; error: string };
         let pairFailure: PairFailure | undefined;
+        if (effective.length > 0) {
+          await queryD1(context.env.CF_ACCOUNT_ID, context.env.CF_API_TOKEN, d1Resource.cf_id, {
+            sql: CREATE_RENAME_LOG_SQL,
+          });
+        }
         for (const { from, to } of effective) {
           const rename = { id: crypto.randomUUID(), from, to };
           let update: Awaited<ReturnType<typeof queryD1>>;
@@ -2955,7 +2976,7 @@ const app = new Hono<ApiEnv>()
           if (!names.has(from) && names.has(to)) {
             // Winner happened to pick the same target — our end state holds.
             committed.push({ from, to });
-            unsaved.push({ ...rename, unlogged: true });
+            unsaved.push(rename);
             continue;
           }
           pairFailure = { kind: 'conflict', from, to };
@@ -2970,7 +2991,7 @@ const app = new Hono<ApiEnv>()
         // The database's list of renames then lets a same-payload retry after
         // that failure classify the prefix as idempotent, although no
         // deployment has `from` anymore.
-        await saveRenames(unsaved);
+        await saveRenames(tx, projectId, d1Resource, unsaved);
 
         if (pairFailure) {
           if (pairFailure.kind === 'conflict') {

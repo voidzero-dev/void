@@ -7,26 +7,14 @@ import type { Resource } from '../types.ts';
 /** A migration of a D1 database that got another name. */
 export type MigrationRename = Readonly<{ from: string; to: string }>;
 
-/** A rename as the database logs it. The platform's records have the same `id`. */
+/**
+ * A rename that both the platform and the database have on record. An older platform didn't tell
+ * the database, so the database's log lacks its renames.
+ */
 export type LoggedMigrationRename = MigrationRename & Readonly<{ id: string }>;
 
-/** A rename in the platform's records. */
-export type SavedMigrationRename = LoggedMigrationRename &
-  Readonly<{
-    /** An older platform made it, so the database can have it without logging it. */
-    unlogged?: true;
-  }>;
-
 /** A bookmark that the platform gave out, to restore the database to. */
-type DatabaseRestorePoint = Readonly<{
-  bookmark: string;
-  savedAt: string;
-  /**
-   * How many of the renames the database had, for those that it didn't log. Missing when nobody
-   * corrected its names before.
-   */
-  renames?: number;
-}>;
+type DatabaseRestorePoint = Readonly<{ bookmark: string; savedAt: string }>;
 
 /** Cloudflare can't restore a database to an older bookmark, on any plan. */
 const RESTORE_POINT_LIFETIME_MS = 30 * 24 * 60 * 60 * 1000;
@@ -44,7 +32,7 @@ type DatabaseMigrations = Readonly<{
    */
   applied?: ReadonlyArray<string>;
   /** Every rename, in the order they happened. A name can come up more than once. */
-  renames?: ReadonlyArray<SavedMigrationRename>;
+  renames?: ReadonlyArray<LoggedMigrationRename>;
   restorePoints?: ReadonlyArray<DatabaseRestorePoint>;
 }>;
 
@@ -96,7 +84,6 @@ async function openDatabase(
               id: `${created_at} ${from_name} ${to_name}`,
               from: from_name,
               to: to_name,
-              unlogged: true as const,
             })),
         ],
       });
@@ -175,7 +162,7 @@ export async function saveMigrationRenames(
   tx: Db,
   projectId: string,
   databaseId: string,
-  renames: ReadonlyArray<SavedMigrationRename>,
+  renames: ReadonlyArray<LoggedMigrationRename>,
 ): Promise<void> {
   const database = await openDatabase(tx, projectId, databaseId);
   if (!database) {
@@ -216,22 +203,18 @@ export async function wasMigrationRenamed(
   return last?.from === from && last.to === to;
 }
 
-/**
- * Remember which database a bookmark belongs to before anyone gets it. Set `corrected` to false
- * while an earlier restore may have left the old names in the database.
- */
+/** Remember which database a bookmark belongs to before anyone gets it. */
 export async function saveRestorePoint(
   tx: Db,
   projectId: string,
   databaseId: string,
   bookmark: string,
-  { corrected = true }: { corrected?: boolean } = {},
 ): Promise<void> {
   const database = await openDatabase(tx, projectId, databaseId);
   if (!database) {
     return;
   }
-  const { renames = [], restorePoints = [] } = databaseMigrations(database);
+  const { restorePoints = [] } = databaseMigrations(database);
   if (restorePoints.some((point) => point.bookmark === bookmark)) {
     return;
   }
@@ -239,11 +222,7 @@ export async function saveRestorePoint(
   await saveDatabaseMigrations(tx, database, {
     restorePoints: [
       ...restorePoints.filter(({ savedAt }) => savedAt > expired),
-      {
-        bookmark,
-        savedAt: new Date().toISOString(),
-        ...(corrected && { renames: renames.length }),
-      },
+      { bookmark, savedAt: new Date().toISOString() },
     ],
   });
 }
@@ -262,75 +241,33 @@ export function findOtherBookmarkDatabase(
   return owners.some(({ id }) => id === database.id) ? undefined : owners[0];
 }
 
-/** Nobody can tell which names some migrations of a restored database should have. */
-export class AmbiguousMigrationNamesError extends Error {
-  constructor(names: ReadonlyArray<string>) {
-    super(
-      `An older platform moved names from one migration to another, and nothing says if the restored database is from before or after that. This affects ${names.join(', ')}. Undo the restore, then restore to a point after the renames. To check the names that the database has now, read its table _void_migrations.`,
-    );
-    this.name = 'AmbiguousMigrationNamesError';
-  }
-}
-
-/** The name that each migration of a database has after `renames`. */
-function repeatRenames(
-  restored: ReadonlySet<string>,
-  renames: ReadonlyArray<MigrationRename>,
-): ReadonlyMap<string, string> {
-  const oldNames = new Map(Array.from(restored, (name) => [name, name]));
-  for (const { from, to } of renames) {
-    const oldName = oldNames.get(from);
-    // The restored database can lack this migration altogether.
-    if (oldName !== undefined && !oldNames.has(to)) {
-      oldNames.delete(from);
-      oldNames.set(to, oldName);
-    }
-  }
-  return new Map(Array.from(oldNames, ([name, oldName]) => [oldName, name]));
-}
-
 /**
  * The renames that a restored database lacks, in order, and the names it has after them.
  *
- * Its own `log` ends with the last rename it has. Only those of an older platform aren't logged: a
- * bookmark of this platform counts them. At any other point the database can have all of them up to
- * one after which every name they gave out is in it. If that leaves more than one result, this
- * throws instead of choosing.
+ * Its own `log` ends with the last rename it has. The renames of an older platform can come after
+ * that one although the database has them. They change nothing then, because the old name is gone
+ * or the new one is taken.
  */
 export async function getMissingMigrationRenames(
   tx: Db,
   projectId: string,
   databaseId: string,
-  restored: ReadonlySet<string>,
+  restored: ReadonlyArray<string>,
   log: ReadonlyArray<LoggedMigrationRename>,
-  bookmark: string | undefined,
 ): Promise<
   Readonly<{ missing: ReadonlyArray<LoggedMigrationRename>; names: ReadonlyArray<string> }>
 > {
   const database = await openDatabase(tx, projectId, databaseId);
-  const { renames = [], restorePoints } = database ? databaseMigrations(database) : {};
+  const renames = (database && databaseMigrations(database).renames) ?? [];
   const logged = new Set(log.map(({ id }) => id));
-  const point = restorePoints?.find((saved) => saved.bookmark === bookmark);
-  const missing = renames.slice(
-    Math.max(point?.renames ?? 0, renames.map(({ id }) => logged.has(id)).lastIndexOf(true) + 1),
-  );
-  const newNames = repeatRenames(restored, missing);
-  if (point?.renames === undefined) {
-    const given = new Set<string>();
-    for (const [index, { from, to, unlogged }] of missing.entries()) {
-      if (!unlogged) {
-        break;
-      }
-      given.delete(from);
-      given.add(to);
-      if ([...given].every((name) => restored.has(name))) {
-        const other = repeatRenames(restored, missing.slice(index + 1));
-        const unclear = [...restored].filter((name) => newNames.get(name) !== other.get(name));
-        if (unclear.length > 0) {
-          throw new AmbiguousMigrationNamesError(unclear.sort());
-        }
-      }
+  const missing = renames.slice(renames.map(({ id }) => logged.has(id)).lastIndexOf(true) + 1);
+  const names = new Set(restored);
+  for (const { from, to } of missing) {
+    // The restored database can lack this migration altogether.
+    if (names.has(from) && !names.has(to)) {
+      names.delete(from);
+      names.add(to);
     }
   }
-  return { missing, names: [...newNames.values()].sort() };
+  return { missing, names: [...names].sort() };
 }

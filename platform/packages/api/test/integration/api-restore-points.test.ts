@@ -435,6 +435,9 @@ async function renameOnOlderPlatform(
 ) {
   database.exec(`UPDATE _void_migrations SET name = '${to}' WHERE name = '${from}'`);
   await env.db
+    .delete(migrationRenames)
+    .where(and(eq(migrationRenames.project_id, project.id), eq(migrationRenames.to_name, from)));
+  await env.db
     .insert(migrationRenames)
     .values({ project_id: project.id, from_name: from, to_name: to });
 }
@@ -1377,36 +1380,59 @@ describe('when a request stops after any of its steps', () => {
   }, 120_000);
 });
 
-it('stops when nobody can tell whether an older platform had already swapped two names', async () => {
+it('restores a database at its size limit, and lets migrations go on', async () => {
   const context = await setUp();
   const { project, database, post, migrate } = context;
-  await migrate(USERS, POSTS);
-  const unknown = database.save();
-  await renameOnOlderPlatform(context, USERS.name, 'temporary.sql');
-  await renameOnOlderPlatform(context, POSTS.name, USERS.name);
-  await renameOnOlderPlatform(context, 'temporary.sql', POSTS.name);
+  await migrate(USERS);
+  const { restorePoint } = await migrate(POSTS);
+  const { restoreD1 } = database.mocks;
+  mockCfApi({
+    ...database.mocks,
+    restoreD1: (url, init) => {
+      const answer = restoreD1!(url, init);
+      database.exec('PRAGMA max_page_count = 1');
+      return answer;
+    },
+  });
 
-  const restored = await post('/database/restore', { bookmark: unknown });
+  const restored = await post('/database/restore', { bookmark: restorePoint });
 
-  expect(restored.status).toBe(200);
-  const { migrationsError, previousBookmark } = await restored.json<{
-    migrationsError: string;
-    previousBookmark: string;
-  }>();
-  expect(migrationsError).toContain(`${USERS.name}, ${POSTS.name}`);
+  expect(await restored.json()).toMatchObject({ applied: [USERS.name] });
   await expireRestore(project.id);
   const batch = await post('/migrations/apply', {
-    migrations: [{ name: '3.sql', sql: 'SELECT 1' }],
+    migrations: [{ name: '003_free.sql', sql: '-- void:allow-destructive\nDELETE FROM users' }],
   });
-  expect(batch.status).toBe(409);
-  expect(await batch.json()).toMatchObject({
-    error: 'restored_migrations_ambiguous',
-    message: expect.stringContaining('Undo the restore') as string,
+  expect(batch.status).toBe(200);
+});
+
+it('keeps the order of renames when the answer to one was lost before a restore', async () => {
+  const { database, post, migrate } = await setUp();
+  await migrate(USERS, POSTS);
+  const start = database.save();
+  const rename = (from: string, to: string) =>
+    post('/migrations/rename', { renames: [{ from, to }] });
+  const restore = async (bookmark: string) => {
+    const response = await post('/database/restore', { bookmark });
+    return response.json<{ applied: Array<string>; previousBookmark: string }>();
+  };
+  mockCfApi({
+    ...database.mocks,
+    queryD1: async (url, init) => {
+      const answer = await database.mocks.queryD1!(url, init);
+      return String(init?.body).includes('UPDATE _void_migrations') ? cfError('lost', 403) : answer;
+    },
   });
-  // The way out that the message names.
-  const undo = await post('/database/restore', { bookmark: previousBookmark });
-  expect(await undo.json()).toMatchObject({ applied: [USERS.name, POSTS.name] });
-  expect(database.names()).toEqual([USERS.name, POSTS.name]);
+  expect((await rename(USERS.name, 'users.sql')).status).toBe(500);
+  mockCfApi(database.mocks);
+
+  const { previousBookmark } = await restore(start);
+  expect((await rename(POSTS.name, 'posts.sql')).status).toBe(200);
+  await restore(previousBookmark);
+  expect((await rename(USERS.name, 'users.sql')).status).toBe(200);
+  const { applied } = await restore(previousBookmark);
+
+  expect(applied).toEqual(['posts.sql', 'users.sql']);
+  expect(database.names()).toEqual(['posts.sql', 'users.sql']);
 });
 
 it.each([

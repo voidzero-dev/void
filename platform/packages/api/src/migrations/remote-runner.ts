@@ -109,7 +109,7 @@ export async function ensureTrackingTable(
  * D1 returns "no such table" when a table is missing. Only that is an empty list. A refused, failed
  * or timed out query isn't.
  */
-function isMissingTableError(error: unknown): boolean {
+export function isMissingTableError(error: unknown): boolean {
   return /no such table/i.test(error instanceof Error ? error.message : String(error));
 }
 
