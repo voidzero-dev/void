@@ -168,7 +168,12 @@ function fetchAdmin(path: string, body: unknown): Promise<Response> {
   );
 }
 
-type Confirmed = { current: string; projects: Array<string>; work: Array<string> };
+type Confirmed = {
+  current: string;
+  projects: Array<string>;
+  work: Array<string>;
+  repair?: boolean;
+};
 
 /** Asks for a change, as confirmed from a preview of a feature that no project uses. */
 async function setFeature(
@@ -199,7 +204,12 @@ async function previewFeature(name: string, state: string): Promise<Confirmed> {
   const { current, projects, work } = body as Omit<Confirmed, 'projects'> & {
     projects: Array<{ id: string }>;
   };
-  return { current, projects: projects.map(({ id }) => id), work };
+  return {
+    current,
+    projects: projects.map(({ id }) => id),
+    work,
+    ...(current === state && work.length > 0 ? { repair: true } : {}),
+  };
 }
 
 /** An installed platform, whose Workers were deployed with the capabilities it has now. */
@@ -426,7 +436,9 @@ const confirmedOrigin = { confirmed: { work: [SETS_ORIGIN] } };
 
 /** What the setup page and the command send while custom domains are on without their origin. */
 function repairCustomDomains() {
-  return setFeature('custom-domains', 'on', { confirmed: { current: 'on', work: [SETS_ORIGIN] } });
+  return setFeature('custom-domains', 'on', {
+    confirmed: { current: 'on', work: [SETS_ORIGIN], repair: true },
+  });
 }
 
 it('sets the fallback origin before it turns on custom domains', async () => {
@@ -515,6 +527,41 @@ it.each([
   expect(await repairCustomDomains()).toMatchObject({ status: 200, body: { repaired: false } });
   expect(await env.db.select().from(operatorEvents)).toHaveLength(1);
 });
+
+it.each([
+  ['is missing', null, SETS_ORIGIN],
+  ['timed out', { origin: 'cname.example.app', status: 'deployment_timed_out' }, SETS_ORIGIN],
+  [
+    'is being set up',
+    { origin: 'cname.example.app', status: 'pending_deployment' },
+    "waits until Cloudflare has set up cname.example.app as the zone's fallback origin",
+  ],
+])(
+  'repairs nothing for a CLI that only sends the preview back, when the fallback origin %s',
+  async (_name, saved, work) => {
+    await installed({ customDomains: true });
+    const put = vi.fn(() => cfSuccess({ origin: 'cname.example.app', status: 'active' }));
+    answerCloudflare = zoneAnswers(saved, put);
+    // That CLI skips its question and shows none of this, because `changed` is false.
+    const { body } = await setFeature('custom-domains', 'on', { dryRun: true });
+    expect(body).toMatchObject({ changed: false, current: 'on', projects: [], work: [work] });
+    requests = [];
+
+    const response = await fetchApi('/operator/v1/features/custom-domains', operatorToken, {
+      state: 'on',
+      confirmed: { current: 'on', projects: [], work: [work] },
+    });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({
+      error: 'confirmation_required',
+      message: expect.stringMatching(
+        /Void changed nothing\. Update the Void CLI, then run the command again\.$/,
+      ),
+    });
+    expect(put).not.toHaveBeenCalled();
+    expect(requests).toEqual([]);
+  },
+);
 
 it("says that custom domains are on, but don't work with another fallback origin", async () => {
   await installed({ customDomains: true });
@@ -668,7 +715,7 @@ it.each(
     const put = vi.fn(() => cfSuccess({ origin: ORIGIN, status: 'active' }));
     answerCloudflare = zoneAnswers({ origin: ORIGIN, status: before }, put);
     const confirmed = await previewFeature('custom-domains', 'on');
-    expect(confirmed).toEqual({ current, projects: [], work });
+    expect(confirmed).toMatchObject({ current, projects: [], work });
 
     answerCloudflare = zoneAnswers(after && { origin: ORIGIN, status: after }, put);
     expect(await setFeature('custom-domains', 'on', { confirmed })).toMatchObject({
@@ -690,7 +737,7 @@ it.each(['off', 'on'])(
     const put = vi.fn(() => cfSuccess({ origin: ORIGIN, status: 'active' }));
     answerCloudflare = zoneAnswers({ origin: ORIGIN, status: 'deployment_timed_out' }, put);
     const confirmed = await previewFeature('custom-domains', 'on');
-    expect(confirmed).toEqual({ current, projects: [], work: [SETS_ORIGIN] });
+    expect(confirmed).toMatchObject({ current, projects: [], work: [SETS_ORIGIN] });
 
     answerCloudflare = zoneAnswers({ origin: ORIGIN, status: 'active' }, put);
     expect(await setFeature('custom-domains', 'on', { confirmed })).toMatchObject({

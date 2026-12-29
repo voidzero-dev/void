@@ -67,8 +67,13 @@ export function CustomDomainsSetupPage({ path, platformName, username }: AdminPa
     run('on', async () => {
       const result = await postFeature<{ published: boolean }>(feature.name, {
         state: 'on',
-        // The last step says what this does.
-        confirmed: { current: feature.on ? 'on' : 'off', projects: [], work },
+        // The last step says what this does. While the feature is on, its button repairs it.
+        confirmed: {
+          current: feature.on ? 'on' : 'off',
+          projects: [],
+          work,
+          repair: feature.on,
+        },
       });
       if (!result.ok) {
         setRefusal(result);

@@ -74,7 +74,7 @@ export const FEATURE_GROUPS: Readonly<
 };
 
 /** What the dialog shows, and sends back when it is confirmed. */
-export type FeatureChangePreview = Omit<PlatformFeatureConfirmation, 'projects'> &
+export type FeatureChangePreview = Omit<PlatformFeatureConfirmation, 'projects' | 'repair'> &
   Readonly<{ projects: ReadonlyArray<PlatformFeatureProject> }>;
 export type FeatureChangeDialog = Readonly<{
   feature: FeatureRowData;

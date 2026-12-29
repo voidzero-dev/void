@@ -80,6 +80,11 @@ export type PlatformFeatureConfirmation = Readonly<{
   projects: ReadonlyArray<string>;
   /** What the change does besides the setting, as the preview worded it. */
   work: ReadonlyArray<string>;
+  /**
+   * Whether the administrator was asked to repair a feature that is on. A CLI from before repairs
+   * sends the `work` of the preview back without showing it, so `work` doesn't confirm a repair.
+   */
+  repair: boolean;
 }>;
 
 /** What a change does, apart from the setting itself. */
@@ -451,7 +456,7 @@ export function parseFeatureConfirmation(value: unknown): PlatformFeatureConfirm
       'confirmation_required',
     );
   }
-  const { current, projects, work } = isRecord(value) ? value : {};
+  const { current, projects, work, repair } = isRecord(value) ? value : {};
   if ((current !== 'on' && current !== 'off') || !isTextList(projects) || !isTextList(work)) {
     throw new OperatorError(
       400,
@@ -459,7 +464,22 @@ export function parseFeatureConfirmation(value: unknown): PlatformFeatureConfirm
       'invalid_argument',
     );
   }
-  return { current, projects, work };
+  return { current, projects, work, repair: repair === true };
+}
+
+/** Throws when the CLI is from before repairs, so it didn't show the one that it sends back. */
+function assertRepairShown(
+  { name, on }: PlatformFeatureChange,
+  { current, work, repair }: PlatformFeatureConfirmation,
+): void {
+  if (on && current === 'on' && work.length > 0 && !repair) {
+    const { title, plural } = PLATFORM_FEATURES[name];
+    throw new OperatorError(
+      409,
+      `${title} ${plural ? 'are' : 'is'} on, but the setup isn't complete. To complete it, Void ${work.join(' and ')}. This version of the Void CLI can't ask you about that, so Void changed nothing. Update the Void CLI, then run the command again.`,
+      'confirmation_required',
+    );
+  }
 }
 
 /** Throws when a change would do something that the preview didn't show. */
@@ -644,6 +664,7 @@ export async function changePlatformFeature(
   change: PlatformFeatureChange,
   confirmed: PlatformFeatureConfirmation,
 ): Promise<PlatformFeatureChangeResult> {
+  assertRepairShown(change, confirmed);
   let saved = await savePlatformFeature(db, env, change, confirmed, { tokenChecked: !change.on });
   let hasSetOrigin = false;
   if (saved.result === 'needs-token-check') {

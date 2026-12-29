@@ -169,7 +169,7 @@ it('repairs custom domains that are on without their setup', async () => {
   expect(paths.at(-1)).toBe('/operator/v1/features/custom-domains');
   expect(bodies.at(-1)).toEqual({
     state: 'on',
-    confirmed: { current: 'on', projects: [], work },
+    confirmed: { current: 'on', projects: [], work, repair: true },
   });
   expect(printed()).toContain('Void set the fallback origin.');
 });
@@ -182,7 +182,10 @@ it('sends security audits again that are on with work left', async () => {
   );
   await run('security-audits', 'on', '--yes');
   expect(paths).toEqual(Array(2).fill('/operator/v1/features/security-audits'));
-  expect(bodies[1]).toEqual({ state: 'on', confirmed: { current: 'on', projects: [], work } });
+  expect(bodies[1]).toEqual({
+    state: 'on',
+    confirmed: { current: 'on', projects: [], work, repair: true },
+  });
   expect(printed()).toContain('already on.');
 });
 
@@ -315,6 +318,28 @@ it('shows the change on stderr before it asks with --json', async () => {
   expect(shown).toContain('Turn on Vectorize');
   expect(shown).toMatch(/Cost\s+billed to the platform's account/);
   expect(JSON.parse(printedTo.stdout)).toEqual(CHANGED);
+});
+
+it('shows a repair on stderr before it asks with --json', async () => {
+  for (const { stream } of terminals) {
+    Object.defineProperty(stream, 'isTTY', { value: true, configurable: true });
+  }
+  const work = ["sets cname.example.app as the zone's fallback origin"];
+  const repaired = { ...CHANGED, changed: false, repaired: true };
+  serve(
+    Response.json({ ...PREVIEW, title: 'Custom domains', changed: false, current: 'on', work }),
+    Response.json(repaired),
+  );
+  let shown = '';
+  prompt.confirm.mockImplementation(async () => {
+    shown = stripVTControlCharacters(printedTo.stderr);
+    return true;
+  });
+  await run('custom-domains', 'on', '--json');
+  expect(shown).toContain('Repair Custom domains');
+  expect(shown).toMatch(/Also\s+sets cname\.example\.app/);
+  expect(bodies[1]).toMatchObject({ confirmed: { current: 'on', work, repair: true } });
+  expect(JSON.parse(printedTo.stdout)).toEqual(repaired);
 });
 
 it('prints only JSON with --json', async () => {

@@ -181,6 +181,8 @@ export async function runFeatureCommand(client: OperatorClient, args: OperatorAr
       current: preview.current,
       projects: preview.projects.map(({ id }) => id),
       work: preview.work,
+      // Says that this CLI shows a repair. The platform makes none without it.
+      ...(isRepair ? { repair: true } : {}),
     },
   });
   if (args.json) {
