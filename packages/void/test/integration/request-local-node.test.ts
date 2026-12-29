@@ -35,7 +35,7 @@ it("says that beginRequest() needs Void's server runtime, and works in testEnv.r
     alone:
       "beginRequest() needs Void's server runtime, which isn't loaded here. In tests, call it inside testEnv.run(). If a dependency calls it, the app may need a newer version of void.",
     background:
-      'waitUntil() ran outside a request. Call it inside a handler. Outside Cloudflare, a promise at the top of a file runs without it, so only catch its errors there. Void begins one for an HTTP request, cron run, queue batch, email, WebSocket route event, Durable State call or workflow step. In tests, call it inside testEnv.run().',
+      'waitUntil() ran outside a request. Call it inside a handler. At the top of a file, start the promise without waitUntil(). Void begins one for an HTTP request, cron run, queue batch, email, WebSocket route event, Durable State call or workflow step. In tests, call it inside testEnv.run().',
     inTest: 'hello',
   });
 });

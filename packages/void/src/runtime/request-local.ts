@@ -87,8 +87,7 @@ function outsideRequestError(caller: string, fix: string, exception = ''): Error
 export function waitUntilOutsideRequestError(): Error {
   return outsideRequestError(
     'waitUntil()',
-    'Call it inside a handler. Outside Cloudflare, a promise at the top of a file runs without it, ' +
-      'so only catch its errors there.',
+    'Call it inside a handler. At the top of a file, start the promise without waitUntil().',
   );
 }
 
