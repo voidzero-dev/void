@@ -210,7 +210,10 @@ export function createPageErrorHandler(
  */
 export function createPageRouteMarker(
   matchedRoutes: MatchedRoutes,
-  options: { notFoundPage: false | PagesFallbackRouting; files: Pick<AppFiles, 'answers'> },
+  options: {
+    notFoundPage: false | PagesFallbackRouting;
+    files: Pick<AppFiles, 'answers' | 'mayBeInVite' | 'isInVite'>;
+  },
 ): MiddlewareHandler {
   const { notFoundPage, files } = options;
   return async (c, next) => {
@@ -227,17 +230,19 @@ export function createPageRouteMarker(
       }
       return answer;
     };
+    const isPage = (): boolean => {
+      const handler = answering();
+      return handler
+        ? pageHandlers.has(handler)
+        : notFoundPage !== false && answerUnmatched(c, notFoundPage, true) === 'page';
+    };
     let page: boolean | undefined;
-    installPageRequestKind(c, () => {
-      page ??= files.answers(c.req.raw) ? false : undefined;
-      if (page === undefined) {
-        const handler = answering();
-        page = handler
-          ? pageHandlers.has(handler)
-          : notFoundPage !== false && answerUnmatched(c, notFoundPage, true) === 'page';
-      }
-      return page;
-    });
+    installPageRequestKind(c, () => (page ??= !files.answers(c.req.raw) && isPage()));
+    const { ASSETS } = (c.env ?? {}) as RuntimeEnvironment;
+    if (ASSETS && files.mayBeInVite(c.req.raw) && isPage()) {
+      // Middleware can't wait for the answer, so it has to be there before.
+      page = !(await files.isInVite(c.req.raw, ASSETS));
+    }
     if (actionNameOf(c.req.raw)) {
       const handler = answering();
       if (handler && namedActionHandlers.has(handler)) {
