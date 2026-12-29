@@ -25,6 +25,7 @@ import {
   inferDefaultSlug,
   resolveProjectBySlug,
 } from '../../src/cli/resolve-project.ts';
+import { syncFrameworkCompatibility } from '../../src/cli/wrangler.ts';
 
 const tempDirs: Array<string> = [];
 
@@ -192,6 +193,50 @@ describe('resolveDeployWranglerCompat', () => {
     ).toEqual({
       compatibilityDate: '2026-04-01',
       compatibilityFlags: ['custom_flag', 'nodejs_compat'],
+    });
+  });
+
+  it('reconciles tracked framework flags when the build is skipped', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-test-'));
+    tempDirs.push(root);
+    await writeFile(
+      join(root, 'void.config.ts'),
+      `export default {
+  cloudflare: { name: 'app', compatibility_flags: ['custom_flag'] },
+  worker: { compatibility_flags: ['nodejs_compat'] },
+};
+`,
+    );
+    syncFrameworkCompatibility(root, {
+      compatibilityDate: '2026-04-01',
+      workerFlags: ['nodejs_compat'],
+      cloudflareFlags: ['custom_flag'],
+      requiredFlags: [],
+    });
+    await writeFile(
+      join(root, 'void.config.ts'),
+      `export default {
+  cloudflare: { name: 'app', compatibility_flags: ['custom_flag'] },
+};
+`,
+    );
+    const buildDir = join(root, 'dist', 'ssr');
+    await mkdir(buildDir, { recursive: true });
+    await writeFile(
+      join(buildDir, 'wrangler.json'),
+      JSON.stringify({ compatibility_date: '2026-04-01' }),
+    );
+
+    expect(
+      resolveDeployWranglerCompat(
+        root,
+        { cloudflare: { name: 'app', compatibility_flags: ['custom_flag'] } },
+        buildDir,
+        { dialect: 'sqlite' },
+      ),
+    ).toEqual({
+      compatibilityDate: '2026-04-01',
+      compatibilityFlags: ['custom_flag', 'nodejs_als'],
     });
   });
 });

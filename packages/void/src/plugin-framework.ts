@@ -195,12 +195,17 @@ export function createFrameworkPlugins(input: {
     implicitDeployGuard,
   } = input;
   const frameworkPersistRoot = localD1.persistRoot;
-  const syncFrameworkCompat = (compat: ReturnType<typeof readWranglerCompat>) => {
+  let frameworkCommand: 'serve' | 'build' = 'build';
+  const syncFrameworkCompat = (
+    compat: ReturnType<typeof readWranglerCompat>,
+    command: 'serve' | 'build',
+  ) => {
+    frameworkCommand = command;
     const synced = syncFrameworkCompatibility(root, {
       compatibilityDate: compat.compatibilityDate,
       workerFlags: config.worker?.compatibility_flags,
       cloudflareFlags: config.cloudflare?.compatibility_flags,
-      requiredFlags: ['nodejs_als'],
+      requiredFlags: command === 'serve' ? ['nodejs_als'] : [],
     });
     if (synced) {
       voidLog('Synced compatibility settings to Cloudflare config');
@@ -217,14 +222,14 @@ export function createFrameworkPlugins(input: {
   const wranglerCompatPlugin: Plugin = {
     name: 'void:wrangler-compat',
     enforce: 'pre',
-    config() {
-      syncFrameworkCompat(ensureFrameworkCompat());
+    config(_, env) {
+      syncFrameworkCompat(ensureFrameworkCompat(), env.command);
     },
     buildStart() {
-      syncFrameworkCompat(ensureFrameworkCompat());
+      syncFrameworkCompat(ensureFrameworkCompat(), frameworkCommand);
     },
     configureServer() {
-      syncFrameworkCompat(ensureFrameworkCompat());
+      syncFrameworkCompat(ensureFrameworkCompat(), 'serve');
     },
   };
 
@@ -272,7 +277,7 @@ export function createFrameworkPlugins(input: {
       syncFrameworkBindings(env.command);
     },
     configResolved(resolvedConfig) {
-      syncFrameworkCompat(readWranglerCompat(root, config));
+      syncFrameworkCompat(readWranglerCompat(root, config), resolvedConfig.command);
       syncFrameworkBindings(resolvedConfig.command);
     },
   };

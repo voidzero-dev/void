@@ -926,10 +926,11 @@ function stringFlags(value: unknown, field: string): Array<string> {
 export function syncFrameworkCompatibility(
   root: string,
   options: {
-    compatibilityDate: string;
+    compatibilityDate?: string;
     workerFlags?: ReadonlyArray<string>;
     cloudflareFlags?: ReadonlyArray<string>;
     requiredFlags?: ReadonlyArray<string>;
+    onlyWhenTracked?: boolean;
   },
 ): boolean {
   const workerFlags = stringFlags(options.workerFlags, 'worker.compatibility_flags');
@@ -939,11 +940,14 @@ export function syncFrameworkCompatibility(
     const cloudflareFlags = stringFlags(options.cloudflareFlags, 'cloudflare.compatibility_flags');
     materializeCloudflareConfig(root);
     const state = readCloudflareConfigState(root);
+    const previousFrameworkFlags = state?.frameworkCompatibilityFlags ?? [];
+    if (options.onlyWhenTracked && previousFrameworkFlags.length === 0) {
+      return false;
+    }
     const existingFlags = stringFlags(
       state?.resolved.compatibility_flags,
       'resolved compatibility_flags',
     );
-    const previousFrameworkFlags = state?.frameworkCompatibilityFlags ?? [];
     const desiredFrameworkFlags = [...new Set([...workerFlags, ...requiredFlags])];
     const removeFlags = previousFrameworkFlags.filter(
       (flag) => !desiredFrameworkFlags.includes(flag) && !cloudflareFlags.includes(flag),
@@ -960,7 +964,9 @@ export function syncFrameworkCompatibility(
       ]),
     ];
     const result = writeProvisionedWranglerConfig(root, {
-      setCompatibilityDate: options.compatibilityDate,
+      ...(options.compatibilityDate !== undefined
+        ? { setCompatibilityDate: options.compatibilityDate }
+        : {}),
       removeCompatibilityFlags: removeFlags,
       compatibilityFlags: addFlags,
     });
@@ -971,6 +977,9 @@ export function syncFrameworkCompatibility(
     return result.modified || trackingChanged;
   }
 
+  if (options.onlyWhenTracked || options.compatibilityDate === undefined) {
+    return false;
+  }
   return writeProvisionedWranglerConfig(root, {
     setCompatibilityDate: options.compatibilityDate,
     compatibilityFlags: [...workerFlags, ...requiredFlags],

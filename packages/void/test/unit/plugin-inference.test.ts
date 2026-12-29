@@ -810,6 +810,78 @@ describe('detectFramework', () => {
     }
   });
 
+  it('does not add nodejs_als during a build with no explicit flags', async () => {
+    const root = await createTempRoot();
+    await writeFile(
+      join(root, 'package.json'),
+      JSON.stringify({ dependencies: { nuxt: '^4.0.0' } }),
+    );
+    await writeFile(
+      join(root, 'void.config.ts'),
+      `export default {
+  worker: { compatibility_date: '2026-03-24' },
+};
+`,
+    );
+    const cwd = vi.spyOn(process, 'cwd').mockReturnValue(root);
+
+    try {
+      const plugins = voidPlugin();
+      const compatPlugin = plugins.find((plugin) => plugin.name === 'void:wrangler-compat');
+      const config = getHookHandler(compatPlugin?.config);
+
+      await config.call(
+        {} as ThisParameterType<typeof config>,
+        {},
+        { command: 'build', mode: 'production' },
+      );
+
+      expect(JSON.parse(await readFile(join(root, '.void-wrangler.jsonc'), 'utf8'))).toEqual({
+        compatibility_date: '2026-03-24',
+      });
+    } finally {
+      cwd.mockRestore();
+    }
+  });
+
+  it('syncs explicit worker flags during a build without adding nodejs_als', async () => {
+    const root = await createTempRoot();
+    await writeFile(
+      join(root, 'package.json'),
+      JSON.stringify({ dependencies: { astro: '^5.0.0' } }),
+    );
+    await writeFile(
+      join(root, 'void.config.ts'),
+      `export default {
+  worker: {
+    compatibility_date: '2026-03-24',
+    compatibility_flags: ['nodejs_compat'],
+  },
+};
+`,
+    );
+    const cwd = vi.spyOn(process, 'cwd').mockReturnValue(root);
+
+    try {
+      const plugins = voidPlugin();
+      const compatPlugin = plugins.find((plugin) => plugin.name === 'void:wrangler-compat');
+      const config = getHookHandler(compatPlugin?.config);
+
+      await config.call(
+        {} as ThisParameterType<typeof config>,
+        {},
+        { command: 'build', mode: 'production' },
+      );
+
+      expect(JSON.parse(await readFile(join(root, '.void-wrangler.jsonc'), 'utf8'))).toEqual({
+        compatibility_date: '2026-03-24',
+        compatibility_flags: ['nodejs_compat'],
+      });
+    } finally {
+      cwd.mockRestore();
+    }
+  });
+
   it('keeps Nuxt SSR WebSockets on their dedicated port', async () => {
     const root = await createTempRoot();
     await writeFile(

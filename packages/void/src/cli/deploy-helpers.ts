@@ -34,7 +34,11 @@ import { attachSelectedPlatform, shouldLinkDeployProject, writeProjectConfig } f
 import type { ProjectConfig } from './project.ts';
 import { promptProjectSelection, promptProjectSetupAction } from './prompt.ts';
 import type { QueueMeta, ScheduleMeta } from './types.ts';
-import { normalizeWranglerCompatibilityFlags, ensureWranglerCompat } from './wrangler.ts';
+import {
+  normalizeWranglerCompatibilityFlags,
+  ensureWranglerCompat,
+  syncFrameworkCompatibility,
+} from './wrangler.ts';
 import type { WranglerCompat } from './wrangler.ts';
 import type { WrapperFeatures } from './wrapper.ts';
 import { needsWrapper, generateWrapper } from './wrapper.ts';
@@ -120,6 +124,14 @@ export function resolveDeployWranglerCompat(
   if (isNodeTarget(config.target)) {
     return undefined;
   }
+  // A framework build records the flags it added so a later deploy can drop ones
+  // that are no longer configured, even when the build is reused with --skip-build.
+  syncFrameworkCompatibility(root, {
+    workerFlags: config.worker?.compatibility_flags,
+    cloudflareFlags: config.cloudflare?.compatibility_flags,
+    requiredFlags: [],
+    onlyWhenTracked: true,
+  });
   const compat = ensureWranglerCompat(root, config, buildOutputDir, {
     preferBuildFlags: !requirements?.framework,
   });
