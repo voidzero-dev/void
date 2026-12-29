@@ -73,6 +73,7 @@ import { computePagesBuildId, endPagesBuild } from './pages/build-id-source.ts';
 import type { VoidMdPlugin } from './pages/islands-plugin.ts';
 import { buildIdExcludes, clientBuildInputs, sortedEntries } from './pages/plugin.ts';
 import { scanMisplacedPageMiddleware } from './pages/scan.ts';
+import { realPathThroughMissing } from './path-inside.ts';
 import type { DevAppPaths } from './plugin-dev-requests.ts';
 import { readProjectPaths } from './project-paths.ts';
 import { onProjectChange } from './project/index.ts';
@@ -870,7 +871,7 @@ export function routingPlugin(
     const { redirectRules = [], fallbackRules = [], headerRules = [] } = compileOptions;
     const isNamed = completedScan().middleware.map(({ paths = [] }) => namedPathMatcher(paths));
     return {
-      publicDir,
+      publicDir: publicDir && realPathThroughMissing(publicDir),
       isPublicFile: (path) => findDeployFile(files, path, htmlHandling) !== undefined,
       isRedirected: (path) => redirectRules.some(({ source }) => matchPattern(source, path)),
       isRouted: (path) =>

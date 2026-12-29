@@ -3,6 +3,7 @@ import type { IncomingHttpHeaders, IncomingMessage } from 'node:http';
 import { decodeFilePath, matchLiteralPattern, VoidHeader } from '@void/edge';
 import { join } from 'pathslash';
 import type { Plugin } from 'vite';
+import { isPathInside, realPathThroughMissing } from './path-inside.ts';
 import { isPageResource } from './runtime/routing/page-resource.ts';
 
 /** URLs that only Vite answers. The Cloudflare plugin takes them as `run_worker_first` rules. */
@@ -39,7 +40,7 @@ const isSourceUrl = (url = ''): boolean => SOURCE_MODULE.test(url.replace(/[?#].
 
 /** What the app has at a path, from the files that are there now. */
 export type DevAppPaths = Readonly<{
-  /** Vite's `publicDir`. */
+  /** The real path of Vite's `publicDir`. */
   publicDir: string | null;
   /** Whether a public file answers, or redirects to its own URL. */
   isPublicFile: (pathname: string) => boolean;
@@ -76,8 +77,9 @@ export function findDevReceiver(
     return 'vite';
   }
   const path = decodeFilePath(pathname);
-  const file = join(root, path);
-  const isPublicSource = app.publicDir !== null && `${file}/`.startsWith(`${app.publicDir}/`);
+  // Vite also opens a file through a link, or in another case on macOS and Windows.
+  const file = realPathThroughMissing(join(root, path));
+  const isPublicSource = app.publicDir !== null && isPathInside(app.publicDir, file);
   // Servers read these paths in different ways, or never send the files.
   const isUnclear = /[%\\]|\/\/|\/\./.test(path);
   if (isUnclear || isPublicSource || app.isPublicFile(pathname) || app.isRedirected(pathname)) {

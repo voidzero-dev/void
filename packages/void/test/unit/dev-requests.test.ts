@@ -1,4 +1,5 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { realpathSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { findDeployFile, matchPattern, matchSegmentPattern } from '@void/edge';
@@ -25,11 +26,12 @@ const FILES = [
 ];
 
 beforeAll(async () => {
-  root = toSlash(await mkdtemp(join(tmpdir(), 'void-dev-requests-')));
+  root = toSlash(realpathSync.native(await mkdtemp(join(tmpdir(), 'void-dev-requests-'))));
   for (const file of FILES) {
     await mkdir(dirname(join(root, file)), { recursive: true });
     await writeFile(join(root, file), '');
   }
+  await symlink(join(root, 'public'), join(root, 'src/link'), 'junction');
 });
 afterAll(() => rm(root, { recursive: true, force: true }));
 
@@ -76,6 +78,7 @@ describe('who a request in dev is for', () => {
     ['/src/..%2Fpublic/account/list.ts', 'app'],
     ['/src%5C..%5Cpublic/account/list.ts', 'app'],
     ['//public/account/list.ts', 'app'],
+    ['/src/link/account/list.ts', 'app'],
     // Not in a folder of the project, or in one that has no modules for the browser.
     ['/main.ts', 'app'],
     ['/video/part.ts', 'app'],
@@ -93,6 +96,12 @@ describe('who a request in dev is for', () => {
     expect(findDevReceiver(root, appWith(), { url, method: 'GET', headers: document })).toBe(
       receiver,
     );
+  });
+
+  // Where case matters there is no such folder, so this is not a module either.
+  it('is the app for a public file in any case that the file system accepts', () => {
+    const request = { url: '/PUBLIC/account/list.ts', method: 'GET', headers: {} };
+    expect(findDevReceiver(root, appWith(), request)).toBe('app');
   });
 
   it('is the app where a route matches, unless a page loads the module', () => {
