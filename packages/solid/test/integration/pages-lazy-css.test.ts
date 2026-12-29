@@ -233,6 +233,15 @@ const Lazy = lazy(() => Both.preload());`),
     'pages/backup.tsx': lazyPage(`const files = import.meta.glob('../src/glob/*.tsx');
 ${FAILING}
 const Lazy = lazy(() => Failing.preload().catch(() => files['../src/glob/Lazy.tsx']()));`),
+    // A failed import resolves to an inline component, so its preload contributes no CSS.
+    'pages/inline.tsx': lazyPage(`const Inner = lazy(() =>
+  import('../src/glob/Broken.tsx').catch(() => ({ default: () => <p>inline fallback</p> })),
+);
+const Lazy = lazy(async () => {
+  const { default: Fallback } = await Inner.preload();
+  const { default: Content } = await import('../src/glob/Lazy.tsx');
+  return { default: () => <><Fallback /><Content /></> };
+});`),
     // The only import() in the function is for a component it never needs.
     'pages/unneeded.tsx': lazyPage(`const files = import.meta.glob('../src/glob/*.tsx');
 const Inner = lazy(files['../src/glob/Lazy.tsx']);
@@ -282,6 +291,7 @@ export default function Unused() {
     { path: '/parallel', css: ['.base', '.theme'], laterRequests: true },
     { path: '/settled', css: ['.base', '.theme'], laterRequests: true },
     { path: '/backup', laterRequests: true },
+    { path: '/inline', html: ['inline fallback'], laterRequests: true },
     { path: '/unneeded', laterRequests: true },
     { path: '/again', laterRequests: true },
     { path: '/race', laterRequests: true },

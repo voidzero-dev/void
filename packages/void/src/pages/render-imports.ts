@@ -113,18 +113,15 @@ export function recordRenderImport<T>(module: string, loaded: Promise<T>): Promi
 /**
  * @internal Runs a lazy component's factory and keeps the modules it loaded, for as long as the
  * framework keeps the component. A run that fails keeps none, and neither does anything that
- * fails or finishes after the factory. `imports` keeps the modules it has if the run asked for
- * none, such as one whose import() other code already started.
+ * fails or finishes after the factory. An inline fallback can succeed without loading any modules.
+ * Its empty list must replace Solid's initial hint before a parent records the preload.
  */
 export function recordLazyFactory<T>(imports: LazyImports, factory: () => Promise<T>): Promise<T> {
   const places: Array<LazyImports> = [];
   const loaded = lazyFactory.run(places, factory);
   loaded.then(
     () => {
-      const modules = new Set(places.flatMap((place) => place.modules));
-      if (modules.size > 0) {
-        imports.modules = [...modules];
-      }
+      imports.modules = [...new Set(places.flatMap((place) => place.modules))];
     },
     () => {},
   );
