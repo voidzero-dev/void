@@ -947,6 +947,10 @@ describe('default-target dev parity', () => {
         fallbackRules: [{ source: '/lost/*', destination: '/shell', status: 200 }],
       }),
     );
+    app.use('/lost/replaced', async (c, next) => {
+      c.req.raw = new Request(c.req.raw);
+      await next();
+    });
     app.get('/ask/*', (c) => (c as RoutingContext).rewrite(c.req.path.slice('/ask'.length)));
     app.get('/shell', (c) => c.text('shell'));
     const ask = async (path: string) => {
@@ -966,6 +970,7 @@ describe('default-target dev parity', () => {
     expect(await ask('/lost/a')).toEqual([404, null, 'no-store', '1']);
     expect(await ask('/ask/shell')).toEqual([200, 'yes', 'no-store', null]);
     expect(await ask('/ask/lost/a')).toEqual([200, 'yes', 'no-store', null]);
+    expect(await ask('/ask/lost/replaced')).toEqual([200, 'yes', 'no-store', null]);
     // The platform must not apply the fallbacks of the path that was asked for.
     expect(await ask('/ask/gone')).toEqual([404, 'yes', 'no-store', null]);
   });

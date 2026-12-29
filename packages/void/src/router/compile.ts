@@ -111,7 +111,7 @@ export type CompileOptions = {
   /** The module that exports the app's file list. Without one, the app has no files. */
   fileListModule?: string;
   /** On Node.js, Bun and Deno, what answers a path that nothing else does. */
-  missingPath?: { serveSpaFallback: boolean };
+  missingPath?: { serveSpaFallback: boolean; viteBase?: string };
   /** Absolute path to the void/_env module */
   runtimeEnvPath: string;
   /** Absolute path to the project's `email/` directory; enables `__emailHandler`. */
@@ -1447,10 +1447,11 @@ export function compileAssetFallbackHelper(
   serveSpaFallback = false,
   notFound: NotFoundHandling = 'none',
   notFoundPages?: string,
+  viteBase?: string,
 ): string {
   // Only Void's own entry has the list of the app's pages.
   const settings = notFoundPages
-    ? `{ ...${JSON.stringify({ serveSpaFallback, notFound })}, notFoundPages: ${notFoundPages} }`
+    ? `{ ...${JSON.stringify({ serveSpaFallback, notFound, viteBase })}, notFoundPages: ${notFoundPages} }`
     : JSON.stringify({ serveSpaFallback, notFound, isFramework: true });
   return `import { createAssetFallback as __createAssetFallback } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};
 const serveWithAssets = __createAssetFallback(${settings});
@@ -1527,6 +1528,8 @@ export interface WorkerEntryOptions {
    * on the worker-first path. Defaults to `'none'`.
    */
   notFound?: NotFoundHandling;
+  /** In dev, Vite's `base` if it isn't `/`. */
+  viteBase?: string;
   /**
    * User-defined Durable Object classes (`durable/` directory). Each entry is
    * imported from `filePath`, bound to `bindingName`, and re-exported as
@@ -1583,6 +1586,7 @@ export function compileWorkerEntry(options: WorkerEntryOptions = {}): string {
     appCalls = false,
     isr,
     notFound = 'none',
+    viteBase,
     durableObjects = [],
     workflows = [],
   } = options;
@@ -1725,6 +1729,7 @@ const __filterInternalBindings = __createBindingFilter(${JSON.stringify(INTERNAL
     serveSpaFallback,
     notFound,
     '__voidFileList.notFoundPages',
+    viteBase,
   );
 
   // ISR wiring (self-host only, non-managed builds). When `isr` is absent

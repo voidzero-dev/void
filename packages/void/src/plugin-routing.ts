@@ -1077,6 +1077,13 @@ export function routingPlugin(
     );
   }
 
+  /** Vite's `base` in dev, if it has one. A build has no files below it. */
+  function viteBase(): string | undefined {
+    return compileOptions.dev && resolvedConfig && resolvedConfig.base !== '/'
+      ? resolvedConfig.base
+      : undefined;
+  }
+
   /** Write the Cloudflare worker entry from the completed scan. */
   function writeWorkerEntry(isr: WorkerEntryOptions['isr']): void {
     const { queues, websockets = [] } = completedScan();
@@ -1107,6 +1114,7 @@ export function routingPlugin(
         appCalls: hasAppCalls(),
         isr,
         notFound: policy.assetConfig.not_found_handling ?? 'none',
+        viteBase: viteBase(),
         durableObjects: options.durableObjects,
         workflows: options.workflows,
       }),
@@ -1547,6 +1555,7 @@ export function routingPlugin(
           // Vite has the shell in dev.
           serveSpaFallback:
             !compileOptions.dev && resolveCurrentAssetRoutingPolicy().workerSpaFallback,
+          viteBase: viteBase(),
         };
         return compileRouteTable(
           { ...completedScan(), directoryMiddleware },

@@ -25,6 +25,7 @@ import {
   manyRules,
   mixed,
   notFoundPage,
+  notFoundPageBelowBase,
   buildFilePolicy,
   changed,
   page,
@@ -32,6 +33,7 @@ import {
   prerendered,
   REVALIDATE,
   rewritten,
+  shellBelowBase,
   signedIn,
   singlePage,
   sockets,
@@ -851,6 +853,7 @@ describe.each(['cloudflare', 'node'] as const)("Vite's base on %s", (target) => 
   const { servers } = serveApp(target, {
     files: {
       'pages/index.tsx': page('home'),
+      'pages/_not-found.tsx': page('missing'),
       'public/notes.txt': 'file notes',
       'vite.config.ts': `import { voidReact } from '@void/react/plugin';
 import { defineConfig } from 'vite-plus';
@@ -867,6 +870,23 @@ export default defineConfig({ base: '/app/', plugins: [voidPlugin(), voidReact()
     expect([file.status, await file.text()]).toEqual([200, 'file notes']);
     const missing = await fetch(`${base}/app/gone.txt`);
     expect(missing.status).toBe(404);
+  });
+
+  it('keeps the not-found page of an app with pages, which are not below it', async () => {
+    const missing = await fetch(`${servers.get('dev')!}/gone`);
+    expect([missing.status, await missing.text()]).toEqual([
+      404,
+      expect.stringContaining('page missing'),
+    ]);
+  });
+});
+
+describe.each(['cloudflare', 'node'] as const)("Vite's base without pages on %s", (target) => {
+  describe.each([
+    ['index.html', shellBelowBase],
+    ['404.html', notFoundPageBelowBase],
+  ])('with %s', (_name, table) => {
+    checkCases(serveApp(target, table.app, ['dev']).servers, table.cases, ['dev']);
   });
 });
 

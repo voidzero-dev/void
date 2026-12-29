@@ -62,6 +62,10 @@ const STABLE_URL_POLICY: FilePolicy = [['cache-control', PUBLIC_FILE_CACHE_CONTR
 /** Whether an answer is a file, and not a redirect to its own spelling or a failed range. */
 const sendsFile = ({ status }: Response): boolean => [200, 206, 304].includes(status);
 
+/** The binding of an SPA answers a missing path with its shell, and HTML is always listed. */
+const isMissingFile = ({ status, headers }: Response, isListed: boolean): boolean =>
+  status === 404 || (!isListed && headers.get('content-type')?.startsWith('text/html') === true);
+
 /** Adds a file's headers. */
 function withFilePolicy(response: Response, policy: FilePolicy): Response {
   const file = new Response(response.body, response);
@@ -99,6 +103,10 @@ export function sendRoutedFile(
 export type AppFiles = Readonly<{
   /** Whether a file, or a missing file of the build, answers this request before any route or page. */
   answers: (request: Request) => boolean;
+  /** Whether `answers()` only goes by the extension. In dev, a page can have such a URL too. */
+  mayBeInVite: (request: Request) => boolean;
+  /** Asks Vite whether it has a file or module for such a request. */
+  isInVite: (request: Request, assets: AssetBinding) => Promise<boolean>;
   /**
    * Whether a path is for a file in the build's folder, whether or not it exists. Only a route or
    * page that is itself in the folder answers there, so not one that matches every path.
@@ -146,15 +154,17 @@ export function createAppFiles(list: AppFileList, options: { dev?: boolean } = {
     const name = nameOf(pathname);
     return name !== undefined && routed.has(name);
   };
-  const answers = (request: Request): boolean => {
+  const isKnown = (request: Request): boolean => {
     const { pathname } = new URL(request.url);
-    return (
-      !isWebSocketUpgrade(request) &&
-      (policy(pathname) !== undefined ||
-        isBuildFile(pathname) ||
-        (options.dev === true && isPageResource(request)))
-    );
+    return policy(pathname) !== undefined || isBuildFile(pathname);
   };
+  const mayBeInVite = (request: Request): boolean =>
+    options.dev === true &&
+    isPageResource(request) &&
+    !isWebSocketUpgrade(request) &&
+    !isKnown(request);
+  const answers = (request: Request): boolean =>
+    mayBeInVite(request) || (!isWebSocketUpgrade(request) && isKnown(request));
   /** The file's answer, or undefined when the app has to answer after all. */
   const answerFile = async (
     c: Context,
@@ -173,9 +183,7 @@ export function createAppFiles(list: AppFileList, options: { dev?: boolean } = {
     if (response.statusText === FILE_IN_VITE) {
       return response;
     }
-    // The binding of an SPA answers a missing path with its shell, and HTML is always listed.
-    const shell = !match && response.headers.get('content-type')?.startsWith('text/html');
-    if (response.status !== 404 && !shell) {
+    if (!isMissingFile(response, match !== undefined)) {
       // From the context, so headers that middleware set before `next()` stay.
       const { body, status } = response;
       const headers = new Headers(response.headers);
@@ -210,6 +218,12 @@ export function createAppFiles(list: AppFileList, options: { dev?: boolean } = {
   };
   return {
     answers,
+    mayBeInVite,
+    isInVite: async (request, assets) => {
+      const response = await fetchStaticAsset(assets, fileRequest(request, 'manual'));
+      await response.body?.cancel();
+      return response.statusText === FILE_IN_VITE || !isMissingFile(response, false);
+    },
     isBuildFile,
     isRouted,
     policy,
