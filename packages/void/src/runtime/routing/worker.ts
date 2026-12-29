@@ -86,13 +86,17 @@ export function createAssetFallback(
   // Then the binding has the shell for every path without a file, whoever asks.
   const sendsShell = options.notFound === 'single-page-application' && !options.isFramework;
   return async (request, env, response, runApp) => {
-    const { url: askedUrl, method, headers } = request;
-    if (!isMiss(request, response) || !env.ASSETS || (method !== 'GET' && method !== 'HEAD')) {
+    const { url, method, headers } = request;
+    if (
+      !isMiss(request, response) ||
+      !env.ASSETS ||
+      isBuildRecord(new URL(url).pathname) ||
+      (method !== 'GET' && method !== 'HEAD')
+    ) {
       return response;
     }
-    const missed = missedRequest(request);
-    const { url } = missed;
-    if (isBuildRecord(new URL(url).pathname) || (sendsShell && !requestsMissingPage(missed))) {
+    const missingRequest = missedRequest(request);
+    if (sendsShell && !requestsMissingPage(missingRequest)) {
       return response;
     }
     const asset = await fetchStaticAsset(env.ASSETS, new Request(url, { method, headers }));
@@ -101,7 +105,7 @@ export function createAssetFallback(
       // for that path decides too. A redirect back to the asked path would loop, so it doesn't count.
       const page = new Request(asset.url, request);
       const answer = await runApp(page);
-      const isMissed = isMiss(page, answer);
+      const missed = isMiss(page, answer);
       // Pages sends a redirect for its client as a 200 with the redirect's status in a header.
       const status = Number(answer.headers.get(VoidHeader.PagesRedirect.name) ?? answer.status);
       const location = [301, 302, 303, 307, 308].includes(status) && answer.headers.get('location');
@@ -110,7 +114,7 @@ export function createAssetFallback(
         // resolves redirects against the original URL.
         const original =
           env[ACCESS_IDENTITY_BINDING] !== undefined ? readDispatchOriginalUrl(request) : null;
-        const asked = original ?? new URL(askedUrl);
+        const asked = original ?? new URL(url);
         const target = new URL(location, asset.url);
         if (target.origin !== asked.origin || target.pathname !== asked.pathname) {
           if (new URL(location, asked).href === target.href) {
@@ -120,17 +124,17 @@ export function createAssetFallback(
           redirect.headers.set('Location', target.href);
           return redirect;
         }
-      } else if (!isMissed) {
+      } else if (!missed) {
         return answer;
       }
     }
     if (asset.status !== 404) {
       return asset;
     }
-    if (!requestsMissingPage(missed)) {
+    if (!requestsMissingPage(missingRequest)) {
       return response;
     }
-    const page = await fetchMissingPathPage(env.ASSETS, missed, response, options);
+    const page = await fetchMissingPathPage(env.ASSETS, missingRequest, response, options);
     if (page) {
       return page;
     }
