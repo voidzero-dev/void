@@ -43,6 +43,7 @@ import {
   unlockedDeletions,
 } from './project-domain-fixture.ts';
 import { OWN, OWN_NAMES, ZONE } from './project-domain-zone.ts';
+import type { cloudflareZone } from './project-domain-zone.ts';
 import { FUTURE, NAMES } from './project-subdomains-fixture.ts';
 
 const PLATFORM_ADDRESS = 'previews.example.app';
@@ -1227,6 +1228,43 @@ describe('a domain that changed at Cloudflare', () => {
     });
     expect(fixture.zone.writes).toEqual([]);
   });
+
+  it.each([
+    [
+      'route',
+      (zone: ReturnType<typeof cloudflareZone>) => {
+        zone.routes.push({ id: 'theirs', pattern: `${OWN}/*`, script: 'shop' });
+      },
+      { type: 'Route', name: `${OWN}/*`, target: 'shop' },
+    ],
+    [
+      'record',
+      (zone: ReturnType<typeof cloudflareZone>) => {
+        zone.records.push({ id: '1', type: 'AAAA', name: OWN, content: '2001:db8::1' });
+      },
+      { type: 'AAAA', name: OWN, target: '2001:db8::1' },
+    ],
+  ])(
+    'names a %s that someone created after the zone was read, instead of only that Cloudflare rejects ours',
+    async (_name, createTheirs, conflict) => {
+      const fixture = await platform({ zeroTrust: false });
+      await fixture.add();
+      await fixture.next();
+      fixture.zone.interrupt = async () => createTheirs(fixture.zone);
+
+      await expect(fixture.next()).rejects.toMatchObject({
+        status: 409,
+        code: 'domain_has_records',
+        details: { conflicts: [conflict] },
+      });
+
+      const { type, name, target } = conflict;
+      expect((await fixture.row())?.zone_setup).toMatchObject({
+        step: 'dns',
+        error: expect.stringContaining(`${type} ${name} ${target}`),
+      });
+    },
+  );
 
   it('names a permission that the token lost after the domain was assigned', async () => {
     const fixture = await platform({ zeroTrust: false });

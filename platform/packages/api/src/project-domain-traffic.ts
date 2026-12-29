@@ -357,8 +357,12 @@ async function createTraffic(
     if (isRateLimit(error)) {
       throw error;
     }
-    // Another run may have created the rest, or the response to the last one was lost.
-    const { creates: left } = await inspectProjectDomainTraffic(env, zone, requests);
+    // Another run may have created the rest, or the response to the last one was lost. Someone else
+    // may also have created a record or route that keeps Cloudflare from accepting ours.
+    const { creates: left, conflicts } = await inspectProjectDomainTraffic(env, zone, requests);
+    if (conflicts.length > 0) {
+      throw domainHasRecords(zone.name, conflicts);
+    }
     if (left.length > 0) {
       throw error;
     }
