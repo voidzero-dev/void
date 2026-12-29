@@ -17,6 +17,7 @@ import {
 import { runDomainCommand } from '../../../../../packages/void/src/cli/domain.ts';
 import { savePlatformConnection } from '../../../../../packages/void/src/cli/platform-registry.ts';
 import type { ApiEnv } from '../../src/env.ts';
+import { FAST_MAINTENANCE_KEY } from '../../src/fast-maintenance.ts';
 import app, { FAST_CRON, scheduled } from '../../src/index.ts';
 import { domains, projectCleanupJobs, projects, users } from '../../src/schema.ts';
 import { configurePlatformZeroTrust } from '../../src/zero-trust/installation.ts';
@@ -638,7 +639,7 @@ describe('removing the route', () => {
     answerRoutes = (method) => (method === 'DELETE' ? cfError('Unavailable', 503) : undefined);
 
     expect((await remove(body.id)).warnings).toEqual([
-      'The domain was deleted, but not its Workers route. The platform tries again within 75 minutes.',
+      'The domain was deleted, but not its Workers route. The platform will retry automatically.',
     ]);
     await makeJobsDue();
     await run(FAST_CRON);
@@ -1335,6 +1336,25 @@ describe('the hourly run', { timeout: 20_000 }, () => {
     );
     routes.push(...names.map((name) => ({ id: name, pattern: `${name}/*`, script: ROUTER })));
   }
+
+  it('keeps the fast tier idle when a full batch finishes the last route check', async () => {
+    await dueCleanups(50, 'custom-domain-route');
+    await env.ROUTING.delete(FAST_MAINTENANCE_KEY);
+
+    await run('0 * * * *');
+    expect(await env.db.select().from(projectCleanupJobs)).toHaveLength(0);
+    expect(await env.ROUTING.get(FAST_MAINTENANCE_KEY)).toBeNull();
+  });
+
+  it('continues a backlog of route checks on the next fast tick on an idle platform', async () => {
+    await dueCleanups(51, 'custom-domain-route');
+    await env.ROUTING.delete(FAST_MAINTENANCE_KEY);
+
+    await run('0 * * * *');
+    expect(await env.db.select().from(projectCleanupJobs)).toHaveLength(1);
+    await run(FAST_CRON);
+    expect(await env.db.select().from(projectCleanupJobs)).toHaveLength(0);
+  });
 
   it.each(['DELETE', 'PATCH'])(
     'stops when Cloudflare fails three times to %s a custom hostname',
