@@ -137,4 +137,49 @@ export default (c, next) => (c.req.header('X-Name') ? next() : c.text('sign in',
     expect(text).toContain('Run `void deploy` without `--skip-build`.');
     expect(again.output).not.toContain('An older Void');
   }, 60_000);
+
+  it.each([
+    ['no middleware', undefined, undefined],
+    ['middleware in a page', 'pages/item/[id].server.ts', '1 stored page'],
+    ['middleware in a route', 'routes/stamp/[id].ts', '1 stored route'],
+    ['a _middleware file', 'routes/stamp/_middleware.ts', '1 stored route'],
+  ])(
+    'warns about an older build of an app with %s',
+    async (_, file, skipped) => {
+      const pass = '(c, next) => next()';
+      const app = await writeFileRoutingApp('cloudflare', {
+        files: {
+          'pages/index.tsx': 'export default () => <main>home</main>;\n',
+          'pages/item/[id].tsx': 'export default () => <main>item</main>;\n',
+          'routes/stamp/[id].ts': 'export const GET = (c) => c.text("stamp");\n',
+          ...(file && {
+            [file]: {
+              'pages/item/[id].server.ts': `import { defineHandler } from 'void';
+export const loader = defineHandler(${pass}, () => ({}));
+`,
+              'routes/stamp/[id].ts': `import { defineHandler } from 'void';
+export const GET = defineHandler(${pass}, (c) => c.text('stamp'));
+`,
+              'routes/stamp/_middleware.ts': `export default ${pass};\n`,
+            }[file],
+          }),
+        },
+        routing: { revalidate: { '/item/*': 60, '/stamp/*': 60 } },
+      });
+      try {
+        await deployToFakePlatform(app.root, { filesFirst: true });
+        await rm(join(app.root, 'dist/ssr.middleware.json'));
+        const { output } = await deployToFakePlatform(app.root, {
+          filesFirst: true,
+          skipBuild: true,
+        });
+        const text = stripVTControlCharacters(output).replaceAll(/[\s│]+/g, ' ');
+        const found = /older Void made this build, so the platform sends (.+?) without/.exec(text);
+        expect(found?.[1], text).toBe(skipped);
+      } finally {
+        await app.cleanup();
+      }
+    },
+    90_000,
+  );
 });

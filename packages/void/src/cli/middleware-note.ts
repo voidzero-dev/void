@@ -181,11 +181,29 @@ export function noteMiddlewareStarts(options: {
   });
 }
 
+/** For an older build, which doesn't list its middleware. A file in `middleware/` can have covered any path. */
+function middlewareInSource({
+  directoryMiddleware,
+  middleware,
+  pages,
+  routes,
+}: Pick<ScanResult, 'pages' | 'routes' | 'middleware' | 'directoryMiddleware'>): BuiltMiddleware {
+  return {
+    files: middleware.length > 0 ? [{ file: 'middleware/' }] : [],
+    guarded: [
+      ...routes.filter(
+        ({ filePath, ownMiddleware }) => ownMiddleware || directoryMiddleware?.chains[filePath],
+      ),
+      ...pages.pages.filter(({ ownMiddleware }) => ownMiddleware),
+    ].map(({ pattern }) => pattern),
+  };
+}
+
 /** Warns when the platform or the build is from before stored pages went through the app's middleware. */
 export function warnSkippedMiddleware(options: {
   /** Undefined when an older Void made the build. */
   middleware: BuiltMiddleware | undefined;
-  scan: Pick<ScanResult, 'pages' | 'routes'>;
+  scan: Pick<ScanResult, 'pages' | 'routes' | 'middleware' | 'directoryMiddleware'>;
   config: VoidConfig;
   clientDir: string;
   /** Whether the platform is new enough. */
@@ -195,8 +213,7 @@ export function warnSkippedMiddleware(options: {
   if (middleware && runsForStoredPages) {
     return undefined;
   }
-  // An older build doesn't say what its middleware covers, nor whether a page has any.
-  const running = middleware ?? { files: [{ file: 'middleware/' }], guarded: [] };
+  const running = middleware ?? middlewareInSource(scan);
   const stored = listStoredRoutes(scan, config);
   const skipped = stored.filter(
     (route) =>
