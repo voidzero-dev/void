@@ -70,6 +70,7 @@ import {
   createPlatformHealthProbeToken,
   createPlatformInstallationSecrets,
   installPlatform,
+  assertPlatformRollbackSafe,
   loadPlatformRuntime,
   PLAN_DATABASE_TIMEOUTS,
   PlatformDatabaseUnreachableError,
@@ -78,6 +79,7 @@ import {
   readPlatformProjectSlugs,
   readPlatformProjectZeroTrustState,
   REMOTE_INSTALLATION_MANIFEST_KEY,
+  removedRollbackProtocols,
   resolveBootstrapGitHubId,
 } from './platform-installer.ts';
 import type { PlatformDatabaseLifecycleLock } from './platform-installer.ts';
@@ -297,9 +299,12 @@ export function platformLifecycleResumeCommand(
  * The installation as the database has it, which a run would start from too. A plan holds no lock
  * and writes nothing, so it doesn't save the record, and it works without the database.
  */
-async function readInstallationForPlan(
-  local: PlatformInstallationManifest,
-): Promise<{ manifest: PlatformInstallationManifest; databaseCheckpointExists: boolean }> {
+async function readInstallationForPlan(local: PlatformInstallationManifest): Promise<{
+  manifest: PlatformInstallationManifest;
+  databaseCheckpointExists: boolean;
+  /** Checks a rollback in the database. Missing when the database can't be reached. */
+  assertRollbackSafe?: PlatformDatabaseLifecycleLock['assertRollbackSafe'];
+}> {
   const databaseUrl = resolvePlatformInstallDatabaseUrl(
     readInstallationRecoverySecrets(local),
     local,
@@ -316,6 +321,8 @@ async function readInstallationForPlan(
     return {
       manifest: selectAuthoritativePlatformManifest(local, authoritative),
       databaseCheckpointExists: authoritative !== null,
+      assertRollbackSafe: (protocols) =>
+        assertPlatformRollbackSafe(databaseUrl, local.id, local.ownershipNonce, protocols),
     };
   } catch (error) {
     if (!(error instanceof PlatformDatabaseUnreachableError)) {
@@ -395,10 +402,20 @@ export async function runInstalledPlatformCommand(
     manifest: PlatformInstallationManifest,
     databaseLock?: PlatformDatabaseLifecycleLock,
     databaseCheckpointExists = false,
+    assertRollbackSafe = databaseLock?.assertRollbackSafe,
   ): Promise<void> => {
     if (args.subcommand === 'rollback') {
       if (!runtime || !rollbackSourceRuntime) {
         throw new Error('platform: Both runtimes are required to check rollback compatibility.');
+      }
+      if (assertRollbackSafe) {
+        await assertRollbackSafe(
+          removedRollbackProtocols(runtime.manifest, [manifest, rollbackSourceRuntime.manifest]),
+        );
+      } else {
+        log.warn(
+          "This plan doesn't check whether the platform has something that only the installed version can handle. The rollback checks it.",
+        );
       }
       assertPlatformRollbackCompatibility(manifest, runtime, rollbackSourceRuntime);
     }
@@ -1044,10 +1061,16 @@ export async function runInstalledPlatformCommand(
     if (
       args.subcommand === 'upgrade' ||
       args.subcommand === 'repair' ||
-      args.subcommand === 'enable'
+      args.subcommand === 'enable' ||
+      args.subcommand === 'rollback'
     ) {
       const recorded = await readInstallationForPlan(manifest);
-      await execute(recorded.manifest, undefined, recorded.databaseCheckpointExists);
+      await execute(
+        recorded.manifest,
+        undefined,
+        recorded.databaseCheckpointExists,
+        recorded.assertRollbackSafe,
+      );
     } else {
       await execute(manifest);
     }
