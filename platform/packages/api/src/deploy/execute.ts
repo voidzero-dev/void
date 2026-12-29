@@ -62,6 +62,7 @@ import {
   reconcileSharedEmailRecipient,
 } from '../email/shared-recipient-service.ts';
 import type { ApiEnv } from '../env.ts';
+import { confirmFeatureSettings } from '../installation-record.ts';
 import type { InvocationBudget } from '../invocation-budget.ts';
 import { checkCliVersionOrRespond } from '../middleware/cli-version.ts';
 import { createDeployLogger } from '../observability/logger.ts';
@@ -512,7 +513,12 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       'The sandbox.runtime field is reserved for the platform.',
     );
   }
-  const unavailable = unavailableDeployFeature(context.env, incomingManifest);
+  let unavailable = unavailableDeployFeature(context.env, incomingManifest);
+  if (unavailable) {
+    // A deploy that was accepted in an isolate with newer settings fails for good here.
+    context.env = await confirmFeatureSettings(context.env, unavailable);
+    unavailable = unavailableDeployFeature(context.env, incomingManifest);
+  }
   if (unavailable) {
     // A retry of a deploy that was accepted while the feature was on gets its receipt below.
     const retriedKey = context.req.header('x-void-deploy-idempotency-key');

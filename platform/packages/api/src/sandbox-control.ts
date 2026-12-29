@@ -12,6 +12,7 @@ import { getPlatformCapabilities } from './capabilities.ts';
 import { createDb } from './db.ts';
 import type { ApiEnv } from './env.ts';
 import { withFeatureSettings } from './feature-settings.ts';
+import { confirmFeatureSettings } from './installation-record.ts';
 import { resolvePlan, resolvePlanLimits } from './plans.ts';
 import { platformDisabled } from './platform-gate.ts';
 import { admissionProtocol } from './provisioning/sandbox-controller.ts';
@@ -239,11 +240,11 @@ export class SandboxControl extends WorkerEntrypoint<
     }
     // Turning Sandboxes off keeps new ones from starting. One that runs continues, so its
     // heartbeats and snapshots don't depend on the setting.
-    if (
-      action !== 'heartbeat' &&
-      !getPlatformCapabilities(await withFeatureSettings(this.env)).sandbox
-    ) {
-      return unavailable;
+    if (action !== 'heartbeat') {
+      const env = await confirmFeatureSettings(await withFeatureSettings(this.env), 'sandbox');
+      if (!getPlatformCapabilities(env).sandbox) {
+        return unavailable;
+      }
     }
     const authority = await this.authorize(identity);
     if (!authority.ok) {

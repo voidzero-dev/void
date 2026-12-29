@@ -7,7 +7,6 @@
 import { and, eq, inArray, ne, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import { paginatedR2Delete } from '../assets.ts';
-import { getPlatformCapabilities } from '../capabilities.ts';
 import type { Db, DbOrTx } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { generateId } from '../id.ts';
@@ -82,15 +81,6 @@ export type SecurityScanEnqueued = Readonly<{
 }>;
 
 type EnqueueEnv = Pick<ApiEnv['Bindings'], 'PLATFORM_CAPABILITIES' | 'PLATFORM_INSTALLATION_ID'>;
-
-/** The `securityAudits` capability; unreadable capabilities count as off. */
-export function securityAuditsOn(env: Pick<ApiEnv['Bindings'], 'PLATFORM_CAPABILITIES'>): boolean {
-  try {
-    return getPlatformCapabilities(env).securityAudits;
-  } catch {
-    return false;
-  }
-}
 
 /** The singleton `SecurityScanScheduler` stub. */
 export function securityScheduler(env: Pick<ApiEnv['Bindings'], 'SECURITY_SCAN_SCHEDULER'>) {
