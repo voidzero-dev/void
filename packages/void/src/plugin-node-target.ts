@@ -2,13 +2,14 @@ import { existsSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { pathToFileURL } from 'node:url';
-import { replaceNotFound, requestsMissingPage } from '@void/edge';
+import { replaceNotFound, requestsMissingPage, VoidHeader } from '@void/edge';
 import { dirname, join, relative, resolve } from 'pathslash';
 import { isFileServingAllowed } from 'vite';
 import type { Plugin } from 'vite';
 import { findVoidDependentPackages } from './installed-packages.ts';
 import { isViteModule } from './plugin-dev-config.ts';
-import { isViteUrl } from './plugin-dev-requests.ts';
+import { findDevReceiver, isViteUrl } from './plugin-dev-requests.ts';
+import type { DevAppPaths } from './plugin-dev-requests.ts';
 import type { RoutingPluginApi } from './plugin-routing.ts';
 import { PRECOMPRESSED_ASSET_DIR, precompressAssets } from './precompress-assets.ts';
 import { readProjectPaths } from './project-paths.ts';
@@ -36,9 +37,13 @@ const CF_ONLY_REGEX = new RegExp(
 type NodeTarget = 'node' | 'bun' | 'deno';
 type HonoApp = {
   fetch: (request: Request) => Promise<Response>;
+  /** In dev, for a file that only Vite answers, once middleware has run. */
+  fetchModule?: (request: Request) => Promise<Response>;
   /** Whether no route or page answered a request, so its 404 isn't one that the app chose. */
   isMissingPath?: (request: Request) => boolean;
 };
+
+const inVite = () => new Response(null, { status: 404, statusText: FILE_IN_VITE });
 
 /**
  * Bridge Node.js HTTP to Web API and serve via a Hono app.
@@ -46,7 +51,10 @@ type HonoApp = {
  */
 function honoMiddleware(
   getApp: () => Promise<HonoApp | null>,
-  isOnDisk?: (request: Request) => Promise<boolean>,
+  dev?: {
+    isOnDisk: (request: Request) => Promise<boolean>;
+    findReceiver: (request: IncomingMessage) => ReturnType<typeof findDevReceiver>;
+  },
 ) {
   return async (req: IncomingMessage, res: ServerResponse, next: (err?: unknown) => void) => {
     try {
@@ -58,7 +66,8 @@ function honoMiddleware(
           : `http://${req.headers.host || 'localhost'}${req.url}`,
       );
       const path = url.pathname;
-      if (path.startsWith('/__') || isViteUrl(path)) {
+      const receiver = dev?.findReceiver(req) ?? (isViteUrl(path) ? 'vite' : 'app');
+      if (path.startsWith('/__') || receiver === 'vite') {
         next();
         return;
       }
@@ -86,14 +95,16 @@ function honoMiddleware(
       };
       const request = new Request(url.toString(), init);
 
-      const response = await app.fetch(request);
+      const response = await (receiver === 'module' && app.fetchModule
+        ? app.fetchModule(request)
+        : app.fetch(request));
 
       // In dev, Vite answers what nothing in the app did. A 404 that the app chose stays, and so does
       // its not-found page unless Vite has a file there.
-      if (isOnDisk && response.status === 404) {
+      if (dev && response.status === 404) {
         const inVite = response.statusText === FILE_IN_VITE;
         const isMissing = !inVite && app.isMissingPath?.(request) === true;
-        const isFile = inVite || (isMissing && (await isOnDisk(request)));
+        const isFile = inVite || (isMissing && (await dev.isOnDisk(request)));
         const rendered =
           response.headers.get('content-type')?.includes('text/html') ||
           response.headers.has('X-VoidPages');
@@ -154,6 +165,8 @@ export function nodeTargetPlugin(
     trailingSlash?: boolean;
     /** Write compressed client asset variants in the server output. */
     precompress: boolean;
+    /** What the app has at a path, for the dev server. */
+    appPaths: () => DevAppPaths;
   },
 ): Array<Plugin> {
   const unavailable = (id: string, root: string, importer: string | undefined) => {
@@ -296,6 +309,8 @@ export function nodeTargetPlugin(
           (await isFileIn(root, path)) || (publicDir !== '' && (await isFileIn(publicDir, path)))
         );
       };
+      const findReceiver = (request: IncomingMessage) =>
+        findDevReceiver(root, options.appPaths(), server.environments.client, request);
       const publicUrl = publicDir ? pathToFileURL(`${publicDir}/`) : null;
       // The app asks this binding for files, as it asks `dist/client` in production.
       const assetsFor = (publicFiles: AssetBinding): AssetBinding => ({
@@ -304,15 +319,14 @@ export function nodeTargetPlugin(
             return publicFiles.fetch(request);
           }
           const { pathname, search, searchParams } = new URL(request.url);
-          const inVite = new Response(null, { status: 404, statusText: FILE_IN_VITE });
           // A module that imports a file from `public/` gets a module.
           if (searchParams.has('import') && (await isViteModule(server, pathname + search))) {
-            return inVite;
+            return inVite();
           }
           const file = await publicFiles.fetch(request);
           return file.status === 404 &&
             ((await isOnDisk(request)) || (await isViteModule(server, pathname + search)))
-            ? inVite
+            ? inVite()
             : file;
         },
       });
@@ -321,20 +335,28 @@ export function nodeTargetPlugin(
       // The honoMiddleware helper skips /@, /__, and /node_modules/ paths
       // so Vite's HMR and module serving still work normally.
       server.middlewares.use(
-        honoMiddleware(async () => {
-          const mod = (await server.ssrLoadModule('virtual:void-routes')) as {
-            __voidFileList: AppFileList;
-            __voidServeNode(request: Request, env: { ASSETS: AssetBinding }): Promise<Response>;
-            __voidIsMissingPath: HonoApp['isMissingPath'];
-          };
-          const assets = assetsFor(createNodeAssets(publicUrl, mod.__voidFileList));
-          return {
-            // Nothing stands in front of the dev server, so it enters the runtime as the built
-            // Node server and Workers do (record 0103).
-            fetch: (request: Request) => mod.__voidServeNode(request, { ASSETS: assets }),
-            isMissingPath: mod.__voidIsMissingPath,
-          };
-        }, isOnDisk),
+        honoMiddleware(
+          async () => {
+            const mod = (await server.ssrLoadModule('virtual:void-routes')) as {
+              __voidFileList: AppFileList;
+              __voidServeNode(request: Request, env: { ASSETS: AssetBinding }): Promise<Response>;
+              __voidDevAuth: string;
+              __voidIsMissingPath: HonoApp['isMissingPath'];
+            };
+            const assets = assetsFor(createNodeAssets(publicUrl, mod.__voidFileList));
+            return {
+              // Nothing stands in front of the dev server, so it enters the runtime as the built
+              // Node server and Workers do (record 0103).
+              fetch: (request) => mod.__voidServeNode(request, { ASSETS: assets }),
+              fetchModule: (request) => {
+                request.headers.set(VoidHeader.DevModuleAuth.name, mod.__voidDevAuth);
+                return mod.__voidServeNode(request, { ASSETS: { fetch: async () => inVite() } });
+              },
+              isMissingPath: mod.__voidIsMissingPath,
+            };
+          },
+          { isOnDisk, findReceiver },
+        ),
       );
     },
 

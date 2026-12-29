@@ -16,6 +16,7 @@ const FILES = [
   'pages/login.css',
   'src/main.ts',
   'src/notes.md',
+  'docs/v1.2/index.md',
   'media/part.ts',
   '.cache/main.ts',
   '__generated/main.ts',
@@ -45,12 +46,21 @@ function appWith(
   return {
     publicDir: `${root}/public`,
     isPublicFile: (path) => findDeployFile(files, path) !== undefined,
-    isRedirected: (path) => redirects.some((source) => matchPattern(source, path)),
+    isRedirected: ({ pathname }) => redirects.some((source) => matchPattern(source, pathname)),
     isRouted: (path) => routes.some((pattern) => matchSegmentPattern(pattern, path)),
     hasHeaderRule: (path) => path.startsWith('/workers/'),
     isNamedByMiddleware: namedPathMatcher(paths),
   };
 }
+
+/** Vite's graph has the files that the code of a page imports. */
+const imported = new Set<string>();
+const client = {
+  moduleGraph: {
+    getModulesByFile: (file: string) => (imported.has(file) ? new Set() : undefined),
+    urlToModuleMap: new Map([['/styles/made-up.css', {}]]),
+  },
+} as unknown as Parameters<typeof findDevReceiver>[2];
 
 const script = { 'sec-fetch-dest': 'script' };
 const document = { 'sec-fetch-dest': 'document', accept: 'text/html' };
@@ -95,26 +105,31 @@ describe('who a request in dev is for', () => {
     ['/src/%00.ts', 'vite'],
     [`/src/${'a'.repeat(5000)}.ts`, 'vite'],
   ])('%s: %s', (url, receiver) => {
-    expect(findDevReceiver(root, appWith(), { url, method: 'GET', headers: {} })).toBe(receiver);
-    expect(findDevReceiver(root, appWith(), { url, method: 'GET', headers: document })).toBe(
+    expect(findDevReceiver(root, appWith(), client, { url, method: 'GET', headers: {} })).toBe(
       receiver,
     );
+    expect(
+      findDevReceiver(root, appWith(), client, { url, method: 'GET', headers: document }),
+    ).toBe(receiver);
   });
 
   // Where case matters there is no such folder, so this is not a module either.
   it('is the app for a public file in any case that the file system accepts', () => {
     const request = { url: '/PUBLIC/account/list.ts', method: 'GET', headers: {} };
-    expect(findDevReceiver(root, appWith(), request)).toBe('app');
+    expect(findDevReceiver(root, appWith(), client, request)).toBe('app');
   });
 
   it('is the app where a route matches, unless a page loads the module', () => {
     const app = appWith({ routes: ['/:path{.+}'] });
     for (const url of ['/pages/login.tsx', '/pages/login.css', '/main.ts']) {
-      expect(findDevReceiver(root, app, { url, method: 'GET', headers: {} }), url).toBe('app');
-      expect(findDevReceiver(root, app, { url, method: 'GET', headers: document }), url).toBe(
+      expect(findDevReceiver(root, app, client, { url, method: 'GET', headers: {} }), url).toBe(
         'app',
       );
-      expect(findDevReceiver(root, app, { url, method: 'GET', headers: script }), url).toBe(
+      expect(
+        findDevReceiver(root, app, client, { url, method: 'GET', headers: document }),
+        url,
+      ).toBe('app');
+      expect(findDevReceiver(root, app, client, { url, method: 'GET', headers: script }), url).toBe(
         'module',
       );
     }
@@ -124,17 +139,34 @@ describe('who a request in dev is for', () => {
       '/media/part.ts',
       '/public/account/list.ts',
     ]) {
-      expect(findDevReceiver(root, app, { url, method: 'GET', headers: script }), url).toBe('app');
+      expect(findDevReceiver(root, app, client, { url, method: 'GET', headers: script }), url).toBe(
+        'app',
+      );
     }
+    // What `fetch()` asks for can be a route whose file only the server reads.
+    const fetched = { 'sec-fetch-dest': 'empty', accept: '*/*' };
+    const plainHttp = { accept: '*/*' };
+    for (const headers of [fetched, plainHttp]) {
+      const notes = { url: '/src/notes.md', method: 'GET', headers };
+      expect(findDevReceiver(root, app, client, notes)).toBe('app');
+      imported.add(`${root}/src/notes.md`);
+      expect(findDevReceiver(root, app, client, notes)).toBe('module');
+      imported.clear();
+    }
+    const madeUp = { url: '/styles/made-up.css?t=1', method: 'GET', headers: script };
+    expect(findDevReceiver(root, app, client, madeUp)).toBe('module');
+    // A folder that is named like a file.
+    const folder = { url: '/docs/v1.2', method: 'GET', headers: script };
+    expect(findDevReceiver(root, app, client, folder)).toBe('app');
     const redirected = appWith({ redirects: ['/src/*'] });
     const main = { url: '/src/main.ts', method: 'GET', headers: script };
-    expect(findDevReceiver(root, redirected, main)).toBe('app');
+    expect(findDevReceiver(root, redirected, client, main)).toBe('app');
   });
 
   it('is the Worker first where middleware names the path, or a header rule matches', () => {
     const named = appWith({ paths: ['/**', '!/assets/**', '/src/**'] });
     const ask = (app: DevAppPaths, url: string) =>
-      findDevReceiver(root, app, { url, method: 'GET', headers: {} });
+      findDevReceiver(root, app, client, { url, method: 'GET', headers: {} });
     expect(ask(named, '/src/main.ts')).toBe('module');
     expect(ask(named, '/pages/login.tsx')).toBe('vite');
   });

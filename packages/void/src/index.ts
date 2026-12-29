@@ -49,7 +49,7 @@ import {
   onServerListening,
   selectVoidCloudflareLogin,
 } from './plugin-dev-config.ts';
-import { devRequestsPlugin, devWorkerRules } from './plugin-dev-requests.ts';
+import { DEV_WORKER_RULES, devRequestsPlugin } from './plugin-dev-requests.ts';
 import { devTriggersHintPlugin } from './plugin-dev-triggers-hint.ts';
 import { drizzlePlugin } from './plugin-drizzle.ts';
 import { emailDevInboxPlugin } from './plugin-email-dev-inbox.ts';
@@ -640,7 +640,7 @@ export function voidPlugin(options?: {
       const assets = workerConfig.assets as { run_worker_first?: Array<string> } | undefined;
       if (command === 'serve' && !isPreview && assets?.run_worker_first?.includes('/**')) {
         isDevWorkerFirst = true;
-        assets.run_worker_first = devWorkerRules(Boolean(userConfig.server?.middlewareMode));
+        assets.run_worker_first = [...DEV_WORKER_RULES];
       }
 
       // A Void app answers CORS, preflights included, from its own middleware.
@@ -1161,6 +1161,18 @@ export function voidPlugin(options?: {
       );
     }
 
+    const routes = routingPlugin(root, {
+      getApplicationAnalysis,
+      isAuthEnabled: () => false,
+      devTriggerToken,
+      headConfig: config.head,
+      csp: config.csp,
+      prerenderPaths: config.routing?.prerender,
+      target: config.target as 'node' | 'bun' | 'deno',
+      precompress: precompressesAssets(config),
+      routing: config.routing,
+      hasSandbox: false,
+    });
     return [
       devTriggerSecretGuardPlugin(),
       configRestartPlugin(root),
@@ -1171,22 +1183,12 @@ export function voidPlugin(options?: {
       ...pagesDevCssAssetsPlugin(root, devTriggerToken),
       pagesRenderImportsPlugin(root, paths.pagesDir),
       pagesClientInput,
-      routingPlugin(root, {
-        getApplicationAnalysis,
-        isAuthEnabled: () => false,
-        devTriggerToken,
-        headConfig: config.head,
-        csp: config.csp,
-        prerenderPaths: config.routing?.prerender,
-        target: config.target as 'node' | 'bun' | 'deno',
-        precompress: precompressesAssets(config),
-        routing: config.routing,
-        hasSandbox: false,
-      }),
+      routes,
       prerenderPlugin(root, config),
       ...nodeTargetPlugin(config.target as 'node' | 'bun' | 'deno', {
         trailingSlash: config.routing?.trailingSlash,
         precompress: precompressesAssets(config),
+        appPaths: routes.api.devAppPaths,
       }),
     ];
   }
