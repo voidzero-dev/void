@@ -216,6 +216,33 @@ describe('a project token that sets secrets', () => {
     expect(await response.json()).toMatchObject({ error: 'invalid_secret_name' });
   });
 
+  it('keeps active tokens visible past a full page of newer revoked tokens', async () => {
+    const deploy = await createToken('deploy', 'ci');
+    const revoked = new Date(Date.now() + 1000).toISOString();
+    await env.db.insert(projectCredentials).values(
+      Array.from({ length: 101 }, (_, i): typeof projectCredentials.$inferInsert => ({
+        id: `history-${i}`,
+        token_hash: `hash-${i}`,
+        project_id: project.id,
+        issued_by: owner.id,
+        name: `job-${i}`,
+        kind: i < 99 ? 'ci' : 'secrets',
+        scopes: i < 99 ? ['deploy'] : ['secrets'],
+        created_at: revoked,
+        revoked_at: revoked,
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
+      })),
+    );
+    const list = await call(
+      'GET',
+      `/projects/${project.id}/tokens?scopes=deploy,secrets`,
+      owner.jwt,
+    );
+    const tokens = await list.json<Array<IssuedToken>>();
+    expect(tokens.some(({ id }) => id === deploy.id)).toBe(true);
+    expect(tokens).toHaveLength(101);
+  });
+
   it('is listed, keeps its scope when renewed, and ends when renewed or revoked', async () => {
     const deploy = await createToken('deploy', 'ci');
     const first = await createToken('secrets', 'secrets-job');
