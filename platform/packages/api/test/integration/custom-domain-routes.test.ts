@@ -635,7 +635,7 @@ describe('removing the route', () => {
     answerRoutes = (method) => (method === 'DELETE' ? cfError('Unavailable', 503) : undefined);
 
     expect((await remove(body.id)).warnings).toEqual([
-      'The domain was deleted, but not its Workers route. The platform tries again within an hour.',
+      'The domain was deleted, but not its Workers route. The platform tries again within 75 minutes.',
     ]);
     await makeJobsDue();
     await run(FAST_CRON);
