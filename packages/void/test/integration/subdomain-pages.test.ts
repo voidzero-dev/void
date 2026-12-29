@@ -156,7 +156,7 @@ describe('a sign-in check in dev', () => {
     ['a page that matches every path', { 'pages/[...slug].tsx': PAGES.react.source('Any') }],
     ['Node.js as its target', { 'void.config.ts': renderVoidConfig({ target: 'node' }) }],
   ])(
-    'redirects to a login page that hydrates, with %s',
+    'redirects to a login page that hydrates, also when it is reloaded, with %s',
     { timeout: 120_000 },
     async (_name, files) => {
       const fixture = await createFixture('react');
@@ -205,13 +205,19 @@ export default defineMiddleware((c) => c.text('no reports', 403));
       for (const host of hosts) {
         const { tab, failures } = await openTab(base, '/', host);
         expect(new URL(tab.url()).pathname).toBe('/login');
-        const button = tab.getByRole('button', { name: 'Sign in' });
-        await button.click({ timeout: 10_000 });
-        await expect.poll(() => button.textContent()).toBe('Sign in 1');
-        expect(await button.evaluate((element) => getComputedStyle(element).color)).toBe(
-          'rgb(1, 2, 3)',
-        );
-        expect(failures).toEqual([]);
+        const checkLogin = async () => {
+          const button = tab.getByRole('button', { name: 'Sign in' });
+          await button.click({ timeout: 10_000 });
+          await expect.poll(() => button.textContent()).toBe('Sign in 1');
+          expect(await button.evaluate((element) => getComputedStyle(element).color)).toBe(
+            'rgb(1, 2, 3)',
+          );
+          expect(failures).toEqual([]);
+        };
+        await checkLogin();
+        // The browser then asks whether the modules that it has are still the same.
+        await tab.reload({ waitUntil: 'networkidle' });
+        await checkLogin();
       }
     },
   );

@@ -138,6 +138,13 @@ export function answeringRouteHandler(
     .find((route) => isRouteHandler(route.handler, c))?.handler;
 }
 
+/** Whether the next handler that answers `c` is a page's. */
+export function isAnsweredByPage(matchedRoutes: MatchedRoutes, c: Context): boolean {
+  const handler = answeringRouteHandler(matchedRoutes, c);
+  const options = handler && pageHandlers.get(handler);
+  return options !== undefined && !passesToFallback(c, options);
+}
+
 /** Hono catches middleware throws itself, before the page endpoint can run. */
 export function createPageErrorHandler(
   matchedRoutes: MatchedRoutes,

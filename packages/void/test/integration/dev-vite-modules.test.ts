@@ -55,6 +55,7 @@ export default defineMiddleware(async (c, next) => {
   'pages/login.tsx': `import './login.css';\n${page}`,
   'pages/login.css': 'p { color: red }\n',
   'src/main.ts': "export const main = 'the module';\n",
+  'src/broken.ts': 'export const = ;\n',
   'src/.generated/client.ts': "export const client = 'the module';\n",
   'blocked/style.css': 'p { color: red }\n',
   'blocked/main.ts': "export const main = 'the module';\n",
@@ -128,7 +129,7 @@ async function startApp(
     ask: (
       path: string,
       kind: Kind,
-      { check = '', hostname = 'localhost' } = {},
+      { check = '', hostname = 'localhost', cached = {} } = {},
     ): Promise<{
       status: number | undefined;
       text: string;
@@ -137,7 +138,12 @@ async function startApp(
       tag?: string;
     }> =>
       new Promise((resolve, reject) => {
-        const headers = { ...KINDS[kind], host: `${hostname}:${port}`, 'x-check': check };
+        const headers = {
+          ...KINDS[kind],
+          host: `${hostname}:${port}`,
+          'x-check': check,
+          ...cached,
+        };
         httpRequest({ host: '127.0.0.1', port, path, headers }, (response) => {
           let text = '';
           response.setEncoding('utf8');
@@ -187,6 +193,14 @@ describe.each(['cloudflare', 'node'] as const)("Vite's modules in dev with targe
     expect(style).toMatchObject({ status: 200, type: expect.stringContaining('text/css') });
     const other = await app.ask('/other', 'document', asked);
     expect(other).toMatchObject({ status: 302, location: '/login' });
+    // `c.isPageRequest()` says no for an import, so a page can't answer it either.
+    for (const kind of ['module', 'worker'] as const) {
+      const imported = await app.ask('/other', kind, asked);
+      expect(imported, kind).toMatchObject({
+        status: 404,
+        text: expect.not.stringContaining('the page'),
+      });
+    }
   });
 
   it.each(hostnames)(
@@ -218,6 +232,21 @@ describe.each(['cloudflare', 'node'] as const)("Vite's modules in dev with targe
       }
     },
   );
+
+  it.each(hostnames)('skip that check when the browser asks again on %s', async (hostname) => {
+    const asked = { check: 'all', hostname };
+    for (const path of ['/pages/login.tsx', '/pages/login.css', '/src/main.ts']) {
+      const { tag = '' } = await app.ask(path, 'module', asked);
+      expect(tag, path).not.toBe('');
+      for (const kind of ['module', 'worker'] as const) {
+        const again = await app.ask(path, kind, { ...asked, cached: { 'if-none-match': tag } });
+        expect(again.status, `${kind} ${path}`).toBe(304);
+      }
+    }
+    // The browser shows Vite's error.
+    const broken = await app.ask('/src/broken.ts', 'module', asked);
+    expect(broken.status).toBe(500);
+  });
 
   it('run middleware that leaves out only a file of the build', async () => {
     const blocked = { status: 403, text: 'blocked' };

@@ -414,7 +414,7 @@ export function compileRouteTable(
     options.fileListModule
       ? `import { files as __fileList } from ${JSON.stringify(options.fileListModule)};`
       : 'const __fileList = { policies: [], files: {} };',
-    `import { createAppFiles as __createAppFiles } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
+    `import { ${options.dev ? 'createDevAppFiles' : 'createAppFiles'} as __createAppFiles } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
   );
   const readsClientFolder = options.nodeTarget === true && options.dev !== true;
   if (readsClientFolder) {
@@ -431,7 +431,7 @@ export function compileRouteTable(
   } else {
     lines.push(
       'export const __voidFileList = __fileList;',
-      `export const __voidFiles = __createAppFiles(__fileList, ${JSON.stringify({ dev: options.dev === true })});`,
+      'export const __voidFiles = __createAppFiles(__fileList);',
     );
   }
   lines.push(`const app = new Hono();`);
@@ -683,9 +683,9 @@ export function compileRouteTable(
     lines.push('export const VoidLiveStreamDurableObject = __createLiveDurableObject();', '');
   }
 
-  // A page only answers for a file that a page loads if Vite has none.
+  // A page never answers an import. It answers for another file that a page loads if Vite has none.
   if (options.dev && pages) {
-    lines.push('app.use(__voidFiles.pageResources(__routingRuntime));', '');
+    lines.push('app.use(__voidFiles.pageResources(__routingRuntime, __matchedRoutes));', '');
   }
   // Pages mode — generate page route handlers
   const pageNames = createIdentifierNames();

@@ -82,6 +82,7 @@ export { createErrorRenderer } from './errors.ts';
 import { sendRoutedFile, takeRoutedFile } from './files.ts';
 import { keepPageStore, keepRenderedPage } from './page-store.ts';
 export { createAppFiles, createFileServer } from './files.ts';
+export { createDevAppFiles } from './dev-files.ts';
 
 /**
  * @internal Run `fn` as a Node target's request, unless one is open. Node targets have no
