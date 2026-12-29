@@ -180,10 +180,11 @@ it('names the projects that use a feature before it is turned off', async () => 
   expect(bodies).toEqual([{ state: 'off', dryRun: true }]);
   expect(printed()).toMatch(/Used by\s+2 projects: web, docs/);
   expect(printed()).toMatch(/Applies\s+within about a minute/);
-  // A long value continues below itself, inside the box.
-  expect(printed()).toMatch(/│ {12}\w/);
-  expect(printed().replaceAll(/[\s│]+/g, ' ')).toMatch(
-    /Stops\s+getting images\. Void resizes and converts their images, so live apps stop showing them\./,
+  // A long value continues below itself, inside the box. Windows can draw it with ASCII borders.
+  expect(printed()).toMatch(/^\S {12}\w/m);
+  const withoutBorders = printed().replaceAll(/^\S|\S$/gm, '');
+  expect(withoutBorders.replaceAll(/\s+/g, ' ')).toContain(
+    'Stops getting images. Void resizes and converts their images, so live apps stop showing them.',
   );
   expect(printed()).toMatch(/Stays\s+Nothing is deleted\./);
   expect(printed()).toContain('Nothing changed.');
