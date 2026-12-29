@@ -361,6 +361,13 @@ export async function projectRouteRefresh(
   };
 }
 
+/** Workers KV can return an old route, or none, for up to a minute after it changed. */
+function outdatedRouteError(key: string): ZeroTrustUnavailableError {
+  return new ZeroTrustUnavailableError(
+    `Cloudflare doesn't return the current routing of ${key.replace(/^domain:/, '')} yet. Try again in a minute.`,
+  );
+}
+
 export async function publishProjectZeroTrustRoutingLocked(
   env: Pick<ApiEnv['Bindings'], 'ROUTING'>,
   db: Db,
@@ -452,9 +459,7 @@ export async function publishProjectRoutesLocked(
       // KV can return a cached miss even after a route was published. Keep its
       // cleanup checkpoint retryable instead of permanently skipping live keys.
       if (expected) {
-        throw new ZeroTrustUnavailableError(
-          `Live routing for ${key} is temporarily unavailable. Retry Zero Trust reconciliation.`,
-        );
+        throw outdatedRouteError(key);
       }
       continue;
     }
@@ -463,9 +468,7 @@ export async function publishProjectRoutesLocked(
       // A reused slug or hostname may still return the previous project's KV
       // value, even when this project has never deployed. Never republish or
       // delete another project's route based on that stale read.
-      throw new ZeroTrustUnavailableError(
-        `Live routing for ${key} is temporarily unavailable. Retry Zero Trust reconciliation.`,
-      );
+      throw outdatedRouteError(key);
     }
     if (
       expectedDeploymentId &&
@@ -478,9 +481,7 @@ export async function publishProjectRoutesLocked(
         await env.ROUTING.delete(key);
         continue;
       }
-      throw new ZeroTrustUnavailableError(
-        `Live routing for ${key} is temporarily unavailable. Retry Zero Trust reconciliation.`,
-      );
+      throw outdatedRouteError(key);
     }
     // A fresh project lock does not make a cached KV snapshot fresh, so every
     // mutable field is rewritten from PostgreSQL.
