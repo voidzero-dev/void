@@ -10,9 +10,9 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   onWorkerd,
-  outsideRequestError,
   REQUEST_SCOPE_SYMBOL,
   REQUEST_SERVER_API_SYMBOL,
+  waitUntilOutsideRequestError,
 } from './request-local.ts';
 import type { RequestLocal, RequestScopeView, RequestServerApi } from './request-local.ts';
 import { isPrerender } from './routing/prerender-context.ts';
@@ -63,7 +63,7 @@ function trackBackgroundWork(scope: RuntimeRequestScope, promise: Promise<unknow
   // module scope there is none. Node targets need none: the server process keeps the work running.
   const keeper = scope.host ?? serverApi;
   if (!keeper.waitUntil && onWorkerd()) {
-    throw outsideRequestError('waitUntil()');
+    throw waitUntilOutsideRequestError();
   }
   const work = settled(promise, scope.onBackgroundError);
   scope.background.add(work);

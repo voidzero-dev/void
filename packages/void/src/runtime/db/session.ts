@@ -59,7 +59,7 @@ export function createD1SessionAccess(bindingName: string): DbSessionAccess {
         throw new Error(
           getRequestScope()
             ? `db: ${helper}() isn't available in a framework's handlers or in a request that beginRequest() started, where Void carries no D1 bookmark. Use createDb(binding, { session }) and getBookmark(client).`
-            : `db: ${helper}() requires Void's request scope. In framework-owned handlers, use createDb(binding, { session }) and getBookmark(client).`,
+            : `db: ${helper}() requires Void's request scope. Call it in middleware or a handler, not at the top of a file. In framework-owned handlers, use createDb(binding, { session }) and getBookmark(client).`,
         );
       },
     );

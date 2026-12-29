@@ -72,14 +72,23 @@ function serverApi(): RequestServerApi | undefined {
 }
 
 /**
- * @internal The error for a request local or background work with no request running. `exception`
- * continues the list of what Void begins a request for.
+ * The error for a request local or background work with no request running. `fix` says what to do at
+ * the top of a file. `exception` continues the list of what Void begins a request for.
  */
-export function outsideRequestError(caller: string, exception = ''): Error {
+function outsideRequestError(caller: string, fix: string, exception = ''): Error {
   return new Error(
-    `${caller} ran outside a request. Void begins one for an HTTP request, cron run, queue ` +
+    `${caller} ran outside a request. ${fix} Void begins one for an HTTP request, cron run, queue ` +
       `batch, email, WebSocket route event, Durable State call or workflow step${exception}. In ` +
       'tests, call it inside testEnv.run().',
+  );
+}
+
+/** @internal The error for `waitUntil()` with no request running, on a target that needs one. */
+export function waitUntilOutsideRequestError(): Error {
+  return outsideRequestError(
+    'waitUntil()',
+    'Call it inside a handler. Outside Cloudflare, a promise at the top of a file runs without it, ' +
+      'so only catch its errors there.',
   );
 }
 
@@ -97,6 +106,7 @@ function requireScope(caller: string): RequestScopeView {
   if (!scope) {
     throw outsideRequestError(
       caller,
+      'Call it inside a handler, not at the top of a file.',
       ', but not for a native Durable Object class. Begin one there with beginRequest() from void',
     );
   }
@@ -156,7 +166,7 @@ export function beginRequest<T>(fn: () => T): T {
 export function waitUntil(promise: Promise<unknown>): void {
   const keeper = currentScope() ?? serverApi();
   if (!keeper?.waitUntil) {
-    throw outsideRequestError('waitUntil()');
+    throw waitUntilOutsideRequestError();
   }
   keeper.waitUntil(promise);
 }

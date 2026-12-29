@@ -45,7 +45,7 @@ describe('requestLocal', () => {
   it('throws outside a request', () => {
     const local = requestLocal(() => 1);
     expect(() => local.get()).toThrow(
-      /requestLocal\.get\(\) ran outside a request\. .*In tests, call it inside testEnv\.run\(\)\./,
+      /requestLocal\.get\(\) ran outside a request\. Call it inside a handler, not at the top of a file\. .*In tests, call it inside testEnv\.run\(\)\./,
     );
     expect(() => local.set(2)).toThrow(/requestLocal\.set\(\) ran outside a request/);
   });
