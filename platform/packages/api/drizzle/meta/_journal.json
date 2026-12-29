@@ -554,6 +554,13 @@
       "when": 1798322532795,
       "tag": "0085_sandbox_snapshot_chains",
       "breakpoints": true
+    },
+    {
+      "idx": 86,
+      "version": "7",
+      "when": 1798474004415,
+      "tag": "0086_project_secrets_tokens",
+      "breakpoints": true
     }
   ]
 }
