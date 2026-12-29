@@ -242,7 +242,9 @@ For a one-off Cloudflare deployment, add `--platform cloudflare` to restore, rol
 
 ## `void db rename-migrations` {#void-db-rename-migrations}
 
-For linked Void platform projects, rename migrations from numeric prefixes (`0001_name.sql`) to timestamps (`20260410161500_name.sql`) and update local and remote migration records. Sign in and run `void project link` first.
+For linked Void platform projects, rename migrations from numeric prefixes (`0001_name.sql`) to timestamps and update local and remote migration records. Sign in and run `void project link` first.
+
+The new timestamps start at `20000101000000`, so these migrations run before the ones you generate later. They don't show when a migration was created. If the platform doesn't answer, run the command again. It uses the same names.
 
 For direct Cloudflare deployments, keep existing filenames. New migrations use timestamps and run after them.
 

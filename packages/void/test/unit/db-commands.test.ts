@@ -1847,6 +1847,66 @@ describe('void db rename-migrations', () => {
     expect(mockLog.error).not.toHaveBeenCalled();
   });
 
+  it('finishes a rename when the answer of the platform to the first try was lost', async () => {
+    const root = await createRenameProjectRoot({
+      files: { '0001_a.sql': '-- a\n', '0002_b.sql': '-- b\n' },
+      withJournal: false,
+    });
+    const migrationsDir = join(root, 'db', 'migrations');
+    mockGetToken.mockImplementation(() => 'token');
+    mockReadProjectConfig.mockImplementation(() => ({ projectId: 'p1', slug: 'app' }));
+    // Like the platform: a repeated rename succeeds, and one of an unknown migration fails.
+    const applied = new Set(['0001_a.sql', '0002_b.sql']);
+    mockRenameMigrations.mockImplementation(async (_projectId, renames) => {
+      for (const { from, to } of renames) {
+        if (!applied.delete(from) && !applied.has(to)) {
+          throw new Error(`No applied migration matches: ${from}.`);
+        }
+        applied.add(to);
+      }
+      if (mockRenameMigrations.mock.calls.length === 1) {
+        throw new Error('fetch failed');
+      }
+      return { ok: true };
+    });
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-04-10T16:15:00Z') });
+    try {
+      await expect(runDbCommand(root, { action: 'rename-migrations' })).rejects.toThrow(
+        'fetch failed',
+      );
+      vi.setSystemTime(new Date('2026-04-10T16:20:00Z'));
+      // As `void db generate` does between the two tries.
+      await writeFile(join(migrationsDir, '20260410161800_c.sql'), '-- c\n');
+      await runDbCommand(root, { action: 'rename-migrations' });
+    } finally {
+      vi.useRealTimers();
+    }
+
+    const files = (await readdir(migrationsDir)).filter((f) => f.endsWith('.sql')).sort();
+    expect(files.map((file) => file.slice(15))).toEqual(['a.sql', 'b.sql', 'c.sql']);
+    expect([...applied].sort()).toEqual(files.slice(0, 2));
+  });
+
+  it('renames to timestamps before the earliest one in the folder', async () => {
+    const root = await createRenameProjectRoot({
+      files: {
+        '0001_a.sql': '-- a\n',
+        '0002_b.sql': '-- b\n',
+        '20000101000000_c.sql': '-- c\n',
+      },
+      withJournal: false,
+    });
+
+    await runDbCommand(root, { action: 'rename-migrations' });
+
+    const files = (await readdir(join(root, 'db', 'migrations'))).filter((f) => f.endsWith('.sql'));
+    expect(files.sort()).toEqual([
+      '19991231235958_a.sql',
+      '19991231235959_b.sql',
+      '20000101000000_c.sql',
+    ]);
+  });
+
   it('refuses a Void project that is not linked', async () => {
     mockReadDeploymentPlatform.mockReturnValue('void');
     const root = await createRenameProjectRoot({

@@ -2156,10 +2156,11 @@ async function runRenameMigrations(root: string, dialect: DatabaseDialect): Prom
     );
   }
 
-  // Renamed files sort just before the earliest existing timestamped migration.
+  // A second run has to send the same names, because the platform may have renamed the records
+  // although its answer was lost. So the timestamps don't depend on the current time. Renamed
+  // files sort before each file that already has a timestamp.
+  let baseTime = Date.UTC(2000, 0, 1);
   const timestampFiles = files.filter((f) => /^\d{14}_/.test(f));
-
-  let baseTime: Date;
   if (timestampFiles.length > 0) {
     const earliest = timestampFiles[0].slice(0, 14);
     const year = +earliest.slice(0, 4);
@@ -2168,18 +2169,17 @@ async function runRenameMigrations(root: string, dialect: DatabaseDialect): Prom
     const hour = +earliest.slice(8, 10);
     const minute = +earliest.slice(10, 12);
     const second = +earliest.slice(12, 14);
-    baseTime = new Date(
+    baseTime = Math.min(
+      baseTime,
       Date.UTC(year, monthIndex, day, hour, minute, second - oldStyleFiles.length),
     );
-  } else {
-    baseTime = new Date(Date.now() - oldStyleFiles.length * 1000);
   }
 
   const renames: Array<{ from: string; to: string }> = [];
   for (let fileIndex = 0; fileIndex < oldStyleFiles.length; fileIndex++) {
     const oldName = oldStyleFiles[fileIndex];
     const description = oldName.replace(/^\d+_/, '');
-    const ts = new Date(baseTime.getTime() + fileIndex * 1000);
+    const ts = new Date(baseTime + fileIndex * 1000);
     const newName = `${formatTimestamp(ts)}_${description}`;
     renames.push({ from: oldName, to: newName });
   }
