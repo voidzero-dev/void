@@ -72,13 +72,13 @@ Anyone can make up a name, so answer 404 for the ones you don't know. On a publi
 
 ### In Development
 
-On `void dev`, open `http://x7k2.localhost:5173`. It reaches the app without any setup. With `routing.subdomains`, requests for a subdomain go to your middleware, as they do once deployed. That includes `/src/main.tsx`, `/@vite/client` and WebSockets. [Redirect rules](./redirects.md) come before middleware, and paths under `/__void/` and `/cdn-cgi/` never reach it.
+On `void dev`, open `http://x7k2.localhost:5173`. It reaches the app without any setup. With `routing.subdomains`, every request for a subdomain goes to your app, as it does once deployed. That includes `/src/main.tsx`, `/@vite/client` and WebSockets, so middleware can show another dev server there. Only paths under `/__void/` and `/cdn-cgi/` never reach your middleware.
 
-When your middleware calls `next()`, your app answers as it does on `localhost`. Vite's URLs and the modules that a page imports get Vite's files, even if a route such as `/*` or a page such as `pages/[...slug].tsx` matches them. [Header rules](./headers.md) such as `/*` apply to these files too. To show another dev server on a subdomain, forward requests to it from middleware, not from a route.
+When your middleware calls `next()`, your app answers with its own pages and Vite's modules, and the pages hot reload. After you stop `void dev` and start it again, reload these pages yourself.
 
-Your middleware also runs for every source module there. A small page can run it 40 times, so pages load more slowly on a subdomain than on `localhost`.
+Your middleware also runs for every source module there, so a page with many modules loads more slowly than on `localhost`. [Redirects](./redirects.md) and [header rules](./headers.md) such as `/*` apply to the modules too.
 
-If a sign-in check redirects those modules too, the login page can't load its scripts. Leave out the folder of the build's files with [`paths`](../server-routing.md#global-middleware). On `void dev`, the check then also skips the files that Vite serves, such as the login page's modules and styles. It still runs for a file whose URL a [redirect](./redirects.md) or rewrite matches:
+If a sign-in check covers every path, leave out the folder of the build's files with [`paths`](../server-routing.md#global-middleware). On `void dev`, the check then also skips the modules that Vite serves, so the login page can load its scripts:
 
 ```ts [middleware/02.auth.ts]
 import { defineMiddleware } from 'void';
@@ -94,27 +94,15 @@ export default defineMiddleware(async (c, next) => {
 });
 ```
 
-`isSignedIn` stands for your own code. If you set Vite's `build.assetsDir`, use that folder instead of `/assets`.
+`isSignedIn` stands for your own code. Keep the check in a separate file from middleware that shows previews, which needs every request.
 
-- Keep the sign-in check and the previews in separate files. Middleware that shows previews needs every request, so it should have no `paths`.
-- Void can't see a check for `/assets/` in the code of your middleware. Without `paths`, let these URLs through yourself. This works for an app whose code is in `src/` and `pages/`:
-
-  ```ts
-  if (import.meta.env.DEV && /^\/(@|node_modules\/|src\/|pages\/)/.test(c.req.path)) {
-    return next();
-  }
-  ```
-
-Your app's own pages hot reload on a subdomain. Their WebSocket goes straight to Vite, and your middleware gets every other one. After you stop `void dev` and start it again, reload these pages yourself.
-
-Vite still serves its own files, such as `/src/main.tsx`, before your middleware runs in these cases:
+Vite still serves its own files before your middleware runs in these cases:
 
 - The hostname isn't one level below `localhost` or your `server.host`. Examples are `a.b.localhost` and a hostname from `server.allowedHosts`.
 - Your app uses `cloudflare.routes` instead of `routing.subdomains`.
 - Your app has its own Worker in `cloudflare.main`.
 - Your app uses a [framework](../../integrations/frameworks/overview.md) with its own dev server.
-
-Some Vite plugins answer URLs themselves, such as an inspector that comes before `voidPlugin()` in your Vite config. On a subdomain, your app gets their `POST` requests, and their `GET` requests if a page or route such as `/*` matches. Use such a plugin on `localhost`.
+- Your own server runs Vite in [middleware mode](https://vite.dev/guide/ssr#setting-up-the-dev-server).
 
 ### On a Protected Project
 
