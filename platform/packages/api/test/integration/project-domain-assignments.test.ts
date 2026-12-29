@@ -475,7 +475,7 @@ describe('a deployment that did not finish', () => {
     const recovered = await dieInCutover(env, fixture, false);
 
     await expect(fixture.deploy(true)).rejects.toThrow(
-      'The domain of previews changed while this was starting',
+      'The domain or the live deployment of previews changed while this was starting',
     );
     expect((await fixture.live())?.id).toBe(recovered);
 

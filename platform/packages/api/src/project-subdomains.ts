@@ -86,7 +86,7 @@ export async function projectDomainChangedMessage(
   return placement.assignment === inspected.assignment &&
     placement.onPlatformDomain === inspected.onPlatformDomain
     ? null
-    : `The domain of ${project.slug} changed while this was starting. Try again.`;
+    : `The domain or the live deployment of ${project.slug} changed while this was starting. Try again.`;
 }
 
 /**
