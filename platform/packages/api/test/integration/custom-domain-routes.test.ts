@@ -1919,6 +1919,31 @@ describe('a hostname that another project adds while its old route is being dele
     expect(routesOfDomain()).toEqual([]);
   });
 
+  it('keeps its routing entry when a second deletion for the old project overlaps', async () => {
+    const first = await liveProject();
+    const old = await first.add();
+    await first.status(old.body.id);
+    const second = await liveProject('docs');
+    let next: Awaited<ReturnType<typeof second.add>> | undefined;
+    // The second request has read the domain. Before it has the lock, the first one ends and the
+    // other project gets the hostname.
+    const transaction = env.db.transaction.bind(env.db);
+    vi.spyOn(env.db, 'transaction').mockImplementationOnce(async (...args) => {
+      expect(await first.remove(old.body.id)).toMatchObject({ ok: true });
+      next = await second.add();
+      expect(await second.status(next.body.id)).toMatchObject({ status: 'active' });
+      return transaction(...args);
+    });
+
+    const overlapping = await first.request(`/domains/${old.body.id}`, { method: 'DELETE' });
+    expect(JSON.parse(String(await env.ROUTING.get(`domain:${HOSTNAME}`)))).toMatchObject({
+      projectId: second.project.id,
+    });
+    expect(await second.status(String(next?.body.id))).toMatchObject({ status: 'active' });
+    expect(routesOfDomain()).toHaveLength(1);
+    expect(overlapping.status).toBe(404);
+  });
+
   it('has a route when the deletion ends just before it becomes active', async () => {
     const first = await liveProject();
     const old = await first.add();

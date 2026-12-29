@@ -469,6 +469,11 @@ const app = new Hono<ApiEnv>()
       if (lockedAccess instanceof Response) {
         return lockedAccess;
       }
+      // Another request can have deleted the domain since it was read above. Its hostname, and the
+      // routing entry of the hostname, can belong to another project now.
+      if (!(await getDomain(tx, domain.id))) {
+        return domainNotFound(context);
+      }
       await deleteCustomHostname(
         context.env.CF_ZONE_ID,
         context.env.CF_API_TOKEN,
