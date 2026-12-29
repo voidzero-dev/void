@@ -274,7 +274,7 @@ Deleting the project also deletes the DNS records and Workers routes. Cookies an
 
 ### Running Deployments
 
-You can't assign, activate or remove a domain during a deploy, rollback or [D1 restore](/reference/cli/database#void-db-restore) of the project. A restore usually ends within 10 minutes. For a deploy or rollback, the error message contains the deployment ID. If it is stuck:
+You can't assign, activate or remove a domain during a deploy, rollback or [D1 restore](../../../reference/cli/database.md#void-db-restore) of the project. A restore usually ends within 10 minutes. For a deploy or rollback, the error message contains the deployment ID. If it is stuck:
 
 - **Building or uploading:** stop it with `void platform deployment cancel <deployment-id>`. If it still runs 10 minutes later, deploy the project again.
 - **Going live:** you can't cancel it. Deploy the project again 90 minutes after it began. That completes it or restores the previous deployment.
