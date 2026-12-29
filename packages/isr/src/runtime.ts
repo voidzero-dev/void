@@ -766,7 +766,7 @@ async function handleIsrInternal(
           );
         // The refresh sends this visitor's request. If middleware redirected or refused it after
         // `next()`, the refresh would get the same response, and delete the stored page.
-        if (page && isCopy) {
+        if (page) {
           page.onSent((sent) => {
             if (sent.ok || sent.status === 304) {
               ctx.waitUntil(refresh());

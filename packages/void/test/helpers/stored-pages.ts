@@ -226,9 +226,14 @@ export default defineMiddleware(async (c, next) => {
     'middleware/08.after.ts': `import { defineMiddleware } from 'void';
 export const paths = ['/quiet/**', '/closing/**'];
 export default defineMiddleware(async (c, next) => {
+  const isQuiet = c.req.path.startsWith('/quiet/');
+  const isRedirected = !isQuiet && !c.req.header('X-Name');
+  // Neither of these visitors can get the stored page.
+  if (isRedirected && c.req.path.endsWith('/nonce')) c.set('secureHeadersNonce', 'one');
+  if (isRedirected && c.req.path.endsWith('/tab') && !c.req.query('tab')) return c.rewrite(c.req.path + '?tab=2');
   await next();
-  if (c.req.path.startsWith('/quiet/')) c.res.headers.delete('X-ISR-Cache');
-  else if (!c.req.header('X-Name')) c.res = c.redirect('/plain');
+  if (isQuiet) c.res.headers.delete('X-ISR-Cache');
+  if (isRedirected) c.res = c.redirect('/plain');
 });
 `,
     'middleware/09.words.ts': `import { defineMiddleware } from 'void';
@@ -863,7 +868,7 @@ export function checkStoredPages(findServer: () => FileRoutingServer): void {
     });
 
   // One middleware redirects before `next()`, and one after it.
-  it.each(['/leaving/a', '/closing/a'])(
+  it.each(['/leaving/a', '/closing/a', '/closing/nonce', '/closing/tab'])(
     'keeps the stale page of %s when middleware redirects a visitor',
     async (path) => {
       await storedAnswer(path, 'ada');
