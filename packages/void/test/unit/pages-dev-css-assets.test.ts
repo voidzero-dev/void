@@ -662,6 +662,35 @@ export default __vite__css;`;
     ]);
   });
 
+  it('unwraps virtual ids that have no null byte', async () => {
+    const collector = createCollector({
+      modules: {
+        '/src/page.ts': {
+          id: '/root/src/page.ts',
+          code: 'import "/@id/virtual:void-client-browser:react"; import "/@id/virtual:theme";',
+        },
+        'virtual:void-client-browser:react': { id: 'virtual:void-client-browser:react' },
+        'virtual:theme': { id: 'virtual:theme', code: 'import "/src/theme.css";' },
+        '/src/theme.css': { id: '/root/src/theme.css', code: 'const __vite__css = ".theme{}"' },
+      },
+    });
+
+    const first = await collector.collect([['/src/page.ts']]);
+    const second = await collector.collect([['/src/page.ts']]);
+
+    expect(collector.transformCalls).toEqual([
+      '/src/page.ts',
+      'virtual:void-client-browser:react',
+      'virtual:theme',
+      '/src/theme.css',
+    ]);
+    expect(first.assets).toEqual([
+      { url: '/src/theme.css', id: '/root/src/theme.css', css: '.theme{}' },
+    ]);
+    expect(second).toEqual(first);
+    expect(collector.warnings).toEqual([]);
+  });
+
   it('collects CSS from optimized dependencies before route overrides', async () => {
     const collector = createCollector({
       modules: {
