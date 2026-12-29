@@ -33,6 +33,13 @@ import type { VoidRuntimeEntry } from './void-header-boundary.ts';
  */
 export const unanswered: WeakMap<Request, 'file' | 'path'> = new WeakMap();
 export const isMissingPath = (request: Request): boolean => unanswered.get(request) === 'path';
+/** Where rewrites led the requests in `unanswered`. One that isn't here kept its URL. */
+export const missedUrls: WeakMap<Request, string> = new WeakMap();
+/** A request that nothing answered, at the URL that nothing has and without its body. */
+export const missedRequest = (request: Request): Request => {
+  const { method, headers } = request;
+  return new Request(missedUrls.get(request) ?? request.url, { method, headers });
+};
 
 export type { AssetBinding } from '../env/bindings.ts';
 export type RuntimeEnvironment = Record<string, unknown> & { ASSETS?: AssetBinding };
@@ -79,23 +86,22 @@ export function createAssetFallback(
   // Then the binding has the shell for every path without a file, whoever asks.
   const sendsShell = options.notFound === 'single-page-application' && !options.isFramework;
   return async (request, env, response, runApp) => {
-    if (
-      !isMiss(request, response) ||
-      !env.ASSETS ||
-      isBuildRecord(new URL(request.url).pathname) ||
-      (sendsShell && !requestsMissingPage(request)) ||
-      (request.method !== 'GET' && request.method !== 'HEAD')
-    ) {
+    const { url: askedUrl, method, headers } = request;
+    if (!isMiss(request, response) || !env.ASSETS || (method !== 'GET' && method !== 'HEAD')) {
       return response;
     }
-    const { url, method, headers } = request;
+    const missed = missedRequest(request);
+    const { url } = missed;
+    if (isBuildRecord(new URL(url).pathname) || (sendsShell && !requestsMissingPage(missed))) {
+      return response;
+    }
     const asset = await fetchStaticAsset(env.ASSETS, new Request(url, { method, headers }));
     if (runApp && asset.redirected && asset.status !== 404) {
       // The binding followed a redirect, for example from `/admin.html` to `/admin`, so middleware
       // for that path decides too. A redirect back to the asked path would loop, so it doesn't count.
       const page = new Request(asset.url, request);
       const answer = await runApp(page);
-      const missed = isMiss(page, answer);
+      const isMissed = isMiss(page, answer);
       // Pages sends a redirect for its client as a 200 with the redirect's status in a header.
       const status = Number(answer.headers.get(VoidHeader.PagesRedirect.name) ?? answer.status);
       const location = [301, 302, 303, 307, 308].includes(status) && answer.headers.get('location');
@@ -104,7 +110,7 @@ export function createAssetFallback(
         // resolves redirects against the original URL.
         const original =
           env[ACCESS_IDENTITY_BINDING] !== undefined ? readDispatchOriginalUrl(request) : null;
-        const asked = original ?? new URL(url);
+        const asked = original ?? new URL(askedUrl);
         const target = new URL(location, asset.url);
         if (target.origin !== asked.origin || target.pathname !== asked.pathname) {
           if (new URL(location, asked).href === target.href) {
@@ -114,17 +120,17 @@ export function createAssetFallback(
           redirect.headers.set('Location', target.href);
           return redirect;
         }
-      } else if (!missed) {
+      } else if (!isMissed) {
         return answer;
       }
     }
     if (asset.status !== 404) {
       return asset;
     }
-    if (!requestsMissingPage(request)) {
+    if (!requestsMissingPage(missed)) {
       return response;
     }
-    const page = await fetchMissingPathPage(env.ASSETS, request, response, options);
+    const page = await fetchMissingPathPage(env.ASSETS, missed, response, options);
     if (page) {
       return page;
     }
@@ -146,15 +152,14 @@ export function withMissingPathPages(
 ): Pick<WorkerFetchOptions['app'], 'fetch'> {
   const fetch: WorkerFetchOptions['app']['fetch'] = async (request, env, context) => {
     const response = await app.fetch(request, env, context);
-    if (
-      response.status !== 404 ||
-      !isMissingPath(request) ||
-      !env.ASSETS ||
-      !requestsMissingPage(request)
-    ) {
+    if (response.status !== 404 || !isMissingPath(request) || !env.ASSETS) {
       return response;
     }
-    return (await fetchMissingPathPage(env.ASSETS, request, response, pages)) ?? response;
+    const missed = missedRequest(request);
+    const page =
+      requestsMissingPage(missed) &&
+      (await fetchMissingPathPage(env.ASSETS, missed, response, pages));
+    return page || response;
   };
   return { fetch };
 }
