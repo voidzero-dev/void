@@ -1,4 +1,4 @@
-import { PAGES_BUILD_HEADER, STORED_PAGE_PATH, VoidHeader } from '@void/edge';
+import { STORED_PAGE_PATH, VoidHeader } from '@void/edge';
 import { readHeaderList, shouldBypassIsr, usesCspNonce } from '@void/isr/core';
 import type { StoredPageStep } from '@void/isr/core';
 import type { Context } from 'hono';
@@ -65,7 +65,7 @@ export function keepPageStore(from: Request, to: Request, ruleOriginal?: URL): v
 }
 
 /** Headers that say which form of a page a request gets: its HTML, or its data for a build of the app. */
-const PAGE_FORM_HEADERS = ['X-VoidPages', 'X-VoidPages-Version', PAGES_BUILD_HEADER];
+const PAGE_FORM_HEADERS = [VoidHeader.Pages, VoidHeader.PagesVersion, VoidHeader.PagesBuild];
 
 /**
  * Whether a request can still use the store after middleware changed its headers. The store goes by the
@@ -74,7 +74,7 @@ const PAGE_FORM_HEADERS = ['X-VoidPages', 'X-VoidPages-Version', PAGES_BUILD_HEA
 const asksForStoredForm = (request: Request, asked: Request): boolean =>
   !shouldBypassIsr(request) &&
   !request.headers.has('Range') &&
-  PAGE_FORM_HEADERS.every((name) => request.headers.get(name) === asked.headers.get(name));
+  PAGE_FORM_HEADERS.every(({ name }) => request.headers.get(name) === asked.headers.get(name));
 
 const renderedBodies = new WeakMap<Request, FollowedBody>();
 
