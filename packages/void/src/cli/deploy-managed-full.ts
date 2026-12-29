@@ -419,19 +419,19 @@ export async function runFullDeploy(
   const builtMiddleware = isFrameworkMode
     ? undefined
     : readBuiltMiddleware(join(distDir, workerDirName));
-  if (builtMiddleware) {
+  if (!isFrameworkMode) {
     const deployed = {
-      middleware: builtMiddleware,
       scan: routeScan,
       config: voidConfig,
       clientDir: outputDir,
       runsForStoredPages: sendsFilesFirst,
     };
-    const note = noteMiddlewareStarts(deployed);
+    const note =
+      builtMiddleware && noteMiddlewareStarts({ ...deployed, middleware: builtMiddleware });
     if (note) {
       log.info(note);
     }
-    const warning = sendsFilesFirst ? undefined : warnSkippedMiddleware(deployed);
+    const warning = warnSkippedMiddleware({ ...deployed, middleware: builtMiddleware });
     if (warning) {
       log.warn(warning);
     }
