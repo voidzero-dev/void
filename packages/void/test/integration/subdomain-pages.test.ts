@@ -160,6 +160,11 @@ describe('a sign-in check in dev', () => {
     { timeout: 120_000 },
     async (_name, files) => {
       const fixture = await createFixture('react');
+      // The playground's own pages and routes need Cloudflare.
+      for (const folder of ['db', 'pages', 'routes', 'src']) {
+        await rm(join(fixture.root, folder), { recursive: true });
+      }
+      await mkdir(join(fixture.root, 'pages'));
       await mkdir(join(fixture.root, 'middleware'));
       await writeFile(
         join(fixture.root, 'middleware/01.sign-in.ts'),

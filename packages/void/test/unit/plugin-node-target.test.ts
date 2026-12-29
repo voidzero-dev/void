@@ -80,11 +80,6 @@ describe('nodeTargetPlugin request bridge', () => {
     };
     const server = {
       config: { root: '/app', publicDir: '' },
-      environments: {
-        client: {
-          moduleGraph: { getModulesByFile: () => undefined, urlToModuleMap: new Map() },
-        },
-      },
       middlewares: { use: (fn: Middleware) => (middleware = fn) },
       ssrLoadModule: async () => ({
         __voidFileList: { policies: [], files: {} },
