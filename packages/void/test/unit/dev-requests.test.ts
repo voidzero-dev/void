@@ -165,7 +165,8 @@ describe('who a request in dev is for', () => {
     }
     // What `fetch()` asks for can be a route whose file only the server reads.
     const fetched = { 'sec-fetch-dest': 'empty', accept: '*/*' };
-    const plainHttp = { accept: '*/*', referer: 'http://192.0.2.1/' };
+    // `secureHeaders()` keeps the browser from sending `Referer` too.
+    const plainHttp = { accept: '*/*' };
     for (const headers of [fetched, plainHttp]) {
       const notes = { url: '/src/notes.md', method: 'GET', headers };
       expect(await findDevReceiver(root, app, server, notes)).toBe('app');

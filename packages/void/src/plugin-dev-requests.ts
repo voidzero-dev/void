@@ -80,8 +80,9 @@ async function loadsViteFile(
   file: string,
   server: DevRequestServer,
 ): Promise<boolean> {
-  const asked = new Headers();
-  for (const name of ['accept', 'referer', 'sec-fetch-dest', VoidHeader.Pages.name.toLowerCase()]) {
+  // On plain HTTP there may be no `Referer` either: `secureHeaders()` turns it off.
+  const asked = new Headers({ 'sec-fetch-dest': 'empty' });
+  for (const name of ['accept', 'sec-fetch-dest', VoidHeader.Pages.name.toLowerCase()]) {
     const value = headers[name];
     if (typeof value === 'string') {
       asked.set(name, value);
