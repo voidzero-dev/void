@@ -2,16 +2,14 @@ import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { parse as parseJson } from 'jsonc-parser';
 import { basename, dirname, join, toSlash } from 'pathslash';
-import type { Context, ESTree, Rule } from 'vite-plus/lint/plugins';
+import type { Context, ESTree, Reference, Rule } from 'vite-plus/lint/plugins';
 import { CLIENT_STUBS } from '../../client-stubs.ts';
 import { asAstProgram, isIdentifier } from '../../shared/ast.ts';
 import type { AstNode } from '../../shared/ast.ts';
 import { staticLiteral, unwrapStaticExpression } from '../../shared/static-exports.ts';
-import { findPackageRoot, readOtherParts } from './app-files.ts';
+import { findPackageRoot } from './app-files.ts';
 import { TEST_FILE } from './test-file.ts';
-
-/** What the scope manager adds to a reference in TypeScript code. */
-type TypeReference = { identifier: ESTree.Node; isTypeReference?: boolean };
+import { isTypeOnly } from './type-reference.ts';
 
 /** What code can check to use the import only on the server. The build removes it for the browser. */
 const RUNTIME_CHECK =
@@ -92,32 +90,27 @@ function checksRuntime(text: string): boolean {
   return RUNTIME_CHECK.test(text) || RUNTIME_NAME.test(text.replaceAll(QUOTED_TEXT, ''));
 }
 
-/** Whether the code uses an import as a value. The build removes one that it uses only as types. */
-function usesValue(context: Context, node: ESTree.ImportDeclaration): boolean {
-  const { sourceCode, filename } = context;
-  const otherParts = readOtherParts(filename, sourceCode.text);
-  const hasOtherScript = otherParts.split('<script').length > 2;
-  return sourceCode.getDeclaredVariables(node).some(({ name, defs, references }) => {
-    const specifier = defs[0]?.node;
-    if (
-      specifier?.type === 'ImportSpecifier' &&
-      specifier.imported.type === 'Identifier' &&
-      BROWSER_ERRORS.has(specifier.imported.name)
-    ) {
-      return false;
-    }
-    if (references.length === 0) {
-      // The template of a component can use it. Another script block can use it as a type.
-      return !hasOtherScript && new RegExp(String.raw`\b${name}\b`).test(otherParts);
-    }
-    return (references as Array<TypeReference>).some(({ identifier, isTypeReference }) => {
-      let parent = identifier.parent;
-      while (parent?.type === 'TSQualifiedName') {
-        ({ parent } = parent);
-      }
-      return !isTypeReference && parent?.type !== 'TSTypeQuery';
-    });
-  });
+/** The name that `reference` uses from an import, or nothing if it uses a whole namespace. */
+function usedName(
+  specifier: ESTree.Node | undefined,
+  { identifier }: Reference,
+): string | undefined {
+  if (specifier?.type === 'ImportSpecifier') {
+    const { imported } = specifier;
+    return imported.type === 'Identifier' ? imported.name : imported.value;
+  }
+  const { parent } = identifier;
+  return parent?.type === 'MemberExpression' && !parent.computed ? parent.property.name : undefined;
+}
+
+/** Whether the script uses an import as a value. The build removes one that it uses only as types. */
+function usesValue({ sourceCode }: Context, node: ESTree.ImportDeclaration): boolean {
+  return sourceCode.getDeclaredVariables(node).some(({ defs, references }) =>
+    references.some((reference) => {
+      const name = usedName(defs[0]?.node, reference);
+      return name !== undefined && !BROWSER_ERRORS.has(name) && !isTypeOnly(reference);
+    }),
+  );
 }
 
 /** Reports a page that imports an entry that the client build replaces with a placeholder. */
