@@ -7,8 +7,6 @@ import { findEnvFile } from '../codegen/env-types.ts';
 import { isNodeTarget } from '../config.ts';
 import type { DatabaseDialect, VoidConfig } from '../config.ts';
 import type { JobDefinition } from '../crons/scan.ts';
-import { assertJournalCoherence, validateMigrations } from '../migrations/validate.ts';
-import type { MigrationFile } from '../migrations/validate.ts';
 import type { QueueDefinition } from '../queues/scan.ts';
 import { resolveSandboxConfig, sandboxImagesWithoutPlatformImage } from '../sandbox/config.ts';
 import type { ResolvedSandboxConfig } from '../sandbox/config.ts';
@@ -424,23 +422,6 @@ export function getGitCommit(root: string): string | null {
   } catch {
     return null;
   }
-}
-
-/**
- * Check journal coherence and validate the checked-in migrations of a managed
- * deploy. Logs and exits on failure; returns `undefined` when there are none.
- */
-export function validateDeployMigrations(
-  migrationsDir: string,
-  rawMigrations: Array<{ name: string; sql: string }>,
-  dialect: DatabaseDialect,
-  sourceRelative?: (path: string) => string,
-): Array<MigrationFile> | undefined {
-  assertJournalCoherence(migrationsDir, rawMigrations, sourceRelative);
-  if (rawMigrations.length === 0) {
-    return undefined;
-  }
-  return validateMigrations(rawMigrations, dialect);
 }
 
 /**

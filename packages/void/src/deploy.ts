@@ -6,19 +6,18 @@ import { analyzeApplication } from './application-routing.ts';
 import { hasApiRoutes, hasDocumentRoutes } from './asset-routing.ts';
 import { resolveBuildOutputDirs } from './cli/build-output-dir.ts';
 import { prepareCfBuildOutput as prepareInternalCfBuildOutput } from './cli/cf-build-output.ts';
-import { assertDeploySchemaDriftFree } from './cli/deploy-drift.ts';
 import {
   resolveDeployedAssetConfig,
   resolveDeployWorkerMain,
   resolveDeployWranglerCompat,
   assertWorkerMainUploaded,
-  validateDeployMigrations,
   toManifestSchedulesAndQueues,
   resolveStaticDeployPreset,
   resolveManagedSandboxConfig,
 } from './cli/deploy-helpers.ts';
 import { mergeAndLintRoutingRules } from './cli/deploy-managed-events.ts';
 import { assembleVoidManifest } from './cli/deploy-managed-static.ts';
+import { validateDeployMigrations } from './cli/deploy-migrations.ts';
 import {
   findRefusedManagedCloudflareKeys,
   checkManagedCloudflareBindings,
@@ -203,13 +202,7 @@ export async function prepareDeployArtifact(
   const liveConfig = bindings.needsLive
     ? resolveAppLiveBindingConfig(root, analysis, sandboxConfig?.className)
     : undefined;
-  assertDeploySchemaDriftFree(root, dialect);
-  const migrations = validateDeployMigrations(
-    paths.migrationsDir,
-    analysis.migrations,
-    dialect,
-    paths.sourceRelative,
-  );
+  const migrations = validateDeployMigrations(root, dialect, analysis.migrations);
   const { schedules, queues } = toManifestSchedulesAndQueues(analysis.jobs, analysis.queues);
   const pages = existsSync(paths.pagesDir);
   const ssr = Boolean(validateSsrEntry(root, paths)) || pages;
