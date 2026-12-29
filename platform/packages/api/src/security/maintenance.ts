@@ -3,10 +3,10 @@
  * logged and the others still run. Earlier scans are cleaned up while `securityAudits` is off too.
  *
  *   always                                  `securityAudits` on, policy not Off
- *   ─ reaper, stranded reserves             ─ re-poke stale pending_input, 24 h backlog skip
+ *   ─ reaper, stranded reserves             ─ re-poke stale pending_input
  *   ─ runtime copies (M30), gateway cost    ─ exposure catch-up, scheduled sweeps, fallback
  *   ─ notification poke (audits on)         ─ streak emails, weekly digest, daily probe
- *   ─ raw output sweep (30 d), local checks (M32), scan + request retention
+ *   ─ 24 h backlog skip, raw output sweep (30 d), local checks (M32), scan + request retention
  */
 import { SECURITY_ENTITLEMENT_MAX_AGE_MS } from '@void/platform/security-policy';
 import type { SecurityPolicy } from '@void/platform/security-policy';
@@ -169,15 +169,16 @@ export async function runSecurityMaintenance(
       }
     });
   await notificationPoke();
+  // Before the local checks below, which delete the source of a check that has ended. With audits
+  // off no scan starts, so this is what ends the ones that wait.
+  const backlogged = await step('backlog', 0, () => skipBackloggedSecurityScans(db, now));
   let repoked = 0;
-  let backlogged = 0;
   let sweepsQueued = 0;
   let fallbacksQueued = 0;
   let alertsQueued = 0;
   let probed = false;
   if (auditsOn && policy.mode !== 'disabled') {
     repoked = await step('re-poke', 0, () => queueStalePendingSecurityScans(db, now));
-    backlogged = await step('backlog', 0, () => skipBackloggedSecurityScans(db, now));
     if (policy.mode === 'public') {
       await step('exposure catch-up', 0, () => queueExposureCatchUpScans(env, db));
     }

@@ -147,7 +147,9 @@ export async function runFeatureCommand(client: OperatorClient, args: OperatorAr
     console.log(JSON.stringify(response));
     return;
   }
-  if (isAsked && !args.json) {
+  const asks = isAsked && !args.plan && !args.yes;
+  // On stderr, so with --json stdout still only has the result.
+  if (isAsked && (asks || !args.json)) {
     printPreview(preview, on);
   }
   if (args.plan) {
@@ -159,7 +161,7 @@ export async function runFeatureCommand(client: OperatorClient, args: OperatorAr
     }
     return;
   }
-  if (isAsked && !args.yes) {
+  if (asks) {
     const confirmed = await confirm({
       message: isRepair
         ? `${titleIs} on without this setup. Repair ${preview.plural ? 'them' : 'it'}?`
