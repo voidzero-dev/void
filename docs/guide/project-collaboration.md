@@ -16,11 +16,10 @@ A project hosted on a Void platform can have one owner and additional readers, c
 | Project administrator | Collaborator access plus domains, email destinations, GitHub configuration, invitations, roles, member removal, and deleting unused Durable Object classes. |
 | Owner                 | Project administrator access plus project deletion.                                                                                                         |
 
-Only the owner can create, list, renew, or revoke the project's CI deploy
-credentials. Those credentials run unattended deployments as the billing owner
-and remain independent of a member's login session, so collaborators and
-project administrators deploy with their own account instead of minting a
-durable owner credential.
+Only the owner can create, list, renew, or revoke [project tokens](/reference/cli/project#void-project-token-create-list-renew-revoke).
+A CI job uses one to deploy the project or to set its secrets. It acts as the
+owner and doesn't depend on a member's login session. Collaborators and project
+administrators deploy and set secrets with their own account.
 
 The owner’s plan, limits, and suspension status apply to everyone working on the project. Project administrators manage only that project.
 

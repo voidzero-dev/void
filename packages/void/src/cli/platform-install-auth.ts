@@ -221,7 +221,11 @@ export async function collectInstallationAuthentication(
   if (!selection.authentication.configurable) {
     return undefined;
   }
-  activatePlatformAccessCredentials(checkpoint.accessCredentialsJson, [plan.apiUrl, plan.proxyUrl]);
+  activatePlatformAccessCredentials(
+    checkpoint.accessCredentialsJson,
+    [plan.apiUrl, plan.proxyUrl],
+    selection.authentication.accessProtection === true,
+  );
   if (checkpoint.authenticationSetupJson && !selection.file) {
     parsePlatformAuthenticationSetup(JSON.parse(checkpoint.authenticationSetupJson));
     return {

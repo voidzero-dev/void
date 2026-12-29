@@ -1,14 +1,16 @@
 import { spawnSync } from 'node:child_process';
 import {
-  cpSync,
   existsSync,
   mkdtempSync,
   mkdirSync,
   readFileSync,
   readdirSync,
   rmSync,
+  statSync,
+  writeFileSync,
 } from 'node:fs';
-import { join, relative } from 'pathslash';
+import { dirname, join, relative } from 'pathslash';
+import { findDeployedAuthSchemas } from '../codegen/prepare.ts';
 import type { DatabaseDialect } from '../config.ts';
 import { PLACEHOLDER_DB_URL, writeDrizzleConfig } from '../drizzle/config.ts';
 import { discoverSchema } from '../drizzle/discover.ts';
@@ -19,7 +21,7 @@ import {
   readSqliteTriggers,
 } from '../drizzle/sqlite-triggers.ts';
 import type { SqliteTriggerDefinition } from '../drizzle/sqlite-triggers.ts';
-import { collectMigrations } from '../migrations/collect.ts';
+import { collectMigrations, mergedMigrationsHint } from '../migrations/collect.ts';
 import { openMigrationValidationDatabase } from '../migrations/sqlite-validation.ts';
 import { listDrizzleArtifacts } from '../migrations/validate.ts';
 import { readProjectPaths } from '../project-paths.ts';
@@ -27,18 +29,16 @@ import { buildEnv } from '../shared/untrusted-env.ts';
 import { getErrorMessage } from './output.ts';
 import { drizzleKitBin } from './yarn-pnp.ts';
 
-const deployDriftCheckDir = join('.void', 'deploy-drift-check');
+/** How drizzle-kit fails when it has a question and nobody can answer. */
+const DRIZZLE_NEEDS_TTY = 'Interactive prompts require a TTY';
 
-export function assertDeploySchemaDriftFree(root: string, dialect: DatabaseDialect): void {
-  if (hasDeploySchemaDrift(root, dialect)) {
-    throw new Error(getDeploySchemaDriftMessage(root));
-  }
-}
+/** A check takes seconds, so an older folder is left from one that was killed. */
+const STALE_CHECK_MS = 60 * 60 * 1000;
 
 export function hasDeploySchemaDrift(root: string, dialect: DatabaseDialect): boolean {
-  const authSchemaPath = join(root, '.void', 'better-auth-schema.ts');
+  const additionalSchemas = findDeployedAuthSchemas(root);
   const paths = readProjectPaths(root);
-  if (!discoverSchema(root, paths) && !existsSync(authSchemaPath)) {
+  if (!discoverSchema(root, paths) && !additionalSchemas) {
     return false;
   }
 
@@ -48,12 +48,15 @@ export function hasDeploySchemaDrift(root: string, dialect: DatabaseDialect): bo
     // drizzle-kit runs in the app, like `void db generate`, and writes only to its `out` folder.
     // That is a copy, so the app's migrations stay untouched.
     const migrationsDir = join(driftRoot, 'migrations');
-    if (existsSync(paths.migrationsDir)) {
-      cpSync(paths.migrationsDir, migrationsDir, { recursive: true });
+    // Written from the contents, because a copied link would still lead to the app's files.
+    const before = snapshotDir(paths.migrationsDir);
+    for (const [name, content] of Object.entries(before)) {
+      const file = join(migrationsDir, name);
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, content);
     }
-    const before = snapshotDir(migrationsDir);
     const driftConfigPath = writeDrizzleConfig(root, PLACEHOLDER_DB_URL[dialect], dialect, {
-      additionalSchemas: existsSync(authSchemaPath) ? [authSchemaPath] : undefined,
+      additionalSchemas,
       migrationsDir,
       outDir: driftRoot,
     });
@@ -69,12 +72,15 @@ export function hasDeploySchemaDrift(root: string, dialect: DatabaseDialect): bo
     // The app's migrations match the copy's when the snapshots are equal.
     return !snapshotsEqual || (dialect === 'sqlite' && hasSqliteTriggerDrift(root));
   } catch (error) {
-    throw new Error(formatDeploySchemaDriftCheckError(error), { cause: error });
+    // drizzle-kit asks whether a column or table was renamed only when the schema changed.
+    if (getErrorMessage(error).includes(DRIZZLE_NEEDS_TTY)) {
+      return true;
+    }
+    throw new Error(formatDeploySchemaDriftCheckError(root, error), { cause: error });
   } finally {
     if (driftRoot !== undefined) {
       rmSync(driftRoot, { recursive: true, force: true });
     }
-    cleanupDeployDriftCheckRoot(root);
   }
 }
 
@@ -142,41 +148,39 @@ export function getDeploySchemaDriftMessage(root: string): string {
     return [
       `Missing Drizzle metadata in ${dir}.`,
       'See https://void.cloud/guide/database#hand-written-migrations',
+      mergedMigrationsHint(relative(root, migrationsDir)),
     ].join('\n');
   }
 
   return [
     `Schema drift detected between your Drizzle schema and ${relative(root, migrationsDir)}/.`,
-    'Run `void db generate`, review the generated migration, commit it yourself, then rerun `void deploy`.',
+    'Run `void db generate`, review the generated migration, commit it yourself, then deploy.',
+    mergedMigrationsHint(relative(root, migrationsDir)),
   ].join('\n');
 }
 
-function formatDeploySchemaDriftCheckError(error: unknown): string {
+function formatDeploySchemaDriftCheckError(root: string, error: unknown): string {
   const detail = getErrorMessage(error);
   return [
-    'Failed to check Drizzle schema drift during deploy.',
-    'Run `void db generate` locally, fix any reported issues, review the generated migration, commit it yourself, then rerun `void deploy`.',
+    'Failed to check Drizzle schema drift.',
+    'Run `void db generate` locally, fix any reported issues, review the generated migration, commit it yourself, then deploy.',
+    mergedMigrationsHint(relative(root, readProjectPaths(root).migrationsDir)),
     ...(detail ? [detail] : []),
   ].join('\n\n');
 }
 
+/** Each check gets its own folder: `void db status` can run while a deploy does. */
 function mkDeployDriftCheckRoot(root: string): string {
-  const driftCheckDir = join(root, deployDriftCheckDir);
-  rmSync(driftCheckDir, { recursive: true, force: true });
-  mkdirSync(driftCheckDir, { recursive: true });
-  return mkdtempSync(join(driftCheckDir, 'check-'));
-}
-
-function cleanupDeployDriftCheckRoot(root: string): void {
-  const driftCheckDir = join(root, deployDriftCheckDir);
-  try {
-    if (existsSync(driftCheckDir) && readdirSync(driftCheckDir).length === 0) {
-      rmSync(driftCheckDir, { recursive: true, force: true });
+  const outDir = join(root, '.void');
+  mkdirSync(outDir, { recursive: true });
+  for (const name of readdirSync(outDir)) {
+    const folder = join(outDir, name);
+    const stats = name.startsWith('drift-check-') && statSync(folder, { throwIfNoEntry: false });
+    if (stats && Date.now() - stats.mtimeMs > STALE_CHECK_MS) {
+      rmSync(folder, { recursive: true, force: true });
     }
-  } catch {
-    // Best-effort cleanup only. The deploy drift check must not mask
-    // the original Drizzle Kit error with a cleanup failure.
   }
+  return mkdtempSync(join(outDir, 'drift-check-'));
 }
 
 function snapshotDir(root: string) {
@@ -194,9 +198,9 @@ function collectSnapshotFiles(
   root: string,
   snapshot: Record<string, string>,
 ): void {
-  for (const entry of readdirSync(current, { withFileTypes: true })) {
-    const fullPath = join(current, entry.name);
-    if (entry.isDirectory()) {
+  for (const name of readdirSync(current)) {
+    const fullPath = join(current, name);
+    if (statSync(fullPath).isDirectory()) {
       collectSnapshotFiles(fullPath, root, snapshot);
       continue;
     }

@@ -49,6 +49,11 @@ export type DrizzleJournal = {
   entries: Array<DrizzleJournalEntry>;
 };
 
+/** Ends each error that a merge or a partial commit can cause. The guide has the steps. */
+export function mergedMigrationsHint(directory: string): string {
+  return `If you merged or rebased a branch, or didn't commit everything in ${directory}/, follow https://void.cloud/guide/database#merged-migrations first.`;
+}
+
 /**
  * Read `db/migrations/meta/_journal.json` if it exists. Drizzle maintains
  * this file whenever `drizzle-kit generate` runs; every `.sql` migration
@@ -68,7 +73,10 @@ export function readJournal(
     return JSON.parse(readFileSync(journalPath, 'utf8')) as DrizzleJournal;
   } catch (err) {
     throw new Error(
-      `db: Failed to parse ${sourceRelative('db/migrations/meta/_journal.json')}: '${(err as Error).message}'.`,
+      [
+        `db: Failed to parse ${sourceRelative('db/migrations/meta/_journal.json')}: '${(err as Error).message}'. Restore the file from version control.`,
+        mergedMigrationsHint(sourceRelative('db/migrations')),
+      ].join('\n\n'),
       { cause: err },
     );
   }

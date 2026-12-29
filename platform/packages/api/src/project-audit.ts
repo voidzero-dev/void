@@ -53,6 +53,8 @@ export type ProjectAuditActor = Readonly<{
 export type ProjectAuditDetails = Readonly<{
   /** The secret's name, for `secret_set` and `secret_deleted`. */
   secret?: string;
+  /** For `secret_set`: the project token that set it. The actor is the user who created the token. */
+  projectToken?: Readonly<{ id: string; name: string | null }>;
   previousRole?: ProjectMemberRole;
   newRole?: ProjectMemberRole;
   /** For `owner_changed`: the owner before the transfer; the new owner is the subject. */

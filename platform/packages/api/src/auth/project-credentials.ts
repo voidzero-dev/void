@@ -1,4 +1,4 @@
-import { and, eq, lt, ne } from 'drizzle-orm';
+import { and, eq, inArray, lt, not } from 'drizzle-orm';
 import { ACTIVE_BUILD_STATUSES } from '../build-status.ts';
 import type { Db, DbOrTx } from '../db/client.ts';
 import type { ApiEnv } from '../env.ts';
@@ -18,12 +18,19 @@ export type { ProjectCredentialKind, ProjectCredentialScope } from '../schema.ts
 /** Prefix of every project credential bearer. */
 export const CREDENTIAL_BEARER_PREFIX = 'void_p_';
 
-/** CI credentials last at most this long. */
+/** Project tokens last at most this long. */
 export const PROJECT_CREDENTIAL_MAX_DAYS = 90;
+
+/** The project tokens an owner creates: `ci` deploys the project, `secrets` sets its secrets. */
+export const PROJECT_TOKEN_KINDS = [
+  'ci',
+  'secrets',
+] as const satisfies ReadonlyArray<ProjectCredentialKind>;
+export type ProjectTokenKind = (typeof PROJECT_TOKEN_KINDS)[number];
 
 /** What a credential's lifetime is bound to, besides its own expiry. */
 export type ProjectCredentialBinding =
-  | Readonly<{ kind: 'ci'; name: string }>
+  | Readonly<{ kind: ProjectTokenKind; name: string }>
   | Readonly<{ kind: 'build'; buildId: string }>
   | Readonly<{ kind: 'prerender'; parentCredentialId: string }>
   | Readonly<{ kind: 'prerender'; sessionId: string }>
@@ -32,6 +39,7 @@ export type ProjectCredentialBinding =
 const KIND_SCOPES: Readonly<Record<ProjectCredentialKind, ReadonlyArray<ProjectCredentialScope>>> =
   {
     ci: ['deploy'],
+    secrets: ['secrets'],
     build: ['deploy'],
     prerender: ['bindings'],
     approval: ['publish'],
@@ -58,7 +66,7 @@ export async function issueProjectCredential(
       kind: binding.kind,
       scopes: [...KIND_SCOPES[binding.kind]],
       issued_by: input.issuedBy,
-      name: binding.kind === 'ci' ? binding.name : null,
+      name: 'name' in binding ? binding.name : null,
       token_hash: hash,
       build_id: binding.kind === 'build' ? binding.buildId : null,
       parent_credential_id:
@@ -75,14 +83,14 @@ export async function issueProjectCredential(
 
 /**
  * Delete expired credentials that only machines saw. Every build and deploy mints one, so they would
- * otherwise grow without bound. CI credentials stay, so the token list still shows expired tokens.
+ * otherwise grow without bound. Project tokens stay, so the token list still shows expired ones.
  */
 export async function purgeExpiredProjectCredentials(db: Db): Promise<void> {
   await db
     .delete(projectCredentials)
     .where(
       and(
-        ne(projectCredentials.kind, 'ci'),
+        not(inArray(projectCredentials.kind, PROJECT_TOKEN_KINDS)),
         lt(projectCredentials.expires_at, new Date().toISOString()),
       ),
     );
@@ -96,7 +104,7 @@ export type ProjectCredentialEnd =
   | 'parent-inactive';
 
 /**
- * Whether the credential and everything it is bound to are still live: a CI credential while its
+ * Whether the credential and everything it is bound to are still live: a project token while its
  * issuer owns the project, a build credential while its build runs, an approval credential while
  * its approval and grant stand, and a prerender credential while its issuer can deploy and the
  * session or credential that minted it lives.
@@ -110,7 +118,8 @@ export async function projectCredentialEnd(
     return 'credential-ended';
   }
   switch (credential.kind) {
-    case 'ci': {
+    case 'ci':
+    case 'secrets': {
       const [owned] = await db
         .select({ id: projects.id })
         .from(projects)

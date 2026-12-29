@@ -301,7 +301,7 @@ Each error code lands in one state:
 | Code                                                                                                                   | State      | Retries                 |
 | ---------------------------------------------------------------------------------------------------------------------- | ---------- | ----------------------- |
 | `TOPIC_FULL`                                                                                                           | `retrying` | Yes                     |
-| `INTERNAL_ERROR`                                                                                                       | `retrying` | Yes                     |
+| `INTERNAL_ERROR`, for example when [`onSubscribe` fails](#retry-when-onsubscribe-fails)                                | `retrying` | Yes                     |
 | A failed request: a network error, a 5xx, or `CONNECTION_NOT_FOUND` (a 404, the server lost the connection)            | `retrying` | Yes, with the reconnect |
 | `CONNECTION_CLOSED` (the stream dropped)                                                                               | `retrying` | Yes, with the reconnect |
 | `FORBIDDEN` (from `onSubscribe`)                                                                                       | `refused`  | No                      |
@@ -359,7 +359,7 @@ With Void auth, the signed-in user owns the connection. Only that user can chang
 
 If `identifyConnection` returns `null` or `undefined`, Void falls back to `user:${user.id}` for a signed-in user with a string ID. A request without an owner gets `403` unless you enable `allowAnonymousControl`.
 
-Ownership alone allows a connection to subscribe to any topic. For private posts, check read permission in `onSubscribe` each time a reader subscribes. In this example, `canReadPost` is your app’s permission check. A reader can also subscribe to their own inbox. Return a `Response` to refuse everything else.
+Ownership alone allows a connection to subscribe to any topic. For private posts, check read permission in `onSubscribe` each time a reader subscribes. In this example, `canReadPost` is your app’s permission check. A reader can also subscribe to their own inbox. Return a `Response` to refuse everything else. After a `403`, the client doesn't retry the topic. If `onSubscribe` can't check the permission, [let the client retry](#retry-when-onsubscribe-fails).
 
 ```ts
 export const live = defineLiveStream({
@@ -373,6 +373,60 @@ export const live = defineLiveStream({
   },
 });
 ```
+
+### Retry When `onSubscribe` Fails
+
+`onSubscribe` can depend on a service that is temporarily down. If it returns a `5xx` or throws an error, the browser client retries that topic. In this example, the permission service returns `403` when the reader isn't allowed to read the topic:
+
+```ts
+// src/live.ts
+import { defineLiveStream } from 'void/live';
+
+export const live = defineLiveStream({
+  id: 'app',
+  async onSubscribe(ctx) {
+    const query = new URLSearchParams({ topic: ctx.topic, reader: ctx.owner ?? '' });
+    const response = await fetch(`https://permissions.example.com/check?${query}`, {
+      signal: AbortSignal.timeout(2000),
+    });
+    if (response.ok) return;
+    // 403: the reader isn't allowed. Report anything else as a 503, so the client retries.
+    return new Response(null, { status: response.status === 403 ? 403 : 503 });
+  },
+});
+```
+
+`fetch` throws an error after the 2 second timeout, so the client retries then too.
+
+Only that topic is `retrying`, with the code `INTERNAL_ERROR`. The other topics on the connection stay `live`.
+
+`onSubscribe` runs again for each topic when a stream reconnects, so a topic that was `live` can become `retrying`. When it's `live` again, `missed` says whether to [refetch](#subscription-status).
+
+The client receives the status of a `5xx` response, but not its body. For a thrown error it receives a fixed message. The dev server sends the error's message instead. Void logs the first failure of each request and the number of failures.
+
+| `onSubscribe`                                    | Code             | State      |
+| ------------------------------------------------ | ---------------- | ---------- |
+| Returns nothing                                  | None             | `live`     |
+| Responds with `401` or `403`                     | `FORBIDDEN`      | `refused`  |
+| Responds with a `5xx`, or throws any other error | `INTERNAL_ERROR` | `retrying` |
+| Responds with another status                     | `BAD_REQUEST`    | `refused`  |
+| Returns any other value                          | `INTERNAL_ERROR` | `retrying` |
+
+`onSubscribe` responds with a status when it returns a `Response`, throws a `Response`, or throws Hono's `HTTPException`. An `HTTPException` must be thrown. Any other return value, such as a returned `HTTPException`, `null` or `false`, is an error. The client retries the topic, and Void logs the error.
+
+`ctx.user` is the signed-in user, or `null`. To allow only signed-in users, return a `401`:
+
+```ts
+if (!ctx.user) return new Response(null, { status: 401 });
+```
+
+Each visible tab retries all its `retrying` topics together, after a random delay. The maximum delay doubles with each attempt, up to 30 seconds. If new topics are waiting too, requests with retries and requests without them alternate.
+
+#### Many Topics On One Page
+
+The client subscribes to up to 100 topics in one request by default. Void calls `onSubscribe` for all of them at the same time, and responds when the last call finishes. Set a timeout in `onSubscribe`, because one slow call delays the other topics of its request.
+
+If `onSubscribe` calls a service, one tab can start 100 calls at the same time. A Worker waits for [at most six responses at a time](https://developers.cloudflare.com/workers/platform/limits/#simultaneous-open-connections), and the other calls queue. If the service is slow, calls can time out in the queue. For pages with many topics, load the reader's permissions once per request with a [request cache](./request-state.md#a-request-cache), and use them for every topic.
 
 ### Revoke Access
 

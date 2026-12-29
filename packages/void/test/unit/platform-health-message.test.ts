@@ -35,7 +35,7 @@ To make this test platform publicly reachable:
 3. Add a policy: Action → Bypass; Include → Everyone.
 4. Save the policy and application, then resume:
 
-   void-dev platform install --resume --name example-123
+   \`void-dev platform install --resume --name example-123\`
 
 This removes Cloudflare Access protection for these Workers.
 Void’s own authentication stays enabled. Keep account-wide Default-Deny on.

@@ -78,7 +78,7 @@ These failures pass on their own. Wait, then send the same request again.
 | `project_owner_suspended`         | 403    | The project's owner is suspended                                                                                                                                               |
 | `platform_administrator_required` | 403    | Only a platform administrator can do this                                                                                                                                      |
 | `capability_unavailable`          | 501    | The platform doesn't enable this feature. `capability` names it, such as `customDomains` or `flagship`, and the message includes the command that turns it on, if there is one |
-| `cli_outdated`                    | 426    | The CLI is older than the platform supports. `minVersion` is the oldest it accepts                                                                                             |
+| `cli_outdated`                    | 426    | The CLI is older than the platform supports. `minVersion`, if present, is the oldest it accepts                                                                                |
 
 ## Projects
 
