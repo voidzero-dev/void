@@ -78,7 +78,7 @@ It never removes zones, adopted resources, external PostgreSQL, other Email Rout
 
 Before making changes, `--purge-resources` checks that no projects remain and that it can read the resources it plans to delete. Delete any projects with `void project delete <name>` first.
 
-Deleting a project can leave work for the running platform, such as emptying its [storage bucket](/guide/storage#deleting-a-project), [Artifacts](/guide/artifacts) namespace or [AI Search](/guide/ai-search) namespace, or retrying a deletion Cloudflare refused. Only the platform can finish it, so `--purge-resources` also waits until none is pending. It lists the kinds of work left, how many of each, and the last error. Most finishes within minutes. Emptying a large bucket or Artifacts namespace can take an hour or more. A bucket with an unfinished multipart upload, listed as `cf-resource`, waits about a week until Cloudflare discards the upload. A disabled platform doesn't do this work, so run `void platform enable <installation-id>` first. Rerun the same command once it is done. To uninstall without waiting, delete those Cloudflare resources yourself, remove their rows from the `project_cleanup_jobs` table, then rerun.
+Deleting a project can leave work for the running platform, such as emptying its [storage bucket](/guide/storage#deleting-a-project), [Artifacts](/guide/artifacts) namespace or [AI Search](/guide/ai-search) namespace, or retrying a deletion Cloudflare refused. Only the platform can finish it, so `--purge-resources` also waits until none is pending. It lists the kinds of work left, how many of each, and the last error. Most finishes within minutes. Emptying a large bucket or Artifacts namespace can take an hour or more. A bucket with an unfinished multipart upload, listed as `cf-resource`, waits about a week until Cloudflare discards the upload. A disabled platform doesn't do this work, so run `void platform enable <installation-id>` first. Rerun the same command once it is done. To uninstall without waiting, [delete what is left yourself](#unfinished-cleanup).
 
 Set `CLOUDFLARE_API_TOKEN` to a token with the Edit permissions listed by `--plan`. Browser login cannot delete DNS records or Access resources. Access resources in a separate identity account need permissions in that account; email-enabled platforms also need **Zone → Email Routing Rules → Edit** for the sender domain's zone.
 
@@ -89,6 +89,30 @@ If a route, custom domain, DNS record, or Access resource no longer matches what
 If Cloudflare refuses a deletion, for example because a Worker you created yourself still sends logs to the platform tail Worker, uninstall stops and names the resource. Fix it, then rerun the same command to continue.
 
 If a plain or `--purge-data` uninstall stopped before it finished, rerun it with `--purge-resources` to also delete what it kept. Once an uninstall finishes, use the manual steps below instead.
+
+### Delete what is left yourself {#unfinished-cleanup}
+
+If the platform can't finish this work, for example because it doesn't start after a failed upgrade, you can do it. Delete every project first.
+
+1. Connect to the platform's PostgreSQL database and list the work. `payload` has the name or ID of each resource. `--purge-resources` does the `custom-domain-route` work itself.
+
+   ```sql
+   SELECT kind, payload, last_error
+   FROM project_cleanup_jobs
+   WHERE kind <> 'custom-domain-route';
+   ```
+
+2. Delete these resources in Cloudflare. Skip the ones that are already gone. `project-domain` is a domain that a project had to itself. Open the zone of its `hostname` and delete:
+   - The Workers routes `<hostname>/*` and `*.<hostname>/*`, if they go to this platform's router.
+   - The DNS records for `<hostname>` and `*.<hostname>` with the comment `Void project domain, installation <installation-id>`.
+3. Delete the rows of the kinds that you finished:
+
+   ```sql
+   DELETE FROM project_cleanup_jobs
+   WHERE kind = 'project-domain';
+   ```
+
+Then run the uninstall again.
 
 ### Remove retained resources
 

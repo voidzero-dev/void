@@ -728,12 +728,13 @@ export async function assertPlatformProjectsGone(
             `  ${cleanup.kind}: ${cleanup.jobs === 1 ? '1 job' : `${cleanup.jobs} jobs`}${cleanup.lastError ? ` (last error: ${cleanup.lastError})` : ''}`,
         ),
         'The running platform finishes these on its own, usually within minutes; emptying a large storage bucket or Artifacts namespace can take an hour or more, and a bucket with an unfinished multipart upload waits about a week for Cloudflare to discard it. --purge-resources deletes the platform, which would leave those resources behind.',
+        'A disabled platform does none of this. Turn it on with `void platform enable`.',
         ...(pending.some(({ kind }) => kind === PROJECT_DOMAIN_JOB)
           ? [
               'A project-domain job usually runs within 75 minutes after a domain is removed. After a rollback, the older version never runs this job. Upgrade the platform to run it.',
             ]
           : []),
-        'Retry once they finish. To uninstall without waiting, delete those Cloudflare resources yourself, remove their rows from the "project_cleanup_jobs" table, then retry.',
+        'Retry once they finish. To uninstall without waiting, or if the platform no longer works, delete what is left yourself: https://void.cloud/guide/platform/installation/uninstall#unfinished-cleanup',
       ].join('\n'),
     );
   }
