@@ -63,6 +63,9 @@ const FILE_KINDS = new Set(
   'script style image font audio video track worker sharedworker audioworklet'.split(' '),
 );
 
+/** Where a browser says what it loads on plain HTTP too. A request that doesn't is from another program. */
+const LOCAL_HOST = /^(?:(?:.+\.)?localhost|127\.0\.0\.1|\[::1\])$/;
+
 /** What this file needs from the dev server. */
 type DevRequestServer = Pick<ViteDevServer, 'config' | 'environments'>;
 
@@ -78,11 +81,15 @@ async function loadsViteFile(
   { method = 'GET', headers }: Pick<IncomingMessage, 'method' | 'headers'>,
   target: URL,
   file: string,
+  publicDir: string | null,
   server: DevRequestServer,
 ): Promise<boolean> {
-  // On plain HTTP there may be no `Referer` either: `secureHeaders()` turns it off.
-  const asked = new Headers({ 'sec-fetch-dest': 'empty' });
-  for (const name of ['accept', 'sec-fetch-dest', VoidHeader.Pages.name.toLowerCase()]) {
+  const asked = new Headers();
+  if (!LOCAL_HOST.test(target.hostname)) {
+    // There may be no `Referer` either: `secureHeaders()` turns it off.
+    asked.set('sec-fetch-dest', 'empty');
+  }
+  for (const name of ['accept', 'referer', 'sec-fetch-dest', VoidHeader.Pages.name.toLowerCase()]) {
     const value = headers[name];
     if (typeof value === 'string') {
       asked.set(name, value);
@@ -95,6 +102,10 @@ async function loadsViteFile(
   if (existsSync(file)) {
     const { moduleGraph } = server.environments.client;
     return statSync(file).isFile() && (isNamed || moduleGraph.getModulesByFile(file) !== undefined);
+  }
+  if (publicDir !== null && existsSync(join(publicDir, decodeFilePath(target.pathname)))) {
+    // `.assetsignore` leaves it out, or it would be one of the app's public files.
+    return false;
   }
   // A plugin can make a file up. Vite also finds `/releases/1.2.json` for `/releases/1.2`.
   const id = await findViteModule(server, target.pathname + target.search);
@@ -144,7 +155,7 @@ export async function findDevReceiver(
   if (isSource && !app.isRouted(pathname)) {
     return app.hasHeaderRule(pathname) || app.isNamedByMiddleware(pathname) ? 'module' : 'vite';
   }
-  return (await loadsViteFile(request, target, file, server)) ? 'module' : 'app';
+  return (await loadsViteFile(request, target, file, app.publicDir, server)) ? 'module' : 'app';
 }
 
 /** A path that always goes to the Worker: no dev middleware answers it and no rule excludes it. */
