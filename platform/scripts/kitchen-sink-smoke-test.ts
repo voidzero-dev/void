@@ -343,7 +343,7 @@ void describe(`kitchen-sink smoke (${BASE})`, { concurrency: true }, () => {
       await fileChooser.setFiles({
         name: 'smoke-test.txt',
         mimeType: 'text/plain',
-        buffer: Buffer.from('hello world'),
+        buffer: (Buffer as BufferConstructor).from('hello world'),
       });
 
       await page.click('button:has-text("Upload")');
@@ -574,7 +574,7 @@ void describe(`kitchen-sink smoke (${BASE})`, { concurrency: true }, () => {
         headers: { ...CF_ACCESS, 'x-void-e2e-token': acceptanceToken },
         signal: AbortSignal.timeout(180_000),
       });
-      const body: unknown = await response.json();
+      const body = await response.json();
       assert.equal(response.status, 200, JSON.stringify(body));
       assert.ok(
         body &&
