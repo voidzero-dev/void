@@ -157,6 +157,21 @@ function setupSteps(...steps: Array<SetupStep>) {
   return () => Response.json({ domain: domainStatus(steps.shift()!) });
 }
 
+/** Both first steps complete, and the platform rejects the responses of the HTTPS check. */
+function setupWithFailingCheck() {
+  const steps = setupSteps('dns', 'https');
+  return ({ responses }: { responses?: unknown }) =>
+    responses
+      ? Response.json(
+          {
+            error: 'https_check_failed',
+            message: `${DOMAIN} responds over HTTPS, but the response isn't from this Void platform.`,
+          },
+          { status: 409 },
+        )
+      : steps();
+}
+
 function domainStatus(step: SetupStep, subdomains = false) {
   return {
     hostname: DOMAIN,
@@ -305,6 +320,11 @@ describe('void platform domain add', () => {
       `The setup started again while this command ran. ${CHECK_THEN_FINISH}`,
     ],
     [
+      'the HTTPS check, and waits for it again',
+      ['dns', 'https', 'https'],
+      `The setup started again while this command ran. ${CHECK_THEN_FINISH}`,
+    ],
+    [
       'the HTTPS check, and is at the DNS step',
       ['dns', 'https', 'dns'],
       `The setup started again while this command ran. ${CHECK_THEN_FINISH}`,
@@ -404,20 +424,10 @@ describe('void platform domain add', () => {
     ['a sign-in', () => Response.redirect('https://team.cloudflareaccess.com/login')],
     ['another server', () => new Response('<h1>Parked</h1>')],
   ])('leaves %s for the platform to judge', async (_name, https) => {
-    const steps = setupSteps('dns', 'https');
     servePlatform(
       {
         '/projects/previews/domain': planned(WITH_SUBDOMAINS),
-        [`/project-domains/${DOMAIN}/continue`]: ({ responses }) =>
-          responses
-            ? Response.json(
-                {
-                  error: 'https_check_failed',
-                  message: `${DOMAIN} responds over HTTPS, but the response isn't from this Void platform.`,
-                },
-                { status: 409 },
-              )
-            : steps(),
+        [`/project-domains/${DOMAIN}/continue`]: setupWithFailingCheck(),
       },
       https,
     );
@@ -450,7 +460,7 @@ describe('void platform domain add', () => {
     servePlatform(
       {
         '/projects/previews/domain': planned(),
-        [`/project-domains/${DOMAIN}/continue`]: setupSteps('dns', 'https', 'https'),
+        [`/project-domains/${DOMAIN}/continue`]: setupWithFailingCheck(),
       },
       (hostname) => {
         const json = hostname === DOMAIN ? domain : subdomain;

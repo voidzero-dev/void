@@ -189,11 +189,12 @@ async function confirmChange(
   return false;
 }
 
-const SETUP_RESTARTED = 'The setup started again while this command ran.';
-
 const step = (message: string) => log.message(message, { symbol: pc.green('✔') });
 
-/** Run the HTTPS check. `waiting` is the reason if it hasn't passed yet. */
+/**
+ * Run the HTTPS check. `waiting` is the reason if it hasn't passed yet. If the platform accepts the
+ * responses without completing the setup, the setup started again meanwhile, and this fails.
+ */
 async function finishOverHttps(
   hostname: string,
   status: ProjectDomainStatus,
@@ -209,10 +210,12 @@ async function finishOverHttps(
   }
   try {
     const checked = await continueSetup({ responses });
-    return {
-      status: checked,
-      waiting: checked.setup.step === 'done' ? null : SETUP_RESTARTED,
-    };
+    if (checked.setup.step !== 'done') {
+      throw new OperatorClientError(
+        `The setup started again while this command ran. ${CHECK_THEN_FINISH}`,
+      );
+    }
+    return { status: checked, waiting: null };
   } catch (error) {
     if (error instanceof OperatorClientError && error.code === 'https_check_failed') {
       return { status, waiting: text(error.message) };
@@ -308,9 +311,6 @@ async function addProjectDomain(client: OperatorClient, args: OperatorArgs): Pro
     ? await finishOverHttps(hostname, prepared, continueSetup)
     : { status: prepared, waiting: null };
   const active = status.setup.step === 'done';
-  if (!active && status.setup.step !== 'https') {
-    throw new OperatorClientError(`${SETUP_RESTARTED} ${CHECK_THEN_FINISH}`);
-  }
   if (args.json) {
     // What applies now. A deployment can have changed it since the plan.
     const { oldSubdomains, state } = status;

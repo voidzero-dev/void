@@ -88,7 +88,7 @@ The command fails with `preview_changed` if the project changed after the comman
 
 If the old subdomains will be redirected, the command also tells you to first deploy a version of the app that accepts both suffixes. With `--json`, `preparation` has this text.
 
-If a step fails, the command exits with code 1. If Cloudflare is still issuing the certificate, it exits with code 0 and says that the domain is not active yet. With `--json`, `active` is then `false` and `waiting` has the reason. In both cases, check the changes with `--plan` later, then run the command again to finish. The old subdomains keep working until the domain has passed the HTTPS check. After that, they are redirected to the new domain.
+If a step fails, the command exits with code 1. It also does if another administrator starts the setup again while the command runs. If Cloudflare is still issuing the certificate, it exits with code 0 and says that the domain is not active yet. With `--json`, `active` is then `false` and `waiting` has the reason. In both cases, check the changes with `--plan` later, then run the command again to finish. The old subdomains keep working until the domain has passed the HTTPS check. After that, they are redirected to the new domain.
 
 See [Separate Domain for a Project](../../guide/platform/installation/domains.md#project-domain) for the required token permissions.
 
