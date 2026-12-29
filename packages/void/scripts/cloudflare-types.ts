@@ -38,7 +38,11 @@ const EVENT_CLASS = 'EventTarget';
  * fits, with what only Cloudflare has.
  */
 const BROWSER_FORMS = new Map([
-  ['Request', 'globalThis.Request & { readonly cf?: Cf | undefined }'],
+  // Without `Omit`, `cf` would have to be the global `CfProperties` as well as `Cf`.
+  [
+    'Request',
+    "Omit<globalThis.Request, 'cf' | 'clone'> & { readonly cf?: Cf | undefined; clone(): Request<CfHostMetadata, Cf> }",
+  ],
   [
     'RequestInit',
     `Omit<globalThis.RequestInit, 'cf'> & Omit<${OWN_CLASS_PREFIX}RequestInit<Cf>, keyof globalThis.RequestInit> & { cf?: Cf | undefined }`,
