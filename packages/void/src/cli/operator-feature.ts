@@ -28,8 +28,12 @@ type FeaturePreview = Readonly<{
    * and the same request does it.
    */
   work: ReadonlyArray<string>;
+  /** For custom domains: the platform sets their fallback origin. An older one doesn't say. */
+  setsFallbackOrigin?: true;
   whenOff: PlatformFeatureWhenOff;
 }>;
+
+const CUSTOM_DOMAINS = platformFeatureSlug('customDomains');
 
 const WHEN_OFF: Readonly<Record<PlatformFeatureWhenOff['applies'], string>> = {
   now: 'within about a minute',
@@ -81,17 +85,23 @@ function printPreview(preview: FeaturePreview, on: boolean): void {
   );
 }
 
+/** `upgrade` names the platform by its saved ID. It has no `--connection`. */
+function upgradeCommand(connection: string): string {
+  return `void platform upgrade${connection ? ` ${findPlatformConnections(connection)[0].id}` : ''}`;
+}
+
 /** A platform from before feature settings has no such route. */
 function platformTooOld(slug: string, on: boolean, connection: string): OperatorClientError {
-  const flag = PLATFORM_FLAG_FEATURES.find(
-    ({ capability }) => platformFeatureSlug(capability) === slug,
-  )?.flag;
-  // `upgrade` names the platform by its saved ID. It has no `--connection`.
-  const command = `void platform upgrade${connection ? ` ${findPlatformConnections(connection)[0].id}` : ''}`;
-  const upgrade =
-    on && flag
-      ? `Upgrade it with \`${command} ${flag.name}\`, which also turns the feature on.`
-      : `Upgrade it with \`${command}\`, then try again.`;
+  // `upgrade --custom-domains` turns them on without their fallback origin.
+  const flag =
+    on && slug !== CUSTOM_DOMAINS
+      ? PLATFORM_FLAG_FEATURES.find(({ capability }) => platformFeatureSlug(capability) === slug)
+          ?.flag
+      : undefined;
+  const command = upgradeCommand(connection);
+  const upgrade = flag
+    ? `Upgrade it with \`${command} ${flag.name}\`, which also turns the feature on.`
+    : `Upgrade it with \`${command}\`, then try again.`;
   return new OperatorClientError(
     `This platform is older than \`void platform feature\`. ${upgrade} Nothing changed.`,
     'unsupported',
@@ -139,6 +149,12 @@ export async function runFeatureCommand(client: OperatorClient, args: OperatorAr
 
   const response = await send({ state, dryRun: true });
   const preview = response as FeaturePreview;
+  if (on && slug === CUSTOM_DOMAINS && !preview.setsFallbackOrigin) {
+    throw new OperatorClientError(
+      `This version of the platform can't set the fallback origin that custom domains need. Upgrade it with \`${upgradeCommand(args.connection)}\`, then try again. Nothing changed.`,
+      'unsupported',
+    );
+  }
   const title = cleanLine(preview.title);
   const titleIs = `${title} ${preview.plural ? 'are' : 'is'}`;
   const isRepair = !preview.changed && preview.work.length > 0;

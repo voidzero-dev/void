@@ -492,7 +492,8 @@ it('sets the fallback origin before it turns on custom domains', async () => {
   answerCloudflare = zoneAnswers(null, put);
   expect(await setFeature('custom-domains', 'on', { dryRun: true })).toMatchObject({
     status: 200,
-    body: { work: [SETS_ORIGIN] },
+    // The CLI only turns them on when the API says that it can set the fallback origin.
+    body: { work: [SETS_ORIGIN], setsFallbackOrigin: true },
   });
   expect(put).not.toHaveBeenCalled();
 

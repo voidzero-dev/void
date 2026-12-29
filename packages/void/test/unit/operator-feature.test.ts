@@ -28,6 +28,13 @@ const PREVIEW = {
   work: [],
   whenOff: { applies: 'next-deploy', keeps: 'No index is deleted.' },
 };
+/** What an API that sets the fallback origin of custom domains adds. */
+const CUSTOM_DOMAINS = {
+  ...PREVIEW,
+  title: 'Custom domains',
+  plural: true,
+  setsFallbackOrigin: true,
+};
 const CHANGED = { action: 'features.set', changed: true, published: true };
 
 const terminals = [process.stdin, process.stderr].map((stream) => ({
@@ -142,17 +149,57 @@ it('shows what turning a feature on means, asks, and turns it on', async () => {
 
 it('says what it changes in Cloudflare before it turns on custom domains', async () => {
   const work = ["sets cname.example.app as the zone's fallback origin"];
-  serve(Response.json({ ...PREVIEW, title: 'Custom domains', plural: true, work }));
+  serve(Response.json({ ...CUSTOM_DOMAINS, work }));
   await run('custom-domains', 'on', '--plan');
   expect(printed()).toMatch(/Also\s+sets cname\.example\.app as the zone's fallback origin/);
+});
+
+it.each([
+  ['off', ['--yes']],
+  ['off', ['--plan']],
+  ['off', ['--plan', '--json']],
+  ['on', ['--yes']],
+])(
+  'changes nothing when the platform can’t set the fallback origin, with custom domains %s: %j',
+  async (current, flags) => {
+    // The previous API. Its empty `work` doesn't say that the fallback origin is missing.
+    const preview = { ...PREVIEW, title: 'Custom domains', plural: true };
+    serve(
+      Response.json({ ...preview, current, changed: current === 'off' }),
+      Response.json(CHANGED),
+    );
+    await expect(run('custom-domains', 'on', ...flags)).rejects.toMatchObject({
+      code: 'unsupported',
+      message: expect.stringMatching(
+        /can't set the fallback origin.*`void platform upgrade`.*Nothing changed\.$/,
+      ),
+    });
+    expect(bodies).toEqual([{ state: 'on', dryRun: true }]);
+    expect(printed()).toBe('');
+  },
+);
+
+it('turns custom domains off on a platform that can’t set the fallback origin', async () => {
+  serve(
+    Response.json({ ...PREVIEW, title: 'Custom domains', plural: true, current: 'on' }),
+    Response.json(CHANGED),
+  );
+  await run('custom-domains', 'off', '--yes');
+  expect(bodies[1]).toMatchObject({ state: 'off', confirmed: { current: 'on' } });
+});
+
+it('doesn’t suggest the upgrade that turns custom domains on without their fallback origin', async () => {
+  serve(Response.json({ error: 'not_found', message: 'Unknown endpoint.' }, { status: 404 }));
+  await expect(run('custom-domains', 'on', '--yes')).rejects.toMatchObject({
+    code: 'unsupported',
+    message: expect.stringMatching(/`void platform upgrade`, then try again\./),
+  });
 });
 
 it('repairs custom domains that are on without their setup', async () => {
   const work = ["sets cname.example.app as the zone's fallback origin"];
   const preview = {
-    ...PREVIEW,
-    title: 'Custom domains',
-    plural: true,
+    ...CUSTOM_DOMAINS,
     changed: false,
     current: 'on',
     work,
@@ -264,6 +311,12 @@ it.each([
     { error: 'not_found', message: 'Unknown operator API endpoint.' },
     /`void platform upgrade [0-9a-f]{20} --vectorize`/,
   ],
+  [
+    'custom-domains',
+    200,
+    { ...CUSTOM_DOMAINS, setsFallbackOrigin: undefined },
+    /`void platform upgrade [0-9a-f]{20}`, then try again\./,
+  ],
 ])(
   'names the platform of --connection in the next command: %s',
   async (name, status, body, command) => {
@@ -281,7 +334,7 @@ it.each([
       (thrown: unknown) => thrown as Error,
     );
     expect((error as Error).message).toMatch(command);
-    expect((error as Error).message.includes(id)).toBe(status === 404);
+    expect((error as Error).message.includes(id)).toBe(status !== 409);
   },
 );
 
@@ -327,7 +380,7 @@ it('shows a repair on stderr before it asks with --json', async () => {
   const work = ["sets cname.example.app as the zone's fallback origin"];
   const repaired = { ...CHANGED, changed: false, repaired: true };
   serve(
-    Response.json({ ...PREVIEW, title: 'Custom domains', changed: false, current: 'on', work }),
+    Response.json({ ...CUSTOM_DOMAINS, changed: false, current: 'on', work }),
     Response.json(repaired),
   );
   let shown = '';

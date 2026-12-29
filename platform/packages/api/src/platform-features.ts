@@ -542,6 +542,8 @@ export async function previewPlatformFeature(
       /** What it also needs, which Void can't check. */
       uncheckedPermissions: ReadonlyArray<string>;
       platform: Readonly<{ name: string; domain: string }>;
+      /** Tells the CLI that `work` names a missing fallback origin. An older API doesn't look. */
+      setsFallbackOrigin?: true;
     }>
 > {
   const { manifest } = await requireInstallationRecord(db, env);
@@ -556,8 +558,8 @@ export async function previewPlatformFeature(
   }
   const { application, displayName } = manifest.deployment;
   const impact = await readFeatureImpact(db, manifest, { name, on });
-  const originWork =
-    on && name === 'customDomains' ? await previewFallbackOrigin(env, budget, wasOn) : [];
+  const setsFallbackOrigin = on && name === 'customDomains';
+  const originWork = setsFallbackOrigin ? await previewFallbackOrigin(env, budget, wasOn) : [];
   const permissions = platformFeaturePermissions(name, {
     customDomainRoutes: usesCustomDomainRoutes(env),
   });
@@ -569,6 +571,7 @@ export async function previewPlatformFeature(
     uncheckedPermissions: permissions.unchecked,
     // What starts with the feature isn't left to do when it is on already.
     work: [...(changed ? impact.work : []), ...originWork],
+    ...(setsFallbackOrigin ? { setsFallbackOrigin } : {}),
     projects:
       name === 'images' && !on && impact.projects.length > 0
         ? await withImagesThisMonth(env, budget, impact.projects)
