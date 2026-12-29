@@ -8,7 +8,7 @@ const PROJECT_ID = 'proj_000000000001';
 const PLATFORM_PROXY_KEY = await ProxyKeyring.serialize(ROOT);
 const AI_TOKEN = await deriveProxyToken(ProxyKeyring.fromRoot(ROOT), PROJECT_ID, 1);
 
-type ConvertedFile = { name: string; mimeType: string; bytes: Array<number> };
+type ConvertedFile = { name: string; mimeType: string; bytes: Uint8Array };
 
 /** Reads files the way Cloudflare's binding does: `blob.type` and `await blob.arrayBuffer()`. */
 function createProxyEnv() {
@@ -20,7 +20,7 @@ function createProxyEnv() {
       received.push({
         name,
         mimeType: blob.type,
-        bytes: [...new Uint8Array(await blob.arrayBuffer())],
+        bytes: new Uint8Array(await blob.arrayBuffer()),
       });
       results.push({ name, data: `# ${name}` });
     }
@@ -98,8 +98,8 @@ describe.each(['service binding', 'HTTPS'] as const)('files through the AI proxy
       ]),
     );
     expect(received).toEqual([
-      { name: 'a.pdf', mimeType: 'application/pdf', bytes: [0, 255, 128] },
-      { name: 'b.html', mimeType: 'text/html', bytes: [60, 112, 62] },
+      { name: 'a.pdf', mimeType: 'application/pdf', bytes: Uint8Array.of(0, 255, 128) },
+      { name: 'b.html', mimeType: 'text/html', bytes: Uint8Array.of(60, 112, 62) },
     ]);
     expect(result).toEqual([
       { name: 'a.pdf', data: '# a.pdf' },
@@ -113,7 +113,9 @@ describe.each(['service binding', 'HTTPS'] as const)('files through the AI proxy
     const result = await app((ai) =>
       ai.toMarkdown({ name: 'a.txt', blob: new Blob(['hi'], { type: 'text/plain' }) }),
     );
-    expect(received).toEqual([{ name: 'a.txt', mimeType: 'text/plain', bytes: [104, 105] }]);
+    expect(received).toEqual([
+      { name: 'a.txt', mimeType: 'text/plain', bytes: Uint8Array.of(104, 105) },
+    ]);
     expect(result).toEqual({ name: 'a.txt', data: '# a.txt' });
   });
 
@@ -122,7 +124,7 @@ describe.each(['service binding', 'HTTPS'] as const)('files through the AI proxy
     const app = await connect(route, env);
     const part = Uint8Array.of(9, 9, 1, 2, 9).subarray(2, 4);
     await app((ai) => ai.toMarkdown({ name: 'a.bin', blob: new Blob([part]) }));
-    expect(received).toEqual([{ name: 'a.bin', mimeType: '', bytes: [1, 2] }]);
+    expect(received).toEqual([{ name: 'a.bin', mimeType: '', bytes: Uint8Array.of(1, 2) }]);
   });
 
   it('names a file that is not a Blob and sends nothing', async () => {
@@ -191,8 +193,8 @@ describe.each(['service binding', 'HTTPS'] as const)('files through the AI proxy
     const limit = 8 * 1024 * 1024;
     const bytes = new Uint8Array(6 * 1024 * 1024 - 3000).fill(7);
     const blob = new Blob([bytes], { type: 'application/pdf' });
-    await convert(blob, 1);
-    const nameLength = limit - app.requests[0].body.length + 1;
+    await convert(new Blob([], { type: blob.type }), 1);
+    const nameLength = limit - app.requests[0].body.length - (bytes.length / 3) * 4 + 1;
 
     await convert(blob, nameLength - 1);
     await convert(blob, nameLength);
@@ -204,7 +206,7 @@ describe.each(['service binding', 'HTTPS'] as const)('files through the AI proxy
       limit,
       limit + 1,
     ]);
-    expect(received.map((file) => file.bytes.length)).toEqual(Array(3).fill(bytes.length));
+    expect(received.map((file) => file.bytes.length)).toEqual([0, bytes.length, bytes.length]);
   });
 
   it.each([
