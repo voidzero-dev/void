@@ -1692,6 +1692,51 @@ describe('installed platform upgrade', () => {
         },
       );
 
+      it.each([jwt(0), jwt(4_000_000_000)])(
+        'uses the saved token when a user sign-in is rejected (%s)',
+        async (token) => {
+          protectedServices = ['api', 'proxy'];
+          setProtection(false);
+          saveServiceToken('accepted-secret');
+          vi.stubEnv(
+            'VOID_ACCESS_CREDENTIALS',
+            JSON.stringify({
+              [`https://${services.api()}`]: { CF_ACCESS_TOKEN: token },
+            }),
+          );
+
+          await maintain('upgrade');
+
+          expect(installPlatform).toHaveBeenCalledOnce();
+          expect(state.cloudflared).not.toHaveBeenCalled();
+        },
+      );
+
+      it('keeps an accepted user sign-in ahead of an old service token', async () => {
+        protectedServices = ['api'];
+        setProtection(false);
+        saveServiceToken('old-secret');
+        vi.stubEnv(
+          'VOID_ACCESS_CREDENTIALS',
+          JSON.stringify({
+            [`https://${services.api()}`]: { CF_ACCESS_TOKEN: valid },
+          }),
+        );
+        await maintain('upgrade');
+        expect(installPlatform).toHaveBeenCalledOnce();
+      });
+
+      it('does not fall back after Access rejects an explicit service token', async () => {
+        protectedServices = ['api'];
+        setProtection(false);
+        saveServiceToken('accepted-secret');
+        setServiceToken('old-secret');
+        await expect(maintain('upgrade')).rejects.toThrow(
+          'rejected the service token in VOID_ACCESS_CREDENTIALS',
+        );
+        expectNoChange();
+      });
+
       it('uses the saved token for an address without an entry in VOID_ACCESS_CREDENTIALS', async () => {
         protectedServices = ['api'];
         setServiceToken('accepted-secret');

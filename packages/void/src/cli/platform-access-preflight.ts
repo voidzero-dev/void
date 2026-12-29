@@ -13,9 +13,11 @@ import {
 } from './platform-access-provision.ts';
 import type { PlatformAccessCheckpoint } from './platform-access-provision.ts';
 import {
+  activatePlatformAccessCredentials,
   parsePlatformAccessSetupSpec,
   platformAccessResourceInventory,
 } from './platform-access-setup.ts';
+import type { InstallationAccessCredentials } from './platform-access-setup.ts';
 import { PlatformCloudflareClient } from './platform-cloudflare.ts';
 import { requestBeforeSignIn, signInIfNeeded } from './platform-discovery.ts';
 import type { PlatformInstallPlan } from './platform-plan.ts';
@@ -34,15 +36,25 @@ const fetchIgnoringFailure: typeof fetch = (input, init) =>
  * Signs in to an Access application that Void did not create, if one protects an address of the
  * health check. The first response of each address decides that. Throws if one rejects a service
  * token. Other failures are ignored: the platform can be down or have a missing Worker.
- * `savedTokenOrigins` use the service token saved with the installation.
  */
 export async function signInToCompanyAccess(
   urls: ReadonlyArray<string>,
-  savedTokenOrigins: ReadonlyArray<string>,
+  access: InstallationAccessCredentials | undefined,
 ): Promise<void> {
   // A sign-in blocks the process, so wait for every response before the first one.
   const responses = await Promise.all(
-    urls.map((url) => requestBeforeSignIn(url, fetchIgnoringFailure, savedTokenOrigins)),
+    urls.map(async (url) => {
+      const first = await requestBeforeSignIn(url, fetchIgnoringFailure, access?.savedOrigins);
+      const { origin } = new URL(url);
+      const fallback = access?.fallbacks.get(origin);
+      if (!first.needsSignIn || !fallback) {
+        return first;
+      }
+      discardResponse(first.response);
+      // Keep using this origin's service token for the installer and post-deploy health checks.
+      activatePlatformAccessCredentials(JSON.stringify({ [origin]: fallback }), [origin], true);
+      return requestBeforeSignIn(url, fetchIgnoringFailure, [origin]);
+    }),
   );
   for (const first of responses) {
     const response = await signInIfNeeded(first, fetchIgnoringFailure);
