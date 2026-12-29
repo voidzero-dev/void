@@ -246,7 +246,7 @@ function evalCompiledApp(code: string): Hono {
   // Drop imports, the node-target `withRuntimeEnv` const and `export` keywords so
   // the module body runs inside `new Function`; a noop `withRuntimeEnv` replaces both forms.
   const stripped = code
-    .replaceAll(/^import\s+\{[^}]*\}\s+from\s+["'][^"']+["'];?\s*$/gm, '')
+    .replaceAll(/^import\s+(?:\{[^}]*\}\s+from\s+)?["'][^"']+["'];?\s*$/gm, '')
     .replaceAll(/^const\s+withRuntimeEnv\s+=.*$/gm, '')
     .replaceAll(/^export\s+default\s+app;?\s*$/gm, '')
     .replaceAll(/^export\s+(const|async\s+function|function)\s+/gm, '$1 ')

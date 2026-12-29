@@ -321,6 +321,14 @@ In an empty request, `getUser()` returns `null` and `requestLocal()` values star
 
 In a request that Void started, nothing changes for `fn`. `beginRequest()` doesn't sign the user out: `getUser()` returns the same user, and [`callApp()`](../../guide/calling-another-app.md) calls for that user.
 
+A package you install can bundle its own copy of Void and call `beginRequest()` from it. In a request that your app's Void started, that works. Anywhere else, it needs a `void` in your app that has `beginRequest()` too. With void 1.21 or older it throws before it runs `fn`:
+
+```txt
+Error: beginRequest() needs Void's server runtime, which isn't loaded here. In tests, call it inside testEnv.run(). If a dependency calls it, the app may need a newer version of void.
+```
+
+Update `void` in your app to fix it. The `void/db` of an older version keeps one PostgreSQL or MySQL connection for the whole request, and a query on it inside `ctx.blockConcurrencyWhile()` would wait until that call ends.
+
 A timer that you create in a route keeps that route's request, with its signed-in user, also when it calls `beginRequest()`.
 
 A WebSocket listener doesn't, on Cloudflare. It runs outside a request, also when a route added it, so `beginRequest()` starts an empty one there, without a user. On other targets, such as Node.js, it can still run in the route's request.

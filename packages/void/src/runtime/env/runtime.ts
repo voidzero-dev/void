@@ -3,7 +3,7 @@ import { onWorkerd, readRequestResource } from '../request-local.ts';
 import { getRequestScope, openRequest, runRequestToCompletion } from '../request-scope.ts';
 import type { WaitUntilHost } from '../request-scope.ts';
 /**
- * Public runtime env API — exposed via "void/_env".
+ * Public runtime env API — exposed via "void/_env", through `host.ts`.
  *
  * All exports from this module are accessible to user code.
  * Internal platform bindings (__VOID_*, __PROJECT_*) are filtered

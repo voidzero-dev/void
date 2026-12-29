@@ -1,6 +1,6 @@
 /**
- * How older versions of Void keep a request, copied from the published packages. An app can load one
- * beside this version when a dependency brings its own.
+ * How older versions of Void keep a request, copied from the published packages. One process can load
+ * two versions of Void when a dependency brings its own.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 
@@ -16,7 +16,7 @@ type OlderUser = { id: string };
 
 export type OlderVoid = {
   /** What its entry points do for a request. */
-  openRequest<T>(fn: () => T): T;
+  openRequest<T>(fn: () => T, waitUntil?: OlderRequestScope['waitUntil']): T;
   /** What its auth middleware does for a signed-in user. */
   signIn(user: OlderUser): void;
   getUser(): OlderUser | null;
@@ -73,14 +73,14 @@ export function loadOlderVoid(version: '1.16' | '1.21'): OlderVoid {
   }
 
   return {
-    openRequest: <T>(fn: () => T): T =>
+    openRequest: <T>(fn: () => T, waitUntil: OlderRequestScope['waitUntil'] = () => {}): T =>
       requests.run(
         {
           resources: new Map(),
           sharesD1Session: true,
           host: undefined,
           background: new Set(),
-          waitUntil: () => {},
+          waitUntil,
         },
         fn,
       ),

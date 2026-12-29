@@ -53,14 +53,18 @@ type ScopeStore = { getStore(): RequestScopeView | undefined };
 
 /**
  * @internal The `globalThis` key of {@link RequestServerApi}. The first copy of `request-scope.ts`
- * that has it sets it for every copy, so only add optional fields. void 1.21 and older don't set it.
+ * that has it creates it for every copy, so only add optional fields.
  */
 export const REQUEST_SERVER_API_SYMBOL: unique symbol = Symbol.for('void.requestServerApi.v1');
 
 /** @internal What `request-scope.ts` does for this module, which can't import it. */
 export type RequestServerApi = {
-  /** Runs `fn` as a new, empty request. */
-  begin<T>(fn: () => T): T;
+  /**
+   * Runs `fn` as a new, empty request. Missing until `env/host.ts` of the app's version of Void sets
+   * it, and always missing in an app on void 1.21 or older. That `void/db` keeps one connection for
+   * the whole request, where a query in a Durable Object's critical section never gets its answer.
+   */
+  begin?: (<T>(fn: () => T) => T) | undefined;
   /** Keeps `promise` running where no request is. Only Cloudflare can, so only workerd has it. */
   waitUntil?: ((promise: Promise<unknown>) => void) | undefined;
 };
@@ -181,14 +185,14 @@ export function beginRequest<T>(fn: () => T): BeginRequestResult<T> {
   if (scope && !scope.startedByApp) {
     return startResult(fn());
   }
-  const api = serverApi();
-  if (!api) {
+  const begin = serverApi()?.begin;
+  if (!begin) {
     throw new Error(
       "beginRequest() needs Void's server runtime, which isn't loaded here. In tests, call it " +
         'inside testEnv.run(). If a dependency calls it, the app may need a newer version of void.',
     );
   }
-  return api.begin(() => startResult(fn()));
+  return begin(() => startResult(fn()));
 }
 
 /**

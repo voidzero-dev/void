@@ -11,7 +11,7 @@ import {
   withFrameworkRequest,
   withRuntimeEnv,
   withRuntimeRequest,
-} from '../../src/runtime/env/runtime.ts';
+} from '../../src/runtime/env/host.ts';
 import { beginRequest, requestLocal, waitUntil } from '../../src/runtime/request-local.ts';
 
 const visitor = { cookie: 'session=ada' };

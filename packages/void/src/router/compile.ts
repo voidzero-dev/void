@@ -304,6 +304,8 @@ export function compileRouteTable(
     lines.push(
       `import { withNodeRequest as __withNodeRequest, serveNodeRequest as __serveNodeRequest } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
       `const withRuntimeEnv = (_env, fn) => __withNodeRequest(fn);`,
+      // Says that this version runs the app, so `beginRequest()` works.
+      `import ${JSON.stringify(options.runtimeEnvPath)};`,
       // The built Node server and the Node dev server both enter through here.
       ...(options.appCalls
         ? [

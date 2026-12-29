@@ -10,7 +10,7 @@ import { createServer } from 'pglite-server';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vite-plus/test';
 import { drizzlePlugin } from '../../src/plugin-drizzle.ts';
 import { createServerFetch } from '../../src/runtime/client/fetch-server.ts';
-import { withRuntimeEnv } from '../../src/runtime/env/runtime.ts';
+import { withRuntimeEnv } from '../../src/runtime/env/host.ts';
 import { beginRequest, waitUntil } from '../../src/runtime/request-local.ts';
 import { startFakeMySqlServer } from '../helpers/fake-mysql-server.ts';
 import type { FakeMySqlServer } from '../helpers/fake-mysql-server.ts';
@@ -66,7 +66,7 @@ export const users = mysqlTable('users', { id: int('id').primaryKey(), name: var
   );
 
   const plugin = drizzlePlugin(root, false, dialect);
-  const envUrl = new URL('../../src/runtime/env/runtime.ts', import.meta.url).href;
+  const envUrl = new URL('../../src/runtime/env/host.ts', import.meta.url).href;
   const stateKey = `__void_db_request_pools_${crypto.randomUUID().replaceAll('-', '')}`;
   const state = { pools: [] as Array<Pool>, checkouts: 0 };
   (globalThis as Record<string, unknown>)[stateKey] = state;

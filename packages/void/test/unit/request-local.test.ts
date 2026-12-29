@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { describe, expect, it, vi } from 'vite-plus/test';
-import { withRuntimeEnv, withRuntimeRequest } from '../../src/runtime/env/runtime.ts';
+import { withRuntimeEnv, withRuntimeRequest } from '../../src/runtime/env/host.ts';
 import { beginRequest, requestLocal, waitUntil } from '../../src/runtime/request-local.ts';
 
 describe('requestLocal', () => {
