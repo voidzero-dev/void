@@ -320,9 +320,10 @@ export async function projectRouteRefresh(
     if (!known.has(id)) {
       known.set(
         id,
-        (id === null ? null : await getDeployment(db, id)) ??
-          // Routes of old versions don't name their deployment.
-          (await getCommittedDeployment(db, project)),
+        id === null
+          ? // Only old versions wrote routes without one, so it isn't the deployment that goes live.
+            await getCommittedDeployment(db, project)
+          : await getDeployment(db, id),
       );
     }
     return known.get(id) ?? null;
