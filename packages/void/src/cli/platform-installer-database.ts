@@ -486,6 +486,8 @@ export async function readPlatformProjectSlugsConnection(
 /**
  * Cleanup jobs that deleted projects left for the running platform, by kind.
  * Only the platform Worker runs them, so --purge-resources waits for them.
+ * A separate domain has a job from the start, which has nothing to do while a
+ * project has the domain.
  */
 export async function readPendingProjectCleanupConnection(
   client: QueryConnection,
@@ -497,7 +499,11 @@ export async function readPendingProjectCleanupConnection(
     return [];
   }
   const rows = await client.query<{ kind: string; jobs: number; last_error: string | null }>(
-    'SELECT "kind", count(*)::int AS "jobs", max("last_error") AS "last_error" FROM "project_cleanup_jobs" GROUP BY "kind" ORDER BY "kind"',
+    `SELECT "kind", count(*)::int AS "jobs", max("last_error") AS "last_error"
+     FROM "project_cleanup_jobs"
+     WHERE "kind" <> 'project-domain'
+       OR NOT EXISTS (SELECT 1 FROM "domains" WHERE "id" = "payload"->>'assignment')
+     GROUP BY "kind" ORDER BY "kind"`,
   );
   return rows.rows.map((row) => ({ kind: row.kind, jobs: row.jobs, lastError: row.last_error }));
 }
@@ -1233,19 +1239,12 @@ async function claimPlatformDatabaseConnection(
 /** Runtime protocols whose removal the platform database must allow before a rollback. */
 export type PlatformRollbackGuardedProtocol = Extract<
   PlatformRuntimeProtocol,
-  | 'flagship'
-  | 'managedWorkflows'
-  | 'projectLimits'
-  | 'sandboxSnapshotLimits'
-  | 'sandboxSizeLimit'
-  | 'customDomainRoutes'
-  | 'projectDomains'
+  'flagship' | 'managedWorkflows' | 'projectLimits' | 'sandboxSnapshotLimits' | 'sandboxSizeLimit'
 >;
 
 /**
  * What a runtime without the protocol cannot handle: rows an `inUse` query finds, or plan
- * limits a saved catalog sets. Older runtimes require exactly their own plan limit keys. An
- * `inUse` query can also return the `last_error` of what the platform tries to finish.
+ * limits a saved catalog sets. Older runtimes require exactly their own plan limit keys.
  *
  * `always` checks the database whenever the runtime lacks the protocol. Otherwise it's only checked
  * when the installation record or the installed runtime has the protocol.
@@ -1279,22 +1278,6 @@ const PLATFORM_ROLLBACK_GUARDS: Readonly<
   },
   projectLimits: { planLimits: planLimitsIntroducedBy(['projectLimits']) },
   sandboxSnapshotLimits: { planLimits: planLimitsIntroducedBy(['sandboxSnapshotLimits']) },
-  // Older runtimes never run these jobs, and `uninstall --purge-resources` waits for them.
-  customDomainRoutes: {
-    inUse: `SELECT count(*) > 0 AS in_use, max(last_error) AS last_error
-    FROM project_cleanup_jobs WHERE kind='custom-domain-route'`,
-    refusal:
-      'platform: The platform still has to check the Workers routes of removed custom domains, and the rollback runtime cannot do that. The platform does it within 75 minutes after a domain is removed. Try again then, with `--plan` to only check. If the platform is disabled or does not work, see https://void.cloud/guide/platform/installation/uninstall#custom-domain-route-jobs.',
-  },
-  // Each separate domain has a job from the start, which has nothing to do before its removal. An
-  // older runtime can keep serving such a domain, but can't finish its removal.
-  projectDomains: {
-    inUse: `SELECT count(*) > 0 AS in_use, max(last_error) AS last_error
-    FROM project_cleanup_jobs WHERE kind='project-domain'
-      AND NOT EXISTS (SELECT 1 FROM domains WHERE id = payload->>'assignment')`,
-    refusal:
-      'platform: The platform still has to delete the DNS records and Workers routes of separate domains that were removed from projects, and the rollback runtime cannot do that. The platform does it within 75 minutes after a domain is removed. Try again then, with `--plan` to only check. If the platform is disabled or does not work, see https://void.cloud/guide/platform/installation/uninstall#custom-domain-route-jobs.',
-  },
   // Older runtimes read a catalog with a Sandbox size limit, but don't apply it. An older CLI can
   // drop the marker when it saves the installation record.
   sandboxSizeLimit: {
@@ -1353,12 +1336,9 @@ export async function assertRollbackSafe(
       planLimits.push(...guard.planLimits);
       continue;
     }
-    const result = await client.query<{ in_use: boolean; last_error?: string | null }>(guard.inUse);
-    const [row] = result.rows;
-    if (row?.in_use !== false) {
-      throw new Error(
-        row?.last_error ? `${guard.refusal} Last error: ${row.last_error}` : guard.refusal,
-      );
+    const result = await client.query<{ in_use: boolean }>(guard.inUse);
+    if (result.rows[0]?.in_use !== false) {
+      throw new Error(guard.refusal);
     }
   }
   if (planLimits.length > 0) {

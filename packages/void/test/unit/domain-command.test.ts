@@ -253,7 +253,7 @@ describe('domainStatus rollup', () => {
   it('prints what the platform could not delete with the domain', async () => {
     setupDomain();
     const warning =
-      'The domain was deleted, but not its Workers route. The platform tries again within an hour.';
+      'The domain was deleted, but not its Workers route. The platform tries again within 75 minutes.';
     mockRemoveDomain.mockResolvedValue({ ok: true, warnings: [warning] });
 
     await runDomainCommand(root, { subcommand: 'delete', hostname: 'foo.example.com' });

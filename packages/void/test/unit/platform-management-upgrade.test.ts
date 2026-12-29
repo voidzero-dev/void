@@ -266,6 +266,7 @@ vi.mock('../../src/cli/platform-installer.ts', async (importOriginal) => {
     loadPlatformRuntime: vi.fn(() => state.runtime),
     readPlatformDatabaseLifecycleManifest: state.readDatabaseManifest,
     assertPlatformRollbackSafe: state.assertPlanRollbackSafe,
+    readPendingProjectCleanup: async () => [],
     readPlatformProjectZeroTrustState: state.readPlanZeroTrust,
     resolveBootstrapGitHubId: vi.fn(),
   };
@@ -1215,16 +1216,12 @@ describe('installed platform upgrade', () => {
     });
   });
 
-  describe('rolling back past custom domain routes', () => {
+  describe('rolling back to a version without a Sandbox size limit', () => {
     const rollback = (plan: boolean, unreachable?: Error) => {
       const installed = state.runtime!;
       const { database } = installed.manifest;
-      const {
-        customDomainRoutes: _routes,
-        projectDomains: _domains,
-        ...withoutRoutes
-      } = installed.manifest;
-      const target = { ...installed, manifest: { ...withoutRoutes, platformVersion: '1.21.1' } };
+      const { sandboxSizeLimit: _limit, ...withoutLimit } = installed.manifest;
+      const target = { ...installed, manifest: { ...withoutLimit, platformVersion: '1.21.1' } };
       const source = {
         ...installed,
         manifestSha256: 'e'.repeat(64),
@@ -1260,22 +1257,16 @@ describe('installed platform upgrade', () => {
       });
     };
 
-    it('fails in the plan too while a removed domain is not checked', async () => {
-      const left = new Error('platform: The platform still has to check the Workers routes');
+    it('fails in the plan too while a plan has the limit', async () => {
+      const left = new Error('platform: A plan on this installation limits the Sandbox size');
       state.assertPlanRollbackSafe.mockRejectedValueOnce(left);
       await expect(rollback(true)).rejects.toThrow(left);
-      expect(state.assertPlanRollbackSafe.mock.lastCall?.at(-1)).toEqual([
-        'customDomainRoutes',
-        'projectDomains',
-      ]);
+      expect(state.assertPlanRollbackSafe.mock.lastCall?.at(-1)).toEqual(['sandboxSizeLimit']);
       expect(acquirePlatformDatabaseLifecycleLock).not.toHaveBeenCalled();
 
       state.assertRollbackSafe.mockRejectedValueOnce(left);
       await expect(rollback(false)).rejects.toThrow(left);
-      expect(state.assertRollbackSafe).toHaveBeenCalledExactlyOnceWith([
-        'customDomainRoutes',
-        'projectDomains',
-      ]);
+      expect(state.assertRollbackSafe).toHaveBeenCalledExactlyOnceWith(['sandboxSizeLimit']);
       expect(installPlatform).not.toHaveBeenCalled();
     });
 

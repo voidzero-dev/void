@@ -5,6 +5,7 @@ import {
   CloudflareApiError,
   cloudflareBearerAuth,
   createCloudflareApi,
+  listZoneWorkerRoutes,
   hasActiveCertificateForHostname,
 } from '@void/deploy-cloudflare/api';
 import type {
@@ -827,11 +828,12 @@ export class PlatformCloudflareClient {
   }
 
   async listWorkerRoutes(zoneId: string): Promise<ReadonlyArray<CloudflareWorkerRoute>> {
-    const result = await this.#request<ReadonlyArray<Record<string, unknown>>>(
-      'GET',
-      apiPath`/zones/${zoneId}/workers/routes`,
+    const routes = await listZoneWorkerRoutes<Record<string, unknown>>(
+      (path, query) =>
+        this.#platformErrors('GET', path, () => this.#api.requestEnvelope('GET', path, { query })),
+      zoneId,
     );
-    return result.map((entry) => ({
+    return routes.map((entry) => ({
       id: requiredString(entry.id, 'Worker route id'),
       pattern: requiredString(entry.pattern, 'Worker route pattern'),
       script: typeof entry.script === 'string' ? entry.script : null,
