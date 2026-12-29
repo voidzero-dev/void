@@ -233,7 +233,9 @@ export default defineMiddleware(async (c, next) => {
   if (isRedirected && c.req.path.endsWith('/tab') && !c.req.query('tab')) return c.rewrite(c.req.path + '?tab=2');
   await next();
   if (isQuiet) c.res.headers.delete('X-ISR-Cache');
-  if (isRedirected) c.res = c.redirect('/plain');
+  if (!isRedirected) return;
+  if (c.req.path.endsWith('/policy')) c.header('Content-Security-Policy', "script-src 'nonce-one'");
+  else c.res = c.redirect('/plain');
 });
 `,
     'middleware/09.words.ts': `import { defineMiddleware } from 'void';
@@ -867,13 +869,19 @@ export function checkStoredPages(findServer: () => FileRoutingServer): void {
       setTimeout(resolve, ms);
     });
 
-  // One middleware redirects before `next()`, and one after it.
-  it.each(['/leaving/a', '/closing/a', '/closing/nonce', '/closing/tab'])(
-    'keeps the stale page of %s when middleware redirects a visitor',
-    async (path) => {
+  // One middleware redirects before `next()`, and one after it. A page with a nonce can't be stored.
+  it.each([
+    ['/leaving/a', 302],
+    ['/closing/a', 302],
+    ['/closing/nonce', 302],
+    ['/closing/tab', 302],
+    ['/closing/policy', 200],
+  ])(
+    'keeps the stale page of %s for a visitor whose response is a %i that nobody else can get',
+    async (path, status) => {
       await storedAnswer(path, 'ada');
       await wait(1200);
-      expect((await get(path)).status).toBe(302);
+      expect((await get(path)).status).toBe(status);
       await wait(300);
       expect((await get(path, 'bob')).store).toBe('STALE');
     },

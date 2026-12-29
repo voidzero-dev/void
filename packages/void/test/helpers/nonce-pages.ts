@@ -118,14 +118,8 @@ export const loader = defineHandler(() => ({ id: crypto.randomUUID() }));
 
 /**
  * No visitor gets a page whose nonce isn't the one in its policy, on every target with a store.
- * `staleAfterPolicy` is the store's answer once a visitor with a policy has asked for a stale page.
- * A Worker refreshes the page with that visitor's request, which gives it a nonce, so it goes. A
- * platform leaves it for a visitor without a policy.
  */
-export function checkNoncePages(
-  findServer: () => FileRoutingServer,
-  staleAfterPolicy: 'MISS' | 'STALE' = 'MISS',
-): void {
+export function checkNoncePages(findServer: () => FileRoutingServer): void {
   let visits = 0;
   const visit = async (path: string, embed: boolean, headers: Record<string, string> = {}) => {
     const response = await findServer().ask(path, {
@@ -182,10 +176,9 @@ export function checkNoncePages(
     expect(rest).toEqual({ status: 200, isHtml: false, runs: 1, store: 'HIT' });
   });
 
-  // The page is rendered again for the policy, and that run's middleware deletes a header too. Without
-  // the header, a refresh is refused, and the old page stays.
+  // A page with a nonce can't be stored, so a refresh for this visitor would only delete the old one.
   it.each(['back', 'header'])(
-    'refreshes a stale page with the request of a visitor with a policy: %s',
+    'keeps a stale page when a visitor with a policy asks for it: %s',
     async (kind) => {
       const path = `/${kind}/short/stale`;
       await vi.waitFor(async () => {
@@ -194,7 +187,7 @@ export function checkNoncePages(
       await setTimeout(1200);
       expect(await visit(path, false)).toMatchObject({ status: 200, runs: 2, store: null });
       await setTimeout(500);
-      expect(await visit(path, true)).toMatchObject({ status: 200, store: staleAfterPolicy });
+      expect(await visit(path, true)).toMatchObject({ status: 200, store: 'STALE' });
     },
   );
 

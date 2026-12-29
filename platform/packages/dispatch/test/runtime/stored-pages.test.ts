@@ -156,5 +156,5 @@ describe('stored pages and nonces on a platform', () => {
     await fixture?.cleanup();
   });
 
-  checkNoncePages(() => deployed, 'STALE');
+  checkNoncePages(() => deployed);
 });

@@ -765,10 +765,11 @@ async function handleIsrInternal(
             page?.refresh,
           );
         // The refresh sends this visitor's request. If middleware redirected or refused it after
-        // `next()`, the refresh would get the same response, and delete the stored page.
+        // `next()`, the refresh would get the same response, and delete the stored page. A page with a
+        // nonce can't be stored either.
         if (page) {
           page.onSent((sent) => {
-            if (sent.ok || sent.status === 304) {
+            if ((sent.ok || sent.status === 304) && !usesCspNonce(sent.headers)) {
               ctx.waitUntil(refresh());
             }
             return sent;
