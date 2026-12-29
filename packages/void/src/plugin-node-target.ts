@@ -6,7 +6,7 @@ import { replaceNotFound, requestsMissingPage, VoidHeader } from '@void/edge';
 import { dirname, join, relative, resolve } from 'pathslash';
 import { isFileServingAllowed } from 'vite';
 import type { Plugin } from 'vite';
-import { recordBuildOutputDirs } from './cli/build-output-dir.ts';
+import { assertSeparateOutputDirs, recordBuildOutputDirs } from './cli/build-output-dir.ts';
 import { findVoidDependentPackages } from './installed-packages.ts';
 import { findViteModule } from './plugin-dev-config.ts';
 import { findDevReceiver, isViteUrl } from './plugin-dev-requests.ts';
@@ -269,13 +269,13 @@ export function nodeTargetPlugin(
     async buildApp(builder) {
       // SSR must build first so that dist/ssr/app.js exists when the
       // prerender plugin runs in the client environment's closeBundle hook.
-      const ssr = builder.environments.ssr;
-      await builder.build(ssr);
+      const { client, ssr } = builder.environments;
       const serverDir = resolve(ssr.config.root, ssr.config.build.outDir);
-      const client = builder.environments.client;
       const clientDir = client
         ? resolve(client.config.root, client.config.build.outDir)
         : join(dirname(serverDir), 'client');
+      assertSeparateOutputDirs(root, { serverDir, clientDir });
+      await builder.build(ssr);
       if (client) {
         await builder.build(client);
         (

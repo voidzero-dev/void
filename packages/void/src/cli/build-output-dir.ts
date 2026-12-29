@@ -1,6 +1,8 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative } from 'pathslash';
+import { isPathInside, realPathThroughMissing } from '../path-inside.ts';
 import { writeFileAtomic } from '../shared/atomic-write.ts';
+import { workerOriginalSourcesPath } from '../shared/original-sources.ts';
 import type { FrameworkPreset } from './preset.ts';
 
 /** Where a build put its files. Only the build knows, because the Vite config can move them. */
@@ -13,6 +15,28 @@ export type BuildOutputDirs = {
 
 function recordPath(root: string): string {
   return join(root, '.void', 'build-output.json');
+}
+
+/**
+ * Throws when the server and the browser files share a folder. A deploy publishes everything in the
+ * client folder, and a build can empty either one.
+ */
+export function assertSeparateOutputDirs(
+  root: string,
+  { serverDir, clientDir }: BuildOutputDirs,
+): void {
+  const client = realPathThroughMissing(clientDir);
+  for (const path of [serverDir, workerOriginalSourcesPath(serverDir)]) {
+    const server = realPathThroughMissing(path);
+    if (isPathInside(client, server) || isPathInside(server, client)) {
+      const [clientName, serverName] = [clientDir, serverDir].map(
+        (dir) => `${relative(root, dir) || '.'}/`,
+      );
+      throw new Error(
+        `The Vite config puts the browser files in ${clientName} and the server code in ${serverName}, so a deploy could publish the server code. Set environments.client.build.outDir to a folder that isn't inside ${serverName} and doesn't contain it, then build the app again.`,
+      );
+    }
+  }
 }
 
 /** Saves where a build put its files, for commands that don't load the Vite config. */
@@ -75,22 +99,27 @@ export function readBuildOutputDirs(root: string): BuildOutputDirs {
       { cause: error },
     );
   }
-  // An older version of Void, or another tool, builds without writing a record.
+  assertSeparateOutputDirs(root, dirs);
+  // An older version of Void, or a framework, builds without writing a record.
   const recordedAt = statSync(path).mtimeMs;
+  // Other tools can also use these folders, but only a Worker build writes `wrangler.json`.
+  const pairs = serverDirs
+    .filter((dir) => {
+      const worker = statSync(join(dir, 'wrangler.json'), { throwIfNoEntry: false });
+      return dir !== dirs.serverDir && worker !== undefined && worker.mtimeMs > recordedAt;
+    })
+    .map((dir) => [dirs.serverDir, dir]);
   // `build.outDir: 'dist/client'` puts the recorded folders in `dist/client/`, where a default build
   // puts its files.
-  const recordedDirs = [dirs.serverDir, dirs.clientDir];
-  const defaults = [
-    ...serverDirs.map((dir) => [dirs.serverDir, dir]),
-    [dirs.clientDir, defaultClientDir(root)],
-  ];
-  for (const pair of defaults) {
-    if (hasFileNewerThan(pair[1], recordedAt, recordedDirs)) {
-      const [recorded, newer] = pair.map((dir) => relative(root, dir));
-      throw new Error(
-        `Two folders have a build of this app: ${recorded}/, where ${relative(root, path)} says the last one is, and ${newer}/, which is newer. Build the app again. To use ${newer}/ without a build, delete ${relative(root, path)}.`,
-      );
-    }
+  const clientDir = defaultClientDir(root);
+  if (hasFileNewerThan(clientDir, recordedAt, [dirs.serverDir, dirs.clientDir])) {
+    pairs.push([dirs.clientDir, clientDir]);
+  }
+  if (pairs.length > 0) {
+    const [recorded, newer] = pairs[0].map((dir) => `${relative(root, dir)}/`);
+    throw new Error(
+      `Two folders have a build of this app: ${recorded}, where ${relative(root, path)} says the last one is, and ${newer}, which is newer. Delete ${recorded} and ${newer}, then build the app again.`,
+    );
   }
   return dirs;
 }

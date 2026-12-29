@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { toSlash } from 'pathslash';
@@ -162,11 +162,59 @@ describe('resolveBuildOutputDirs', () => {
     const later = Date.now() / 1000 + 60;
     await utimes(asset, later, later);
     expect(() => resolveBuildOutputDirs(root)).toThrow(
-      /out\/client\/.*dist\/client\/, which is newer/,
+      'Two folders have a build of this app: out/client/, where .void/build-output.json says the last one is, and dist/client/, which is newer. Delete out/client/ and dist/client/, then build the app again.',
     );
-    await rm(join(root, '.void/build-output.json'));
-    expect(resolveBuildOutputDirs(root).clientDir).toBe(`${root}/dist/client`);
   });
+
+  it('stops when another framework or an older Void built the Worker in another folder', async () => {
+    const root = await projectWith('dist/ssr', 'dist/server');
+    const dirs = { serverDir: `${root}/dist/ssr`, clientDir: `${root}/dist/client` };
+    recordBuildOutputDirs(root, dirs);
+    const later = Date.now() / 1000 + 60;
+    const writeNewer = async (file: string) => {
+      await writeFile(join(root, 'dist/server', file), '{}');
+      await utimes(join(root, 'dist/server', file), later, later);
+    };
+    // Not a Worker: another tool can put its files there after every build.
+    await writeNewer('index.js');
+    expect(resolveBuildOutputDirs(root)).toEqual(dirs);
+
+    await writeNewer('wrangler.json');
+    expect(() => resolveBuildOutputDirs(root)).toThrow(
+      'Delete dist/ssr/ and dist/server/, then build the app again.',
+    );
+  });
+
+  it.each([
+    { serverDir: 'dist/ssr', clientDir: 'dist' },
+    { serverDir: 'dist/ssr', clientDir: 'dist/ssr' },
+    { serverDir: 'dist/client/server', clientDir: 'dist/client' },
+    { serverDir: 'server', clientDir: 'server/public' },
+    { serverDir: 'dist/ssr', clientDir: '.' },
+  ])(
+    'stops when an older build put $clientDir and $serverDir inside each other',
+    async ({ serverDir, clientDir }) => {
+      const root = await projectWith(serverDir, clientDir);
+      recordBuildOutputDirs(root, {
+        serverDir: join(root, serverDir),
+        clientDir: join(root, clientDir),
+      });
+      expect(() => resolveBuildOutputDirs(root)).toThrow(
+        `puts the browser files in ${clientDir}/ and the server code in ${serverDir}/`,
+      );
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'stops when the files beside a linked server folder are in the client folder',
+    async () => {
+      const root = await projectWith('elsewhere', 'dist');
+      await symlink(join(root, 'elsewhere'), join(root, 'dist/ssr'));
+      const dirs = { serverDir: `${root}/dist/ssr`, clientDir: `${root}/dist` };
+      recordBuildOutputDirs(root, dirs);
+      expect(() => resolveBuildOutputDirs(root)).toThrow('puts the browser files in dist/');
+    },
+  );
 
   it('allows a recorded folder inside the default one', async () => {
     const root = await projectWith('dist/ssr', 'dist/client/client');
@@ -196,9 +244,8 @@ describe('resolveBuildOutputDirs', () => {
       expect(resolveBuildOutputDirs(root)).toEqual(dirs);
 
       // Built by a version of Void that knows neither `outDir` nor the record.
-      await mkdir(join(root, newer, 'assets'));
-      const asset = join(root, newer, 'assets/app.js');
-      await writeFile(asset, 'newer');
+      const asset = join(root, newer, 'wrangler.json');
+      await writeFile(asset, '{}');
       const later = Date.now() / 1000 + 60;
       await utimes(asset, later, later);
       const message = `and ${newer}/, which is newer`;

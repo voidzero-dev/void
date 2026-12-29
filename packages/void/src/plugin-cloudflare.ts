@@ -11,7 +11,7 @@ import type { PluginConfig } from '@cloudflare/vite-plugin';
 import { dirname, isAbsolute, join, relative, resolve } from 'pathslash';
 import type { BuildEnvironment, Plugin } from 'vite';
 import { listPublicFiles } from './app-files.ts';
-import { recordBuildOutputDirs } from './cli/build-output-dir.ts';
+import { assertSeparateOutputDirs, recordBuildOutputDirs } from './cli/build-output-dir.ts';
 import type { BuildOutputDirs } from './cli/build-output-dir.ts';
 import { isDockerReachable } from './cli/container-image.ts';
 import { readGeneratedWranglerConfigFile } from './cli/generated-wrangler-config.ts';
@@ -378,6 +378,9 @@ export function cloudflare(options: {
               join(userConfig.build?.outDir ?? 'dist', name),
           ),
         );
+      }
+      if (environment.command === 'build') {
+        assertSeparateOutputDirs(root, outputDirs());
       }
       // Use Vite's publicDir for a standalone Worker's prebuilt assets. A client
       // entry builds its own output and may start without an assets directory.

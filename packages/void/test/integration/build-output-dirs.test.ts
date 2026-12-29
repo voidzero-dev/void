@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vite-plus/test';
@@ -94,12 +94,15 @@ async function writeVersion(name: string, version: string): Promise<void> {
 
 const env = { ...process.env, VOID_INSPECTOR_PORT: 'false' };
 
+const runBuild = (name: string, config: string) =>
+  spawnAsync(process.execPath, [VP, 'build', '--config', config], {
+    cwd: join(workspace, name),
+    encoding: 'utf8',
+    env,
+  });
+
 async function build(name: string, config = 'vite.config.ts'): Promise<void> {
-  const { status, stdout, stderr } = await spawnAsync(
-    process.execPath,
-    [VP, 'build', '--config', config],
-    { cwd: join(workspace, name), encoding: 'utf8', env },
-  );
+  const { status, stdout, stderr } = await runBuild(name, config);
   expect(status, `${stdout}\n${stderr}`).toBe(0);
 }
 
@@ -212,6 +215,54 @@ describe('a build whose Vite config moves the output', () => {
       expect(worker).toContain('Page newer');
       expect(worker).not.toContain('Page older');
     }
+  });
+
+  it.each(['cloudflare', 'node-static'])(
+    "stops before a %s build puts the server's code in the client folder",
+    async (name) => {
+      await writeVersion(name, 'overlap');
+      await build(name, 'default.config.ts');
+      const server = join(workspace, name, 'dist/ssr');
+      await write(
+        `${name}/overlap.config.ts`,
+        viteConfig("environments: { client: { build: { outDir: 'dist' } } }"),
+      );
+      const { status, stdout, stderr } = await runBuild(name, 'overlap.config.ts');
+      expect(stripVTControlCharacters(stdout + stderr)).toContain(
+        'The Vite config puts the browser files in dist/ and the server code in dist/ssr/',
+      );
+      expect(status).not.toBe(0);
+      expect(await pathExists(server)).toBe(true);
+    },
+  );
+
+  it('gives advice that works after an older Void built into other folders', async () => {
+    const app = join(workspace, 'cloudflare');
+    await writeVersion('cloudflare', 'older');
+    await build('cloudflare');
+    const record = join(app, '.void/build-output.json');
+    const source = await readFile(record);
+    const { atime, mtime } = await stat(record);
+    await build('cloudflare', 'default.config.ts');
+    // It writes no record, so the one of the build before stays.
+    await writeFile(record, source);
+    await utimes(record, atime, mtime);
+
+    const error: unknown = await prepareDeployArtifact(app).catch((thrown: unknown) => thrown);
+    const folders = /Delete (\S+) and (\S+), then build the app again/
+      .exec(String(error))
+      ?.slice(1);
+    expect(folders).toEqual(['out/client/', 'dist/client/']);
+    for (const folder of folders!) {
+      await rm(join(app, folder), { recursive: true });
+    }
+    await writeVersion('cloudflare', 'newest');
+    await build('cloudflare');
+    const { artifact } = await prepareDeployArtifact(app);
+    const worker = Object.values(artifact.workerFiles ?? {})
+      .map((content) => Buffer.from(content, 'base64').toString())
+      .join('\n');
+    expect(worker).toContain('Page newest');
   });
 
   it('deploys the SPA that it just built', async () => {
