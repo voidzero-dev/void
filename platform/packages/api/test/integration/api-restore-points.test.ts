@@ -599,29 +599,6 @@ describe('with two databases that have a migration of the same name', () => {
     expect(await right.json()).toMatchObject({ applied: [USERS.name] });
   });
 
-  it('undoes no rename in another database than the one that has it', async () => {
-    const { databases, live, migrate, post } = await setUpTwo();
-    const other = await live('OTHER_DB', 'users.sql');
-    await migrate({ ...USERS, name: 'users.sql' });
-    await live('DB', USERS.name);
-    await migrate(USERS);
-    const renamed = await post('/migrations/rename', {
-      renames: [{ from: USERS.name, to: 'users.sql' }],
-    });
-    const { database } = await renamed.json<{ database: string }>();
-    expect(database).toBe('DB');
-    expect((await post('/rollback', { deploymentId: other.id })).status).toBe(200);
-
-    const undo = await post('/migrations/rename', {
-      renames: [{ from: 'users.sql', to: USERS.name }],
-      database,
-    });
-
-    expect(undo.status).toBe(409);
-    expect(await undo.json()).toMatchObject({ error: 'live_database_changed' });
-    expect(databases.OTHER_DB.names()).toEqual(['users.sql']);
-  });
-
   it('refuses a restore point of the database that is not live', async () => {
     const { databases, live, migrate, post } = await setUpTwo();
     const first = await live('DB', USERS.name);

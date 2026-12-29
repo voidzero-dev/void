@@ -2677,15 +2677,12 @@ const app = new Hono<ApiEnv>()
     return response;
   })
 
-  // Rename migration records in a project's remote D1 database
+  // Rename migration records in a project's remote D1 database. Only the Void CLI up to 1.21 sends
+  // this, and users who undo a rename that stopped halfway: docs/reference/cli/database.md.
   .post('/:id/migrations/rename', projectAccess('configure'), async (context) => {
     const projectId = context.get('projectAccess').project.id;
 
-    const body = await context.req.json<{
-      renames: Array<{ from: string; to: string }>;
-      /** The binding that an earlier request answered with. The one that undoes it sends it back. */
-      database?: unknown;
-    }>();
+    const body = await context.req.json<{ renames: Array<{ from: string; to: string }> }>();
     if (!body.renames || !Array.isArray(body.renames) || body.renames.length === 0) {
       return apiError(context, 400, 'invalid_request', 'Send a non-empty `renames` array.');
     }
@@ -2772,15 +2769,6 @@ const app = new Hono<ApiEnv>()
         }
         if (!d1Resource) {
           return noD1Database(context);
-        }
-        const changed = liveDatabaseChanged(
-          context,
-          d1Resource,
-          body.database,
-          'No migration was renamed.',
-        );
-        if (changed) {
-          return changed;
         }
 
         const unsettled = await settleDatabaseRestore(tx, context.env, projectId);
@@ -3043,7 +3031,7 @@ const app = new Hono<ApiEnv>()
           );
         }
 
-        return context.json({ ok: true, database: d1Resource.binding_name });
+        return context.json({ ok: true });
       });
     } catch (err) {
       return apiError(
