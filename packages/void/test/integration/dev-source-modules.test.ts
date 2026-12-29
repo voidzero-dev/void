@@ -1,4 +1,4 @@
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer as createHttpServer, request as httpRequest } from 'node:http';
 import type { IncomingHttpHeaders } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -459,6 +459,50 @@ export default defineMiddleware(async (c, next) => {
         }
       }
       expect(await textOf(server, '/', { host: 'localhost' })).toBe('home');
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('runs middleware for a public file at every URL that leads to it', async () => {
+    const root = await createApp();
+    await writeFiles(root, {
+      'middleware/sign-in.ts': `import { defineMiddleware } from 'void';
+export const paths = ['/**', '!/assets/**'];
+export default defineMiddleware((c) => c.text('sign in', 401));
+`,
+      'public/src/hello.ts': 'a public file',
+      // Vite has no list of the public files once there is a link.
+      'private/twin.json': '"a public file"',
+      'media/part.ts': 'export {};\n',
+      'public/media/part.ts': 'a public file',
+    });
+    await symlink(join(root, 'private'), join(root, 'public', 'linked'), 'junction');
+    const server = await startDevServer(root);
+    try {
+      expect(await textOf(server, '/src/greeting.ts', { host: 'localhost' })).toContain('hello');
+      for (const path of [
+        '/src/hello.ts',
+        '/src//../src/hello.ts',
+        '/src/..//src/hello.ts',
+        '/none/../src/hello.ts',
+        '/src/%2e%2e/src/hello.ts',
+        '/linked/twin.json',
+        '/media/part.ts',
+        // Another case opens the same file on macOS and Windows.
+        '/MEDIA/PART.TS',
+        '/SRC/HELLO.TS',
+        '/LINKED/TWIN.JSON',
+      ]) {
+        for (const kind of ['script', 'image', 'empty', 'document']) {
+          const headers = {
+            host: 'localhost',
+            'sec-fetch-dest': kind,
+            'sec-fetch-mode': kind === 'script' ? 'cors' : 'no-cors',
+          };
+          expect(await textOf(server, path, headers), `${kind} ${path}`).not.toContain('public');
+        }
+      }
     } finally {
       await server.close();
     }

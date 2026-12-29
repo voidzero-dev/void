@@ -141,10 +141,15 @@ export async function findDevReceiver(
   const path = decodeFilePath(pathname);
   // Vite also opens a file through a link, or in another case on macOS and Windows.
   const file = realPathThroughMissing(join(root, path));
-  const isPublicSource = app.publicDir !== null && isPathInside(app.publicDir, file);
-  // Servers read these paths in different ways, or never send the files.
-  const isUnclear = /%2f|%5c/i.test(pathname) || /[%\\]|\/\/|\/\./.test(path);
-  if (isUnclear || isPublicSource || app.isPublicFile(pathname) || app.isRedirected(target)) {
+  // Servers read these paths in different ways, or never send the files. The parsed URL has no `..`.
+  const sent = (request.url ?? '/').replace(/[?#].*$/s, '');
+  const isUnclear = /%2f|%5c/i.test(sent) || /[%\\]|\/\/|\/\./.test(decodeFilePath(sent));
+  const isPublic =
+    app.isPublicFile(pathname) ||
+    (app.publicDir !== null &&
+      // Vite also sends one in another case on macOS and Windows, or that `.assetsignore` leaves out.
+      (isPathInside(app.publicDir, file) || existsSync(join(app.publicDir, path))));
+  if (isUnclear || isPublic || app.isRedirected(target)) {
     return 'app';
   }
   const folder = /^\/([\w~-][\w.~-]*)\//.exec(path)?.[1];
