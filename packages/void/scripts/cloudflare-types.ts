@@ -30,11 +30,6 @@ const EVENT_CLASS = 'EventTarget';
  * fits, with what only Cloudflare has.
  */
 const BROWSER_FORMS = new Map([
-  // Without `Omit`, `cf` would have to be the global `CfProperties` as well as `Cf`.
-  [
-    'Request',
-    "Omit<globalThis.Request, 'cf' | 'clone'> & { readonly cf?: Cf | undefined; clone(): Request<CfHostMetadata, Cf> }",
-  ],
   [
     'RequestInit',
     `Omit<globalThis.RequestInit, 'cf'> & Omit<${OWN_CLASS_PREFIX}RequestInit<Cf>, keyof globalThis.RequestInit> & { cf?: Cf | undefined }`,
@@ -43,6 +38,18 @@ const BROWSER_FORMS = new Map([
   ['HeadersInit', 'NonNullable<ConstructorParameters<typeof globalThis.Headers>[0]>'],
   ['BodyInit', 'NonNullable<ConstructorParameters<typeof globalThis.Response>[0]>'],
 ]);
+const REQUEST_BASE = 'RequestBase';
+/**
+ * The app's `Request` with the `cf` that the caller names. It has to extend the class, because
+ * `instanceof Request` narrows no other type. TypeScript would report that `cf` isn't the global one.
+ */
+const REQUEST = [
+  '// @ts-ignore',
+  `interface Request<CfHostMetadata = unknown, Cf = CfProperties<CfHostMetadata>> extends ${REQUEST_BASE}<CfHostMetadata, Cf> {`,
+  '  readonly cf?: Cf | undefined;',
+  '  clone(): Request<CfHostMetadata, Cf>;',
+  '}',
+];
 /** What `drizzle-orm/d1` uses as globals. Without them, `run()` returns `any`. */
 const DRIZZLE_GLOBALS = ['D1Database', 'D1PreparedStatement', 'D1Response', 'D1Result'];
 const IGNORED_GLOBALS =
@@ -344,7 +351,7 @@ export function generateCloudflareTypes(
     const parameters = Array.from({ length: Math.max(taken, own) }, (_, index) => `T${index}`);
     return [
       '// @ts-ignore',
-      `type ${name}${typeArguments(parameters.map((parameter) => `${parameter} = any`))} = typeof globalThis extends { ${name}: unknown } ? globalThis.${name}${typeArguments(parameters.slice(0, taken))} : ${OWN_CLASS_PREFIX}${name}${typeArguments(parameters.slice(0, own))};`,
+      `type ${name === 'Request' ? REQUEST_BASE : name}${typeArguments(parameters.map((parameter) => `${parameter} = any`))} = typeof globalThis extends { ${name}: unknown } ? globalThis.${name}${typeArguments(parameters.slice(0, taken))} : ${OWN_CLASS_PREFIX}${name}${typeArguments(parameters.slice(0, own))};`,
     ].join('\n');
   });
   const exported = [...types.keys()].filter((name) => name !== MODULES_NAMESPACE);
@@ -357,6 +364,7 @@ export function generateCloudflareTypes(
       source.trimEnd(),
       '// @ts-ignore',
       `type ${MERGED_INTERFACE} = SymbolConstructor extends { readonly dispose: unknown } ? globalThis.${MERGED_INTERFACE} : {};`,
+      ...REQUEST,
       '// The classes that browsers have too.',
       ...aliases,
       `export type { ${exported.join(', ')} };`,
