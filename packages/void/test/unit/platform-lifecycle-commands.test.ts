@@ -173,6 +173,34 @@ it('installs, upgrades, repairs, rolls back and uninstalls a platform with custo
   const rollback = ['rollback', 'team', '--runtime', older, '--from-runtime', newer];
   await expect(run(...rollback, '--plan')).rejects.toThrow('Vectorize');
   await saveFeature('vectorize', false);
+
+  // A project made an index while Vectorize was on. Its Worker is as it was after each refusal.
+  await postgres.database.exec(`
+    INSERT INTO users (id, email, provider, provider_id) VALUES ('user', 'a@example.test', 'github', '1');
+    INSERT INTO projects (id, user_id, slug) VALUES ('project', 'user', 'search');
+    INSERT INTO resources (id, project_id, type, cf_id, binding_name)
+      VALUES ('index', 'project', 'vectorize', 'void-index', 'VECTORS');
+  `);
+  const deployed = cloudflare.variable(api, 'PLATFORM_VERSION');
+  for (const flags of [['--plan'], []]) {
+    await expect(run(...rollback, ...flags)).rejects.toThrow(
+      "The chosen runtime can't delete Vectorize indexes, and these projects have some:\n  search\n",
+    );
+  }
+  // What `void project delete search` leaves until the platform has deleted the index.
+  await postgres.database.exec(`
+    DELETE FROM resources;
+    DELETE FROM projects;
+    INSERT INTO project_cleanup_jobs (target, project_id, kind, payload, last_error)
+      VALUES ('index', 'project', 'cf-resource', '{"type":"vectorize","cfId":"void-index"}', 'HTTP 500');
+  `);
+  for (const flags of [['--plan'], []]) {
+    await expect(run(...rollback, ...flags)).rejects.toThrow(
+      /still deleting Vectorize indexes that projects no longer use.* Last error: HTTP 500/,
+    );
+  }
+  expect(cloudflare.variable(api, 'PLATFORM_VERSION')).toBe(deployed);
+  await postgres.database.exec('DELETE FROM project_cleanup_jobs');
   await run(...rollback, '--plan');
 
   postgres.silent = true;

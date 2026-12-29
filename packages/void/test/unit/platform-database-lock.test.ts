@@ -173,20 +173,53 @@ it('turns a dropped lifecycle lock connection into a clear failure instead of a 
   expect(releases).toEqual([reset]);
 }, 30_000);
 
-it('allows downgrades without feature flag support once the last app and pending cleanup job are gone', async () => {
-  await database.exec(`
-    CREATE TABLE resources (type text);
-    CREATE TABLE project_cleanup_jobs (kind text, payload jsonb);
-    INSERT INTO resources VALUES ('kv'), ('flagship');
-    INSERT INTO project_cleanup_jobs VALUES ('cf-resource', '{"type":"flagship"}');
-  `);
-  const check = () => assertRollbackSafe({ query: (text) => database.query(text) }, ['flagship']);
-  await expect(check()).rejects.toThrow('feature flag resources');
-  await database.exec("DELETE FROM resources WHERE type='flagship'");
-  await expect(check()).rejects.toThrow('feature flag resources');
-  await database.exec('DELETE FROM project_cleanup_jobs');
-  await expect(check()).resolves.toBeUndefined();
-});
+it.each([
+  ['flagship', 'flagship', ['cf-resource'], 'feature flags'],
+  ['vectorize', 'vectorize', ['cf-resource'], 'Vectorize indexes'],
+  ['pipelines', 'pipeline', ['cf-resource'], 'Basin Pipelines'],
+  ['aiSearch', 'ai-search', ['cf-resource', 'ai-search-namespace'], 'AI Search indexes'],
+  [
+    'cloudflareArtifacts',
+    'artifacts',
+    ['cf-resource', 'artifacts-namespace', 'artifacts-tokens'],
+    'Artifacts repositories',
+  ],
+] as const)(
+  'refuses a rollback past %s until no project has a resource of it and every cleanup job is done',
+  async (protocol, type, kinds, title) => {
+    await database.exec(`
+      CREATE TABLE projects (id text, slug text);
+      CREATE TABLE resources (project_id text, type text);
+      INSERT INTO projects VALUES ('p1', 'web'), ('p2', 'docs'), ('p3', 'plain');
+      INSERT INTO resources VALUES ('p1', '${type}'), ('p2', '${type}'), ('p3', 'kv');
+    `);
+    const check = () => assertRollbackSafe(pgQueryConnection(database), [protocol]);
+    await expect(check()).rejects.toThrow(
+      `can't delete ${title}, and these projects have some:\n  docs\n  web\n`,
+    );
+    await database.exec("DELETE FROM resources WHERE type <> 'kv'");
+    // A platform from before the table has no jobs.
+    await check();
+    await database.exec(`
+      CREATE TABLE project_cleanup_jobs (kind text, payload jsonb, last_error text);
+      INSERT INTO project_cleanup_jobs VALUES ('cf-resource', '{"type":"kv"}', NULL);
+    `);
+    await check();
+    for (const kind of kinds) {
+      const payload = JSON.stringify(kind === 'cf-resource' ? { type } : { namespace: 'n' });
+      await database.query('INSERT INTO project_cleanup_jobs VALUES ($1, $2, NULL)', [
+        kind,
+        payload,
+      ]);
+      await expect(check()).rejects.toThrow(`still deleting ${title}`);
+      await database.query(
+        "DELETE FROM project_cleanup_jobs WHERE payload->>'type' <> 'kv' OR kind = $1 AND $1 <> 'cf-resource'",
+        [kind],
+      );
+    }
+    await check();
+  },
+);
 
 it('allows an additive schema rollback until a Workflow, cleanup job or saved Workflow plan requires the new runtime', async () => {
   await database.exec(`
