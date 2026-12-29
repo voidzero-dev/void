@@ -431,6 +431,17 @@ describe('errors before anything changes', () => {
     });
   });
 
+  it('does not take a timeout for a permission', async () => {
+    const fixture = await platform();
+    const { answer } = fixture.zone;
+    fixture.zone.answer = (url, init) =>
+      init?.method === 'DELETE'
+        ? Response.json({ success: false, errors: [] }, { status: 408 })
+        : answer(url, init);
+
+    expect(await refusal(fixture)).toMatchObject({ status: 503, code: 'check_failed' });
+  });
+
   it.each([
     {
       broken: 429,
@@ -1499,7 +1510,9 @@ describe('a domain that is removed while a deployment starts', () => {
 
       await expect(
         how === 'deploy' ? fixture.deploy(true) : fixture.rollback(earlier),
-      ).rejects.toThrow('The domain of previews changed while this was starting');
+      ).rejects.toThrow(
+        'The domain or the live deployment of previews changed while this was starting',
+      );
 
       expect(await fixture.row()).toBeUndefined();
       expect(await fixture.route()).not.toHaveProperty('subdomains');

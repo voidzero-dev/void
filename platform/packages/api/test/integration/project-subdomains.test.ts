@@ -33,7 +33,12 @@ import {
   teardownEnv,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
-import { createSubdomainPlatform, FUTURE, NAMES } from './project-subdomains-fixture.ts';
+import {
+  createSubdomainPlatform,
+  dieInCutover,
+  FUTURE,
+  NAMES,
+} from './project-subdomains-fixture.ts';
 import type { SubdomainPlatform } from './project-subdomains-fixture.ts';
 import { saveSecurityPolicy, securityBindings } from './security-fixtures.ts';
 
@@ -241,33 +246,6 @@ describe('the names of a public project with routing.subdomains', () => {
   });
 });
 
-/** Leave behind what a deploy does whose process dies after it switched the route. */
-async function dieInCutover(fixture: Fixture, subdomains: boolean): Promise<string> {
-  const abandoned = await createTestDeployment(env.db, fixture.project.id, 'pending');
-  await env.db
-    .update(deployments)
-    .set({
-      status: 'cutover',
-      updated_at: '2020-01-01T00:00:00.000Z',
-      manifest: JSON.stringify(fixture.deployBody(subdomains).manifest),
-    })
-    .where(eq(deployments.id, abandoned.id));
-  await env.ROUTING.put(
-    `cutover-intent:${abandoned.id}`,
-    JSON.stringify({ projectId: fixture.project.id, ownerId: 'dead-owner', buildId: null }),
-  );
-  await env.ROUTING.put(
-    'previews',
-    JSON.stringify({
-      projectId: fixture.project.id,
-      staticDeploymentId: abandoned.id,
-      version: abandoned.id,
-      ...(subdomains ? { subdomains: true } : {}),
-    }),
-  );
-  return abandoned.id;
-}
-
 describe('a change that breaks halfway', () => {
   const changes: ReadonlyArray<{
     name: string;
@@ -345,7 +323,7 @@ describe('a change that breaks halfway', () => {
     async (abandonedHasNames) => {
       const fixture = await platform();
       const committed = await fixture.deploy(!abandonedHasNames);
-      const abandoned = await dieInCutover(fixture, abandonedHasNames);
+      const abandoned = await dieInCutover(env, fixture, abandonedHasNames);
       // A reconcile meanwhile follows the deployment in cutover, so Access matches the dead one.
       await reconcileProjectZeroTrust(fixture.bindings, env.db, fixture.project.id);
       expect(await fixture.names()).toMatchObject({
@@ -935,7 +913,7 @@ describe('the names of a protected project', () => {
       const fixture = await platform();
       const committed = await fixture.deploy(!abandonedHasNames);
       await fixture.protect(true);
-      const abandoned = await dieInCutover(fixture, abandonedHasNames);
+      const abandoned = await dieInCutover(env, fixture, abandonedHasNames);
       await reconcileProjectZeroTrust(fixture.bindings, env.db, fixture.project.id);
 
       await expect(
@@ -996,7 +974,7 @@ describe('the names of a protected project', () => {
     await fixture.deploy(true);
     await fixture.protect(true);
     await addDomains(fixture, 99);
-    await dieInCutover(fixture, false);
+    await dieInCutover(env, fixture, false);
 
     const response = await fixture.send('/domains', { hostname: 'hundredth.example.com' });
 

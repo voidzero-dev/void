@@ -532,19 +532,17 @@ export async function getVoidPagesDevCss(request, env, payload) {
         const provider = new DevCssProvider(server, root);
 
         server.middlewares.use(async (req, res, next) => {
-          if (!req.url) {
-            return next();
-          }
-          const url = new URL(req.url, 'http://void.local');
+          // `new URL()` throws for a path such as `//a%2fb`, which would stop the dev server.
+          const pathname = req.url?.split('?', 1)[0];
           if (
-            url.pathname === '/@id/' + DEV_CSS_ASSET_MODULE_ID ||
-            url.pathname === '/@id/__x00__' + DEV_CSS_ASSET_MODULE_ID
+            pathname === '/@id/' + DEV_CSS_ASSET_MODULE_ID ||
+            pathname === '/@id/__x00__' + DEV_CSS_ASSET_MODULE_ID
           ) {
             res.statusCode = 404;
             res.end('Not Found');
             return;
           }
-          if (url.pathname !== DEV_CSS_ASSET_ENDPOINT) {
+          if (pathname !== DEV_CSS_ASSET_ENDPOINT) {
             return next();
           }
           if (req.method !== 'POST') {

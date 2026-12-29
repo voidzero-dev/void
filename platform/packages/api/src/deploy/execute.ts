@@ -973,17 +973,6 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
           return { receipt: existing.id } as const;
         }
       }
-      if (inspectedSubdomains) {
-        const changed = await projectDomainChangedMessage(
-          context.env,
-          tx,
-          lockedProject,
-          inspectedSubdomains,
-        );
-        if (changed) {
-          return { projectDomainChanged: changed } as const;
-        }
-      }
       if (usesFlags) {
         const secrets = await listProjectSecretNames(tx, projectId);
         const collision = secrets.find(({ name }) => name === FLAGS_BINDING);
@@ -1141,7 +1130,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
             deploymentId: protectedDeployment.id,
             trigger: 'recovery',
           });
-          await markUnusedProjectSubdomains(tx, projectId, cutoverManifest);
+          await markUnusedProjectSubdomains(tx, projectId, cutoverManifest.subdomains === true);
           recoveredCutover = { ...protectedDeployment, status: 'live', retained: true };
           recoveredDeploymentId = protectedDeployment.id;
           replacedDeploymentId = committedActiveDeploymentId;
@@ -1444,6 +1433,18 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       const currentLiveDeployment =
         recoveredCutover ??
         (committedActiveDeploymentId ? await getDeployment(tx, committedActiveDeploymentId) : null);
+      if (inspectedSubdomains) {
+        // A cutover that this admission finished is the live deployment now.
+        const changed = await projectDomainChangedMessage(
+          context.env,
+          tx,
+          { ...lockedProject, active_deployment_id: currentLiveDeployment?.id ?? null },
+          inspectedSubdomains,
+        );
+        if (changed) {
+          return { projectDomainChanged: changed } as const;
+        }
+      }
       // Store modules must still exist. The collector takes this lock too, and
       // the module index written below protects them once this commits. The
       // lookup reads only the hashes this deploy names, so a store that grows

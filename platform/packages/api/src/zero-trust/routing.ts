@@ -9,7 +9,6 @@ import {
   getProjectDomain,
   getRoutedDeployment,
   getUser,
-  routedDeploymentManifest,
 } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { resolvePlanLimits } from '../plans.ts';
@@ -80,9 +79,6 @@ function managedProtectedApplication(
     : null;
 }
 
-/** The deployment a route switch is about to serve. Without it, the routed deployment is read. */
-export type NextDeployment = Pick<DeployManifest, 'subdomains'> | null;
-
 /**
  * The names of `routing.subdomains`, which the project's own application protects. The shared
  * application's `*.<domain>` covers one level, so without an entry here dispatch refuses them.
@@ -91,12 +87,14 @@ async function protectedSubdomainHostnames(
   db: Db,
   projectId: string,
   configuration: ZeroTrustConfiguration,
-  next: NextDeployment | undefined,
+  next: DeploymentSubdomains | undefined,
 ): Promise<ReadonlyArray<string>> {
   const project = await getProject(db, projectId);
-  const deployment =
-    next === undefined && project ? await routedDeploymentManifest(db, project) : next;
-  return project && deployment?.subdomains
+  if (!project) {
+    return [];
+  }
+  const { enabled } = next ?? deploymentSubdomains(await getRoutedDeployment(db, project));
+  return enabled
     ? (configuration.wildcardApplication?.destinations ?? []).flatMap((hostname) =>
         hostname.startsWith('*.') ? [`*.${project.slug}${hostname.slice(1)}`] : [],
       )
@@ -106,7 +104,8 @@ async function protectedSubdomainHostnames(
 export async function resolveProjectZeroTrustRouting(
   db: DbOrTx,
   projectId: string,
-  next?: NextDeployment,
+  /** The deployment a route switch is about to serve. Without it, the routed deployment is read. */
+  next?: DeploymentSubdomains,
 ): Promise<ProjectZeroTrustRouting | null> {
   return readProjectZeroTrustRouting(db, projectId, false, next);
 }
@@ -115,7 +114,7 @@ async function readProjectZeroTrustRouting(
   db: DbOrTx,
   projectId: string,
   allowReconcilingPublic: boolean,
-  next: NextDeployment | undefined,
+  next: DeploymentSubdomains | undefined,
 ): Promise<ProjectZeroTrustRouting | null> {
   await lockZeroTrustConfiguration(db, 'shared');
   const [configuration, row] = await Promise.all([
@@ -174,7 +173,7 @@ const DENY_ALL_ROUTING: ProjectZeroTrustRouting = { teamDomain: '', audiences: [
 export async function resolveProjectZeroTrustRoutingForPublication(
   db: DbOrTx,
   projectId: string,
-  options: Readonly<{ retryable?: boolean; next?: NextDeployment }> = {},
+  options: Readonly<{ retryable?: boolean; next?: DeploymentSubdomains }> = {},
 ): Promise<ProjectZeroTrustRouting | null> {
   try {
     // A durable bypass makes PUBLIC intent safe even while paginated cleanup
@@ -338,6 +337,8 @@ export async function publishProjectRoutesLocked(
   options: Readonly<{
     budget: { remaining: number };
     cursor: string | null;
+    /** Publish only the project's own route and that of this domain. */
+    hostname?: string;
     /** Gets every route in place of Workers KV. */
     write?: (published: string, current: string | null) => void;
   }>,
@@ -371,6 +372,7 @@ export async function publishProjectRoutesLocked(
       and(
         eq(domains.project_id, project.id),
         cursor === null ? undefined : gt(domains.hostname, cursor),
+        options.hostname === undefined ? undefined : eq(domains.hostname, options.hostname),
       ),
     )
     .orderBy(domains.hostname)
@@ -462,17 +464,19 @@ export async function publishProjectRoutesLocked(
   return projectDomains.length <= domainBudget ? null : (page.at(-1)?.hostname ?? cursor ?? '');
 }
 
-/** Whether every route of the project already has what `publishProjectRoutesLocked` would write. */
+/** Whether the routes already have what `publishProjectRoutesLocked` would write. */
 export async function projectRoutesAreCurrent(
   env: Pick<ApiEnv['Bindings'], 'ROUTING'>,
   db: Db,
   project: RoutedProject,
   protection: ProjectZeroTrustRouting | null,
+  { hostname }: Readonly<{ hostname?: string }> = {},
 ): Promise<boolean> {
   let current = true;
   await publishProjectRoutesLocked(env, db, project, protection, {
     budget: { remaining: Number.MAX_SAFE_INTEGER - 1 },
     cursor: null,
+    hostname,
     write(published, existing) {
       current &&=
         existing !== null &&

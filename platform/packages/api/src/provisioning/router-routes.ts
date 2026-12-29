@@ -1,4 +1,8 @@
-import { apiPath, CloudflareApiError } from '@void/deploy-cloudflare/api';
+import {
+  apiPath,
+  CloudflareApiError,
+  isDefinitiveRefusalStatus,
+} from '@void/deploy-cloudflare/api';
 import { platformCloudflareApi } from '../cloudflare-client.ts';
 import { PlatformBusyError } from '../cloudflare-read-budget.ts';
 import type { ApiEnv } from '../env.ts';
@@ -24,15 +28,15 @@ export const isRateLimit = (error: unknown): boolean =>
 
 /**
  * Whether Cloudflare can have created a route although the request failed. A 409 means that the
- * pattern has a route, which can be the platform's own. After any other 4xx there is none.
+ * pattern has a route, which can be the platform's own. A 408 doesn't say whether Cloudflare created
+ * the route. After any other 4xx there is none.
  */
 const mayHaveCreated = (error: unknown): boolean =>
   !(error instanceof PlatformBusyError) &&
   !(
     error instanceof CloudflareApiError &&
-    error.status >= 400 &&
-    error.status < 500 &&
-    error.status !== 409
+    error.status !== 409 &&
+    (error.status === 429 || isDefinitiveRefusalStatus(error.status))
   );
 
 /**

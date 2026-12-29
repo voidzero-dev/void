@@ -2,11 +2,13 @@ import {
   apiPath,
   CloudflareApiError,
   hasActiveCertificateForHostname,
+  isDefinitiveRefusalStatus,
 } from '@void/deploy-cloudflare/api';
 import type { CloudflareApi } from '@void/deploy-cloudflare/api';
 import { and, eq, isNotNull, ne, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import { platformCloudflareApi } from './cloudflare-client.ts';
+import { getProject } from './db.ts';
 import type { Db, DbOrTx, ProjectCleanupJobInput } from './db.ts';
 import type { ApiEnv } from './env.ts';
 import {
@@ -18,7 +20,7 @@ import type { ProjectDomainConflict, ProjectDomainPermission } from './project-d
 import type { CfFetchOptions } from './provisioning/cloudflare-api.ts';
 import { isCloudflareDenied, isRateLimit, RouterRoutes } from './provisioning/router-routes.ts';
 import { domains, projectCleanupJobs, projects } from './schema.ts';
-import type { Domain } from './types.ts';
+import type { Domain, Project } from './types.ts';
 import { installationId } from './zero-trust/state.ts';
 
 export type ProjectDomainZone = Readonly<{ id: string; name: string }>;
@@ -37,10 +39,31 @@ export const PROJECT_DOMAIN_PERMISSIONS: ReadonlyArray<ProjectDomainPermission> 
  * of a new assignment, or create them again after a removal deleted them. Take it before the lock of
  * a project, because the work under it waits for Cloudflare.
  */
-export async function lockProjectDomainTraffic(db: DbOrTx, hostname: string): Promise<void> {
+async function lockProjectDomainTraffic(db: DbOrTx, hostname: string): Promise<void> {
   await db.execute(
     sql`SELECT pg_advisory_xact_lock(hashtextextended(${`void:project-domain:${hostname}`}, 0))`,
   );
+}
+
+/**
+ * Take the lock of a project and, before it, that of its domain. Returns the project, or null when it
+ * was deleted. Whatever assigns, activates or removes a project domain, or publishes or deletes its
+ * route, does it under these locks. It first reads there which project has the domain and whether that
+ * project is being deleted.
+ *
+ * Deployments and Access publish all routes of a project under the lock of the project alone. That is
+ * enough for them, because an assignment only ends under that lock.
+ */
+export async function lockProjectWithDomain(
+  tx: Db,
+  projectId: string,
+  hostname: string | undefined,
+): Promise<Project | null> {
+  if (hostname) {
+    await lockProjectDomainTraffic(tx, hostname);
+  }
+  await tx.execute(sql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
+  return getProject(tx, projectId);
 }
 
 /** A DNS record or Workers route that Void creates for a project domain. */
@@ -128,7 +151,8 @@ export async function requireProjectDomainPermissions(
       if (isCloudflareDenied(error)) {
         return true;
       }
-      if (!(error instanceof CloudflareApiError) || isRateLimit(error) || error.status >= 500) {
+      // Only a clear answer, such as 404, shows that the token has the permission.
+      if (!(error instanceof CloudflareApiError) || !isDefinitiveRefusalStatus(error.status)) {
         throw error;
       }
     }

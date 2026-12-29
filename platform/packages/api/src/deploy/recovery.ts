@@ -146,7 +146,7 @@ export async function commitCutoverLive(
       trigger: 'deploy',
     });
     // After the scan is queued: it skips a protected project only while the project is settled.
-    await markUnusedProjectSubdomains(tx, projectId, input.manifest);
+    await markUnusedProjectSubdomains(tx, projectId, input.manifest.subdomains === true);
     return { scan, outgoingId: lockedProject.active_deployment_id };
   });
 
@@ -381,18 +381,16 @@ export async function replayDeploymentCutover(
   // Restoring committed code must not wait for Zero Trust reconciliation. The
   // publication resolver fails closed, as deploy compensation does. Promoting
   // a new deployment keeps the strict readiness gate.
+  const subdomains = deploymentSubdomains(deployment);
   const { zeroTrust, afterRouting } = await switchProjectProtection(
     env,
     db,
     project.id,
-    manifest,
+    subdomains,
     options,
   );
   const hasAssets = deploymentAssetCount(deployment) > 0;
-  const subdomainRoute = subdomainRouteFields(
-    deploymentSubdomains(deployment),
-    await getProjectDomain(db, project.id),
-  );
+  const subdomainRoute = subdomainRouteFields(subdomains, await getProjectDomain(db, project.id));
   const routingJson = isStatic
     ? buildStaticRoutingJson({
         privatePreview: Boolean(project.preview_client_id),
@@ -534,8 +532,8 @@ export async function clearProjectExternalState(
   await reconcileManagedResources(env, db, project.id, null, null, undefined, undefined, {
     verifyHosts,
   });
-  await markUnusedProjectSubdomains(db, project.id, null);
-  const afterRouting = await openProjectSubdomains(env, db, project.id, null);
+  await markUnusedProjectSubdomains(db, project.id, false);
+  const afterRouting = await openProjectSubdomains(env, db, project.id, deploymentSubdomains(null));
   await env.ROUTING.delete(projectRouteKey(project));
   await reconcileProjectDomainRoutes(env, domains, null);
   await afterRouting();

@@ -196,11 +196,15 @@ export async function publishStaticDeployment(input: {
     const existingEntry = existingRouting
       ? (JSON.parse(existingRouting) as { suspended?: string })
       : null;
+    const subdomains = {
+      enabled: manifest.subdomains === true,
+      onPlatformDomain: manifest.subdomains === true && deployment.platform_subdomains,
+    };
     const { zeroTrust, afterRouting } = await switchProjectProtection(
       context.env,
       txDb,
       projectId,
-      manifest,
+      subdomains,
     );
     const routingJson = buildStaticRoutingJson({
       privatePreview: Boolean(project.preview_client_id),
@@ -209,13 +213,7 @@ export async function publishStaticDeployment(input: {
       deploymentId: deployment.id,
       assetConfig,
       manifest,
-      subdomainRoute: subdomainRouteFields(
-        {
-          enabled: manifest.subdomains === true,
-          onPlatformDomain: manifest.subdomains === true && deployment.platform_subdomains,
-        },
-        await getProjectDomain(txDb, projectId),
-      ),
+      subdomainRoute: subdomainRouteFields(subdomains, await getProjectDomain(txDb, projectId)),
       suspended:
         existingEntry?.suspended ??
         (currentOwner.suspended_reason === REASON_REQUESTS_EXCEEDED

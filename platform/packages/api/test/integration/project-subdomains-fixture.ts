@@ -4,10 +4,11 @@ import { computeAssetHash } from '../../src/assets.ts';
 import { getDeployment, getProject } from '../../src/db.ts';
 import type { ApiEnv } from '../../src/env.ts';
 import app from '../../src/index.ts';
-import { projects } from '../../src/schema.ts';
+import { deployments, projects } from '../../src/schema.ts';
 import { configurePlatformZeroTrust } from '../../src/zero-trust/installation.ts';
 import { setProjectZeroTrustProtection } from '../../src/zero-trust/project.ts';
 import {
+  createTestDeployment,
   createTestProject,
   createTestUser,
   mockCfApi,
@@ -341,3 +342,34 @@ export async function createSubdomainPlatform(
 }
 
 export type SubdomainPlatform = Awaited<ReturnType<typeof createSubdomainPlatform>>;
+
+/** Leave behind what a deploy does whose process dies after it switched the route. */
+export async function dieInCutover(
+  env: TestEnv,
+  fixture: Pick<SubdomainPlatform, 'project' | 'deployBody'>,
+  subdomains: boolean,
+): Promise<string> {
+  const abandoned = await createTestDeployment(env.db, fixture.project.id, 'pending');
+  await env.db
+    .update(deployments)
+    .set({
+      status: 'cutover',
+      updated_at: '2020-01-01T00:00:00.000Z',
+      manifest: JSON.stringify(fixture.deployBody(subdomains).manifest),
+    })
+    .where(eq(deployments.id, abandoned.id));
+  await env.ROUTING.put(
+    `cutover-intent:${abandoned.id}`,
+    JSON.stringify({ projectId: fixture.project.id, ownerId: 'dead-owner', buildId: null }),
+  );
+  await env.ROUTING.put(
+    'previews',
+    JSON.stringify({
+      projectId: fixture.project.id,
+      staticDeploymentId: abandoned.id,
+      version: abandoned.id,
+      ...(subdomains ? { subdomains: true } : {}),
+    }),
+  );
+  return abandoned.id;
+}
