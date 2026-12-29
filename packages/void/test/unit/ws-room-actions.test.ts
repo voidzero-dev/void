@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vite-plus/test';
+import { requestLocal } from '../../src/runtime/request-local.ts';
 import { defineRoom, defineWebSocket } from '../../src/runtime/ws/index.ts';
 import { getRoom } from '../../src/runtime/ws/room.ts';
 import {
@@ -158,6 +159,26 @@ describe('room action dispatch inside the Durable Object', () => {
     await expect(
       instance.__voidRoomAction!({ name: 'fail', args: [], id: 'id', params: {} }),
     ).rejects.toThrow('deliberate failure');
+  });
+
+  it('runs a query that an action returns in the request of that call', async () => {
+    const call = requestLocal(() => crypto.randomUUID());
+    let seen: string | undefined;
+    const actions = {
+      write() {
+        seen = call.get();
+        // Like a Drizzle query, which runs once awaited.
+        return { then: (resolve: (id: string) => unknown) => resolve(call.get()) };
+      },
+    };
+    const QueryRoom = createWebSocketDurableObject(defineRoom({ messages, actions }), route);
+    const answer = await new QueryRoom(state, {}).__voidRoomAction!({
+      name: 'write',
+      args: [],
+      id: 'id',
+      params: {},
+    });
+    expect(answer).toBe(seen);
   });
 
   it('keeps socket routes out of actions', async () => {

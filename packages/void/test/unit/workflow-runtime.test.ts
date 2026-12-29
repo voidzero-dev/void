@@ -4,6 +4,7 @@ import { expect, it, vi } from 'vite-plus/test';
 import { z } from 'zod';
 import { getRuntimeEnv, withRuntimeEnv } from '../../src/runtime/env/runtime.ts';
 import type { CloudBindings } from '../../src/runtime/handler/index.ts';
+import { requestLocal } from '../../src/runtime/request-local.ts';
 import { createWorkflowEntrypoint } from '../../src/runtime/workflows/entry.ts';
 import {
   defineWorkflow,
@@ -108,6 +109,31 @@ it('restores the environment for deferred step, retry and rollback callbacks', a
     await invoke();
   }
   expect(seen).toEqual(['workflow', 'workflow', 'workflow', 'workflow']);
+});
+
+it('runs a query that a step returns in the request of that step', async () => {
+  const attempt = requestLocal(() => crypto.randomUUID());
+  const seen: Array<string> = [];
+  const query = () => {
+    seen.push(attempt.get());
+    return {
+      // Like a Drizzle query, which runs once awaited.
+      then: (resolve: (id: string) => unknown) => resolve(attempt.get()),
+    } as Promise<string>;
+  };
+  const job = defineWorkflow<unknown, Record<string, unknown>>({
+    async run(_event, step) {
+      await step.do('write', query);
+    },
+  });
+  const run = vi.fn<(_name: string, step: typeof query) => void>();
+  const Worker = createWorkflowEntrypoint(job.class, {});
+  await new Worker({} as ExecutionContext, {}).run(
+    {} as WorkflowEvent<unknown>,
+    { do: run } as unknown as WorkflowStep,
+  );
+  const answer = await run.mock.calls[0][1]();
+  expect(answer).toBe(seen[0]);
 });
 
 it('keeps the registered native class and rejects an invalid definition', () => {
