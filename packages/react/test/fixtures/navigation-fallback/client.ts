@@ -14,6 +14,7 @@ declare global {
     __finishAction?: () => void;
     __tryVisit: VoidRouter['visit'];
     __refresh: VoidRouter['refresh'];
+    __refreshed?: Promise<void>;
     __visit(destination: string, options?: { shallow: boolean }): void;
     // The signal each page's prefetch received, and the one each page read from its router.
     __prefetchSignals: Record<string, AbortSignal>;

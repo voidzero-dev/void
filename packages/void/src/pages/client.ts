@@ -826,7 +826,14 @@ export async function createVoidRouter<Component = unknown>(
   } | null = null;
   // The route state of the page on screen, while the next page renders with its own.
   let settledRouteUrl = routeUrl;
-  const settledPath = () => resolveRenderedPageUrl(settledRouteUrl, getUrlBase()).pathname;
+  const isSettledPath = (url: string) =>
+    resolveRenderedPageUrl(url, getUrlBase()).pathname ===
+    resolveRenderedPageUrl(settledRouteUrl, getUrlBase()).pathname;
+  /**
+   * Whether a refresh loads the page on screen. While Back or Forward is loading, it loads the page
+   * of their history entry, which can have the same address as the page on screen.
+   */
+  const refreshesShownPage = (url: string) => !engine.addressIsAhead() && isSettledPath(url);
   const setRouteState = (
     url: string,
     params: Record<string, string> = routeParams,
@@ -912,13 +919,12 @@ export async function createVoidRouter<Component = unknown>(
       return true;
     }
     // Middleware can serve a page the browser can't match, so the page's own path counts too.
-    const ownPath = url.pathname === settledPath();
-    if (options.preserveState !== false && ownPath) {
+    if (options.preserveState !== false && isSettledPath(target)) {
       return false;
     }
-    // A refresh while Back is loading reloads the page Back moved to, in that page's entry.
-    // Going back to ask first would put it in this page's entry, so it asks before rendering.
-    if (options._refresh && !ownPath) {
+    // Going back to ask first would put the page Back moved to in this page's entry, so its
+    // refresh asks before rendering.
+    if (options._refresh && !refreshesShownPage(target)) {
       return false;
     }
     const match = engine.matchPage(url.pathname + url.search);
@@ -966,10 +972,7 @@ export async function createVoidRouter<Component = unknown>(
   async function askBeforeVisit(consent?: LeaveConsent): Promise<LeaveConsent | null> {
     // The page may stay, so let its own refresh finish.
     const loading = activeNavigation;
-    if (
-      !loading?.options._refresh ||
-      resolveRenderedPageUrl(loading.fetchUrl, getUrlBase()).pathname !== settledPath()
-    ) {
+    if (!loading?.options._refresh || !refreshesShownPage(loading.fetchUrl)) {
       dropLoadingVisit();
     }
     await engine.returnToShownEntry();
@@ -1012,11 +1015,7 @@ export async function createVoidRouter<Component = unknown>(
     rendering?.controller.abort();
     setNavigation(navigationStateFor(resource.fetchUrl + resource.hash, resource.method));
     const { showPending } = adapter;
-    // A refresh while Back is loading reloads the page Back moved to, which isn't on screen.
-    const refreshesShownPage =
-      resource.options._refresh &&
-      resolveRenderedPageUrl(resource.fetchUrl, getUrlBase()).pathname === settledPath();
-    if (showPending && !refreshesShownPage) {
+    if (showPending && !(resource.options._refresh && refreshesShownPage(resource.fetchUrl))) {
       let shellSettled = false;
       const ready = resource.shell.then(
         () => {

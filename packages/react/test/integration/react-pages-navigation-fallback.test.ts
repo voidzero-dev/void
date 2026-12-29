@@ -276,63 +276,197 @@ it.each([
   }
 });
 
-it('keeps the fallback when a refresh takes over from Back', async () => {
+it.each([
+  { change: 'path', first: '/draft', second: '/dashboard' },
+  { change: 'query', first: '/draft?tab=a', second: '/draft?tab=b' },
+  { change: 'query, with a hash', first: '/draft?tab=a#top', second: '/draft?tab=b#top' },
+  { change: 'hash', first: '/draft#one', between: '/dashboard', second: '/draft#two' },
+  { change: 'nothing', first: '/draft', between: '/dashboard', second: '/draft' },
+])(
+  'shows the fallback only for a refresh of the page that Back or Forward loads (new $change)',
+  async ({ first, between, second }) => {
+    const page = await browser.newPage();
+    let gate = Promise.resolve();
+    let release = () => {};
+    await page.route(/\/(draft|dashboard)(\?|$)/, async (route) => {
+      const { pathname, search } = new URL(route.request().url());
+      if (route.request().method() === 'GET') {
+        await gate;
+      }
+      // A refresh ends the visit that Back started, and its request.
+      await route
+        .fulfill({
+          status: 200,
+          contentType: 'application/json',
+          headers: { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+          body: JSON.stringify({
+            component: pathname.slice(1),
+            props: {},
+            params: {},
+            shared: {},
+            url: pathname + search,
+            errors: null,
+          }),
+        })
+        .catch(() => {});
+    });
+    const fallback = page.getByRole('heading', { name: 'Loading dashboard' });
+    const shown = page.getByRole('heading', { name: /Draft page|Dashboard loaded/ });
+    /** Until the last refresh is done. */
+    const idle = () => page.evaluate(() => window.__refreshed);
+    /** An action clears the saved page data, so Back and Forward have to load their page. */
+    const act = async (url: string, replace: boolean) => {
+      await page.evaluate(
+        ([url, replace]) => window.__tryVisit(url, { method: 'POST', replace }).then(() => {}),
+        [url, replace] as const,
+      );
+    };
+    const hold = () => {
+      gate = new Promise((resolve) => {
+        release = resolve;
+      });
+    };
+    const refresh = async () => {
+      const requested = page.waitForRequest(/\/(draft|dashboard)(\?|$)/);
+      await page.evaluate(() => {
+        window.__refreshed = window.__refresh().then(() => {});
+      });
+      await requested;
+      await page.evaluate(
+        () =>
+          new Promise<void>((resolve) => {
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+          }),
+      );
+    };
+    const expectOnScreen = async (url: string) => {
+      expect(page.url()).toBe(new URL(url, base).href);
+      expect([await shown.isVisible(), await fallback.isVisible()]).toEqual([true, false]);
+    };
+    const refreshInPlace = async (url: string) => {
+      hold();
+      await refresh();
+      await expectOnScreen(url);
+      release();
+      await idle();
+    };
+    const move = async (steps: number, url: string) => {
+      hold();
+      await page.evaluate((steps) => history.go(steps), steps);
+      await fallback.waitFor();
+      await refresh();
+      expect(page.url()).toBe(new URL(url, base).href);
+      expect([await shown.isVisible(), await fallback.isVisible()]).toEqual([false, true]);
+      release();
+      await shown.waitFor();
+      await idle();
+      await expectOnScreen(url);
+    };
+    try {
+      await page.goto(base);
+      await page.locator('#app[data-hydrated="true"]').waitFor();
+      await act(first, false);
+      if (between) {
+        await act(between, false);
+      }
+      await act(second, false);
+      await refreshInPlace(second);
+      await act(second, true);
+      await move(between ? -2 : -1, first);
+      await refreshInPlace(first);
+      await act(first, true);
+      await move(between ? 2 : 1, second);
+      await refreshInPlace(second);
+    } finally {
+      release();
+      await page.close();
+    }
+  },
+);
+
+it('keeps the page on screen for a refresh after Back to another hash of it', async () => {
   const page = await browser.newPage();
   let gate = Promise.resolve();
   let release = () => {};
-  await page.route(/\/(draft|dashboard)$/, async (route) => {
-    const component = new URL(route.request().url()).pathname.slice(1);
-    if (component === 'draft') {
+  await page.route(/\/draft$/, async (route) => {
+    await gate;
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      headers: { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      body: JSON.stringify({ component: 'draft', props: {}, params: {}, url: '/draft' }),
+    });
+  });
+  try {
+    await page.goto(base);
+    await page.locator('#app[data-hydrated="true"]').waitFor();
+    await page.evaluate(() => window.__tryVisit('/draft#one').then(() => {}));
+    await page.evaluate(() => window.__tryVisit('/draft#two').then(() => {}));
+    for (const direction of ['back', 'forward'] as const) {
+      const moved = page.waitForURL(direction === 'back' ? '**/draft#one' : '**/draft#two');
+      await page.evaluate((direction) => history[direction](), direction);
+      await moved;
+      gate = new Promise((resolve) => {
+        release = resolve;
+      });
+      const requested = page.waitForRequest(/\/draft$/);
+      await page.evaluate(() => void window.__refresh());
+      await requested;
+      await page.evaluate(
+        () =>
+          new Promise<void>((resolve) => {
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+          }),
+      );
+      expect(await page.getByLabel('Draft').isVisible()).toBe(true);
+      release();
+    }
+  } finally {
+    release();
+    await page.close();
+  }
+});
+
+it('keeps the address of the query that Back loads when a refresh would drop unsaved changes', async () => {
+  const page = await browser.newPage();
+  let gate = Promise.resolve();
+  let release = () => {};
+  await page.route(/\/draft\?/, async (route) => {
+    const { pathname, search } = new URL(route.request().url());
+    if (route.request().method() === 'GET') {
       await gate;
     }
-    // A refresh ends the visit that Back started, and its request.
     await route
       .fulfill({
         status: 200,
         contentType: 'application/json',
         headers: { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
-        body: JSON.stringify({
-          component,
-          props: {},
-          params: {},
-          shared: {},
-          url: `/${component}`,
-          errors: null,
-        }),
+        body: JSON.stringify({ component: 'draft', props: {}, params: {}, url: pathname + search }),
       })
       .catch(() => {});
   });
-  const nextFrame = () =>
-    page.evaluate(
-      () =>
-        new Promise<void>((resolve) => {
-          requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-        }),
-    );
   try {
-    await page.goto(base);
+    // Without a navigation fallback, the page stays editable while Back loads.
+    await page.goto(`${base}?fallback=off`);
     await page.locator('#app[data-hydrated="true"]').waitFor();
-    await page.evaluate(() => window.__visit('/draft'));
-    await page.getByLabel('Draft').waitFor();
-    // An action clears the saved page data, so Back has to load the page.
-    await page.evaluate(() => void window.__tryVisit('/dashboard', { method: 'POST' }));
-    await page.getByRole('heading', { name: 'Dashboard loaded' }).waitFor();
+    for (const url of ['/draft?tab=a#guard', '/draft?tab=b#guard']) {
+      await page.evaluate((url) => window.__tryVisit(url, { method: 'POST' }).then(() => {}), url);
+    }
+    await page.getByLabel('Draft').fill('Unsaved');
     gate = new Promise((resolve) => {
       release = resolve;
     });
+    const loading = page.waitForRequest(/\/draft\?tab=a$/);
     await page.evaluate(() => history.back());
-    const fallback = page.getByRole('heading', { name: 'Loading dashboard' });
-    await fallback.waitFor();
-
-    const requested = page.waitForRequest(/\/draft$/);
-    await page.evaluate(() => void window.__refresh());
-    await requested;
-    await nextFrame();
-    expect(await fallback.isVisible()).toBe(true);
-    expect(await page.getByRole('heading', { name: 'Dashboard loaded' }).isVisible()).toBe(false);
-
+    await loading;
+    const refreshing = page.waitForRequest(/\/draft\?tab=a$/, { timeout: 5000 });
+    await page.evaluate(() => void window.__refresh({ preserveState: false }));
+    await refreshing;
+    expect(page.url()).toBe(new URL('/draft?tab=a#guard', base).href);
     release();
-    await page.getByLabel('Draft').waitFor();
+    await page.getByRole('button', { name: 'Keep editing' }).click();
+    await page.waitForURL('**/draft?tab=b#guard');
+    expect(await page.getByLabel('Draft').inputValue()).toBe('Unsaved');
   } finally {
     release();
     await page.close();
