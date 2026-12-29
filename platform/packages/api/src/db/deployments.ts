@@ -698,6 +698,40 @@ export async function activeDeploymentContainsMigration(
   return result.rows.length > 0;
 }
 
+// A restore can remove a migration from D1 while a previous deployment still needs it.
+// Read only migration and binding data. Full manifests can exceed a Worker's memory.
+function deploymentMigrations(db: Db, projectId: string) {
+  return db
+    .select({
+      id: deployments.id,
+      applied_migrations: deployments.applied_migrations,
+      names: sql<Array<string> | null>`${deployments.manifest}::json #> '{migrations,names}'`,
+      d1: sql<Array<string> | null>`${deployments.manifest}::json #> '{bindings,d1}'`,
+      dialect: sql<string | null>`${deployments.manifest}::json #>> '{migrations,dialect}'`,
+    })
+    .from(deployments)
+    .where(eq(deployments.project_id, projectId));
+}
+
+export async function findMigrationNameConflict(
+  db: Db,
+  projectId: string,
+  targets: ReadonlySet<string>,
+  usesDatabase: (deployed: DeployedMigrations) => boolean,
+): Promise<string | undefined> {
+  for (const row of await deploymentMigrations(db, projectId)) {
+    if (usesDatabase(row)) {
+      const applied = JSON.parse(row.applied_migrations ?? '[]') as Array<string>;
+      const conflict =
+        row.names?.find((name) => targets.has(name)) ?? applied.find((name) => targets.has(name));
+      if (conflict) {
+        return conflict;
+      }
+    }
+  }
+  return undefined;
+}
+
 /**
  * Rewrite `applied_migrations` entries, and the names of the files in each build, across the
  * deployments of a project whose migrations run on the database with the rename.
@@ -722,18 +756,7 @@ export async function renameAppliedMigrations(
       ? names.map((name) => fromToMap.get(name) ?? name)
       : undefined;
   await db.transaction(async (tx) => {
-    const rows = await tx
-      .select({
-        id: deployments.id,
-        applied_migrations: deployments.applied_migrations,
-        // Not the manifests: all of a project's can be too large for a Worker's memory.
-        names: sql<Array<string> | null>`${deployments.manifest}::json #> '{migrations,names}'`,
-        d1: sql<Array<string> | null>`${deployments.manifest}::json #> '{bindings,d1}'`,
-        dialect: sql<string | null>`${deployments.manifest}::json #>> '{migrations,dialect}'`,
-      })
-      .from(deployments)
-      .where(eq(deployments.project_id, projectId))
-      .for('update');
+    const rows = await deploymentMigrations(tx, projectId).for('update');
     for (const row of rows) {
       if (!usesDatabase(row)) {
         continue;

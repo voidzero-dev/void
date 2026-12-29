@@ -87,6 +87,7 @@ export {
   appendProjectMigrations,
   appendAppliedMigrations,
   activeDeploymentContainsMigration,
+  findMigrationNameConflict,
   renameAppliedMigrations,
   renameProjectMigrations,
   getRetainedDeploymentsExcluding,

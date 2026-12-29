@@ -61,6 +61,7 @@ import {
   appendAppliedMigrations,
   appendProjectMigrations,
   activeDeploymentContainsMigration,
+  findMigrationNameConflict,
   getProjectMigrationRows,
   renameAppliedMigrations,
   renameProjectMigrations,
@@ -85,7 +86,10 @@ import {
   usesExternalDatabase,
   wasMigrationRenamed,
 } from '../migrations/database-migrations.ts';
-import type { LoggedMigrationRename } from '../migrations/database-migrations.ts';
+import type {
+  DeployedMigrations,
+  LoggedMigrationRename,
+} from '../migrations/database-migrations.ts';
 import {
   cancelDatabaseRestore,
   databaseRestoreUnsettled,
@@ -393,6 +397,12 @@ async function findLiveDatabase(
   return databases[0];
 }
 
+function usesMigrationDatabase(projectResources: ReadonlyArray<Resource>, database: Resource) {
+  return (deployed: DeployedMigrations) =>
+    !usesExternalDatabase(deployed.dialect) &&
+    deployedDatabases(projectResources, deployed).some(({ id }) => id === database.id);
+}
+
 /**
  * Rewrites the names in the records of every deployment that uses this database, not just the
  * active one: retained and inactive deployments would otherwise keep the old names and break
@@ -414,9 +424,7 @@ async function saveRenames(
     tx,
     projectId,
     renames,
-    (deployed) =>
-      !usesExternalDatabase(deployed.dialect) &&
-      deployedDatabases(projectResources, deployed).some(({ id }) => id === database.id),
+    usesMigrationDatabase(projectResources, database),
   );
   await saveMigrationRenames(tx, projectId, database.cf_id, renames);
 }
@@ -2817,9 +2825,8 @@ const app = new Hono<ApiEnv>()
         const committed: Array<{ from: string; to: string }> = [];
         const unsaved: Array<LoggedMigrationRename> = [];
         // Settling a restore and replaying the rename log can both change the saved list.
-        const current = (await getProjectResources(tx, projectId)).find(
-          ({ id }) => id === d1Resource.id,
-        );
+        const projectResources = await getProjectResources(tx, projectId);
+        const current = projectResources.find(({ id }) => id === d1Resource.id);
         if (!current) {
           return noD1Database(context);
         }
@@ -2886,6 +2893,23 @@ const app = new Hono<ApiEnv>()
             'migration_already_exists',
             `These rename targets are already applied migrations: ${collidingTo.join(', ')}.`,
           );
+        }
+
+        if (effective.length > 0) {
+          const conflict = await findMigrationNameConflict(
+            tx,
+            projectId,
+            new Set(effective.map(({ to }) => to)),
+            usesMigrationDatabase(projectResources, current),
+          );
+          if (conflict) {
+            return apiError(
+              context,
+              400,
+              'migration_already_exists',
+              `A deployment still needs a different migration named "${conflict}". Keep the current filenames.`,
+            );
+          }
         }
 
         // After validation, no clean-DB batch can hit a PK collision. Network

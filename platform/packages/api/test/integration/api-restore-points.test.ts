@@ -766,6 +766,29 @@ describe('a rollback after a restore', () => {
     };
   }
 
+  it.each([true, false])(
+    'refuses to reuse a name a retained build needs after a restore (named: %s)',
+    async (named) => {
+      const { database, live, migrate, post, restore, rollback } = await setUpRollback();
+      await migrate(USERS);
+      const { restorePoint } = await migrate(POSTS);
+      const names = [USERS.name, POSTS.name];
+      const both = await live(build(names, { named }), named ? undefined : names);
+      await live({});
+      await restore(restorePoint);
+
+      const response = await post('/migrations/rename', {
+        renames: [{ from: USERS.name, to: POSTS.name }],
+      });
+
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({ error: 'migration_already_exists' });
+      expect(database.names()).toEqual([USERS.name]);
+      expect(database.names('sqlite_master')).not.toContain('posts');
+      expect(await rollback(both)).toMatchObject(unconfirmed(POSTS.name));
+    },
+  );
+
   it('checks retries against the database after settling a lost restore response', async () => {
     const { database, project, live, migrate, post, restore, rollback } = await setUpRollback();
     await migrate(USERS);
