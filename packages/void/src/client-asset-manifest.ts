@@ -140,7 +140,11 @@ export function readClientBuildFiles(clientDir: string): ClientBuildFiles {
   return { fingerprinted: marked, buildFolder: findBuildFolder(files) };
 }
 
-/** The build's folder as a deploy manifest has it, without slashes around it. */
+/**
+ * The build's folder as a deploy manifest has it, without slashes around it. Without a hash in any
+ * file name it stays unnamed, because an older platform keeps every file in this folder for a year.
+ */
 export function readHashedAssetsPrefix(clientDir: string): string | undefined {
-  return readClientBuildFiles(clientDir).buildFolder?.slice(1, -1);
+  const { buildFolder, fingerprinted } = readClientBuildFiles(clientDir);
+  return fingerprinted?.size === 0 ? undefined : buildFolder?.slice(1, -1);
 }

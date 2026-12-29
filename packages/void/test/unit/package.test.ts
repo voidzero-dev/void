@@ -588,8 +588,11 @@ describe('collectAndHashAssets', () => {
         '/assets/b-2.js': [false, true],
       });
       expect(readHashedAssetsPrefix(TMP)).toBeUndefined();
-      // A build whose scripts have no hash in their names still has a folder.
+      // An older platform keeps every file in the folder for a year, so it isn't told about this one.
       recordClientBuildFiles(TMP, { fingerprinted: new Set(), buildFolder: '/js/' });
+      expect(readHashedAssetsPrefix(TMP)).toBeUndefined();
+      const fingerprinted = new Set(['/js/a-1.js']);
+      recordClientBuildFiles(TMP, { fingerprinted, buildFolder: '/js/' });
       expect(readHashedAssetsPrefix(TMP)).toBe('js');
     } finally {
       await rm(`${TMP}.fingerprinted.txt`, { force: true });

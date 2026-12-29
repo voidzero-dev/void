@@ -22,7 +22,7 @@ So `public/docs/logo.png` is served beside `pages/docs/[...slug].tsx`, and the p
 - Files answer `GET` and `HEAD`. Other methods get `405`, also `OPTIONS`. See [Files for another origin](#files-for-another-origin).
 - Anything missing in the build's own folder is a `404` that browsers don't keep, also if your build doesn't put hashes in file names. A page or route answers there only if it is in that folder, such as `pages/assets/[id].tsx`. One that matches every path, such as `pages/[...slug].tsx`, doesn't.
 
-A page or route with a parameter can match a file's URL and have middleware of its own, as an argument of `defineHandler()` or in a `_middleware` file. That middleware runs first, and the file is sent when it lets the request through. So `pages/private/[name].server.ts` with `defineHandler(auth, loader)` also protects `public/private/report.pdf`. For a script of the build, only a page or route in the build's folder does this.
+A page or route with a parameter can match a file's URL and have middleware of its own, as an argument of `defineHandler()` or in a `_middleware` file. That middleware runs first, and the file is sent when it lets the request through. So `pages/private/[name].server.ts` with `defineHandler(auth, loader)` also protects `public/private/report.pdf`. Scripts of the build are covered only by a page or route in the build's folder.
 
 A check inside a loader, a handler or a layout doesn't cover files, because the file is sent instead of running it. The same goes for a function that wraps a handler:
 
@@ -140,11 +140,11 @@ On a direct Cloudflare deployment, [`routing.alwaysUseHttps`](./redirects.md#htt
 - Give files in one folder the same headers, so that one rule covers them.
 - Keep the build's files in a folder of their own with `build.assetsDir`.
 
-Files with a header of more than 2,000 characters start it too, because Cloudflare would leave that header out. A redirect, such as the one from `/about.html` to `/about`, is sent without that header. If a rule for only some of these redirects would need more than 100 rules, a redirect can have the headers of the other files in its folder. It is never cached longer than your rules say.
+Files with a header of more than 2,000 characters start it too, because Cloudflare would leave that header out. A redirect, such as the one from `/about.html` to `/about`, is sent without that header. Above 100 rules, a redirect can also get the headers of other files in its folder. So can a redirect from a URL with encoded characters, such as `/%61bout.html`.
 
 On a direct Cloudflare deployment, the Worker answers where there is no file. That includes the shell of an SPA at a URL such as `/settings` and the 404 page of a static site. On the Workers Free plan these count towards the daily request limit, and Cloudflare answers them with `429` once it is reached. Files keep working.
 
-SPAs serve `index.html` for a `GET` that no file, route or page answers, so client-side routing works. A browser that asks for a script, a style, an image or a `fetch()` gets a plain `404` instead. So does a request below `/api`, unless someone opens the URL in a browser. Caches never keep these answers, whatever a header rule says. A route that answers `404` itself keeps its answer. For a static site with a `404.html` page, set [`routing.notFound`](../../reference/config.md#routing-notfound):
+SPAs serve `index.html` for a `GET` that no file, route or page answers, so client-side routing works. A browser that asks for a script, a style, an image or a `fetch()` gets a plain `404` instead. So does a request below `/api`, unless someone opens the URL in a browser. These answers get `Cache-Control: no-store`, whatever a header rule says. A route that answers `404` itself keeps its answer. For a static site with a `404.html` page, set [`routing.notFound`](../../reference/config.md#routing-notfound):
 
 ```ts
 import { defineConfig } from 'void/config';

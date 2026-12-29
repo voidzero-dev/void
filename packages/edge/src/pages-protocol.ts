@@ -55,6 +55,24 @@ export function replaceCachePolicy(headers: Headers, policy: string): void {
   }
 }
 
+const CACHE_POLICY_HEADERS: ReadonlySet<string> = new Set(
+  ['Cache-Control', ...OTHER_CACHE_POLICY_HEADERS].map((name) => name.toLowerCase()),
+);
+
+/** How far a policy limits who may keep an answer: `no-store` nobody, `private` only the visitor. */
+function cacheLimit(policy: string | null): number {
+  const directives = policy?.toLowerCase().split(/\s*,\s*/) ?? [];
+  return directives.includes('no-store') ? 2 : directives.includes('private') ? 1 : 0;
+}
+
+/**
+ * Whether a header rule may set this header on an answer. The code that sent `no-store` or `private`
+ * knows who the answer is for and a rule doesn't, so a rule can only make that stricter.
+ */
+export const allowsHeaderRule = (answer: Headers, name: string, value: string): boolean =>
+  !CACHE_POLICY_HEADERS.has(name.toLowerCase()) ||
+  cacheLimit(value) >= cacheLimit(answer.get('Cache-Control'));
+
 /** Result-only action replies, including field errors, must stay uncached after header rules. */
 export function protectPageActionResultCache(headers: Headers, original: Headers = headers): void {
   if (

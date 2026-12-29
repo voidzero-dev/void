@@ -243,6 +243,11 @@ export default defineMiddleware(async (c, next) => {
   c.header('X-Late', name, { append: name === 'ada' });
 });
 `,
+    // Sends a visitor to a page, also where a fallback rule names the same one.
+    'middleware/15.both.ts': `import { defineMiddleware } from 'void';
+export const paths = ['/both/**'];
+export default defineMiddleware((c) => c.rewrite('/plain'));
+`,
     ...page(
       'edits/[edit]/[first]',
       60,
@@ -371,6 +376,7 @@ export const GET = defineHandler(signedIn, (c) => c.html('<main>render ' + crypt
       '/short/*': 1,
       '/nothing/*': 60,
       '/kept-out/*': 60,
+      '/both/*': 60,
     },
     headers: {
       '/plain': ['X-Rule: page'],
@@ -381,6 +387,7 @@ export const GET = defineHandler(signedIn, (c) => c.html('<main>render ' + crypt
       '/named/alias': ['X-Rule: page'],
       '/nothing/*': ['X-Rule: page', 'Cache-Control: public, max-age=60'],
       '/kept-out/*': ['X-Rule: asked'],
+      '/both/*': ['X-Rule: asked', 'X-Frame-Options: DENY'],
     },
     rewrites: { '/alias': '/named/alias', '/ruled/*': '/response/:splat' },
     fallbacks: {
@@ -389,6 +396,7 @@ export const GET = defineHandler(signedIn, (c) => c.html('<main>render ' + crypt
       '/any/*': '/plain',
       '/short/*': '/brief',
       '/kept-out/*': '/nothing/b',
+      '/both/*': '/plain',
     },
   },
   // Only a local Worker needs the binding named. A deploy adds it.
@@ -454,6 +462,7 @@ export function checkStoredPages(findServer: () => FileRoutingServer): void {
       'Void-Page-Headers',
       'Void-Stored-Page',
       'Void-Page-Path',
+      'Void-Fallback-Path',
       'Void-Page-Overrides',
     ]) {
       expect(third.headers.has(name), name).toBe(false);
@@ -722,6 +731,17 @@ export function checkStoredPages(findServer: () => FileRoutingServer): void {
       }
     },
   );
+
+  it('has the headers of the rules for both paths after c.rewrite(), on every visit', async () => {
+    const answers = [await get('/both/a'), await storedAnswer('/both/a'), await get('/both/a')];
+    for (const { headers, store } of answers) {
+      expect([headers.get('X-Rule'), headers.get('X-Frame-Options')], `${store}`).toEqual([
+        'asked',
+        'DENY',
+      ]);
+      expect(headers.has('Void-Fallback-Path')).toBe(false);
+    }
+  });
 
   // A rule for the path can't keep a 404 that a later deploy may fill.
   it.each(['/nothing/a', '/kept-out/a'])('lets no cache keep the 404 of %s', async (path) => {
