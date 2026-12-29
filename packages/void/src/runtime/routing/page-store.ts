@@ -316,7 +316,7 @@ export async function serveWithPageCache(
     request,
     serve,
     () => hasCopy,
-    () => received,
+    () => received.clone() as Request,
   );
   return finish ? finish(sent, rendered?.copyHeaders ?? sent.headers) : sent;
 }
