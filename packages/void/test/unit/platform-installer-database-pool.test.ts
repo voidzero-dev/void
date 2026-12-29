@@ -210,7 +210,20 @@ it.each([
     reason: 'Connection terminated due to connection timeout',
   },
   { server: 'stops answering after the sign-in', signIn: true, reason: 'Query read timeout' },
-])('stops waiting for a server that $server', async ({ signIn, reason }) => {
+  {
+    server: 'has a longer URL timeout',
+    signIn: true,
+    reason: 'Query read timeout',
+    timeout: 60_000,
+  },
+  {
+    server: 'has a shorter URL timeout',
+    signIn: true,
+    reason: 'Query read timeout',
+    timeout: 2000,
+  },
+  { server: 'disables the URL timeout', signIn: true, reason: 'Query read timeout', timeout: 0 },
+])('stops waiting for a server that $server', async ({ signIn, reason, timeout }) => {
   let markWaiting = () => {};
   const waiting = new Promise<void>((resolve) => {
     markWaiting = resolve;
@@ -229,10 +242,12 @@ it.each([
   );
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   try {
-    const read = readForPlan(url);
+    const read = readForPlan(timeout === undefined ? url : `${url}?query_timeout=${timeout}`);
     await waiting;
-    await vi.advanceTimersByTimeAsync(10_000);
-    const error = await read;
+    await vi.advanceTimersByTimeAsync(Math.min(timeout || 10_000, 10_000));
+    const error = await Promise.race([read, 'still waiting']);
+    // Let the server close even if the URL overrode the plan deadline.
+    await vi.advanceTimersByTimeAsync(60_000);
     expect(error).toBeInstanceOf(PlatformDatabaseUnreachableError);
     expect(error).toHaveProperty(
       'message',

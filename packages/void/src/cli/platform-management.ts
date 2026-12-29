@@ -846,12 +846,12 @@ export async function runInstalledPlatformCommand(
     ) {
       const deployment = await withLiveAuthentication(plan.deployment);
       if (!deployment.authentication.accessProtection) {
-        const savedTokenOrigins = activateInstallationAccessCredentials({
+        const access = activateInstallationAccessCredentials({
           plan: { ...plan, deployment },
           secrets,
         });
         await withPlatformProgress('Checking if Cloudflare Access needs a sign-in', () =>
-          signInToCompanyAccess(Object.values(healthCheckUrls), savedTokenOrigins),
+          signInToCompanyAccess(Object.values(healthCheckUrls), access),
         );
         markPhase('company access');
       }
