@@ -157,7 +157,8 @@ function binaryInputType(value: unknown): string | undefined {
     }
   }
   for (const entry of Array.isArray(value) ? value : Object.values(value)) {
-    const type = binaryInputType(entry);
+    // Skips the call for each number of a file sent as byte values.
+    const type = typeof entry === 'object' ? binaryInputType(entry) : undefined;
     if (type) {
       return type;
     }
