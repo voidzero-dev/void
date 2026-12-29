@@ -323,7 +323,7 @@ A route and a file in your project can have the same path, such as `routes/docs/
 | An `import`, a `<script type="module">` or a worker    | The file  |
 | `fetch()`, an image, a stylesheet or any other request | The route |
 
-A page such as `pages/[...slug].tsx` only answers when the browser opens a page. Every other request gets the file. If you open the app from another computer on plain HTTP, the browser doesn't say what it loads. Then the route also answers an `import`, except for `.ts`, `.tsx`, `.jsx`, `.vue` and `.svelte` files.
+A page such as `pages/[...slug].tsx` only answers when the browser opens a page. Every other request gets the file. If you open the app from another computer on plain HTTP, the browser doesn't say what it loads. Then the route also answers an `import`, except for `.ts`, `.tsx`, `.jsx`, `.vue` and `.svelte` files. With a route for every path, such as `routes/[...path].ts`, a page that imports a `.css` or `.json` file doesn't load there. Use HTTPS to open the app from another computer, or give the route a path that starts with fixed text.
 
 Use `basicAuth()` for a temporary site gate. Void's reserved `/__void` endpoints remain accessible for deployment and development tooling. Read credentials through callbacks:
 
