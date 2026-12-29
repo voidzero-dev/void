@@ -86,18 +86,20 @@ An open editor notices a new global type after about a second. In a large reposi
 
 ## `void/no-shared-request-state` {#no-shared-request-state}
 
-Reports a module variable that is set to the signed-in user or session. One Worker instance handles requests from many users, so the next request can read it.
+Reports a module variable that holds the signed-in user or session, if a function can read the user of another request from it. One Worker instance handles many requests at the same time. All of them share its module variables, and another request can run during each `await`.
 
 ```ts
-// Wrong: the next request can read this user.
+// Wrong: another request can replace the user during the await.
 import { defineHandler } from 'void';
 import { getUser, type AuthUser } from 'void/auth';
+import { kv } from 'void/kv';
 
 let user: AuthUser | null;
 
-export const loader = defineHandler(() => {
+export const loader = defineHandler(async () => {
   user = getUser();
-  return { name: user?.name };
+  const theme = await kv.get('theme');
+  return { theme, name: user?.name };
 });
 ```
 
@@ -105,15 +107,23 @@ export const loader = defineHandler(() => {
 // Right
 import { defineHandler, requestLocal } from 'void';
 import { getUser } from 'void/auth';
+import { kv } from 'void/kv';
 
 const user = requestLocal(() => getUser());
 
-export const loader = defineHandler(() => {
-  return { name: user.get()?.name };
+export const loader = defineHandler(async () => {
+  const theme = await kv.get('theme');
+  return { theme, name: user.get()?.name };
 });
 ```
 
-The rule reports only an assignment to a module-level `let` or `var`. The value has to come directly from `getUser()`, `requireAuth()`, or `getSession()` in `void/auth`. It can be the whole user or session, or the field `id`, `email`, `name`, or `image`, such as `name = getUser()?.name ?? 'Guest'`.
+The rule looks at functions that set a module-level `let` or `var` to the result of `getUser()`, `requireAuth()`, or `getSession()` from `void/auth`. The result can be the whole user or session, or its `id`, `email`, `name`, or `image`, such as `name = getUser()?.name ?? 'Guest'`. The rule reports the assignment in these cases:
+
+- The function sets the variable with `??=` or `||=`. The first user then stays there for all requests.
+- The function reads the variable before it sets it, as in `if (!user) user = getUser()`.
+- The function has an `await` after the assignment, and reads the variable after that `await`.
+
+If you use the user of an earlier request on purpose, for example to log it, write `// oxlint-disable-next-line void/no-shared-request-state` above the assignment.
 
 ::: warning
 The rule misses all other ways to share a user's data, so a clean result doesn't show that your app is safe.
@@ -121,15 +131,17 @@ The rule misses all other ways to share a user's data, so a clean result doesn't
 
 For example, it doesn't report any of these:
 
+- A variable that one function sets and another one reads, such as middleware that sets the user for later handlers.
 - A user that you first store in another variable, or read from the handler's context, such as `c.get('user')`.
 - A user that you put in an object, an array, or a `Map`, such as `state.user = getUser()`.
+- An `await` in a branch, such as `if (isNew) await sendWelcome()`.
 - Data that you load for one user, such as `orders = await listOrders(getUser()!.id)`. The rule can't tell this from data that you cache for all users on purpose.
 
 The rule skips code that can be correct:
 
-- A variable that the file never reads, or only compares with `===` or `!==`, such as the ID of the last user.
+- A variable that you only compare with `===` or `!==`, such as the ID of the last user.
 - A variable that the file also sets to another value, such as `user = null` at the end of the handler. This is only safe if no `await` runs in between.
-- Files that end in `.test.*`, `.spec.*`, or `.stories.*`, and files in folders such as `tests`, `e2e`, `testing`, `fixtures`, or `mocks`. A test often keeps what a handler received.
+- Files and folders with `test`, `spec`, `mock`, `fixture`, `stories`, or `e2e` as a word in their name, such as `test-utils/` or `createTestApp.ts`. A test often keeps what a handler received.
 
 It also skips Vue, Svelte, and Astro components. Each instance of a component has its own variables. The variables in Vue's plain `<script>` and Svelte's `<script module>` are different: all requests share them, so don't keep a user there.
 
@@ -162,7 +174,7 @@ export const loader = defineHandler(async () => ({ posts: await db.select().from
 
 The rule reports `void/ai`, `void/db`, `void/email`, `void/email/testing`, `void/isr`, `void/kv`, `void/queues`, `void/sandbox`, and `void/storage`. For `void/apps`, `void/durable`, `void/flags`, `void/live`, and `void/workflows`, the build fails, so the rule doesn't report them.
 
-The rule reports only an import that the page's script uses as a value, and misses the rest. For example, it doesn't report an import that only the template of a Vue or Svelte page uses.
+The rule reports only an import that the page's script uses as a value, and misses the rest. For example, it doesn't report an import that only the template of a Vue or Svelte page uses. It also reports an import in code that the page never runs, such as a function that nothing calls.
 
 The rule looks for pages in the folder that [`sourceDir`](./config.md#sourcedir) sets. It reads the config file without running it. If `sourceDir` isn't a plain string there, or the config spreads another object, the rule reports nothing.
 
@@ -170,7 +182,7 @@ The rule also doesn't report:
 
 - An import that the page only uses as a type, because the build removes it.
 - An `import()`, because code usually checks where it runs before it loads a module.
-- A page that can check where it runs, because it can use the import only on the server. The rule looks for `typeof name === 'undefined'`, for `window`, `document`, `navigator`, `localStorage`, `globalThis`, and `process`, and for any name that contains `server`, `browser`, `client`, or `ssr`. Such a name can also have another meaning, such as `queryClient`, and the rule then misses the page.
+- A page that can check where it runs, because it can use the import only on the server. The rule looks for `typeof name === 'undefined'`, for `window`, `document`, `navigator`, `localStorage`, `globalThis`, `process`, and `import.meta.vitest`, and for any name that contains `server`, `browser`, `client`, `ssr`, `canUseDOM`, `isWorker`, or `isNode`. Such a name can also have another meaning, such as `queryClient`, and the rule then misses the page.
 - `SandboxLimitError` and `SandboxUnavailableError` from `void/sandbox`. You can use them in the browser to check an error.
 - Layouts and error pages. If all of your pages are [island pages](../guide/pages-routing/islands.md), these run only on the server. If not, they also run in the browser, and need their data from [middleware](../guide/pages-routing/layouts.md#shared-data).
 - A component outside `pages/`, or a `_Component` file next to a page. An island page can use them only on the server.
