@@ -47,9 +47,10 @@ import { loadLocalEnv } from '../shared/env.ts';
 import { isDeclarationFile, SCRIPT_EXTENSIONS } from '../shared/file-extensions.ts';
 import { getProxyUrl, getToken } from './auth.ts';
 import {
-  ensurePlatformAccessToken,
   ensurePlatformProxyAccess,
   isCloudflareAccessChallenge,
+  PlatformSignInCancelledError,
+  retryWithAccessSignIn,
 } from './cf-access.ts';
 import { PlatformApiError, PlatformClient, isPlatformBusyError } from './client.ts';
 import type { DbArgs } from './db-args.ts';
@@ -75,6 +76,7 @@ import {
   quoteSqlString,
 } from './db-export-sequences.ts';
 import type { SeedModuleImporter } from './db-seed-loader.ts';
+import { discardResponse } from './discard-response.ts';
 import { formatTimestamp } from './gen.ts';
 import { confirm, isCancel, outro, log, text } from './interactive-prompts.ts';
 import { KeychainUnavailableError } from './keyring.ts';
@@ -1514,7 +1516,10 @@ async function runExecute(
       if (!d1Bindings.includes(configuredBinding) && d1Bindings.length === 1) {
         binding = d1Bindings[0];
       }
-    } catch {
+    } catch (error) {
+      if (error instanceof PlatformSignInCancelledError) {
+        throw error;
+      }
       // Keep the configured binding name (or 'DB' by default) if resource discovery fails.
     }
 
@@ -1548,11 +1553,14 @@ async function runExecute(
     const first = requestProxy();
     let res = await first.response;
     if (isCloudflareAccessChallenge(res) && !first.accessHeaders['CF-Access-Client-Id']) {
-      await res.body?.cancel();
-      ensurePlatformAccessToken(proxyUrl, true, false, first.accessHeaders['cf-access-token']);
-      // A verified perimeter challenge occurs before D1 executes. Retry once
+      discardResponse(res);
+      // A verified perimeter challenge occurs before D1 executes. Retry only
       // at the original proxy URL; never follow or authenticate to Location.
-      res = await requestProxy().response;
+      res = await retryWithAccessSignIn(
+        proxyUrl,
+        first.accessHeaders['cf-access-token'],
+        () => requestProxy().response,
+      );
     }
 
     if (!res.ok) {

@@ -16,12 +16,14 @@ import type {
   InstallationResource,
   InstallationResourceKind,
   PlatformCapabilityName,
+  PlatformDeploymentManifest,
   PlatformInstallationManifest,
 } from '@void/platform';
 import { ensurePlatformAccessToken } from './cf-access.ts';
 import { optionArguments } from './cli-command.ts';
 import { confirm, isCancel, log, outro, select } from './interactive-prompts.ts';
 import { printCommand, printSuccess, formatUrl, note, pc } from './output.ts';
+import { signInToCompanyAccess } from './platform-access-preflight.ts';
 import { activatePlatformAccessCredentials } from './platform-access-setup.ts';
 import { turnOffInstalledProjectZeroTrust } from './platform-app-access.ts';
 import type { PlatformArgs } from './platform-args.ts';
@@ -53,12 +55,15 @@ import {
   readLoginReplacementFile,
   replacePendingInstallationAuthentication,
 } from './platform-install-auth.ts';
+import { activateInstallationAccessCredentials } from './platform-install-preparation.ts';
+import { platformHealthCheckUrls } from './platform-installer-health.ts';
 import {
   findPlatformWorkerOutsideChanges,
   formatPlatformWorkerOutsideChanges,
   reviewPlatformWorkerOutsideChanges,
   uploadPlatformWorkerOutsideChanges,
 } from './platform-installer-outside-changes.ts';
+import { mergePlatformLiveAuthenticationDeployment } from './platform-installer-types.ts';
 import {
   acquirePlatformDatabaseLifecycleLock,
   createPlatformHealthProbeToken,
@@ -396,6 +401,11 @@ export async function runInstalledPlatformCommand(
       }
       assertPlatformRollbackCompatibility(manifest, runtime, rollbackSourceRuntime);
     }
+    // `void platform config auth protection` changes the database, not the installation record.
+    const withLiveAuthentication = async (deployment: PlatformDeploymentManifest) => {
+      const live = await databaseLock?.readAuthenticationState?.();
+      return live ? mergePlatformLiveAuthenticationDeployment(deployment, live) : deployment;
+    };
     const recovery = readInstallationRecoverySecrets(manifest);
     const gatewayToken =
       process.env.VOID_PLATFORM_RUNTIME_CLOUDFLARE_API_TOKEN || recovery?.cloudflareApiToken;
@@ -443,6 +453,8 @@ export async function runInstalledPlatformCommand(
         ...(apiUrl && appAccessSetupToken
           ? {
               turnOffProjectZeroTrust: async () => {
+                const { authentication } = await withLiveAuthentication(manifest.deployment);
+                const protectedByAccess = authentication.accessProtection === true;
                 const saved: unknown = recovery?.accessCredentialsJson
                   ? JSON.parse(recovery.accessCredentialsJson)
                   : {};
@@ -450,10 +462,11 @@ export async function runInstalledPlatformCommand(
                   activatePlatformAccessCredentials(
                     JSON.stringify({ [apiUrl]: (saved as Record<string, unknown>)[apiUrl] }),
                     [apiUrl],
+                    protectedByAccess,
                   );
                 }
-                if (manifest.deployment.authentication.accessProtection) {
-                  ensurePlatformAccessToken(apiUrl, false, true);
+                if (protectedByAccess) {
+                  ensurePlatformAccessToken(apiUrl, true);
                 }
                 await turnOffInstalledProjectZeroTrust({
                   apiUrl,
@@ -823,6 +836,26 @@ export async function runInstalledPlatformCommand(
       ),
     });
     markPhase('outside changes');
+    // The health check runs after the Workers are deployed. Sign in to a company's own Access first.
+    const healthCheckUrls = platformHealthCheckUrls(plan, installation, runtime.manifest);
+    if (
+      healthCheckUrls &&
+      // Null until the first deployment. The hostnames may not exist before it, and a lookup now
+      // could be cached as missing.
+      manifest.endpoints.apiUrl !== null
+    ) {
+      const deployment = await withLiveAuthentication(plan.deployment);
+      if (!deployment.authentication.accessProtection) {
+        const savedTokenOrigins = activateInstallationAccessCredentials({
+          plan: { ...plan, deployment },
+          secrets,
+        });
+        await withPlatformProgress('Checking if Cloudflare Access needs a sign-in', () =>
+          signInToCompanyAccess(Object.values(healthCheckUrls), savedTokenOrigins),
+        );
+        markPhase('company access');
+      }
+    }
     progress = createPlatformProgress();
     progress.start(
       args.subcommand === 'upgrade'

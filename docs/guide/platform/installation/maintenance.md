@@ -69,6 +69,53 @@ secret manager to an object keyed by each exact API/proxy origin, with
 and stops if the gate still rejects its checks. Account-wide Default-Deny and
 deployed-application policies remain your responsibility.
 
+### Sign in to your company's Access application {#company-access}
+
+If your company put its own Access application in front of the platform,
+`void platform upgrade`, `repair`, `rollback`, and `enable` sign in to it before
+they change anything. They check each address that the health check requests after
+the deployment, and sign in if Access protects it:
+
+- the API and the proxy
+- `https://void-platform-health.<application-domain>`, or the `workers.dev` URL of the
+  dispatch Worker if the platform has no application domain
+- the email gateway, if platform email is on
+
+For each address, the commands use the first of these that they find:
+
+1. The entry for the address in `VOID_ACCESS_CREDENTIALS`.
+2. The service token that Void saved with the installation. Void saves one for the API and
+   the proxy when it sets up Access protection, and keeps it when you turn the protection off.
+3. The sign-in that Void saved on this machine.
+4. The sign-in in the cache of `cloudflared`.
+5. A new sign-in in the browser. This needs a terminal.
+
+While Access protection that Void set up is on, the saved service token comes before
+`VOID_ACCESS_CREDENTIALS`.
+
+If a saved sign-in is expired or Access rejects it, the commands use the next one. If Access
+rejects a service token, they stop. If that was the saved one, set `VOID_ACCESS_CREDENTIALS` with
+an entry for the address.
+
+Without a terminal, set `VOID_ACCESS_CREDENTIALS` with an entry for each protected address, and
+add a **Service Auth** policy for the service token to the Access application:
+
+```json
+{
+  "https://void-team-api.example.workers.dev": {
+    "CF_ACCESS_CLIENT_ID": "<service-token client ID>",
+    "CF_ACCESS_CLIENT_SECRET": "<service-token client secret>"
+  }
+}
+```
+
+If the sign-in fails, the command stops and changes nothing. A sign-in needs HTTPS. If Access
+protects an `http://` address, use its `https://` address.
+
+`void platform domain set` and `void platform install --resume` don't sign in,
+and neither do `repair` and `upgrade` if the installation's Workers were never deployed. Set
+`VOID_ACCESS_CREDENTIALS` for these commands, also in a terminal.
+
 ### Accounts with Default-Deny {#default-deny}
 
 When the account's Zero Trust organization uses Default-Deny, Cloudflare blocks
@@ -414,6 +461,8 @@ void platform discover --account <account-id> --installation <id-or-name>
 ```
 
 Discovery restores local installation records after verifying the resources belong to your platform. It also works for interrupted or disabled installations. If infrastructure is missing, run `void platform repair [id]` after discovery. If ownership cannot be verified, the command stops without changing resources.
+
+If Cloudflare Access protects the API, `discover` [signs in](#company-access) in the same way. Without a terminal, set `VOID_ACCESS_CREDENTIALS` with an entry for the API URL.
 
 After discovery, set `VOID_PLATFORM_DATABASE_URL` for migrations and administrator commands. An upgrade that preserves all deployed Workers can use their existing secrets. If you need to recreate a missing Worker, restore its original credentials from your secret manager:
 

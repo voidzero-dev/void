@@ -184,6 +184,7 @@ describe('Access installer setup', () => {
           },
         }),
         [plan.apiUrl, plan.proxyUrl],
+        true,
       ),
     ).toThrow('scoped');
     expect(process.env.VOID_ACCESS_CREDENTIALS).toBe('{}');

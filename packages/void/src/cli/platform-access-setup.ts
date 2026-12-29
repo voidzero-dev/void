@@ -415,16 +415,28 @@ function secretReference(name: string): string {
 export function activatePlatformAccessCredentials(
   encoded: string | undefined,
   origins: ReadonlyArray<string>,
+  protectedByAccess: boolean,
 ): void {
   if (encoded) {
-    process.env.VOID_ACCESS_CREDENTIALS = mergePlatformAccessCredentials(encoded, origins);
+    process.env.VOID_ACCESS_CREDENTIALS = mergePlatformAccessCredentials(
+      encoded,
+      origins,
+      protectedByAccess,
+    ).credentials;
   }
 }
 
+/**
+ * Adds the saved credentials to VOID_ACCESS_CREDENTIALS. If an origin has both, the saved one wins
+ * while Void's own Access protection is on, or is being set up. With protection off, the user's
+ * entry wins: the saved token is left over, and Access may no longer accept it.
+ * `savedOrigins` are the origins that use the saved one.
+ */
 export function mergePlatformAccessCredentials(
   encoded: string,
   origins: ReadonlyArray<string>,
-): string {
+  protectedByAccess: boolean,
+): { credentials: string; savedOrigins: ReadonlyArray<string> } {
   const entries: unknown = JSON.parse(encoded);
   if (!entries || typeof entries !== 'object' || Array.isArray(entries)) {
     throw new Error('platform: Invalid saved Access credentials.');
@@ -450,7 +462,15 @@ export function mergePlatformAccessCredentials(
   if (!current || typeof current !== 'object' || Array.isArray(current)) {
     throw new Error('platform: VOID_ACCESS_CREDENTIALS must contain an origin-keyed object.');
   }
-  return JSON.stringify({ ...current, ...entries });
+  return protectedByAccess
+    ? {
+        credentials: JSON.stringify({ ...current, ...entries }),
+        savedOrigins: Object.keys(entries),
+      }
+    : {
+        credentials: JSON.stringify({ ...entries, ...current }),
+        savedOrigins: Object.keys(entries).filter((origin) => !Object.hasOwn(current, origin)),
+      };
 }
 
 export async function preparePlatformAccessSetup(input: {
@@ -800,11 +820,11 @@ export async function preparePlatformAccessSetup(input: {
   if (result.credentials) {
     const accessCredentialsJson = JSON.stringify(result.credentials);
     input.save({ accessCredentialsJson });
-    activatePlatformAccessCredentials(accessCredentialsJson, [
-      input.plan.apiUrl,
-      input.plan.proxyUrl,
-      ...(input.additionalOrigins ?? []),
-    ]);
+    activatePlatformAccessCredentials(
+      accessCredentialsJson,
+      [input.plan.apiUrl, input.plan.proxyUrl, ...(input.additionalOrigins ?? [])],
+      true,
+    );
   }
   return result;
 }
