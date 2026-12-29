@@ -442,17 +442,17 @@ export default (_c, next) => next();`,
     ]);
   });
 
-  it('reads the exported cron rather than matching comments or string contents', async () => {
+  it('reads the exported cron through type assertions rather than matching comments or string contents', async () => {
     await createFile(
       'crons/actual.ts',
       `// export const cron = "1 * * * *";
 const example = 'export const cron = "2 * * * *"';
-export const cron = ["0 * * * *", \`30 * * * *\`] as const;
+export const cron = ["0 * * * *", \`30 * * * *\`, "45 * * * *"!] as const;
 export default () => {};`,
     );
     const result = await scanRoutes(TMP);
     expect(result.jobs).toEqual([
-      { filePath: 'actual.ts', name: 'actual', crons: ['0 * * * *', '30 * * * *'] },
+      { filePath: 'actual.ts', name: 'actual', crons: ['0 * * * *', '30 * * * *', '45 * * * *'] },
     ]);
   });
 
