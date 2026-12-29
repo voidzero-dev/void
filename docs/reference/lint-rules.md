@@ -5,7 +5,7 @@ outline: deep
 
 # Lint Rules
 
-Void ships rules for [oxlint](https://oxc.rs/docs/guide/usage/linter.html), the linter that `vp lint` runs. New apps use them by default. If your project already has an older Void without the rules, `void init` leaves them out and tells you which version has them. In an existing app, add them to `vite.config.ts`:
+Void ships rules for [oxlint](https://oxc.rs/docs/guide/usage/linter.html), the linter that `vp lint` runs. New apps use them by default. If your project already asks for another version of Void, `void init` adds them only after it has installed a version that has them. If not, it prints the lines to add later. In an existing app, add them to `vite.config.ts`:
 
 ```ts
 import { defineConfig } from 'vite-plus';
@@ -67,7 +67,7 @@ import type { KVNamespace } from 'void/cloudflare' with { 'resolution-mode': 'im
 
 The rule reports nothing in these cases:
 
-- A TypeScript, Vue, Svelte or Astro file of your repository declares a type with that name. The output of `wrangler types` does.
+- A TypeScript, Vue, Svelte or Astro file of your repository declares a type with that name. The output of `wrangler types` does. If the file has a syntax error, the rule can't read it, and every name in it counts as declared.
 - A `package.json`, `tsconfig.json` or TypeScript file of your repository mentions `@cloudflare/workers-types` or `worker-configuration`, the file that `wrangler types` writes. Cloudflare's types can then be global. In a monorepo, one package that mentions it turns the rule off in all packages.
 - The file has a comment such as `@ts-expect-error`, `@ts-ignore` or `@ts-nocheck`. An import could fix the error that the comment expects.
 - Another part of a Vue or Svelte component mentions the type. The rule checks one script block at a time.
