@@ -849,7 +849,8 @@ it('creates missing routes past 100 domains whose pattern goes to another Worker
 
 it.each([
   [429, 1, 1],
-  // Each failure can hide a created route, so the list is read again.
+  // Each of these failures can hide a created route, so the list is read again.
+  [408, 3, 4],
   [500, 3, 4],
   [400, 101, 1],
   // Another request can have created the route, so the list is read again.
