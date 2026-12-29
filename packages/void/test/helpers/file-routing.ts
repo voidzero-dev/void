@@ -1394,6 +1394,13 @@ export const paths = ['/to/**', '/refused/**'];
 export default defineMiddleware((c) =>
   c.req.path.startsWith('/to/') ? c.rewrite(c.req.path.slice('/to'.length)) : c.notFound());
 `,
+      'middleware/02.replace.ts': `import { defineMiddleware } from 'void';
+export const paths = ['/replaced/**'];
+export default defineMiddleware(async (c, next) => {
+  c.req.raw = new Request(c.req.raw, { headers: { 'X-By': 'middleware' } });
+  await next();
+});
+`,
       'pages/index.tsx': page('home'),
       'pages/post/[id].tsx': page('post'),
       'pages/post/[id].server.ts': `export const revalidate = 60;
@@ -1430,7 +1437,11 @@ export const GET = defineHandler((c) => {
         '/stored/*': ['X-Rule: stored', 'Cache-Control: public, max-age=60'],
         '/to/inner/ruled': ['X-Rule: asked'],
       },
-      fallbacks: { '/lost/*': '/inner/lost', '/to/none/*': '/inner/none' },
+      fallbacks: {
+        '/lost/*': '/inner/lost',
+        '/replaced/*': '/inner/replaced',
+        '/to/none/*': '/inner/none',
+      },
     },
   },
   cases: [
@@ -1456,6 +1467,8 @@ export const GET = defineHandler((c) => {
     // Its `fallbacks` are for the path that has nothing.
     { path: '/to/lost/a', status: 200, body: 'page inner', rule: 'inner', cache: 'no-store' },
     { path: '/to/none/a', status: 404, rule: null, cache: 'no-store' },
+    // Also when middleware there replaces `c.req.raw`.
+    { path: '/to/replaced/a', status: 200, body: 'page inner', rule: 'inner', cache: 'no-store' },
   ],
 };
 export const rewritten: FileRoutingTable = {
