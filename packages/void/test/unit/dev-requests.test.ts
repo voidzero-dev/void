@@ -17,6 +17,7 @@ const FILES = [
   'src/main.ts',
   'src/notes.md',
   'docs/v1.2/index.md',
+  'releases/1.2.json',
   'media/part.ts',
   '.cache/main.ts',
   '__generated/main.ts',
@@ -55,10 +56,24 @@ function appWith(
 
 /** Vite's graph has the files that the code of a page imports. */
 const imported = new Set<string>();
-const client = {
-  moduleGraph: {
-    getModulesByFile: (file: string) => (imported.has(file) ? new Set() : undefined),
-    urlToModuleMap: new Map([['/styles/made-up.css', {}]]),
+const server = {
+  config: { assetsInclude: () => false },
+  environments: {
+    client: {
+      moduleGraph: {
+        getModulesByFile: (file: string) => (imported.has(file) ? new Set() : undefined),
+        getModuleByUrl: async () => undefined,
+      },
+      pluginContainer: {
+        resolveId: async (id: string) => {
+          if (id === '/styles/made-up.css') {
+            return { id };
+          }
+          return id === '/releases/1.2' ? { id: `${root}/releases/1.2.json` } : null;
+        },
+        load: async () => null,
+      },
+    },
   },
 } as unknown as Parameters<typeof findDevReceiver>[2];
 
@@ -66,7 +81,7 @@ const script = { 'sec-fetch-dest': 'script' };
 const document = { 'sec-fetch-dest': 'document', accept: 'text/html' };
 
 describe('who a request in dev is for', () => {
-  it.each<[string, ReturnType<typeof findDevReceiver>]>([
+  it.each<[string, Awaited<ReturnType<typeof findDevReceiver>>]>([
     ['/@vite/client', 'vite'],
     ['/node_modules/a/index.js', 'vite'],
     ['/src/main.ts', 'vite'],
@@ -104,70 +119,78 @@ describe('who a request in dev is for', () => {
     ['*', 'app'],
     ['/src/%00.ts', 'vite'],
     [`/src/${'a'.repeat(5000)}.ts`, 'vite'],
-  ])('%s: %s', (url, receiver) => {
-    expect(findDevReceiver(root, appWith(), client, { url, method: 'GET', headers: {} })).toBe(
-      receiver,
-    );
+  ])('%s: %s', async (url, receiver) => {
     expect(
-      findDevReceiver(root, appWith(), client, { url, method: 'GET', headers: document }),
+      await findDevReceiver(root, appWith(), server, { url, method: 'GET', headers: {} }),
+    ).toBe(receiver);
+    expect(
+      await findDevReceiver(root, appWith(), server, { url, method: 'GET', headers: document }),
     ).toBe(receiver);
   });
 
   // Where case matters there is no such folder, so this is not a module either.
-  it('is the app for a public file in any case that the file system accepts', () => {
+  it('is the app for a public file in any case that the file system accepts', async () => {
     const request = { url: '/PUBLIC/account/list.ts', method: 'GET', headers: {} };
-    expect(findDevReceiver(root, appWith(), client, request)).toBe('app');
+    expect(await findDevReceiver(root, appWith(), server, request)).toBe('app');
   });
 
-  it('is the app where a route matches, unless a page loads the module', () => {
+  it('is the app where a route matches, unless a page loads the module', async () => {
     const app = appWith({ routes: ['/:path{.+}'] });
     for (const url of ['/pages/login.tsx', '/pages/login.css', '/main.ts']) {
-      expect(findDevReceiver(root, app, client, { url, method: 'GET', headers: {} }), url).toBe(
-        'app',
-      );
       expect(
-        findDevReceiver(root, app, client, { url, method: 'GET', headers: document }),
+        await findDevReceiver(root, app, server, { url, method: 'GET', headers: {} }),
         url,
       ).toBe('app');
-      expect(findDevReceiver(root, app, client, { url, method: 'GET', headers: script }), url).toBe(
-        'module',
-      );
+      expect(
+        await findDevReceiver(root, app, server, { url, method: 'GET', headers: document }),
+        url,
+      ).toBe('app');
+      expect(
+        await findDevReceiver(root, app, server, { url, method: 'GET', headers: script }),
+        url,
+      ).toBe('module');
     }
     for (const url of [
       '/pages/none.tsx',
       '/account',
       '/media/part.ts',
       '/public/account/list.ts',
+      '/src/%00.ts',
+      `/src/${'a'.repeat(5000)}.ts`,
     ]) {
-      expect(findDevReceiver(root, app, client, { url, method: 'GET', headers: script }), url).toBe(
-        'app',
-      );
+      expect(
+        await findDevReceiver(root, app, server, { url, method: 'GET', headers: script }),
+        url,
+      ).toBe('app');
     }
     // What `fetch()` asks for can be a route whose file only the server reads.
     const fetched = { 'sec-fetch-dest': 'empty', accept: '*/*' };
-    const plainHttp = { accept: '*/*' };
+    const plainHttp = { accept: '*/*', referer: 'http://192.0.2.1/' };
     for (const headers of [fetched, plainHttp]) {
       const notes = { url: '/src/notes.md', method: 'GET', headers };
-      expect(findDevReceiver(root, app, client, notes)).toBe('app');
+      expect(await findDevReceiver(root, app, server, notes)).toBe('app');
       imported.add(`${root}/src/notes.md`);
-      expect(findDevReceiver(root, app, client, notes)).toBe('module');
+      expect(await findDevReceiver(root, app, server, notes)).toBe('module');
       imported.clear();
+      const madeUp = { url: '/styles/made-up.css?t=1766700000000', method: 'GET', headers };
+      expect(await findDevReceiver(root, app, server, madeUp)).toBe('module');
+      // Vite adds the extension of a file to find one.
+      const release = { url: '/releases/1.2', method: 'GET', headers };
+      expect(await findDevReceiver(root, app, server, release)).toBe('app');
     }
-    const madeUp = { url: '/styles/made-up.css?t=1', method: 'GET', headers: script };
-    expect(findDevReceiver(root, app, client, madeUp)).toBe('module');
     // A folder that is named like a file.
     const folder = { url: '/docs/v1.2', method: 'GET', headers: script };
-    expect(findDevReceiver(root, app, client, folder)).toBe('app');
+    expect(await findDevReceiver(root, app, server, folder)).toBe('app');
     const redirected = appWith({ redirects: ['/src/*'] });
     const main = { url: '/src/main.ts', method: 'GET', headers: script };
-    expect(findDevReceiver(root, redirected, client, main)).toBe('app');
+    expect(await findDevReceiver(root, redirected, server, main)).toBe('app');
   });
 
-  it('is the Worker first where middleware names the path, or a header rule matches', () => {
+  it('is the Worker first where middleware names the path, or a header rule matches', async () => {
     const named = appWith({ paths: ['/**', '!/assets/**', '/src/**'] });
     const ask = (app: DevAppPaths, url: string) =>
-      findDevReceiver(root, app, client, { url, method: 'GET', headers: {} });
-    expect(ask(named, '/src/main.ts')).toBe('module');
-    expect(ask(named, '/pages/login.tsx')).toBe('vite');
+      findDevReceiver(root, app, server, { url, method: 'GET', headers: {} });
+    expect(await ask(named, '/src/main.ts')).toBe('module');
+    expect(await ask(named, '/pages/login.tsx')).toBe('vite');
   });
 });

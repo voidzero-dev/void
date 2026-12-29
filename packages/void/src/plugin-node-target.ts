@@ -66,7 +66,7 @@ function honoMiddleware(
           : `http://${req.headers.host || 'localhost'}${req.url}`,
       );
       const path = url.pathname;
-      const receiver = dev?.findReceiver(req) ?? (isViteUrl(path) ? 'vite' : 'app');
+      const receiver = (await dev?.findReceiver(req)) ?? (isViteUrl(path) ? 'vite' : 'app');
       if (path.startsWith('/__') || receiver === 'vite') {
         next();
         return;
@@ -310,7 +310,7 @@ export function nodeTargetPlugin(
         );
       };
       const findReceiver = (request: IncomingMessage) =>
-        findDevReceiver(root, options.appPaths(), server.environments.client, request);
+        findDevReceiver(root, options.appPaths(), server, request);
       const publicUrl = publicDir ? pathToFileURL(`${publicDir}/`) : null;
       // The app asks this binding for files, as it asks `dist/client` in production.
       const assetsFor = (publicFiles: AssetBinding): AssetBinding => ({

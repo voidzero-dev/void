@@ -38,27 +38,36 @@ export function isVitestServer(config: {
 }
 
 /**
- * Whether Vite has a module or a file at a URL, also one that a plugin makes up and no file has. A
+ * The ID of what Vite has at a URL, also of a file that a plugin makes up and that isn't on disk. A
  * query such as `?import` doesn't say so: a page can answer that URL too.
  */
-export async function isViteModule(server: ViteDevServer, url: string): Promise<boolean> {
+export async function findViteModule(
+  server: Pick<ViteDevServer, 'config' | 'environments'>,
+  url: string,
+): Promise<string | undefined> {
   const { moduleGraph, pluginContainer } = server.environments.client;
   try {
     // As Vite asks its plugins, without the timestamp of a hot update.
     const id = decodeURI(url)
       .replace(/\bt=\d{13}&?/, '')
       .replace(/[?&]$/, '');
-    if ((await moduleGraph.getModuleByUrl(id)) || (await pluginContainer.resolveId(id))) {
-      return true;
+    const found = (await moduleGraph.getModuleByUrl(id)) ?? (await pluginContainer.resolveId(id));
+    if (found) {
+      return found.id ?? id;
     }
     // A plugin can have only `load`. Vite's own answers for every image, whether there is one or not.
     const [path] = id.split('?');
-    return !server.config.assetsInclude(path) && (await pluginContainer.load(path)) !== null;
+    return !server.config.assetsInclude(path) && (await pluginContainer.load(path)) !== null
+      ? path
+      : undefined;
   } catch {
     // The URL isn't valid, or a plugin refuses it.
-    return false;
+    return undefined;
   }
 }
+
+export const isViteModule = async (server: ViteDevServer, url: string): Promise<boolean> =>
+  (await findViteModule(server, url)) !== undefined;
 
 const listeningCallbacks = new WeakMap<
   NonNullable<ViteDevServer['httpServer']>,

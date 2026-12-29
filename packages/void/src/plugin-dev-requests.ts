@@ -4,6 +4,8 @@ import { decodeFilePath, matchLiteralPattern, VoidHeader } from '@void/edge';
 import { join } from 'pathslash';
 import type { Plugin, ViteDevServer } from 'vite';
 import { isPathInside, realPathThroughMissing } from './path-inside.ts';
+import { findViteModule } from './plugin-dev-config.ts';
+import { isPageResource } from './runtime/routing/page-resource.ts';
 
 /** URLs that only Vite answers. The Cloudflare plugin takes them as `run_worker_first` rules. */
 const VITE_URLS: ReadonlyArray<string> = [
@@ -61,34 +63,41 @@ const FILE_KINDS = new Set(
   'script style image font audio video track worker sharedworker audioworklet'.split(' '),
 );
 
+/** What this file needs from the dev server. */
+type DevRequestServer = Pick<ViteDevServer, 'config' | 'environments'>;
+
 /**
  * Whether a page loads one of Vite's files at a URL that a route matches too, as `/[...slug]` matches
  * the modules of its own page. The browser names what it loads, except for `fetch()` and on plain HTTP
- * from another computer. Vite's module graph tells then: it has what the page's code imports. It
- * lacks an image that only the HTML names, and what an open page loads after a restart.
+ * from another computer. Then the route answers, unless the page's code imports the file.
+ *
+ * Vite's module graph can't decide for every request: it lacks an image that only the HTML names, and
+ * what an open page loads after a restart.
  */
-function loadsViteFile(
-  { method, headers }: Pick<IncomingMessage, 'method' | 'headers'>,
-  { file, pathname }: { file: string; pathname: string },
-  { moduleGraph }: Pick<ViteDevServer['environments']['client'], 'moduleGraph'>,
-): boolean {
-  const kind = headers['sec-fetch-dest'];
-  if (
-    (method !== 'GET' && method !== 'HEAD') ||
-    headers.accept?.includes('text/html') ||
-    headers[VoidHeader.Pages.name.toLowerCase()] !== undefined
-  ) {
+async function loadsViteFile(
+  { method = 'GET', headers }: Pick<IncomingMessage, 'method' | 'headers'>,
+  target: URL,
+  file: string,
+  server: DevRequestServer,
+): Promise<boolean> {
+  const asked = new Headers();
+  for (const name of ['accept', 'referer', 'sec-fetch-dest', VoidHeader.Pages.name.toLowerCase()]) {
+    const value = headers[name];
+    if (typeof value === 'string') {
+      asked.set(name, value);
+    }
+  }
+  if (!isPageResource(new Request(target, { method, headers: asked }))) {
     return false;
   }
-  const isNamed = typeof kind === 'string' && FILE_KINDS.has(kind);
-  if (isNamed && existsSync(file) && statSync(file).isFile()) {
-    return true;
+  const isNamed = FILE_KINDS.has(asked.get('sec-fetch-dest') ?? '');
+  if (existsSync(file)) {
+    const { moduleGraph } = server.environments.client;
+    return statSync(file).isFile() && (isNamed || moduleGraph.getModulesByFile(file) !== undefined);
   }
-  return (
-    (isNamed || kind === undefined || kind === 'empty') &&
-    // By its URL, a file that a plugin makes up.
-    (moduleGraph.getModulesByFile(file) !== undefined || moduleGraph.urlToModuleMap.has(pathname))
-  );
+  // A plugin can make a file up. Vite also finds `/releases/1.2.json` for `/releases/1.2`.
+  const id = await findViteModule(server, target.pathname + target.search);
+  return id !== undefined && (isNamed || !existsSync(id.replace(/\?.*$/s, '')));
 }
 
 /**
@@ -101,12 +110,12 @@ function loadsViteFile(
  * Middleware that leaves out the build's files skips a `module`, so only Vite answers one. No page,
  * route or public file can be reached that way.
  */
-export function findDevReceiver(
+export async function findDevReceiver(
   root: string,
   app: DevAppPaths,
-  client: Pick<ViteDevServer['environments']['client'], 'moduleGraph'>,
+  server: DevRequestServer,
   request: Pick<IncomingMessage, 'url' | 'method' | 'headers'>,
-): 'app' | 'module' | 'vite' {
+): Promise<'app' | 'module' | 'vite'> {
   const target = URL.parse(`http://${authorityOf(request.headers) || 'localhost'}${request.url}`);
   if (!target) {
     return 'app';
@@ -134,7 +143,7 @@ export function findDevReceiver(
   if (isSource && !app.isRouted(pathname)) {
     return app.hasHeaderRule(pathname) || app.isNamedByMiddleware(pathname) ? 'module' : 'vite';
   }
-  return loadsViteFile(request, { file, pathname }, client) ? 'module' : 'app';
+  return (await loadsViteFile(request, target, file, server)) ? 'module' : 'app';
 }
 
 /** A path that always goes to the Worker: no dev middleware answers it and no rule excludes it. */
@@ -174,7 +183,8 @@ export function devRequestsPlugin(options: {
     configureServer: {
       // Ahead of the Cloudflare plugin's middleware and of any that answers a path itself.
       order: 'pre',
-      handler({ config, environments, httpServer, middlewares }) {
+      handler(server) {
+        const { config, httpServer, middlewares } = server;
         const { host } = config.server;
         const appHosts = new Set(['localhost', ...(typeof host === 'string' ? [host] : [])]);
         const isSubdomain = (authority: string): boolean => {
@@ -189,29 +199,28 @@ export function devRequestsPlugin(options: {
         httpServer?.prependListener('request', (request: IncomingMessage) => {
           fromBrowser.add(request);
         });
+        const send = async (request: IncomingMessage): Promise<void> => {
+          const receiver = await findDevReceiver(options.root, options.appPaths(), server, request);
+          const isExcluded = isExcludedUrl(request.url);
+          const goesToWorker =
+            isSubdomain(authorityOf(request.headers)) || (receiver !== 'vite' && isExcluded);
+          // Not for Vite: a proxy in the Vite config sends all headers to another server.
+          if (receiver !== 'app' && (goesToWorker || !isExcluded)) {
+            request.headers[VoidHeader.DevModuleAuth.name.toLowerCase()] = options.token;
+          }
+          if (goesToWorker) {
+            // The Cloudflare plugin compares this with its rules, then sends `originalUrl`.
+            request.url = WORKER_PATH;
+          }
+        };
         middlewares.use((request, _response, next) => {
           // The dev server answers some of Void's reserved paths itself. The app gets none of them.
           const isBrowser = fromBrowser.delete(request);
           if (isBrowser && options.isWorkerFirst() && !request.url?.startsWith('/__void/')) {
-            const receiver = findDevReceiver(
-              options.root,
-              options.appPaths(),
-              environments.client,
-              request,
-            );
-            const isExcluded = isExcludedUrl(request.url);
-            const goesToWorker =
-              isSubdomain(authorityOf(request.headers)) || (receiver !== 'vite' && isExcluded);
-            // Not for Vite: a proxy in the Vite config sends all headers to another server.
-            if (receiver !== 'app' && (goesToWorker || !isExcluded)) {
-              request.headers[VoidHeader.DevModuleAuth.name.toLowerCase()] = options.token;
-            }
-            if (goesToWorker) {
-              // The Cloudflare plugin compares this with its rules, then sends `originalUrl`.
-              request.url = WORKER_PATH;
-            }
+            send(request).then(() => next(), next);
+          } else {
+            next();
           }
-          next();
         });
 
         /** Whether this app's own hot reload client opens the socket, and not another app's. */

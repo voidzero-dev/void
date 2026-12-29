@@ -337,6 +337,8 @@ export default defineMiddleware(async (c, next) => {
       'docs/guide.md': '# Guide\n',
       'docs/welcome.html': '<p>Welcome</p>\n',
       'docs/v1.2/index.md': '# Version 1.2\n',
+      // Vite adds the extension of a file to find one.
+      'docs/v1.3.json': '{}\n',
       'docs/logo.svg': '<svg xmlns="http://www.w3.org/2000/svg"/>\n',
       'docs/page.ts': "import logo from './logo.svg?url';\nexport default logo;\n",
     });
@@ -349,8 +351,8 @@ export default defineMiddleware(async (c, next) => {
       return (await response.text()).trim();
     };
     try {
-      for (const path of ['/docs/guide.md', '/docs/welcome.html', '/docs/v1.2', '/docs/logo.svg']) {
-        expect(await ask(path)).toBe(`route ${path}`);
+      for (const path of ['/guide.md', '/welcome.html', '/v1.2', '/v1.3', '/logo.svg']) {
+        expect(await ask(`/docs${path}`)).toBe(`route /docs${path}`);
       }
       // Code of a page imports it now, so `fetch()` can be for the file.
       expect(await ask('/docs/page.ts', 'script')).toContain('/docs/logo.svg');
