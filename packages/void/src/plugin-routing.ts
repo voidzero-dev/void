@@ -287,6 +287,8 @@ export function routingPlugin(
   let scan: ScanResult | null = null;
   /** Read again after a change to the scan, the routing rules or the public files. */
   let devAppPaths: DevAppPaths | undefined;
+  /** Apart from those, because a save of a page or route scans the app again. */
+  let devPublicFiles: Record<string, number> | undefined;
   const webSocketBindings = () => (scan?.websockets ?? []).map((route) => route.bindingName).sort();
   /** The dev Worker gets its bindings when it starts. */
   let startedWebSocketBindings: Array<string> | undefined;
@@ -863,7 +865,9 @@ export function routingPlugin(
   }
 
   function readDevAppPaths(): DevAppPaths {
-    const files = Object.fromEntries(publicFiles().map(({ path }) => [path, 0]));
+    const files = (devPublicFiles ??= Object.fromEntries(
+      publicFiles().map(({ path }) => [path, 0]),
+    ));
     const owners = fileOwners().map(({ pattern }) => pattern);
     if (compileOptions.auth) {
       owners.push('/api/auth/*');
@@ -1323,6 +1327,7 @@ export function routingPlugin(
       // Vite resolves `publicDir: false` to ''.
       const resolvedPublicDir =
         config.publicDir && config.publicDir.length > 0 ? config.publicDir : null;
+      devPublicFiles = undefined;
       if (resolvedPublicDir !== publicDir) {
         publicDir = resolvedPublicDir;
         reloadFileRules();
@@ -1779,9 +1784,6 @@ export function routingPlugin(
           if (routeInputsChanged) {
             // A failed forced update must also retry when the scan itself is unchanged.
             generatedRouteInputs = undefined;
-          }
-
-          if (routeInputsChanged) {
             await writeAuthDatabaseFiles();
             writeRouteTypes();
             writeQueueTypes();
@@ -1859,6 +1861,7 @@ export function routingPlugin(
             return;
           }
           devAppPaths = undefined;
+          devPublicFiles = undefined;
           if (isRules) {
             try {
               reloadFileRules();

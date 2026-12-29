@@ -358,7 +358,10 @@ describe('voidPlugin dev asset routing', () => {
     root: string,
     resolved: Record<string, unknown> = {},
     configEnv: import('vite').ConfigEnv = { command: 'serve', mode: 'development' },
-    { envSchema = false }: { envSchema?: boolean } = {},
+    {
+      envSchema = false,
+      viteConfig = {},
+    }: { envSchema?: boolean; viteConfig?: import('vite').UserConfig } = {},
   ): Promise<Record<string, unknown>> {
     vi.spyOn(process, 'cwd').mockReturnValue(root);
 
@@ -378,7 +381,7 @@ describe('voidPlugin dev asset routing', () => {
     const config = getHookHandler<
       (config: import('vite').UserConfig, env: import('vite').ConfigEnv) => void
     >(envPlugin?.config);
-    config({}, configEnv);
+    config(viteConfig, configEnv);
 
     const cloudflarePlugin = plugins.find(
       (plugin): plugin is MockCloudflarePlugin => plugin.name === 'mock:cloudflare',
@@ -409,9 +412,14 @@ describe('voidPlugin dev asset routing', () => {
 
   it('keeps app modules on the worker without a dev server that can send them there', async () => {
     const root = await createPagesProjectRoot();
-    const assets = await resolveVoidPluginAssets(root, { server: { middlewareMode: true } });
+    const { assets } = await resolveCloudflareConfig(root, {}, undefined, {
+      viteConfig: { server: { middlewareMode: true } },
+    });
 
-    expect(assets?.run_worker_first).toEqual([...viteInternals, '/**']);
+    expect((assets as { run_worker_first?: Array<string> }).run_worker_first).toEqual([
+      ...viteInternals,
+      '/**',
+    ]);
   });
 
   it('leaves the build alone', async () => {
