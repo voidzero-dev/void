@@ -109,7 +109,7 @@ import {
   writePendingInstallationSecrets,
 } from '../../src/cli/platform-registry.ts';
 import {
-  completePlatformSetupDraft,
+  startPlatformInstall,
   savePlatformSetupDraft,
 } from '../../src/cli/platform-setup-draft.ts';
 import { resolvePinnedApiBaseUrl } from '../../src/cli/provision.ts';
@@ -697,8 +697,9 @@ describe('platform installer', () => {
       const configs: Array<Record<string, unknown>> = [];
       const secrets = freshSecrets();
       const draft = fromDraft
-        ? completePlatformSetupDraft(
+        ? startPlatformInstall(
             savePlatformSetupDraft(plan, resolvePlatformRuntime().manifest.platformVersion),
+            resolvePlatformRuntime(),
           )
         : null;
       const progress: Array<string> = [];

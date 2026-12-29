@@ -285,6 +285,22 @@ void platform upgrade [id]
 
 An upgrade validates the runtime, applies supported pending migrations, deploys the Workers, and checks their health. Existing Worker secrets are preserved.
 
+`upgrade`, `repair`, `enable` and `install --resume` install the version of Void that your CLI ships with. If the platform already runs a newer version, they fail before they change the platform, also with `--plan`:
+
+```text
+platform: This platform runs Void 1.22.0, but this CLI is 1.21.1. Run `npx void@1.22.0 platform repair example-a1b2c3d4`.
+```
+
+An unfinished install needs the version of Void that last ran it, or a newer version. With an older CLI, `install --resume` fails with a similar error. If the earlier run only saved credentials, any version can continue.
+
+Run the printed command, or update the CLI. The command repeats the options that you passed. After a rollback, or when the platform was installed with `--runtime`, the error has no command, because npm may not have that version. The same applies to an unfinished install that Void 1.21 or older ran last. Run the command again with `--runtime` and the path to that version's runtime, or use a newer CLI.
+
+To go back to an older version, use `void platform rollback`. The check doesn't apply when you pass `--runtime`.
+
+`upgrade`, `repair` and `enable` with `--plan` read the installed version from the platform's database. If they can't reach the database within 10 seconds, they show a warning and use the installation record on your computer, which can be out of date.
+
+CLI versions up to 1.21.1 don't have this check, and install their own version without a warning. Update the CLI on every computer and CI job that manages the platform.
+
 After an upgrade from a release before 1.21, Sandbox calls reject with `SandboxUnavailableError` until each app that uses Sandboxes is deployed again.
 
 If the API or email gateway still reports the previous version during rollout, Void retries that check every two seconds for up to a minute. Leave the command running while Cloudflare rolls out the new version.
@@ -311,7 +327,7 @@ An upgrade that first installs the security scan scheduler pauses traffic while 
 The first release with [random platform tokens](../administration/access.md#token-format) changes how people and CI sign in:
 
 - **Everyone signs in again once.** Logins from before [sign-in sessions](../administration/access.md#session-length) stop working. Logins from the previous release keep working until they expire, which can take up to 30 days.
-- **CI keeps deploying.** Existing project tokens keep working until they expire, within 90 days. Replace each with `void project token renew <id>` before then.
+- **CI keeps deploying.** Existing project tokens keep working until they expire, within 90 days. Replace each with `void project token renew <id>` before then. The new token lasts 30 days unless you pass `--expires-in`.
 - **The CLI must be 0.7.10 or later.** The platform refuses older versions.
 - **The upgrade needs the JWT signing key.** The proxy Worker no longer receives it; the upgrade derives the proxy's keys from it instead. On the machine that installed the platform, Void reads the key from its recovery data. Elsewhere, set `VOID_PLATFORM_JWT_SECRET`.
 - **Sign-in cookies move to the `__Host-` prefix.** People sign in to the user dashboard again, and someone partway through connecting an app signs in again. Administrator dashboard sessions from the previous release carry over. Apps can't set the prefixed cookies, so an app sharing the platform's parent domain can't sign visitors in to another account. [Sharing a domain](/guide/platform/installation/domains#adding-a-domain)

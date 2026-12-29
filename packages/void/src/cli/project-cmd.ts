@@ -26,9 +26,7 @@ export async function runProjectCommand(root: string, args: ProjectArgs): Promis
   }
   if (args.subcommand === 'token') {
     if (cloudflare) {
-      throw new Error(
-        'project: CI deploy credentials are available only for Void platform projects.',
-      );
+      throw new Error('project: Project tokens are available only for Void platform projects.');
     }
     const { runProjectTokenCommand } = await import('./project-token.ts');
     return runProjectTokenCommand(root, args);

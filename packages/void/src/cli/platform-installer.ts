@@ -565,6 +565,7 @@ export async function installPlatform(
         fromVersion,
         toVersion: version,
         runtimeManifestSha256: resolvedRuntime.manifestSha256,
+        runtimeSource: resolvedRuntime.source,
         phase: 'preparing',
         startedAt: resuming ? previousOperation.startedAt : startedAt,
         updatedAt: startedAt,
@@ -1240,6 +1241,8 @@ export {
 export { recordResource } from './platform-installer-resources.ts';
 
 export {
+  PLAN_DATABASE_TIMEOUTS,
+  PlatformDatabaseUnreachableError,
   platformDatabaseClientUrl,
   acquirePlatformDatabaseLifecycleLock,
   claimPlatformDatabase,

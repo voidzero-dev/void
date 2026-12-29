@@ -22,7 +22,7 @@ export class PlatformAccessBlockedError extends Error {
             'Keep employee Access protection and account-wide Default-Deny enabled.',
             'The reserved dispatch /health endpoint uses a path-only Access exception and still requires Void’s private probe token.',
             'Resume to verify the health exceptions and saved installer credentials.',
-            ...(context.resumeCommand ? [`Resume: ${context.resumeCommand}`] : []),
+            ...(context.resumeCommand ? [`Resume: \`${context.resumeCommand}\``] : []),
             'https://void.cloud/guide/platform/installation/maintenance#cloudflare-access',
           ].join('\n')
         : [
@@ -37,7 +37,7 @@ export class PlatformAccessBlockedError extends Error {
             `   ${context ? context.workers.join(', ') + '.' : "This installation's API, proxy, and dispatch Workers."}`,
             '3. Add a policy: Action → Bypass; Include → Everyone.',
             context?.resumeCommand
-              ? `4. Save the policy and application, then resume:\n\n   ${context.resumeCommand}`
+              ? `4. Save the policy and application, then resume:\n\n   \`${context.resumeCommand}\``
               : '4. Save the policy and application, then rerun your platform command.',
             '',
             'This removes Cloudflare Access protection for these Workers.',
