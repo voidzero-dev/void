@@ -13,6 +13,7 @@ export {
   type ProjectZeroTrustRouting,
 } from './access.ts';
 export {
+  deployFileRedirects,
   deployFileUrls,
   findDeployFile,
   FINGERPRINTED_CACHE_CONTROL,
@@ -85,6 +86,7 @@ export {
   substituteParams,
   type CompiledPattern,
 } from './pattern.ts';
+export { findSharedPaths } from './shared-paths.ts';
 export {
   applyRoutingRules,
   resolveRewrite,
