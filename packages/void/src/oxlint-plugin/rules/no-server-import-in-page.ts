@@ -8,14 +8,13 @@ import { asAstProgram, isIdentifier } from '../../shared/ast.ts';
 import type { AstNode } from '../../shared/ast.ts';
 import { staticLiteral, unwrapStaticExpression } from '../../shared/static-exports.ts';
 import { findPackageRoot } from './app-files.ts';
-import { TEST_FILE } from './test-file.ts';
 import { isTypeOnly } from './type-reference.ts';
 
 /** What code can check to use the import only on the server. The build removes it for the browser. */
 const RUNTIME_CHECK =
-  /\btypeof\s+[\w.]+\s*[!=]==?\s*["'`]undefined|\b(?:globalThis|window|document|navigator|localStorage|process)\b/;
+  /\btypeof\s+[\w.]+\s*[!=]==?\s*["'`]undefined|\b(?:globalThis|window|document|navigator|localStorage|process|import\.meta\.vitest)\b/;
 /** Also a part of a name, such as `onServer` or `inBrowser`, because an app can name its own check. */
-const RUNTIME_NAME = /server|browser|client|ssr/i;
+const RUNTIME_NAME = /server|browser|client|ssr|canUseDOM|isWorker|isNode/i;
 const QUOTED_TEXT = /(["'])(?:\\.|(?!\1)[^\\\n])*\1/g;
 /** The placeholders of these work in the browser, so that a page can check for the error. */
 const BROWSER_ERRORS = new Set(['SandboxLimitError', 'SandboxUnavailableError']);
@@ -120,8 +119,7 @@ export const noServerImportInPageRule: Rule = {
     const file = toSlash(context.filename);
     if (
       !/\.(?:tsx|jsx|vue|svelte)$/.test(file) ||
-      /\.(?:server|island)\.\w+$/.test(file) ||
-      TEST_FILE.test(file)
+      /\.(?:server|island|test|spec|stories)\.\w+$/.test(file)
     ) {
       return {};
     }
