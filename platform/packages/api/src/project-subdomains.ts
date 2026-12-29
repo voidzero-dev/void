@@ -42,6 +42,11 @@ export type ProjectSubdomainPlacement = Readonly<{
    * deployment does, until the domain is active.
    */
   onPlatformDomain: boolean;
+  /**
+   * Nobody has to look for a certificate. Cloudflare's Universal SSL certificate covers a project
+   * domain, and the one for the platform domain was checked if the live deployment is there already.
+   */
+  hasCertificate: boolean;
 }>;
 
 async function projectSubdomainPlacement(
@@ -51,8 +56,6 @@ async function projectSubdomainPlacement(
 ): Promise<{
   placement: ProjectSubdomainPlacement;
   projectHostname: string | null;
-  /** The live deployment has them on the platform domain already, so its certificate was checked. */
-  servedThere: boolean;
 }> {
   const domain = await getProjectDomain(db, project.id);
   const servedThere = servesPlatformSubdomains(
@@ -65,8 +68,8 @@ async function projectSubdomainPlacement(
       onPlatformDomain: domain
         ? servedThere
         : platformProjectSubdomains(project, readPlatformApplication(env)) !== null,
+      hasCertificate: domain !== null || servedThere,
     },
-    servedThere,
     projectHostname: domain?.hostname ?? null,
   };
 }
@@ -84,7 +87,8 @@ export async function projectDomainChangedMessage(
 ): Promise<string | null> {
   const { placement } = await projectSubdomainPlacement(env, db, project);
   return placement.assignment === inspected.assignment &&
-    placement.onPlatformDomain === inspected.onPlatformDomain
+    placement.onPlatformDomain === inspected.onPlatformDomain &&
+    (placement.hasCertificate || !inspected.hasCertificate)
     ? null
     : `The domain or the live deployment of ${project.slug} changed while this was starting. Try again.`;
 }
@@ -117,11 +121,7 @@ export async function inspectProjectSubdomains(
   }
   const application = readPlatformApplication(env);
   const platformSubdomains = platformProjectSubdomains(project, application);
-  const { placement, projectHostname, servedThere } = await projectSubdomainPlacement(
-    env,
-    db,
-    project,
-  );
+  const { placement, projectHostname } = await projectSubdomainPlacement(env, db, project);
   const hostname =
     projectHostname && !placement.onPlatformDomain ? `*.${projectHostname}` : platformSubdomains;
   if (!hostname) {
@@ -151,8 +151,7 @@ export async function inspectProjectSubdomains(
       `${platformSubdomains} covers ${platformHostname}, an address of this Void platform. Use a project with another name.`,
     );
   }
-  // Cloudflare's Universal SSL certificate covers a project domain and its subdomains.
-  if (placement.assignment || servedThere) {
+  if (placement.hasCertificate) {
     return { hostname, placement };
   }
   try {

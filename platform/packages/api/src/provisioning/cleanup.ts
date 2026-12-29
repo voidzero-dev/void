@@ -48,6 +48,7 @@ import { removeSharedEmailRecipients } from '../email/shared-recipient-service.t
 import type { ApiEnv } from '../env.ts';
 import { cancelContainerBuildDos } from '../github/cancel-builds.ts';
 import { generateId } from '../id.ts';
+import { isStoppedDatabaseRestore } from '../migrations/database-restore.ts';
 import { getLegacyProjectWorkerName, getProjectDeploymentWorkerName } from '../naming.ts';
 import { requireProjectCapability } from '../project-access.ts';
 import { recordProjectAuditEvent, SYSTEM_ACTOR } from '../project-audit.ts';
@@ -928,7 +929,10 @@ async function lockAndMarkDeleting(
       await requireProjectCapability(tx, projectId, actor.userId, 'delete');
     }
     const activeDeployment = await getActiveDeployment(tx, projectId);
-    if (activeDeployment?.source === 'rollback-lease') {
+    if (
+      activeDeployment?.source === 'rollback-lease' &&
+      !isStoppedDatabaseRestore(activeDeployment)
+    ) {
       throw new ProjectOperationInProgressError();
     }
     if (await getPendingDeploymentOperation(tx, projectId)) {

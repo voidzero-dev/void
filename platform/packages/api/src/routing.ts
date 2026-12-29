@@ -1,3 +1,4 @@
+import { canonicalJson } from '@void/deploy-core';
 import type { ProjectZeroTrustRouting } from '@void/edge';
 import type { BrowserRequestRate } from '@void/platform/plans';
 import { eq, sql as drizzleSql } from 'drizzle-orm';
@@ -16,6 +17,7 @@ import type { AssetConfig, DeployManifest, Project, User } from './types.ts';
 import type { MeteredUsageKind } from './usage-metered.ts';
 import {
   assertRouteBelongsToProject,
+  REFRESHED_ROUTE_FIELDS,
   resolveProjectZeroTrustRoutingForPublication,
   withProjectZeroTrustRouting,
 } from './zero-trust/routing.ts';
@@ -280,9 +282,9 @@ type RoutingUndo = { restore: boolean; value: string | null };
  * Resolve a routing undo without overwriting a later authoritative mutation.
  * Exact matches restore directly. A suspension-only rewrite still belongs to
  * the attempted deployment, so restore its prior route while carrying the
- * newest `suspended` marker. Mutable owner, plan-limit and Zero Trust metadata
- * do not block the undo either; callers refresh them from PostgreSQL under the
- * project fence. Deployment identity and all other payload fields still match.
+ * newest `suspended` marker. The other `REFRESHED_ROUTE_FIELDS` do not block the
+ * undo either; callers refresh them from PostgreSQL under the project fence.
+ * Deployment identity and all other payload fields still match, in any order.
  * Any other change (including deletion) wins and suppresses the stale undo.
  */
 export function resolveRoutingUndo(
@@ -301,17 +303,12 @@ export function resolveRoutingUndo(
     const writtenEntry = JSON.parse(written) as Record<string, unknown>;
     const hasCurrentSuspension = Object.hasOwn(currentEntry, 'suspended');
     const currentSuspension = currentEntry.suspended;
-    delete currentEntry.suspended;
-    delete writtenEntry.suspended;
-    delete currentEntry.zeroTrust;
-    delete writtenEntry.zeroTrust;
-    delete currentEntry.limits;
-    delete writtenEntry.limits;
-    delete currentEntry.userId;
-    delete writtenEntry.userId;
-    delete currentEntry.plan;
-    delete writtenEntry.plan;
-    if (JSON.stringify(currentEntry) !== JSON.stringify(writtenEntry)) {
+    // Old versions wrote `plan`.
+    for (const field of [...REFRESHED_ROUTE_FIELDS, 'plan']) {
+      delete currentEntry[field];
+      delete writtenEntry[field];
+    }
+    if (canonicalJson(currentEntry) !== canonicalJson(writtenEntry)) {
       return { restore: false, value: null };
     }
     if (previous === null) {

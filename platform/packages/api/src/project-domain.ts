@@ -22,6 +22,7 @@ import {
 } from './db.ts';
 import type { Db, DbOrTx } from './db.ts';
 import type { ApiEnv } from './env.ts';
+import { isDatabaseRestore } from './migrations/database-restore.ts';
 import { platformAddresses } from './platform-addresses.ts';
 import { installationAdminActor, recordProjectAuditEvent } from './project-audit.ts';
 import { domainHasRecords, ProjectDomainError } from './project-domain-error.ts';
@@ -119,6 +120,9 @@ async function requireSettledProject(db: Db, project: Project): Promise<void> {
 
 /** Which deployment holds the project, and the way on when it is stuck. */
 function describeRunningDeployment(running: Deployment, { slug }: Project): string {
+  if (isDatabaseRestore(running)) {
+    return `The database of ${slug} is being restored. Try again when the restore ends, usually within 10 minutes.`;
+  }
   if (running.source === 'rollback-lease' && running.manifest) {
     const { targetDeploymentId } = JSON.parse(running.manifest) as { targetDeploymentId: string };
     return `A rollback of ${slug} to deployment ${targetDeploymentId} is running. Try again when it's done. If it's stuck, start the same rollback again 30 minutes after it began.`;
@@ -784,19 +788,22 @@ async function stopServingPlatformSubdomains(tx: Db, project: Project): Promise<
   }
 }
 
-/** Whether the routes and Access are what the project's domains and live deployment need. */
-async function projectDomainsArePublished(
+/**
+ * Publish the routes and Access again if they aren't what the project's domains and live deployment
+ * need. This fails while a deployment runs: it decides what the project needs next.
+ */
+async function repairProjectDomains(
   env: ApiEnv['Bindings'],
   db: Db,
   projectId: string,
-): Promise<boolean> {
-  return db.transaction(async (tx) => {
+): Promise<void> {
+  const published = await db.transaction(async (tx) => {
     await tx.execute(sql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
     const project = await getProject(tx, projectId);
-    // A running deployment publishes the routes itself.
-    if (!project || project.status === 'deleting' || (await getActiveDeployment(tx, projectId))) {
+    if (!project || project.status === 'deleting') {
       return true;
     }
+    await requireSettledProject(tx, project);
     return (
       (await projectRoutesAreCurrent(
         env,
@@ -806,6 +813,10 @@ async function projectDomainsArePublished(
       )) && (await accessListsProjectDomains(env, tx, project))
     );
   });
+  if (!published) {
+    await markDomainsChanged(db, projectId);
+    await settleProjectDomains(env, db, projectId);
+  }
 }
 
 const continueSetup = (
@@ -855,12 +866,11 @@ export async function reconcileProjectDomains(
             await continueSetup(env, db, domain, requests);
           }
         });
-      } else if (!(await projectDomainsArePublished(env, db, projectId))) {
-        await markDomainsChanged(db, projectId);
-        await settleProjectDomains(env, db, projectId);
+      } else {
+        await repairProjectDomains(env, db, projectId);
       }
     } catch (error) {
-      console.warn('[project-domain] hourly job failed', { hostname, error });
+      console.warn('[project-domain] hourly job did not finish', { hostname, error });
     }
   }
 }
@@ -1050,15 +1060,7 @@ export async function cleanUpRemovedProjectDomain(
   }: Readonly<{ projectId: string }> & Parameters<typeof finishProjectDomainTraffic>[2],
   requests: CfFetchOptions,
 ): Promise<void> {
-  const project = await getProject(db, projectId);
-  if (project && project.status !== 'deleting') {
-    // If this deployment fails, it restores the routes that it found. So this has to run after it.
-    await requireSettledProject(db, project);
-    if (!(await projectDomainsArePublished(env, db, projectId))) {
-      await markDomainsChanged(db, projectId);
-      await settleProjectDomains(env, db, projectId);
-    }
-  }
+  await repairProjectDomains(env, db, projectId);
   await finishProjectDomainTraffic(env, db, traffic, requests);
 }
 

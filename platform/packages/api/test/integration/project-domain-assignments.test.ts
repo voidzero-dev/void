@@ -10,8 +10,14 @@ import {
   vi,
 } from 'vite-plus/test';
 import { getProjectDomain } from '../../src/db.ts';
-import { domains, projectCleanupJobs } from '../../src/schema.ts';
-import { clearTables, createTestProject, setupEnv, teardownEnv } from './helpers.ts';
+import { deployments, domains, projectCleanupJobs } from '../../src/schema.ts';
+import {
+  clearTables,
+  createTestDeployment,
+  createTestProject,
+  setupEnv,
+  teardownEnv,
+} from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
 import {
   createProjectDomainPlatform,
@@ -464,6 +470,121 @@ describe('a domain that an older platform version removed', () => {
     expect(await fixture.route()).not.toHaveProperty('subdomains');
     expect(await fixture.route()).not.toHaveProperty('projectDomain');
   });
+});
+
+/** Runs `other` before one of the transactions of `work`. Returns whether `work` had that many. */
+async function interruptTransaction(
+  at: number,
+  other: () => Promise<unknown>,
+  work: () => Promise<unknown>,
+): Promise<boolean> {
+  const transaction = vi.mocked(env.db.transaction).getMockImplementation()!;
+  let started = 0;
+  let reached = false;
+  vi.mocked(env.db.transaction).mockImplementation(async (run, config) => {
+    if (started++ === at) {
+      reached = true;
+      await other();
+    }
+    return transaction(run, config);
+  });
+  try {
+    await work();
+  } finally {
+    vi.mocked(env.db.transaction).mockImplementation(transaction);
+  }
+  return reached;
+}
+
+describe('a deployment that starts during the cleanup of a removed domain', () => {
+  it.each(['fails', 'goes live', 'goes live without subdomains'] as const)(
+    'does not keep the old redirect when it %s',
+    { timeout: 60_000 },
+    async (how) => {
+      const fixture = await platform({ zeroTrust: false });
+      for (let at = 0; ; at += 1) {
+        await fixture.deploy(true);
+        await fixture.assign('previews');
+        await removeOnOlderPlatform(env, OWN);
+        expect(await fixture.route()).toHaveProperty('projectDomain');
+
+        let failing: string | undefined;
+        const reached = await interruptTransaction(
+          at,
+          async () => {
+            if (how === 'fails') {
+              failing = (await createTestDeployment(env.db, fixture.project.id, 'pending')).id;
+            } else {
+              await fixture.deploy(how === 'goes live');
+            }
+          },
+          () => fixture.cleanUp(),
+        );
+        if (failing) {
+          await env.db
+            .update(deployments)
+            .set({ status: 'failed' })
+            .where(eq(deployments.id, failing));
+        }
+        await fixture.cleanUp();
+
+        expect(await fixture.route()).not.toHaveProperty('projectDomain');
+        expect(traffic(fixture)).toEqual({ records: [], routes: [] });
+        if (!reached) {
+          expect(at).toBeGreaterThan(2);
+          return;
+        }
+      }
+    },
+  );
+});
+
+describe('a domain that is assigned and removed while a deployment starts', () => {
+  it.each(['deploy', 'rollback'] as const)(
+    'does not let a %s skip the certificate of the old subdomains',
+    { timeout: 60_000 },
+    async (how) => {
+      const fixture = await platform({ zeroTrust: false, worker: true });
+      let refused = 0;
+      for (let at = 0; ; at += 1) {
+        fixture.answerCertificates(() => undefined as unknown as Response);
+        const target = await fixture.deploy(true);
+        await fixture.deploy(true);
+        fixture.answerCertificates(() => Response.json({ success: true, result: [] }));
+        expect(await fixture.live()).toMatchObject({ platform_subdomains: true });
+
+        let ended = false;
+        const reached = await interruptTransaction(
+          at,
+          async () => {
+            await fixture.assign('previews').then(
+              () => fixture.remove(),
+              // The deployment has started already, so this waits for it.
+              (error: unknown) => expect(String(error)).toContain('deployment_in_progress'),
+            );
+            ended = !(await fixture.route())?.subdomains;
+          },
+          () =>
+            (how === 'deploy' ? fixture.deploy(true) : fixture.rollback(target)).catch(
+              (error: unknown) => {
+                // It started before the change, or after it.
+                expect(String(error)).toMatch(
+                  /changed while this was starting|No certificate covers/,
+                );
+                refused += 1;
+              },
+            ),
+        );
+
+        // Nobody checked the certificate again, so they are only served if they always were.
+        expect((await fixture.route())?.subdomains === true).toBe(!ended);
+        if (!reached) {
+          expect(refused).toBeGreaterThan(0);
+          return;
+        }
+      }
+    },
+  );
 });
 
 describe('a deployment that did not finish', () => {

@@ -258,5 +258,6 @@ export type NonPageBackendInputs = {
 export type ApplyDeployEventResult =
   | { kind: 'continue' }
   | { kind: 'start'; deploymentId: string }
+  | { kind: 'restore_point'; bookmark: string }
   | { kind: 'done'; event: DeployDoneEvent }
   | { kind: 'error'; message: string; step: string; causes?: Array<string> };

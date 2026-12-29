@@ -230,7 +230,7 @@ export async function createSubdomainPlatform(
       }),
       bindings,
     );
-  const deployBody = (subdomains: boolean) => ({
+  const deployBody = (subdomains: boolean, manifest: object = {}) => ({
     manifest: {
       version: 3,
       assetManifestVersion: 2,
@@ -239,6 +239,7 @@ export async function createSubdomainPlatform(
         ? { type: 'void' }
         : { type: 'static', assetConfig: { not_found_handling: '404-page' } }),
       ...(subdomains ? { subdomains: true } : {}),
+      ...manifest,
     },
     assetManifest: { '/index.html': { blake3: hash, md5: hash, size: bytes.length } },
     ...(options.worker
@@ -249,8 +250,8 @@ export async function createSubdomainPlatform(
         }
       : {}),
   });
-  const deploy = async (subdomains: boolean): Promise<string> => {
-    const response = await send('/deploy', deployBody(subdomains));
+  const deploy = async (subdomains: boolean, manifest?: object): Promise<string> => {
+    const response = await send('/deploy', deployBody(subdomains, manifest));
     if (response.status !== 200) {
       throw new Error((await response.json<{ message: string }>()).message);
     }

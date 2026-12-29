@@ -12,6 +12,10 @@ import {
 import { getPlatformCapabilities } from '../../src/capabilities.ts';
 import { deleteDomain, deleteProjectCascade } from '../../src/db.ts';
 import app from '../../src/index.ts';
+import {
+  cancelDatabaseRestore,
+  startDatabaseRestore,
+} from '../../src/migrations/database-restore.ts';
 import { createProjectDomainTraffic } from '../../src/project-domain-traffic.ts';
 import {
   addProjectDomain,
@@ -612,6 +616,13 @@ describe('errors before anything changes', () => {
     });
 
     await env.db.delete(deployments).where(eq(deployments.id, building.id));
+    const restore = await startDatabaseRestore(env.db, fixture.project.id, 'database');
+    expect(await refusal(fixture)).toMatchObject({
+      code: 'deployment_in_progress',
+      message:
+        'The database of previews is being restored. Try again when the restore ends, usually within 10 minutes.',
+    });
+    await cancelDatabaseRestore(env.db, restore!);
     await fixture.add();
     await fixture.settle();
     await createTestDeployment(env.db, fixture.project.id, 'pending');

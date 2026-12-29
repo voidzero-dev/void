@@ -13,6 +13,8 @@ declare global {
     __navigateInAction(destination: string, method: string): void;
     __finishAction?: () => void;
     __tryVisit: VoidRouter['visit'];
+    __refresh: VoidRouter['refresh'];
+    __refreshed?: Promise<void>;
     __visit(destination: string, options?: { shallow: boolean }): void;
     // The signal each page's prefetch received, and the one each page read from its router.
     __prefetchSignals: Record<string, AbortSignal>;
@@ -223,6 +225,7 @@ void startReactPages({
 }).then((client) => {
   router = client.router;
   window.__tryVisit = (url, options) => router.visit(url, options);
+  window.__refresh = (options) => router.refresh(options);
   window.__visit = (destination, options) =>
     void router.visit(destination, options).catch(() => {});
   window.__navigateInAction = (destination, method) => {

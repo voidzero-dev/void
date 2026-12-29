@@ -69,6 +69,7 @@ import {
   mockCfApi,
   cfSuccess,
   cfError,
+  MOCK_D1_BOOKMARK,
   readAllEvents,
   CF_ACCOUNT_ID,
   JWT_SECRET,
@@ -1187,7 +1188,11 @@ describe('POST /projects/:id/deploy', () => {
     expect(domainRestoreFailed).toBe(true);
     // The failed custom-domain undo is first in reverse order. The slug
     // restoration must still run instead of being skipped after that error.
-    expect(await env.ROUTING.get(project.slug)).toBe(previousRouting);
+    expect(JSON.parse((await env.ROUTING.get(project.slug))!)).toEqual({
+      ...JSON.parse(previousRouting),
+      userId: user.id,
+      limits: { cpuMs: 10, subRequests: 50 },
+    });
     expect(syncedStates.at(-1)).toEqual(previousCronState);
   });
 
@@ -2468,7 +2473,9 @@ describe('POST /projects/:id/deploy', () => {
     const events = await readAllEvents(second);
 
     expect(events.some((event) => (event as DeployEvent).event === 'done')).toBe(false);
-    expect(await env.ROUTING.get(routingKey)).toBe(previousQueueRouting);
+    expect(JSON.parse((await env.ROUTING.get(routingKey))!)).toEqual(
+      JSON.parse(previousQueueRouting!),
+    );
   });
 
   it('does not overwrite live queue KV when a conflicting deploy fails', async () => {
@@ -3868,6 +3875,115 @@ describe('POST /projects/:id/deploy', () => {
         }
       },
     );
+
+    describe('a restore point before migrations', () => {
+      const deployMigration = async (
+        mocks: Parameters<typeof mockCfApi>[0],
+        names?: Array<string>,
+      ) => {
+        const user = await createTestUser(env.db);
+        const project = await createTestProject(env.db, user.id, 'restore-point');
+        const calls: Array<string> = [];
+        mockCfApi({
+          createD1: () => cfSuccess({ uuid: 'd1-restore-point', name: 'test-db' }),
+          ...mocks,
+          readD1Bookmark: (url, init) => {
+            calls.push('bookmark');
+            return mocks?.readD1Bookmark?.(url, init) ?? cfSuccess({ bookmark: MOCK_D1_BOOKMARK });
+          },
+        });
+        const originalDispatch = env.DISPATCH;
+        env.DISPATCH = {
+          get: () => ({
+            fetch: async (request: Request) => {
+              const path = new URL(request.url).pathname;
+              if (path === '/__void/ready') {
+                return Response.json({ ready: true });
+              }
+              if (path === '/__void/migrate/capabilities') {
+                return sqliteMigrationCapabilities();
+              }
+              calls.push(path);
+              return Response.json({
+                ok: false,
+                protocolVersion: 2,
+                confirmedApplied: ['001_create_table.sql'],
+                confirmedSkipped: [],
+                error: 'migration 002_bad.sql failed',
+                migrations: [],
+              });
+            },
+          }),
+        } as unknown as DispatchNamespace;
+        try {
+          const response = await app.fetch(
+            await buildDeployRequest(env, project.id, user.jwt, {
+              manifest: {
+                version: 3,
+                bindings: { d1: ['DB'] },
+                migrations: { ...SQLITE_MIGRATIONS, ...(names && { names }) },
+              },
+            }),
+            env,
+          );
+          return { calls, events: parseDeployStream(await response.text()) };
+        } finally {
+          env.DISPATCH = originalDispatch;
+        }
+      };
+
+      it('is saved and reported before the Worker migrates, so a failed deploy has it', async () => {
+        const { calls, events } = await deployMigration({});
+        expect(calls).toEqual(['bookmark', '/__void/migrate/app']);
+        expect(events).toContainEqual({
+          event: 'migration_restore_point',
+          bookmark: MOCK_D1_BOOKMARK,
+        });
+        expect(events.at(-1)).toMatchObject({ event: 'error' });
+      });
+
+      it('stops the deploy before it migrates when there is none', async () => {
+        const { calls, events } = await deployMigration({
+          readD1Bookmark: () => cfError('time travel unavailable', 500),
+        });
+        // One read and three retries, over 3.5 seconds. No call to migrate.
+        expect(calls).toEqual(['bookmark', 'bookmark', 'bookmark', 'bookmark']);
+        expect(events.at(-1)).toMatchObject({
+          event: 'error',
+          message: expect.stringMatching(
+            /no migration was applied.*time travel unavailable/,
+          ) as string,
+        });
+      });
+
+      it('is not saved when the database has every migration', async () => {
+        const { calls } = await deployMigration({
+          queryD1: () => cfSuccess([{ results: [{ planned: 1, applied: 1 }] }]),
+        });
+        expect(calls).toEqual(['/__void/migrate/app']);
+      });
+
+      it('is not saved when `void db migrate --remote` applied every file the build names', async () => {
+        const { calls } = await deployMigration(
+          {
+            // Only the Worker creates `_void_migration_attempts`, so nothing else names the files.
+            queryD1: (_url, init) => {
+              const { sql, params } = JSON.parse(String(init?.body)) as {
+                sql: string;
+                params?: Array<string>;
+              };
+              return sql.includes('_void_migration_attempts')
+                ? cfError('no such table: _void_migration_attempts', 400)
+                : cfSuccess([
+                    { results: [{ planned: JSON.parse(params![0]).length, applied: 2 }] },
+                  ]);
+            },
+          },
+          ['001_create_table.sql', '002_bad.sql'],
+        );
+        expect(calls).toEqual(['/__void/migrate/app']);
+      });
+    });
 
     it('persists confirmed app migrations before a protocol v2 auth failure', async () => {
       const user = await createTestUser(env.db);

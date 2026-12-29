@@ -1683,7 +1683,8 @@ describe('uninstall --purge-resources', () => {
       '  artifacts-namespace: 1 job',
       '  worker: 2 jobs (last error: Cloudflare API 500)',
       'The running platform finishes these on its own, usually within minutes; emptying a large storage bucket or Artifacts namespace can take an hour or more, and a bucket with an unfinished multipart upload waits about a week for Cloudflare to discard it. --purge-resources deletes the platform, which would leave those resources behind.',
-      'Retry once they finish. To uninstall without waiting, delete those Cloudflare resources yourself, remove their rows from the "project_cleanup_jobs" table, then retry.',
+      'A disabled platform does none of this. Turn it on with `void platform enable`.',
+      'Retry once they finish. To uninstall without waiting, or if the platform no longer works, delete what is left yourself: https://void.cloud/guide/platform/installation/uninstall#unfinished-cleanup',
     ].join('\n');
 
     await expect(

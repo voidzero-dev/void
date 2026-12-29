@@ -174,7 +174,7 @@ export async function runStaticDeploy(
   assertCloudflareBindingsProvided?.(manifest);
   const result = await streamDirectR2Deploy({
     client,
-    projectId: config.projectId,
+    project: config,
     manifest,
     assetManifest,
     assetPaths,

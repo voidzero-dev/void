@@ -1,11 +1,17 @@
 import { parsePlatformInstallationManifest } from '@void/platform';
-import type { InstallationStatus, PlatformLifecycleOperation } from '@void/platform';
+import type {
+  InstallationStatus,
+  PlatformInstallationManifest,
+  PlatformLifecycleOperation,
+} from '@void/platform';
 import { sql } from 'drizzle-orm';
 import type { Context } from 'hono';
 import type { ApiEnv } from '../env.ts';
 
 export type PlatformStatusSnapshot = Readonly<{
   checkedAt: string;
+  /** What `runningPlatformVersion` says. The page loads its version data again when it changes. */
+  platformVersion: string | null;
   traffic: 'paused' | 'enabled';
   checkpoint: Readonly<{
     status: InstallationStatus;
@@ -15,23 +21,44 @@ export type PlatformStatusSnapshot = Readonly<{
   }> | null;
 }>;
 
+/**
+ * The version that this Worker runs, or `null` outside an installation. A paused platform is in the
+ * middle of a change and offers no other one, so it also has `null`.
+ */
+export function runningPlatformVersion(
+  context: Pick<Context<ApiEnv>, 'env' | 'get'>,
+): string | null {
+  const { PLATFORM_INSTALLATION_ID, PLATFORM_VERSION } = context.env;
+  return PLATFORM_INSTALLATION_ID && PLATFORM_VERSION && !context.get('platformTrafficPaused')
+    ? PLATFORM_VERSION
+    : null;
+}
+
+/** The installer's authoritative record of this installation. */
+export async function readPlatformInstallation(
+  context: Pick<Context<ApiEnv>, 'env' | 'get'>,
+): Promise<PlatformInstallationManifest> {
+  const rows = await context.get('db').execute<{ lifecycle_manifest: unknown }>(sql`
+    SELECT lifecycle_manifest FROM public.__void_platform_installation
+    WHERE singleton = true AND installation_id = ${context.env.PLATFORM_INSTALLATION_ID}
+  `);
+  if (!rows.rows[0]) {
+    throw new Error('Installation checkpoint unavailable.');
+  }
+  const manifest = parsePlatformInstallationManifest(rows.rows[0].lifecycle_manifest);
+  if (manifest.id !== context.env.PLATFORM_INSTALLATION_ID) {
+    throw new Error('Installation checkpoint identity mismatch.');
+  }
+  return manifest;
+}
+
 /** Project only display fields from the installer-owned authoritative checkpoint. */
 export async function readPlatformStatus(
   context: Context<ApiEnv>,
 ): Promise<PlatformStatusSnapshot> {
   let checkpoint: PlatformStatusSnapshot['checkpoint'] = null;
   if (context.env.PLATFORM_INSTALLATION_ID) {
-    const rows = await context.get('db').execute<{ lifecycle_manifest: unknown }>(sql`
-      SELECT lifecycle_manifest FROM public.__void_platform_installation
-      WHERE singleton = true AND installation_id = ${context.env.PLATFORM_INSTALLATION_ID}
-    `);
-    if (!rows.rows[0]) {
-      throw new Error('Installation checkpoint unavailable.');
-    }
-    const manifest = parsePlatformInstallationManifest(rows.rows[0].lifecycle_manifest);
-    if (manifest.id !== context.env.PLATFORM_INSTALLATION_ID) {
-      throw new Error('Installation checkpoint identity mismatch.');
-    }
+    const manifest = await readPlatformInstallation(context);
     checkpoint = {
       status: manifest.status,
       platformVersion: manifest.platformVersion,
@@ -41,6 +68,7 @@ export async function readPlatformStatus(
   }
   return {
     checkedAt: new Date().toISOString(),
+    platformVersion: runningPlatformVersion(context),
     traffic: context.get('platformTrafficPaused') ? 'paused' : 'enabled',
     checkpoint,
   };

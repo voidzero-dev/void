@@ -1,8 +1,10 @@
 import { canonicalJson } from '@void/deploy-core';
 import type { ProjectZeroTrustRouting } from '@void/edge';
 import { and, eq, gt } from 'drizzle-orm';
-import type { AssignedProjectDomain, Db, DbOrTx, DeploymentSubdomains } from '../db.ts';
+import type { Db, DbOrTx, DeploymentSubdomains } from '../db.ts';
 import {
+  getCommittedDeployment,
+  getDeployment,
   getDomainsByProjectId,
   getProject,
   deploymentSubdomains,
@@ -13,10 +15,17 @@ import {
 import type { ApiEnv } from '../env.ts';
 import { resolvePlanLimits } from '../plans.ts';
 import { computeDispatchLimits } from '../routing-limits.ts';
+import {
+  isDomainRouteKey,
+  QUEUE_ROUTE_PREFIX,
+  readQueueRoute,
+  serializeQueueRoute,
+} from '../routing-records.ts';
+import type { RoutingEntry } from '../routing-records.ts';
 import { domainRouteKey, subdomainRouteFields, projectRouteKey } from '../routing.ts';
 import { domains } from '../schema.ts';
 import { routingSuspensionReason } from '../suspension.ts';
-import type { DeployManifest, Project, ProjectZeroTrust } from '../types.ts';
+import type { Deployment, DeployManifest, Project, ProjectZeroTrust } from '../types.ts';
 import { ZeroTrustConfigurationError, readZeroTrustConfigurationStrict } from './configuration.ts';
 import type { ManagedAccessApplication, ZeroTrustConfiguration } from './configuration.ts';
 import { ZeroTrustUnavailableError } from './errors.ts';
@@ -233,50 +242,6 @@ export function withProjectZeroTrustRouting(
   return JSON.stringify(entry);
 }
 
-/**
- * Rewrite the fields of a live route that can change after deployment: the
- * owner, plan limits (Worker routes only), suspension, protection and the
- * project domain with the subdomains. The deployment payload itself is
- * immutable and left as published.
- */
-export function rewriteProjectRouteMetadata(
-  entry: Record<string, unknown>,
-  metadata: Readonly<{
-    projectId: string;
-    userId: string;
-    limits: ReturnType<typeof computeDispatchLimits>;
-    suspended: string | null;
-    zeroTrust: ProjectZeroTrustRouting | null;
-    projectDomain: AssignedProjectDomain | null;
-    /** Of the routed deployment. */
-    subdomains: DeploymentSubdomains;
-  }>,
-): string {
-  assertRouteBelongsToProject(entry, metadata.projectId);
-  entry.userId = metadata.userId;
-  if ('workerName' in entry) {
-    if (metadata.limits) {
-      entry.limits = metadata.limits;
-    } else {
-      delete entry.limits;
-    }
-  }
-  if (metadata.suspended) {
-    entry.suspended = metadata.suspended;
-  } else {
-    delete entry.suspended;
-  }
-  delete entry.subdomains;
-  delete entry.projectDomain;
-  Object.assign(entry, subdomainRouteFields(metadata.subdomains, metadata.projectDomain));
-  if (metadata.zeroTrust) {
-    entry.zeroTrust = metadata.zeroTrust;
-  } else {
-    delete entry.zeroTrust;
-  }
-  return JSON.stringify(entry);
-}
-
 function routingMatchesDeployment(
   entry: Record<string, unknown>,
   projectSlug: string,
@@ -305,6 +270,95 @@ type RoutedProject = Pick<
   Project,
   'id' | 'slug' | 'preview_client_id' | 'user_id' | 'active_deployment_id'
 >;
+
+/**
+ * The fields of a route that change without a deploy. `projectRouteRefresh` updates them, and
+ * `resolveRoutingUndo` ignores them. All other fields belong to the deployment.
+ */
+export const REFRESHED_ROUTE_FIELDS = [
+  'userId',
+  'limits',
+  'suspended',
+  'subdomains',
+  'projectDomain',
+  'zeroTrust',
+] as const satisfies ReadonlyArray<keyof RoutingEntry>;
+
+/** The deployment that a project, domain or queue route sends requests to. */
+function routeDeploymentId(entry: Record<string, unknown>, projectSlug: string): string | null {
+  const id = entry.version ?? entry.staticDeploymentId ?? entry.deploymentId;
+  if (typeof id === 'string') {
+    return id;
+  }
+  const worker = `user-${projectSlug}-`;
+  return typeof entry.workerName === 'string' && entry.workerName.startsWith(worker)
+    ? entry.workerName.slice(worker.length)
+    : null;
+}
+
+/**
+ * Returns the function that gives a route of the project the current `REFRESHED_ROUTE_FIELDS` from
+ * PostgreSQL. Limits and subdomains also depend on the deployment. While the project switches to
+ * another one, its active deployment isn't always the one that the route is for, so they are read
+ * from the deployment that the route names. The caller holds the project lock.
+ */
+export async function projectRouteRefresh(
+  db: Db,
+  project: RoutedProject,
+  protection: ProjectZeroTrustRouting | null,
+): Promise<(key: string, raw: string) => Promise<string>> {
+  const owner = await getUser(db, project.user_id);
+  if (!owner) {
+    throw new ZeroTrustUnavailableError('Project owner is unavailable.');
+  }
+  const planLimits = await resolvePlanLimits(db, owner.plan);
+  const projectDomain = await getProjectDomain(db, project.id);
+  const suspended = routingSuspensionReason(owner.suspended_reason);
+  const known = new Map<string | null, Deployment | null>();
+  const deploymentOf = async (entry: Record<string, unknown>): Promise<Deployment | null> => {
+    const id = routeDeploymentId(entry, project.slug);
+    if (!known.has(id)) {
+      known.set(
+        id,
+        (id === null ? null : await getDeployment(db, id)) ??
+          // Routes of old versions don't name their deployment.
+          (await getCommittedDeployment(db, project)),
+      );
+    }
+    return known.get(id) ?? null;
+  };
+  const limitsOf = (deployment: Deployment | null) =>
+    computeDispatchLimits(
+      planLimits,
+      deployment?.manifest ? (JSON.parse(deployment.manifest) as DeployManifest).limits : undefined,
+    );
+  return async (key, raw) => {
+    if (key.startsWith(QUEUE_ROUTE_PREFIX)) {
+      const route = readQueueRoute(raw);
+      return route
+        ? serializeQueueRoute({ ...route, limits: limitsOf(await deploymentOf(route)) })
+        : raw;
+    }
+    if (key !== projectRouteKey(project) && !isDomainRouteKey(key)) {
+      return raw;
+    }
+    const entry = JSON.parse(raw) as Record<string, unknown>;
+    assertRouteBelongsToProject(entry, project.id);
+    const deployment = await deploymentOf(entry);
+    const limits = 'workerName' in entry ? limitsOf(deployment) : null;
+    for (const field of REFRESHED_ROUTE_FIELDS) {
+      delete entry[field];
+    }
+    return JSON.stringify({
+      ...entry,
+      userId: owner.id,
+      ...(limits ? { limits } : {}),
+      ...(suspended ? { suspended } : {}),
+      ...subdomainRouteFields(deploymentSubdomains(deployment), projectDomain),
+      ...(protection ? { zeroTrust: protection } : {}),
+    });
+  };
+}
 
 export async function publishProjectZeroTrustRoutingLocked(
   env: Pick<ApiEnv['Bindings'], 'ROUTING'>,
@@ -347,23 +401,9 @@ export async function publishProjectRoutesLocked(
   // Cutover publishes before committing the project pointer. Read its target
   // once under the project lock so metadata changes can accompany that route,
   // but cannot republish a stale previous deployment from KV.
-  const [routeDeployment, owner, projectDomain] = await Promise.all([
-    getRoutedDeployment(db, project),
-    getUser(db, project.user_id),
-    getProjectDomain(db, project.id),
-  ]);
-  if (!owner) {
-    throw new ZeroTrustUnavailableError('Project owner is unavailable.');
-  }
-  const expectedDeploymentId = routeDeployment?.id ?? project.active_deployment_id;
-  const manifest = routeDeployment?.manifest
-    ? (JSON.parse(routeDeployment.manifest) as DeployManifest)
-    : null;
-  const dispatchLimits = computeDispatchLimits(
-    await resolvePlanLimits(db, owner.plan),
-    manifest?.limits,
-  );
-  const suspensionReason = routingSuspensionReason(owner.suspended_reason);
+  const expectedDeploymentId =
+    (await getRoutedDeployment(db, project))?.id ?? project.active_deployment_id;
+  const refresh = await projectRouteRefresh(db, project, protection);
   const domainBudget = Math.max(0, budget.remaining - (cursor === null ? 1 : 0));
   const projectDomains = await db
     .select({ hostname: domains.hostname, status: domains.status, setup: domains.zone_setup })
@@ -443,15 +483,7 @@ export async function publishProjectRoutesLocked(
     }
     // A fresh project lock does not make a cached KV snapshot fresh, so every
     // mutable field is rewritten from PostgreSQL.
-    const published = rewriteProjectRouteMetadata(entry, {
-      projectId: project.id,
-      userId: owner.id,
-      limits: dispatchLimits,
-      suspended: suspensionReason,
-      zeroTrust: protection,
-      projectDomain,
-      subdomains: deploymentSubdomains(routeDeployment),
-    });
+    const published = await refresh(key, raw);
     if (options.write) {
       options.write(published, current);
     } else {
