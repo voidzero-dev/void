@@ -242,7 +242,17 @@ For a one-off Cloudflare deployment, add `--platform cloudflare` to restore, rol
 
 ## `void db rename-migrations` {#void-db-rename-migrations}
 
-For linked Void platform projects, rename migrations from numeric prefixes (`0001_name.sql`) to timestamps (`20260410161500_name.sql`) and update local and remote migration records. Sign in and run `void project link` first.
+For linked Void platform projects, rename migrations from numeric prefixes (`0001_name.sql`) to timestamps and update local and remote migration records. Sign in and run `void project link` first.
+
+The new timestamps are on `2000-01-01`, so these migrations run before the ones you generate later. They don't show when a migration was created. The new name depends only on the old one. For example, `0001_name.sql` always becomes `20000101000001_name.sql`.
+
+If an existing timestamp would fall between the renamed files, Void stops before changing any records. Keep the current filenames so a new database runs the migrations in the same order.
+
+The command renames the records on the platform first, then the records in the local database, then the files. If the platform refuses, for example because you don't have access, nothing changes.
+
+If the command stops after that, run it again before you deploy or migrate from this checkout. Otherwise migrations that are already applied can run again. This also applies if you press Ctrl+C or the platform doesn't answer. The second run finishes the rename.
+
+Commit the renamed files. If another checkout uses the same database, pull them there, or run the command there too, before you migrate from it.
 
 For direct Cloudflare deployments, keep existing filenames. New migrations use timestamps and run after them.
 
