@@ -90,6 +90,8 @@ If apps on the platform use Sandboxes, see [Rolling back a platform with Sandbox
 
 `discover --installation` limits recovery and endpoint verification to one installation in a shared Cloudflare account.
 
+Without `--runtime`, `upgrade`, `repair`, `enable` and `install --resume` fail when the platform runs a [newer version of Void than the CLI](/guide/platform/installation/maintenance#upgrade-the-platform). `install --resume` also fails when a newer version ran the unfinished install last.
+
 Use `upgrade --control-plane-domain <hostname>` to move an installed API from workers.dev to its [first custom hostname](/guide/platform/installation/domains#other-domain-options).
 
 Use the installation slug shown beside its name in `void platform list`. Installation IDs and saved connection IDs also work. Lifecycle commands require local installation records; use `discover` to restore them on another machine. Omit `id` when only one installation is configured, or choose from the interactive picker. Non-interactive commands need a slug or ID when several installations exist. Commands that make changes also require `--yes`; `--plan` only previews changes.

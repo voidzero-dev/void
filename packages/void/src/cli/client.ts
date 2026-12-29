@@ -110,17 +110,14 @@ type PlatformVersionProbe =
   | { kind: 'unknown' };
 
 /**
- * Returns whether `version` is older than the release `minimumVersion`, or null
- * when it is not a release version. A prerelease sorts before its release.
+ * Returns whether `version` is older than `minimumVersion`, or null when one of them
+ * is not a release version. A prerelease sorts before its release.
  */
 export function isOlderPlatformVersion(version: string, minimumVersion: string): boolean | null {
   const actual = RELEASE_VERSION.exec(version);
   const minimum = RELEASE_VERSION.exec(minimumVersion);
-  if (!actual) {
+  if (!actual || !minimum) {
     return null;
-  }
-  if (!minimum) {
-    throw new Error(`Invalid minimum platform release version: ${minimumVersion}.`);
   }
   for (const part of [1, 2, 3]) {
     const difference = Number(actual[part]) - Number(minimum[part]);

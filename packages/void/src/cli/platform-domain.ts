@@ -8,7 +8,7 @@ import {
 import type { PlatformApplication, PlatformInstallationManifest } from '@void/platform';
 import { cfAccessHeaders } from '../shared/cf-access.ts';
 import { confirm, isCancel, text } from './interactive-prompts.ts';
-import { printSuccess, note } from './output.ts';
+import { printCommand, printSuccess, note } from './output.ts';
 import type { PlatformArgs } from './platform-args.ts';
 import {
   assertPlatformOperatorCredentialCanApplyPlan,
@@ -410,16 +410,18 @@ export async function runPlatformDomainCommand(args: DomainArgs): Promise<void> 
     });
     if (result.waitingForDns) {
       note(
-        `Set the domain's nameservers at its registrar to:\n${result.nameServers.join('\n')}\nThen rerun: void platform domain set ${domain}`,
+        `Set the domain's nameservers at its registrar to:\n${result.nameServers.join('\n')}`,
         'Waiting for DNS',
       );
+      printCommand('Then continue with', `void platform domain set ${domain}`);
       return;
     }
     if (result.waitingForProtection) {
       note(
-        `Domain protection is still being prepared. Existing workers.dev URLs remain active. Rerun: void platform domain set ${domain}`,
+        'Domain protection is still being prepared. Existing workers.dev URLs remain active.',
         'Preparing application domain',
       );
+      printCommand('Continue with', `void platform domain set ${domain}`);
       return;
     }
     savePlatformConnection({

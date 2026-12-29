@@ -73,12 +73,24 @@ export function highlightCommands(text: string): string {
  * intact. The terminal still wraps the display. The 2 extra columns are the symbol and the space
  * the renderer prints before the message.
  */
-export function unwrappedOutput(message: string): Writable {
+export function unwrappedOutput(
+  message: string,
+  stream: Pick<Writable, 'write'> = process.stdout,
+): Writable {
   // oxlint-disable-next-line quality/no-chained-type-assertions -- The prompt renderer only reads columns and calls write on this adapter.
   return {
     columns: Buffer.byteLength(message) + 2,
-    write: (chunk: string) => process.stdout.write(chunk),
+    write: (chunk: string) => stream.write(chunk),
   } as unknown as Writable;
+}
+
+/**
+ * A command to run next, with what it's for. Print it below a box instead of in it: the box breaks
+ * lines, and the first line of a command can be another valid command.
+ */
+export function printCommand(purpose: string, command: string): void {
+  const line = `${purpose}: ${command}`;
+  log.info(line, { output: unwrappedOutput(line) });
 }
 
 /** Something the user should do next, listed in a command's closing summary. */
