@@ -22,6 +22,7 @@ import {
 } from './db.ts';
 import type { Db, DbOrTx } from './db.ts';
 import type { ApiEnv } from './env.ts';
+import { isDatabaseRestore } from './migrations/database-restore.ts';
 import { platformAddresses } from './platform-addresses.ts';
 import { installationAdminActor, recordProjectAuditEvent } from './project-audit.ts';
 import { domainHasRecords, ProjectDomainError } from './project-domain-error.ts';
@@ -119,6 +120,9 @@ async function requireSettledProject(db: Db, project: Project): Promise<void> {
 
 /** Which deployment holds the project, and the way on when it is stuck. */
 function describeRunningDeployment(running: Deployment, { slug }: Project): string {
+  if (isDatabaseRestore(running)) {
+    return `The database of ${slug} is being restored. Try again when the restore ends, usually within 10 minutes.`;
+  }
   if (running.source === 'rollback-lease' && running.manifest) {
     const { targetDeploymentId } = JSON.parse(running.manifest) as { targetDeploymentId: string };
     return `A rollback of ${slug} to deployment ${targetDeploymentId} is running. Try again when it's done. If it's stuck, start the same rollback again 30 minutes after it began.`;

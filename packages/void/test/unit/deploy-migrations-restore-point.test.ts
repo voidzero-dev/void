@@ -61,8 +61,9 @@ describe('the D1 restore point a deploy takes before migrating', () => {
       'd1.migrations.apply',
       'd1.migrations.list',
     ]);
-    expect(vi.mocked(log.info)).toHaveBeenCalledWith(
+    expect(vi.mocked(log.message)).toHaveBeenCalledWith(
       expect.stringContaining(`void db restore --bookmark=${bookmark}`),
+      expect.anything(),
     );
   });
 
@@ -181,8 +182,9 @@ describe('the D1 restore point a deploy takes before migrating', () => {
 
     await applyAndVerifyRemoteD1Migrations('app-db', 'wrangler.json', runner.run, () => true, true);
 
-    expect(vi.mocked(log.info)).toHaveBeenCalledWith(
+    expect(vi.mocked(log.message)).toHaveBeenCalledWith(
       expect.stringContaining(`void db restore --platform cloudflare --bookmark=${bookmark}`),
+      expect.anything(),
     );
   });
 

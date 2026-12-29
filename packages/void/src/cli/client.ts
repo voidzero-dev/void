@@ -518,6 +518,7 @@ export type PlatformCapability =
   | 'appCallSockets'
   | 'artifacts'
   | 'browserRun'
+  | 'databaseRestore'
   | 'images'
   | 'media'
   | 'pipelines'
@@ -606,6 +607,8 @@ export type DeploymentResponse = {
   error_message: string | null;
   retained: boolean;
   applied_migrations: string | null;
+  /** The binding of its D1 database, if the platform couldn't read it and used the saved list. */
+  unread_database?: string;
   created_at: string;
   deployed_at: string | null;
 };
@@ -970,10 +973,16 @@ export type ProjectSubdomains = {
 /**
  * HTTP client for the Void platform API.
  */
-type RollbackRequest = { deploymentId: string; allowDestructive?: Array<string> };
+type RollbackRequest = {
+  deploymentId: string;
+  allowDestructive?: Array<string>;
+  allowMissingMigrations?: Array<string>;
+};
 
 export class PlatformClient {
   private capabilitiesRequest: Promise<Record<string, unknown> | null> | undefined;
+  /** The platform's clock minus this computer's, by its last answer. */
+  clockSkewMs = 0;
   /** Set when preflight refused per-asset uploads, which only a segment platform does. */
   private assetSegmentsRequired = false;
   /** Whether the token acts for one project, such as one from `void project token create`. */
@@ -1018,7 +1027,12 @@ export class PlatformClient {
     if (this.checkPlatformVersion) {
       await this.ensureSupportedPlatform();
     }
-    return this.send(url, options);
+    const response = await this.send(url, options);
+    const date = response.headers.get('date');
+    if (date) {
+      this.clockSkewMs = Date.parse(date) - Date.now();
+    }
+    return response;
   }
 
   /**
@@ -1084,12 +1098,16 @@ export class PlatformClient {
     return this.capabilitiesRequest;
   }
 
+  async supports(capability: PlatformCapability): Promise<boolean> {
+    return (await this.capabilities())?.[capability] === true;
+  }
+
   /**
    * Stop before the build when the platform lacks a capability, since an older platform would
    * refuse the manifest only after the upload starts.
    */
   async requireCapability(capability: PlatformCapability, unavailable: string): Promise<void> {
-    if ((await this.capabilities())?.[capability] !== true) {
+    if (!(await this.supports(capability))) {
       throw new Error(nameInstallationToUpgrade(unavailable, await this.platformProbe()));
     }
   }
@@ -1900,7 +1918,11 @@ export class PlatformClient {
   async rollback(
     projectId: string,
     deploymentId: string,
-    options?: { allowDestructive?: Array<string> },
+    options?: {
+      allowDestructive?: Array<string>;
+      /** An older platform ignores it, and never asks for it. */
+      allowMissingMigrations?: Array<string>;
+    },
   ): Promise<{
     ok: boolean;
     deploymentId?: string;
@@ -1913,6 +1935,9 @@ export class PlatformClient {
     };
     if (options?.allowDestructive && options.allowDestructive.length > 0) {
       body.allowDestructive = options.allowDestructive;
+    }
+    if (options?.allowMissingMigrations) {
+      body.allowMissingMigrations = options.allowMissingMigrations;
     }
     return this.json(`${this.baseUrl}/projects/${projectId}/rollback`, 'Rollback failed', {
       method: 'POST',
@@ -2585,7 +2610,11 @@ export class PlatformClient {
   async getMigrationStatus(
     projectId: string,
     dialect?: 'sqlite' | 'postgresql' | 'mysql',
-  ): Promise<{ applied: Array<{ name: string; applied_at: string }> }> {
+  ): Promise<{
+    applied: Array<{ name: string; applied_at: string }>;
+    /** The binding of the D1 database they are in. Missing without one, and from an older platform. */
+    database?: string;
+  }> {
     const url = new URL(`${this.baseUrl}/projects/${projectId}/migrations`);
     if (dialect) {
       url.searchParams.set('dialect', dialect);
@@ -2600,16 +2629,40 @@ export class PlatformClient {
   async applyRemoteMigrations(
     projectId: string,
     migrations: Array<{ name: string; sql: string }>,
+    /** What was applied when `migrations` was put together. An older platform ignores it. */
+    expectedApplied: ReadonlyArray<string>,
+    /** The binding of the database that has them. The platform migrates no other one. */
+    database: string | undefined,
   ): Promise<{
     ok: boolean;
     applied: Array<string>;
     skipped: Array<string>;
     error?: string;
+    /** The D1 bookmark saved first. Missing from an older platform. */
+    restorePoint?: string;
   }> {
     return this.json(
       `${this.baseUrl}/projects/${projectId}/migrations/apply`,
       'Failed to apply remote migrations',
-      { method: 'POST', body: { migrations }, permission: 'configure' },
+      { method: 'POST', body: { migrations, expectedApplied, database }, permission: 'configure' },
+    );
+  }
+
+  async restoreDatabase(
+    projectId: string,
+    target: { bookmark: string } | { timestamp: string },
+    /** The binding that the user confirmed. The platform restores no other database. */
+    database: string,
+  ): Promise<{
+    previousBookmark?: string;
+    applied?: Array<string>;
+    /** Why the platform could not read the applied migrations of the restored database. */
+    migrationsError?: string;
+  }> {
+    return this.json(
+      `${this.baseUrl}/projects/${projectId}/database/restore`,
+      'Failed to restore the database',
+      { method: 'POST', body: { ...target, database }, permission: 'configure' },
     );
   }
 
