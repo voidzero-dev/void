@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { toSlash } from 'pathslash';
@@ -237,6 +237,22 @@ describe('a build whose Vite config moves the output', () => {
         .join('\n');
       expect(worker).toContain('Page newer');
       expect(worker).not.toContain('Page older');
+
+      const [server, client] = [testCase.server, testCase.client].map((dir) => join(app, dir));
+      for (const dir of [server, client]) {
+        await rename(dir, `${dir}-gone`);
+        await expect(prepareDeployArtifact(app)).rejects.toThrow(
+          'they are gone. Build the app again',
+        );
+        await rename(`${dir}-gone`, dir);
+      }
+      if (testCase.server === 'dist/ssr') {
+        // As a CI artifact has it, which leaves out hidden folders.
+        for (const hidden of ['.void', '.wrangler']) {
+          await rm(join(app, hidden), { recursive: true, force: true });
+        }
+        expect((await prepareDeployArtifact(app)).assets).toHaveProperty([`/${file}`]);
+      }
     }
   });
 
@@ -276,6 +292,10 @@ describe('a build whose Vite config moves the output', () => {
         .map((content) => Buffer.from(content, 'base64').toString())
         .join('\n');
       expect([worker.includes('api-only'), worker.includes('moved-out')]).toEqual([true, false]);
+
+      // The folder for its browser files is empty, which isn't the same as gone.
+      await build(name);
+      expect((await prepareDeployArtifact(app)).assets).not.toHaveProperty(['/removed.txt']);
     },
   );
 

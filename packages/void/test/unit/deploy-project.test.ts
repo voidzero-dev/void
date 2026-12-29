@@ -128,6 +128,7 @@ describe('resolveBuildOutputDirs', () => {
       [config]: { assets: { directory: relative(serverDir, clientDir) } },
       [join(root, pointer)]: { configPath: relative(join(root, dirname(DEPLOY_POINTER)), config) },
     };
+    await mkdir(clientDir, { recursive: true });
     for (const [path, content] of Object.entries(files)) {
       await mkdir(dirname(path), { recursive: true });
       await writeFile(path, JSON.stringify(content));
@@ -188,14 +189,37 @@ describe('resolveBuildOutputDirs', () => {
     },
   );
 
-  it('uses the usual folders once the last build is deleted', async () => {
-    const root = await projectWith('dist/ssr');
+  it.each([
+    ['server', 'server files in server/'],
+    ['out', 'browser files in out/client/'],
+  ])('stops when %s/ of the last build is deleted', async (folder, named) => {
+    // An older build is still in the usual folders.
+    const root = await projectWith('dist/ssr', 'dist/client');
     await finishBuild(root, { serverDir: `${root}/server`, clientDir: `${root}/out/client` });
-    await rm(join(root, 'server'), { recursive: true });
-    expect(resolveBuildOutputDirs(root)).toEqual({
-      serverDir: `${root}/dist/ssr`,
-      clientDir: `${root}/dist/client`,
-    });
+    await rm(join(root, folder), { recursive: true });
+    expect(() => resolveBuildOutputDirs(root)).toThrow(
+      `The last build put its ${named}, and they are gone. Build the app again.`,
+    );
+  });
+
+  it.each(['', 'null', '{}'])('names a damaged file about the last build: %j', async (content) => {
+    const root = await projectWith();
+    await finishBuild(root, { serverDir: `${root}/dist/ssr`, clientDir: `${root}/dist/client` });
+    await writeFile(join(root, PREVIEW_POINTER), content);
+    expect(() => resolveBuildOutputDirs(root)).toThrow(
+      `${PREVIEW_POINTER} doesn't say where the last build is`,
+    );
+  });
+
+  it('finds moved browser files of a build that came without its hidden folders', async () => {
+    const root = await projectWith();
+    const dirs = { serverDir: `${root}/dist/ssr`, clientDir: `${root}/out/client` };
+    await finishBuild(root, dirs);
+    await rm(join(root, dirname(PREVIEW_POINTER)), { recursive: true });
+    expect(resolveBuildOutputDirs(root)).toEqual(dirs);
+    // Copying an app without browser files can lose the empty folder.
+    await rm(join(root, 'out'), { recursive: true });
+    expect(resolveBuildOutputDirs(root)).toEqual(dirs);
   });
 
   it('uses the usual folders of a Node.js app that was a Cloudflare app before', async () => {

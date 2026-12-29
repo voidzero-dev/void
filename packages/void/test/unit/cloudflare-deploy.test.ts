@@ -9691,6 +9691,7 @@ describe('runCloudflareDeploy — id-bearing binding identity pin', () => {
     generated: Record<string, unknown>,
   ): Promise<void> {
     await mkdir(join(root, '.wrangler', 'deploy'), { recursive: true });
+    await mkdir(join(root, 'dist', 'client'), { recursive: true });
     await mkdir(join(root, 'dist', 'ssr'), { recursive: true });
     await writeFile(
       join(root, '.wrangler', 'deploy', 'config.json'),

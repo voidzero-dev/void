@@ -48,13 +48,25 @@ function findBuiltWorkerConfig(root: string): string | undefined {
   if (!pointer) {
     return undefined;
   }
-  const { configPath } = JSON.parse(readFileSync(pointer, 'utf8')) as { configPath: string };
+  let configPath: unknown;
+  try {
+    ({ configPath } = JSON.parse(readFileSync(pointer, 'utf8')) as { configPath?: unknown });
+  } catch {
+    // Reported below, with the file's name.
+  }
+  if (typeof configPath !== 'string') {
+    throw new Error(
+      `deploy: ${relative(root, pointer)} doesn't say where the last build is. Build the app again.`,
+    );
+  }
   // Both have the path from the folder that Wrangler reads it in.
-  const config = resolve(root, '.wrangler/deploy', configPath);
-  return existsSync(config) ? config : undefined;
+  return resolve(root, '.wrangler/deploy', configPath);
 }
 
-/** Where the last build of a Void app put its files, or Void's defaults without one. */
+/**
+ * Where the last build of a Void app put its files, or Void's defaults without one. Throws when a folder
+ * of that build is gone: another build's files don't belong to it. Only for after a build.
+ */
 export function readBuildOutputDirs(root: string): BuildOutputDirs {
   const defaults = {
     serverDir:
@@ -63,8 +75,16 @@ export function readBuildOutputDirs(root: string): BuildOutputDirs {
     clientDir: join(root, 'dist/client'),
   };
   // A Node.js build always uses these. The files below can be from before the app changed its target.
-  const config = isNodeTarget(readConfig(root).target) ? undefined : findBuiltWorkerConfig(root);
-  if (!config) {
+  if (isNodeTarget(readConfig(root).target)) {
+    return defaults;
+  }
+  const lastConfig = findBuiltWorkerConfig(root);
+  // A build that came from another machine can be without the hidden folders that name its config.
+  const config = lastConfig ?? join(defaults.serverDir, 'wrangler.json');
+  if (!existsSync(config)) {
+    if (lastConfig) {
+      throw missingOutput(root, 'server', dirname(config));
+    }
     return defaults;
   }
   const { assets } = readGeneratedWranglerConfigFile(config) as {
@@ -77,8 +97,18 @@ export function readBuildOutputDirs(root: string): BuildOutputDirs {
       assets?.directory === undefined ? defaults.clientDir : resolve(serverDir, assets.directory),
   };
   assertSeparateOutputDirs(root, dirs);
+  // Without `lastConfig`, the build was copied, which can lose the empty folder of an app without
+  // browser files.
+  if (lastConfig && assets?.directory !== undefined && !existsSync(dirs.clientDir)) {
+    throw missingOutput(root, 'browser', dirs.clientDir);
+  }
   return dirs;
 }
+
+const missingOutput = (root: string, name: 'browser' | 'server', dir: string): Error =>
+  new Error(
+    `deploy: The last build put its ${name} files in ${relative(root, dir)}/, and they are gone. Build the app again.`,
+  );
 
 /**
  * The folders that a deploy reads: the ones of a framework's preset, or where the build of a Void app
