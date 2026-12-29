@@ -337,7 +337,7 @@ export default defineMiddleware(async (c, next) => {
 export const paths = ['/late/a-region', '/late/b-region'];
 export default defineMiddleware((c, next) => {
   if (!c.req.header('X-Region')) return c.text('no region', 400);
-  c.req.raw.headers.delete('X-Region');
+  try { c.req.raw.headers.delete('X-Region'); } catch {}
   return next();
 });
 `,

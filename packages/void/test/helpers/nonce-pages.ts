@@ -48,15 +48,16 @@ const ttls = { long: 60, short: 1 };
 export const noncePagesApp: FileRoutingApp & { cloudflare: Record<string, unknown> } = {
   csp: true,
   files: {
-    // Another run finds the header only in the request as it came. workerd lets middleware change one
-    // that Void's entry copied, as it does here to delete a header that only a platform can send.
+    // Another run finds the header only in the request as it came. workerd refuses to change that, but
+    // not a copy: Void's entry makes one to delete a header that only a platform can send, and the
+    // app gets one with a stored page from a platform.
     'middleware/00.locale.ts': `import { defineMiddleware } from 'void';
 export default defineMiddleware((c, next) => {
   if (c.isRewritten()) return next();
   const { raw } = c.req;
   if (!raw.headers.has('X-Locale') || raw.locale) return c.text('no locale', 400);
   raw.locale = raw.headers.get('X-Locale');
-  raw.headers.delete('X-Locale');
+  try { raw.headers.delete('X-Locale'); } catch {}
   return next();
 });
 `,
