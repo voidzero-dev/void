@@ -296,21 +296,23 @@ Without `paths`, middleware runs for every request, including each script, style
 
 Cron jobs, queue batches and Void's other `/__void` endpoints don't go through global middleware or your routes, so a sign-in redirect or a catch-all route can't answer them. To log or time a job, [do it in the handler](./jobs.md#logging-and-timing).
 
-In development on `localhost`, Vite serves its own files and your source modules, such as `/src/main.tsx`, without running middleware. On a [subdomain](./edge/subdomains.md#answer-a-name), middleware runs for them too. Source modules are `.ts`, `.tsx`, `.jsx`, `.vue` and `.svelte` files in a folder of your project. Every other request runs middleware, including those for pages, API routes, public files, and `.js`, `.css`, `.json` and `.mts` files.
+In development on `localhost`, Vite serves its own files and your source modules, such as `/src/main.tsx`, without running middleware. On a [subdomain](./edge/subdomains.md#in-development), middleware runs for them too. Source modules are `.ts`, `.tsx`, `.jsx`, `.vue` and `.svelte` files in a folder of your project. Every other request runs middleware, including those for pages, API routes, public files, and `.js`, `.css`, `.json` and `.mts` files.
 
-Two things change that for a middleware file with `paths`:
+The `paths` of a middleware file can change which of these files run it:
 
-- If it leaves out the folder for the build's files, it skips everything that a page loads from your source folders, such as `/pages/login.css`. A build puts those files in that folder.
-- If it names a path, such as `/src/admin/**`, it runs for the source modules there. `/**` doesn't count as naming one.
+- With `['/**', '!/assets/**']`, it skips the files that a page loads from your source folders, such as `/pages/login.css`. A build puts those files in `/assets`. It still runs for a file whose URL a redirect or rewrite matches.
+- With a path of its own, such as `/src/admin/**`, it runs for the source modules there. `/**` alone doesn't do that.
+
+If your own server runs Vite in [middleware mode](https://vite.dev/guide/ssr#setting-up-the-dev-server), `paths` don't change this on Cloudflare. Source modules never run middleware there, and a route can't answer a URL that ends like one, such as `/files/main.ts`. A sign-in check also runs for the login page's `.css` and `.json` files.
 
 If a page with many modules loads slowly in development, a route may be sending every module through your middleware. That happens when a route, page, redirect, rewrite or header rule matches the URL of a source module:
 
-| Route                                   | Source modules that run your middleware      |
-| --------------------------------------- | -------------------------------------------- |
-| `/:team/:project`                       | All of them. It matches `/src/main.tsx`      |
-| `/src/:file`                            | The ones directly in `/src`                  |
-| `/:slug`, `/~:name`, `/:user/followers` | None. They can't match a source module       |
-| `/t/:team/:project`                     | None, unless your source is in a folder `/t` |
+| Route                                   | Source modules that run your middleware                    |
+| --------------------------------------- | ---------------------------------------------------------- |
+| `/:team/:project`                       | The ones directly in a top folder, such as `/src/main.tsx` |
+| `/src/:file`                            | The ones directly in `/src`                                |
+| `/:slug`, `/~:name`, `/:user/followers` | None. They can't match a source module                     |
+| `/t/:team/:project`                     | None, unless your source is in a folder `/t`               |
 
 To speed the page up, start the route with fixed text, as `/t/:team/:project` does.
 

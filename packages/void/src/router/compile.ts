@@ -307,6 +307,11 @@ export function compileRouteTable(
   lines.push(
     `import { AsyncLocalStorage } from "node:async_hooks";`,
     `import { Hono, createRoutingRuntime as __createRoutingRuntime, createHttpRouteHandler as __createHttpRouteHandler, createErrorRenderer as __createErrorRenderer, createPageGetHandler as __createPageGetHandler, createFileOnlyHandler as __createFileOnlyHandler, createStaticNotFound as __createStaticNotFound, createPageMutationHandler as __createPageMutationHandler, createPageRouteMarker as __createPageRouteMarker, markRouteHandler as __markRouteHandler, createPagesFallback as __createPagesFallback, createModuleLoader as __createModuleLoader, createClientAssetTags as __createClientAssetTags, createManifestLoader as __createManifestLoader, createSsrFallback as __createSsrFallback, createAssetNotFound as __createAssetNotFound, buildPrerenderPath as __buildPrerenderPath, hasRuntimeCredential as __hasRuntimeCredential, scopeMiddleware as __scopeMiddleware } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
+    ...(options.dev === true
+      ? [
+          `import { exceptViteModules as __exceptViteModules, serveViteModule as __serveViteModule } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
+        ]
+      : []),
   );
   if (pages) {
     lines.push(
@@ -558,11 +563,14 @@ export function compileRouteTable(
       options.dev && paths && !middlewarePathMatcher(paths)(`${options.buildFolder ?? '/'}main.js`);
     lines.push(
       leavesOutModules
-        ? `app.use(__voidFiles.exceptViteModules(${handler}, ${JSON.stringify(paths)}));`
+        ? `app.use(__exceptViteModules(${handler}, ${JSON.stringify(paths)}));`
         : `app.use(${handler});`,
     );
   }
   // Files answer after `middleware/` and before every route and page, on every target.
+  if (options.dev) {
+    lines.push('app.use(__serveViteModule);');
+  }
   lines.push('app.use(__voidFiles.handler(__routingRuntime));', '');
 
   // WebSocket upgrades must enter the Hono app so global auth and user
@@ -1998,7 +2006,7 @@ function compileRoutingRulesMiddleware(
     `const __routingRules = ${JSON.stringify(dev ? rules : stripOriginForProd(rules))};`,
     // In dev, a rule such as `/*` leaves out Vite's own URLs, which have none on `localhost`.
     dev
-      ? 'app.use("*", __voidFiles.exceptViteModules(__routingRuntime.routingMiddleware(__routingRules)));'
+      ? 'app.use("*", __exceptViteModules(__routingRuntime.routingMiddleware(__routingRules)));'
       : 'app.use("*", __routingRuntime.routingMiddleware(__routingRules));',
   );
 }

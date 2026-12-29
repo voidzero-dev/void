@@ -1,9 +1,10 @@
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import type { IncomingHttpHeaders, IncomingMessage } from 'node:http';
 import { decodeFilePath, matchLiteralPattern, VoidHeader } from '@void/edge';
 import { join } from 'pathslash';
-import type { Plugin } from 'vite';
+import type { Plugin, ViteDevServer } from 'vite';
 import { isPathInside, realPathThroughMissing } from './path-inside.ts';
+import { findViteModule } from './plugin-dev-config.ts';
 import { isPageResource } from './runtime/routing/page-resource.ts';
 
 /** URLs that only Vite answers. The Cloudflare plugin takes them as `run_worker_first` rules. */
@@ -25,18 +26,18 @@ export const isViteUrl = (pathname: string): boolean =>
 const SOURCE_EXTENSIONS = ['ts', 'tsx', 'jsx', 'vue', 'svelte'];
 const SOURCE_MODULE = new RegExp(String.raw`\.(?:${SOURCE_EXTENSIONS.join('|')})$`);
 
-/**
- * `run_worker_first` in dev. `devRequestsPlugin` sends the source modules' URLs that are the app's to
- * the Worker after all. It can't without an HTTP server, so then the Worker gets them all.
- */
-export const devWorkerRules = (middlewareMode: boolean): Array<string> => [
+/** `run_worker_first` in dev. `devRequestsPlugin` sends the app's own URLs of this kind to the Worker. */
+export const DEV_WORKER_RULES: ReadonlyArray<string> = [
   ...VITE_URLS.map((url) => `!${url}`),
-  ...(middlewareMode ? [] : SOURCE_EXTENSIONS.map((extension) => `!/*.${extension}`)),
+  ...SOURCE_EXTENSIONS.map((extension) => `!/*.${extension}`),
   '/**',
 ];
 
-/** Whether `devWorkerRules` keep a URL from the Worker because it ends like a source module. */
-const isSourceUrl = (url = ''): boolean => SOURCE_MODULE.test(url.replace(/[?#].*$/s, ''));
+/** Whether `DEV_WORKER_RULES` keep a URL from the Worker. */
+function isExcludedUrl(url = '/'): boolean {
+  const path = url.replace(/[?#].*$/s, '');
+  return isViteUrl(path) || SOURCE_MODULE.test(path);
+}
 
 /** What the app has at a path, from the files that are there now. */
 export type DevAppPaths = Readonly<{
@@ -44,8 +45,8 @@ export type DevAppPaths = Readonly<{
   publicDir: string | null;
   /** Whether a public file answers, or redirects to its own URL. */
   isPublicFile: (pathname: string) => boolean;
-  /** Whether a redirect or a rewrite that comes before files applies. */
-  isRedirected: (pathname: string) => boolean;
+  /** Whether a redirect or a rewrite that comes before files applies. A rule can name a hostname. */
+  isRedirected: (url: URL) => boolean;
   /** Whether a route, a page or a fallback matches. */
   isRouted: (pathname: string) => boolean;
   hasHeaderRule: (pathname: string) => boolean;
@@ -53,22 +54,70 @@ export type DevAppPaths = Readonly<{
   isNamedByMiddleware: (pathname: string) => boolean;
 }>;
 
+/** The hostname and port. HTTP/2 sends `:authority` and no Host. */
+const authorityOf = (headers: IncomingHttpHeaders): string =>
+  String(headers[':authority'] ?? headers.host ?? '').toLowerCase();
+
+/** What a page loads files as, in `Sec-Fetch-Dest`. The other names are for pages and for `fetch()`. */
+const FILE_KINDS = new Set(
+  'script style image font audio video track worker sharedworker audioworklet'.split(' '),
+);
+
+/** What this file needs from the dev server. */
+type DevRequestServer = Pick<ViteDevServer, 'config' | 'environments'>;
+
+/**
+ * Whether a page loads one of Vite's files at a URL that a route matches too, as `/[...slug]` matches
+ * the modules of its own page. The browser names what it loads, except for `fetch()` and on plain HTTP
+ * from another computer. Then the route answers, unless the page's code imports the file.
+ *
+ * Vite's module graph can't decide for every request: it lacks an image that only the HTML names, and
+ * what an open page loads after a restart.
+ */
+async function loadsViteFile(
+  { method = 'GET', headers }: Pick<IncomingMessage, 'method' | 'headers'>,
+  target: URL,
+  file: string,
+  server: DevRequestServer,
+): Promise<boolean> {
+  // On plain HTTP there may be no `Referer` either: `secureHeaders()` turns it off.
+  const asked = new Headers({ 'sec-fetch-dest': 'empty' });
+  for (const name of ['accept', 'sec-fetch-dest', VoidHeader.Pages.name.toLowerCase()]) {
+    const value = headers[name];
+    if (typeof value === 'string') {
+      asked.set(name, value);
+    }
+  }
+  if (!isPageResource(new Request(target, { method, headers: asked }))) {
+    return false;
+  }
+  const isNamed = FILE_KINDS.has(asked.get('sec-fetch-dest') ?? '');
+  if (existsSync(file)) {
+    const { moduleGraph } = server.environments.client;
+    return statSync(file).isFile() && (isNamed || moduleGraph.getModulesByFile(file) !== undefined);
+  }
+  // A plugin can make a file up. Vite also finds `/releases/1.2.json` for `/releases/1.2`.
+  const id = await findViteModule(server, target.pathname + target.search);
+  return id !== undefined && (isNamed || !existsSync(id.replace(/\?.*$/s, '')));
+}
+
 /**
  * Who a request in dev is for:
  *
- * - `app`: the app, which can also find that a page loads one of Vite's files;
- * - `module`: a module that Vite serves, once the app's middleware has run;
+ * - `app`: the app;
+ * - `module`: a file that Vite serves, once the app's middleware has run;
  * - `vite`: Vite, and nothing in the app has a say.
  *
  * Middleware that leaves out the build's files skips a `module`, so only Vite answers one. No page,
  * route or public file can be reached that way.
  */
-export function findDevReceiver(
+export async function findDevReceiver(
   root: string,
   app: DevAppPaths,
-  { url = '/', method = 'GET', headers }: Pick<IncomingMessage, 'url' | 'method' | 'headers'>,
-): 'app' | 'module' | 'vite' {
-  const target = URL.parse(`http://localhost${url}`);
+  server: DevRequestServer,
+  request: Pick<IncomingMessage, 'url' | 'method' | 'headers'>,
+): Promise<'app' | 'module' | 'vite'> {
+  const target = URL.parse(`http://${authorityOf(request.headers) || 'localhost'}${request.url}`);
   if (!target) {
     return 'app';
   }
@@ -82,7 +131,7 @@ export function findDevReceiver(
   const isPublicSource = app.publicDir !== null && isPathInside(app.publicDir, file);
   // Servers read these paths in different ways, or never send the files.
   const isUnclear = /%2f|%5c/i.test(pathname) || /[%\\]|\/\/|\/\./.test(path);
-  if (isUnclear || isPublicSource || app.isPublicFile(pathname) || app.isRedirected(pathname)) {
+  if (isUnclear || isPublicSource || app.isPublicFile(pathname) || app.isRedirected(target)) {
     return 'app';
   }
   const folder = /^\/([\w~-][\w.~-]*)\//.exec(path)?.[1];
@@ -95,17 +144,7 @@ export function findDevReceiver(
   if (isSource && !app.isRouted(pathname)) {
     return app.hasHeaderRule(pathname) || app.isNamedByMiddleware(pathname) ? 'module' : 'vite';
   }
-  // `/[...slug]` also matches the modules of its own page. The browser says what it loads.
-  const asked = new Headers();
-  for (const name of ['accept', 'referer', 'sec-fetch-dest', VoidHeader.Pages.name.toLowerCase()]) {
-    const value = headers[name];
-    if (typeof value === 'string') {
-      asked.set(name, value);
-    }
-  }
-  return isPageResource(new Request(target, { method, headers: asked })) && existsSync(file)
-    ? 'module'
-    : 'app';
+  return (await loadsViteFile(request, target, file, server)) ? 'module' : 'app';
 }
 
 /** A path that always goes to the Worker: no dev middleware answers it and no rule excludes it. */
@@ -116,10 +155,6 @@ const WORKER_PATH = '/__void/app-request';
  * shows there. Outlives a restart of the dev server, which is when pages ask whether it is back.
  */
 const ownPages = new Set<string>();
-
-/** The hostname and port. HTTP/2 sends `:authority` and no Host. */
-const authorityOf = (headers: IncomingHttpHeaders): string =>
-  String(headers[':authority'] ?? headers.host ?? '').toLowerCase();
 
 /**
  * Sends each request in dev to the app's Worker or to Vite, and tells the Worker which ones are for
@@ -149,7 +184,8 @@ export function devRequestsPlugin(options: {
     configureServer: {
       // Ahead of the Cloudflare plugin's middleware and of any that answers a path itself.
       order: 'pre',
-      handler({ config, httpServer, middlewares }) {
+      handler(server) {
+        const { config, httpServer, middlewares } = server;
         const { host } = config.server;
         const appHosts = new Set(['localhost', ...(typeof host === 'string' ? [host] : [])]);
         const isSubdomain = (authority: string): boolean => {
@@ -164,23 +200,28 @@ export function devRequestsPlugin(options: {
         httpServer?.prependListener('request', (request: IncomingMessage) => {
           fromBrowser.add(request);
         });
+        const send = async (request: IncomingMessage): Promise<void> => {
+          const receiver = await findDevReceiver(options.root, options.appPaths(), server, request);
+          const isExcluded = isExcludedUrl(request.url);
+          const goesToWorker =
+            isSubdomain(authorityOf(request.headers)) || (receiver !== 'vite' && isExcluded);
+          // Not for Vite: a proxy in the Vite config sends all headers to another server.
+          if (receiver !== 'app' && (goesToWorker || !isExcluded)) {
+            request.headers[VoidHeader.DevModuleAuth.name.toLowerCase()] = options.token;
+          }
+          if (goesToWorker) {
+            // The Cloudflare plugin compares this with its rules, then sends `originalUrl`.
+            request.url = WORKER_PATH;
+          }
+        };
         middlewares.use((request, _response, next) => {
           // The dev server answers some of Void's reserved paths itself. The app gets none of them.
           const isBrowser = fromBrowser.delete(request);
           if (isBrowser && options.isWorkerFirst() && !request.url?.startsWith('/__void/')) {
-            const receiver = findDevReceiver(options.root, options.appPaths(), request);
-            const goesToWorker =
-              isSubdomain(authorityOf(request.headers)) ||
-              (receiver !== 'vite' && isSourceUrl(request.url));
-            if (receiver !== 'app') {
-              request.headers[VoidHeader.DevModuleAuth.name.toLowerCase()] = options.token;
-            }
-            if (goesToWorker) {
-              // The Cloudflare plugin compares this with its rules, then sends `originalUrl`.
-              request.url = WORKER_PATH;
-            }
+            send(request).then(() => next(), next);
+          } else {
+            next();
           }
-          next();
         });
 
         /** Whether this app's own hot reload client opens the socket, and not another app's. */

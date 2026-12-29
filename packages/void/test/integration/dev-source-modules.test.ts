@@ -1,7 +1,10 @@
 import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { createServer as createHttpServer } from 'node:http';
+import type { IncomingHttpHeaders } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { dirname, join } from 'node:path';
 import { createServer } from 'vite';
-import type { ViteDevServer } from 'vite';
+import type { ServerOptions, ViteDevServer } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { createPackageFixtureDir } from '../../../../test/integration-helpers.ts';
 import { voidPlugin } from '../../src/index.ts';
@@ -56,16 +59,23 @@ async function createApp(): Promise<string> {
   return root;
 }
 
-async function startDevServer(root: string): Promise<ViteDevServer> {
+async function startDevServer(root: string, options?: ServerOptions): Promise<ViteDevServer> {
   const server = await createServer({
     root,
     configFile: false,
     logLevel: 'silent',
     plugins: [voidPlugin()],
-    server: { host: '127.0.0.1', port: 0 },
+    server: { host: '127.0.0.1', port: 0, ...options },
   });
   await server.listen();
   return server;
+}
+
+async function writeFiles(root: string, files: Record<string, string>): Promise<void> {
+  for (const [file, source] of Object.entries(files)) {
+    await mkdir(dirname(join(root, file)), { recursive: true });
+    await writeFile(join(root, file), source);
+  }
 }
 
 /** The status of `path`, or 0 while the server restarts. */
@@ -257,10 +267,7 @@ export default defineMiddleware(async (c, next) => { await next(); c.header('X-M
       'public/src/hello.ts.html': '<p>hello</p>',
       'public/src/demo.ts/index.html': '<p>demo</p>',
     };
-    for (const [file, source] of Object.entries(files)) {
-      await mkdir(dirname(join(root, file)), { recursive: true });
-      await writeFile(join(root, file), source);
-    }
+    await writeFiles(root, files);
     const server = await startDevServer(root);
     const restart = vi.spyOn(server, 'restart');
     const ask = async (path: string) => {
@@ -289,6 +296,101 @@ export default defineMiddleware(async (c, next) => { await next(); c.header('X-M
       expect(restart).not.toHaveBeenCalled();
     } finally {
       await server.close();
+    }
+  });
+
+  it('runs only the middleware that a module needs, and lets that call the app', async () => {
+    const root = await createApp();
+    await writeFiles(root, {
+      'middleware/user.ts': `import { defineMiddleware } from 'void';
+import { fetch } from 'void/client';
+export default defineMiddleware(async (c, next) => {
+  if (c.req.path !== '/api/user') c.header('X-User', (await fetch('/api/user')).name);
+  await next();
+});
+`,
+      'routes/api/user.ts': "export const GET = () => ({ name: 'Ada' });\n",
+      // A rule for another hostname says nothing about these requests.
+      'public/_redirects': 'https://www.example.com/* https://example.com/:splat 301\n',
+      'src/data.json': '{ "label": "data" }\n',
+    });
+    const server = await startDevServer(root);
+    const ask = async (path: string) => {
+      const response = await fetch(new URL(path, server.resolvedUrls!.local[0]), {
+        headers: { 'Sec-Fetch-Dest': 'script' },
+      });
+      const isModule = response.headers.get('content-type')?.startsWith('text/javascript');
+      return [response.status, isModule, response.headers.get('X-User')];
+    };
+    try {
+      expect(await ask('/src/data.json?import')).toEqual([200, true, 'Ada']);
+      expect(await ask('/src/greeting.ts')).toEqual([200, true, null]);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('answers fetch() with a route whose path is also a file or a folder', async () => {
+    const root = await createApp();
+    await writeFiles(root, {
+      'routes/docs/[...path].ts': "export const GET = (c) => 'route ' + c.req.path;\n",
+      'docs/guide.md': '# Guide\n',
+      'docs/welcome.html': '<p>Welcome</p>\n',
+      'docs/v1.2/index.md': '# Version 1.2\n',
+      // Vite adds the extension of a file to find one.
+      'docs/v1.3.json': '{}\n',
+      'docs/logo.svg': '<svg xmlns="http://www.w3.org/2000/svg"/>\n',
+      'docs/page.ts': "import logo from './logo.svg?url';\nexport default logo;\n",
+    });
+    const server = await startDevServer(root);
+    const ask = async (path: string, kind = 'empty') => {
+      const response = await fetch(new URL(path, server.resolvedUrls!.local[0]), {
+        redirect: 'manual',
+        headers: { 'Sec-Fetch-Dest': kind },
+      });
+      return (await response.text()).trim();
+    };
+    try {
+      for (const path of ['/guide.md', '/welcome.html', '/v1.2', '/v1.3', '/logo.svg']) {
+        expect(await ask(`/docs${path}`)).toBe(`route /docs${path}`);
+      }
+      // Code of a page imports it now, so `fetch()` can be for the file.
+      expect(await ask('/docs/page.ts', 'script')).toContain('/docs/logo.svg');
+      expect(await ask('/docs/logo.svg?import&url', 'script')).toContain('export default');
+      expect(await ask('/docs/logo.svg')).toContain('<svg');
+      expect(await ask('/docs/guide.md')).toBe('route /docs/guide.md');
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('keeps its token from a server behind a proxy in the Vite config', async () => {
+    const root = await createApp();
+    const seen: Array<IncomingHttpHeaders> = [];
+    const backend = createHttpServer(({ headers }, response) => {
+      seen.push(headers);
+      response.end('backend');
+    });
+    await new Promise<void>((resolve) => {
+      backend.listen(0, '127.0.0.1', resolve);
+    });
+    const target = `http://127.0.0.1:${(backend.address() as AddressInfo).port}`;
+    const server = await startDevServer(root, {
+      proxy: { '/node_modules/legacy': target, '^/src/shared/.*': target },
+    });
+    try {
+      for (const path of ['/node_modules/legacy/a.js', '/src/shared/widget.ts']) {
+        const response = await fetch(new URL(path, server.resolvedUrls!.local[0]));
+        expect(await response.text()).toBe('backend');
+      }
+      expect(seen).toHaveLength(2);
+      const names = seen.flatMap((headers) => Object.keys(headers));
+      expect(names.filter((name) => name.includes('void'))).toEqual([]);
+    } finally {
+      await server.close();
+      await new Promise((resolve) => {
+        backend.close(resolve);
+      });
     }
   });
 

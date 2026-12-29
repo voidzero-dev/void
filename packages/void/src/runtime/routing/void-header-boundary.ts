@@ -22,11 +22,15 @@ export function readDispatchOriginalUrl(request: Request): URL | null {
   return original ? URL.parse(original) : null;
 }
 
+/** A credential the runtime reads: the project token, the cron secret or the dev trigger token. */
+export type RuntimeCredential = 'project' | 'cron' | 'dev';
+
+const viteModules = new WeakSet<Request>();
 /**
- * A credential the runtime reads: the project token, the cron secret or the dev trigger token. The dev
- * server also sends the last one to say that a request is for one of Vite's modules.
+ * Whether the dev server sent this request for one of Vite's modules, so that Vite answers it once the
+ * app's middleware has run. A rewrite, or a call that middleware makes, is another request.
  */
-export type RuntimeCredential = 'project' | 'cron' | 'dev' | 'vite-module';
+export const isViteModule = (request: Request): boolean => viteModules.has(request);
 
 /** What the runtime's entry found, and the request it passes on. */
 export type VoidRuntimeEntry = {
@@ -95,14 +99,15 @@ export function enterVoidRuntime(
   if (checkVoidCredential(request.headers, VoidHeader.DevAuth, options.devAuth)) {
     credentials.add('dev');
   }
-  if (checkVoidCredential(request.headers, VoidHeader.DevModuleAuth, options.devAuth)) {
-    credentials.add('vite-module');
-  }
   const headers = new Headers(request.headers);
   for (const name of [...forged, ...credentialNames]) {
     headers.delete(name);
   }
-  return { request: new Request(request, { headers }), credentials };
+  const passed = new Request(request, { headers });
+  if (checkVoidCredential(request.headers, VoidHeader.DevModuleAuth, options.devAuth)) {
+    viteModules.add(passed);
+  }
+  return { request: passed, credentials };
 }
 
 /**

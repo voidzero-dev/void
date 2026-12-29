@@ -8,9 +8,10 @@ import {
   decodeFilePath,
   EVERY_PATH,
   findDeployFile,
+  headerPatternMatcher,
   matchHeaderPattern,
-  matchPattern,
-  matchSegmentPattern,
+  patternMatcher,
+  segmentPatternMatcher,
 } from '@void/edge';
 import MagicString from 'magic-string';
 import { basename, dirname, join, relative } from 'pathslash';
@@ -868,21 +869,25 @@ export function routingPlugin(
     const files = (devPublicFiles ??= Object.fromEntries(
       publicFiles().map(({ path }) => [path, 0]),
     ));
-    const owners = fileOwners().map(({ pattern }) => pattern);
-    if (compileOptions.auth) {
-      owners.push('/api/auth/*');
-    }
     const { redirectRules = [], fallbackRules = [], headerRules = [] } = compileOptions;
+    const routed = [
+      ...fileOwners().map(({ pattern }) => segmentPatternMatcher(pattern)),
+      ...(compileOptions.auth ? [segmentPatternMatcher('/api/auth/*')] : []),
+      ...fallbackRules.map(({ source }) => patternMatcher(source)),
+    ];
+    const redirects = redirectRules.map(({ source, host }) => ({
+      host,
+      matches: patternMatcher(source),
+    }));
+    const headers = headerRules.map(({ pattern }) => headerPatternMatcher(pattern));
     const isNamed = completedScan().middleware.map(({ paths = [] }) => namedPathMatcher(paths));
     return {
       publicDir: publicDir && realPathThroughMissing(publicDir),
       isPublicFile: (path) => findDeployFile(files, path, htmlHandling) !== undefined,
-      isRedirected: (path) => redirectRules.some(({ source }) => matchPattern(source, path)),
-      isRouted: (path) =>
-        owners.some((pattern) => matchSegmentPattern(pattern, path)) ||
-        fallbackRules.some(({ source }) => matchPattern(source, path)),
-      hasHeaderRule: (path) =>
-        headerRules.some(({ pattern }) => matchHeaderPattern(pattern, decodeFilePath(path))),
+      isRedirected: ({ hostname, pathname }) =>
+        redirects.some(({ host, matches }) => (!host || host === hostname) && matches(pathname)),
+      isRouted: (path) => routed.some((matches) => matches(path)),
+      hasHeaderRule: (path) => headers.some((matches) => matches(decodeFilePath(path))),
       isNamedByMiddleware: (path) => isNamed.some((matches) => matches(path)),
     };
   }

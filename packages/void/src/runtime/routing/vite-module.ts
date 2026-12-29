@@ -1,15 +1,7 @@
 import { middlewarePathMatcher } from '@void/edge';
 import type { MiddlewarePathList } from '@void/edge';
-import type { Context } from 'hono';
-import type { RoutingContext } from './index.ts';
-import { hasRuntimeCredential } from './void-header-boundary.ts';
-
-/**
- * Whether the dev server sent this request for one of Vite's modules, so that Vite answers it once the
- * app's middleware has run. A rewrite asks for something else.
- */
-export const isViteModule = (c: Context): boolean =>
-  hasRuntimeCredential('vite-module') && (c as RoutingContext).isRewritten?.() !== true;
+import type { MiddlewareHandler } from 'hono';
+import { isViteModule } from './void-header-boundary.ts';
 
 /**
  * Whether the `paths` of a middleware file name a path, such as `/src/**`, and don't just cover it with
@@ -17,3 +9,12 @@ export const isViteModule = (c: Context): boolean =>
  */
 export const namedPathMatcher = (paths: MiddlewarePathList): ((path: string) => boolean) =>
   middlewarePathMatcher(paths.filter((entry) => entry !== '/**'));
+
+/** Leaves out middleware for Vite's modules, except for one that its `paths` name. */
+export function exceptViteModules(
+  handler: MiddlewareHandler,
+  paths: MiddlewarePathList = [],
+): MiddlewareHandler {
+  const isNamed = namedPathMatcher(paths);
+  return (c, next) => (isViteModule(c.req.raw) && !isNamed(c.req.path) ? next() : handler(c, next));
+}

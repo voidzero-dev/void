@@ -411,18 +411,6 @@ describe('voidPlugin dev asset routing', () => {
     expect(assets?.not_found_handling).toBe('none');
   });
 
-  it('keeps app modules on the worker without a dev server that can send them there', async () => {
-    const root = await createPagesProjectRoot();
-    const { assets } = await resolveCloudflareConfig(root, {}, undefined, {
-      viteConfig: { server: { middlewareMode: true } },
-    });
-
-    expect((assets as { run_worker_first?: Array<string> }).run_worker_first).toEqual([
-      ...viteInternals,
-      '/**',
-    ]);
-  });
-
   it('leaves the build alone', async () => {
     const root = await createPagesProjectRoot();
     await mkdir(join(root, 'src'));

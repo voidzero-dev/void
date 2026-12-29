@@ -10,6 +10,7 @@ import {
   startServer,
 } from '../../../../test/integration-helpers.ts';
 import { launchPagesBrowser } from '../../../../test/pages-browser.ts';
+import { renderVoidConfig } from '../../src/config-write.ts';
 
 const repository = join(import.meta.dirname, '../../../..');
 
@@ -153,11 +154,17 @@ describe('a sign-in check in dev', () => {
   it.each([
     ['a page beside it', {}],
     ['a page that matches every path', { 'pages/[...slug].tsx': PAGES.react.source('Any') }],
+    ['Node.js as its target', { 'void.config.ts': renderVoidConfig({ target: 'node' }) }],
   ])(
     'redirects to a login page that hydrates, with %s',
     { timeout: 120_000 },
     async (_name, files) => {
       const fixture = await createFixture('react');
+      // The playground's own pages and routes need Cloudflare.
+      for (const path of ['db', 'pages', 'routes', 'src/live.ts']) {
+        await rm(join(fixture.root, path), { recursive: true });
+      }
+      await mkdir(join(fixture.root, 'pages'));
       await mkdir(join(fixture.root, 'middleware'));
       await writeFile(
         join(fixture.root, 'middleware/01.sign-in.ts'),
@@ -193,7 +200,9 @@ export default defineMiddleware((c) => c.text('no reports', 403));
       );
       onTestFinished(() => killChild(child));
 
-      for (const host of ['localhost', 'x7k2.localhost']) {
+      // Subdomains are for apps on Cloudflare.
+      const hosts = 'void.config.ts' in files ? ['localhost'] : ['localhost', 'x7k2.localhost'];
+      for (const host of hosts) {
         const { tab, failures } = await openTab(base, '/', host);
         expect(new URL(tab.url()).pathname).toBe('/login');
         const button = tab.getByRole('button', { name: 'Sign in' });

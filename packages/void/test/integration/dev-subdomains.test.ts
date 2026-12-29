@@ -167,6 +167,8 @@ function exchange(
             'keep-alive': _keepAlive,
             'transfer-encoding': _transferEncoding,
             'content-length': _contentLength,
+            // Says that Vite answered after the app. Once Vite has a file, the app leaves it to Vite.
+            'x-void-routing': _routing,
             ...rest
           } = response.headers;
           // Hono writes `text/plain;charset=UTF-8` with a space when middleware also sets a header.
