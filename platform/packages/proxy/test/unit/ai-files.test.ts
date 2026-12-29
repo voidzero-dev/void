@@ -134,6 +134,17 @@ describe.each(['service binding', 'HTTPS'] as const)('files through the AI proxy
     expect(app.requests).toEqual([]);
   });
 
+  it('sends the bytes of a stream as a provider body', async () => {
+    const { env } = createProxyEnv();
+    const upstream = vi.fn<typeof fetch>(async () => Response.json({ ok: true }));
+    const app = await connect(route, env, { upstream });
+    await app((ai) =>
+      ai.provider('openai').fetch('/audio', { body: new Blob([Uint8Array.of(0, 255)]).stream() }),
+    );
+    const sent = new Response(upstream.mock.calls[0][1]!.body);
+    expect([...new Uint8Array(await sent.arrayBuffer())]).toEqual([0, 255]);
+  });
+
   it('passes app data that looks like an encoded file on unchanged', async () => {
     const { env, run, toMarkdown } = createProxyEnv();
     const upstream = vi.fn<typeof fetch>(async () => Response.json({ ok: true }));

@@ -183,6 +183,10 @@ async function serializeProviderBody(body: unknown): Promise<SerializedProviderB
     return { type: 'base64', data: arrayBufferToBase64(copyBinaryView(body)) };
   }
 
+  if (body instanceof ReadableStream) {
+    return { type: 'base64', data: arrayBufferToBase64(await new Response(body).arrayBuffer()) };
+  }
+
   return { type: 'json', value: body };
 }
 
