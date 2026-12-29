@@ -18,11 +18,15 @@ const theme = {
   name: 'theme',
   resolveId: (id) => (id === 'virtual:theme' ? id : undefined),
   load: (id) =>
-    id === 'virtual:theme' ? "import '/src/theme.css'; export const theme = 'dark';" : undefined,
+    id === 'virtual:theme'
+      ? "import '/src/theme.css'; import css from '/src/widget.css?inline'; " +
+        "export const theme = css.includes('.widget-only') ? 'dark' : 'missing';"
+      : undefined,
 };
 
 export default { plugins: [theme, voidPlugin(), voidReact()] };
 `,
+  'src/widget.css': '.widget-only { display: none; }\n',
   'src/theme.css': '.theme-marker { color: rgb(1, 2, 3); }\n',
   'pages/index.tsx': `import { theme } from 'virtual:theme';
 import { fetch } from 'void/client';
@@ -59,7 +63,9 @@ it('inlines the CSS of virtual modules without a null byte in vp dev', async () 
     const html = await (await fetch(server.base)).text();
 
     expect(html).toContain('dark</button>');
-    expect(html.slice(0, html.indexOf('</head>'))).toMatch(/<style[^>]*>\s*\.theme-marker\s*\{/);
+    const head = html.slice(0, html.indexOf('</head>'));
+    expect(head).toMatch(/<style[^>]*>\s*\.theme-marker\s*\{/);
+    expect(head).not.toContain('.widget-only');
     expect(server.output()).not.toContain('Skipping dev CSS traversal');
   } finally {
     if (child) {

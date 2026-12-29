@@ -15,7 +15,7 @@ type DevCssRootPhases = Array<Array<string>>;
 
 const CSS_REQUEST_RE = /\.(?:css|scss|sass|less|styl|stylus|pcss|postcss)(?:$|[?#])/;
 const STYLE_QUERY_RE = /[?&](?:vue|svelte|island-style)\b.*[?&]type=style\b|[?&]type=style\b/;
-const CSS_BYPASS_RE = /[?&](?:raw|url|worker|sharedworker)\b/;
+const CSS_BYPASS_RE = /[?&](?:inline|raw|url|worker|sharedworker)\b/;
 // Vite's own URL query patterns (`removeTimestampQuery`, `removeImportQuery`).
 const TIMESTAMP_QUERY_RE = /(\?|&)t=\d{13}(?:&|$)/;
 const IMPORT_QUERY_RE = /(\?|&)import=?(?:&|$)/;
