@@ -79,7 +79,7 @@ The rule reads your repository from the highest folder with a `package.json`. Wi
 
 ## `void/no-shared-request-state` {#no-shared-request-state}
 
-Reports a module variable that keeps the signed-in user or session. One Worker instance handles requests from many users, so the next request can read it.
+Reports a module variable that is set to the signed-in user or session. One Worker instance handles requests from many users, so the next request can read it.
 
 ```ts
 // Wrong: the next request can read this user.
@@ -106,43 +106,25 @@ export const loader = defineHandler(() => {
 });
 ```
 
-The rule reports these for the whole user or session, and for the fields `id`, `email`, `name`, and `image`:
-
-- An assignment to a module variable, such as `user = getUser()`.
-- An assignment to a field with a fixed name, such as `state.user = getUser()`.
-- A `Map` entry with a fixed key, such as `cache.set('current', getUser())`. It doesn't report `cache.set(user.id, user)`, because each user has their own entry.
-
-It knows the user and session from `getUser()`, `requireAuth()`, and `getSession()` in `void/auth`, and from `c.var` and `c.get()` in a Void handler.
-
-It also reports a user that you set and clear without an `await` in between, which no other request can read. If you do this on purpose, write `// oxlint-disable-next-line void/no-shared-request-state` above the line.
+The rule reports only an assignment to a module-level `let` or `var`. The value has to come directly from `getUser()`, `requireAuth()`, or `getSession()` in `void/auth`. It can be the whole user or session, or the field `id`, `email`, `name`, or `image`, such as `name = getUser()?.name ?? 'Guest'`.
 
 ::: warning
-Code that the rule doesn't report can still share a user's data.
+The rule misses all other ways to share a user's data, so a clean result doesn't show that your app is safe.
 :::
 
-The rule doesn't follow other data of the request, such as headers, cookies, the body, or validated input. It can't tell whether that data is for one user or for everyone. For example, an admin can send the text of a banner that all users see.
+For example, it doesn't report any of these:
 
-It also doesn't report data that you load for one user:
+- A user that you first store in another variable, or read from the handler's context, such as `c.get('user')`.
+- A user that you put in an object, an array, or a `Map`, such as `state.user = getUser()`.
+- Data that you load for one user, such as `orders = await listOrders(getUser()!.id)`. The rule can't tell this from data that you cache for all users on purpose.
 
-```ts
-// Also wrong, but not reported.
-let orders: Order[];
+The rule skips code that can be correct:
 
-export const loader = defineHandler(async () => {
-  orders = await listOrders(getUser()!.id);
-  return { orders };
-});
-```
-
-Here, the next request can read this user's orders. The rule can't tell this from data that you cache for all users on purpose.
-
-The rule also doesn't report:
-
-- A variable that no code reads, or only compares with `===` or `!==`, such as the ID of the last user. A field of an object, such as `last.id`, is still reported.
-- A user inside a new object, array, or string, such as `last = { user }` or `users.push(user)`.
-- A value that you first store in a `let` variable, put on `globalThis`, or assign to a variable from another file.
-- Vue, Svelte, and Astro components. Each one has its own variables.
+- A variable that the file never reads, or only compares with `===` or `!==`, such as the ID of the last user.
+- A variable that the file also sets to another value, such as `user = null` at the end of the handler. This is only safe if no `await` runs in between.
 - Files that end in `.test.*`, `.spec.*`, or `.stories.*`, and files in folders such as `tests`, `e2e`, `testing`, `fixtures`, or `mocks`. A test often keeps what a handler received.
+
+It also skips Vue, Svelte, and Astro components. Each instance of a component has its own variables. The variables in Vue's plain `<script>` and Svelte's `<script module>` are different: all requests share them, so don't keep a user there.
 
 See [Request State](../guide/request-state.md).
 
@@ -173,9 +155,11 @@ export const loader = defineHandler(async () => ({ posts: await db.select().from
 
 The rule reports `void/ai`, `void/db`, `void/email`, `void/email/testing`, `void/isr`, `void/kv`, `void/queues`, `void/sandbox`, and `void/storage`. For `void/apps`, `void/durable`, `void/flags`, `void/live`, and `void/workflows`, the build fails, so the rule doesn't report them.
 
+The rule reports only an import that the page's script uses as a value, and misses the rest. For example, it doesn't report an import that only the template of a Vue or Svelte page uses.
+
 The rule looks for pages in the folder that [`sourceDir`](./config.md#sourcedir) sets. It reads the config file without running it. If `sourceDir` isn't a plain string there, or the config spreads another object, the rule reports nothing.
 
-The rule doesn't report:
+The rule also doesn't report:
 
 - An import that the page only uses as a type, because the build removes it.
 - An `import()`, because code usually checks where it runs before it loads a module.

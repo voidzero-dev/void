@@ -557,7 +557,7 @@ describe('void/import-cloudflare-types', () => {
 });
 
 const handlers =
-  "import { defineHandler, defineMiddleware, requestLocal } from 'void';\nimport { getSession, getUser } from 'void/auth';\nimport { kv } from 'void/kv';\n";
+  "import { defineHandler, defineMiddleware, requestLocal } from 'void';\nimport * as auth from 'void/auth';\nimport { getSession, getUser, requireAuth } from 'void/auth';\nimport { kv } from 'void/kv';\n";
 
 const keepUser =
   "import { getUser } from 'void/auth';\nlet user;\nexport function load() { user = getUser(); return user; }\n";
@@ -565,47 +565,32 @@ const keepUser =
 describe('void/no-shared-request-state', () => {
   const rules = { 'void/no-shared-request-state': 'warn' };
 
-  it('warns about request data in a module variable', async () => {
+  it('warns about a module variable that is set to the signed-in user or session', async () => {
     const wrong = {
-      user: 'let user;\nexport const loader = defineHandler(() => { user = getUser(); });',
-      lazy: "let user;\nexport const GET = defineHandler((c) => { user ??= c.get('user'); });",
-      field:
-        'const state = {};\nexport const GET = defineHandler((c) => { state.user = c.var.user; });',
-      map: "const cache = new Map();\nexport const GET = defineHandler(() => { cache.set('current', getSession()); });",
-      required:
-        "import { requireAuth } from 'void/auth';\nlet user;\nexport const GET = defineHandler((c) => { user = requireAuth(c); });",
-      'required-field':
-        "import { requireAuth } from 'void/auth';\nlet name;\nexport const GET = defineHandler((c) => { name = requireAuth(c).name; });",
-      'constant-key':
-        "const key = 'current';\nconst cache = new Map();\nexport const GET = defineHandler(() => { cache.set(key, getUser()); });",
-      'constant-value':
-        'let id;\nexport const GET = defineHandler(() => { const user = getUser(); id = user?.id; });',
+      user: 'let user;\nexport const loader = defineHandler(() => { user = getUser(); return user; });',
+      var: 'var user;\nexport const GET = defineHandler((c) => { user ??= requireAuth(c); return user; });',
       session:
-        "const state = { last: null };\nexport const GET = defineHandler(async () => { state['last'] = await getSession(); });",
-      destructured:
-        'let id;\nexport const GET = defineHandler((c) => { const { user: { id: userId } } = c.var; id = userId; });',
-      'cleared-after-await':
-        'let user;\nexport const GET = defineHandler(async () => { user = getUser(); await render(); user = null; });',
-      'cleared-elsewhere':
-        'let user;\nexport const GET = defineHandler(() => { user = getUser(); });\nexport const POST = defineHandler(() => { user = null; });',
-      extended:
-        'let user;\nexport const GET = defineHandler(() => { user = getUser(); user = { ...user, seen: true }; });',
-      'session-field':
-        'let email;\nexport const GET = defineHandler(async () => { email = (await getSession())?.user.email; });',
-      'context-image':
-        'let image;\nexport const GET = defineHandler((c) => { image = c.var.user.image; });',
-      callback:
-        "let user;\nexport const GET = defineHandler((c) => { [1].forEach(() => { user = c.get('user'); }); });",
+        'let session;\nexport const GET = defineHandler(async () => { session = await getSession(); return session; });',
+      email:
+        'let email;\nexport const GET = defineHandler(async () => { email = (await getSession())?.user.email; return email; });',
+      fallback:
+        "let name;\nexport const GET = defineHandler(() => { name = getUser()?.name ?? 'Guest'; return name; });",
+      typed:
+        'let id: string;\nexport const GET = defineHandler(() => { id = getUser()!.id as string; return id; });',
+      namespace:
+        'let user;\nexport const GET = defineHandler(() => { user = auth.getUser(); return user; });',
+      nested:
+        'let user;\nexport const GET = defineHandler(() => { [1].forEach(() => { user = getUser(); }); return user; });',
+      // Only another file reads these.
+      exported: 'export let user;\nexport const GET = defineHandler(() => { user = getUser(); });',
+      listed:
+        'let user;\nexport const GET = defineHandler(() => { user = getUser(); });\nexport { user };',
     };
     const { reports } = await lint(
       'state-wrong',
       rules,
       Object.fromEntries(
-        Object.entries(wrong).map(([name, source]) => [
-          `routes/${name}.ts`,
-          // Another request can only read a variable that the file uses.
-          `${handlers}${source}\nexport const read = () => ${/(?:let|const) (\w+)/.exec(source)?.[1]};`,
-        ]),
+        Object.entries(wrong).map(([name, source]) => [`routes/${name}.ts`, handlers + source]),
       ),
     );
     expect(reports.map((report) => report.split(':')[0])).toEqual(
@@ -613,152 +598,57 @@ describe('void/no-shared-request-state', () => {
         .map((name) => `routes/${name}.ts`)
         .sort(),
     );
-    expect(reports.join('\n')).toContain(
-      "'user' is shared by all requests, so the next one can read the signed-in user. Keep it in requestLocal() from 'void', or in a database if other requests need it.",
+    expect(reports).toContain(
+      "routes/user.ts: 'user' is shared by all requests, so the next one can read the signed-in user. Keep it in requestLocal() from 'void', or in a database if other requests need it.",
     );
     expect(reports.join('\n')).toContain(
-      "'state' is shared by all requests, so the next one can read the signed-in session.",
+      "'session' is shared by all requests, so the next one can read the signed-in session.",
     );
   });
 
-  it('warns about a variable that only another file reads', async () => {
-    const { reports } = await lint('state-exported', rules, {
-      'routes/declared.ts': `${handlers}export let user;\nexport const GET = defineHandler(() => { user = getUser(); });\n`,
-      'routes/listed.ts': `${handlers}let user;\nexport const GET = defineHandler(() => { user = getUser(); });\nexport { user };\n`,
-    });
-    expect(reports.map((report) => report.split(':')[0])).toEqual([
-      'routes/declared.ts',
-      'routes/listed.ts',
-    ]);
-  });
-
-  it('warns about the signed-in user, and not about other data of the request', async () => {
-    const { reports } = await lint('state-other', rules, {
-      'routes/data.ts': `${handlers}let last;
-const list = [];
-const cache = new Map();
-export const POST = defineHandler.withValidator({})(async (c, { body }) => {
-  last = c;
-  last = body.text.trim();
-  last = await c.req.json();
-  last = c.req.header('authorization')?.slice(7);
-  last = c.req.raw.headers.get('accept-language');
-  last = c.req.query('q');
-  cache.set('last', c.req.param('id'));
-  list.push(getUser());
-  list[0] = getUser();
-  last = { user: getUser() };
-  last = \`Hello \${getUser().name}\`;
-});
-`,
-    });
-    expect(reports).toEqual([]);
-  });
-
-  it('is quiet about what requests can share', async () => {
+  it('is quiet about everything that can be right', async () => {
     const right = {
-      cache:
-        "const posts = new Map();\nexport const GET = defineHandler(async (c) => { const slug = c.req.param('slug'); posts.set(slug, await kv.get('post:' + slug)); });",
-      config:
-        "let config;\nexport const GET = defineHandler(async () => { config ??= await kv.get('config'); });",
-      client:
-        "let client;\nexport const GET = defineHandler((c) => { client ??= new URL(c.env.API); client ??= c.get('client'); });",
-      counter:
-        'let hits = 0;\nconst paths = {};\nexport const GET = defineHandler((c) => { hits += 1; paths[c.req.path] = (paths[c.req.path] ?? 0) + 1; });',
-      local:
-        "const current = requestLocal(() => null);\nexport const GET = defineHandler((c) => { current.set(c.get('user')); });",
+      // A getter or setter can keep the value apart for each request.
+      accessor:
+        'const slot = requestLocal(() => ({}));\nconst state = { get slot() { return slot.get(); }, set user(user) { slot.set({ user }); } };\nexport const GET = defineHandler(() => { state.slot.current = getUser(); state.user = getUser(); return state.slot; });',
+      // This Map returns a changed copy.
+      immutable:
+        "import { Map } from 'immutable';\nconst defaults = new Map();\nexport const GET = defineHandler(() => defaults.set('user', getUser()));",
       keyed:
         'const users = new Map();\nconst byId = {};\nexport const GET = defineHandler(() => { const user = getUser(); users.set(user.id, user); byId[user.id] = user; });',
-      collections:
-        "const ids = new Set();\nconst seen = new WeakMap();\nexport const GET = defineHandler((c) => { ids.add(c.req.param('id')); seen.set(c, getUser()); });",
-      inside:
-        "let user = 1;\nexport const GET = defineHandler((c) => { let user; user = c.get('user'); const list = []; list.push(user); });\nexport { user };",
-      derived:
-        "let plans;\nexport const GET = defineHandler(async (c) => { plans = await loadPlans(c.get('user')); });",
-      'context-field':
-        'let api;\nexport const GET = defineHandler((c) => { const { env } = c; api ??= env.API; });',
-      'context-nested':
-        'let api;\nexport const GET = defineHandler((c) => { const { env: { API = "x" } } = c; api ??= API; });',
-      'other-field':
-        "let origin;\nexport const GET = defineHandler(() => { const data = { origin: 'https://example.org', user: getUser() }; origin ??= data.origin; });",
-      'other-field-destructured':
-        "let origin;\nexport const GET = defineHandler(() => { const { origin: from } = { origin: 'https://example.org', user: getUser() }; origin ??= from; });",
-      'replaced-field':
-        'let user;\nexport const GET = defineHandler(() => { const data = { user: getUser(), ...defaults }; user ??= data.user; });',
-      'unknown-field':
-        'let value;\nexport const GET = defineHandler((c) => { const data = { limit: 1, user: getUser() }; value = data[c.env.FIELD]; });',
-      'rest-field':
-        'let rest;\nexport const GET = defineHandler(() => { const { user, ...others } = { limit: 1, user: getUser() }; rest = others; });',
-      guarded:
-        'let api;\nexport const GET = defineHandler((c) => { api ??= getUser() && c.env.API; });',
-      'request-key':
-        'const users = new Map();\nexport const GET = defineHandler(() => { const key = getUser().id; const { id } = getUser(); users.set(key, getUser()); users.set(id, getUser()); });',
-      cycle:
-        'let value;\nexport const GET = defineHandler(() => { const a = () => a; const b = { b }; value = b; value = a; });',
-      'spread-by-user':
-        'let users = {};\nexport const GET = defineHandler(() => { const user = getUser(); users = { ...users, [user.id]: user }; return users[user.id]; });',
-      'memo-token':
-        "let last;\nexport const GET = defineHandler(async (c) => { const token = c.req.header('authorization'); if (last?.token === token) return last.claims; const claims = await kv.get(token); last = { token, claims }; return claims; });",
-      'memo-user':
-        'let last;\nexport const GET = defineHandler(async () => { const { id } = getUser(); if (last?.id === id) return last.settings; last = { id, settings: await kv.get(id) }; return last.settings; });',
-      'log-buffer':
-        "const pending = [];\nexport default defineMiddleware(async (c, next) => { await next(); pending.push({ path: c.req.path, agent: c.req.header('user-agent') }); });",
-      webhook:
-        "const recent = [];\nexport const POST = defineHandler((c) => { const id = c.req.header('x-delivery-id'); if (recent.includes(id)) return { duplicate: true }; recent.push(id); return { duplicate: false }; });",
-      visits:
-        'let visits = [];\nexport const GET = defineHandler(() => { const { id } = getUser(); visits = [...visits.filter((visit) => visit.id !== id), { id, at: Date.now() }]; });',
-      colo: "let colo;\nexport const GET = defineHandler((c) => { colo ??= c.req.header('cf-ray')?.slice(-3); return { colo }; });",
-      host: "let origin;\nexport const GET = defineHandler((c) => { origin ??= `https://${c.req.header('host')}`; return { origin }; });",
-      banner:
-        'let banner;\nexport const PUT = defineHandler(async (c) => { banner = (await c.req.json()).text; return { banner }; });',
-      guestbook:
-        'const messages = [];\nexport const POST = defineHandler(async (c) => { const { text } = await c.req.json(); messages.push({ id: messages.length, text }); return messages; });',
-      trending:
-        "const trending = [];\nexport const GET = defineHandler((c) => { const q = c.req.query('q'); if (q) trending.unshift(q); return { trending }; });",
-      longest:
-        'let longest = 0;\nexport const GET = defineHandler(() => { const size = getUser().name.length; if (size > longest) longest = size; longest = getUser().name.length; });',
-      synchronous:
-        'let current = null;\nexport const GET = defineHandler(() => { current = { user: getUser() }; try { return String(current); } finally { current = null; } });',
-      development:
-        'let lastBody;\nexport const POST = defineHandler(async (c) => { if (import.meta.env.DEV) lastBody = await c.req.json(); });',
-      'signed-in':
-        'let seen = false;\nconst roles = { admin: false };\nexport const GET = defineHandler(() => { seen ||= getUser() !== null; if (getUser()?.role === "admin") roles.admin = true; });',
       compared:
-        'let lastId;\nlet switches = 0;\nexport const GET = defineHandler(() => { const { id } = getUser(); if (lastId !== id) switches++; lastId = id; return { switches }; });',
-      'write-only':
-        'let lastId;\nexport const GET = defineHandler(() => { lastId = getUser().id; });',
-      verified:
-        'let verified = false;\nexport const GET = defineHandler(() => { verified ||= getUser().emailVerified; });',
-      newest:
-        "let newest;\nexport const GET = defineHandler((c) => { newest = c.var.user.createdAt; newest = c.get('user').createdAt; });",
-      'composite-key':
-        'const cache = new Map();\nexport const GET = defineHandler(() => { const user = getUser(); const key = `${user.id}:profile`; cache.set(key, user); });',
-      'own-function':
-        'const getSession2 = () => ({ name: "robot" });\nlet robot;\nexport const GET = defineHandler(() => { robot ??= getSession2(); });',
-      'store-object':
-        'const store = new Store();\nexport const GET = defineHandler(() => { store.user = getUser(); });',
-      'class-field':
-        'export class Service { user; load() { this.user = getUser(); return this.user; } }',
-      closure:
-        'export function createStore() { let user = null; return { load() { user = getUser(); return user; } }; }',
-      'auth.test': 'let user;\nexport const GET = defineHandler(() => { user = getUser(); });',
-      'auth.spec': 'let user;\nexport const GET = defineHandler(() => { user = getUser(); });',
+        'let previous: string | undefined;\ntype Previous = typeof previous;\nlet switches = 0;\nexport const GET = defineHandler(() => { const next: Previous = getUser()?.id; if (previous !== next) switches++; previous = getUser()?.id; return { switches }; });',
+      'compared-field':
+        'let last;\nlet switches = 0;\nexport const GET = defineHandler(() => { if (last?.id !== getUser()?.id) switches++; last = getUser(); return { switches }; });',
+      'write-only': 'let user;\nexport const GET = defineHandler(() => { user = getUser(); });',
+      cleared:
+        'let user = null;\nexport const GET = defineHandler(() => { user = getUser(); try { return String(user); } finally { user = null; } });',
+      restored:
+        'let user = null;\nexport const GET = defineHandler(() => { const previous = user; user = getUser(); try { return String(user); } finally { user = previous; } });',
+      inside:
+        'let user = 1;\nexport const GET = defineHandler(() => { let user; user = getUser(); return user; });\nexport { user };',
+      shadowed:
+        'let user;\nexport const GET = defineHandler(() => { const getUser = () => "robot"; user = getUser(); return user; });',
+      'signed-in':
+        'let seen = false;\nexport const GET = defineHandler(() => { seen ||= getUser() !== null; return seen; });',
+      guarded:
+        'let api;\nexport const GET = defineHandler((c) => { api ??= getUser() && c.env.API; return api; });',
+      'other-field':
+        'let value;\nexport const GET = defineHandler(() => { value = getUser().emailVerified; value = getUser().name.length; value = auth.createAuth(); return value; });',
+      'other-data':
+        'let last;\nexport const PUT = defineHandler(async (c) => { last = await c.req.json(); last = await loadPlans(getUser()); return last; });',
+      'other-module':
+        "import { getUser as getRobot } from './robots';\nlet robot;\nexport const GET = defineHandler(() => { robot = getRobot(); return robot; });",
     };
     const { reports } = await lint('state-right', rules, {
       ...Object.fromEntries(
         Object.entries(right).map(([name, source]) => [`routes/${name}.ts`, handlers + source]),
       ),
-      // Each component has its own variables.
       'pages/Widget.vue': `<script setup lang="ts">\n${keepUser}</script>\n<template><p /></template>\n`,
       'pages/Widget.svelte': `<script lang="ts">\n${keepUser}</script>\n<p />\n`,
-      'src/Widget.astro': `---\n${keepUser}---\n<p />\n`,
-      // Tests keep what a handler received.
+      'routes/auth.test.ts': keepUser,
       'tests/server.ts': keepUser,
-      'src/__tests__/server.ts': keepUser,
       'src/mocks/handlers.ts': keepUser,
-      'test/fixtures/echo.ts': keepUser,
-      'e2e/server.ts': keepUser,
-      'src/testing/record.ts': keepUser,
     });
     expect(reports).toEqual([]);
   });
@@ -776,10 +666,12 @@ describe('void/no-server-import-in-page', () => {
       'pages/shop/strings.tsx': `'use client';\nimport type { Props } from './strings.server';\n${useDb}`,
       'pages/shop/sandbox.tsx':
         "import { sandbox, SandboxLimitError } from 'void/sandbox';\nexport default () => [sandbox, SandboxLimitError];\n",
+      'pages/shop/namespace.tsx':
+        "import * as box from 'void/sandbox';\nexport default ({ error }) => error instanceof box.SandboxLimitError || box.sandbox.get('x');\n",
       'pages/about.vue':
-        "<script setup>\nimport { kv } from 'void/kv';\n</script>\n<template>{{ kv }}</template>\n",
+        "<script setup>\nimport { kv } from 'void/kv';\nconst theme = kv.get('theme');\n</script>\n<template>{{ theme }}</template>\n",
       'pages/files.svelte':
-        "<script>\nimport { storage } from 'void/storage';\n</script>\n{storage}\n",
+        "<script>\nimport { storage } from 'void/storage';\nconst files = storage.list();\n</script>\n{files}\n",
     });
     const loader = (page: string) => `Use it in ${page}.server.ts, and pass the result as a prop.`;
     expect(reports).toEqual([
@@ -787,6 +679,7 @@ describe('void/no-server-import-in-page', () => {
       `pages/files.svelte: This page also runs in the browser, where 'void/storage' doesn't work. ${loader('files')}`,
       `pages/index.tsx: This page also runs in the browser, where 'void/db' doesn't work. ${loader('index')}`,
       `pages/shop/cart.jsx: This page also runs in the browser, where 'void/db' doesn't work. ${loader('cart')}`,
+      `pages/shop/namespace.tsx: This page also runs in the browser, where 'void/sandbox' doesn't work. ${loader('namespace')}`,
       `pages/shop/sandbox.tsx: This page also runs in the browser, where 'void/sandbox' doesn't work. ${loader('sandbox')}`,
       `pages/shop/strings.tsx: This page also runs in the browser, where 'void/db' doesn't work. ${loader('strings')}`,
     ]);
@@ -815,6 +708,11 @@ describe('void/no-server-import-in-page', () => {
         "import * as Kv from 'void/kv';\nexport const f = (kv: Kv.KVClient) => kv;\n",
       'pages/other-block.vue':
         '<script lang="ts">\nimport { kv } from \'void/kv\';\n</script>\n<script setup lang="ts">\ndefineProps<{ theme: ReturnType<typeof kv.get> }>();\n</script>\n<template><p /></template>\n',
+      'pages/template-type.vue':
+        '<script setup lang="ts">\nimport { type PutOptions } from \'void/kv\';\nconst props = defineProps<{ settings: unknown }>();\n</script>\n<template>{{ props.settings as PutOptions }}</template>\n',
+      'pages/template-text.vue':
+        "<script setup>\nimport { kv } from 'void/kv';\n</script>\n<template><p>Using kv today</p></template>\n",
+      'pages/template-only.svelte': "<script>\nimport { kv } from 'void/kv';\n</script>\n{kv}\n",
       'pages/unused.tsx':
         "import { kv } from 'void/kv';\nimport 'void/db';\nexport default () => null;\n",
       'pages/dynamic.tsx': "export const load = async () => await import('void/kv');\n",
@@ -839,6 +737,8 @@ describe('void/no-server-import-in-page', () => {
         "<script setup>\nimport { onServerPrefetch, ref } from 'vue';\nimport { kv } from 'void/kv';\nconst theme = ref();\nonServerPrefetch(async () => { theme.value = await kv.get('theme'); });\n</script>\n<template>{{ theme }}</template>\n",
       'pages/sandbox-error.tsx':
         "import { SandboxLimitError, SandboxUnavailableError as Unavailable } from 'void/sandbox';\nexport default ({ error }) => error instanceof SandboxLimitError || error instanceof Unavailable;\n",
+      'pages/sandbox-namespace.tsx':
+        "import * as errors from 'void/sandbox';\nexport default ({ error }) => error instanceof errors.SandboxLimitError;\n",
       'pages/index.test.tsx': useDb,
       'pages/index.spec.tsx': useDb,
       'pages/index.stories.tsx': useDb,
