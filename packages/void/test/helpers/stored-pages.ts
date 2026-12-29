@@ -333,6 +333,14 @@ export default defineMiddleware(async (c, next) => {
 });
 `,
     ...page('nonce/[kind]/[id]'),
+    'middleware/16.region.ts': `import { defineMiddleware } from 'void';
+export const paths = ['/late/a-region', '/late/b-region'];
+export default defineMiddleware((c, next) => {
+  if (!c.req.header('X-Region')) return c.text('no region', 400);
+  c.req.raw.headers.delete('X-Region');
+  return next();
+});
+`,
     'routes/route-response/[edit]/[id].ts': `import { defineHandler } from 'void';
 export const GET = defineHandler((c) => c.html('<main>render ' + crypto.randomUUID() + '</main>'));
 `,
@@ -383,7 +391,11 @@ export const GET = defineHandler(signedIn, (c) => c.html('<main>render ' + crypt
       '/members/*': 60,
       '/any/*': 60,
     },
-    rewrites: { '/alias': '/named/alias', '/ruled/*': '/response/:splat' },
+    rewrites: {
+      '/alias': '/named/alias',
+      '/ruled/*': '/response/:splat',
+      '/later/*': '/late/:splat',
+    },
     fallbacks: { '/greeted/*': '/plain', '/members/*': '/member', '/any/*': '/plain' },
   },
   // Only a local Worker needs the binding named. A deploy adds it.
@@ -754,6 +766,23 @@ export function checkStoredPages(findServer: () => FileRoutingServer): void {
     const next = await get('/late/a');
     expect(next.headers.get('X-Before')).toBe('nobody');
   });
+
+  it.each(['/late/a-region', '/later/b-region'])(
+    'refreshes %s with the headers of the visitor, which middleware removed',
+    async (path) => {
+      // workerd lets middleware change a request that Void's entry copied, here to delete a header.
+      const init = { headers: { 'X-Region': 'eu', 'Void-Test': '1' } };
+      const old = await get(path, 'ada', init);
+      expect(old.render).toBeTruthy();
+      await wait(1200);
+      await expect
+        .poll(async () => (await get(path, 'bob', init)).store, { timeout: 5000 })
+        .toBe('STALE');
+      await expect
+        .poll(async () => (await get(path, 'cleo', init)).render, { timeout: 5000 })
+        .not.toBe(old.render);
+    },
+  );
 
   it('answers HEAD, Range and a visitor with a cookie as a rendered page', async () => {
     await storedAnswer('/named/b', 'ada');

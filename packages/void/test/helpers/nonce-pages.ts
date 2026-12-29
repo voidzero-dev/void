@@ -48,6 +48,18 @@ const ttls = { long: 60, short: 1 };
 export const noncePagesApp: FileRoutingApp & { cloudflare: Record<string, unknown> } = {
   csp: true,
   files: {
+    // Another run finds the header only in the request as it came. workerd lets middleware change one
+    // that Void's entry copied, as it does here to delete a header that only a platform can send.
+    'middleware/00.locale.ts': `import { defineMiddleware } from 'void';
+export default defineMiddleware((c, next) => {
+  if (c.isRewritten()) return next();
+  const { raw } = c.req;
+  if (!raw.headers.has('X-Locale') || raw.locale) return c.text('no locale', 400);
+  raw.locale = raw.headers.get('X-Locale');
+  raw.headers.delete('X-Locale');
+  return next();
+});
+`,
     'middleware/01.runs.ts': `import { defineMiddleware } from 'void';
 const runs = new Map();
 export default defineMiddleware(async (c, next) => {
@@ -108,7 +120,13 @@ export function checkNoncePages(findServer: () => FileRoutingServer): void {
   const visit = async (path: string, embed: boolean, headers: Record<string, string> = {}) => {
     const response = await findServer().ask(path, {
       redirect: 'manual',
-      headers: { 'X-Visit': String(++visits), ...(embed && { 'X-Embed': '1' }), ...headers },
+      headers: {
+        'X-Visit': String(++visits),
+        'X-Locale': 'en',
+        'Void-Test': '1',
+        ...(embed && { 'X-Embed': '1' }),
+        ...headers,
+      },
     });
     const body = await response.text();
     const policy = response.headers.get('Content-Security-Policy');
