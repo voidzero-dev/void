@@ -50,6 +50,18 @@ export function middlewarePathMatcher(paths: MiddlewarePathList): (path: string)
   };
 }
 
+/**
+ * Whether the `paths` of a middleware file leave out a whole folder, such as `/assets/`, and not only
+ * some of its files.
+ */
+export const leavesOutFolder = (paths: MiddlewarePathList, folder: string): boolean =>
+  paths.some(
+    (entry) =>
+      entry.startsWith('!') &&
+      entry.endsWith('/**') &&
+      pathMatcher(entry.slice(1))(folder.slice(0, -1)),
+  );
+
 /** Whether any of these middleware files covers a path. */
 export function anyMiddlewareMatcher(
   middleware: ReadonlyArray<MiddlewarePathList>,

@@ -1,5 +1,6 @@
-import { existsSync, mkdirSync, rmSync } from 'node:fs';
-import { join } from 'pathslash';
+import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { matchHeaderPattern, matchPattern, matchSegmentPattern } from '@void/edge';
+import { join, resolve } from 'pathslash';
 import pc from 'picocolors';
 import type { BuildEnvironment, BuildEnvironmentOptions, Plugin, Rolldown } from 'vite';
 import { analyzeApplicationSync, getNativeWorkerSourceFiles } from './application-analysis.ts';
@@ -10,6 +11,8 @@ import {
   hasDocumentRoutes as routeScanHasDocumentRoutes,
   resolveAssetRoutingPolicy,
 } from './asset-routing.ts';
+import type { AssetRoutingPolicy } from './asset-routing.ts';
+import { mergeRoutingRules } from './cli/headers.ts';
 import { usesWorkerEntry } from './cli/preset.ts';
 import { readDeploymentPlatform } from './cli/project.ts';
 import {
@@ -35,6 +38,7 @@ import { localDataMatcher, resolveLocalD1Target, writeLocalD1PersistState } from
 import { voidLog, voidWarn } from './log.ts';
 import { pagesDevCssAssetsPlugin } from './pages/dev-css-assets.ts';
 import { pagesRenderImportsPlugin } from './pages/render-imports-plugin.ts';
+import { listPagePatternsSync } from './pages/scan.ts';
 import { readVoidDevCredentials, runAiSetupPrompt } from './plugin-ai-setup.ts';
 import { bindingRuntimePlugin } from './plugin-binding-runtime.ts';
 import { createClientStubsPlugin } from './plugin-client-stubs.ts';
@@ -49,7 +53,7 @@ import {
   onServerListening,
   selectVoidCloudflareLogin,
 } from './plugin-dev-config.ts';
-import { DEV_WORKER_RULES, devRequestsPlugin } from './plugin-dev-requests.ts';
+import { devSubdomainsPlugin } from './plugin-dev-subdomains.ts';
 import { devTriggersHintPlugin } from './plugin-dev-triggers-hint.ts';
 import { drizzlePlugin } from './plugin-drizzle.ts';
 import { emailDevInboxPlugin } from './plugin-email-dev-inbox.ts';
@@ -83,6 +87,8 @@ import { mergeWorkerBindings } from './plugin-worker-bindings.ts';
 import {
   createBareVoidRedirectPlugin,
   createServerRuntimeOptimizerPlugin,
+  DEV_ASSET_ROUTING_EXCLUSIONS,
+  resolveDevSourceRoutingExclusions,
   createCloudflareBuiltinsExternalPlugin,
   createWorkerEnvironmentSanitizerPlugin,
   createWranglerCompatPersistPlugin,
@@ -335,7 +341,7 @@ export function voidPlugin(options?: {
   // DO resolve to `VOID_LIVE` under `vite dev` and `VOID_LIVE_2` under
   // `vite build` for the same project. Consumers that emit config rather than
   // reserve names re-filter by `routeEnvironment` (see `mergeBindings` and
-  // `applyAssetRoutingPolicy`).
+  // `resolveConfiguredAssetRoutingPolicy`).
   const websocketRoutes = framework ? [] : application.allWebsockets;
   const durableObjects = application.durableObjects;
   if (detected && durableObjects.length > 0) {
@@ -437,6 +443,7 @@ export function voidPlugin(options?: {
     };
   }
   let envSchemaFacts: EnvSchemaFacts | undefined;
+  let assetRouting: AssetRoutingPolicy;
   if (config.worker?.vars) {
     workerConfig.vars = { ...config.worker.vars };
   }
@@ -595,7 +602,14 @@ export function voidPlugin(options?: {
       // `ssrEntry` is declared (TDZ) and must leave `workerConfig.assets` unset.
       if (!framework && !standalone && !isNodeTarget(config.target)) {
         managedCloudflareBuild = command === 'build' && Boolean(process.env.VOID_DEPLOY_PROJECT_ID);
-        applyAssetRoutingPolicy();
+        assetRoutingPublicDir =
+          userConfig.publicDir === false
+            ? null
+            : typeof userConfig.publicDir === 'string'
+              ? resolve(root, userConfig.publicDir)
+              : join(root, 'public');
+        assetRouting = resolveConfiguredAssetRoutingPolicy();
+        applyAssetRoutingPolicy(assetRouting);
       }
       // Exclude the .void cache directory and the local data from the file watcher so that
       // miniflare SQLite writes don't trigger infinite HMR refreshes.
@@ -636,11 +650,12 @@ export function voidPlugin(options?: {
       //
       // Vite's own module URLs still need to bypass the worker so HMR,
       // virtual modules, and dev CSS are served by Vite middleware directly.
-      // So do the app's own source modules (see `devRequestsPlugin`).
+      // So do the app's own source modules, unless a route or a routing rule
+      // covers their directory (see `resolveDevSourceRoutingExclusions`).
       const assets = workerConfig.assets as { run_worker_first?: Array<string> } | undefined;
       if (command === 'serve' && !isPreview && assets?.run_worker_first?.includes('/**')) {
-        isDevWorkerFirst = true;
-        assets.run_worker_first = [...DEV_WORKER_RULES];
+        devSourceExclusions = resolveDevSourceExclusions();
+        assets.run_worker_first = [...DEV_ASSET_ROUTING_EXCLUSIONS, ...devSourceExclusions, '/**'];
       }
 
       // A Void app answers CORS, preflights included, from its own middleware.
@@ -1161,18 +1176,6 @@ export function voidPlugin(options?: {
       );
     }
 
-    const routes = routingPlugin(root, {
-      getApplicationAnalysis,
-      isAuthEnabled: () => false,
-      devTriggerToken,
-      headConfig: config.head,
-      csp: config.csp,
-      prerenderPaths: config.routing?.prerender,
-      target: config.target as 'node' | 'bun' | 'deno',
-      precompress: precompressesAssets(config),
-      routing: config.routing,
-      hasSandbox: false,
-    });
     return [
       devTriggerSecretGuardPlugin(),
       configRestartPlugin(root),
@@ -1183,12 +1186,22 @@ export function voidPlugin(options?: {
       ...pagesDevCssAssetsPlugin(root, devTriggerToken),
       pagesRenderImportsPlugin(root, paths.pagesDir),
       pagesClientInput,
-      routes,
+      routingPlugin(root, {
+        getApplicationAnalysis,
+        isAuthEnabled: () => false,
+        devTriggerToken,
+        headConfig: config.head,
+        csp: config.csp,
+        prerenderPaths: config.routing?.prerender,
+        target: config.target as 'node' | 'bun' | 'deno',
+        precompress: precompressesAssets(config),
+        routing: config.routing,
+        hasSandbox: false,
+      }),
       prerenderPlugin(root, config),
       ...nodeTargetPlugin(config.target as 'node' | 'bun' | 'deno', {
         trailingSlash: config.routing?.trailingSlash,
         precompress: precompressesAssets(config),
-        appPaths: routes.api.devAppPaths,
       }),
     ];
   }
@@ -1208,16 +1221,46 @@ export function voidPlugin(options?: {
 
   const ssrEntry = validateSsrEntry(root, paths);
   const hasPages = existsSync(paths.pagesDir);
+  let assetRoutingPublicDir: string | null = join(root, 'public');
   let managedCloudflareBuild = false;
-  /** Whether this is a dev server whose Worker gets every request that isn't for Vite. */
-  let isDevWorkerFirst = false;
+  // Set by a dev server whose Worker runs first for every path.
+  let devSourceExclusions: Array<string> | undefined;
 
-  function applyAssetRoutingPolicy(): void {
+  function resolveDevSourceExclusions(): Array<string> {
+    // Read the rule files each time: a rule added to `public/_redirects` or `public/_headers`
+    // while the server runs can claim a directory.
+    const rules = mergeRoutingRules({ dir: assetRoutingPublicDir, routing: config.routing });
+    const routed = [
+      ...application.routes.map((route) => route.pattern),
+      ...application.allWebsockets.map((route) => route.pattern),
+      ...(authEnabled ? ['/api/auth/*'] : []),
+    ];
+    // A rule for another hostname says nothing about this server.
+    const ruled = [...rules.redirectRules, ...(rules.fallbackRules ?? [])].flatMap(
+      ({ host, source }) => (host ? [] : [source]),
+    );
+    try {
+      routed.push(...listPagePatternsSync(paths.pagesDir));
+    } catch {
+      // A page name the router rejects fails the page scan, which reports it.
+      return [];
+    }
+    const directories = readdirSync(root, { withFileTypes: true }).flatMap((entry) =>
+      entry.isDirectory() && join(root, entry.name) !== assetRoutingPublicDir ? [entry.name] : [],
+    );
+    return resolveDevSourceRoutingExclusions(directories, [
+      ...routed.map((pattern) => ({ pattern, matches: matchSegmentPattern })),
+      ...ruled.map((pattern) => ({ pattern, matches: matchPattern })),
+      ...rules.headerRules.map(({ pattern }) => ({ pattern, matches: matchHeaderPattern })),
+    ]);
+  }
+
+  function resolveConfiguredAssetRoutingPolicy(): AssetRoutingPolicy {
     const routePatterns = application.routes;
     const environmentWebsocketRoutes = websocketRoutes.filter((route) =>
       isRouteEnabledForEnvironment(route, routeEnvironment),
     );
-    const { assetConfig } = resolveAssetRoutingPolicy({
+    return resolveAssetRoutingPolicy({
       isSsr: Boolean(ssrEntry),
       hasPages,
       hasApiRoutes:
@@ -1232,16 +1275,38 @@ export function voidPlugin(options?: {
       notFound: config.routing?.notFound,
       native: !managedCloudflareBuild,
     });
-    workerConfig.assets = { binding: 'ASSETS', ...assetConfig };
   }
 
   // Provisional: `routeEnvironment` is still its `prod` default here, because no
   // `config` hook has run yet. `envPlugin.config` recomputes this before any
   // consumer reads it — `mergeBindings` runs inside the Cloudflare plugin's own
-  // `config` hook, which Vite sorts after `envPlugin`'s.
-  applyAssetRoutingPolicy();
+  // `config` hook, which Vite sorts after `envPlugin`'s. It is assigned here so
+  // `assetRouting` is never read while unassigned.
+  assetRouting = resolveConfiguredAssetRoutingPolicy();
 
   workerConfig.main = join(root, '.void', 'entry.ts');
+
+  function applyAssetRoutingPolicy(policy: AssetRoutingPolicy): void {
+    workerConfig.assets = {
+      binding: 'ASSETS',
+      ...policy.assetConfig,
+    };
+  }
+
+  function updateDevAssetRoutingPolicy(next: AssetRoutingPolicy): boolean {
+    // The dev Worker sees every path but the app's source modules.
+    const requiresRestart =
+      // A page, route or routing rule that now claims an excluded directory must reach the Worker.
+      devSourceExclusions !== undefined &&
+      resolveDevSourceExclusions().join() !== devSourceExclusions.join();
+    assetRouting = next;
+    if (requiresRestart) {
+      applyAssetRoutingPolicy(next);
+    }
+    return requiresRestart;
+  }
+
+  applyAssetRoutingPolicy(assetRouting);
 
   const routes = routingPlugin(root, {
     getApplicationAnalysis,
@@ -1268,6 +1333,7 @@ export function voidPlugin(options?: {
     workflows,
     durableObjectTombstones,
     appCalls: { apps: config.apps, callers: config.callers },
+    onDevAssetRoutingPolicyChange: updateDevAssetRoutingPolicy,
   });
   // Vite can create a separate plugin instance for each environment.
   const routesOf = (environment: BuildEnvironment | undefined) =>
@@ -1282,12 +1348,9 @@ export function voidPlugin(options?: {
     createUnresolvedImportRecoveryPlugin(),
     createWorkerEnvironmentSanitizerPlugin([DEFAULT_WORKER_ENVIRONMENT_NAME]),
     createWranglerCompatPersistPlugin(root, config),
-    devRequestsPlugin({
-      root,
+    devSubdomainsPlugin({
       subdomains: config.routing?.subdomains === true,
-      isWorkerFirst: () => isDevWorkerFirst,
-      token: devTriggerToken,
-      appPaths: routes.api.devAppPaths,
+      isWorkerFirst: () => devSourceExclusions !== undefined,
     }),
     devTriggerSecretGuardPlugin(),
     configRestartPlugin(root),

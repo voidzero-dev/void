@@ -300,14 +300,6 @@ export const VoidHeader = {
     readBy: ['runtime', 'dev-server'],
     public: true,
   },
-  /** The dev server's trigger token again, on a request for one of Vite's modules. */
-  DevModuleAuth: {
-    name: 'X-Void-Auth-Dev-Module',
-    level: 'credential',
-    direction: 'request',
-    readBy: ['runtime'],
-    public: false,
-  },
   /** The dev server's restart token. */
   RestartAuth: {
     name: 'x-void-restart',

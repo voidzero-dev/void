@@ -1,6 +1,5 @@
 import { mkdir, rm, symlink, writeFile } from 'node:fs/promises';
-import { createServer as createHttpServer, request as httpRequest } from 'node:http';
-import type { IncomingHttpHeaders } from 'node:http';
+import { request as httpRequest } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { dirname, join } from 'node:path';
 import { createServer } from 'vite';
@@ -211,121 +210,7 @@ describe('app modules in dev', () => {
     }
   });
 
-  it('runs middleware for modules in a directory that its paths name', async () => {
-    const root = await createApp();
-    const guard = (paths: string) =>
-      writeFile(
-        join(root, 'middleware', 'guard.ts'),
-        [
-          "import { defineMiddleware } from 'void';",
-          `export const paths = ['${paths}'];`,
-          "export default defineMiddleware((c) => c.text('sign in', 401));",
-          '',
-        ].join('\n'),
-      );
-    await guard('/secret/**');
-    await mkdir(join(root, 'secret'));
-    await writeFile(join(root, 'secret', 'key.ts'), "export const key = 'secret';\n");
-    const server = await startDevServer(root);
-    try {
-      expect(await statusOf(server, '/secret/key.ts')).toBe(401);
-      expect(await statusOf(server, '/src/greeting.ts')).toBe(200);
-
-      await guard('/src/**');
-
-      await expect.poll(() => statusOf(server, '/src/greeting.ts'), { timeout: 30_000 }).toBe(401);
-    } finally {
-      await server.close();
-    }
-  });
-
-  it('runs middleware for a public file beside source modules', async () => {
-    const root = await createApp();
-    const guard = "import { defineMiddleware } from 'void';\n";
-    await writeFile(
-      join(root, 'middleware', 'mark.ts'),
-      `${guard}export default defineMiddleware(async (c, next) => { await next(); c.header('X-Middleware', 'yes'); });\n`,
-    );
-    await mkdir(join(root, 'media'));
-    await writeFile(join(root, 'media', 'player.ts'), "export const player = 'player';\n");
-    await mkdir(join(root, 'routes', 'media'));
-    await writeFile(
-      join(root, 'routes', 'media', 'player.ts'),
-      "export const GET = () => 'route';\n",
-    );
-    const segment = join(root, 'public', 'media', 'hls', 'part.ts');
-    await mkdir(join(segment, '..'), { recursive: true });
-    await writeFile(segment, 'segment');
-    const server = await startDevServer(root);
-    const ask = async (path: string, method = 'GET') => {
-      try {
-        const response = await fetch(new URL(path, server.resolvedUrls!.local[0]), { method });
-        return [response.status, response.headers.get('X-Middleware')];
-      } catch {
-        return [0, null];
-      }
-    };
-    try {
-      expect(await ask('/media/hls/part.ts')).toEqual([200, 'yes']);
-      expect(await ask('/media/hls/part.ts', 'HEAD')).toEqual([200, 'yes']);
-      expect(await ask('/media/hls/part.ts', 'POST')).toEqual([405, 'yes']);
-      expect(await ask('/src/greeting.ts')).toEqual([200, null]);
-
-      // Modules skip middleware again once the last public file is gone, and not with a new one.
-      await rm(segment);
-      await expect.poll(() => ask('/media/player.ts'), { timeout: 30_000 }).toEqual([200, null]);
-      await writeFile(segment, 'segment');
-      await expect
-        .poll(() => ask('/media/hls/part.ts', 'POST'), { timeout: 30_000 })
-        .toEqual([405, 'yes']);
-    } finally {
-      await server.close();
-    }
-  });
-
-  it('decides for each URL in a folder that has modules, routes and public files', async () => {
-    const root = await createApp();
-    const files = {
-      'middleware/mark.ts': `import { defineMiddleware } from 'void';
-export default defineMiddleware(async (c, next) => { await next(); c.header('X-Middleware', 'yes'); });
-`,
-      'routes/src/about.ts': "export const GET = () => 'about';\n",
-      'public/src/hello.ts.html': '<p>hello</p>',
-      'public/src/demo.ts/index.html': '<p>demo</p>',
-    };
-    await writeFiles(root, files);
-    const server = await startDevServer(root);
-    const restart = vi.spyOn(server, 'restart');
-    const ask = async (path: string) => {
-      const response = await fetch(new URL(path, server.resolvedUrls!.local[0]), {
-        redirect: 'manual',
-      });
-      const { status, headers } = response;
-      return [status, headers.get('X-Middleware'), headers.get('location')];
-    };
-    try {
-      expect(await ask('/src/greeting.ts')).toEqual([200, null, null]);
-      expect(await ask('/src/about')).toEqual([200, 'yes', null]);
-      expect(await ask('/src/hello.ts')).toEqual([200, 'yes', null]);
-      expect(await ask('/src/hello.ts.html')).toEqual([307, 'yes', '/src/hello.ts']);
-      expect(await ask('/src/demo.ts')).toEqual([307, 'yes', '/src/demo.ts/']);
-      expect(await ask('/src/demo.ts/')).toEqual([200, 'yes', null]);
-
-      // Each change counts for the next request.
-      await writeFile(join(root, 'public/src/later.ts.html'), '<p>later</p>');
-      await expect.poll(() => ask('/src/later.ts')).toEqual([200, 'yes', null]);
-      await rm(join(root, 'public/src/hello.ts.html'));
-      await expect.poll(async () => (await ask('/src/hello.ts'))[1]).toBeNull();
-      await mkdir(join(root, 'lib'));
-      await writeFile(join(root, 'lib/late.ts'), "export const late = 'late';\n");
-      await expect.poll(() => ask('/lib/late.ts')).toEqual([200, null, null]);
-      expect(restart).not.toHaveBeenCalled();
-    } finally {
-      await server.close();
-    }
-  });
-
-  it('runs only the middleware that a module needs, and lets that call the app', async () => {
+  it('skips middleware for modules beside a redirect for another hostname', async () => {
     const root = await createApp();
     await writeFiles(root, {
       'middleware/user.ts': `import { defineMiddleware } from 'void';
@@ -397,7 +282,7 @@ export default defineMiddleware(async (c, next) => {
         // Plain HTTP from another computer, where the browser doesn't say what it loads.
         const plain = { accept: '*/*', referer: 'http://192.0.2.1/' };
         expect(await ask('/guide.md', plain, '192.0.2.1')).toBe('route /docs/guide.md');
-        expect(await ask('/page.ts', plain, '192.0.2.1')).toContain('/docs/logo.svg');
+        expect(await ask('/page.ts', plain, '192.0.2.1')).toBe('route /docs/page.ts');
         expect(await ask('/page.ts', {})).toBe('route /docs/page.ts');
       };
       try {
@@ -464,19 +349,17 @@ export default defineMiddleware(async (c, next) => {
     }
   });
 
-  it('runs middleware for a public file at every URL that leads to it', async () => {
+  it('runs middleware that leaves out the build for a public file at every URL', async () => {
     const root = await createApp();
     await writeFiles(root, {
       'middleware/sign-in.ts': `import { defineMiddleware } from 'void';
 export const paths = ['/**', '!/assets/**'];
 export default defineMiddleware((c) => c.text('sign in', 401));
 `,
-      'public/src/hello.ts': 'a public file',
+      'public/files/hello.ts': 'a public file',
       'public/secret.txt': 'a public file',
       // Vite has no list of the public files once there is a link.
       'private/twin.json': '"a public file"',
-      'media/part.ts': 'export {};\n',
-      'public/media/part.ts': 'a public file',
     });
     await symlink(join(root, 'private'), join(root, 'public', 'linked'), 'junction');
     const server = await startDevServer(root);
@@ -486,59 +369,33 @@ export default defineMiddleware((c) => c.text('sign in', 401));
         expect(await textOf(server, '/secret.txt', { host }), host).not.toContain('public');
       }
       for (const path of [
-        '/src/hello.ts',
-        '/src//../src/hello.ts',
-        '/src/..//src/hello.ts',
-        '/none/../src/hello.ts',
-        '/src/%2e%2e/src/hello.ts',
+        '/files/hello.ts',
+        '/files//../files/hello.ts',
+        '/files/..//files/hello.ts',
+        '/none/../files/hello.ts',
+        '/files/%2e%2e/files/hello.ts',
         '/linked/twin.json',
-        '/media/part.ts',
         // Another case opens the same file on macOS and Windows.
-        '/MEDIA/PART.TS',
-        '/SRC/HELLO.TS',
+        '/FILES/HELLO.TS',
         '/LINKED/TWIN.JSON',
       ]) {
         for (const kind of ['script', 'image', 'empty', 'document']) {
           const headers = {
             host: 'localhost',
             'sec-fetch-dest': kind,
-            'sec-fetch-mode': kind === 'script' ? 'cors' : 'no-cors',
+            'sec-fetch-mode': 'no-cors',
           };
           expect(await textOf(server, path, headers), `${kind} ${path}`).not.toContain('public');
         }
       }
+      const asModule = {
+        host: 'localhost',
+        'sec-fetch-dest': 'script',
+        'sec-fetch-mode': 'cors',
+      };
+      expect(await textOf(server, '/files/hello.ts', asModule)).toBe('sign in');
     } finally {
       await server.close();
-    }
-  });
-
-  it('keeps its token from a server behind a proxy in the Vite config', async () => {
-    const root = await createApp();
-    const seen: Array<IncomingHttpHeaders> = [];
-    const backend = createHttpServer(({ headers }, response) => {
-      seen.push(headers);
-      response.end('backend');
-    });
-    await new Promise<void>((resolve) => {
-      backend.listen(0, '127.0.0.1', resolve);
-    });
-    const target = `http://127.0.0.1:${(backend.address() as AddressInfo).port}`;
-    const server = await startDevServer(root, {
-      proxy: { '/node_modules/legacy': target, '^/src/shared/.*': target },
-    });
-    try {
-      for (const path of ['/node_modules/legacy/a.js', '/src/shared/widget.ts']) {
-        const response = await fetch(new URL(path, server.resolvedUrls!.local[0]));
-        expect(await response.text()).toBe('backend');
-      }
-      expect(seen).toHaveLength(2);
-      const names = seen.flatMap((headers) => Object.keys(headers));
-      expect(names.filter((name) => name.includes('void'))).toEqual([]);
-    } finally {
-      await server.close();
-      await new Promise((resolve) => {
-        backend.close(resolve);
-      });
     }
   });
 

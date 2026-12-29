@@ -4,8 +4,8 @@ import {
   deployFileRedirects,
   deployFileUrls,
   encodeFilePath,
+  leavesOutFolder,
   matchPattern,
-  middlewarePathMatcher,
   PUBLIC_FILE_CACHE_CONTROL,
   resolveDeployFiles,
 } from '@void/edge';
@@ -31,7 +31,7 @@ const MAX_WORKER_RULE_LENGTH = 100;
 const MAX_HEADER_LINE_LENGTH = 2000;
 
 /** Whether Cloudflare accepts these `run_worker_first` rules. It refuses to start with others. */
-const fitsRunWorkerFirst = (rules: ReadonlyArray<string>): boolean =>
+export const fitsRunWorkerFirst = (rules: ReadonlyArray<string>): boolean =>
   rules.length <= MAX_RULES && rules.every((rule) => rule.length <= MAX_WORKER_RULE_LENGTH);
 
 /** Void's own endpoints, and the build's records, which aren't for visitors. */
@@ -142,8 +142,6 @@ function routedFolderRules(
   return [...new Set(rules)];
 }
 
-const isFolder = (entry: string): boolean => entry.endsWith('/**');
-
 /**
  * The rules for files of an earlier deploy that lists with `!` cover. A platform returns such a file
  * for a missing one, and this build doesn't know its name. A build for Cloudflare has these rules too,
@@ -154,17 +152,11 @@ function earlierFileRules(
   buildFolder: string,
 ): Array<string> {
   return lists.flatMap((paths) => {
-    const leavesOutFolder = paths.some(
-      (entry) =>
-        entry.startsWith('!') &&
-        isFolder(entry) &&
-        middlewarePathMatcher([entry.slice(1)])(buildFolder.slice(0, -1)),
-    );
-    if (leavesOutFolder) {
+    if (leavesOutFolder(paths, buildFolder)) {
       return [];
     }
     return paths
-      .filter((entry) => !entry.startsWith('!') && isFolder(entry))
+      .filter((entry) => !entry.startsWith('!') && entry.endsWith('/**'))
       .flatMap(appFirstRules)
       .filter((rule) => rule.endsWith('*'))
       .flatMap((rule) => {
