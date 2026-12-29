@@ -80,7 +80,14 @@ It never removes zones, adopted resources, external PostgreSQL, other Email Rout
 
 Before making changes, `--purge-resources` checks that no projects remain and that it can read the resources it plans to delete. Delete any projects with `void project delete <name>` first.
 
-Deleting a project can leave work for the running platform, such as emptying its [storage bucket](/guide/storage#deleting-a-project), [Artifacts](/guide/artifacts) namespace or [AI Search](/guide/ai-search) namespace, or retrying a deletion Cloudflare refused. Only the platform can finish it, so `--purge-resources` also waits until none is pending. It lists the kinds of work left, how many of each, and the last error. Most finishes within minutes. After someone removes the [separate domain](./domains.md#project-domain) of a project or deletes the project, it usually takes up to 75 minutes, listed as `project-domain`. If you rolled back to a version without separate domains, upgrade the platform first, because the older version never does this. Emptying a large bucket or Artifacts namespace can take an hour or more. A bucket with an unfinished multipart upload, listed as `cf-resource`, waits about a week until Cloudflare discards the upload. A disabled platform doesn't do this work, so run `void platform enable <installation-id>` first. Rerun the same command once it is done. To uninstall without waiting, [delete what is left yourself](#unfinished-cleanup).
+Deleting a project can leave work that only the running platform can finish, so `--purge-resources` also waits until none is pending. It lists the kinds of work left, how many of each, and the last error. How long the work takes depends on the kind:
+
+- **Within minutes:** most of it, such as emptying a small [storage bucket](/guide/storage#deleting-a-project) or [AI Search](/guide/ai-search) namespace, or retrying a deletion that Cloudflare refused.
+- **An hour or more:** emptying a large storage bucket or [Artifacts](/guide/artifacts) namespace.
+- **Usually up to 75 minutes:** `project-domain`, after someone removed the [separate domain](./domains.md#project-domain) of a project or deleted the project. If you rolled back to a version without separate domains, upgrade the platform first, because the older version never does this.
+- **About a week:** `cf-resource`, if a bucket has an unfinished multipart upload. Cloudflare discards the upload after that time.
+
+A disabled platform doesn't do this work, so run `void platform enable <installation-id>` first. Run the same command again when the work is done. To uninstall without waiting, [delete what is left yourself](#unfinished-cleanup).
 
 Set `CLOUDFLARE_API_TOKEN` to a token with the Edit permissions listed by `--plan`. Browser login cannot delete DNS records or Access resources. Access resources in a separate identity account need permissions in that account; email-enabled platforms also need **Zone → Email Routing Rules → Edit** for the sender domain's zone.
 

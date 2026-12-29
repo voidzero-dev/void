@@ -235,6 +235,7 @@ https://x7k2.example-previews.dev/cart?step=2
 The redirect has the status `307`. Browsers keep the method and body of the request and don't cache the redirect.
 
 - The redirects need the certificate for `*.previews.example.app`. They stop working when it is deleted or expires.
+- Cookies and saved browser data don't move to the new domain, so users have to sign in again. If the app has its own OAuth provider, register the new callback URLs.
 - WebSockets don't follow redirects. A page that is open during the change loses its connection until it is reloaded.
 - Some scripts and webhooks don't follow redirects. Change their URLs to the new domain.
 - The project is still served on `previews.example.app`. To redirect it too, add a [redirect](../../edge/redirects.md#domain-level-redirects).
