@@ -4,7 +4,14 @@ import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { appCallDevUrlVariable } from '@void/deploy-core';
 import type { SandboxInstanceType } from '@void/deploy-core';
-import { EVERY_PATH, matchHeaderPattern } from '@void/edge';
+import {
+  decodeFilePath,
+  EVERY_PATH,
+  findDeployFile,
+  matchHeaderPattern,
+  matchPattern,
+  matchSegmentPattern,
+} from '@void/edge';
 import MagicString from 'magic-string';
 import { basename, dirname, join, relative } from 'pathslash';
 import pc from 'picocolors';
@@ -66,7 +73,7 @@ import { computePagesBuildId, endPagesBuild } from './pages/build-id-source.ts';
 import type { VoidMdPlugin } from './pages/islands-plugin.ts';
 import { buildIdExcludes, clientBuildInputs, sortedEntries } from './pages/plugin.ts';
 import { scanMisplacedPageMiddleware } from './pages/scan.ts';
-import { coversSourceModules } from './plugin-worker-environment.ts';
+import type { DevAppPaths } from './plugin-dev-requests.ts';
 import { readProjectPaths } from './project-paths.ts';
 import { onProjectChange } from './project/index.ts';
 import { readDeployBuildQueueNames } from './queues/cloudflare-names.ts';
@@ -92,6 +99,7 @@ import { isWebSocketPatternFile } from './router/websocket.ts';
 import type { DevAppCallTargets } from './runtime/app-call/apps.ts';
 import type { VoidAuthRuntimeOptions } from './runtime/auth/better-auth-shared.ts';
 import type { AppFileList } from './runtime/routing/files.ts';
+import { namedPathMatcher } from './runtime/routing/vite-module.ts';
 import { writeFileAtomic } from './shared/atomic-write.ts';
 import type { BuiltAppCalls } from './shared/built-app-calls.ts';
 import { withTrailingSlash } from './shared/built-middleware.ts';
@@ -139,6 +147,8 @@ export type RoutingPluginApi = {
    * Cloudflare build also passes the Worker's asset settings, which get the rules made from it.
    */
   finalizeFileList(clientDir: string, serverDirs: Array<string>, assets?: AssetConfig): void;
+  /** What the app has at each path now, on a dev server. */
+  devAppPaths(this: void): DevAppPaths;
 };
 
 type RoutingPluginOptions = {
@@ -173,9 +183,6 @@ type RoutingPluginOptions = {
   durableObjectTombstones?: Array<string>;
   /** `apps` and `callers` from void.config.ts (record 0105). */
   appCalls?: Pick<VoidConfig, 'apps' | 'callers'>;
-  onDevAssetRoutingPolicyChange?: (policy: AssetRoutingPolicy) => boolean;
-  /** Patterns of the URLs that Vite answers in dev, when the Worker gets them too. */
-  readonly viteUrls?: ReadonlyArray<string>;
 };
 
 /**
@@ -277,6 +284,8 @@ export function routingPlugin(
   options: RoutingPluginOptions,
 ): Plugin<RoutingPluginApi> & { api: RoutingPluginApi } {
   let scan: ScanResult | null = null;
+  /** Read again after a change to the scan, the routing rules or the public files. */
+  let devAppPaths: DevAppPaths | undefined;
   const webSocketBindings = () => (scan?.websockets ?? []).map((route) => route.bindingName).sort();
   /** The dev Worker gets its bindings when it starts. */
   let startedWebSocketBindings: Array<string> | undefined;
@@ -376,6 +385,7 @@ export function routingPlugin(
     const nextScan = (await completeApplicationAnalysis(analysis)).scan;
     const entries = validateSsrEntries(root, paths);
     scan = nextScan;
+    devAppPaths = undefined;
     authConfigPath = analysis.authConfigPath;
     output = analysis.config.output;
     // The platform dispatches only to the D1, KV and R2 bindings in the deploy manifest.
@@ -461,6 +471,7 @@ export function routingPlugin(
     compileOptions.redirectRules =
       merged.redirectRules.length > 0 ? merged.redirectRules : undefined;
     compileOptions.fallbackRules = merged.fallbackRules;
+    devAppPaths = undefined;
   }
   reloadFileRules();
 
@@ -848,6 +859,27 @@ export function routingPlugin(
   function initialFileList(): AppFileList {
     const folder = buildFolder();
     return appFileList(publicFiles(), folder === '/' ? undefined : folder, fileRules(publicDir));
+  }
+
+  function readDevAppPaths(): DevAppPaths {
+    const files = Object.fromEntries(publicFiles().map(({ path }) => [path, 0]));
+    const owners = fileOwners().map(({ pattern }) => pattern);
+    if (compileOptions.auth) {
+      owners.push('/api/auth/*');
+    }
+    const { redirectRules = [], fallbackRules = [], headerRules = [] } = compileOptions;
+    const isNamed = completedScan().middleware.map(({ paths = [] }) => namedPathMatcher(paths));
+    return {
+      publicDir,
+      isPublicFile: (path) => findDeployFile(files, path, htmlHandling) !== undefined,
+      isRedirected: (path) => redirectRules.some(({ source }) => matchPattern(source, path)),
+      isRouted: (path) =>
+        owners.some((pattern) => matchSegmentPattern(pattern, path)) ||
+        fallbackRules.some(({ source }) => matchPattern(source, path)),
+      hasHeaderRule: (path) =>
+        headerRules.some(({ pattern }) => matchHeaderPattern(pattern, decodeFilePath(path))),
+      isNamedByMiddleware: (path) => isNamed.some((matches) => matches(path)),
+    };
   }
 
   function assertPublicFilesFit(): void {
@@ -1250,6 +1282,7 @@ export function routingPlugin(
       appCallGate: compiledAppCallGate,
       builtMiddleware: compiledMiddleware,
       finalizeFileList,
+      devAppPaths: () => (devAppPaths ??= readDevAppPaths()),
     },
     enforce: 'pre',
     configResolved(config) {
@@ -1537,7 +1570,6 @@ export function routingPlugin(
           assertPublicFilesFit();
         }
         compileOptions.cspScriptHashes = markdownCspHashes();
-        compileOptions.viteUrls = options.viteUrls;
         compileOptions.buildFolder = buildFolder();
         compileOptions.appCallers = appCallers(options.appCalls ?? {});
         compileOptions.appCalls = hasAppCalls();
@@ -1748,14 +1780,6 @@ export function routingPlugin(
             generatedRouteInputs = undefined;
           }
 
-          // Saving a middleware file can change its `paths`.
-          const shouldRestartForAssetRouting =
-            (event !== 'change' || isInDirectory(normalizedPath, normalizedMiddlewareDir)) &&
-            options.onDevAssetRoutingPolicyChange?.(resolveCurrentAssetRoutingPolicy()) === true;
-          if (shouldRestartForAssetRouting) {
-            return true;
-          }
-
           if (routeInputsChanged) {
             await writeAuthDatabaseFiles();
             writeRouteTypes();
@@ -1829,12 +1853,11 @@ export function routingPlugin(
         const publicFolder = normalizePath(publicDir);
         onProjectChange(devServer, ({ event, path }) => {
           const isRules = path === redirectsPath || path === headersPath;
-          const isListed =
-            isInDirectory(path, publicFolder) &&
-            (event !== 'change' || path === `${publicFolder}/.assetsignore`);
-          if (!isRules && !isListed) {
+          const isListed = event !== 'change' || path === `${publicFolder}/.assetsignore`;
+          if (!isRules && !(isListed && isInDirectory(path, publicFolder))) {
             return;
           }
+          devAppPaths = undefined;
           if (isRules) {
             try {
               reloadFileRules();
@@ -1842,24 +1865,6 @@ export function routingPlugin(
               devServer.config.logger.error(error instanceof Error ? error.message : String(error));
               return;
             }
-          }
-          // The first rule, and a rule or file under a directory whose source modules skip
-          // the Worker, need new asset routing, which only a restart applies.
-          if (
-            scan &&
-            (isRules || coversSourceModules(path)) &&
-            options.onDevAssetRoutingPolicyChange?.(resolveCurrentAssetRoutingPolicy()) === true
-          ) {
-            devServer.restart().catch((error: unknown) => {
-              devServer.config.logger.error(
-                error instanceof Error ? error.message : String(error),
-                {
-                  error: error instanceof Error ? error : undefined,
-                  timestamp: true,
-                },
-              );
-            });
-            return;
           }
           for (const env of Object.values(devServer.environments)) {
             invalidateRouteModule(env);

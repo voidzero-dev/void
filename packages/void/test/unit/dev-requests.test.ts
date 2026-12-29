@@ -1,0 +1,129 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { findDeployFile, matchPattern, matchSegmentPattern } from '@void/edge';
+import { toSlash } from 'pathslash';
+import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { findDevReceiver } from '../../src/plugin-dev-requests.ts';
+import type { DevAppPaths } from '../../src/plugin-dev-requests.ts';
+import { namedPathMatcher } from '../../src/runtime/routing/vite-module.ts';
+
+let root: string;
+const FILES = [
+  'main.ts',
+  'pages/login.tsx',
+  'pages/login.css',
+  'src/main.ts',
+  'src/notes.md',
+  'media/part.ts',
+  '.cache/main.ts',
+  '__generated/main.ts',
+  'public/account/list.ts',
+  'public/media/part.ts',
+  'public/src/hello.ts.html',
+  'public/src/demo.ts/index.html',
+];
+
+beforeAll(async () => {
+  root = toSlash(await mkdtemp(join(tmpdir(), 'void-dev-requests-')));
+  for (const file of FILES) {
+    await mkdir(dirname(join(root, file)), { recursive: true });
+    await writeFile(join(root, file), '');
+  }
+});
+afterAll(() => rm(root, { recursive: true, force: true }));
+
+function appWith(
+  options: { routes?: Array<string>; redirects?: Array<string>; paths?: Array<string> } = {},
+): DevAppPaths {
+  const { routes = [], redirects = [], paths = [] } = options;
+  const files = Object.fromEntries(
+    FILES.flatMap((file) => (file.startsWith('public/') ? [[file.slice(6), 0]] : [])),
+  );
+  return {
+    publicDir: `${root}/public`,
+    isPublicFile: (path) => findDeployFile(files, path) !== undefined,
+    isRedirected: (path) => redirects.some((source) => matchPattern(source, path)),
+    isRouted: (path) => routes.some((pattern) => matchSegmentPattern(pattern, path)),
+    hasHeaderRule: (path) => path.startsWith('/workers/'),
+    isNamedByMiddleware: namedPathMatcher(paths),
+  };
+}
+
+const script = { 'sec-fetch-dest': 'script' };
+const document = { 'sec-fetch-dest': 'document', accept: 'text/html' };
+
+describe('who a request in dev is for', () => {
+  it.each<[string, ReturnType<typeof findDevReceiver>]>([
+    ['/@vite/client', 'vite'],
+    ['/node_modules/a/index.js', 'vite'],
+    ['/src/main.ts', 'vite'],
+    ['/src/main.ts?t=1', 'vite'],
+    ['/src/missing.ts', 'vite'],
+    ['/pages/login.tsx', 'vite'],
+    // A public file, at each URL that leads to it.
+    ['/media/part.ts', 'app'],
+    ['/src/hello.ts', 'app'],
+    ['/src/hello.ts.html', 'app'],
+    ['/src/demo.ts', 'app'],
+    ['/src/demo.ts/', 'app'],
+    ['/src//hello.ts', 'app'],
+    ['/src/h%65llo.ts', 'app'],
+    // Its folder is not a way around that.
+    ['/public/account/list.ts', 'app'],
+    ['/src/../account/list.ts', 'app'],
+    ['/src/%2e%2e/account/list.ts', 'app'],
+    ['/src/..%2Fpublic/account/list.ts', 'app'],
+    ['/src%5C..%5Cpublic/account/list.ts', 'app'],
+    ['//public/account/list.ts', 'app'],
+    // Not in a folder of the project, or in one that has no modules for the browser.
+    ['/main.ts', 'app'],
+    ['/video/part.ts', 'app'],
+    ['/.cache/main.ts', 'app'],
+    ['/__generated/main.ts', 'app'],
+    ['/src', 'app'],
+    ['/src/protected', 'app'],
+    ['/src/notes.md', 'app'],
+    ['/pages/login.css', 'app'],
+    ['*', 'app'],
+    ['/src/%00.ts', 'vite'],
+    [`/src/${'a'.repeat(5000)}.ts`, 'vite'],
+  ])('%s: %s', (url, receiver) => {
+    expect(findDevReceiver(root, appWith(), { url, method: 'GET', headers: {} })).toBe(receiver);
+    expect(findDevReceiver(root, appWith(), { url, method: 'GET', headers: document })).toBe(
+      receiver,
+    );
+  });
+
+  it('is the app where a route matches, unless a page loads the module', () => {
+    const app = appWith({ routes: ['/:path{.+}'] });
+    for (const url of ['/pages/login.tsx', '/pages/login.css', '/main.ts']) {
+      expect(findDevReceiver(root, app, { url, method: 'GET', headers: {} }), url).toBe('app');
+      expect(findDevReceiver(root, app, { url, method: 'GET', headers: document }), url).toBe(
+        'app',
+      );
+      expect(findDevReceiver(root, app, { url, method: 'GET', headers: script }), url).toBe(
+        'module',
+      );
+    }
+    for (const url of [
+      '/pages/none.tsx',
+      '/account',
+      '/media/part.ts',
+      '/public/account/list.ts',
+    ]) {
+      expect(findDevReceiver(root, app, { url, method: 'GET', headers: script }), url).toBe('app');
+    }
+    const redirected = appWith({ redirects: ['/src/*'] });
+    const main = { url: '/src/main.ts', method: 'GET', headers: script };
+    expect(findDevReceiver(root, redirected, main)).toBe('app');
+  });
+
+  it('is the Worker first where middleware names the path, or a header rule matches', () => {
+    const named = appWith({ paths: ['/**', '!/assets/**', '/src/**'] });
+    const ask = (app: DevAppPaths, url: string) =>
+      findDevReceiver(root, app, { url, method: 'GET', headers: {} });
+    expect(ask(named, '/src/main.ts')).toBe('module');
+    expect(ask(named, '/pages/login.tsx')).toBe('vite');
+  });
+});

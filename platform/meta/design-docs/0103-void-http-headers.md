@@ -154,6 +154,7 @@ Credentials (`X-Void-Auth-`). The rule is one header per secret:
 | `X-Void-GitHub-Ingress-Proof` + `-Timestamp`                   | `X-Void-Auth-GitHub-Ingress` (`t=…,v1=…`)              | ingress HMAC                                                                      | API                  |
 | `x-void-dev-trigger`                                           | `X-Void-Auth-Dev`                                      | per-project dev token                                                             | runtime (dev)        |
 | `x-void-restart`                                               | `X-Void-Auth-Restart`                                  | per-server dev token                                                              | dev server           |
+| none                                                           | `X-Void-Auth-Dev-Module`                               | per-server dev token                                                              | runtime              |
 | `X-Agent-Token`                                                | removed; the build agent already sends `Authorization` | per-build secret                                                                  | API                  |
 
 Legacy credential names are taken like the current name until 2.0: read, compared in constant time

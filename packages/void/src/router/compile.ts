@@ -128,9 +128,7 @@ export type CompileOptions = {
    * `x-void-dev-trigger`; every build requires the platform proxy token.
    */
   dev?: boolean;
-  /** Patterns of the URLs that Vite answers in dev, when the Worker gets them too (`routing.subdomains`). */
-  viteUrls?: ReadonlyArray<string>;
-  /** The folder of the files that the build makes, such as `/assets/`. Read together with `viteUrls`. */
+  /** The folder of the files that the build makes, such as `/assets/`. Read in dev. */
   buildFolder?: string;
   /**
    * Token for local dev manual trigger endpoints (`x-void-dev-trigger`).
@@ -435,7 +433,7 @@ export function compileRouteTable(
   } else {
     lines.push(
       'export const __voidFileList = __fileList;',
-      `export const __voidFiles = __createAppFiles(__fileList, ${JSON.stringify({ dev: options.dev === true, viteUrls: options.viteUrls })});`,
+      `export const __voidFiles = __createAppFiles(__fileList, ${JSON.stringify({ dev: options.dev === true })});`,
     );
   }
   lines.push(`const app = new Hono();`);
@@ -503,8 +501,6 @@ export function compileRouteTable(
   // owns routing end-to-end, including native Cloudflare production builds.
   // Managed bundles omit it because dispatch applies the same rules first.
   const emitEdgeRules = !managedDispatch;
-  const exceptViteUrls = (rule: string) =>
-    options.viteUrls ? `__voidFiles.exceptViteUrls(${rule})` : rule;
   const fallbackRulesJson = JSON.stringify(
     emitEdgeRules && options.fallbackRules?.length
       ? options.dev
@@ -513,12 +509,7 @@ export function compileRouteTable(
       : undefined,
   );
   if (emitEdgeRules && options.redirectRules?.length) {
-    compileRoutingRulesMiddleware(
-      lines,
-      options.redirectRules,
-      options.dev === true,
-      exceptViteUrls,
-    );
+    compileRoutingRulesMiddleware(lines, options.redirectRules, options.dev === true);
   }
 
   // After routing rules, which ignore the action key as platform dispatch does,
@@ -543,9 +534,7 @@ export function compileRouteTable(
   }
   if (auth) {
     if (headerRules?.length) {
-      lines.push(
-        `app.use("*", ${exceptViteUrls('__routingRuntime.headerMiddleware(__headerRules, "auth-error")')});`,
-      );
+      lines.push('app.use("*", __routingRuntime.headerMiddleware(__headerRules, "auth-error"));');
     }
     lines.push(
       'app.use(async (c, next) => {',
@@ -556,20 +545,22 @@ export function compileRouteTable(
   }
 
   if (headerRules?.length) {
-    lines.push(
-      `app.use("*", ${exceptViteUrls('__routingRuntime.headerMiddleware(__headerRules)')});`,
-    );
+    lines.push('app.use("*", __routingRuntime.headerMiddleware(__headerRules));');
   }
 
   for (const [i, { paths }] of middleware.entries()) {
     const handler = paths
       ? `__scopeMiddleware(middleware${i}, ${JSON.stringify(paths)})`
       : `middleware${i}`;
-    // A build turns what Vite serves here into files in its folder, so middleware that leaves out
-    // the folder also leaves out Vite's URLs. Otherwise a login page couldn't load its modules.
-    const leavesOutBuild =
-      paths && !middlewarePathMatcher(paths)(`${options.buildFolder ?? '/'}main.js`);
-    lines.push(`app.use(${leavesOutBuild ? exceptViteUrls(handler) : handler});`);
+    // A build turns Vite's modules into files in its folder, so middleware that leaves out the folder
+    // also leaves out the modules. Otherwise a login page couldn't load its own.
+    const leavesOutModules =
+      options.dev && paths && !middlewarePathMatcher(paths)(`${options.buildFolder ?? '/'}main.js`);
+    lines.push(
+      leavesOutModules
+        ? `app.use(__voidFiles.exceptViteModules(${handler}, ${JSON.stringify(paths)}));`
+        : `app.use(${handler});`,
+    );
   }
   // Files answer after `middleware/` and before every route and page, on every target.
   lines.push('app.use(__voidFiles.handler(__routingRuntime));', '');
@@ -2001,12 +1992,14 @@ function compileRoutingRulesMiddleware(
   lines: Array<string>,
   rules: Array<DevRedirectRule>,
   dev: boolean,
-  exceptViteUrls: (rule: string) => string,
 ): void {
   lines.push(
     '// Routing rules: redirects + rewrites (applied before route handlers)',
     `const __routingRules = ${JSON.stringify(dev ? rules : stripOriginForProd(rules))};`,
-    `app.use("*", ${exceptViteUrls('__routingRuntime.routingMiddleware(__routingRules)')});`,
+    // In dev, a rule such as `/*` leaves out Vite's own URLs, which have none on `localhost`.
+    dev
+      ? 'app.use("*", __voidFiles.exceptViteModules(__routingRuntime.routingMiddleware(__routingRules)));'
+      : 'app.use("*", __routingRuntime.routingMiddleware(__routingRules));',
   );
 }
 

@@ -1,5 +1,5 @@
 import { mkdir, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { createServer } from 'vite';
 import type { ViteDevServer } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
@@ -141,23 +141,6 @@ describe('app modules in dev', () => {
     }
   });
 
-  it('sends them to the Worker when the app has too many directories for its rules', async () => {
-    const root = await createApp();
-    await Promise.all(
-      Array.from({ length: 16 }, (_, index) => mkdir(join(root, `folder-${index}`))),
-    );
-    const server = await startDevServer(root);
-    try {
-      const base = server.resolvedUrls!.local[0];
-      expect(await (await fetch(new URL('/src/greeting.ts', base))).text()).toContain('hello');
-      const response = await fetch(new URL('/api/seen', base));
-      const { seen } = await response.json<{ seen: Array<string> }>();
-      expect(seen).toContain('/src/greeting.ts');
-    } finally {
-      await server.close();
-    }
-  });
-
   it('sends module paths under a directory to the Worker once a route claims it', async () => {
     const root = await createApp();
     const server = await startDevServer(root);
@@ -259,6 +242,51 @@ describe('app modules in dev', () => {
       await expect
         .poll(() => ask('/media/hls/part.ts', 'POST'), { timeout: 30_000 })
         .toEqual([405, 'yes']);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('decides for each URL in a folder that has modules, routes and public files', async () => {
+    const root = await createApp();
+    const files = {
+      'middleware/mark.ts': `import { defineMiddleware } from 'void';
+export default defineMiddleware(async (c, next) => { await next(); c.header('X-Middleware', 'yes'); });
+`,
+      'routes/src/about.ts': "export const GET = () => 'about';\n",
+      'public/src/hello.ts.html': '<p>hello</p>',
+      'public/src/demo.ts/index.html': '<p>demo</p>',
+    };
+    for (const [file, source] of Object.entries(files)) {
+      await mkdir(dirname(join(root, file)), { recursive: true });
+      await writeFile(join(root, file), source);
+    }
+    const server = await startDevServer(root);
+    const restart = vi.spyOn(server, 'restart');
+    const ask = async (path: string) => {
+      const response = await fetch(new URL(path, server.resolvedUrls!.local[0]), {
+        redirect: 'manual',
+      });
+      const { status, headers } = response;
+      return [status, headers.get('X-Middleware'), headers.get('location')];
+    };
+    try {
+      expect(await ask('/src/greeting.ts')).toEqual([200, null, null]);
+      expect(await ask('/src/about')).toEqual([200, 'yes', null]);
+      expect(await ask('/src/hello.ts')).toEqual([200, 'yes', null]);
+      expect(await ask('/src/hello.ts.html')).toEqual([307, 'yes', '/src/hello.ts']);
+      expect(await ask('/src/demo.ts')).toEqual([307, 'yes', '/src/demo.ts/']);
+      expect(await ask('/src/demo.ts/')).toEqual([200, 'yes', null]);
+
+      // Each change counts for the next request.
+      await writeFile(join(root, 'public/src/later.ts.html'), '<p>later</p>');
+      await expect.poll(() => ask('/src/later.ts')).toEqual([200, 'yes', null]);
+      await rm(join(root, 'public/src/hello.ts.html'));
+      await expect.poll(async () => (await ask('/src/hello.ts'))[1]).toBeNull();
+      await mkdir(join(root, 'lib'));
+      await writeFile(join(root, 'lib/late.ts'), "export const late = 'late';\n");
+      await expect.poll(() => ask('/lib/late.ts')).toEqual([200, null, null]);
+      expect(restart).not.toHaveBeenCalled();
     } finally {
       await server.close();
     }
