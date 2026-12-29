@@ -422,8 +422,29 @@ export const wrongBody = (body: Cloudflare.BodyInit): number => body;
 export const wrongInit = (init: Cloudflare.ResponseInit) => init.missing;
 export const upgrade = (init: Cloudflare.ResponseInit): Cloudflare.WebSocket | null | undefined => init.webSocket;
 export const request = (value: Cloudflare.Request, init: Cloudflare.RequestInit) => new Request(value, init);
+// The caller names the type of cf.
+interface Tenant { tenant: string }
+type TenantRequest = Cloudflare.Request<unknown, Tenant>;
+export const tenantField = (cf: Tenant): Pick<TenantRequest, 'cf'> => ({ cf });
+export const tenant = (value: TenantRequest): string | undefined => value.cf?.tenant;
+// @ts-expect-error the tenant has no such field
+export const wrongTenant = (value: TenantRequest) => value.cf?.tennant;
+const takesGlobal = (value: Request) => value.url;
+const takesCloudflare = (value: Cloudflare.Request) => value.url;
+export const pass = (value: Cloudflare.Request, incoming: Cloudflare.Request<unknown, Cloudflare.IncomingRequestCfProperties>, stub: Cloudflare.DurableObjectStub, api: Cloudflare.Fetcher) =>
+  [value, incoming].map((each) => [fetch(each), stub.fetch(each), api.fetch(each), takesGlobal(each), takesCloudflare(each), new Request(each)]);
+export const passGlobal = (value: Request, stub: Cloudflare.DurableObjectStub, api: Cloudflare.Fetcher) =>
+  [fetch(value), stub.fetch(value), api.fetch(value), takesCloudflare(value), takesGlobal(value)];
 export const same = (a: Cloudflare.Response, b: Cloudflare.ReadableStream, c: Cloudflare.Blob): [Response, ReadableStream, Blob] => [a, b, c];
 export const back = (a: Response, b: ReadableStream, c: Blob): [Cloudflare.Response, Cloudflare.ReadableStream, Cloudflare.Blob] => [a, b, c];
+`;
+
+const clonedRequestCode = `
+import type { Request as CloudflareRequest } from 'void/cloudflare';
+interface Tenant { tenant: string }
+export const tenant = (value: CloudflareRequest<unknown, Tenant>): string | undefined => value.clone().cf?.tenant;
+// @ts-expect-error a copy has the same cf
+export const wrong = (value: CloudflareRequest<unknown, Tenant>) => value.clone().cf?.tennant;
 `;
 
 /** Classes that only Cloudflare has, which extend a stream that browsers have too. */
@@ -605,7 +626,12 @@ describe("Cloudflare's types in an app", () => {
           setup,
           await typecheck(
             `shared-types-${version}-${setup}`,
-            { 'app.ts': sharedTypesCode, 'streams.ts': streamTypesCode },
+            {
+              'app.ts': sharedTypesCode,
+              'streams.ts': streamTypesCode,
+              // With both libraries, `clone()` is the browser's, which doesn't know the type of `cf`.
+              ...(setup !== 'browser-and-cloudflare' && { 'clone.ts': clonedRequestCode }),
+            },
             options,
             compiler,
           ),
