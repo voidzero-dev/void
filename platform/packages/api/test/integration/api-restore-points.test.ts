@@ -766,6 +766,28 @@ describe('a rollback after a restore', () => {
     };
   }
 
+  it('checks retries against the database after settling a lost restore response', async () => {
+    const { database, project, live, migrate, post, restore, rollback } = await setUpRollback();
+    await migrate(USERS);
+    const { restorePoint } = await migrate(POSTS);
+    const both = await live(build([USERS.name, POSTS.name]), [USERS.name, POSTS.name]);
+    await live({});
+    // An earlier restore and undo left both migrations in the saved list.
+    await restore(await restore(restorePoint));
+    loseRestoreAnswer(database);
+    mockCfApi(database.mocks);
+    expect((await post('/database/restore', { bookmark: restorePoint })).status).toBe(502);
+    await expireRestore(project.id);
+
+    const response = await post('/migrations/rename', {
+      renames: [{ from: POSTS.name, to: USERS.name }],
+    });
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: 'ambiguous_migration_rename' });
+    expect(await rollback(both)).toMatchObject(unconfirmed(POSTS.name));
+  });
+
   it('remembers that the database is empty after another rollback', async () => {
     const { live, migrate, restore, rollback } = await setUpRollback();
     const older = await live({});

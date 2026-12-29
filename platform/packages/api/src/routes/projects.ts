@@ -2816,7 +2816,14 @@ const app = new Hono<ApiEnv>()
         // Renames that D1 has. Only those in `unsaved` aren't in the records yet.
         const committed: Array<{ from: string; to: string }> = [];
         const unsaved: Array<LoggedMigrationRename> = [];
-        const known = knownMigrations(d1Resource);
+        // Settling a restore and replaying the rename log can both change the saved list.
+        const current = (await getProjectResources(tx, projectId)).find(
+          ({ id }) => id === d1Resource.id,
+        );
+        if (!current) {
+          return noD1Database(context);
+        }
+        const known = knownMigrations(current);
         for (const { from, to } of body.renames) {
           const fromExists = existing.has(from);
           const toExists = existing.has(to);
