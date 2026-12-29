@@ -247,7 +247,7 @@ async function domainStatus(
       ? `*.${hostname}`
       : 'Disabled. To enable them, set routing.subdomains in void.config.ts and deploy the project.';
     note(
-      `Hostname: ${hostname}\nSubdomains: ${subdomains}\nA platform administrator manages this domain. Ask them about its DNS and certificate.`,
+      `Hostname: ${hostname}\nStatus: ${domain.status}\nSubdomains: ${subdomains}\nA platform administrator manages this domain. Ask them about its DNS and certificate.`,
       'Domain Status',
     );
     return;

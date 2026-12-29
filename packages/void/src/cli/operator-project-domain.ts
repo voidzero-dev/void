@@ -59,7 +59,8 @@ function requestError(error: unknown, json: boolean): Error {
   if (!(error instanceof OperatorClientError)) {
     return error as Error;
   }
-  if (error.status === 404 && error.code === 'not_found') {
+  // Hono answers an unknown path with text, so a platform without this API doesn't return JSON.
+  if (error.status === 404 && (error.code === 'not_found' || error.code === 'invalid_response')) {
     return new OperatorClientError(
       "This Void platform doesn't support separate domains for projects. Upgrade it with `void platform upgrade`. Nothing changed.",
       'platform_outdated',
@@ -136,8 +137,10 @@ function planLines(plan: ProjectDomainPlan): string {
   const rows: Array<[label: string, value: string]> = [
     ['Project', `${pc.bold(text(plan.project.slug))} (${access})`],
     ['Hostnames', pc.bold(plan.hostname)],
-    ['', pc.bold(`*.${plan.hostname}`)],
   ];
+  if (plan.state.subdomains) {
+    rows.push(['', pc.bold(`*.${plan.hostname}`)]);
+  }
   const redirected = redirectedSubdomains(plan);
   if (redirected) {
     rows.push(['Redirects', `${text(redirected)} → *.${plan.hostname}`]);
@@ -314,14 +317,13 @@ async function addProjectDomain(client: OperatorClient, args: OperatorArgs): Pro
   if (args.json) {
     // What applies now. A deployment can have changed it since the plan.
     const { oldSubdomains, state } = status;
-    const result = { ...assigned, oldSubdomains, state };
+    const result = { ...assigned, oldSubdomains, state, active };
     console.log(
       JSON.stringify(
         {
           ...result,
           preparation: appPreparation(result),
           dryRun: false,
-          active,
           waiting,
         },
         null,

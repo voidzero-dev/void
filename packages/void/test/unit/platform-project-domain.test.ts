@@ -117,10 +117,8 @@ function servePlatform(
     );
     return (
       answers[path]?.(body) ??
-      Response.json(
-        { error: 'not_found', message: 'Unknown operator API endpoint.' },
-        { status: 404 },
-      )
+      // What Hono answers on a platform that doesn't have the path.
+      new Response('404 Not Found', { status: 404 })
     );
   });
 }
@@ -254,7 +252,24 @@ describe('void platform domain add', () => {
 
       output = '';
       await add('--yes', '--json');
-      expect(JSON.parse(output)).toMatchObject({ dryRun: false, preparation: PREPARATION });
+      // The old subdomains are redirected already.
+      expect(JSON.parse(output)).toMatchObject({ dryRun: false, active: true, preparation: null });
+    });
+
+    it('is named with --json while the certificate is missing', async () => {
+      const steps: Array<'dns' | 'https'> = ['dns', 'https'];
+      servePlatform(
+        {
+          '/projects/previews/domain': planned(redirected),
+          [`/project-domains/${DOMAIN}/continue`]: () =>
+            Response.json({ domain: domainStatus(steps.shift()!, true) }),
+        },
+        null,
+      );
+
+      await run('add', DOMAIN, '--project', 'previews', '--yes', '--json');
+
+      expect(JSON.parse(output)).toMatchObject({ active: false, preparation: PREPARATION });
     });
 
     it.each([
@@ -375,6 +390,7 @@ describe('void platform domain add', () => {
     expect(printed()).toContain(
       'Subdomains are disabled. To enable them, set routing.subdomains in void.config.ts and deploy the project.',
     );
+    expect(plain(errorOutput)).toContain(`Hostnames ${DOMAIN} Access`);
   });
 
   it("doesn't follow a redirect from a subdomain to the domain", async () => {
@@ -490,7 +506,8 @@ describe('void platform domain add', () => {
 
     expect(JSON.parse(output)).toMatchObject({
       state: { subdomains: true },
-      preparation: expect.stringContaining('first deploy a version that accepts both'),
+      active: true,
+      preparation: null,
     });
   });
 
@@ -845,7 +862,11 @@ describe('a repeated option', () => {
 
 describe('void domain with a separate project domain', () => {
   it.each([
-    { subdomains: true, listed: ` including *.${DOMAIN}`, status: `Subdomains: *.${DOMAIN}` },
+    {
+      subdomains: true,
+      listed: ` including *.${DOMAIN}`,
+      status: `Status: active Subdomains: *.${DOMAIN}`,
+    },
     { subdomains: false, listed: '', status: 'Subdomains: Disabled. To enable them, set' },
   ])('shows it with subdomains $subdomains', async ({ subdomains, listed, status }) => {
     vi.stubGlobal(
