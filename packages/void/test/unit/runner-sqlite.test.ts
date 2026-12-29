@@ -157,9 +157,7 @@ describe('runMigrations (local SQLite)', () => {
     expect(message).toContain(
       'Local database migration history does not match src/db/migrations/.',
     );
-    // Renaming files back is the fix; rename-migrations cannot help once the files are renamed.
     expect(message).toContain('restore their old names');
-    expect(message).not.toContain('rename-migrations');
   });
 
   it('applies multi-statement migrations in order', async () => {

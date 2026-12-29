@@ -51,6 +51,8 @@ type CliCommandFields<Options extends CliOptions, Args extends ReadonlyArray<str
   readonly usage?: ReadonlyArray<string>;
   readonly examples?: ReadonlyArray<readonly [command: string, description: string]>;
   readonly subcommands?: Readonly<Record<string, CliCommand>>;
+  /** What to tell someone who types a subcommand that older versions had. Help leaves it out. */
+  readonly removedSubcommands?: Readonly<Record<string, string>>;
   /** Runs the command. A group with `run` also runs without a subcommand. */
   // A method, so a command typed from its options still counts as a `CliCommand`.
   run?(input: TypedCliInput<Options, Args>): Promise<void>;
@@ -237,6 +239,8 @@ export function resolveCliCommand(root: CliCommand, argv: ReadonlyArray<string>)
       } else if (arg === 'help') {
         // `void db help execute`
         return { kind: 'help', path: [...path, ...argv.slice(index + 1, end)] };
+      } else if (command.removedSubcommands && Object.hasOwn(command.removedSubcommands, arg)) {
+        throw new Error(`${path[0]}: ${command.removedSubcommands[arg]}`);
       } else if (command.run && command.args?.length) {
         rest.push(arg);
         positional = true;

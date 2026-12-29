@@ -42,8 +42,7 @@ export type DbArgs =
       /** The slug of a project on a Void platform. */
       project?: string;
       yes?: boolean;
-    }
-  | { action: 'rename-migrations' };
+    };
 
 /** The options `void db` commands read; each command accepts only its own. */
 type DbValues = {

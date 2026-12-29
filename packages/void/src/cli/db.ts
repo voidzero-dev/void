@@ -1,17 +1,7 @@
 import { execFileSync } from 'node:child_process';
-import {
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  readFileSync,
-  readdirSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import type { Writable } from 'node:stream';
-import { setImmediate } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { isD1Bookmark } from '@void/deploy-cloudflare/api';
 import { escape } from 'minimatch';
@@ -33,8 +23,6 @@ import {
   assertFlatMigrationLayout,
   collectMigrations,
   mergedMigrationsHint,
-  stripSqlExt,
-  writeJournal,
 } from '../migrations/collect.ts';
 import { describeRowLoss } from '../migrations/row-loss-error.ts';
 import { assertPendingMigrationsKeepRows, findBundledRowLoss } from '../migrations/row-loss.ts';
@@ -84,9 +72,7 @@ import {
 } from './db-export-sequences.ts';
 import type { SeedModuleImporter } from './db-seed-loader.ts';
 import { discardResponse } from './discard-response.ts';
-import { formatTimestamp } from './gen.ts';
 import { confirm, isCancel, outro, log, text } from './interactive-prompts.ts';
-import { catchInterrupt } from './interrupt.ts';
 import { KeychainUnavailableError } from './keyring.ts';
 import { Buffer } from './node-buffer.ts';
 import {
@@ -334,8 +320,6 @@ export async function runDbCommand(
     await runConnect(root, dialect, args);
   } else if (args.action === 'restore') {
     await runRestore(root, dialect, args);
-  } else if (args.action === 'rename-migrations') {
-    await runRenameMigrations(root, dialect);
   } else {
     await runExport(root, args, dialect);
   }
@@ -2343,317 +2327,6 @@ async function hasDeployedCloudflareDatabase(root: string): Promise<boolean> {
     entries('d1_databases').some((entry) => isRealD1Id(entry.database_id)) ||
     entries('hyperdrive').some((entry) => isRealHyperdriveId(entry.id))
   );
-}
-
-// Drizzle-kit finds a snapshot by the part of the journal tag before the first underscore.
-const snapshotPrefix = (tag: string): string => tag.split('_')[0];
-
-type MigrationRename = { from: string; to: string };
-
-/**
- * The new name depends only on the old one. So each run and each checkout gives a file the same
- * name, whatever else is in the folder. `_` sorts after the digits. Reading the prefix as a base 11
- * number with `_` as the highest digit keeps the order of the files.
- */
-function timestampMigrationName(name: string): string {
-  const [prefix] = name.split('_');
-  const seconds = Array.from(prefix.padEnd(4, '_')).reduce(
-    (value, digit) => value * 11 + (digit === '_' ? 10 : Number(digit)),
-    0,
-  );
-  const timestamp = formatTimestamp(new Date(Date.UTC(2000, 0, 1) + seconds * 1000));
-  return `${timestamp}${name.slice(prefix.length)}`;
-}
-
-/**
- * Opens the local database, then calls `work` with a function that renames its records in one
- * transaction. The connection stays open, so the records of the database that was checked change,
- * also if `.env` names another one by then. A record that already has its new name is done.
- */
-async function withLocalMigrationRecords(
-  root: string,
-  dialect: DatabaseDialect,
-  renames: ReadonlyArray<MigrationRename>,
-  work: (renameRecords: () => Promise<void>) => Promise<void>,
-): Promise<void> {
-  if (dialect === 'postgresql') {
-    await withPgClient(root, (client) =>
-      work(async () => {
-        const tableCheck = await client.query(
-          `SELECT 1 FROM information_schema.tables WHERE table_name = '_void_migrations' LIMIT 1`,
-        );
-        if (tableCheck.rows.length === 0) {
-          return;
-        }
-        // Closing the connection after an error rolls back.
-        await client.query('BEGIN');
-        for (const { from, to } of renames) {
-          await client.query(
-            'UPDATE _void_migrations SET name = $1 WHERE name = $2 AND NOT EXISTS (SELECT 1 FROM _void_migrations WHERE name = $1)',
-            [to, from],
-          );
-        }
-        await client.query('COMMIT');
-      }),
-    );
-  } else if (dialect === 'mysql') {
-    await withMySqlClient(root, (client) =>
-      work(async () => {
-        const rows = await client.query<Array<{ table_name: string }>>(
-          "SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = '_void_migrations' LIMIT 1",
-        );
-        if (rows.length === 0) {
-          return;
-        }
-        // Closing the connection after an error rolls back.
-        await client.query('START TRANSACTION');
-        for (const { from, to } of renames) {
-          await client.query('UPDATE IGNORE `_void_migrations` SET `name` = ? WHERE `name` = ?', [
-            to,
-            from,
-          ]);
-        }
-        await client.query('COMMIT');
-      }),
-    );
-  } else {
-    const { openSqliteDatabase } = await import('../migrations/runner.ts');
-    const { databasePath } = getLocalD1Target(root);
-    if (!existsSync(databasePath)) {
-      await work(async () => {});
-      return;
-    }
-    const db = await openSqliteDatabase(databasePath);
-    try {
-      await work(async () => {
-        const table = db
-          .prepare<{ name: string }>(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('_void_migrations', '_migrations') ORDER BY name DESC",
-          )
-          .get();
-        if (!table) {
-          return;
-        }
-        const update = db.prepare(`UPDATE OR IGNORE ${table.name} SET name = ? WHERE name = ?`);
-        db.transaction(() => {
-          for (const { from, to } of renames) {
-            update.run(to, from);
-          }
-        })();
-      });
-    } finally {
-      db.close();
-    }
-  }
-}
-
-/** An earlier run, or another one at the same time, can have moved the file already. */
-function moveMigrationFile({ from, to }: MigrationRename): void {
-  if (existsSync(from)) {
-    renameSync(from, to);
-  }
-}
-
-async function runRenameMigrations(root: string, dialect: DatabaseDialect): Promise<void> {
-  const paths = readProjectPaths(root);
-  const migrationsDir = paths.migrationsDir;
-  const dir = paths.sourceRelative('db/migrations');
-  if (!existsSync(migrationsDir)) {
-    log.info('No migrations directory found.');
-
-    return;
-  }
-
-  // Refuse drift or a partial drizzle-kit state before changing anything, local or remote. An
-  // earlier run that stopped after the journal left the old file names.
-  const validatedJournal = () =>
-    assertJournalCoherence(
-      migrationsDir,
-      collectMigrations(migrationsDir),
-      paths.sourceRelative,
-      timestampMigrationName,
-    );
-  const journal = validatedJournal();
-
-  // The bundled `migrations.js` imports each `.sql` file by name, so renaming would break it.
-  if (existsSync(join(migrationsDir, 'migrations.js'))) {
-    throw new Error(
-      `This project uses Drizzle's bundled migration format (${dir}/migrations.js).\n` +
-        '`void db rename-migrations` cannot rename migrations in bundled mode because\n' +
-        '`migrations.js` contains static imports of the SQL files by filename.\n\n' +
-        `Delete ${dir}/migrations.js and re-run \`void db generate\` to migrate away\n` +
-        'from bundled mode, then retry `void db rename-migrations`.',
-    );
-  }
-
-  const files = readdirSync(migrationsDir)
-    .filter((f) => f.endsWith('.sql') && f !== 'seed.sql')
-    .sort();
-
-  const oldStyleFiles = files.filter((f) => /^\d{1,4}_/.test(f));
-  const renames = oldStyleFiles.map((from): MigrationRename => ({
-    from,
-    to: timestampMigrationName(from),
-  }));
-  const last = renames.at(-1);
-  if (!last) {
-    log.info('No migrations with numeric prefixes found. Nothing to rename.');
-
-    return;
-  }
-
-  // Void cannot rename the records in a direct Cloudflare database, and `void deploy` decides
-  // what is pending by file name, so a renamed applied migration would run again. `.void` is not
-  // checked in, so a fresh checkout shows a direct deploy only through its Cloudflare config.
-  const platform = readDeploymentPlatform(root);
-  const config = readProjectConfig(root);
-  if (
-    platform === 'cloudflare' ||
-    (!config && platform !== 'void' && (await hasDeployedCloudflareDatabase(root)))
-  ) {
-    throw new Error(
-      '`void db rename-migrations` does not support direct Cloudflare deploys.\n' +
-        'Void cannot rename the migration records in your deployed database, so the next deploy would run the renamed migrations again.\n' +
-        'Keep the current file names. New migrations use timestamps and run after them.',
-    );
-  }
-  // A hosted project renames its deployed records only through its link.
-  if (platform === 'void' && !config) {
-    throw new Error(
-      'This project deploys to Void but is not linked, so Void cannot rename the migration records in its deployed database.\n' +
-        'Run `void project link`, then run `void db rename-migrations` again.',
-    );
-  }
-
-  const earlier = files.find((file) => /^[01]\d{13}_/.test(file));
-  if (earlier) {
-    throw new Error(
-      `db: Cannot rename migrations, because the timestamp of ${dir}/${earlier} is before 2000, so the renamed migrations would run after it. Keep the current file names.`,
-    );
-  }
-
-  const metaDir = join(migrationsDir, 'meta');
-  const snapshotPathFor = (tag: string): string =>
-    join(metaDir, `${snapshotPrefix(tag)}_snapshot.json`);
-
-  const snapshotMoves = renames.map(({ from, to }) => ({
-    from: snapshotPathFor(from),
-    to: snapshotPathFor(to),
-  }));
-  const fileMoves = renames.map(({ from, to }) => ({
-    from: join(migrationsDir, from),
-    to: join(migrationsDir, to),
-  }));
-
-  // Without its snapshot, drizzle-kit cannot find a renamed entry. An earlier run that stopped
-  // can have renamed the snapshot already.
-  if (journal && journal.entries.length > 0) {
-    const missingSnapshots = snapshotMoves.filter(
-      ({ from, to }) => !existsSync(from) && !existsSync(to),
-    );
-    if (missingSnapshots.length > 0) {
-      throw new Error(
-        [
-          'db: Cannot rename migrations because one or more Drizzle snapshot files are missing:',
-          ...missingSnapshots.map(({ from }) => `  - ${dir}/meta/${basename(from)}`),
-          '\nRestore the missing snapshot(s) from version control, or reset the migration directory with `void db generate`, then retry.',
-        ].join('\n'),
-      );
-    }
-  }
-  // Windows can report an overlong path component as missing instead of ENAMETOOLONG.
-  if (process.platform === 'win32') {
-    const overlong = renames.find(({ to }) => to.length > 255);
-    if (overlong) {
-      throw new Error(`db: Cannot rename ${overlong.from} because its new filename is too long.`);
-    }
-  }
-  // Unlike existsSync, lstat reports an invalid destination (e.g. ENAMETOOLONG) before we
-  // update either database. A dangling symlink is also an existing destination.
-  const conflict = [...snapshotMoves, ...fileMoves].find(
-    ({ from, to }) => existsSync(from) && lstatSync(to, { throwIfNoEntry: false }),
-  );
-  if (conflict) {
-    throw new Error(
-      `db: Cannot rename ${relative(root, conflict.from)}, because ${relative(root, conflict.to)} already exists. Delete one of them, then run \`void db rename-migrations\` again.`,
-    );
-  }
-
-  // An interrupted run may have already moved a prefix of the files. A timestamp between
-  // the remaining destinations, however, would change the order on a fresh database.
-  const interleaved = files.find(
-    (file) => /^\d{14}_/.test(file) && file > renames[0].to && file < last.to,
-  );
-  if (interleaved) {
-    throw new Error(
-      `db: Cannot rename migrations because ${dir}/${interleaved} would run between renamed migrations. Keep the current file names.`,
-    );
-  }
-
-  const token = config ? getToken(root) : null;
-  if (config && !token) {
-    throw new Error(
-      'Project is linked but you are not logged in.\n' +
-        'Run `void account login` first so remote migration records can be updated.',
-    );
-  }
-
-  // Every step can be repeated, so nothing is undone. The .sql files come last, because their old
-  // names tell the next run what is left.
-  const unfinished =
-    'db: The rename of the migrations is not finished.\n' +
-    'Run `void db rename-migrations` again to finish it.\n' +
-    'Do not deploy or migrate from this checkout before that, because applied migrations could run again.';
-  using interrupt = catchInterrupt();
-  interrupt.signal.addEventListener('abort', () => {
-    log.error(unfinished);
-    process.exit(130);
-  });
-
-  let failure = 'db: Could not open the local database. This run changed nothing.';
-  try {
-    await withLocalMigrationRecords(root, dialect, renames, async (renameRecords) => {
-      failure = unfinished;
-      if (token && config) {
-        try {
-          await new PlatformClient(token, { root }).renameMigrations(config.projectId, renames);
-        } catch (err) {
-          // After a conflict, the platform can have renamed some of the records.
-          if (err instanceof PlatformApiError && err.status < 500 && err.status !== 409) {
-            failure =
-              'db: The platform did not rename the migration records. This run changed nothing.';
-          }
-          throw err;
-        }
-        log.info('Remote migration records updated.');
-      }
-      await renameRecords();
-    });
-
-    // Another command may have generated a migration while we waited for the platform.
-    const current = validatedJournal();
-    snapshotMoves.forEach(moveMigrationFile);
-    if (current) {
-      const tags = new Map(renames.map(({ from, to }) => [stripSqlExt(from), stripSqlExt(to)]));
-      writeJournal(migrationsDir, {
-        ...current,
-        entries: current.entries.map((entry) => ({
-          ...entry,
-          tag: tags.get(entry.tag) ?? entry.tag,
-        })),
-      });
-    }
-    fileMoves.forEach(moveMigrationFile);
-    for (const { from, to } of renames) {
-      log.step(`${from} → ${to}`);
-    }
-  } catch (err) {
-    throw new Error(`${failure}\n${String(err)}`, { cause: err });
-  }
-
-  // Node reports a Ctrl+C from the synchronous steps in the next turn of the event loop.
-  await setImmediate();
-  printSuccess(`Renamed ${formatCount(renames.length, 'migration')} to timestamp format.`);
 }
 
 // Void and Cloudflare bookkeeping tables. A full export skips them; app tables starting with `_` stay.

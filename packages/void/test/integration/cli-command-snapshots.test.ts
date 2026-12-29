@@ -174,6 +174,7 @@ const specificErrors: Array<Array<string>> = [
   ['project', 'analytics', '--range', '1y'],
   ['db', 'execute'],
   ['db', 'restore'],
+  ['db', 'rename-migrations'],
   ['db', 'export', '--table'],
   ['email', 'domain', 'add'],
   ['email', 'logs', '--limit', 'x'],

@@ -46,7 +46,7 @@ void gen migration add_avatar_to_users
 # → db/migrations/20260410161500_add_avatar_to_users.sql
 ```
 
-Existing projects using the old numeric prefix (`0001_`, `0002_`, ...) can rename with `void db rename-migrations`.
+Migrations with a number instead of a timestamp, such as `0001_name.sql`, [keep working](./database.md#numbered-migrations) and run first. Don't rename them.
 
 ## `void gen route` {#void-gen-route}
 

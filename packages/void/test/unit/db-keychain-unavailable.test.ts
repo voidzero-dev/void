@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
@@ -131,17 +131,6 @@ describe('local database commands with a locked keychain', () => {
     await runDb(root, { action: 'status' });
 
     expect(state.reads).toBe(0);
-  });
-
-  it('rename migrations in an unlinked project', async () => {
-    const root = await project('sqlite');
-
-    await runDb(root, { action: 'rename-migrations' });
-
-    expect(state.reads).toBe(0);
-    expect(await readdir(join(root, 'db', 'migrations'))).toEqual([
-      expect.stringMatching(/^\d{14}_init\.sql$/),
-    ]);
   });
 
   it('connect an unlinked project to a database', async () => {

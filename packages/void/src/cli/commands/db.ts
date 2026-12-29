@@ -24,6 +24,11 @@ const resetConfirmation = {
 
 export const dbCommand: CliCommand = defineCommand({
   description: 'Manage local and remote database state',
+  removedSubcommands: {
+    'rename-migrations':
+      "`void db rename-migrations` was removed. Migrations with a number, such as 0001_create.sql, keep working. New migrations have a timestamp and run after them, so you don't have to rename anything.\n" +
+      "If an earlier run of this command failed or was stopped, don't deploy or migrate yet. Follow https://void.cloud/reference/cli/database#unfinished-rename first.",
+  },
   subcommands: {
     push: defineCommand({
       description: 'Push schema to the development database without migration files',
@@ -233,10 +238,6 @@ export const dbCommand: CliCommand = defineCommand({
         ],
         ['void db restore --timestamp 2026-10-16T09:30:00Z', 'Restore the database to a time'],
       ],
-      run: runDb,
-    }),
-    'rename-migrations': defineCommand({
-      description: 'Rename migrations to timestamp format',
       run: runDb,
     }),
   },
