@@ -381,7 +381,7 @@ describe('Zero Trust authoritative route metadata', () => {
       }
       expect(await getProjectZeroTrustState(env.db, current.id)).toMatchObject({
         status: 'error',
-        last_error: expect.stringContaining('Live routing'),
+        last_error: expect.stringContaining('the current routing of'),
       });
       expect(put.mock.calls.some(([key]) => key === current.slug)).toBe(false);
       expect(remove.mock.calls.some(([key]) => key === current.slug)).toBe(false);

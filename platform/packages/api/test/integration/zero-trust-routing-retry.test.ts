@@ -400,7 +400,7 @@ describe('Zero Trust routing read retries', () => {
               ? setProjectZeroTrustProtection(platform, env.db, project.id, false)
               : disablePlatformZeroTrust(platform, env.db);
           if (operation === 'public') {
-            await expect(cleanup).rejects.toThrow('Live routing');
+            await expect(cleanup).rejects.toThrow('the current routing of');
           } else {
             // One project's stale read does not hold the installation disable.
             await expect(cleanup).resolves.toMatchObject({
@@ -412,7 +412,7 @@ describe('Zero Trust routing read retries', () => {
           expect(await getProjectZeroTrustState(env.db, project.id)).toMatchObject({
             status: 'error',
             routing_cursor: null,
-            last_error: expect.stringContaining('Live routing'),
+            last_error: expect.stringContaining('the current routing of'),
           });
         } finally {
           getSpy.mockRestore();
@@ -463,7 +463,7 @@ describe('Zero Trust routing read retries', () => {
     try {
       await expect(
         setProjectZeroTrustProtection(platform, env.db, project.id, true),
-      ).rejects.toThrow('Live routing');
+      ).rejects.toThrow('the current routing of');
     } finally {
       getSpy.mockRestore();
     }
