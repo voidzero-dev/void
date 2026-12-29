@@ -299,7 +299,7 @@ Run the printed command, or update the CLI. The command repeats the options that
 
 To go back to an older version, use `void platform rollback`. The check doesn't apply when you pass `--runtime`.
 
-`upgrade`, `repair` and `enable` with `--plan` read the installed version from the platform's database. If they can't reach the database within 10 seconds, they show a warning and use the installation record on your computer, which can be out of date.
+`upgrade`, `repair`, `enable` and `rollback` with `--plan` read the installed version from the platform's database. If they can't reach the database within 10 seconds, they show a warning and use the installation record on your computer, which can be out of date.
 
 CLI versions up to 1.21.1 don't have this check, and install their own version without a warning. Update the CLI on every computer and CI job that manages the platform.
 
@@ -343,11 +343,14 @@ This section applies to platforms installed without `--dedicated-zone` that have
 
 **Update the CLI first.** Everyone who manages the platform has to update the CLI, and so does every CI job. In a CLI from before this feature, `void platform upgrade`, `repair`, `enable` and `rollback` fail with `Custom domains need a dedicated application zone`. They change nothing.
 
-**You can roll back** to a release that doesn't create Workers routes for custom domains:
+**You can roll back** to a release that doesn't create Workers routes for custom domains. If someone deleted a custom domain, or a project that has one, wait up to 75 minutes first. During that time, the platform checks once more that the domain's route is gone, which the older release can't do. The rollback fails until then. `void platform rollback --plan` shows the same error. If you can't wait, for example because the platform doesn't work after an upgrade, [do the check yourself](./uninstall.md#custom-domain-route-jobs).
+
+After the rollback:
 
 - Active domains keep working.
 - A domain that is added after the rollback works only with a proxied DNS record.
 - A domain that is deleted after the rollback leaves its route in the zone. Delete the route `<domain>/*` in Cloudflare. If someone adds the domain again later, Void uses the route.
+- If a domain is deleted while the rollback runs, its check stays in the database. You only notice when you [remove everything](./uninstall.md#remove-everything-void-created): do the check yourself, or upgrade first.
 
 After the rollback, `void platform repair` and `enable` can't use the older runtime. With `--runtime <older>`, they fail with `this runtime does not create Workers routes`. Without `--runtime`, they install the runtime of your CLI, which ends the rollback, as `void platform upgrade` does.
 

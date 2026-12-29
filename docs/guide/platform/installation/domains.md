@@ -108,7 +108,7 @@ Void prints the DNS records to publish: a `CNAME` to `cname.example.app` and som
 
 When Cloudflare has verified a custom domain, Void creates a Workers route for it in your zone, such as `shop.example.com/*`. The route sends the domain's requests to the platform's router. If the domain's DNS record is DNS only, Cloudflare uses this route. If the record is proxied, Cloudflare uses the route for `*.example.app/*` that your platform already has.
 
-Void deletes the route when you delete the domain or its project. If that fails, Void tries again within an hour.
+Void deletes the route when you delete the domain or its project. If that fails, Void tries again within 75 minutes.
 
 If someone deletes the route of an active domain in Cloudflare, Void creates it again if it can. It looks for missing routes every hour, and when someone runs `void domain status` for the domain. The hourly check makes at most 300 requests to Cloudflare and stops when Cloudflare limits them. The next check continues with the other domains. The domain stays `active` in the meantime, but only works if its DNS record is proxied. If Void can't create the route, for example because the zone has 1,000 routes, `void domain status` shows the reason after `Workers route:`.
 
@@ -260,7 +260,7 @@ If the command times out or loses its connection, the domain may already be remo
 
 The project is no longer served on the domain. Void then deletes the DNS records and Workers routes that it created. This also deletes a DNS record that Void created and you changed. If the deletion fails, Void tries again automatically. The domain stays in your Cloudflare account.
 
-Keep the token's permissions for the domain for 15 minutes after the removal. Void then checks once more that nothing is left. If you remove the permissions before the deletion succeeds, delete the DNS records and Workers routes in Cloudflare yourself.
+Keep the token's permissions for the domain for 75 minutes after the removal. During that time, Void checks once more that nothing is left. If you remove the permissions before the deletion succeeds, delete the DNS records and Workers routes in Cloudflare yourself.
 
 If the old subdomains were redirected, they return 404 after the removal. The next deploy or rollback with `routing.subdomains` enables them again, after checking their certificate.
 
@@ -282,13 +282,15 @@ You can't assign, activate or remove a domain during a deploy or rollback of the
 
 Platform upgrades keep the domain.
 
-If you go back to a platform version without this feature, the subdomains of an active domain return 404. The old subdomains are no longer redirected. The domain itself keeps working, with the protection of the project.
+You can go back to a platform version without this feature while projects have a separate domain. If you removed one, wait up to 75 minutes first. The rollback fails until Void has checked that nothing is left of the domain, which the older version can't do. If you can't wait, [do the check yourself](./uninstall.md#custom-domain-route-jobs).
+
+On the older version, the subdomains of an active domain return 404. The old subdomains are no longer redirected. The domain itself keeps working, with the protection of the project.
 
 If you deploy the project on the older version, its old subdomains work again as long as their certificate exists.
 
 After you upgrade again, deploy each project that you deployed or rolled back on the older version. For every other project with a separate domain, Void restores the redirects, the subdomains and their protection within about an hour. To restore them immediately, deploy the project.
 
-If you removed the domain or deleted the project on the older version, its DNS records and Workers routes stay in Cloudflare. Void deletes them after you upgrade again.
+If you removed the domain or deleted the project on the older version, its DNS records and Workers routes stay in Cloudflare. Void deletes them after you upgrade again. Until then, `void platform uninstall --purge-resources` fails.
 
 ## Optional Dashboard
 

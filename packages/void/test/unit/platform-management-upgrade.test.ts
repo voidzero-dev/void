@@ -58,6 +58,7 @@ const state = vi.hoisted(() => ({
     >(),
   prepareDatabase: vi.fn(),
   assertRollbackSafe: vi.fn(),
+  assertPlanRollbackSafe: vi.fn(),
   preflightDatabaseUpgrade: vi.fn(),
   publishAiLogging: vi.fn(),
   readAdministratorSetup: vi.fn(),
@@ -264,6 +265,7 @@ vi.mock('../../src/cli/platform-installer.ts', async (importOriginal) => {
     }),
     loadPlatformRuntime: vi.fn(() => state.runtime),
     readPlatformDatabaseLifecycleManifest: state.readDatabaseManifest,
+    assertPlatformRollbackSafe: state.assertPlanRollbackSafe,
     readPlatformProjectZeroTrustState: state.readPlanZeroTrust,
     resolveBootstrapGitHubId: vi.fn(),
   };
@@ -1210,6 +1212,79 @@ describe('installed platform upgrade', () => {
         yes: true,
       });
       expect(installPlatform).toHaveBeenCalledOnce();
+    });
+  });
+
+  describe('rolling back past custom domain routes', () => {
+    const rollback = (plan: boolean, unreachable?: Error) => {
+      const installed = state.runtime!;
+      const { database } = installed.manifest;
+      const {
+        customDomainRoutes: _routes,
+        projectDomains: _domains,
+        ...withoutRoutes
+      } = installed.manifest;
+      const target = { ...installed, manifest: { ...withoutRoutes, platformVersion: '1.21.1' } };
+      const source = {
+        ...installed,
+        manifestSha256: 'e'.repeat(64),
+        manifest: {
+          ...installed.manifest,
+          platformVersion: '1.22.0',
+          database: {
+            ...database,
+            rollbackSafeFrom: [{ platformVersion: '1.21.1', schemaDigest: database.schemaDigest }],
+          },
+        },
+      };
+      state.manifest = {
+        ...state.manifest!,
+        platformVersion: '1.22.0',
+        databaseSchemaDigest: database.schemaDigest,
+        runtime: { manifestSha256: source.manifestSha256, source: 'package', sourceRevision: null },
+      };
+      if (unreachable) {
+        state.readDatabaseManifest.mockRejectedValue(unreachable);
+      } else {
+        state.readDatabaseManifest.mockResolvedValue(state.manifest);
+      }
+      vi.mocked(loadPlatformRuntime).mockReturnValueOnce(target).mockReturnValueOnce(source);
+      return runInstalledPlatformCommand({
+        givenOptions: {},
+        subcommand: 'rollback',
+        selector: state.manifest.id,
+        plan,
+        runtime: './earlier',
+        fromRuntime: '',
+        yes: true,
+      });
+    };
+
+    it('fails in the plan too while a removed domain is not checked', async () => {
+      const left = new Error('platform: The platform still has to check the Workers routes');
+      state.assertPlanRollbackSafe.mockRejectedValueOnce(left);
+      await expect(rollback(true)).rejects.toThrow(left);
+      expect(state.assertPlanRollbackSafe.mock.lastCall?.at(-1)).toEqual([
+        'customDomainRoutes',
+        'projectDomains',
+      ]);
+      expect(acquirePlatformDatabaseLifecycleLock).not.toHaveBeenCalled();
+
+      state.assertRollbackSafe.mockRejectedValueOnce(left);
+      await expect(rollback(false)).rejects.toThrow(left);
+      expect(state.assertRollbackSafe).toHaveBeenCalledExactlyOnceWith([
+        'customDomainRoutes',
+        'projectDomains',
+      ]);
+      expect(installPlatform).not.toHaveBeenCalled();
+    });
+
+    it('says in a plan without the database that this is not checked', async () => {
+      const { PlatformDatabaseUnreachableError } =
+        await import('../../src/cli/platform-installer-database.ts');
+      await rollback(true, new PlatformDatabaseUnreachableError('platform: connection refused'));
+      expect(state.assertPlanRollbackSafe).not.toHaveBeenCalled();
+      expect(log.warn).toHaveBeenCalledWith(expect.stringContaining('The rollback checks it.'));
     });
   });
 

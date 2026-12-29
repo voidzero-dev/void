@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import type { PGlite } from '@electric-sql/pglite';
 import { getPlatformRuntimeDirectory, readPlatformRuntimeManifest } from '@void/platform/installer';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
@@ -5,6 +6,7 @@ import { createTestPostgres, pgQueryConnection } from '../../../../test/postgres
 import {
   assertRollbackSafe,
   claimPlatformDatabase,
+  removedRollbackProtocols,
 } from '../../src/cli/platform-installer-database.ts';
 import { acquirePlatformDatabaseLifecycleLock } from '../../src/cli/platform-installer.ts';
 import type { PlatformDatabaseLifecycleLock } from '../../src/cli/platform-installer.ts';
@@ -208,6 +210,75 @@ it('allows an additive schema rollback until a Workflow, cleanup job or saved Wo
   );
   await expect(check()).rejects.toThrow('supports managed Workflows');
   await database.exec('DELETE FROM platform_settings');
+  await check();
+});
+
+it('refuses a rollback past custom domain routes until every removed domain is checked', async () => {
+  const guide = await readFile(
+    new URL('../../../../docs/guide/platform/installation/uninstall.md', import.meta.url),
+    'utf8',
+  );
+  const statements = [...guide.matchAll(/```sql\s+([\s\S]*?)```/g)].map(([, sql]) => sql);
+  expect(statements).toHaveLength(2);
+  const [list, remove] = statements;
+  await database.exec(`
+    CREATE TABLE domains (id text);
+    CREATE TABLE project_cleanup_jobs (kind text, payload jsonb, last_error text);
+    INSERT INTO domains VALUES ('dom_1');
+    INSERT INTO project_cleanup_jobs VALUES
+      ('worker', '{"name":"w"}', 'other'),
+      ('project-domain', '{"assignment":"dom_1","hostname":"used.example.dev"}', NULL);
+  `);
+  const check = () =>
+    assertRollbackSafe(
+      pgQueryConnection(database),
+      removedRollbackProtocols({ sandboxSizeLimit: 1 }, [
+        { customDomainRoutes: 1, projectDomains: 1 },
+      ]),
+    );
+  await check();
+  await database.exec(
+    `INSERT INTO project_cleanup_jobs VALUES ('custom-domain-route', '{"hostname":"shop.example.com"}', NULL)`,
+  );
+  await expect(check()).rejects.toThrow(/within 75 minutes .*#custom-domain-route-jobs\.$/);
+  await database.exec(
+    "UPDATE project_cleanup_jobs SET last_error = 'Forbidden' WHERE kind = 'custom-domain-route'",
+  );
+  await expect(check()).rejects.toThrow('Last error: Forbidden');
+
+  // The way out in the guide, for a platform that doesn't run the job any more.
+  await database.exec(
+    `INSERT INTO project_cleanup_jobs VALUES ('project-domain', '{"assignment":"dom_0","hostname":"old.example.dev"}', NULL)`,
+  );
+  expect((await database.query(list)).rows).toEqual([
+    { kind: 'custom-domain-route', domain: 'shop.example.com', last_error: 'Forbidden' },
+    { kind: 'project-domain', domain: 'old.example.dev', last_error: null },
+  ]);
+  await database.exec(remove);
+  await check();
+  expect((await database.query('SELECT kind FROM project_cleanup_jobs')).rows).toEqual([
+    { kind: 'worker' },
+    { kind: 'project-domain' },
+  ]);
+});
+
+it('refuses a rollback past project domains only while a removed one is left to clean up', async () => {
+  await database.exec(`
+    CREATE TABLE domains (id text);
+    CREATE TABLE project_cleanup_jobs (kind text, payload jsonb, last_error text);
+    INSERT INTO domains VALUES ('dom_1');
+    INSERT INTO project_cleanup_jobs VALUES ('project-domain', '{"assignment":"dom_1"}', NULL);
+  `);
+  const check = () =>
+    assertRollbackSafe(
+      pgQueryConnection(database),
+      removedRollbackProtocols({ sandboxSizeLimit: 1 }, [{ projectDomains: 1 }]),
+    );
+  // A project still has the domain, and an older runtime can go on serving it.
+  await check();
+  await database.exec('DELETE FROM domains');
+  await expect(check()).rejects.toThrow('separate domains that were removed from projects');
+  await database.exec('DELETE FROM project_cleanup_jobs');
   await check();
 });
 

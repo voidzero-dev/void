@@ -51,7 +51,8 @@ const lastDomainKey = (tier: MaintenanceTier) =>
  * The fast tier passes the domains that were added recently, and does only the first part.
  *
  * The pass ends when `requests` does. The next run starts with the domain after the last one tried,
- * so domains that always fail can't take the turn of others.
+ * so domains that always fail can't take the turn of others. No two runs in a row start with the
+ * same domain, so neither can one that takes all the time.
  */
 export async function maintainCustomDomains(
   env: ApiEnv['Bindings'],
@@ -76,9 +77,13 @@ export async function maintainCustomDomains(
   }
 
   const savedId = await env.ROUTING.get(lastDomainKey(tier));
-  let lastId = savedId;
   const next = ids.findIndex((id) => id > (savedId ?? ''));
   const turns = next === -1 ? ids : [...ids.slice(next), ...ids.slice(0, next)];
+  let [lastId] = turns;
+  // Saved before the work, which can take all the time or be stopped in the middle.
+  if (!requests.ended && lastId !== savedId) {
+    await env.ROUTING.put(lastDomainKey(tier), lastId);
+  }
   let done = 0;
   let activated = 0;
   for (const id of turns) {
@@ -92,7 +97,8 @@ export async function maintainCustomDomains(
       activated += active ? 1 : 0;
     } catch (error) {
       if (error instanceof PlatformBusyError && !requests.rateLimited) {
-        // The limit ended the run in the middle of this domain, so the next run starts with it.
+        // The limit ended in the middle of this domain. If others had used a part of it, the next
+        // run starts with this domain, which then gets a whole one.
         break;
       }
       console.error(`[scheduled] custom domain maintenance failed for domain ${id}:`, error);
@@ -108,11 +114,9 @@ export async function maintainCustomDomains(
     console.warn(
       `[scheduled] ${tier} custom domain maintenance ended early; the next run continues with the other ${turns.length - done} domain(s)`,
     );
-    if (lastId !== null && lastId !== savedId) {
+    if (lastId !== turns[0]) {
       await env.ROUTING.put(lastDomainKey(tier), lastId);
     }
-  } else if (savedId !== null) {
-    await env.ROUTING.delete(lastDomainKey(tier));
   }
 }
 
