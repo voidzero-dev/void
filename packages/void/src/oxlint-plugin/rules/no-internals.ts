@@ -1,10 +1,12 @@
 import type { ESTree, Rule } from 'vite-plus/lint/plugins';
+import { staticLiteral } from '../../shared/static-exports.ts';
 
 type ImportNode =
   | ESTree.ImportDeclaration
   | ESTree.ExportNamedDeclaration
   | ESTree.ExportAllDeclaration
-  | ESTree.ImportExpression;
+  | ESTree.ImportExpression
+  | ESTree.TSImportType;
 
 const ADAPTER = 'your adapter, such as @void/react';
 
@@ -36,7 +38,7 @@ export const noInternalsRule: Rule = {
       return {};
     }
     const visit = ({ source }: ImportNode) => {
-      const specifier = source?.type === 'Literal' ? String(source.value) : '';
+      const specifier = String(staticLiteral(source ?? undefined));
       if (source && (INTERNAL_ENTRIES.has(specifier) || specifier.startsWith('void/_'))) {
         const instead = INTERNAL_ENTRIES.get(specifier);
         context.report({
@@ -50,6 +52,7 @@ export const noInternalsRule: Rule = {
       ExportNamedDeclaration: visit,
       ExportAllDeclaration: visit,
       ImportExpression: visit,
+      TSImportType: visit,
     };
   },
 };

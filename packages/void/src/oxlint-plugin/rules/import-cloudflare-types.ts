@@ -3,23 +3,10 @@ import { dirname, join } from 'pathslash';
 import type { Context, ESTree, Rule, SourceCode } from 'vite-plus/lint/plugins';
 import { addTypeImport, TYPES_SOURCE } from './add-type-import.ts';
 import { findDeclaredTypes, findPackageRoot, readOtherParts } from './app-files.ts';
+import { isTypeName } from './type-reference.ts';
 
 /** With one of these, TypeScript may not report the missing type, or expect the error. */
 const CHECK_COMMENT = /@(?:ts|vue)-(?:expect-error|ignore|nocheck)/;
-
-/**
- * What the scope manager adds to a reference in TypeScript code. Both are true for a name that can be
- * either, as in `export default R2Bucket`.
- */
-type TypeReference = {
-  identifier: ESTree.IdentifierReference;
-  isTypeReference?: boolean;
-  isValueReference?: boolean;
-};
-
-function isTypeOnly({ isTypeReference, isValueReference }: TypeReference): boolean {
-  return isTypeReference === true && isValueReference !== true;
-}
 
 let cloudflareTypeNames: ReadonlySet<string> | undefined;
 
@@ -39,10 +26,10 @@ function findMissingTypes({ scopeManager }: SourceCode): Map<string, ESTree.Node
   const names = readCloudflareTypeNames();
   const declared = globalScope?.childScopes.find(({ type }) => type === 'module')?.set;
   const missing = new Map<string, ESTree.Node>();
-  for (const reference of (globalScope?.through ?? []) as Array<TypeReference>) {
+  for (const reference of globalScope?.through ?? []) {
     const { identifier } = reference;
     const { name } = identifier;
-    if (isTypeOnly(reference) && names.has(name) && !declared?.has(name) && !missing.has(name)) {
+    if (isTypeName(reference) && names.has(name) && !declared?.has(name) && !missing.has(name)) {
       missing.set(name, identifier);
     }
   }
@@ -51,8 +38,8 @@ function findMissingTypes({ scopeManager }: SourceCode): Map<string, ESTree.Node
 
 /** Whether the file also uses one of `names` as a value. A type import would hide that value. */
 function usesAsValue({ scopeManager }: SourceCode, names: Array<string>): boolean {
-  return ((scopeManager.globalScope?.through ?? []) as Array<TypeReference>).some(
-    (reference) => !isTypeOnly(reference) && names.includes(reference.identifier.name),
+  return (scopeManager.globalScope?.through ?? []).some(
+    (reference) => !isTypeName(reference) && names.includes(reference.identifier.name),
   );
 }
 

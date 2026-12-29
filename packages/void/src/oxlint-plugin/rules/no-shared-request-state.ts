@@ -1,5 +1,6 @@
 import { dirname, relative } from 'pathslash';
 import type { ESTree, Reference, Rule, Scope } from 'vite-plus/lint/plugins';
+import { isTransparentExpression, unwrapStaticExpression } from '../../shared/static-exports.ts';
 import { findPackageRoot } from './app-files.ts';
 import { isTypeOnly } from './type-reference.ts';
 
@@ -15,16 +16,14 @@ const AUTH_FUNCTIONS: ReadonlyMap<string, string> = new Map([
 const PERSONAL_FIELDS = new Set(['user', 'session', 'id', 'email', 'name', 'image']);
 
 /** The call that returns `value`, or the object that `value` is a personal field of. */
-function findCall(value: ESTree.Expression): ESTree.CallExpression | undefined {
-  switch (value.type) {
+function findCall(expression: ESTree.Expression): ESTree.CallExpression | undefined {
+  const value = unwrapStaticExpression(expression);
+  switch (value?.type) {
     case 'CallExpression':
       return value;
     case 'AwaitExpression':
       return findCall(value.argument);
     case 'ChainExpression':
-    case 'TSAsExpression':
-    case 'TSNonNullExpression':
-    case 'TSSatisfiesExpression':
       return findCall(value.expression);
     case 'LogicalExpression':
       return value.operator === '&&' ? undefined : findCall(value.left);
@@ -71,8 +70,11 @@ function signedInValue(assignment: ESTree.Node | null, module: Scope): string | 
 /** Whether code uses the value. To compare it, or only set it, doesn't show it to anyone. */
 function isUse(reference: Reference): boolean {
   const { identifier } = reference;
-  let { parent } = identifier;
-  while (parent?.type === 'MemberExpression' || parent?.type === 'ChainExpression') {
+  let parent: ESTree.Node | null = identifier.parent;
+  while (
+    parent &&
+    (/^(?:Member|Chain)Expression$/.test(parent.type) || isTransparentExpression(parent))
+  ) {
     ({ parent } = parent);
   }
   return (

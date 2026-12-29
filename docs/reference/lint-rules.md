@@ -182,10 +182,11 @@ The rule also doesn't report:
 
 - An import that the page only uses as a type, because the build removes it.
 - An `import()`, because code usually checks where it runs before it loads a module.
-- A page that can check where it runs, because it can use the import only on the server. The rule looks for `typeof name === 'undefined'`, for `window`, `document`, `navigator`, `localStorage`, `globalThis`, `process`, and `import.meta.vitest`, and for any name that contains `server`, `browser`, `client`, `ssr`, `canUseDOM`, `isWorker`, or `isNode`. Such a name can also have another meaning, such as `queryClient`, and the rule then misses the page.
+- A page that can check where it runs, because it can use the import only on the server. The rule looks for `typeof`, `window`, `document`, `navigator`, `localStorage`, `globalThis`, `self`, `process`, and `import.meta.vitest`, and for any name or string that contains `server`, `browser`, `client`, `ssr`, `canUseDOM`, `isWorker`, or `isNode`, such as `import.meta.env.SSR`. Such a name can also have another meaning, such as `queryClient`, and the rule then misses the page. In a Vue or Svelte page, one of these words anywhere in the file is enough, also in its text.
 - `SandboxLimitError` and `SandboxUnavailableError` from `void/sandbox`. You can use them in the browser to check an error.
 - Layouts and error pages. If all of your pages are [island pages](../guide/pages-routing/islands.md), these run only on the server. If not, they also run in the browser, and need their data from [middleware](../guide/pages-routing/layouts.md#shared-data).
 - A component outside `pages/`, or a `_Component` file next to a page. An island page can use them only on the server.
+- A file or folder in `pages/` that starts with a dot, because Void doesn't make a page from it.
 - Files that end in `.test.*`, `.spec.*`, or `.stories.*`.
 - Pages of other frameworks, such as Nuxt or Astro.
 
@@ -203,4 +204,4 @@ import { db } from 'void/_db';
 import { db } from 'void/db';
 ```
 
-You can use every [documented import](./api.md#user-facing-imports). The rule doesn't report an import path that your code builds at runtime.
+You can use every [documented import](./api.md#user-facing-imports). The rule also checks `import()` and types such as `typeof import('void/_db')`. It doesn't report `require()`, or an import path that your code builds at runtime.

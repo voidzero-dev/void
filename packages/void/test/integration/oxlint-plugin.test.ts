@@ -704,6 +704,8 @@ describe('void/no-shared-request-state', () => {
         'let previous: string | undefined;\ntype Previous = typeof previous;\nlet switches = 0;\nexport const GET = defineHandler(() => { const next: Previous = getUser()?.id; if (previous !== next) switches++; previous = getUser()?.id; return { switches }; });',
       'compared-field':
         'let last;\nlet switches = 0;\nexport const GET = defineHandler(() => { if (last?.id !== getUser()?.id) switches++; last = getUser(); return { switches }; });',
+      'compared-with-types':
+        'let previous: string | undefined;\nlet last: { id: string } | undefined;\nlet switches = 0;\nexport const GET = defineHandler(() => { if (previous! !== getUser()?.id) switches++; if ((previous as string) !== "a") switches++; if ("b" !== (previous satisfies unknown)) switches++; if ((last as { id: string }).id! !== "c") switches++; previous = getUser()?.id; last = getUser(); return { switches }; });',
       'set-then-read':
         'let user;\nexport const loader = defineHandler(() => { user = getUser(); return user; });',
       'set-after-await':
@@ -803,6 +805,11 @@ describe('void/no-server-import-in-page', () => {
         "import { sandbox, SandboxLimitError } from 'void/sandbox';\nexport default () => [sandbox, SandboxLimitError];\n",
       'pages/shop/namespace.tsx':
         "import * as box from 'void/sandbox';\nexport default ({ error }) => error instanceof box.SandboxLimitError || box.sandbox.get('x');\n",
+      // Text on the page says nothing about it either.
+      'pages/shop/text.tsx':
+        "import { db } from 'void/db';\nexport default () => <p>Don't restart the server {String(db)}</p>;\n",
+      'pages/shop/path.vue':
+        "<script setup lang=\"ts\">\nimport type { Props } from './path.server';\nimport { kv } from 'void/kv';\ndefineProps<Props>();\nconst theme = kv.get('theme');\n</script>\n<template>{{ theme }}</template>\n",
       'pages/about.vue':
         "<script setup>\nimport { kv } from 'void/kv';\nconst theme = kv.get('theme');\n</script>\n<template>{{ theme }}</template>\n",
       'pages/files.svelte':
@@ -815,8 +822,10 @@ describe('void/no-server-import-in-page', () => {
       `pages/index.tsx: This page also runs in the browser, where 'void/db' doesn't work. ${loader('index')}`,
       `pages/shop/cart.jsx: This page also runs in the browser, where 'void/db' doesn't work. ${loader('cart')}`,
       `pages/shop/namespace.tsx: This page also runs in the browser, where 'void/sandbox' doesn't work. ${loader('namespace')}`,
+      `pages/shop/path.vue: This page also runs in the browser, where 'void/kv' doesn't work. ${loader('path')}`,
       `pages/shop/sandbox.tsx: This page also runs in the browser, where 'void/sandbox' doesn't work. ${loader('sandbox')}`,
       `pages/shop/strings.tsx: This page also runs in the browser, where 'void/db' doesn't work. ${loader('strings')}`,
+      `pages/shop/text.tsx: This page also runs in the browser, where 'void/db' doesn't work. ${loader('text')}`,
     ]);
   });
 
@@ -860,6 +869,23 @@ describe('void/no-server-import-in-page', () => {
         "import { kv } from 'void/kv';\nimport { runtime } from '../src/env';\nexport const theme = runtime.server && kv.get('theme');\n",
       'pages/location.tsx':
         "import { kv } from 'void/kv';\nexport default () => <p>Don't {typeof location === 'undefined' ? String(kv.get('x')) : ''}</p>;\n",
+      'pages/apostrophe.tsx':
+        "import { kv } from 'void/kv';\nexport default () => <p>Don't {import.meta.env.SSR ? String(kv.get('key')) : ''}</p>;\n",
+      'pages/quoted-key.tsx':
+        "import { kv } from 'void/kv';\nexport const theme = import.meta.env['SSR'] ? kv.get('theme') : null;\n",
+      'pages/template-key.tsx':
+        "import { kv } from 'void/kv';\nexport const theme = import.meta.env[`SSR`] ? kv.get('theme') : null;\n",
+      'pages/component.tsx':
+        "import * as Ui from '../src/ui';\nimport { kv } from 'void/kv';\nexport default () => <Ui.ServerOnly>{() => String(kv.get('theme'))}</Ui.ServerOnly>;\n",
+      'pages/compared-string.tsx':
+        "import { kv } from 'void/kv';\nimport { runtime } from '../src/env';\nexport const theme = runtime() === 'server' ? kv.get('theme') : null;\n",
+      'pages/template-guard.vue':
+        "<script setup>\nimport { kv } from 'void/kv';\nconst load = () => kv.get('theme');\n</script>\n<template><p>Don't {{ $isServer ? load() : '' }}</p></template>\n",
+      'pages/template-guard.svelte':
+        "<script>\nimport { kv } from 'void/kv';\nconst load = () => kv.get('theme');\n</script>\n<p>Don't {import.meta.env['SSR'] ? load() : ''}</p>\n",
+      // The page scanner skips these.
+      'pages/.pieces/info.tsx': useDb,
+      'pages/shop/.draft.tsx': useDb,
       'pages/storage.tsx':
         "import { kv } from 'void/kv';\nexport const theme = typeof localStorage === 'undefined' ? kv.get('theme') : null;\n",
       'pages/global.tsx':
@@ -951,13 +977,20 @@ describe('void/no-internals', () => {
       {
         'src/wrong.ts':
           "import { db } from 'void/_db';\nexport * from 'void/edge';\nexport const load = () => import('void/pages-client');\nexport { db };\n",
+        'src/types.ts':
+          "export type Db = typeof import('void/_db');\nexport type Client = import('void/_db-pg').Client;\n",
+        'src/template.ts': 'export const load = () => import(`void/_env`);\n',
+        'src/built.ts': 'export const load = (name: string) => import(`void/${name}`);\n',
         'src/right.ts':
-          "import { db } from 'void/db';\nimport type { KVNamespace } from 'void/cloudflare';\nexport const state = Symbol.for('void.authState.v1');\nexport { db, type KVNamespace };\n",
+          "import { db } from 'void/db';\nexport type Db = typeof import('void/db');\nimport type { KVNamespace } from 'void/cloudflare';\nexport const state = Symbol.for('void.authState.v1');\nexport { db, type KVNamespace };\n",
         '.void/db.d.ts': "export type { DrizzleD1Database } from 'void/_db';\n",
       },
     );
     const warning = 'is internal to Void, and an upgrade can change it without notice.';
     expect(reports).toEqual([
+      `src/template.ts: 'void/_env' ${warning} Import from void/env instead.`,
+      `src/types.ts: 'void/_db' ${warning} Import from void/db instead.`,
+      `src/types.ts: 'void/_db-pg' ${warning} Import from void/db instead.`,
       `src/wrong.ts: 'void/_db' ${warning} Import from void/db instead.`,
       `src/wrong.ts: 'void/edge' ${warning}`,
       `src/wrong.ts: 'void/pages-client' ${warning} Import from your adapter, such as @void/react instead.`,

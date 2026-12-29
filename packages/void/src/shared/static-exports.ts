@@ -75,24 +75,31 @@ export function staticExports(
   return result;
 }
 
-export function unwrapStaticExpression(node: AstNode | undefined): AstNode | undefined {
-  while (
-    node &&
-    [
-      'ParenthesizedExpression',
-      'TSAsExpression',
-      'TSInstantiationExpression',
-      'TSSatisfiesExpression',
-      'TSTypeAssertion',
-    ].includes(node.type)
-  ) {
-    node = node.expression as AstNode | undefined;
+/** Whether an expression has the same value as the one inside it, such as `(value as string)!`. */
+export function isTransparentExpression({ type }: { type: string }): boolean {
+  return [
+    'ParenthesizedExpression',
+    'TSAsExpression',
+    'TSInstantiationExpression',
+    'TSNonNullExpression',
+    'TSSatisfiesExpression',
+    'TSTypeAssertion',
+  ].includes(type);
+}
+
+export function unwrapStaticExpression<Node extends { type: string; expression?: unknown }>(
+  node: Node | undefined,
+): Node | undefined {
+  while (node && isTransparentExpression(node)) {
+    node = node.expression as Node | undefined;
   }
   return node;
 }
 
-export function staticLiteral(node: AstNode | undefined): AstLiteral['value'] | undefined {
-  node = unwrapStaticExpression(node);
+export function staticLiteral(
+  expression: { type: string } | undefined,
+): AstLiteral['value'] | undefined {
+  const node = unwrapStaticExpression(expression as AstNode | undefined);
   if (isLiteral(node)) {
     return node.value;
   }
