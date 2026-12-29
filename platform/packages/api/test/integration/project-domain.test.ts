@@ -1349,6 +1349,29 @@ it('does nothing more for domains after the cleanup of a project domain got a 42
   expect((await fixture.row()).zone_setup).toMatchObject({ step: 'dns', error: null });
 });
 
+it('continues a setup when the cleanups before it keep failing', async () => {
+  const fixture = await platform({ zeroTrust: false });
+  await unfinishedDomains(fixture, 1);
+  await env.db.insert(projectCleanupJobs).values(
+    Array.from({ length: 5 }, (_, index) => ({
+      project_id: fixture.project.id,
+      kind: 'project-domain' as const,
+      target: `project-domain:gone-${index}`,
+      payload: { assignment: `gone-${index}`, hostname: 'gone-previews.dev', zoneId: 'gone' },
+      next_attempt_at: new Date(0).toISOString(),
+    })),
+  );
+  const answer = fixture.zone.answer.bind(fixture.zone);
+  vi.spyOn(fixture.zone, 'answer').mockImplementation((url, init) =>
+    url.pathname.includes('/zones/gone') ? cfError('Failed', 500) : answer(url, init),
+  );
+
+  await fixture.hourly();
+  const failed = await env.db.select().from(projectCleanupJobs);
+  expect(failed.filter((job) => job.last_error !== null).length).toBeGreaterThanOrEqual(3);
+  expect((await fixture.row()).zone_setup).toMatchObject({ step: 'https' });
+});
+
 it('stops the hourly job at a rate limit, without another request', async () => {
   const fixture = await platform({ zeroTrust: false });
   await unfinishedDomains(fixture, 2);

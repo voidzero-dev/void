@@ -799,6 +799,7 @@ export async function reconcileProjectDomains(
   db: Db,
   requests: DomainRequestLimit,
 ): Promise<void> {
+  requests.startStep();
   let setups = 0;
   const assigned = await db
     .select()
