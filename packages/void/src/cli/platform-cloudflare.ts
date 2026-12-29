@@ -1,9 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
   apiPath,
+  assertWorkerRoutesWritable,
   CloudflareApiError,
   cloudflareBearerAuth,
   createCloudflareApi,
+  listZoneWorkerRoutes,
   hasActiveCertificateForHostname,
 } from '@void/deploy-cloudflare/api';
 import type {
@@ -241,6 +243,8 @@ export async function verifyPlatformRuntimeTokenPermissions(
     /** Projects get Artifacts namespaces, which the API cleans up with this token. */
     artifacts?: boolean;
     customDomains: boolean;
+    /** The API uses this token to create a Workers route in the zone for each custom domain. */
+    customDomainRoutes?: boolean;
     /** Where the token came from, so a failure can name it. */
     credential?: PlatformCredentialLabel;
     /** The shared email zone, only when platform email is on. */
@@ -343,6 +347,11 @@ export async function verifyPlatformRuntimeTokenPermissions(
     if (input.customDomains) {
       await check('Zone → SSL and Certificates → Edit', () =>
         client.request(`${apiPath`/zones/${zoneId}/custom_hostnames`}?per_page=1`),
+      );
+    }
+    if (input.customDomainRoutes) {
+      await check('Zone → Workers Routes → Edit', () =>
+        assertWorkerRoutesWritable((path) => client.request(path, { method: 'DELETE' }), zoneId),
       );
     }
   }
@@ -819,11 +828,12 @@ export class PlatformCloudflareClient {
   }
 
   async listWorkerRoutes(zoneId: string): Promise<ReadonlyArray<CloudflareWorkerRoute>> {
-    const result = await this.#request<ReadonlyArray<Record<string, unknown>>>(
-      'GET',
-      apiPath`/zones/${zoneId}/workers/routes`,
+    const routes = await listZoneWorkerRoutes<Record<string, unknown>>(
+      (path, query) =>
+        this.#platformErrors('GET', path, () => this.#api.requestEnvelope('GET', path, { query })),
+      zoneId,
     );
-    return result.map((entry) => ({
+    return routes.map((entry) => ({
       id: requiredString(entry.id, 'Worker route id'),
       pattern: requiredString(entry.pattern, 'Worker route pattern'),
       script: typeof entry.script === 'string' ? entry.script : null,

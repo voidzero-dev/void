@@ -69,19 +69,54 @@ The management token needs **SSL and Certificates: Read** (or Edit) on that zone
 
 ## Project Custom Domains
 
-Projects can serve their own domains, such as `www.example.com`, through Cloudflare for SaaS custom hostnames. This needs a dedicated application zone. Turn it on when installing, or later with an upgrade:
+Projects can serve their own domains, such as `shop.example.com`, through [Cloudflare for SaaS](https://developers.cloudflare.com/cloudflare-for-platforms/cloudflare-for-saas/). If your platform only has a `workers.dev` address, [add a domain](#adding-a-domain) first.
+
+A platform administrator does these steps once, in this order. `example.app` stands for your application domain. If your application domain is `apps.example.com`, the zone is `example.com`.
+
+1. **Add two permissions to the platform's runtime token**, both on the zone: **SSL and Certificates: Edit** and **Workers Routes: Edit**. Edit the existing token in Cloudflare. You don't need to create a new one. A platform installed with `--dedicated-zone` doesn't need Workers Routes.
+2. **Turn on Cloudflare for SaaS.** In the zone, open **SSL/TLS > Custom Hostnames** and enable it.
+3. **Add a proxied DNS record for `cname.example.app`**, for example an `AAAA` record that points to `100::`. Every custom domain points to this hostname.
+4. **Set the fallback origin.** Back in **Custom Hostnames**, enter `cname.example.app` and wait until it's active.
+5. **Update the CLI** of everyone who manages the platform, and of every CI job that does. On a platform installed without `--dedicated-zone`, [older CLIs can't manage it](./maintenance.md#custom-domains) after the next step.
+6. **Turn on custom domains.** The command first checks the token, and fails without changing anything if a permission is missing. For SSL and Certificates, it can't tell Read from Edit.
+
+   ```sh
+   void platform upgrade <installation-id> --custom-domains
+   ```
+
+To turn on custom domains during installation, pass `--custom-domains` to `void platform install`. Its link for creating the runtime token includes both permissions. Do steps 2 to 4 before anyone adds a domain.
+
+### Add a Domain to a Project {#add-a-project-domain}
+
+A project owner or administrator runs:
 
 ```sh
-void platform install --application-domain example.app --zone example.app --dedicated-zone --custom-domains
-void platform upgrade <installation-id> --custom-domains
+void domain add shop.example.com
 ```
 
-The runtime token needs **SSL and Certificates: Edit** on the application zone. Void includes it in the runtime token's creation link and checks it before deploying; a token created before custom domains were on needs it added. Before adding the first domain, set up Cloudflare for SaaS on that zone once:
+Void prints the DNS records to publish: a `CNAME` to `cname.example.app` and sometimes a `TXT` record. Add them after running the command. If you add them earlier, visitors see a Cloudflare error page until the domain is active. The `CNAME` can be proxied or DNS only, and you can switch between the two.
 
-1. Create a proxied DNS record for `cname.<application domain>`, for example an `AAAA` record pointing to `100::`.
-2. Open **SSL/TLS > Custom Hostnames**, enable Cloudflare for SaaS, and set `cname.<application domain>` as the fallback origin.
+`void domain status shop.example.com` shows what the domain is waiting for. The domain works when Cloudflare has verified it and issued its certificate, and the project has been deployed. If the project is protected, visitors have to sign in on this domain too.
 
-A project owner then runs `void domain add <hostname>`. Publish the traffic CNAME pointing to `cname.<application domain>` and any ownership TXT record the CLI shows. Run `void domain status <hostname>` to see which check is pending. Once the hostname and certificate are active, the platform routes traffic to the deployed project.
+| What you see                                   | What to do                                                                                                                                                                                                                      |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `The hostname is associated with a held zone.` | The Cloudflare account that has `example.com` holds the zone. Ask its owner to [release the hold](https://developers.cloudflare.com/fundamentals/account/account-security/zone-holds/). Void checks again every hour.           |
+| `Certificate error:` with `CAA` in the message | Cloudflare couldn't read the domain's CAA records, or they don't allow its certificate authority. Correct the [CAA records](https://developers.cloudflare.com/ssl/edge-certificates/caa-records/) at the domain's DNS provider. |
+| `awaiting_platform` or `Workers route:`        | The platform couldn't create the domain's Workers route. Send the message to a platform administrator. If you only see `pending`, update the CLI.                                                                               |
+
+### Workers Routes for Custom Domains {#custom-domain-routes}
+
+When Cloudflare has verified a custom domain, Void creates a Workers route for it in your zone, such as `shop.example.com/*`. The route sends the domain's requests to the platform's router. If the domain's DNS record is DNS only, Cloudflare uses this route. If the record is proxied, Cloudflare uses the route for `*.example.app/*` that your platform already has.
+
+Void deletes the route when you delete the domain or its project. If that fails, Void tries again within 75 minutes.
+
+If someone deletes the route of an active domain in Cloudflare, Void creates it again if it can. It looks for missing routes every hour, and when someone runs `void domain status` for the domain. The hourly check makes at most 300 requests to Cloudflare and stops when Cloudflare limits them. The next check continues with the other domains. The domain stays `active` in the meantime, but only works if its DNS record is proxied. If Void can't create the route, for example because the zone has 1,000 routes, `void domain status` shows the reason after `Workers route:`.
+
+- **Reserved hostnames.** A project can't add your zone, any hostname in it, or the hostname of the platform's API, proxy, dashboard, email gateway or mail domain.
+- **Routes you created.** If you already created the route `shop.example.com/*` to the platform's router, Void uses it. Void then deletes it together with the domain. If the route goes to another Worker, Void doesn't change or delete it, and the domain stays pending until you delete the route. Void doesn't change routes for a part of the domain, such as `shop.example.com/api/*`.
+- **Limit.** Cloudflare allows 1,000 routes in a zone. When the zone has 1,000, new domains stay pending and `void domain status` shows the reason.
+- **Rejected routes.** If Cloudflare rejects a route, new domains stay pending and `void domain status` shows Cloudflare's reason. When you have fixed it, Void creates the route automatically.
+- **Dedicated zone.** Void creates no routes on a platform installed with `--dedicated-zone`. Its route `*/*` already sends every request in the zone to the router.
 
 ### Require a TXT Record in Company Zones {#verified-zones}
 

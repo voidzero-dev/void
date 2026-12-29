@@ -299,7 +299,7 @@ Run the printed command, or update the CLI. The command repeats the options that
 
 To go back to an older version, use `void platform rollback`. The check doesn't apply when you pass `--runtime`.
 
-`upgrade`, `repair` and `enable` with `--plan` read the installed version from the platform's database. If they can't reach the database within 10 seconds, they show a warning and use the installation record on your computer, which can be out of date.
+`upgrade`, `repair`, `enable` and `rollback` with `--plan` read the installed version from the platform's database. If they can't reach the database within 10 seconds, they show a warning and use the installation record on your computer, which can be out of date.
 
 CLI versions up to 1.21.1 don't have this check, and install their own version without a warning. Update the CLI on every computer and CI job that manages the platform.
 
@@ -336,6 +336,25 @@ The first release with [random platform tokens](../administration/access.md#toke
 - **Rollback stops at this release.** `void platform rollback` refuses a runtime from before it, which can't read the tokens issued since the upgrade.
 - **Upgrade the platform before recovery or protection changes.** This CLI signs `void platform recover` and Access protection changes with keys that earlier runtimes don't accept. Earlier CLIs keep working against this release.
 - **GitHub username grants become account grants.** The upgrade replaces each signup allowlist entry that names a GitHub username with an [identity entry](../administration/access.md#removing-someone-s-access) for the account that holds the username. A username GitHub can't resolve, for example after a rename or when its rate limit runs out, keeps its grant, and the next upgrade tries again. `void platform status --check` lists any that remain.
+
+#### Platforms with custom domains {#custom-domains}
+
+This section applies to platforms installed without `--dedicated-zone` that have [custom domains](./domains.md#project-custom-domains) turned on.
+
+**Update the CLI first.** Everyone who manages the platform has to update the CLI, and so does every CI job. In a CLI from before this feature, `void platform upgrade`, `repair`, `enable` and `rollback` fail with `Custom domains need a dedicated application zone`. They change nothing.
+
+**You can roll back** to a release that doesn't create Workers routes for custom domains:
+
+- Active domains keep working.
+- A domain that is added after the rollback works only with a proxied DNS record.
+- A domain that is deleted after the rollback leaves its route in the zone. Delete the route `<domain>/*` in Cloudflare. If someone adds the domain again later, Void uses the route.
+- A domain that was deleted shortly before the rollback can leave its route too. The rollback and its `--plan` show a warning when that is possible. Void deletes the route after the next upgrade.
+
+[`void platform uninstall --purge-resources`](./uninstall.md#remove-everything-void-created) deletes all these routes.
+
+After the rollback, `void platform repair` and `enable` can't use the older runtime. With `--runtime <older>`, they fail with `this runtime does not create Workers routes`. Without `--runtime`, they install the runtime of your CLI, which ends the rollback, as `void platform upgrade` does.
+
+Once a runtime that creates these routes is installed again, Void creates the missing ones. It [looks for them every hour](./domains.md#custom-domain-routes).
 
 #### Rolling back a platform with Sandboxes {#sandboxes}
 

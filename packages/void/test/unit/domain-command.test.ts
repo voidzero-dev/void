@@ -4,6 +4,7 @@ import { computeRollup, runDomainCommand } from '../../src/cli/domain.ts';
 
 const mockLogSuccess = vi.fn<(...args: Array<unknown>) => void>();
 const mockLogInfo = vi.fn<(...args: Array<unknown>) => void>();
+const mockLogWarn = vi.fn<(...args: Array<unknown>) => void>();
 const mockNote = vi.fn<(...args: Array<unknown>) => void>();
 const mockGetToken = vi.fn<typeof import('../../src/cli/auth.ts').getToken>();
 const mockReadProjectConfig = vi.fn<(root: string) => { projectId: string; slug: string } | null>();
@@ -36,6 +37,7 @@ vi.mock('@voidzero-dev/vite-plus-prompts', () => ({
   log: {
     success: (...args: Parameters<typeof mockLogSuccess>) => mockLogSuccess(...args),
     info: (...args: Parameters<typeof mockLogInfo>) => mockLogInfo(...args),
+    warn: (...args: Parameters<typeof mockLogWarn>) => mockLogWarn(...args),
   },
   note: (...args: Parameters<typeof mockNote>) => mockNote(...args),
 }));
@@ -76,6 +78,7 @@ const root = '/project';
 beforeEach(() => {
   mockLogSuccess.mockReset();
   mockLogInfo.mockReset();
+  mockLogWarn.mockReset();
   mockNote.mockReset();
 
   mockGetToken.mockReset();
@@ -224,6 +227,39 @@ describe('domainStatus rollup', () => {
     // Only the first error surfaces in the rollup line.
     expect(statusNote).not.toContain('second error');
   });
+
+  it('shows a certificate error of a live domain without calling the verification failed', async () => {
+    setupDomain();
+    mockGetDomainStatus.mockResolvedValue({
+      id: 'dom_1',
+      project_id: 'proj_default',
+      hostname: 'foo.example.com',
+      cf_hostname_id: 'cf_1',
+      status: 'active',
+      created_at: 'now',
+      ssl_status: 'pending_validation',
+      cf_status: 'active',
+      certificate_errors: ['SERVFAIL looking up CAA for foo.example.com'],
+    });
+
+    await runDomainCommand(root, { subcommand: 'status', hostname: 'foo.example.com' });
+
+    const statusNote = mockNote.mock.calls[0][0] as string;
+    expect(statusNote).toContain('Status:   issuing_cert — ');
+    expect(statusNote).toContain('Certificate error: SERVFAIL looking up CAA for foo.example.com');
+    expect(statusNote).not.toContain('Verification failed');
+  });
+
+  it('prints what the platform could not delete with the domain', async () => {
+    setupDomain();
+    const warning =
+      'The domain was deleted, but not its Workers route. The platform tries again within 75 minutes.';
+    mockRemoveDomain.mockResolvedValue({ ok: true, warnings: [warning] });
+
+    await runDomainCommand(root, { subcommand: 'delete', hostname: 'foo.example.com' });
+
+    expect(mockLogWarn).toHaveBeenCalledWith(warning);
+  });
 });
 
 describe('computeRollup', () => {
@@ -258,6 +294,12 @@ describe('computeRollup', () => {
       'Your project has no live deployment yet. Run `void deploy` to bring the domain online.',
     ],
     [
+      'awaiting_platform once Cloudflare is done and the route is missing',
+      { cf_status: 'active', ssl_status: 'active', route_problem: 'example.com is full.' },
+      'awaiting_platform',
+      'example.com is full.',
+    ],
+    [
       'awaiting_dns on pending + ownership',
       {
         cf_status: 'pending',
@@ -288,6 +330,17 @@ describe('computeRollup', () => {
     [
       'active when DB active and CF/ssl both active',
       { status: 'active', cf_status: 'active', ssl_status: 'active' },
+      'active',
+      'Live.',
+    ],
+    [
+      'active when an active domain has lost its route',
+      {
+        status: 'active',
+        cf_status: 'active',
+        ssl_status: 'active',
+        route_problem: 'example.com is full.',
+      },
       'active',
       'Live.',
     ],
@@ -367,6 +420,36 @@ describe('domainStatus --verbose', () => {
     expect(statusNote).not.toContain('SSL Status:');
     expect(statusNote).not.toContain('Details:');
     expect(statusNote).not.toContain('  Status:      pending');
+  });
+});
+
+describe('domainStatus of a domain without a Workers route', () => {
+  it.each([
+    [
+      'active',
+      ['Status:   active — Live.', 'Workers route: example.com has 1,000 Workers routes.'],
+    ],
+    ['pending', ['Status:   awaiting_platform — example.com has 1,000 Workers routes.']],
+  ])('shows the reason once when it is %s', async (status, lines) => {
+    mockListDomains.mockResolvedValue([{ id: 'dom_1', hostname: 'foo.example.com', status }]);
+    mockGetDomainStatus.mockResolvedValue({
+      id: 'dom_1',
+      project_id: 'proj_default',
+      hostname: 'foo.example.com',
+      cf_hostname_id: 'cf_1',
+      status,
+      created_at: 'now',
+      ssl_status: 'active',
+      cf_status: 'active',
+      route_problem: 'example.com has 1,000 Workers routes.',
+    });
+
+    await runDomainCommand(root, { subcommand: 'status', hostname: 'foo.example.com' });
+
+    expect(String(mockNote.mock.calls[0][0]).split('\n')).toEqual([
+      'Hostname: foo.example.com',
+      ...lines,
+    ]);
   });
 });
 
