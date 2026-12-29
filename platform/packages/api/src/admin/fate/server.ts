@@ -47,6 +47,7 @@ export type {
   AdminEmailSettings,
   AdminEmailProject,
   AdminSecurity,
+  AdminBindings,
   AdminZeroTrust,
 } from './page-server.ts';
 export type { AdminBuildLogs, AdminBuildStatus, AdminDeploymentLogs } from './telemetry.ts';
@@ -214,6 +215,15 @@ export const fateServer = createFateServer({
   maxOperations: 32,
   maxPageSize: 32,
   complexity: { depth: 8, breadth: 256, complexity: 1000 },
+  // A failed field can still return HTTP 200. Keep admin data and raw errors out of logs.
+  onError(error, { kind, name, field }) {
+    console.error('[admin] Fate request failed', {
+      kind,
+      name,
+      field,
+      error: error instanceof Error ? error.name : 'Unknown',
+    });
+  },
   context: ({ adapterContext }: { adapterContext?: AdminContext }) => {
     if (!adapterContext) {
       throw new Error('Admin Fate requires an authenticated request context.');

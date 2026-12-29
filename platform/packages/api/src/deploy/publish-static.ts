@@ -1,5 +1,13 @@
-import { eq, sql as drizzleSql } from 'drizzle-orm';
+import { errorMessage } from '@void/deploy-core';
+import { sql as drizzleSql } from 'drizzle-orm';
 import type { Context } from 'hono';
+import {
+  buildDeploymentAssetIndex,
+  deleteDeploymentAssetIndex,
+  publishDeploymentAssetIndex,
+} from '../asset-segments/deployment-index.ts';
+import { collectProjectAssetSegments } from '../asset-segments/lifecycle.ts';
+import type { AssetLocation } from '../asset-segments/reader.ts';
 import type { AssetManifestEntry } from '../assets.ts';
 import { deleteDispatchScript } from '../cf-api.ts';
 import { platformCloudflareApi } from '../cloudflare-client.ts';
@@ -21,7 +29,6 @@ import { reconcileManagedResources } from '../provisioning/reconcile.ts';
 import { queueRouteKey } from '../routing-records.ts';
 import { domainRouteKey, projectRouteKey } from '../routing.ts';
 import { buildStaticRoutingJson } from '../routing.ts';
-import { deployments } from '../schema.ts';
 import { finishSecurityScanEnqueue } from '../security/enqueue.ts';
 import { recheckPublicRequestBestEffort } from '../security/public-gate-flow.ts';
 import { REASON_REQUESTS_EXCEEDED } from '../suspension.ts';
@@ -35,12 +42,15 @@ import type {
 } from '../types.ts';
 import { collectWorkerModules } from '../worker-modules.ts';
 import { pinnedWorkflowDeployments } from '../workflow-retention.ts';
-import { resolveProjectZeroTrustRouting } from '../zero-trust/routing.ts';
+import {
+  checkpointProjectSubdomains,
+  repairProjectSubdomains,
+  switchProjectProtection,
+} from '../zero-trust/project.ts';
 import { assertDeploymentCanProceed } from './guards.ts';
 import type { PreviousDeployManifest } from './persisted-manifest.ts';
 import { commitCutoverLive, cutoverIntentKey, cutoverReadyKey } from './recovery.ts';
 import type { CutoverMarker, requireActiveDeployAccess } from './recovery.ts';
-import { attachServingStoreMetadata } from './serving-assets.ts';
 import { projectPublicUrls } from './shared.ts';
 
 export async function publishStaticDeployment(input: {
@@ -64,7 +74,7 @@ export async function publishStaticDeployment(input: {
       currentOwner: Awaited<ReturnType<typeof requireActiveDeployAccess>>['owner'],
     ) => Promise<T>,
   ) => Promise<T>;
-  readonly previousManifest: Pick<PreviousDeployManifest, 'queues'> | null;
+  readonly previousManifest: PreviousDeployManifest | null;
   readonly snapshotTrackedQueueConsumer: (queueId: string, scriptName: string) => Promise<void>;
   readonly deleteTrackedRouting: (key: string) => Promise<void>;
   readonly snapshotCronState: () => Promise<void>;
@@ -77,15 +87,12 @@ export async function publishStaticDeployment(input: {
   readonly actor: ApiEnv['Variables']['user'];
   cutoverCommitted: boolean;
   readonly dispatchNamespace: string;
-  readonly deleteAssetHashesWithProjectFence: (
-    knownRetainedHashes: ReadonlySet<string>,
-    hashes: ReadonlyArray<string>,
-  ) => Promise<number>;
+  /** Where admission found each declared asset. */
+  readonly assetLocations: ReadonlyMap<string, AssetLocation>;
+  /** The deployment whose asset index compensation deletes on a failure before routing. */
+  wfpMirroredManifestDeploymentId: string | null;
   readonly evictStoredWorkerBundle: (deploymentId: string) => Promise<void>;
   orphanSweepAfterResponse: (() => Promise<void>) | null;
-  readonly sweepAssetOrphansWithProjectFence: (
-    knownRetainedHashes: ReadonlySet<string>,
-  ) => Promise<number>;
   readonly projectDomains: Awaited<ReturnType<typeof getDomainsByProjectId>>;
   readonly finishOrphanSweep: () => Promise<void>;
 }): Promise<void> {
@@ -109,9 +116,8 @@ export async function publishStaticDeployment(input: {
     putTrackedRouting,
     actor,
     dispatchNamespace,
-    deleteAssetHashesWithProjectFence,
+    assetLocations,
     evictStoredWorkerBundle,
-    sweepAssetOrphansWithProjectFence,
     projectDomains,
     finishOrphanSweep,
   } = input;
@@ -132,21 +138,15 @@ export async function publishStaticDeployment(input: {
   await assertDeploymentCanProceed(context.get('db'), deployment.id, projectId);
   emit({ event: 'asset_upload_done' });
 
-  const servingManifest = Object.fromEntries(
-    Object.entries(assetManifest).map(([path, entry]) => [path, `!${entry.hash}`]),
+  // Recorded first, so compensation also cleans up a publish that fails partway.
+  input.wfpMirroredManifestDeploymentId = deployment.id;
+  await publishDeploymentAssetIndex(
+    context.env,
+    context.get('db'),
+    projectId,
+    deployment.id,
+    buildDeploymentAssetIndex(assetManifest, assetLocations),
   );
-
-  await context.env.ROUTING.put(`manifest:${deployment.id}`, JSON.stringify(servingManifest));
-
-  await context
-    .get('db')
-    .update(deployments)
-    .set({
-      asset_hashes: JSON.stringify(
-        attachServingStoreMetadata(assetManifest, servingManifest, true),
-      ),
-    })
-    .where(eq(deployments.id, deployment.id));
 
   const type =
     manifest.type ??
@@ -167,6 +167,7 @@ export async function publishStaticDeployment(input: {
     input.cutoverProtected = true;
     input.currentStatus = 'cutover';
   }
+  await checkpointProjectSubdomains(context.env, context.get('db'), projectId, manifest);
   const dispatchWorkerName = context.env.DISPATCH_WORKER_NAME ?? 'void-dispatch';
   const projectResources = await getProjectResources(context.get('db'), projectId);
   await withProjectCutoverFence(deployment.id, async () => {
@@ -194,7 +195,12 @@ export async function publishStaticDeployment(input: {
     const existingEntry = existingRouting
       ? (JSON.parse(existingRouting) as { suspended?: string })
       : null;
-    const zeroTrust = await resolveProjectZeroTrustRouting(txDb, projectId);
+    const { zeroTrust, afterRouting } = await switchProjectProtection(
+      context.env,
+      txDb,
+      projectId,
+      manifest,
+    );
     const routingJson = buildStaticRoutingJson({
       privatePreview: Boolean(project.preview_client_id),
       projectId,
@@ -230,6 +236,7 @@ export async function publishStaticDeployment(input: {
         await putTrackedRouting(domainKey, routingJson);
       }
     }
+    await afterRouting();
 
     input.currentStep = 'cron_setup';
     markPhase('cron_sync');
@@ -252,6 +259,7 @@ export async function publishStaticDeployment(input: {
     cutoverOwnerId,
     deployBuild,
     projectType: type,
+    manifest,
     env: context.env,
   });
   input.cutoverCommitted = true;
@@ -272,76 +280,21 @@ export async function publishStaticDeployment(input: {
   markPhase('retention_cleanup');
   if (STATIC_RETENTION_LIMIT > 0) {
     const toEvict = retained.slice(STATIC_RETENTION_LIMIT - 1);
-    // Build the post-eviction retained-hashes union once. Always
-    // built (independent of `toEvict.length`) because the R2
-    // keyspace sweep below uses it to opportunistically GC
-    // direct-to-R2 orphans (bytes uploaded via presigned PUTs that
-    // never finalized into a live deploy).
-    const retainedHashes = new Set<string>();
-    for (const [, entry] of Object.entries(assetManifest)) {
-      retainedHashes.add(entry.hash);
-    }
-    const keptDeployments = retained.slice(0, STATIC_RETENTION_LIMIT - 1);
-    for (const kept of keptDeployments) {
-      if (kept.asset_hashes) {
-        try {
-          const keptManifest = JSON.parse(kept.asset_hashes) as Record<string, { hash: string }>;
-          for (const entry of Object.values(keptManifest)) {
-            retainedHashes.add(entry.hash);
-          }
-        } catch (e) {
-          input.logger.warn('retention_cleanup', 'retained_asset_hashes_parse_failed', {
-            retainedDeploymentId: kept.id,
-            err: e instanceof Error ? e.message : String(e),
-          });
-        }
-      }
-    }
-
-    const { evictable, protectedDeployments } = await context.get('db').transaction(async (tx) => {
+    const evictable = await context.get('db').transaction(async (tx) => {
       await tx.execute(drizzleSql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
       const lockedProject = await getProject(tx, projectId);
-      const evictable: typeof toEvict = [];
-      const protectedDeployments: typeof toEvict = [];
+      const evicted: typeof toEvict = [];
       const pinned = await pinnedWorkflowDeployments(tx, projectId, toEvict);
       for (const old of toEvict) {
+        // A rollback can make a row selected for eviction active before this lock.
         if (lockedProject?.active_deployment_id === old.id || pinned.has(old.id)) {
-          protectedDeployments.push(old);
           continue;
         }
         await markDeploymentRetained(tx, old.id, false);
-        evictable.push(old);
+        evicted.push(old);
       }
-      return { evictable, protectedDeployments };
+      return evicted;
     });
-
-    // A rollback can make a row selected for eviction active before
-    // this lock is acquired. Preserve its hashes before deleting any
-    // other deployment's assets or running the orphan sweep. Missing
-    // legacy metadata fails closed by disabling asset GC for this
-    // pass; retaining extra bytes is safer than deleting live bytes.
-    let assetCleanupSafe = true;
-    for (const activeToKeep of protectedDeployments) {
-      if (!activeToKeep.asset_hashes) {
-        assetCleanupSafe = false;
-      } else {
-        try {
-          const activeManifest = JSON.parse(activeToKeep.asset_hashes) as Record<
-            string,
-            { hash: string }
-          >;
-          for (const entry of Object.values(activeManifest)) {
-            retainedHashes.add(entry.hash);
-          }
-        } catch (e) {
-          assetCleanupSafe = false;
-          input.logger.warn('retention_cleanup', 'active_asset_hashes_parse_failed', {
-            retainedDeploymentId: activeToKeep.id,
-            err: e instanceof Error ? e.message : String(e),
-          });
-        }
-      }
-    }
 
     // The cutover is committed and these rows are already unretained, so a
     // failed step is logged and must not fail the deploy or skip other rows.
@@ -359,25 +312,8 @@ export async function publishStaticDeployment(input: {
           dispatchNamespace,
           `user-${project.slug}-${old.id}`,
         ).catch(warnStep('evicted_dispatch_script_delete_failed', old.id));
-        if (assetCleanupSafe && old.asset_hashes) {
-          let evictedHashes: Array<string> | undefined;
-          try {
-            const evictedManifest = JSON.parse(old.asset_hashes) as Record<
-              string,
-              { hash: string }
-            >;
-            evictedHashes = Object.values(evictedManifest).map((e) => e.hash);
-          } catch (e) {
-            warnStep('evicted_asset_hashes_parse_failed', old.id)(e);
-          }
-          if (evictedHashes) {
-            await deleteAssetHashesWithProjectFence(retainedHashes, evictedHashes).catch(
-              warnStep('evicted_unreferenced_assets_delete_failed', old.id),
-            );
-          }
-        }
-        await context.env.ROUTING.delete(`manifest:${old.id}`).catch(
-          warnStep('evicted_routing_manifest_delete_failed', old.id),
+        await deleteDeploymentAssetIndex(context.env, context.get('db'), projectId, old.id).catch(
+          warnStep('evicted_asset_index_delete_failed', old.id),
         );
         // Every Worker deployment may hold a module index (design doc 0097), so
         // remove the bundle prefix even when no release snapshot was stored.
@@ -392,42 +328,28 @@ export async function publishStaticDeployment(input: {
         warnStep('eviction_partial_failure', old.id)(e);
       }
     }
-
-    // Presigned uploads without a finalized manifest become orphans.
-    // Sweep after the terminal event so R2 history does not delay a
-    // successful deploy. The project fence still protects live hashes.
-    // Shared Worker modules that no deployment references any more go too.
-    input.orphanSweepAfterResponse = async () => {
-      // Modules first: the cleanup below grows with the project's history, and a
-      // run that ends during it would otherwise never collect them.
-      try {
-        const collected = await collectWorkerModules(
-          context.get('db'),
-          context.env.STATIC_ASSETS_R2,
-          projectId,
-        );
-        if (collected > 0) {
-          input.logger.info('retention_cleanup', 'worker_modules_collected', { count: collected });
-        }
-      } catch (e) {
-        input.logger.warn('retention_cleanup', 'worker_module_collection_failed', {
-          err: e instanceof Error ? e.message : String(e),
-        });
-      }
-      if (assetCleanupSafe) {
-        try {
-          const orphans = await sweepAssetOrphansWithProjectFence(retainedHashes);
-          if (orphans > 0) {
-            input.logger.info('retention_cleanup', 'r2_orphans_swept', { count: orphans });
-          }
-        } catch (e) {
-          input.logger.warn('retention_cleanup', 'r2_orphan_sweep_failed', {
-            err: e instanceof Error ? e.message : String(e),
-          });
-        }
-      }
-    };
   }
+
+  // After the terminal event, so neither delays a successful deploy: shared
+  // Worker modules and asset segments that no protected deployment reads,
+  // including uploads that never became a deployment.
+  input.orphanSweepAfterResponse = async () => {
+    try {
+      const collected = await collectWorkerModules(
+        context.get('db'),
+        context.env.STATIC_ASSETS_R2,
+        projectId,
+      );
+      if (collected > 0) {
+        input.logger.info('retention_cleanup', 'worker_modules_collected', { count: collected });
+      }
+    } catch (e) {
+      input.logger.warn('retention_cleanup', 'worker_module_collection_failed', {
+        err: errorMessage(e),
+      });
+    }
+    await collectProjectAssetSegments(context.env, context.get('db'), projectId, input.logger);
+  };
 
   const urls = projectPublicUrls(context.env, project, projectDomains);
   emit({
@@ -439,6 +361,7 @@ export async function publishStaticDeployment(input: {
     workers: 0,
   });
   await finishSecurityScanEnqueue(context.env, context.get('db'), securityScan);
+  await repairProjectSubdomains(context.env, context.get('db'), projectId);
   await recheckPublicRequestBestEffort(context.env, context.get('db'), project.id, 'a deploy');
   await finishOrphanSweep();
 }

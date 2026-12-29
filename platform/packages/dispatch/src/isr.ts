@@ -19,6 +19,7 @@ export {
   hasCurrentPagesJsonCachePolicy,
   hasCurrentSharedCachePolicy,
   hasSharedCacheOptOut,
+  isPageRedirect,
   isSharedCacheableResponse,
   isrCacheResponse,
   isStale,

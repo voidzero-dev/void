@@ -6,6 +6,7 @@ import { drizzle as drizzlePg } from 'drizzle-orm/node-postgres';
 import { drizzle } from 'drizzle-orm/pglite';
 import pg from 'pg';
 import { vi } from 'vite-plus/test';
+import { legacyAssetKey, registerPendingSegments } from '../../src/asset-segments/store.ts';
 // oxlint-disable-next-line import/no-namespace -- Tests replace the asset upload retry delay.
 import * as assets from '../../src/assets.ts';
 import { issueProjectCredential } from '../../src/auth/project-credentials.ts';
@@ -132,6 +133,8 @@ export type TestEnv = {
   PLATFORM_CAPABILITIES?: string;
   PLATFORM_DISPLAY_NAME?: string;
   PLATFORM_BOOTSTRAP_GITHUB_ID?: string;
+  PLATFORM_PROJECT_BINDINGS?: string;
+  PLATFORM_BINDING_SERVICE?: string;
   PLATFORM_INSTALLATION_ID?: string;
   PLATFORM_VERSION?: string;
   USAGE_COUNTER: DurableObjectNamespace;
@@ -512,7 +515,10 @@ class MemoryR2Bucket {
     return { key, size: body.byteLength, etag: entry.etag, uploaded: entry.uploaded };
   }
 
-  async get(key: string): Promise<{
+  async get(
+    key: string,
+    options?: { range?: { offset: number; length: number } },
+  ): Promise<{
     key: string;
     customMetadata?: Record<string, string>;
     size: number;
@@ -527,9 +533,14 @@ class MemoryR2Bucket {
     if (!entry) {
       return null;
     }
+    // As R2 does for a ranged read: the body is the range, `size` the whole object.
+    const range = options?.range;
+    const content = range
+      ? entry.body.slice(range.offset, range.offset + range.length)
+      : entry.body.slice(0);
     const body = new ReadableStream<Uint8Array>({
       start(controller) {
-        controller.enqueue(new Uint8Array(entry.body.slice(0)));
+        controller.enqueue(new Uint8Array(content));
         controller.close();
       },
     });
@@ -540,9 +551,9 @@ class MemoryR2Bucket {
       etag: entry.etag,
       uploaded: entry.uploaded,
       body,
-      arrayBuffer: async () => entry.body.slice(0),
-      text: async () => new TextDecoder().decode(entry.body),
-      json: <T>() => new Response(entry.body).json<T>(),
+      arrayBuffer: async () => content.slice(0),
+      text: async () => new TextDecoder().decode(content),
+      json: <T>() => new Response(content).json<T>(),
     };
   }
 
@@ -1221,13 +1232,84 @@ export async function createTestDeployment(
     // (post-parse). Test fixtures seeding rows directly need a non-null
     // manifest so they're counted by `countUserDeploymentsToday` (which
     // filters `manifest IS NOT NULL` to exclude precheck placeholders).
-    manifest: '{}',
+    manifest: JSON.stringify({ version: 3, bindings: {} }),
     deployed_at: status === 'live' ? sql`now()` : null,
   });
   if (status === 'live') {
     await db.update(projects).set({ active_deployment_id: id }).where(eq(projects.id, projectId));
   }
   return { id };
+}
+
+/**
+ * What a CLI upload leaves behind: `POST /deploy/upload-urls` registers the
+ * asset as a pending one-asset segment, then the CLI PUTs its bytes to
+ * `assets/{projectId}/{hash}`, or under the approval's prefix for a publish
+ * approval. Admission only accepts assets the database knows about, so an
+ * object put straight into R2 is reported missing.
+ */
+export async function stageUploadedAsset(
+  env: Pick<TestEnv, 'db' | 'STATIC_ASSETS_R2'>,
+  projectId: string,
+  hash: string,
+  bytes: string | Uint8Array | ArrayBuffer,
+  approvalId?: string,
+): Promise<void> {
+  const body = typeof bytes === 'string' ? new TextEncoder().encode(bytes) : bytes;
+  const size = body.byteLength;
+  const key = legacyAssetKey(projectId, hash, approvalId);
+  await registerPendingSegments(env.db, projectId, [{ key, size, assets: [{ hash, size }] }]);
+  await env.STATIC_ASSETS_R2.put(key, body);
+}
+
+/** The object key a presigned R2 URL writes: its path after the bucket. */
+export function presignedKey(url: string): string {
+  return decodeURI(new URL(url).pathname).split('/').slice(2).join('/');
+}
+
+/**
+ * PUT bytes to a presigned upload URL the way R2 answers it: the key comes from
+ * the URL, every header the client must send is signed, a body that does not
+ * match its `Content-MD5`, `x-amz-checksum-sha256` or `Content-Length` is
+ * refused with 400 (BadDigest), and `If-None-Match: *` refuses an existing
+ * key with 412. Returns the status and the key.
+ */
+export async function putPresigned(
+  bucket: R2Bucket,
+  upload: Readonly<{ url: string; headers: Readonly<Record<string, string>> }>,
+  body: Uint8Array,
+): Promise<Readonly<{ status: number; key: string }>> {
+  const url = new URL(upload.url);
+  const key = presignedKey(upload.url);
+  const signed = new Set(url.searchParams.get('X-Amz-SignedHeaders')?.split(';'));
+  const headers = new Map<string, string>();
+  for (const [name, value] of Object.entries(upload.headers)) {
+    if (!signed.has(name.toLowerCase())) {
+      throw new Error(`${name} is not signed into ${upload.url}`);
+    }
+    headers.set(name.toLowerCase(), value);
+  }
+  const digest = (algorithm: string) => createHash(algorithm).update(body).digest('base64');
+  const md5 = headers.get('content-md5');
+  const sha256 = headers.get('x-amz-checksum-sha256');
+  const length = headers.get('content-length');
+  // Like R2, refuse a PUT that declares two checksums ("You can only specify
+  // one non-default checksum at a time").
+  if (md5 !== undefined && sha256 !== undefined) {
+    return { status: 400, key };
+  }
+  if (
+    (md5 !== undefined && md5 !== digest('md5')) ||
+    (sha256 !== undefined && sha256 !== digest('sha256')) ||
+    (length !== undefined && Number(length) !== body.byteLength)
+  ) {
+    return { status: 400, key };
+  }
+  if (headers.get('if-none-match') === '*' && (await bucket.head(key))) {
+    return { status: 412, key };
+  }
+  await bucket.put(key, body);
+  return { status: 200, key };
 }
 
 export async function createTestProjectSecret(
@@ -1379,10 +1461,9 @@ async function readJsonFormPart(
   return parseJsonObject(part instanceof Blob ? await part.text() : part);
 }
 
-function mintNamespaceId(scriptName: string, className: string): string {
-  // Deterministic and unique per (scriptName, className). Test code only
-  // cares about stability across calls, not the exact format.
-  return `ns_${scriptName}_${className}`;
+/** Deterministic per script and class; like Cloudflare, a script deleted and created again gets new ids. */
+function mintNamespaceId(scriptName: string, className: string, creation: number): string {
+  return `ns_${scriptName}_${className}${creation > 1 ? `_${creation}` : ''}`;
 }
 
 function isMockWorkerBinding(value: unknown): value is SandboxMockHostScript['bindings'][number] {
@@ -1674,6 +1755,7 @@ export type MockCfApiHandle = ReturnType<typeof vi.fn> & {
 };
 
 export function mockCfApi(overrides: Partial<CfApiMocks> = {}): MockCfApiHandle {
+  const namespaceCreations = new Map<string, number>();
   const state = createSandboxMockState();
 
   // ------------------------------------------------------------------------
@@ -1731,7 +1813,10 @@ export function mockCfApi(overrides: Partial<CfApiMocks> = {}): MockCfApiHandle 
     const classes: Map<string, string> = new Map(existing?.classes);
     for (const className of declaredClasses) {
       if (!classes.has(className)) {
-        classes.set(className, mintNamespaceId(scriptName, className));
+        const key = `${scriptName} ${className}`;
+        const creation = (namespaceCreations.get(key) ?? 0) + 1;
+        namespaceCreations.set(key, creation);
+        classes.set(className, mintNamespaceId(scriptName, className, creation));
       }
     }
 
@@ -1762,7 +1847,7 @@ export function mockCfApi(overrides: Partial<CfApiMocks> = {}): MockCfApiHandle 
       metadata,
     });
 
-    return new Response('ok', { status: 200 });
+    return cfSuccess({});
   };
 
   // Default `listWorkerBindings` reads from state when the script has been
@@ -1772,6 +1857,9 @@ export function mockCfApi(overrides: Partial<CfApiMocks> = {}): MockCfApiHandle 
     const script = scriptName ? state.hostScripts.get(scriptName) : undefined;
     if (script) {
       return cfSuccess(script.bindings);
+    }
+    if (scriptName?.startsWith('void-do-')) {
+      return cfError('workers.api.error.script_not_found', 404, 10_007);
     }
     return cfSuccess([
       { type: 'plain_text', name: '__VOID_PROXY_TOKEN', text: 'mock-proxy-token' },

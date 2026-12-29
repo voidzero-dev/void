@@ -430,6 +430,7 @@ export const projects = pgTable(
     // The deployment whose Sandbox controller Worker serves every deployment of
     // this project. Set once, by the first Sandbox deploy, until project deletion.
     sandbox_controller_deployment_id: text('sandbox_controller_deployment_id'),
+    // Unused. Earlier platform releases read it, and rollback can return to one.
     websocket_version: integer('websocket_version').notNull().default(0),
     // Highest proxy token generation issued for this project. 0 = legacy token.
     proxy_token_gen: integer('proxy_token_gen').notNull().default(0),
@@ -440,6 +441,10 @@ export const projects = pgTable(
     // Visit analytics switch. Dispatch reads the ROUTING KV marker
     // `project-analytics-off:<id>`, which mirrors this column when it is false.
     analytics_enabled: boolean('analytics_enabled').notNull().default(true),
+    // When the assets its protected deployments list in `asset_hashes` were
+    // registered as segments (design doc 0107). Asset GC skips the project
+    // until then, since it would not know those objects are in use.
+    asset_locations_backfilled_at: timestamp('asset_locations_backfilled_at', { mode: 'string' }),
     created_at: timestamp('created_at', { mode: 'string' }).notNull().defaultNow(),
   },
   (table) => [
@@ -522,14 +527,16 @@ export const projectDeployCredentials = pgTable(
   ],
 );
 
-export type ProjectCredentialKind = 'ci' | 'build' | 'prerender' | 'approval';
+export type ProjectCredentialKind = 'ci' | 'secrets' | 'build' | 'prerender' | 'approval';
 /** What a credential may reach. Route allowlists in `middleware/auth.ts` are keyed by scope. */
-export type ProjectCredentialScope = 'deploy' | 'bindings' | 'publish';
+export type ProjectCredentialScope = 'deploy' | 'secrets' | 'bindings' | 'publish';
 
 // Every machine credential for one project. The bearer is `void_p_` and 32 random bytes; only the
 // SHA-256 hash is stored. Each kind has one binding, and the credential ends with it:
-// ci credentials stand alone, build credentials end with their build, prerender credentials with
-// the session or credential that minted them, and approval credentials with their publish approval.
+// ci and secrets credentials stand alone, build credentials end with their build, prerender
+// credentials with the session or credential that minted them, and approval credentials with their
+// publish approval. A token that sets secrets has its own kind, because platforms before it renew
+// every ci credential as a deploy token.
 // A null hash is a CI credential issued before opaque tokens, whose signed bearer is accepted until it
 // expires (at most 90 days).
 export const projectCredentials = pgTable(
@@ -568,20 +575,21 @@ export const projectCredentials = pgTable(
     uniqueIndex('project_credentials_token').on(table.token_hash),
     check(
       'project_credentials_kind',
-      sql`${table.kind} IN ('ci', 'build', 'prerender', 'approval')`,
+      sql`${table.kind} IN ('ci', 'secrets', 'build', 'prerender', 'approval')`,
     ),
     check(
       'project_credentials_scopes',
-      sql`cardinality(${table.scopes}) > 0 AND ${table.scopes} <@ ARRAY['deploy', 'bindings', 'publish']::text[]`,
+      sql`cardinality(${table.scopes}) > 0 AND ${table.scopes} <@ ARRAY['deploy', 'secrets', 'bindings', 'publish']::text[]`,
     ),
     check(
       'project_credentials_name',
-      sql`(${table.kind} = 'ci') = (${table.name} IS NOT NULL) AND (${table.name} IS NULL OR length(${table.name}) BETWEEN 1 AND 80)`,
+      sql`(${table.kind} IN ('ci', 'secrets')) = (${table.name} IS NOT NULL) AND (${table.name} IS NULL OR length(${table.name}) BETWEEN 1 AND 80)`,
     ),
     check(
       'project_credentials_binding',
       sql`CASE ${table.kind}
         WHEN 'ci' THEN num_nonnulls(${table.parent_credential_id}, ${table.build_id}, ${table.session_id}, ${table.approval_id}) = 0
+        WHEN 'secrets' THEN num_nonnulls(${table.parent_credential_id}, ${table.build_id}, ${table.session_id}, ${table.approval_id}) = 0
         WHEN 'build' THEN ${table.build_id} IS NOT NULL AND num_nonnulls(${table.parent_credential_id}, ${table.session_id}, ${table.approval_id}) = 0
         WHEN 'prerender' THEN num_nonnulls(${table.parent_credential_id}, ${table.session_id}) = 1 AND num_nonnulls(${table.build_id}, ${table.approval_id}) = 0
         ELSE ${table.approval_id} IS NOT NULL AND num_nonnulls(${table.parent_credential_id}, ${table.build_id}, ${table.session_id}) = 0
@@ -838,12 +846,21 @@ export const deployments = pgTable(
     cli_version: text('cli_version'),
     // 3: managed Sandbox controller with live admission. 4: the controller also reports
     // whether each Sandbox starts with internet access, so the outbound policy can refuse it.
+    // Negative for deployments with several Sandbox images, because releases up to 1.21 support one
+    // and reject values below 3. Read it with `admissionProtocol()`.
     admission_protocol: integer('admission_protocol')
       .notNull()
       .default(0)
       .$default(() => 4),
     error_message: text('error_message'),
+    // Path → asset entry JSON of deployments from before asset segments.
+    // Read-only: new deployments write `asset_index` instead (design doc 0107).
     asset_hashes: text('asset_hashes'),
+    // SHA-256 of the deployment's immutable asset index object, and its
+    // totals, so history never loads the index itself.
+    asset_index: text('asset_index'),
+    asset_count: integer('asset_count'),
+    asset_bytes: bigint('asset_bytes', { mode: 'number' }),
     created_at: timestamp('created_at', { mode: 'string' }).notNull().defaultNow(),
     updated_at: timestamp('updated_at', { mode: 'string' }).notNull().defaultNow(),
     deployed_at: timestamp('deployed_at', { mode: 'string' }),
@@ -863,6 +880,64 @@ export const deployments = pgTable(
     index('idx_deployments_project_id').on(table.project_id, table.created_at),
     index('idx_deployments_project_status').on(table.project_id, table.status),
     index('idx_deployments_created_id').on(table.created_at, table.id),
+  ],
+);
+
+/**
+ * One R2 object of asset bytes (design doc 0107): a segment the CLI uploaded
+ * under `asset-segments/{projectId}/{sha256}.{layout}`, or a per-asset object from an
+ * older CLI under `assets/{projectId}/{hash}`. Presigning creates the row as
+ * `pending` until `expires_at`; admission marks it `stored` once R2 has it.
+ */
+export const assetSegments = pgTable(
+  'asset_segments',
+  {
+    id: text('id').primaryKey(),
+    project_id: text('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    key: text('key').notNull(),
+    size: bigint('size', { mode: 'number' }).notNull(),
+    state: text('state').notNull().$type<'pending' | 'stored'>(),
+    expires_at: timestamp('expires_at', { mode: 'string' }),
+    stored_at: timestamp('stored_at', { mode: 'string' }),
+    created_at: timestamp('created_at', { mode: 'string' }).notNull().defaultNow(),
+  },
+  (table) => [uniqueIndex('idx_asset_segments_project_key').on(table.project_id, table.key)],
+);
+
+/** Where an asset's bytes are inside a segment. A hash may live in several. */
+export const assetLocations = pgTable(
+  'asset_locations',
+  {
+    segment_id: text('segment_id')
+      .notNull()
+      .references(() => assetSegments.id, { onDelete: 'cascade' }),
+    project_id: text('project_id').notNull(),
+    hash: text('hash').notNull(),
+    offset: bigint('offset', { mode: 'number' }).notNull(),
+    size: bigint('size', { mode: 'number' }).notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.segment_id, table.hash] }),
+    index('idx_asset_locations_project_hash').on(table.project_id, table.hash),
+  ],
+);
+
+/** The segments a deployment reads. Asset GC keeps any a protected deployment reads. */
+export const deploymentSegments = pgTable(
+  'deployment_segments',
+  {
+    deployment_id: text('deployment_id')
+      .notNull()
+      .references(() => deployments.id, { onDelete: 'cascade' }),
+    segment_id: text('segment_id')
+      .notNull()
+      .references(() => assetSegments.id, { onDelete: 'cascade' }),
+  },
+  (table) => [
+    primaryKey({ columns: [table.deployment_id, table.segment_id] }),
+    index('idx_deployment_segments_segment').on(table.segment_id),
   ],
 );
 
@@ -929,6 +1004,8 @@ export const projectCleanupJobs = pgTable(
         | 'cf-resource'
         | 'worker'
         | 'worker-bundle'
+        | 'retired-deployment'
+        | 'durable-object-storage'
         | 'project-assets'
         | 'routing-key'
         | 'routing-put'
@@ -938,6 +1015,7 @@ export const projectCleanupJobs = pgTable(
         | 'proxy-token-rotation'
         | 'artifacts-namespace'
         | 'artifacts-tokens'
+        | 'ai-search-namespace'
       >(),
     payload: jsonb('payload').notNull().$type<Record<string, string>>(),
     attempts: integer('attempts').notNull().default(0),
@@ -1019,6 +1097,9 @@ export const resources = pgTable(
         | 'workflow'
         | 'flagship'
         | 'artifacts'
+        | 'ai-search'
+        | 'vectorize'
+        | 'pipeline'
       >(),
     cf_id: text('cf_id').notNull(),
     binding_name: text('binding_name').notNull(),
@@ -1378,7 +1459,7 @@ export const sandboxDrainCheckpoints = pgTable('sandbox_drain_checkpoints', {
 /**
  * One row per snapshot reservation. Snapshot ids are bearer handles to the
  * platform's account, so a restore is allowed only for a `ready` row of the
- * same project whose image matches the deployment's.
+ * same project, with the image it was taken from.
  */
 export const sandboxSnapshots = pgTable(
   'sandbox_snapshots',
@@ -1392,12 +1473,29 @@ export const sandboxSnapshots = pgTable(
     image: text('image').notNull(),
     name: text('name'),
     size: bigint('size', { mode: 'number' }),
+    /** The disk it was taken on. Its files can't be larger. Null for a row from before this. */
+    disk_mb: integer('disk_mb'),
+    /**
+     * Cloudflare's id of the snapshot this one is built on: it stores only what changed since.
+     * Null without one, and for a row whose controller didn't say.
+     */
+    parent_snapshot_id: text('parent_snapshot_id'),
     state: text('state').notNull().$type<'pending' | 'ready' | 'deleting'>(),
+    /**
+     * The first idle snapshot of its sandbox, for every later one. Each replaces the one before, so
+     * all of them count as one. Null for the first, and for a snapshot that the app took.
+     */
+    replaces_snapshot_id: text('replaces_snapshot_id'),
     created_at: timestamp('created_at', { mode: 'string' }).notNull().defaultNow(),
     /** Cloudflare expires a snapshot 30 days after it's taken or last restored. */
     expires_at: timestamp('expires_at', { mode: 'string' }),
+    /** Cloudflare isn't asked to delete it before this. */
+    delete_after: timestamp('delete_after', { mode: 'string' }),
   },
-  (table) => [index('sandbox_snapshots_project').on(table.project_id, table.state)],
+  (table) => [
+    index('sandbox_snapshots_project').on(table.project_id, table.state),
+    index('sandbox_snapshots_parent').on(table.parent_snapshot_id),
+  ],
 );
 
 // ---------------------------------------------------------------------------

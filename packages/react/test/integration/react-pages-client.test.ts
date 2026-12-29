@@ -35,6 +35,10 @@ import {
   defineSharedIslandTests,
 } from '../../../../test/pages-island-contract.ts';
 import {
+  registerConfirmLeaveTests,
+  writeConfirmLeaveFixture,
+} from '../../../../test/pages-leave-contract.ts';
+import {
   registerSharedLiveStatusDevTest,
   writeLiveStatusFixture,
 } from '../../../../test/pages-live-contract.ts';
@@ -239,9 +243,15 @@ beforeAll(async () => {
   LATE_WORKER_DEPS_ROOT = join(REACT_PAGES_ROOT, 'node_modules/@void-repro');
   const statusFixture = join(REACT_PAGES_ROOT, 'pages/navigation-status');
   await mkdir(statusFixture);
+  // Both resolutions of "next" must match a route to detect a wrong prefetch.
+  await writeFile(
+    join(REACT_PAGES_ROOT, 'pages/next.tsx'),
+    'export default function Page() { return null; }',
+  );
   await writeFile(
     join(statusFixture, 'index.tsx'),
-    'export default function Page() { return null; }',
+    `import { Link } from '@void/react';
+export default function Page() { return <Link href="next" prefetch>Relative next</Link>; }`,
   );
   await writeFile(
     join(statusFixture, 'next.tsx'),
@@ -294,8 +304,26 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   );
   await writeHeadOverrideFixture(REACT_PAGES_ROOT, 'react');
   await writePageIdentityFixture(REACT_PAGES_ROOT, 'react');
+  await writeConfirmLeaveFixture(REACT_PAGES_ROOT, 'react');
   await writeFormContractFixtures(REACT_PAGES_ROOT, 'react');
   await writeLiveStatusFixture(REACT_PAGES_ROOT, 'react');
+  await mkdir(join(REACT_PAGES_ROOT, 'pages/query-updater'));
+  await writeFile(
+    join(REACT_PAGES_ROOT, 'pages/query-updater/[id].tsx'),
+    `
+import { useRouter } from '@void/react';
+
+export default function QueryUpdaterPage() {
+  const router = useRouter();
+  const route = { pathname: '/query-updater/[id]', params: { id: router.params.id } };
+  async function update() {
+    await router.visit({ ...route, query: (previous) => ({ ...previous, sort: 'newest' }) });
+    await router.visit({ ...route, query: (previous) => ({ ...previous, tag: 'music' }) });
+  }
+  return <button id="update-query" onClick={update}>Update</button>;
+}
+`,
+  );
   await writeFile(
     join(REACT_PAGES_ROOT, 'pages/shallow.server.ts'),
     `
@@ -993,6 +1021,7 @@ function registerClientTests(getBase: () => string, coverage: 'smoke' | 'full') 
     return;
   }
   registerPageIdentityTests({ getBase, newPage, waitForHydration });
+  registerConfirmLeaveTests({ framework: 'react', getBase, newPage, waitForHydration });
 
   let BASE: string;
   beforeAll(() => {
@@ -1015,6 +1044,41 @@ function registerClientTests(getBase: () => string, coverage: 'smoke' | 'full') 
       throw error;
     }
   }
+
+  it.each(['hydration', 'replaceState'])(
+    'prefetches the clicked relative URL at a trailing slash after %s',
+    async (when) => {
+      const page = await newPage();
+      try {
+        // A static host can serve the canonical page at either spelling.
+        const canonical = BASE + '/navigation-status';
+        await page.route(canonical + '/', async (route) => {
+          await route.fulfill({ response: await route.fetch({ url: canonical }) });
+        });
+        await page.goto(when === 'hydration' ? canonical + '/' : canonical);
+        await waitForHydration(page);
+        if (when === 'replaceState') {
+          await page.evaluate(() =>
+            history.replaceState(history.state, '', location.pathname + '/'),
+          );
+        }
+        const link = page.getByRole('link', { name: 'Relative next' });
+        const target = await link.evaluate((a: HTMLAnchorElement) => a.href);
+        const prefetched = page.waitForResponse(
+          (response) => response.request().headers().purpose === 'prefetch',
+        );
+        await link.hover();
+        const response = await prefetched;
+        expect(response.url()).toBe(target);
+        await response.finished();
+        await link.click();
+        await page.waitForURL(target);
+        await page.getByRole('heading', { name: 'Arrived' }).waitFor();
+      } finally {
+        await page.context().close();
+      }
+    },
+  );
 
   it.for(['default', 'commit'] as const)(
     'router.visit resolves after the React navigation commits with %s completion',
@@ -1118,6 +1182,24 @@ function registerClientTests(getBase: () => string, coverage: 'smoke' | 'full') 
       expect(errors).toEqual([]);
     } finally {
       release();
+      await page.context().close();
+    }
+  });
+
+  it.each([
+    ['a plain path', '/query-updater/alice'],
+    ['an escaped path', '/query-updater/a%5Cb'],
+  ])('starts each query update from the page on screen at %s', async (_name, pathname) => {
+    const page = await newPage();
+    try {
+      await page.goto(BASE + pathname + '?sort=popular&tag=books');
+      await waitForHydration(page);
+
+      await page.click('#update-query');
+      await page.waitForURL((url) => url.searchParams.get('tag') === 'music');
+
+      expect(page.url()).toBe(BASE + pathname + '?sort=newest&tag=music');
+    } finally {
       await page.context().close();
     }
   });

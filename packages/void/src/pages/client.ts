@@ -2,13 +2,18 @@
 
 import type {
   ActionUrl,
+  PageQuery,
   ResolveActionBody,
   ResolveActionParams,
   ResolveActionResult,
+  RouteOptions,
+  RoutePath,
+  RouteQuery,
   RouteUrlInput,
 } from 'void/routes';
 import { toUrlString } from '../runtime/routing/route-url.ts';
 import { interpolateRouteParams } from '../runtime/routing/route-url.ts';
+import { publicRoutePattern } from '../shared/route-segment.ts';
 import { withoutUnsetOptions } from '../shared/unset-options.ts';
 import { withPageQuery } from './action-key.ts';
 import {
@@ -18,9 +23,18 @@ import {
   isVoidActionError,
 } from './action-result.ts';
 import type { ActionResult } from './action-result.ts';
-import { createRouterPageReader, matchRouterPage } from './match.ts';
+import {
+  allowUnload,
+  confirmLeave,
+  hasLeaveGuards,
+  hasUnsavedChanges,
+  isConfirmingLeave,
+  onUnsavedChanges,
+} from './leave-confirmation.ts';
+import type { LeaveConsent } from './leave-confirmation.ts';
+import { createRouterPageReader, isSamePagePath, matchRouterPage } from './match.ts';
 import type { RouterPage } from './match.ts';
-import { createPageNavigationEngine } from './navigation-engine.ts';
+import { createPageNavigationEngine, mayLeaveWithoutAsking } from './navigation-engine.ts';
 import type {
   PageData,
   PageNavigationEngineConfig,
@@ -31,7 +45,10 @@ import type {
   PrefetchOptions,
 } from './navigation-engine.ts';
 import { keepsPageInstance } from './page-identity.ts';
+import { createPrefetchScheduler, isConstrainedConnection } from './prefetch-scheduler.ts';
+import type { SchedulePrefetch } from './prefetch-scheduler.ts';
 import type { LinkPrefetchValue } from './prefetch.ts';
+import { keepNamedElementScroll } from './scroll-restoration.ts';
 import { deserializePageData, ISLAND_FRONTMATTER_ID } from './serialize.ts';
 import {
   createHrefCache,
@@ -39,9 +56,11 @@ import {
   currentRouterUrl,
   committedRouteUrl,
   isSameOrigin,
+  pageRequestUrl,
   pageRouteUrl,
   pageUrlQuery,
   prerenderedRouteUrl,
+  resolveRenderedPageUrl,
 } from './url.ts';
 
 export { getValidationErrors, isModifiedEvent, mergeDataIntoHref } from './adapter-helpers.ts';
@@ -52,6 +71,7 @@ export {
   type RouterNavigationStore,
 } from './navigation-store.ts';
 export {
+  createLinkIntentPrefetch,
   getLinkStatus,
   handleLinkClick,
   isLinkActive,
@@ -63,6 +83,8 @@ export {
   linkStatusEquals,
   observeLinkVisible,
   prefetchLink,
+  resolveLinkPrefetchUrl,
+  setupLinkPrefetch,
   resolveLink,
   getResolvedLinkStatus,
   matchResolvedLink,
@@ -123,6 +145,7 @@ export type {
 export { pageNonce } from './page-nonce.ts';
 export { latestHotPageModule } from './page-hot.ts';
 export type { ClientRoutingRule } from './routing-rules.ts';
+export { createLeaveGuard, type LeaveConfirmation, type LeaveGuard } from './leave-confirmation.ts';
 export {
   createRouterPageReader,
   matchPage,
@@ -148,6 +171,29 @@ export type NavigationState = {
   page?: RouterPage | null;
 };
 
+type QueryUpdater<Previous, Result> = [Result] extends [never]
+  ? never
+  : (previous: Previous) => Result;
+
+type VisitQueryOptions<Options, Previous> = Options extends { query: infer Query }
+  ? { query: Query | QueryUpdater<Previous, Query> }
+  : Options extends { query?: infer Query }
+    ? {
+        query?:
+          | Exclude<Query, undefined>
+          | QueryUpdater<Previous, Exclude<Query, undefined>>
+          | undefined;
+      }
+    : { query?: undefined };
+
+type RouteVisitDestination<P extends RoutePath = RoutePath> = P extends RoutePath
+  ? RouteOptions<P> extends infer Options
+    ? { pathname: P } & Omit<Options, 'query'> & VisitQueryOptions<Options, PageQuery<P>>
+    : never
+  : never;
+
+type RouteVisitInput<P extends RoutePath = RoutePath> = RouteUrlInput | RouteVisitDestination<P>;
+
 export type VoidRouter = {
   _hoverDelay: number;
   /** How Links without a `prefetch` prop prefetch. Absent during SSR. */
@@ -168,7 +214,10 @@ export type VoidRouter = {
    * or throws.
    */
   readonly page: RouterPage | null;
-  visit(url: RouteUrlInput, options?: VisitOptions): Promise<unknown>;
+  visit<P extends RoutePath = RoutePath>(
+    url: RouteVisitInput<P>,
+    options?: VisitOptions,
+  ): Promise<unknown>;
   refresh(options?: VisitOptions): Promise<unknown>;
   prefetch(url: RouteUrlInput, options?: PrefetchOptions): Promise<unknown>;
   flush(url: RouteUrlInput, method?: string): void;
@@ -185,6 +234,9 @@ export type VoidRouter = {
   readonly prefetchSignal?: AbortSignal;
   /** Stable identity shared by this router's facades and prefetch context factories. */
   readonly prefetchScope?: object;
+  readonly _schedulePrefetch?: SchedulePrefetch | undefined;
+  /** The browser URL relative Links will navigate from, including during a render. */
+  readonly _prefetchBase?: (() => string) | undefined;
 };
 
 export type PageUpdateOptions = {
@@ -204,11 +256,17 @@ export type PageUpdateOptions = {
   prefetchSignal: AbortSignal | undefined;
   /**
    * Aborts when a newer visit starts before this render settles, including a visit that never
-   * renders a page, such as an action answered with errors. An adapter that still shows the
-   * previous page (React, while the transition is pending) drops this one and resolves
-   * `false`. Once the page has replaced the previous one, it may ignore the signal.
+   * renders a page, such as an action answered with errors, or when the previous page gets
+   * unsaved changes. An adapter that still shows the previous page (React, while the transition
+   * is pending) drops this one and resolves `false`. Once the page has replaced the previous
+   * one, it may ignore the signal.
    */
   superseded: AbortSignal;
+  /**
+   * The previous page can have unsaved changes. Resolve only once it is gone, even if a Suspense
+   * keeps it on screen, so that `superseded` can still drop this page until then.
+   */
+  untilPreviousGone: boolean;
 };
 
 export type VoidRouterAdapter<Component = unknown> = PageNavigationAdapter & {
@@ -282,6 +340,58 @@ function normalizeUrl(value: RouteUrlInput): string {
   return isSameOrigin(url, getUrlOrigin()) ? url.pathname + url.search + url.hash : url.href;
 }
 
+type QueryUpdaterDestination = {
+  pathname: string;
+  params?: Record<string, string | number>;
+  queryDefaults?: RouteQuery;
+  hash?: string;
+  query: (previous: Record<string, unknown>) => RouteQuery;
+};
+
+function hasQueryUpdater<P extends RoutePath>(
+  value: RouteVisitInput<P>,
+): value is RouteVisitInput<P> & QueryUpdaterDestination {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    !('href' in value) &&
+    'pathname' in value &&
+    typeof (value as { query?: unknown }).query === 'function'
+  );
+}
+
+/** Resolve a same-page query updater against the page already on screen. */
+function resolveVisitInput<P extends RoutePath>(
+  value: RouteVisitInput<P>,
+  currentQuery: Record<string, unknown>,
+  currentUrl: URL,
+  currentPagePattern: string | undefined,
+): RouteUrlInput {
+  if (!hasQueryUpdater(value)) {
+    return value as RouteUrlInput;
+  }
+  const { pathname, params, queryDefaults, hash, query } = value;
+  const target = new URL(toUrlString({ pathname, params } as RouteUrlInput), currentUrl);
+  if (
+    !isSamePagePath(target.pathname, currentUrl.pathname) ||
+    (currentPagePattern !== undefined &&
+      publicRoutePattern(pathname) !== publicRoutePattern(currentPagePattern))
+  ) {
+    throw new TypeError('Query updater in router.visit() can only update the current page.');
+  }
+  const next = query(currentQuery);
+  if (typeof next !== 'object' || next === null || Array.isArray(next)) {
+    throw new TypeError('Query updater in router.visit() must return an object.');
+  }
+  const url = new URL(
+    toUrlString({ pathname, params, queryDefaults, hash, query: next } as RouteUrlInput),
+    currentUrl,
+  );
+  // Keep the path as it is in the address bar: `/@alice`, not `/%40alice`. Leave out the host,
+  // which is another site's when the address bar's path starts with `//`.
+  return currentUrl.pathname + url.search + url.hash;
+}
+
 function navigationMethod(method: string): NavigationMethod {
   const normalized = method.toUpperCase();
   if (
@@ -351,11 +461,29 @@ export function createRouterFacade(
   getCurrentParams: () => Record<string, string> = () => router.params,
   getCurrentQuery: () => Record<string, unknown> = () => readPageQuery(router),
   getPrefetchSignal: () => AbortSignal | undefined = () => router.prefetchSignal,
+  // Query updaters start from this page. An event handler can keep the facade of an older
+  // render, whose own URL and query are out of date.
+  getShownPage: () => { url: string; query: Record<string, unknown> } = () => ({
+    url: getCurrentUrl(),
+    query: getCurrentQuery(),
+  }),
 ): VoidRouter {
   const readPage = createRouterPageReader();
   const resolveHref = createHrefCache();
+  const pageForUrl = (url: URL): RouterPage | null => {
+    const current = router.url;
+    // A facade can show a separate page during a transition. For the same
+    // page, retain the underlying router's match across query and hash updates.
+    return url.protocol === current.protocol &&
+      url.host === current.host &&
+      url.pathname === current.pathname
+      ? router.page
+      : readPage(url);
+  };
   return {
     prefetchScope: router.prefetchScope,
+    _schedulePrefetch: router._schedulePrefetch,
+    _prefetchBase: router._prefetchBase,
     get prefetchSignal() {
       return getPrefetchSignal();
     },
@@ -372,7 +500,7 @@ export function createRouterFacade(
     },
 
     get url() {
-      return new URL(getCurrentUrl() || '/', router.url);
+      return resolveRenderedPageUrl(getCurrentUrl() || '/', router.url);
     },
 
     _currentHref() {
@@ -392,19 +520,16 @@ export function createRouterFacade(
     },
 
     get page() {
-      const url = this.url;
-      const current = router.url;
-      // A facade can show a separate page during a transition. For the same
-      // page, retain the underlying router's match across query and hash updates.
-      return url.protocol === current.protocol &&
-        url.host === current.host &&
-        url.pathname === current.pathname
-        ? router.page
-        : readPage(url);
+      return pageForUrl(this.url);
     },
 
-    visit(url, options = {}) {
-      return router.visit(url, options);
+    visit<P extends RoutePath = RoutePath>(url: RouteVisitInput<P>, options: VisitOptions = {}) {
+      const shown = getShownPage();
+      const shownUrl = new URL(shown.url || '/', router.url);
+      return router.visit(
+        resolveVisitInput(url, shown.query, shownUrl, pageForUrl(shownUrl)?.pattern),
+        options,
+      );
     },
 
     refresh(options = {}) {
@@ -440,7 +565,7 @@ export function createSsrRouter(
   const router = {
     _hoverDelay: 75,
     get url() {
-      return new URL(url || '/', requestUrl ?? getUrlBase());
+      return resolveRenderedPageUrl(url || '/', requestUrl ?? getUrlBase());
     },
     _currentHref() {
       return resolveHref(url || '/', requestUrl ?? getUrlBase());
@@ -493,7 +618,7 @@ export function refreshPage(
   options: VisitOptions = {},
 ): Promise<unknown> {
   const { pathname, search, hash } = window.location;
-  return router.visit(pathname + search + hash, {
+  return router.visit(pageRequestUrl(pathname + search + hash), {
     preserveScroll: true,
     replace: true,
     ...withoutUnsetOptions(options),
@@ -662,6 +787,11 @@ export async function createVoidRouter<Component = unknown>(
   failNavigation(this: void, error: unknown): void;
 }> {
   const engine = await createPageNavigationEngine(config);
+  const prefetchScheduler = createPrefetchScheduler(
+    engine.prefetch,
+    (url) =>
+      url !== window.location.pathname + window.location.search && !isConstrainedConnection(),
+  );
   const { adapter } = config;
   const initialPageData = engine.initialPageData;
   let routeUrl = committedRouteUrl(initialPageData.url, currentUrl());
@@ -689,13 +819,20 @@ export async function createVoidRouter<Component = unknown>(
   // the committed page back.
   let failedRender: { preserveState: boolean | undefined } | null = null;
   // The render a newer visit supersedes, until its applyUpdate settles.
-  let rendering: AbortController | null = null;
+  let rendering: {
+    controller: AbortController;
+    resource: PageNavigationResource<Component> | undefined;
+  } | null = null;
+  // The route state of the page on screen, while the next page renders with its own.
+  let settledRouteUrl = routeUrl;
+  const settledPath = () => resolveRenderedPageUrl(settledRouteUrl, getUrlBase()).pathname;
   const setRouteState = (
     url: string,
     params: Record<string, string> = routeParams,
     query: Record<string, unknown> = routeQuery,
   ) => {
     routeUrl = url;
+    settledRouteUrl = url;
     routeParams = params;
     routeQuery = query;
     config.onRouteChange?.(url);
@@ -709,14 +846,15 @@ export async function createVoidRouter<Component = unknown>(
     page: PageNavigationResult<Component>,
     url: string,
     preserveState: boolean | undefined,
-    discardPageData: () => void,
+    resource?: PageNavigationResource<Component>,
   ): Promise<boolean> {
     const key = keepsPageInstance(shownPage.pageData, page.pageData, preserveState)
       ? shownPage.key
       : String(++pageKeyGeneration);
     failedRender = null;
-    const superseded = new AbortController();
-    rendering = superseded;
+    const render = { controller: new AbortController(), resource };
+    rendering = render;
+    const discardPageData = resource ? discardVisit(resource) : () => {};
     let shown;
     try {
       if (terminal) {
@@ -727,13 +865,14 @@ export async function createVoidRouter<Component = unknown>(
         url,
         discardPageData,
         prefetchSignal: page.prefetchSignal,
-        superseded: superseded.signal,
+        superseded: render.controller.signal,
+        untilPreviousGone: hasLeaveGuards(),
       });
     } catch (error) {
       discardPageData();
       throw error;
     } finally {
-      if (rendering === superseded) {
+      if (rendering === render) {
         rendering = null;
       }
     }
@@ -755,11 +894,121 @@ export async function createVoidRouter<Component = unknown>(
     };
   }
 
+  /**
+   * Whether a visit would replace the page while it has unsaved changes. The server can still
+   * answer with another page, so the visit checks again before it renders.
+   */
+  function mustAskBefore(target: string, options: VisitOptions): boolean {
+    if (
+      options.shallow ||
+      mayLeaveWithoutAsking(options) ||
+      !hasUnsavedChanges(options._leaveConsent)
+    ) {
+      return false;
+    }
+    const url = resolveRenderedPageUrl(target, getUrlBase());
+    if (options._openDocument || !isSameOrigin(url, getUrlOrigin())) {
+      return true;
+    }
+    // Middleware can serve a page the browser can't match, so the page's own path counts too.
+    const ownPath = url.pathname === settledPath();
+    if (options.preserveState !== false && ownPath) {
+      return false;
+    }
+    // A refresh while Back is loading reloads the page Back moved to, in that page's entry.
+    // Going back to ask first would put it in this page's entry, so it asks before rendering.
+    if (options._refresh && !ownPath) {
+      return false;
+    }
+    const match = engine.matchPage(url.pathname + url.search);
+    return !(
+      match &&
+      keepsPageInstance(
+        shownPage.pageData,
+        { component: match.id, params: match.params },
+        options.preserveState,
+      )
+    );
+  }
+
+  /** The latest way out replaces a visit that is still loading, but never a save. */
+  function dropLoadingVisit(): void {
+    if (activeNavigation && !activeNavigation.options._onActionResult) {
+      rendering?.controller.abort();
+      activeNavigation.abort();
+    }
+  }
+
+  /**
+   * The one place anything asks before the page goes away: visits, Back and Forward, refreshes
+   * and links the browser follows itself. Asks about what `consent` doesn't cover, and resolves
+   * with consent for everything. Puts the address back when the page stays.
+   */
+  async function askToLeave(
+    consent?: LeaveConsent,
+    resource?: PageNavigationResource<Component>,
+  ): Promise<LeaveConsent | null> {
+    const answer = await confirmLeave(consent);
+    if (typeof answer !== 'string') {
+      return answer;
+    }
+    // Without an answer, another visit that is running settles the address. If none is, only
+    // the component that asked went away.
+    const replaced = activeNavigation !== null && activeNavigation !== resource;
+    if (answer === 'stay' || !replaced) {
+      await engine.returnToShownEntry();
+    }
+    return null;
+  }
+
+  /** Asks before a visit starts, or before the browser follows a link. */
+  async function askBeforeVisit(consent?: LeaveConsent): Promise<LeaveConsent | null> {
+    // The page may stay, so let its own refresh finish.
+    const loading = activeNavigation;
+    if (
+      !loading?.options._refresh ||
+      resolveRenderedPageUrl(loading.fetchUrl, getUrlBase()).pathname !== settledPath()
+    ) {
+      dropLoadingVisit();
+    }
+    await engine.returnToShownEntry();
+    return askToLeave(consent);
+  }
+
+  /** Asks before a loaded page replaces the one on screen. Resolves null if it must not. */
+  async function askBeforeReplacing(
+    resource: PageNavigationResource<Component>,
+    given: LeaveConsent | undefined,
+  ): Promise<LeaveConsent | null> {
+    // An open question belongs to another visit, which also settles the address.
+    const consent = isConfirmingLeave() ? null : await askToLeave(given, resource);
+    if (!consent) {
+      resource.dispose();
+      return null;
+    }
+    // Other visits and the app can move the address bar while the question is open, so
+    // where it is now decides how this one ends.
+    const { entry } = resource;
+    if (entry && engine.moveToEntry(entry, resource.url, consent)) {
+      resource.dispose();
+      return null;
+    }
+    if (activeNavigation !== resource) {
+      // A visit that kept the page, such as a background refresh, ended this one meanwhile.
+      // Load the page it led to. Its own request may have been a POST, which must not repeat.
+      const { fetchUrl, hash } = resource.destination;
+      const { method: _method, data: _data, ...options } = resource.options;
+      await router.visit(pageRequestUrl(fetchUrl + hash), { ...options, _leaveConsent: consent });
+      return null;
+    }
+    return consent;
+  }
+
   async function applyNavigationResource(
     resource: PageNavigationResource<Component>,
   ): Promise<PageData | undefined> {
     activeNavigation = resource;
-    rendering?.abort();
+    rendering?.controller.abort();
     setNavigation(navigationStateFor(resource.fetchUrl + resource.hash, resource.method));
     const { showPending } = adapter;
     if (showPending) {
@@ -796,17 +1045,26 @@ export async function createVoidRouter<Component = unknown>(
           ? { ...result, pageData: { ...pageData, errors: null } }
           : result;
       const url = pageRouteUrl(pageData.url, resource.destination);
-      routeUrl = url;
-      routeParams = pageData.params ?? {};
-      routeQuery = pageData.query ?? {};
+      let consent = resource.options._leaveConsent;
+      const mustAsk = () =>
+        !mayLeaveWithoutAsking(resource.options) &&
+        !keepsPageInstance(shownPage.pageData, pageData, preserveState) &&
+        hasUnsavedChanges(consent);
+      let interrupted = false;
 
       const renderAndCommit = async (): Promise<boolean> => {
-        if (!(await renderPage(page, url, preserveState, discardVisit(resource)))) {
+        routeUrl = url;
+        routeParams = pageData.params ?? {};
+        routeQuery = pageData.query ?? {};
+        // The commit decides whether an action keeps scroll, but by then the elements are gone.
+        const { preserveScroll = resource.method !== 'GET' } = resource.options;
+        const keepElementScroll = preserveScroll ? keepNamedElementScroll() : undefined;
+        if (!(await renderPage(page, url, preserveState, resource))) {
           return false;
         }
         const rendered = shownPage;
         try {
-          return await resource.commit();
+          return await resource.commit(keepElementScroll);
         } catch (error) {
           if (shownPage === rendered) {
             failedRender = { preserveState };
@@ -815,22 +1073,52 @@ export async function createVoidRouter<Component = unknown>(
         }
       };
 
-      let committed: boolean;
-      const useTransition = resource.options.viewTransition ?? config.viewTransitions;
-      if (useTransition && document.startViewTransition) {
+      const showPage = async (): Promise<boolean> => {
+        const useTransition = resource.options.viewTransition ?? config.viewTransitions;
+        if (!useTransition || !document.startViewTransition) {
+          return renderAndCommit();
+        }
         // The callback runs on a later frame. A newer visit started by then renders instead.
         // The new state is captured once the visit has committed its head and scroll.
         let transitionCommitted = false;
         const transition = document.startViewTransition(async () => {
-          if (activeNavigation === resource) {
+          if (activeNavigation === resource && !interrupted) {
             transitionCommitted = await renderAndCommit();
           }
         });
         await transition.updateCallbackDone;
-        committed = transitionCommitted;
-      } else {
-        committed = await renderAndCommit();
-      }
+        return transitionCommitted;
+      };
+
+      // The page on screen stays editable until the next one replaces it: a view transition
+      // starts on a later frame, and a Suspense can keep it while the next page waits. An edit
+      // until then takes the next page back, and it renders again once they choose to leave.
+      let committed = false;
+      do {
+        if (mustAsk()) {
+          const given = await askBeforeReplacing(resource, consent);
+          if (!given) {
+            return undefined;
+          }
+          consent = given;
+        }
+        interrupted = false;
+        const stopWatching = onUnsavedChanges(() => {
+          if (mustAsk()) {
+            interrupted = true;
+            rendering?.controller.abort();
+          }
+        });
+        try {
+          committed = await showPage();
+        } finally {
+          stopWatching();
+        }
+        if (!committed && interrupted) {
+          const { params, query } = shownPage.pageData;
+          setRouteState(settledRouteUrl, params ?? {}, query ?? {});
+        }
+      } while (!committed && interrupted && activeNavigation === resource);
 
       // A newer visit can commit while this page is being applied; its URL stays.
       if (!committed) {
@@ -869,7 +1157,6 @@ export async function createVoidRouter<Component = unknown>(
               page,
               committedRouteUrl(page.pageData.url, currentUrl()),
               preserveState,
-              () => {},
             );
           } catch (error) {
             // The visit already rejects with the history error; keep that one.
@@ -916,11 +1203,18 @@ export async function createVoidRouter<Component = unknown>(
       return shownPage.prefetchSignal;
     },
     prefetchScope: engine.prefetchScope,
+    _schedulePrefetch: prefetchScheduler.schedule,
+    _prefetchBase() {
+      // Only an incoming render precedes its history write. Hydration and rollback
+      // use the address bar, which can differ from the canonical page URL.
+      const destination = rendering?.resource?.destination;
+      return destination ? getUrlOrigin() + destination.fetchUrl : getUrlBase();
+    },
     _hoverDelay: engine._hoverDelay,
     _prefetchDefaultStrategy: engine._prefetchDefaultStrategy,
 
     get url() {
-      return toUrl(routeUrl);
+      return resolveRenderedPageUrl(routeUrl || '/', getUrlBase());
     },
 
     _currentHref() {
@@ -947,15 +1241,31 @@ export async function createVoidRouter<Component = unknown>(
       return routeQuery;
     },
 
-    visit(url, options = {}) {
+    visit<P extends RoutePath = RoutePath>(url: RouteVisitInput<P>, options: VisitOptions = {}) {
       if (terminal) {
         return Promise.reject(terminal.error);
       }
-      const resource = engine.prepareVisit(normalizeUrl(url), options);
+      const target = normalizeUrl(
+        resolveVisitInput(url, routeQuery, router.url, router.page?.pattern),
+      );
+      if (mustAskBefore(target, options)) {
+        return askBeforeVisit(options._leaveConsent).then((consent) =>
+          consent
+            ? router.visit(pageRequestUrl(target), { ...options, _leaveConsent: consent })
+            : undefined,
+        );
+      }
+      if (options._openDocument) {
+        allowUnload();
+        options._openDocument();
+        return Promise.resolve(undefined);
+      }
+      const resource = engine.prepareVisit(target, options);
       if (resource.immediate) {
         return applyImmediateResource(resource);
       }
-      const rendered = applyNavigationResource(resource);
+      const resumePrefetch = prefetchScheduler.pause();
+      const rendered = applyNavigationResource(resource).finally(resumePrefetch);
       const visit =
         resource.options.resolveOn === 'data' || resource.options._resolveOnShell
           ? resolveOnData(resource, rendered)
@@ -991,7 +1301,17 @@ export async function createVoidRouter<Component = unknown>(
   };
 
   engine.setPopStateHandler((url, options) => {
-    void router.visit(url, options);
+    void router.visit(pageRequestUrl(url), options);
+  });
+  engine.setTraversalGuard({
+    mustAsk: (url) => mustAskBefore(url, {}),
+    askToLeave: () => askToLeave(),
+    onHeld: dropLoadingVisit,
+    onReturned() {
+      // A visit dropped on the way back settled while the address bar showed its destination.
+      const { url, params, query } = committedPage.pageData;
+      setRouteState(committedRouteUrl(url, currentUrl()), params ?? {}, query ?? {});
+    },
   });
 
   let initialUrlPending = initialRouteUrl !== routeUrl;
@@ -1119,6 +1439,7 @@ export {
   type ClientPageBoundary,
 } from './boundary-client.ts';
 export type { BoundaryManifest } from './boundary-plans.ts';
+export { deferredPropError } from './http-exception.ts';
 export {
   addClientHead,
   clientHeadOrder,

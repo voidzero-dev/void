@@ -106,7 +106,7 @@ const { auth } = useShared();
 ```svelte [Svelte]
 <!-- pages/layout.svelte -->
 <script>
-  import { useShared, Link } from "@void/svelte";
+  import { useShared, Link } from '@void/svelte';
   let { children } = $props();
   const { auth } = useShared();
 </script>
@@ -147,6 +147,8 @@ When a page renders, the layout wraps it. The page component is injected as the 
 
 <img src="./layout-nesting.svg" alt="Layout nesting diagram: pages/layout wraps pages/users/layout wraps pages/users/[id] page component" style="max-width: 520px; width: 100%;" />
 
+Stylesheets load in the same order, from the outermost layout to the page. When a layout and its page set the same property with equal specificity, the page's rule wins, both on a full page load and after client navigation. Client navigation keeps stylesheets that are already loaded, so one that an earlier page also imports stays ahead of a layout that loads later.
+
 ## Named Layouts
 
 Named layouts let individual pages opt into a different layout without changing the URL structure. Define them in `_layouts/` directories within `pages/`:
@@ -179,7 +181,7 @@ export const layout = 'landing';
 
 ```svelte [Svelte]
 <script context="module">
-export const layout = "landing";
+  export const layout = 'landing';
 </script>
 
 <div>This page uses the landing layout</div>
@@ -221,13 +223,13 @@ Export `layout` directly from the page as a string literal or `false`. Computed 
 
 ### How the root layout loads
 
-When every page renders the root `pages/layout`, the client build adds it as an entry of its own. Rolldown then counts what the layout imports as loaded up front rather than splitting it by page, and each page preloads the layout's code and styles with its own. Island pages don't count, since they render without the client router.
+The client build adds the root `pages/layout` as an entry of its own. Rolldown then counts what the layout imports as loaded up front rather than splitting it by page, and each page inside the layout preloads the layout's code and styles with its own.
 
 The client still loads the layout like a page, so if the layout or something it imports throws as it loads in the browser, the page shows your [error page](./errors.md) and its recovery links.
 
-A page that leaves the root layout out, with `layout = false`, a `!name` layout, or a named layout that replaces the root, makes it an ordinary lazy import again. That page doesn't load the layout's styles.
+A page can leave the root layout out with `layout = false`, a `!name` layout, or a named layout that replaces the root. It doesn't load the layout, and the other pages still get the layout in a few files. When such a page imports a module or stylesheet that the root layout imports too, the build puts what they share in files of its own. See [Pages outside the root layout](./overview.md#pages-outside-the-root-layout).
 
-The build also leaves the layout a lazy import when the client output is one bundle (`codeSplitting: false`), which takes a single entry, or when your config already has a client input named `pages-root-layout`. The error page works the same either way.
+The build leaves the layout an ordinary lazy import when no page the client router renders uses it, when the client output is one bundle (`codeSplitting: false`), which takes a single entry, or when your config already has a client input named `pages-root-layout`. The error page works the same either way.
 
 ## Shared Data
 
@@ -269,7 +271,7 @@ If an action changes the user's profile, update shared data there too, as above.
 
 ### Load shared data only for pages
 
-Global middleware runs on every request, including server routes and the images, files and API calls a page makes. To spend a lookup only where a page shows it, check [`c.isPageRequest()`](../../reference/api/types.md#c-ispagerequest) first. It returns `true` when Void answers with a page: a full page load, a client navigation, a prefetch, a page action, or the not-found page.
+Global middleware applies to every path by default, including server routes and requests for images, files, and API data. To spend a lookup only where a page shows it, check [`c.isPageRequest()`](../../reference/api/types.md#c-ispagerequest) first. It returns `true` when Void answers with a page: a full page load, a client navigation, a prefetch, a page action, or the not-found page.
 
 A layout can read some data once when it mounts, such as a sidebar. Client navigations keep the layout they have, so they can skip it. `c.isClientNavigation()` also works in global middleware. This version of the middleware above adds `banner` and `sidebar` to the shared data and its type:
 

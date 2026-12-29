@@ -17,6 +17,7 @@ export type OperatorErrorCode =
   | 'access_verification_required'
   | 'ai_logging_publish_failed'
   | 'ai_logging_publish_pending'
+  | 'already_migrated'
   | 'asset_migration_unverified'
   | 'attempt_too_recent'
   | 'build_logs_read_failed'

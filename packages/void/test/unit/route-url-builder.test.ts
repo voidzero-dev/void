@@ -111,6 +111,27 @@ describe('routeUrl', () => {
     expect(routeUrl('/route-util', { query: { missing: null } })).toBe('/route-util');
   });
 
+  it('leaves query keys equal to an explicit default out of the URL', () => {
+    expect(
+      routeUrl('/route-util', {
+        query: { status: 'open', sort: 'newest', page: 1, tag: ['one', 'two'], enabled: false },
+        queryDefaults: { sort: 'newest', page: 1, tag: ['one', 'two'], enabled: false },
+      }),
+    ).toBe('/route-util?status=open');
+    expect(
+      routeUrl('/route-util', {
+        query: { page: 2, tag: ['one', 'two'], toString: 'x' },
+        queryDefaults: { page: 1, tag: ['one'], ignored: 'yes' },
+      }),
+    ).toBe('/route-util?page=2&tag=one&tag=two&toString=x');
+    expect(
+      routeUrl('/route-util', {
+        query: { page: 2 },
+        queryDefaults: { page: '2' },
+      }),
+    ).toBe('/route-util');
+  });
+
   it('appends a URL fragment after the query string', () => {
     expect(
       routeUrl('/route-util/:id', {

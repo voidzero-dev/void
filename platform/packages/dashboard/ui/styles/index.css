@@ -3,11 +3,7 @@
  */
 
 /* Define explicit cascade layer order (left = lowest priority) */
-@layer reset, base, astryx-base, astryx-theme, marketing;
-
-@import '@astryxdesign/core/reset.css';
-@import '@astryxdesign/core/astryx.css';
-@import '@astryxdesign/theme-neutral/theme.css';
+@layer reset, base, marketing;
 
 /* 1. Design tokens */
 @import './tokens.css';
@@ -33,4 +29,17 @@
   :root {
     --color-brand: var(--color-vite);
   }
+}
+
+.dashboard-stack,
+.dashboard-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.dashboard-stack {
+  flex-direction: column;
+}
+.dashboard-overview {
+  gap: 20px;
 }

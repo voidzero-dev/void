@@ -36,6 +36,10 @@ import {
   defineSharedIslandTests,
 } from '../../../../test/pages-island-contract.ts';
 import {
+  registerConfirmLeaveTests,
+  writeConfirmLeaveFixture,
+} from '../../../../test/pages-leave-contract.ts';
+import {
   registerSharedLiveStatusDevTest,
   writeLiveStatusFixture,
 } from '../../../../test/pages-live-contract.ts';
@@ -61,6 +65,7 @@ beforeAll(async () => {
   fixture = await createIsolatedPlayground(ROOT, 'playground/vue-pages');
   await writeHeadOverrideFixture(fixture.root, 'vue');
   await writePageIdentityFixture(fixture.root, 'vue');
+  await writeConfirmLeaveFixture(fixture.root, 'vue');
   await writeFormContractFixtures(fixture.root, 'vue');
   await writeLiveStatusFixture(fixture.root, 'vue');
   await writeFile(
@@ -360,6 +365,7 @@ function registerClientTests(getBase: () => string, coverage: 'smoke' | 'full') 
     return;
   }
   registerPageIdentityTests({ getBase, newPage, waitForHydration });
+  registerConfirmLeaveTests({ framework: 'vue', getBase, newPage, waitForHydration });
 
   let BASE: string;
   beforeAll(() => {

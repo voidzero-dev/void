@@ -219,7 +219,7 @@ export async function runValidation<V extends ValidatorSlots>(
     const raw = Object.fromEntries(
       Object.entries(queries).map(([key, values]) => [
         key,
-        values.length === 1 ? values[0] : values,
+        values?.length === 1 ? values[0] : values,
       ]),
     );
     const result = await validateSlot(validators.query, raw);

@@ -217,6 +217,50 @@ it('shows the destination fallback before page data resolves', async () => {
   }
 });
 
+it('asks before another page replaces one the fallback was hiding', async () => {
+  const page = await browser.newPage();
+  let component = 'draft';
+  let gate = Promise.resolve();
+  let release = () => {};
+  await page.route('**/draft', async (route) => {
+    await gate;
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      headers: { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      body: JSON.stringify({
+        component,
+        props: {},
+        params: {},
+        shared: {},
+        url: '/draft',
+        errors: null,
+      }),
+    });
+  });
+  try {
+    await page.goto(base);
+    await page.locator('#app[data-hydrated="true"]').waitFor();
+    await page.evaluate(() => window.__visit('/draft#guard'));
+    await page.getByLabel('Draft').fill('Unsaved');
+
+    // The session ends, so a refresh gets another page. The fallback hides the draft meanwhile.
+    component = 'dashboard';
+    gate = new Promise((resolve) => {
+      release = resolve;
+    });
+    await page.evaluate(() => void window.__tryVisit('/draft#guard', { _refresh: true }));
+    await page.getByRole('heading', { name: 'Loading dashboard' }).waitFor({ state: 'visible' });
+    release();
+    await page.getByRole('button', { name: 'Keep editing' }).click();
+    expect(await page.getByLabel('Draft').inputValue()).toBe('Unsaved');
+    expect(await page.getByRole('heading', { name: 'Dashboard loaded' }).count()).toBe(0);
+  } finally {
+    release();
+    await page.close();
+  }
+});
+
 it('restores the previous page when the destination request fails', async () => {
   const page = await browser.newPage();
   let releaseResponse!: () => void;

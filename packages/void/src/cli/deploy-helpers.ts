@@ -5,12 +5,12 @@ import { findEnvFile } from '../codegen/env-types.ts';
 import { isNodeTarget } from '../config.ts';
 import type { DatabaseDialect, VoidConfig } from '../config.ts';
 import type { JobDefinition } from '../crons/scan.ts';
-import { assertJournalCoherence, validateMigrations } from '../migrations/validate.ts';
-import type { MigrationFile } from '../migrations/validate.ts';
 import type { QueueDefinition } from '../queues/scan.ts';
+import { resolveSandboxConfig, sandboxImagesWithoutPlatformImage } from '../sandbox/config.ts';
+import type { ResolvedSandboxConfig } from '../sandbox/config.ts';
 import { buildEnv } from '../shared/untrusted-env.ts';
 import type { PlatformClient } from './client.ts';
-import type { DeploymentResponse, ProjectResponse } from './client.ts';
+import type { ProjectResponse } from './client.ts';
 import { formatCloudflareUserMessage, logCloudflareUserError } from './cloudflare-user-output.ts';
 import { promptAndCreateProject, reportProjectCreationWarnings } from './create-project.ts';
 import type {
@@ -19,7 +19,7 @@ import type {
   ResourceSummary,
   RunDeployOptions,
 } from './deploy-types.ts';
-import { fetchRemoteSecretNames, formatEnvReport, validateProdEnv } from './env-validation.ts';
+import { fetchRemoteSecretNames, formatEnvReport } from './env-validation.ts';
 import { isCancel, log as clackLog, text } from './interactive-prompts.ts';
 import type { CliLogger } from './log-file.ts';
 import { pc } from './output.ts';
@@ -34,15 +34,9 @@ import type { StaticPreset } from './preset.ts';
 import { attachSelectedPlatform, shouldLinkDeployProject, writeProjectConfig } from './project.ts';
 import type { ProjectConfig } from './project.ts';
 import { promptProjectSelection, promptProjectSetupAction } from './prompt.ts';
-import type { DeployManifest, QueueMeta, ScheduleMeta } from './types.ts';
-import {
-  readExistingLiveBindingConfig,
-  normalizeWranglerCompatibilityFlags,
-  ensureWranglerCompat,
-  resolveLiveBindingConfig,
-  syncWranglerBindings,
-} from './wrangler.ts';
-import type { LiveBindingConfig, WranglerCompat } from './wrangler.ts';
+import type { QueueMeta, ScheduleMeta } from './types.ts';
+import { normalizeWranglerCompatibilityFlags, ensureWranglerCompat } from './wrangler.ts';
+import type { WranglerCompat } from './wrangler.ts';
 import type { WrapperFeatures } from './wrapper.ts';
 import { needsWrapper, generateWrapper } from './wrapper.ts';
 
@@ -73,89 +67,32 @@ export async function generateDeployWrapperIfNeeded(
   return true;
 }
 
-const EMPTY_BINDINGS = {
-  needsD1: false,
-  needsKV: false,
-  needsR2: false,
-  needsAuth: false,
-  needsQueues: false,
-  needsAI: false,
-  needsSandbox: false,
-};
-
-function readLiveBindingConfigFromDeployment(
-  deployment: DeploymentResponse | undefined,
-): LiveBindingConfig | undefined {
-  if (!deployment?.manifest) {
-    return undefined;
-  }
-  let manifest: DeployManifest;
-  try {
-    manifest = JSON.parse(deployment.manifest) as DeployManifest;
-  } catch {
-    return undefined;
-  }
-  if (
-    typeof manifest.live?.bindingName !== 'string' ||
-    typeof manifest.live.className !== 'string'
-  ) {
-    return undefined;
-  }
-  return {
-    bindingName: manifest.live.bindingName,
-    className: manifest.live.className,
-  };
-}
-
-export async function ensurePreviouslyDeployedLiveBindingConfig(
+/**
+ * Resolve the Sandbox configuration a managed deployment ships, refusing what it can't: a framework
+ * adapter app, or local Dockerfiles with no pushed `platformImage`. Managed deployment
+ * never builds or pushes an image.
+ */
+export function resolveManagedSandboxConfig(
   root: string,
-  client: PlatformClient,
-  projectId: string,
-  cliLog?: CliLogger,
-): Promise<boolean> {
-  if (readExistingLiveBindingConfig(root)) {
-    return false;
-  }
-
-  const { deployments, activeDeploymentId } = await client.listDeployments(projectId);
-  const live = readLiveBindingConfigFromDeployment(
-    deployments.find((deployment) => deployment.id === activeDeploymentId),
-  );
-  if (!live) {
-    return false;
-  }
-
-  const synced = syncWranglerBindings(root, { ...EMPTY_BINDINGS, needsLive: true }, { live });
-  if (synced) {
-    cliLog?.info('live_binding_restored', {
-      bindingName: live.bindingName,
-      className: live.className,
-    });
-  }
-  return synced;
-}
-
-export async function resolveDeployLiveBindingConfig(
-  root: string,
-  client: PlatformClient,
-  projectId: string,
-  opts: {
-    isFrameworkMode: boolean;
-    needsLive: boolean | undefined;
-    webSockets: Array<{ bindingName: string; className: string }>;
-    sandboxClassName?: string;
-    cliLog?: CliLogger;
-  },
-): Promise<LiveBindingConfig | undefined> {
-  if (opts.isFrameworkMode || !opts.needsLive) {
+  config: VoidConfig,
+  opts: { isFrameworkMode: boolean; needsSandbox: boolean | undefined },
+): ResolvedSandboxConfig | undefined {
+  if (!opts.needsSandbox) {
     return undefined;
   }
-
-  await ensurePreviouslyDeployedLiveBindingConfig(root, client, projectId, opts.cliLog);
-  return resolveLiveBindingConfig(root, {
-    reservedBindings: opts.webSockets.map((route) => route.bindingName),
-    reservedClasses: [...opts.webSockets.map((route) => route.className), opts.sandboxClassName],
-  });
+  if (opts.isFrameworkMode) {
+    throw new Error('deploy: Cloudflare Sandboxes are currently supported in Void apps only.');
+  }
+  const local = sandboxImagesWithoutPlatformImage(config);
+  if (local.length > 0) {
+    const options = local.map((option) => `\`${option}\``).join(', ');
+    throw new Error(
+      local.length === 1
+        ? `deploy: ${options} points at a local Dockerfile. Add \`${local[0].replace(/image$/, 'platformImage')}\` with a pushed registry image for \`void deploy\`, or deploy this sandbox directly with Wrangler.`
+        : `deploy: These options point at local Dockerfiles: ${options}. Add a \`platformImage\` with a pushed registry image next to each for \`void deploy\`, or deploy this sandbox directly with Wrangler.`,
+    );
+  }
+  return resolveSandboxConfig(config, root);
 }
 
 export function getExitCode(error: unknown): number {
@@ -184,13 +121,16 @@ export function resolveDeployWranglerCompat(
   requirements?: {
     authEnabled?: boolean;
     dialect?: DatabaseDialect;
+    framework?: boolean;
     needsSandbox?: boolean;
   },
 ): WranglerCompat | undefined {
   if (isNodeTarget(config.target)) {
     return undefined;
   }
-  const compat = ensureWranglerCompat(root, config, buildOutputDir);
+  const compat = ensureWranglerCompat(root, config, buildOutputDir, {
+    preferBuildFlags: !requirements?.framework,
+  });
   const compatibilityFlags = normalizeWranglerCompatibilityFlags(compat.compatibilityFlags, {
     needsNodejsCompat:
       requirements?.authEnabled === true ||
@@ -264,9 +204,11 @@ export async function promptDeployProjectConfig(
   });
 
   if (action === 'create') {
-    return promptAndCreateProject(root, client, {
-      link,
-    });
+    const config = await promptAndCreateProject(root, client, { link });
+    if (link) {
+      log.step(`Linked to ${pc.blue(config.slug)}`);
+    }
+    return config;
   }
 
   // Project names are only shown after the user opts into linking.
@@ -418,8 +360,10 @@ export async function createProjectFromSlug(
   const config = { projectId: project.id, slug: project.slug };
   if (shouldLinkDeployProject(root, client.apiUrl)) {
     writeProjectConfig(root, attachSelectedPlatform(config, client.apiUrl));
+    log.step(`Created and linked to ${pc.blue(config.slug)}`);
+  } else {
+    log.step(`Created ${pc.blue(config.slug)} for this deployment. Saved destination unchanged.`);
   }
-  log.step(`Project created: ${pc.blue(config.slug)}`);
   reportProjectCreationWarnings(project);
   cliLog?.info('project_create_success', { projectId: config.projectId, slug: config.slug });
   return config;
@@ -449,23 +393,6 @@ export function getGitCommit(root: string): string | null {
   } catch {
     return null;
   }
-}
-
-/**
- * Check journal coherence and validate the checked-in migrations of a managed
- * deploy. Logs and exits on failure; returns `undefined` when there are none.
- */
-export function validateDeployMigrations(
-  migrationsDir: string,
-  rawMigrations: Array<{ name: string; sql: string }>,
-  dialect: DatabaseDialect,
-  sourceRelative?: (path: string) => string,
-): Array<MigrationFile> | undefined {
-  assertJournalCoherence(migrationsDir, rawMigrations, sourceRelative);
-  if (rawMigrations.length === 0) {
-    return undefined;
-  }
-  return validateMigrations(rawMigrations, dialect);
 }
 
 /**
@@ -553,12 +480,14 @@ export async function assertEnvSchemaValid(
   }
 
   const remoteSecrets = await fetchRemoteSecretNames(client, projectId);
-  const { hasSchema, report } = await validateProdEnv(root, {
-    productionOnly: true,
-    remoteSecrets,
-    workerVars,
-  });
-  if (!hasSchema || report.valid) {
+  // The deploy checks before and after the build. A child process each time keeps this one from
+  // caching what env.ts imports, which the build can rewrite.
+  const { validateManagedEnvViaSubprocess } = await import('./env-schema-probe.ts');
+  const report = await validateManagedEnvViaSubprocess(
+    { root, remoteSecrets, workerVars },
+    buildEnv(),
+  );
+  if (report.missing.length === 0 && report.invalid.length === 0) {
     return;
   }
 

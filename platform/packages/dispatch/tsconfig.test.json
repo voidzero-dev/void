@@ -4,5 +4,5 @@
     "types": ["node"]
   },
   "include": ["test/runtime"],
-  "exclude": []
+  "exclude": ["test/runtime/fixtures"]
 }

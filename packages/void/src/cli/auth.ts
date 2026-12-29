@@ -2,7 +2,12 @@ import { execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { isRecord } from '@void/deploy-core';
-import { browserPageLead, browserPageStatus, renderBrowserPage } from '@void/platform/browser-page';
+import {
+  browserPageLead,
+  browserPageStatus,
+  escapeBrowserHtml,
+  renderBrowserPage,
+} from '@void/platform/browser-page';
 import { join } from 'pathslash';
 import { voidWarn } from '../log.ts';
 import { cfAccessHeaders } from '../shared/cf-access.ts';
@@ -332,12 +337,17 @@ export function getProxyUrl(root: string = process.cwd()): string {
   return proxyUrl;
 }
 
+/** Lines after the first are details, such as an error code. */
 function page(title: string, message: string): string {
+  const [lead, ...details] = message.split('\n');
   return renderBrowserPage({
     title,
     content:
       browserPageStatus(title === 'Login failed' ? 'error' : 'success') +
-      browserPageLead(title, message),
+      browserPageLead(title, lead) +
+      details
+        .map((detail) => `<p class="void-auth-note">${escapeBrowserHtml(detail)}</p>`)
+        .join(''),
   });
 }
 
@@ -529,12 +539,12 @@ export async function runPlatformLogin(
       loginUrl.searchParams.set('provider', provider);
       loginUrl.searchParams.set('code_challenge', codeChallenge);
       loginUrl.searchParams.set('code_challenge_method', 'S256');
+      // Ask for every failure back. The platform keeps them on its own page for a CLI that doesn't,
+      // because older versions ignore most errors and would hide the reason.
+      loginUrl.searchParams.set('return_errors', '1');
       return loginUrl.href;
     },
-    describeError: (p) =>
-      p.get('error') === 'signup_restricted'
-        ? 'Signup restricted: your email is not on the approved list for this environment.'
-        : null,
+    describeError: (p) => p.get('error_description'),
     validate: (p) => {
       if (p.has('token')) {
         return 'Invalid login callback. Please try again.';

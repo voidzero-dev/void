@@ -103,15 +103,13 @@ function req(
   init?: RequestInit,
   overrides?: Partial<ApiEnv['Bindings']>,
 ): Response | Promise<Response> {
-  const headers: Record<string, string> = {
-    ...(init?.headers as Record<string, string>),
-  };
+  const headers = new Headers(init?.headers);
   const method = init?.method?.toUpperCase() ?? 'GET';
-  if (!['GET', 'HEAD', 'OPTIONS'].includes(method) && headers.Origin === undefined) {
-    headers.Origin = 'http://localhost';
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(method) && !headers.has('Origin')) {
+    headers.set('Origin', 'http://localhost');
   }
   if (cookie) {
-    headers.Cookie = `admin_token=${cookie}`;
+    headers.set('Cookie', `admin_token=${cookie}`);
   }
   return app.fetch(
     new Request(`http://localhost${path}`, { ...init, headers, redirect: 'manual' }),
@@ -141,6 +139,61 @@ function fateQuery(name: string, path: string, select: Array<string>): RequestIn
 }
 
 describe('auth middleware', () => {
+  test('requires JSON and validates each admin Fate read independently', async () => {
+    const admin = await createTestUser(env.db, 'args-admin', 'github', undefined, 'free', 'admin');
+    const query = {
+      method: 'POST',
+      body: JSON.stringify({
+        version: 4,
+        operations: [
+          { id: 'path', kind: 'query', name: 'usersPage', args: { path: 42 }, select: ['id'] },
+          {
+            id: 'cursor',
+            kind: 'query',
+            name: 'buildLogs',
+            args: { id: 'build', since: -1 },
+            select: ['id'],
+          },
+          {
+            id: 'limit',
+            kind: 'query',
+            name: 'deploymentLogs',
+            args: { id: 'deployment', since: '1h', limit: 501 },
+            select: ['id'],
+          },
+          {
+            id: 'key',
+            kind: 'byId',
+            type: 'AdminBuildLogs',
+            ids: ['["build",-1]'],
+            select: ['id'],
+          },
+          {
+            id: 'valid',
+            kind: 'query',
+            name: 'usersPage',
+            args: { path: '/admin/users' },
+            select: ['id'],
+          },
+        ],
+      }),
+    };
+    const response = await req('/admin/fate', admin.adminJwt, {
+      ...query,
+      headers: { 'content-type': 'application/json' },
+    });
+    expect(await response.json()).toMatchObject({
+      results: [
+        { id: 'path', ok: false, error: { code: 'VALIDATION_ERROR' } },
+        { id: 'cursor', ok: false, error: { code: 'VALIDATION_ERROR' } },
+        { id: 'limit', ok: false, error: { code: 'VALIDATION_ERROR' } },
+        { id: 'key', ok: false, error: { code: 'BAD_REQUEST' } },
+        { id: 'valid', ok: true, data: { id: '/admin/users' } },
+      ],
+    });
+    expect((await req('/admin/fate', admin.adminJwt, query)).status).toBe(415);
+  });
+
   test('limits both batched operations and the cost of a single admin Fate read', async () => {
     const admin = await createTestUser(env.db, 'batch-admin', 'github', undefined, 'free', 'admin');
     const read = (count: number, ids: Array<string>) =>
@@ -161,6 +214,8 @@ describe('auth middleware', () => {
 
     expect((await read(2, ['overview'])).status).toBe(200);
     expect((await read(33, ['overview'])).status).toBe(413);
+    // The transport checks the shared ID budget before per-read complexity.
+    expect((await read(2, Array<string>(501).fill('overview'))).status).toBe(413);
     const costly = await read(
       1,
       Array.from({ length: 600 }, (_, i) => String(i)),
@@ -480,7 +535,7 @@ describe('auth middleware', () => {
     expect(html).toContain('<div id="app">');
     expect(html).toContain('src="/admin/client.js?fate=4"');
     expect(html).toContain('href="/admin/style.css"');
-    expect(html).toContain('class="astryx-app-shell');
+    expect(html).toContain('class="void-admin-shell');
     expect(htmlResponse.headers.get('Cache-Control')).toBe('private, no-store');
 
     const navigation = await req('/admin/users', admin.adminJwt, {
@@ -492,7 +547,56 @@ describe('auth middleware', () => {
     expect((await navigation.json<{ component: string }>()).component).toBe('users');
   });
 
+  test('the admin menu works with a collapsed sidebar, a narrow screen and keyboard navigation', async () => {
+    const admin = await createTestUser(env.db, 'menu-admin', 'github', undefined, 'free', 'admin');
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage();
+      page.setDefaultTimeout(5000);
+      await page
+        .context()
+        .addCookies([{ name: 'admin_token', value: admin.adminJwt, url: 'http://localhost' }]);
+      await routeAdminToApp(page, { ...env, DEV_AUTH_BYPASS: 'true' });
+      await page.goto('http://localhost/admin/users');
+      await page.locator('[data-hydrated="true"]').waitFor();
+      await page.getByRole('button', { name: 'Collapse sidebar' }).click();
+      const nav = page.getByRole('navigation', { name: 'Admin sections' });
+      await nav.getByRole('link', { name: 'Projects', exact: true }).click();
+      // The placeholder that shows while the page loads has the same heading and its own menu, which
+      // goes away with it. Only the loaded page has the search field.
+      await page.getByRole('combobox', { name: 'Search projects' }).waitFor();
+      await page.getByRole('button', { name: 'Expand sidebar' }).waitFor();
+      await page.setViewportSize({ width: 390, height: 844 });
+      await nav.waitFor({ state: 'hidden' });
+      const toggle = page.getByRole('button', { name: 'Admin sections' });
+      await toggle.click();
+      await nav.waitFor();
+      await page.keyboard.press('Escape');
+      await nav.waitFor({ state: 'hidden' });
+      expect(await toggle.evaluate((element) => element === document.activeElement)).toBe(true);
+      await toggle.click();
+      await nav.getByRole('link', { name: 'Users', exact: true }).click();
+      await page.getByRole('heading', { name: 'Users', exact: true }).waitFor();
+      await nav.waitFor({ state: 'hidden' });
+      const search = page.getByRole('combobox', { name: 'Search users' });
+      await search.fill(admin.login);
+      const match = page.getByRole('option', { name: /menu-admin/ });
+      await match.click();
+      await page.waitForURL('http://localhost/admin/users/' + admin.id);
+      await page.getByRole('heading', { name: admin.login, exact: true }).waitFor();
+      await page.getByRole('button', { name: admin.login, exact: true }).click();
+      const logout = page.waitForRequest(
+        (request) => new URL(request.url()).pathname === '/admin/logout',
+      );
+      await page.getByRole('menuitem', { name: 'Log out' }).click();
+      expect((await logout).method()).toBe('POST');
+    } finally {
+      await browser.close();
+    }
+  }, 15_000);
+
   test('keeps the project usable if only its security section fails', async () => {
+    const report = vi.spyOn(console, 'error').mockImplementation(() => {});
     const admin = await createTestUser(
       env.db,
       'project-admin',
@@ -512,6 +616,11 @@ describe('auth middleware', () => {
     expect(visibleMarkup(html)).toContain(project.slug);
     expect(visibleMarkup(html)).toContain('Security details are unavailable.');
     expect(html).not.toContain('internal failure');
+    expect(report).toHaveBeenCalledWith(
+      '[admin] Fate request failed',
+      expect.objectContaining({ name: 'projectDetail', field: 'security' }),
+    );
+    expect(JSON.stringify(report.mock.calls)).not.toContain('internal failure');
     expect(security).toHaveBeenCalledTimes(1);
     await req('/admin/fate', admin.adminJwt, fateQuery('projectDetail', path, ['id', 'project']));
     expect(security).toHaveBeenCalledTimes(1);
@@ -612,10 +721,9 @@ describe('auth middleware', () => {
       await page
         .getByRole('heading', { name: `Deployment ${deployment.id}`, exact: true })
         .waitFor();
-      await page
-        .getByText('remember-this-filter', { exact: true })
-        .filter({ visible: true })
-        .waitFor();
+      await expect
+        .poll(() => page.getByPlaceholder('Filter logs').inputValue())
+        .toBe('remember-this-filter');
       expect(errors).toEqual([]);
     } finally {
       await browser.close();
@@ -687,7 +795,7 @@ describe('auth middleware', () => {
         });
         const geometry = () =>
           page.evaluate(() =>
-            ['#health-status', '#health-status .astryx-layout-header', '#health-checks'].map(
+            ['#health-status', '#health-status .void-admin-card-title', '#health-checks'].map(
               (selector) => {
                 const { x, y, width, height } = document
                   .querySelector(selector)!
@@ -699,7 +807,7 @@ describe('auth middleware', () => {
         const loading = await geometry();
         expect(
           await page
-            .locator('#health-status .astryx-layout-header')
+            .locator('#health-status .void-admin-card-title')
             .evaluate((element) => getComputedStyle(element).backgroundColor),
         ).not.toBe('rgba(0, 0, 0, 0)');
         state = 'healthy';
@@ -1009,7 +1117,7 @@ describe('admin Zero Trust', () => {
     expect(html).toContain('name="apiToken"');
     expect(html.toLowerCase()).toContain('autocomplete="new-password"');
     expect(checkedValues(html, 'existingProjects')).toEqual(['public']);
-    expect(html).toContain('name="protectNewProjects" value="yes"');
+    expect(checkedValues(html, 'protectNewProjects')).toEqual(['yes']);
     // Zero Trust always uses the installation account; there is no account field.
     expect(html).not.toContain('name="accountId"');
     expectNoZeroTrustSecrets(html);
@@ -1669,15 +1777,15 @@ describe('GET /admin/ (dashboard)', () => {
             ),
           ).toBe(true);
           if (path === '/admin/signup-control') {
-            const pattern = page.getByRole('textbox', { name: 'Pattern Required', exact: true });
+            const pattern = page.getByRole('textbox', { name: 'Pattern', exact: true });
             const patternHeight = await pattern.evaluate(
-              (input) => input.parentElement!.getBoundingClientRect().height,
+              (input) => input.getBoundingClientRect().height,
             );
             // The identity grant form below has its own Note field; compare the pattern form's.
             const noteHeight = await page
               .getByRole('textbox', { name: 'Note', exact: true })
               .first()
-              .evaluate((input) => input.parentElement!.getBoundingClientRect().height);
+              .evaluate((input) => input.getBoundingClientRect().height);
             expect(Math.abs(patternHeight - noteHeight)).toBeLessThan(1);
             await pattern.fill('alice\nbob\ncarol');
             await expect
@@ -1685,9 +1793,7 @@ describe('GET /admin/ (dashboard)', () => {
               .toBeGreaterThan(patternHeight + 30);
             await pattern.fill('alice');
             await expect
-              .poll(() =>
-                pattern.evaluate((input) => input.parentElement!.getBoundingClientRect().height),
-              )
+              .poll(() => pattern.evaluate((input) => input.getBoundingClientRect().height))
               .toBeCloseTo(patternHeight, 0);
             await pattern.fill('a-very-long-company-domain.example.com, '.repeat(10));
             expect(
@@ -1706,9 +1812,7 @@ describe('GET /admin/ (dashboard)', () => {
             }
             await pattern.fill('');
             expect(
-              await pattern.evaluate(
-                (input) => input.parentElement!.getBoundingClientRect().height,
-              ),
+              await pattern.evaluate((input) => input.getBoundingClientRect().height),
             ).toBeCloseTo(patternHeight, 0);
             const policy = page.getByRole('region', { name: 'Who can join?', exact: true });
             const toggle = policy.locator('form[action="/admin/signup-control/toggle"]');
@@ -2902,9 +3006,8 @@ describe('GET /admin/projects/:id', () => {
       await userPage.goto(`http://localhost/admin/users/${teammate.id}`);
       await userPage.locator('[data-hydrated="true"]').waitFor();
       const roleForm = userPage.locator(`form[action="/admin/users/${teammate.id}/role"]`);
-      await roleForm.locator('button[aria-haspopup="listbox"]').click();
-      await userPage.getByRole('option', { name: 'Administrator', exact: true }).click();
-      expect(await roleForm.locator('input[name="role"]').inputValue()).toBe('admin');
+      await roleForm.getByLabel('Role').selectOption('admin');
+      expect(await roleForm.getByLabel('Role').inputValue()).toBe('admin');
       await Promise.all([
         userPage.waitForURL(`http://localhost/admin/users/${teammate.id}/role`),
         roleForm.getByRole('button', { name: 'Save role' }).click(),
@@ -3176,14 +3279,12 @@ describe('GET /admin/deployments/:id', () => {
           .boundingBox())!;
         const kv = (await card.locator('th').filter({ hasText: /^KV$/ }).boundingBox())!;
         expect(kv.y).toBeGreaterThan(heading.y + heading.height);
-        const table = (await card
-          .getByRole('group', { name: 'Table', exact: true })
-          .boundingBox())!;
+        const table = (await card.locator('.void-table-scroll').boundingBox())!;
         expect(kv.y).toBeGreaterThanOrEqual(table.y);
         expect(kv.y + kv.height).toBeLessThanOrEqual(table.y + table.height);
-        const trigger = card.getByRole('button', { name: 'Raw JSON', exact: true });
-        expect(await trigger.getAttribute('aria-expanded')).toBe('false');
-        const triggerBox = (await trigger.boundingBox())!;
+        const trigger = card.locator('summary').filter({ hasText: 'Raw JSON' });
+        expect(await card.locator('details').getAttribute('open')).toBeNull();
+        const triggerBox = (await card.locator('details').boundingBox())!;
         expect(triggerBox.y - (table.y + table.height)).toBeCloseTo(16, 0);
         const json = card.locator('pre');
         expect(await json.isVisible()).toBe(false);
@@ -3193,7 +3294,7 @@ describe('GET /admin/deployments/:id', () => {
         expect(await trigger.evaluate((button) => getComputedStyle(button).transform)).toBe('none');
         await page.mouse.up();
         await json.waitFor({ state: 'visible' });
-        expect(await trigger.getAttribute('aria-expanded')).toBe('true');
+        expect(await card.locator('details').getAttribute('open')).not.toBeNull();
         expect(await json.textContent()).toBe(JSON.stringify(JSON.parse(manifest), null, 2));
         await json.locator('code span').first().waitFor();
         expect(await json.textContent()).toBe(JSON.stringify(JSON.parse(manifest), null, 2));
@@ -3213,7 +3314,7 @@ describe('GET /admin/deployments/:id', () => {
         await trigger.focus();
         await trigger.press('Enter');
         await json.waitFor({ state: 'hidden' });
-        expect(await trigger.getAttribute('aria-expanded')).toBe('false');
+        expect(await card.locator('details').getAttribute('open')).toBeNull();
         expect(
           await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
         ).toBe(true);

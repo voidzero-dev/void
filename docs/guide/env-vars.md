@@ -74,11 +74,13 @@ For bulk upload, prepare a dotenv-formatted file containing only production serv
 void secret sync production-secrets.txt
 ```
 
+To run these commands in CI on a Void platform, create a [token that can only set secrets](./platform/installation/first-deployment.md#set-secrets-from-ci).
+
 Secret commands validate values against `env.ts` before upload. Production values are encrypted and validated again at Worker startup.
 
 Client-prefixed keys are rejected by secret commands. Keep local development credentials and `VITE_*` values out of the production secrets file.
 
-`void deploy` requires every required server key to exist remotely. It never uploads `.env` values.
+`void deploy` requires every required server key to exist remotely. It checks before it provisions resources or builds the app, and again after the build, before it applies migrations or uploads the Worker. On the Void platform, the second check reads `env.ts` and everything it imports again, so a build that generates them or makes a key required is covered too. A direct Cloudflare deploy checks the keys that were required before the build. An app with `output: 'static'` gets only the second check, once Void knows it needs a Worker. Deploys never upload `.env` values.
 
 The same secret commands work for direct Cloudflare deployments. Schema-declared server values must be Worker secrets, not plaintext `vars`.
 

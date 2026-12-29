@@ -63,7 +63,7 @@ jobs:
       ${{ !cancelled() && needs.check-ref.result == 'success' &&
           (needs.ci.result == 'success' ||
             (needs.check-ref.outputs.artifact != '' && needs.ci.result == 'skipped')) }}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     environment: Prod
     permissions:
       actions: read

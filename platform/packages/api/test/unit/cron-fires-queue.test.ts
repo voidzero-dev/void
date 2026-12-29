@@ -1,3 +1,4 @@
+import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
 import { describe, expect, it, vi } from 'vite-plus/test';
 import { processCronFiresBatch } from '../../src/cron-fires-queue.ts';
 import type { CronFireMessage } from '../../src/cron-fires-queue.ts';
@@ -477,5 +478,62 @@ describe('processCronFiresBatch no retry after dispatch', () => {
     );
 
     expect(runs).toEqual([WORKER, BAR_WORKER]);
+  });
+});
+
+describe('processCronFiresBatch with a Worker that redirects', () => {
+  it('logs a run the app answers with a redirect as failed', async () => {
+    // workerd follows a redirect on a service binding unless the request says not to, so the app
+    // runs there and a relay Worker repeats each request the API makes.
+    const worker = { modules: true, compatibilityDate: '2026-02-12' };
+    const runtime = new Miniflare(
+      convertV4MiniflareOptions({
+        workers: [
+          {
+            ...worker,
+            name: 'relay',
+            serviceBindings: { APP: 'app' },
+            script: `export default {
+              fetch: async (request, env) => env.APP.fetch(new Request(request.url, {
+                method: request.method,
+                body: await request.text(),
+                redirect: request.headers.get('x-redirect'),
+              })),
+            };`,
+          },
+          {
+            ...worker,
+            name: 'app',
+            script: `export default {
+              fetch: (request) => new URL(request.url).pathname === '/login'
+                ? new Response('Sign in')
+                : new Response(null, { status: 303, headers: { Location: '/login' } }),
+            };`,
+          },
+        ],
+      }),
+    );
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const env = makeEnv(
+        async (request) =>
+          (await runtime.dispatchFetch(request.url, {
+            method: request.method,
+            body: await request.text(),
+            headers: { 'x-redirect': request.redirect },
+            redirect: 'manual',
+          })) as unknown as Response,
+      );
+      const msg = makeMessage({ workerName: WORKER, cron: '0 * * * *', scheduledTime: 0 });
+
+      await processCronFiresBatch(makeBatch([msg]), env);
+
+      expect(msg.ack).toHaveBeenCalledOnce();
+      expect(msg.retry).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('status=303'));
+    } finally {
+      warn.mockRestore();
+      await runtime.dispose();
+    }
   });
 });

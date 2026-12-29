@@ -1,6 +1,7 @@
 ---
 title: Asset packs per deployment
-status: proposed
+status: superseded
+superseded-by: 0107-asset-segments.md
 created: 2026-12-11
 ---
 

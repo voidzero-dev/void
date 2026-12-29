@@ -9,7 +9,9 @@ import type {
 
 /**
  * Where a subscription stands. `live` carries `missed`: whether the topic published while this
- * subscription wasn't live, after a reconnect or a hidden tab. It's always false the first time.
+ * subscription wasn't live, after a reconnect or a hidden tab, or whether a relayed topic can't
+ * tell. A topic of this app is never `missed` the first time. A relayed one can be, since its
+ * relay opens after its first subscriber.
  */
 export type LiveSubscriptionStatus =
   | { state: 'connecting' }
@@ -72,6 +74,8 @@ type LiveSubscription = {
   cursor?: string;
   wasLive: boolean;
   missed: boolean;
+  /** A `missed` event arrived before the answer to its subscribe. */
+  missedEarly: boolean;
   /** A retryable refusal it hasn't recovered from. */
   error?: LiveSubscriptionError;
   /** The status `onStatus` last received. */
@@ -88,7 +92,8 @@ type LiveSubscription = {
 
 type ControlEntry = { operation: LiveControlOperation; subscription: LiveSubscription };
 
-type LiveRevokedEvent = { subscriptionId: string; topic: string };
+/** The data of a `revoked` or `missed` event. */
+type LiveSubscriptionNotice = { subscriptionId: string; topic: string };
 
 const CONNECTING: LiveSubscriptionStatus = { state: 'connecting' };
 const PAUSED: LiveSubscriptionStatus = { state: 'paused' };
@@ -102,7 +107,7 @@ const PAUSED: LiveSubscriptionStatus = { state: 'paused' };
  * server would apply a late request to the next stream, so the next stream waits for its answer.
  */
 export class LiveClientSubscriptions {
-  /** What the app wants, by id. */
+  /** What the app wants, by id. Subscriptions that wait for a request get their turn in this order. */
   private readonly wanted = new Map<string, LiveSubscription>();
   /** What the server holds on the stream `heldOn` stands for, by id. */
   private readonly held = new Map<string, LiveSubscription>();
@@ -116,6 +121,8 @@ export class LiveClientSubscriptions {
   /** One timer for every subscription in `waiting`. */
   private retry: { at: number; timer: ReturnType<typeof setTimeout> | null } | null = null;
   private retryAttempt = 0;
+  /** The last request left out retries that were due, so the next one starts with them. */
+  private retriesFirst = false;
   private syncing = false;
   private updating = false;
   private dirty = false;
@@ -149,6 +156,7 @@ export class LiveClientSubscriptions {
       onStatus: options.onStatus,
       wasLive: false,
       missed: false,
+      missedEarly: false,
       reported: null,
       settle: null,
       handle: Symbol(),
@@ -167,6 +175,10 @@ export class LiveClientSubscriptions {
 
     this.wanted.set(subscription.id, subscription);
     if (previous) {
+      if (previous.error || this.sending.has(previous) || this.held.get(previous.id) === previous) {
+        // The previous one had its turn. Otherwise this one takes its place.
+        this.moveToBack(subscription);
+      }
       this.waiting.delete(previous);
       if (!this.sending.has(previous)) {
         // Nothing will answer it now. The server replaces it in place when the new one arrives.
@@ -194,7 +206,7 @@ export class LiveClientSubscriptions {
   }
 
   revoked(data: string): void {
-    const event = this.parse<LiveRevokedEvent>(data);
+    const event = this.parse<LiveSubscriptionNotice>(data);
     const subscription = event && this.wanted.get(event.subscriptionId);
     if (subscription && subscription.topic === event.topic) {
       if (this.held.get(subscription.id) === subscription) {
@@ -206,6 +218,26 @@ export class LiveClientSubscriptions {
       );
       this.update();
     }
+  }
+
+  /**
+   * A relayed topic can't tell what this subscription missed while its relay opened or
+   * reconnected. It reports `live` with `missed: true` again, even if it already did, so the app
+   * refetches. Before its subscribe is answered, that waits for the answer.
+   */
+  missed(data: string): void {
+    const event = this.parse<LiveSubscriptionNotice>(data);
+    const subscription = event && this.wanted.get(event.subscriptionId);
+    if (!subscription || subscription.topic !== event.topic) {
+      return;
+    }
+    if (this.held.get(subscription.id) !== subscription) {
+      subscription.missedEarly = true;
+      return;
+    }
+    subscription.missed = true;
+    subscription.reported = null;
+    this.update();
   }
 
   close(): void {
@@ -288,10 +320,11 @@ export class LiveClientSubscriptions {
     if (this.held.get(subscription.id) === subscription) {
       return { state: 'live', missed: subscription.missed };
     }
+    if (subscription.error && connection.hidden) {
+      return PAUSED;
+    }
     if (this.waiting.has(subscription) && subscription.error && this.retry) {
-      return connection.hidden
-        ? PAUSED
-        : { state: 'retrying', error: subscription.error, retryAt: this.retry.at };
+      return { state: 'retrying', error: subscription.error, retryAt: this.retry.at };
     }
     if (connection.retry) {
       const error = toSubscriptionError(connection.retry.error);
@@ -300,13 +333,22 @@ export class LiveClientSubscriptions {
     return CONNECTING;
   }
 
+  private moveToBack(subscription: LiveSubscription): void {
+    this.wanted.delete(subscription.id);
+    this.wanted.set(subscription.id, subscription);
+  }
+
   /**
-   * What the server should change: unsubscribes first, so they free room for subscribes. A
+   * What the next request changes: unsubscribes first, so they free room for subscribes. A
    * replacement on the same topic keeps the old subscription until the server places the new one.
    * One on another topic that's waiting to retry releases the old one, since holding it could keep
    * the room another replacement waits for, such as two subscriptions swapping full topics.
+   *
+   * A request takes as long as its slowest topic check, and only one is out at a time. New
+   * subscriptions therefore go without the retries that are due, but only once in a row: the next
+   * request starts with those retries, and new subscriptions take the room that's left.
    */
-  private pendingOperations(): Array<ControlEntry> {
+  private nextOperations(): Array<ControlEntry> {
     const entries: Array<ControlEntry> = [];
     for (const [id, subscription] of this.held) {
       const wanted = this.wanted.get(id);
@@ -318,14 +360,31 @@ export class LiveClientSubscriptions {
         entries.push({ operation: { kind: 'unsubscribe', id }, subscription });
       }
     }
+    const room = this.connection.maxOperations - entries.length;
+    if (room <= 0) {
+      return entries.slice(0, this.connection.maxOperations);
+    }
+    const added: Array<LiveSubscription> = [];
+    const retries: Array<LiveSubscription> = [];
     for (const subscription of this.wanted.values()) {
       if (
         this.held.get(subscription.id) !== subscription &&
         !this.waiting.has(subscription) &&
         !this.removing.has(subscription)
       ) {
-        entries.push({ operation: subscribeOperation(subscription), subscription });
+        if (!subscription.error) {
+          added.push(subscription);
+        } else if (!this.connection.hidden) {
+          // The tab can become hidden after the timer fires but before this retry gets a turn.
+          retries.push(subscription);
+        }
       }
+    }
+    const leaveOutRetries = added.length > 0 && retries.length > 0 && !this.retriesFirst;
+    this.retriesFirst = leaveOutRetries;
+    const next = leaveOutRetries ? added : [...retries, ...added];
+    for (const subscription of next.slice(0, room)) {
+      entries.push({ operation: subscribeOperation(subscription), subscription });
     }
     return entries;
   }
@@ -338,7 +397,7 @@ export class LiveClientSubscriptions {
     try {
       while (this.connection.state === 'open' && !this.closed) {
         const { generation, signal } = this.connection;
-        const batch = this.pendingOperations().slice(0, this.connection.maxOperations);
+        const batch = this.nextOperations();
         if (batch.length === 0) {
           this.connection.healthy();
           return;
@@ -388,7 +447,9 @@ export class LiveClientSubscriptions {
       const isWanted = this.wanted.get(subscription.id) === subscription;
       if (result?.ok) {
         this.held.set(subscription.id, subscription);
-        subscription.missed = subscription.wasLive && result.missed !== false;
+        subscription.missed =
+          subscription.missedEarly || (subscription.wasLive && result.missed !== false);
+        subscription.missedEarly = false;
         subscription.wasLive = true;
         subscription.error = undefined;
         if (result.cursor !== undefined) {
@@ -409,6 +470,7 @@ export class LiveClientSubscriptions {
       } else if (error.retryable) {
         subscription.error = error;
         this.waiting.add(subscription);
+        this.moveToBack(subscription);
       } else {
         this.refuse(subscription, error);
       }
@@ -417,6 +479,13 @@ export class LiveClientSubscriptions {
 
   /** The request failed as a whole, so the server's view is unknown. A new stream resets it. */
   private failed(batch: Array<ControlEntry>, error: LiveSubscriptionError): void {
+    // A forwarding route can have a smaller body or operation limit than the owner.
+    if (error.code === 'PAYLOAD_TOO_LARGE' && batch.length > 1) {
+      this.connection.maxOperations = Math.min(
+        this.connection.maxOperations,
+        Math.floor(batch.length / 2),
+      );
+    }
     // The stream's limit dropped below this request while it was out (a `ready` after the
     // fallback). The server applied none of it, so the next pass sends it again within the limit.
     const resend = batch.length > this.connection.maxOperations;

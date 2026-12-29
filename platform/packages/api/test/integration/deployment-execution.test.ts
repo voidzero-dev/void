@@ -18,6 +18,7 @@ import { R2_CALLS_AWAITING_HEADERS } from '../../src/concurrency.ts';
 import {
   cancelDeployment,
   countUserDeploymentsToday,
+  deleteProjectCascade,
   failStaleDeployments,
   getDeployment,
   getProject,
@@ -79,6 +80,7 @@ import {
   MemoryKVNamespace,
   mockCfApi,
   setupEnv,
+  stageUploadedAsset,
   teardownEnv,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
@@ -114,7 +116,7 @@ beforeEach(async () => {
   queuedEnv = { ...env, DEPLOYMENTS_QUEUE: { send } } as unknown as ApiEnv['Bindings'];
   user = await createTestUser(env.db);
   project = await createTestProject(env.db, user.id);
-  await env.STATIC_ASSETS_R2.put(`assets/${project.id}/${hash}`, bytes.buffer);
+  await stageUploadedAsset(env, project.id, hash, bytes);
   mockCfApi();
 });
 afterEach(() => {
@@ -138,7 +140,7 @@ function payload() {
   };
 }
 
-async function post(key = crypto.randomUUID(), body: unknown = payload(), jwt = user.jwt) {
+async function post(key: string = crypto.randomUUID(), body: unknown = payload(), jwt = user.jwt) {
   const response = await app.fetch(
     new Request(`https://api.test/projects/${project.id}/deploy`, {
       method: 'POST',
@@ -819,7 +821,7 @@ describe('durable execution claim and revocation', () => {
       const blake3 = computeAssetHash(content.buffer, path);
       assetManifest[path] = { blake3, md5: 'b'.repeat(32), size: content.byteLength };
       const stored = index === tampered ? new TextEncoder().encode('<h1>page xxx</h1>') : content;
-      await env.STATIC_ASSETS_R2.put(`assets/${project.id}/${blake3}`, stored);
+      await stageUploadedAsset(env, project.id, blake3, stored, 'approval_test');
     }
     const response = await post(crypto.randomUUID(), { ...payload(), assetManifest });
     expect(response.status).toBe(200);
@@ -1242,6 +1244,92 @@ describe('durable execution claim and revocation', () => {
       workers: 1,
     });
     expect(await env.STATIC_ASSETS_R2.get(moduleKey)).toBeNull();
+  });
+
+  describe('with apps and callers', () => {
+    type AppCallUpload = { bindings: Array<{ name: string; props?: unknown }> };
+    const uploads: Array<AppCallUpload> = [];
+
+    async function admitAppCalls(key: string = crypto.randomUUID()): Promise<string> {
+      uploads.length = 0;
+      queuedEnv.DISPATCH = {
+        get: () => ({ fetch: async () => Response.json({ ready: true }) }),
+      } as unknown as DispatchNamespace;
+      mockCfApi({
+        uploadWorker: async (_url, init) => {
+          const metadata = (init!.body as FormData).get('metadata') as Blob;
+          uploads.push(JSON.parse(await metadata.text()) as AppCallUpload);
+          return cfSuccess({});
+        },
+      });
+      const response = await post(key, {
+        ...payload(),
+        manifest: {
+          version: 16,
+          assetManifestVersion: 2,
+          bindings: {},
+          type: 'void',
+          apps: { inbox: { project: 'inbox-prod' } },
+          callers: { inbox: { project: 'inbox-prod' } },
+          appCallRoutes: [{ pattern: '/api/items', apps: ['inbox'] }],
+        },
+        workerFiles: { 'index.js': btoa('export default { fetch() { return new Response(); } }') },
+      });
+      expect(response.status).toBe(200);
+      return response.headers.get('x-void-deployment-id')!;
+    }
+
+    const routing = () => env.ROUTING.get<Record<string, unknown>>(`slug:${project.slug}`, 'json');
+
+    it('binds and allows the projects it was accepted with', async () => {
+      const inbox = await createTestProject(env.db, user.id, 'inbox-prod');
+      await run(await admitAppCalls());
+      expect(uploads[0]?.bindings.find(({ name }) => name === '__VOID_APP_INBOX')?.props).toEqual({
+        caller: project.id,
+        target: { projectId: inbox.id, slug: 'inbox-prod' },
+      });
+    });
+
+    it('fails when a project it names was replaced before the queue ran it', async () => {
+      const inbox = await createTestProject(env.db, user.id, 'inbox-prod');
+      const id = await admitAppCalls();
+      await deleteProjectCascade(env.db, inbox.id);
+      const replacement = await createTestProject(env.db, user.id, 'inbox-prod');
+      expect(replacement.id).not.toBe(inbox.id);
+      const message = await run(id);
+      expect(message.ack).toHaveBeenCalledOnce();
+      expect(uploads).toEqual([]);
+      expect(await routing()).toBeNull();
+      expect(await env.db.select().from(deployments)).toMatchObject([{ id, status: 'failed' }]);
+      const events = (await getDeploymentOperation(env.db, id))?.events.map(({ event }) => event);
+      expect(JSON.stringify(events)).toContain('was deleted or replaced after this deploy');
+    });
+
+    it.each(['before', 'after'])(
+      'returns the receipt of the same request once a project it names is gone, %s it ran',
+      async (when) => {
+        const inbox = await createTestProject(env.db, user.id, 'inbox-prod');
+        const key = crypto.randomUUID();
+        const id = await admitAppCalls(key);
+        if (when === 'after') {
+          await run(id);
+          expect(await env.db.select().from(deployments)).toMatchObject([{ id, status: 'live' }]);
+        }
+        await deleteProjectCascade(env.db, inbox.id);
+        expect(await admitAppCalls(key)).toBe(id);
+      },
+    );
+
+    it('fails when a project it names was deleted before the queue ran it', async () => {
+      const inbox = await createTestProject(env.db, user.id, 'inbox-prod');
+      const id = await admitAppCalls();
+      await deleteProjectCascade(env.db, inbox.id);
+      await run(id);
+      expect(uploads).toEqual([]);
+      expect(await env.db.select().from(deployments)).toMatchObject([{ id, status: 'failed' }]);
+      const events = (await getDeploymentOperation(env.db, id))?.events.map(({ event }) => event);
+      expect(JSON.stringify(events)).toContain('was deleted or replaced after this deploy');
+    });
   });
 
   it('does not upload corrupt staged modules or acknowledge an unknown execution outcome', async () => {
@@ -2049,28 +2137,39 @@ describe('durable execution of modules in the content-addressed store', () => {
     expect(await collectWorkerModules(env.db, env.STATIC_ASSETS_R2, project.id, later)).toBe(1);
   });
 
-  it('collects Worker modules before the asset orphan sweep after a deploy', async () => {
+  it('collects Worker modules before asset segments after a deploy', async () => {
     mockCfApi({ uploadWorker: async () => cfSuccess({}) });
     const { workerInput } = await uploadToStore({ 'index.js': 'export default {};' });
     const response = await post(crypto.randomUUID(), workerPayload(workerInput));
     expect(response.status).toBe(200);
     const id = response.headers.get('x-void-deployment-id')!;
+    // An abandoned upload whose protection has expired, for segment GC to delete.
+    const abandoned = `assets/${project.id}/${'e'.repeat(32)}`;
+    await stageUploadedAsset(env, project.id, 'e'.repeat(32), 'abandoned');
+    await env.db.execute(
+      sql`UPDATE asset_segments SET expires_at = now() - interval '1 second' WHERE key = ${abandoned}`,
+    );
     const r2 = env.STATIC_ASSETS_R2;
     const sweeps: Array<'modules' | 'assets'> = [];
     const watched = Object.create(r2) as R2Bucket;
     watched.list = (options) => {
       if (options?.prefix === `worker-modules/${project.id}/` && !options.startAfter) {
         sweeps.push('modules');
-      } else if (options?.prefix === `assets/${project.id}/` && options.limit === 1000) {
-        sweeps.push('assets');
       }
       return r2.list(options);
+    };
+    watched.delete = (keys) => {
+      if ((Array.isArray(keys) ? keys : [keys]).includes(abandoned)) {
+        sweeps.push('assets');
+      }
+      return r2.delete(keys);
     };
     queuedEnv = { ...queuedEnv, STATIC_ASSETS_R2: watched };
     expect((await run(id)).ack).toHaveBeenCalledOnce();
     expect(await env.db.select().from(deployments)).toMatchObject([{ id, status: 'live' }]);
-    // A run that ends during the asset sweep has still collected modules.
+    // A run that ends during segment collection has still collected modules.
     expect(sweeps).toEqual(['modules', 'assets']);
+    expect(await r2.head(abandoned)).toBeNull();
   });
 
   /**

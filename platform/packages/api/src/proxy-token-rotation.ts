@@ -680,7 +680,7 @@ async function patchNext(tx: DbOrTx, ctx: StepContext, locked: LockedStep): Prom
       ctx.workerName = resource.cf_id;
       const native = await ctx.cf.getScriptBindings(resource.cf_id);
       if (!native) {
-        throw new Error('Active custom Durable Object Worker is missing.');
+        throw new Error('Active Durable Object Worker is missing.');
       }
       verifyManagedDurableObjectOwnership(ctx.env, ctx.projectId, resource, native);
       if (
@@ -689,11 +689,11 @@ async function patchNext(tx: DbOrTx, ctx: StepContext, locked: LockedStep): Prom
             binding.name === '__VOID_DURABLE_DEPLOYMENT' && binding.text === row.deploymentId,
         )
       ) {
-        throw new Error('Active custom Durable Object release differs.');
+        throw new Error('Active Durable Object release differs.');
       }
       const existing = tokenBinding(native);
       if (existing?.type !== 'plain_text') {
-        throw new Error('Custom Durable Object proxy token is missing.');
+        throw new Error('Durable Object proxy token is missing.');
       }
       if (existing.text !== token) {
         ctx.workerAheadOfRow = true;
@@ -703,7 +703,7 @@ async function patchNext(tx: DbOrTx, ctx: StepContext, locked: LockedStep): Prom
             buildProxyTokenBindingsPatch(native, token),
           )) ?? (await ctx.cf.getScriptBindings(resource.cf_id));
         if (tokenBinding(result ?? [])?.text !== token) {
-          throw new Error('Custom Durable Object did not take the new proxy token.');
+          throw new Error('Durable Object did not take the new proxy token.');
         }
       }
       await tx

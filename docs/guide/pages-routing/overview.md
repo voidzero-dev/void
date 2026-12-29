@@ -215,7 +215,7 @@ import { routeUrl } from 'void/routes';
 
 ```svelte [Svelte]
 <script>
-  import { Link } from "@void/svelte";
+  import { Link } from '@void/svelte';
   import { routeUrl } from 'void/routes';
 </script>
 
@@ -257,7 +257,7 @@ import { Link } from '@void/react';
 <Link
   href="/settings"
   onNavigate={(event) => {
-    if (!confirm('Leave this page?')) {
+    if (!navigator.onLine) {
       event.preventDefault();
     }
   }}
@@ -271,7 +271,7 @@ import { Link } from '@void/react';
 import { Link } from '@void/vue';
 
 function onNavigate(event: { preventDefault(): void }) {
-  if (!confirm('Leave this page?')) {
+  if (!navigator.onLine) {
     event.preventDefault();
   }
 }
@@ -299,7 +299,7 @@ function onNavigate(event: { preventDefault(): void }) {
 <Link
   href="/settings"
   onNavigate={(event) => {
-    if (!confirm('Leave this page?')) {
+    if (!navigator.onLine) {
       event.preventDefault();
     }
   }}
@@ -326,7 +326,7 @@ import { Link } from '@void/solid';
 <Link
   href="/settings"
   onNavigate={(event) => {
-    if (!confirm('Leave this page?')) {
+    if (!navigator.onLine) {
       event.preventDefault();
     }
   }}
@@ -336,6 +336,8 @@ import { Link } from '@void/solid';
 ```
 
 :::
+
+To ask before leaving a page with unsaved changes, use [`useConfirmLeave()`](./actions-and-forms.md#confirm-leave). It covers every link on the page, Back, and Forward.
 
 `prefetch` and `reloadDocument` work only with GET links. GET `data` becomes query parameters; use scalar values or arrays.
 
@@ -360,6 +362,19 @@ router.visit('/logout', { method: 'POST' }); // non-GET navigation
 ```
 
 You can also pass URL strings or `URL` instances to these router methods. See [Typed URLs and Navigation](../type-safety.md#typed-urls-and-navigation) for query values, fragments, and catch-all routes.
+
+`visit()` can update the current page's query with a function. `previous` is the query `usePageQuery()` returns, and the result is checked against the page's schema input:
+
+```ts
+await router.visit({
+  pathname: '/orders',
+  query: (previous) => ({ ...previous, status: 'open', page: 1 }),
+  queryDefaults: { page: 1 },
+});
+// /orders?status=open
+```
+
+A query updater can only target the page on screen. See [Page query](../type-safety.md#page-query) for `queryDefaults` and the schema types.
 
 `router.visit()` updates the page in place for same-origin URLs. `http(s)` URLs on another origin get a full page load, and other schemes such as `javascript:` are rejected.
 
@@ -633,7 +648,9 @@ Add `prefetch` to a `Link` to load its page before the user clicks. This markup 
 
 The page loads on hover, press, keyboard focus, or touch. The next visit can use the cached data. Use `cacheFor` to choose how long to reuse it. If the page keeps its data in a client-side store, export a [client `prefetch`](./loaders.md#prefetching-client-data) to start those requests too.
 
-For an app-wide default, set `prefetch.defaultStrategy` in your [adapter plugin](../../reference/api/pages.md#prefetching). A link's own `prefetch` value overrides it. Prefer `'hover'` or `'click'`; `'mount'` and `'visible'` can load many pages in a long list.
+For an app-wide default, set `prefetch.defaultStrategy` in your adapter plugin. A link's own `prefetch` value overrides it.
+
+On a long list, Pages prefetches links using `'visible'` or `'mount'` one at a time. Combine `'visible'` with `'hover'` to give a link priority when someone hovers over it, focuses it, or presses it. Following a link starts navigation without waiting for other prefetches to finish.
 
 `Link` skips prefetching when the browser reports data saver or a 2G connection. Only Chromium-based browsers report these settings. See [Prefetching](../../reference/api/pages.md#prefetching) for all strategies and cache options.
 
@@ -706,6 +723,51 @@ Void manages scroll position for Pages automatically:
 - **Actions and forms** keep scroll when updating the current page. Redirects follow normal navigation behavior.
 - **Hash links** (`/docs#api`) scroll to the target element. Same-page hash links (`#section`) skip the server fetch unless you request a fresh page with `preserveState: false`. If the target renders later, such as inside Suspense or after client-side data loads, Void scrolls to it when it appears, unless the visitor turns the mouse wheel, clicks, taps, or presses a key first. It waits up to 10 seconds. The same applies when a visitor opens a URL with a hash directly, as long as the page hasn't scrolled by then.
 
+### Scroll inside an element
+
+When your layout scrolls an element instead of the window, name the element with `data-void-scroll`:
+
+```tsx [pages/layout.tsx]
+export default function Layout({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="app">
+      <nav>…</nav>
+      <main data-void-scroll="main">{children}</main>
+    </div>
+  );
+}
+```
+
+The element needs a limited height and `overflow: auto`, or the window scrolls instead. Here, `.app` is as tall as the browser window and `<main>` fills it:
+
+```css
+body {
+  margin: 0;
+}
+
+.app {
+  display: flex;
+  height: 100dvh;
+}
+
+main {
+  flex: 1;
+  overflow: auto;
+}
+```
+
+Void then treats `<main>` like the window. Scroll down a list in it, open an item and press Back, and you're at the same place in the list. A new page starts at the top, a reload keeps your place, and `preserveScroll` and `scrollRestoration: false` apply to it too. The attribute works the same in Vue, Svelte, and Solid.
+
+Void restores the position when the page renders. An element that renders later starts at the top. If the items of a list load later, such as with `defer()` or a request from the browser, Void can only scroll as far as the content that is already there. To restore the position in a list, return its items from the loader without `defer()`.
+
+Give each element on a page a different value. Void uses the value to find the element, so a page can render a new element and still get its position back. Don't leave the value out: in JSX, `data-void-scroll` without a value is the same as `data-void-scroll="true"`, so all such elements have the same name. Leave the attribute off an element that should stay where it is on every page, such as a sidebar in the layout.
+
+A hash link on the same page scrolls only the elements that contain its target. If the page has no target named `top`, a link to `#top` scrolls the window and every named element to the top. In Firefox, clicking the same plain `<a href="#top">` again scrolls only the window.
+
+[Island pages](./islands.md) load a new document on every navigation, so the browser restores the window there and Void doesn't restore named elements.
+
+### Turn off restoration
+
 To scroll to the top (or to the URL’s hash) on Back, Forward, and reload, pass `scrollRestoration: false` to the adapter you already use in your Vite `plugins` list:
 
 ::: code-group
@@ -731,6 +793,8 @@ To scroll to the top (or to the URL’s hash) on Back, Forward, and reload, pass
 ```
 
 :::
+
+### Keep the position when opening a page
 
 To keep the current scroll position, pass `preserveScroll: true`:
 
@@ -780,7 +844,16 @@ A module in a group runs when the module that imports it runs, not as soon as th
 
 Void keeps stylesheets that load together in import order. For example, a component library can override a reset you import before it, and your own stylesheet can override the library. When your app also has island pages, Void separates the styles both entries use from those only one entry needs. This keeps the root layout’s styles off an island page that sets `layout = false` when no other island uses that layout.
 
-The groups reach the root layout's imports when the build adds the layout as an entry, which happens when every page that isn't an island renders it. See [How the root layout loads](./layouts.md#how-the-root-layout-loads).
+A page's own stylesheets load after the shared ones it imports, so a page can override a component's styles:
+
+```ts
+import { Card } from '../src/card'; // imports card.css, and another page uses it too
+import './pricing.css'; // overrides card.css
+```
+
+Import a page's own stylesheets last. In a build, they load after shared stylesheets even if you import them first, while the dev server follows your import order.
+
+The groups reach the root layout's imports because the build adds the layout as an entry. See [How the root layout loads](./layouts.md#how-the-root-layout-loads).
 
 A change to a shell module changes the whole shell file, not one small chunk. A deploy that only changes pages leaves the shell alone. If you deploy shell changes many times a day and would rather keep Rolldown's default splitting, set `codeSplitting` yourself. Void leaves the client output alone when your config sets `codeSplitting`, `advancedChunks` or `manualChunks`:
 
@@ -801,7 +874,9 @@ export default defineConfig({
 });
 ```
 
-To choose your own groups instead, list them. Void adds none of its own, and doesn't turn on `strictExecutionOrder` either. Set it yourself if your groups take what the root layout imports, so a throw there still shows your error page. Group stylesheets that load together to preserve their import order. If your app has multiple entries, keep their separate styles in separate groups.
+To choose your own groups instead, list them. Void adds none of its own, and doesn't turn on `strictExecutionOrder` either. Set it yourself if your groups take what the root layout imports, so a throw there still shows your error page. Set it too if pages share a stylesheet they import directly, such as `import '../src/theme.css'`. Without it, that stylesheet loads after the page's own.
+
+Group stylesheets that load together to preserve their import order. A group's stylesheets load before those of the files that import it. If you put a component library in a group of its own, a reset you import before the library then overrides it. If your app has multiple entries, keep their separate styles in separate groups.
 
 ```ts
 // vite.config.ts
@@ -824,6 +899,23 @@ export default defineConfig({
 ```
 
 The dev server serves modules one at a time, as before. See Rolldown's [manual code splitting](https://rolldown.rs/in-depth/manual-code-splitting) guide for the group options.
+
+### Pages outside the root layout
+
+A page with `layout = false` or a `!name` layout doesn't load the root layout. When your app has one, Void splits each group by who loads it, so that page skips what only the layout needs:
+
+| Files                                            | What they hold                                              | Loaded by                           |
+| ------------------------------------------------ | ----------------------------------------------------------- | ----------------------------------- |
+| `vendor`, `shell`                                | What the client entry imports, such as your framework       | Every page                          |
+| `styles-layout`, `vendor-layout`, `shell-layout` | What the root layout imports and no page outside it does    | Pages inside the root layout        |
+| `styles-shared`, `vendor-shared`, `shell-shared` | What both the root layout and a page outside it import      | Pages inside, and pages that use it |
+| `styles-pages`                                   | Stylesheets pages share that the root layout doesn't import | Pages that use it                   |
+
+Every page applies the stylesheets it shares in the order it imports them, and so does an island page. A stylesheet that only one page imports loads after the shared ones, even if you import it first. To keep that order, a file only holds stylesheets that follow one another wherever they load, so Void starts a new one wherever that changes. If you add the first page outside the layout to an existing app, check pages where two stylesheets set the same property: their order can change to match your imports. Pages inside load a few more files in most apps, and many more when most of your components have their own styles and several pages leave the layout out.
+
+A page outside shares one file of scripts with the others outside. Stylesheets, and the scripts that import them, get a numbered file for each set of pages that loads them, so a page outside doesn't pick up a stylesheet from another one. A stylesheet that a page only loads later, with `import()`, stays out of its first load, and so do the scripts that import one. Another shared script can still download early, when a different page outside the layout needs it right away, but it doesn't run until something imports it.
+
+Void follows imports to decide what a page shares with the layout, before unused exports are dropped. If a page outside imports one component from a package's index, such as `import { Button } from 'ui-kit'`, it also gets the other `ui-kit` components your root layout uses, with their styles. To avoid that, import the component from its own path when the package has one, such as `ui-kit/button`.
 
 ### Lazy components
 

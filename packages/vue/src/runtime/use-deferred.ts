@@ -1,3 +1,4 @@
+import { deferredPropError } from 'void/pages-client';
 import { reactive } from 'vue';
 
 export type DeferredRef<T = unknown> =
@@ -25,8 +26,8 @@ export function resolveDeferred(ref: DeferredRef, data: unknown): void {
   r.loading = false;
 }
 
-export function rejectDeferred(ref: DeferredRef, error: string): void {
+export function rejectDeferred(ref: DeferredRef, error: string, status?: number): void {
   const r = ref as MutableDeferredRef;
-  r.error = new Error(error);
+  r.error = deferredPropError(error, status);
   r.loading = false;
 }

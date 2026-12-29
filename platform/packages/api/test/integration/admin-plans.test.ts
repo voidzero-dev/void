@@ -116,6 +116,7 @@ async function editFields(id: string) {
   return {
     name: plan.name,
     buildInstanceType: plan.buildInstanceType,
+    sandboxMaxInstanceType: plan.sandboxMaxInstanceType,
     ...(plan.allowShortSlugs ? { allowShortSlugs: 'true' } : {}),
     ...Object.fromEntries(Object.entries(plan.limits).map(([key, value]) => [key, String(value)])),
   };
@@ -213,6 +214,27 @@ describe('administrator plan dashboard', () => {
     const proposed = await preview('set', 'free', { ...fields, name: 'Starter' });
     expect(proposed.body.limits).not.toHaveProperty('imageTransformationsPerMonth');
     expect((await apply(proposed)).status).toBe(303);
+  });
+
+  test('sets the largest Sandbox from the edit form', async () => {
+    const html = await (await request(`${home}/pro/edit`)).text();
+    expect(html).toContain('Largest Sandbox');
+    const fields = await editFields('pro');
+    const review = await request(`${home}/preview`, {
+      ...fields,
+      action: 'set',
+      id: 'pro',
+      revision: '0',
+      sandboxMaxInstanceType: 'standard-2',
+    });
+    const reviewed = await review.text();
+    expect(reviewed).toContain('Largest Sandbox');
+    expect(reviewed).toContain('standard-2');
+    const proposed = await preview('set', 'pro', { ...fields, sandboxMaxInstanceType: 'none' });
+    expect((await apply(proposed)).status).toBe(303);
+    expect((await readPlanCatalog(env.db)).plans.find((plan) => plan.id === 'pro')).toMatchObject({
+      sandboxMaxInstanceType: 'none',
+    });
   });
 
   test('reviews exact limits, rejects invalid and stale submissions, and audits application', async () => {
@@ -512,17 +534,25 @@ describe('administrator plan dashboard', () => {
       );
       await page.locator('input[name="name"]').fill('Starter');
       await page.locator('input[name="requestsPerMonth"]').fill('1000');
+      await page
+        .getByLabel('Largest Sandbox', { exact: true })
+        .selectOption({ label: 'standard-2' });
       await page.getByRole('button', { name: 'Review changes', exact: true }).click();
       await page.getByRole('heading', { name: 'Review plan change', exact: true }).waitFor();
       expect((await readPlanCatalog(env.db)).revision).toBe(0);
       expect(await page.locator('body').innerText()).toContain('31 existing accounts affected');
       await page.getByRole('button', { name: 'Apply changes', exact: true }).click();
       await page.getByRole('heading', { name: 'Edit Starter', exact: true }).waitFor();
-      const confirmation = page.locator('.astryx-toast').filter({ hasText: 'Plan saved.' });
+      const confirmation = page
+        .locator('.nkzw-notification')
+        .filter({ has: page.getByRole('status').filter({ hasText: 'Plan saved.' }) });
       await confirmation.waitFor();
       expect(await page.locator('input[name="requestsPerMonth"]').inputValue()).toBe('1000');
+      expect(
+        (await readPlanCatalog(env.db)).plans.find((plan) => plan.id === 'free'),
+      ).toMatchObject({ sandboxMaxInstanceType: 'standard-2' });
       expect(new URL(page.url()).pathname).toBe(`${home}/free/edit`);
-      expect(new URL(page.url()).search).toBe('');
+      await expect.poll(() => new URL(page.url()).search).toBe('');
       const toastBox = (await confirmation.boundingBox())!;
       expect(toastBox.x + toastBox.width / 2).toBeCloseTo(page.viewportSize()!.width / 2, 0);
       expect(toastBox.y).toBeLessThan(64);
@@ -536,9 +566,7 @@ describe('administrator plan dashboard', () => {
       await page.setViewportSize({ width: 1280, height: 720 });
       await page.reload();
       await page.locator('[data-hydrated="true"]').waitFor();
-      expect(await page.locator('.astryx-toast').filter({ hasText: 'Plan saved.' }).count()).toBe(
-        0,
-      );
+      expect(await page.getByRole('status').filter({ hasText: 'Plan saved.' }).count()).toBe(0);
       expect(syncs).toEqual([
         expect.objectContaining({ processed: 6, complete: true, revision: 1 }),
       ]);

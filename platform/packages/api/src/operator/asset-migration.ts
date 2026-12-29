@@ -1,6 +1,7 @@
 import { extname } from 'node:path/posix';
-import { count, eq, or, sql } from 'drizzle-orm';
+import { and, count, eq, isNull, or, sql } from 'drizzle-orm';
 import type { Context } from 'hono';
+import { legacyAssetKey } from '../asset-segments/store.ts';
 import {
   computeAssetHash,
   computeAssetStreamHashes,
@@ -61,6 +62,13 @@ async function snapshot(context: Context<ApiEnv>, deploymentId: string, db = con
       409,
       'Only active deployments, retained rollback targets, and stored Worker bundles can be migrated.',
       'deployment_unprotected',
+    );
+  }
+  if (deployment.asset_index) {
+    throw new OperatorError(
+      409,
+      'This deployment serves its assets from segments and has nothing to migrate.',
+      'already_migrated',
     );
   }
   const servingRaw = await context.env.ROUTING.get(`manifest:${deploymentId}`);
@@ -220,7 +228,7 @@ async function verifyObject(object: R2ObjectBody, asset: Asset) {
 
 async function copyAsset(context: Context<ApiEnv>, projectId: string, asset: Asset) {
   const r2 = context.env.STATIC_ASSETS_R2;
-  const key = `assets/${projectId}/${asset.hash}`;
+  const key = legacyAssetKey(projectId, asset.hash);
   const existing = await r2.get(key);
   if (existing) {
     await verifyObject(existing, asset);
@@ -272,7 +280,11 @@ async function copyAsset(context: Context<ApiEnv>, projectId: string, asset: Ass
   return true;
 }
 
-/** Copy a bounded page, then publish under the same project fence as cutover/GC. */
+/**
+ * Copy a bounded page, then publish under the same project fence as cutover
+ * and GC. The deployment is protected and lists every hash it copies, so GC
+ * keeps those objects throughout (design doc 0107).
+ */
 export async function migrateOperatorDeploymentAssets(
   context: Context<ApiEnv>,
   deploymentId: string,
@@ -355,10 +367,14 @@ export async function assetMigrationInventory(
   options: { page: number; limit: number; offset: number },
 ) {
   const db = context.get('db');
-  const where = or(
-    eq(deployments.id, projects.active_deployment_id),
-    eq(deployments.retained, true),
-    eq(deployments.bundle_stored, true),
+  // Deployments with an asset index (design doc 0107) serve from segments only.
+  const where = and(
+    isNull(deployments.asset_index),
+    or(
+      eq(deployments.id, projects.active_deployment_id),
+      eq(deployments.retained, true),
+      eq(deployments.bundle_stored, true),
+    ),
   );
   const [rows, totals] = await Promise.all([
     db

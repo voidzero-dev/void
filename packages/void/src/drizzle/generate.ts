@@ -10,7 +10,10 @@ import {
 import type { DatabaseSync } from 'node:sqlite';
 import { dirname, join } from 'pathslash';
 import { collectMigrations } from '../migrations/collect.ts';
+import { describeRowLoss } from '../migrations/row-loss-error.ts';
+import { findRowLosses } from '../migrations/row-loss.ts';
 import { openMigrationValidationDatabase } from '../migrations/sqlite-validation.ts';
+import { keepRowsThroughRebuilds } from './sqlite-rebuild.ts';
 import {
   isManagedTrigger,
   planSqliteTriggerChanges,
@@ -106,7 +109,7 @@ function readSqliteTableShapes(db: DatabaseSync): Map<string, Array<SqliteColumn
 /** A table the new migration adds, drops or changes, for the summary `void db generate` prints. */
 export type SqliteTableChange = {
   name: string;
-  kind: 'new' | 'dropped' | 'changed';
+  kind: 'new' | 'dropped' | 'changed' | 'set aside';
   detail: string;
 };
 
@@ -131,6 +134,7 @@ function diffSqliteTables(
   before: Map<string, Array<SqliteColumnShape>>,
   after: Map<string, Array<SqliteColumnShape>>,
   rebuilt: Set<string>,
+  setAside: Map<string, string>,
 ): Array<SqliteTableChange> {
   const changes: Array<SqliteTableChange> = [];
   for (const name of [...new Set([...before.keys(), ...after.keys()])].sort()) {
@@ -166,6 +170,14 @@ function diffSqliteTables(
       });
     } else if (details.length > 0) {
       changes.push({ name, kind: 'changed', detail: details.join(', ') });
+    }
+    const parent = setAside.get(name);
+    if (parent && !rebuilt.has(name.toLowerCase())) {
+      changes.push({
+        name,
+        kind: 'set aside',
+        detail: `rows set aside while ${parent} is rebuilt`,
+      });
     }
   }
   return changes;
@@ -240,21 +252,34 @@ export async function generateValidatedSqliteMigrations(
     const declared = triggers.declared();
     let target = added().at(-1);
     let custom = false;
-    const plan = planSqliteTriggerChanges({ stored, declared, tableSql: target?.sql ?? '' });
-    if (plan.drops.length > 0 || plan.creates.length > 0) {
+    const tableSql = target?.sql ?? '';
+    const rebuild = keepRowsThroughRebuilds(history, {
+      name: target?.name ?? '',
+      sql: tableSql,
+    });
+    const plan = planSqliteTriggerChanges({
+      stored,
+      declared,
+      tableSql,
+      setAside: rebuild.setAside.keys(),
+    });
+    if (plan.drops.length > 0 || plan.creates.length > 0 || rebuild.sql !== tableSql) {
       if (!target) {
         triggers.generateCustom();
         target = added().at(-1);
         if (!target) {
           throw new Error('drizzle-kit did not create a migration for the trigger changes.');
         }
-        target = { ...target, sql: '' };
         custom = true;
       }
       writeFileSync(
         join(migrationsDir, target.name),
-        writeSqliteTriggerMigration(target.sql, plan),
+        writeSqliteTriggerMigration(rebuild.sql, plan),
       );
+    }
+    const losses = findRowLosses(collectMigrations(migrationsDir), known);
+    if (losses.length > 0) {
+      throw new Error(`${losses.map(describeRowLoss).join('\n')}.`);
     }
     const db = openMigrationValidationDatabase(collectMigrations(migrationsDir));
     try {
@@ -270,7 +295,8 @@ export async function generateValidatedSqliteMigrations(
         tables: diffSqliteTables(
           tablesBefore,
           readSqliteTableShapes(db),
-          tablesChangedBy(target?.sql ?? '').rebuilt,
+          tablesChangedBy(tableSql).rebuilt,
+          rebuild.setAside,
         ),
         triggers: plan.changes.map((change) =>
           change.kind === 'adopted'

@@ -18,7 +18,7 @@ export default defineConfig({
 `;
 
 /** The values of an object literal by key, or `undefined` unless each entry is a plain `key: value`. The last one of a key counts. */
-function entries(object: Node | undefined): Map<string, Node> | undefined {
+export function entries(object: Node | undefined): Map<string, Node> | undefined {
   const values = new Map<string, Node>();
   for (const property of object?.properties ?? []) {
     const name = propertyName(property);
@@ -33,7 +33,7 @@ function entries(object: Node | undefined): Map<string, Node> | undefined {
 }
 
 /** Whether the module has an identifier of this name, which an added import could collide with. */
-function usesName(node: unknown, name: string): boolean {
+export function usesName(node: unknown, name: string): boolean {
   if (node === null || typeof node !== 'object') {
     return false;
   }
@@ -45,12 +45,17 @@ function usesName(node: unknown, name: string): boolean {
 }
 
 /** Whether `node` calls the function that the module imports as `name`. */
-function calls(node: Node | undefined, name: string | undefined): boolean {
+export function calls(node: Node | undefined, name: string | undefined): boolean {
   return name !== undefined && node?.type === 'CallExpression' && node.callee?.name === name;
 }
 
 /** Add entries to the front of an object or array literal, in the layout of the entries that it has. */
-function prepend(ms: MagicString, code: string, container: Node, added: Array<string>): void {
+export function prepend(
+  ms: MagicString,
+  code: string,
+  container: Node,
+  added: Array<string>,
+): void {
   const array = container.type === 'ArrayExpression';
   const inside = container.start + 1;
   const first = (array ? container.elements : container.properties)?.[0];
@@ -72,7 +77,8 @@ function prepend(ms: MagicString, code: string, container: Node, added: Array<st
  * Add the Cloudflare adapter and `voidPlugin()` to an Astro config in the standard form:
  * `export default defineConfig({ ... })` with Astro's own helper and plain keys. The adapter is
  * absent or a `cloudflare()` call, `vite.plugins` is absent or an array, and the app's root is the
- * folder of the config, where Void writes the file that the adapter reads.
+ * folder of the config, where Void writes the file that the adapter reads. No key moves or renames
+ * the build output that Void deploys.
  *
  * Returns the code as it is when both are set up. Returns `undefined` for every other form, where
  * init cannot tell which adapter or plugins the app runs with, so the caller prints the manual step.
@@ -133,11 +139,20 @@ export function patchAstroConfig(filePath: string, code: string): string | undef
   const vite = keys.get('vite');
   const viteKeys = vite ? entries(vite) : new Map<string, Node>();
   const plugins = viteKeys?.get('plugins');
-  if (!viteKeys || (plugins && plugins.type !== 'ArrayExpression')) {
+  const build = keys.get('build');
+  const buildKeys = build ? entries(build) : new Map<string, Node>();
+  const outDir = keys.get('outDir');
+  if (!viteKeys || !buildKeys || (plugins && plugins.type !== 'ArrayExpression')) {
     return undefined;
   }
   // Void writes the file that the adapter reads next to this config, and not into another root.
-  if (keys.has('root') || viteKeys.has('root')) {
+  // It deploys `dist/server/entry.mjs` and `dist/client` of this folder.
+  if (
+    keys.has('root') ||
+    viteKeys.has('root') ||
+    (outDir && !/^(\.\/)?dist\/?$/.test(String(outDir.value))) ||
+    ['server', 'client', 'serverEntry'].some((key) => buildKeys.has(key))
+  ) {
     return undefined;
   }
   const voidPlugin = local('void', 'voidPlugin');

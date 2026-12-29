@@ -5,9 +5,9 @@ import {
   isWorkerManifestWithFlags,
   validateManifestShape,
 } from '@void/deploy-core';
-import { getContentType } from '@void/edge';
 import type { SpinnerResult } from '@voidzero-dev/vite-plus-prompts';
 import type { NotFoundHandling, RoutingConfig } from '../config.ts';
+import { uploadNeededAssets } from './asset-upload.ts';
 import { getTokenSource } from './auth.ts';
 import { DeployConflictError, WorkerModulesMissingError } from './client.ts';
 import type { PlatformClient } from './client.ts';
@@ -418,18 +418,16 @@ function uploadBatch(
   },
   release: (item: DirectR2PutItem) => void,
 ): Promise<void> {
-  // Sizes are read now: each body is cleared before `onAfterPut` runs.
-  const sizes = new Map(items.map((item) => [item.path, item.body?.length ?? 0]));
   // Before the message, so it never shows the previous batch's bytes.
   let total = 0;
-  for (const size of sizes.values()) {
-    total += size;
+  for (const item of items) {
+    total += item.size;
   }
   progress?.startUploadBatch(total);
   s.message(message);
   return uploadAssetsToR2(items, cliLog, undefined, (item) => {
     release(item);
-    progress?.uploaded(sizes.get(item.path) ?? 0);
+    progress?.uploaded(item.size);
   });
 }
 
@@ -498,10 +496,12 @@ async function uploadWorkerModules(
     durationMs: Date.now() - presignStartedAt,
   });
 
+  // Each body is looked up when its PUT starts, so the buffer can go once `workerFiles` drops it.
   const items: Array<DirectR2PutItem> = modules.map((module, index) => ({
     path: module.name,
     hash: module.sha256,
-    body: workerFiles.get(module.name),
+    size: module.size,
+    body: () => workerBuffer(workerFiles, module.name),
     url: urls[index].url,
     headers: urls[index].headers,
   }));
@@ -562,10 +562,12 @@ async function uploadToWorkerModuleStore(
   const items: Array<DirectR2PutItem> = hashes.map((sha256) => {
     const name = names.get(sha256);
     const scan = name === undefined && sha256 === originalSources?.sha256;
+    const body = scan ? originalSources.body : workerBuffer(workerFiles, name ?? '');
     return {
       path: scan ? ORIGINAL_SOURCES_PATH : (name ?? ''),
       hash: sha256,
-      body: scan ? originalSources.body : workerBuffer(workerFiles, name ?? ''),
+      size: body.length,
+      body: () => body,
       url: uploads[sha256].url,
       headers: uploads[sha256].headers,
       existingIsUploaded: true,
@@ -605,18 +607,18 @@ async function* afterAdmission(
 }
 
 /**
- * Direct-to-R2 deploy orchestration. Issues presigned PUT URLs for each
- * needed asset, uploads bytes directly to R2, then calls the manifest-only
- * deploy endpoint to finalize. Worker modules go to R2 the same way, before
- * the assets.
+ * Direct-to-R2 deploy orchestration. Uploads the needed assets straight to
+ * R2, as segments or one object each, then calls the manifest-only deploy
+ * endpoint to finalize. Worker modules go to R2 the same way, before the
+ * assets.
  *
  * Key invariants:
  *   1. No needed assets → skip asset presigns and PUTs (saves a
  *      round-trip when every asset was already present from a prior deploy).
- *   2. Asset and Worker bytes come exclusively from the in-memory
- *      `assetFiles` / `workerFiles` caches computed by `collectAndHashAssets`
- *      and `collectWorkerFiles` — files are NEVER re-read from disk during
- *      this flow.
+ *   2. Worker bytes come from the in-memory `workerFiles` cache. Asset bytes
+ *      are read from disk only as they are uploaded, and checked against the
+ *      hashes `collectAndHashAssets` took, so memory stays bounded whatever
+ *      the build size.
  *   3. R2 PUT failures (4xx, 5xx, network) are surfaced with the asset
  *      path + hash (or Worker module name + SHA-256) so the user can
  *      correlate against the JSONL trace.
@@ -626,7 +628,7 @@ export async function streamDirectR2Deploy({
   projectId,
   manifest,
   assetManifest,
-  assetFiles,
+  assetPaths,
   needed,
   gitMetadata,
   preflightUsed,
@@ -641,7 +643,8 @@ export async function streamDirectR2Deploy({
   projectId: string;
   manifest: DeployManifest;
   assetManifest: Record<string, AssetManifestEntry>;
-  assetFiles: Map<string, Buffer>;
+  /** Where each asset path lives on disk; the upload reads only the needed ones. */
+  assetPaths: ReadonlyMap<string, string>;
   needed: Array<string>;
   gitMetadata?: GitDeployMetadata;
   /** Whether preflight let the server reuse any stored asset. */
@@ -693,101 +696,13 @@ export async function streamDirectR2Deploy({
       : undefined;
 
   if (needed.length > 0) {
-    // Drop buffers the server already has so peak memory tracks `needed`,
-    // not the full bundle.
-    const neededPaths = new Set(needed);
-    const preBufferCount = assetFiles.size;
-    for (const path of assetFiles.keys()) {
-      if (!neededPaths.has(path)) {
-        assetFiles.delete(path);
-      }
-    }
-    if (assetFiles.size !== preBufferCount) {
-      cliLog?.info('asset_cache_pruned', {
-        before: preBufferCount,
-        after: assetFiles.size,
-      });
-    }
-
-    s.message(`Requesting upload URLs for ${formatCount(needed.length, 'asset')}...`);
-
-    // Dedupe by content hash: identical files (same blake3) get presigned
-    // and PUT once. `assetManifest` still lists every path for the
-    // per-path serving manifest the platform builds in `finalizeDeploy`;
-    // this only collapses the upload phase. Common with prerendered HTML,
-    // duplicated images, and framework-emitted twins.
-    const seenBlake3 = new Set<string>();
-    const uniqueNeeded: Array<string> = [];
-    for (const path of needed) {
-      const entry = assetManifest[path];
-      if (!entry) {
-        throw new Error(`internal: preflight returned ${path} but assetManifest has no entry`);
-      }
-      if (seenBlake3.has(entry.blake3)) {
-        continue;
-      }
-      seenBlake3.add(entry.blake3);
-      uniqueNeeded.push(path);
-    }
-
-    const assetsToUpload = uniqueNeeded.map((path) => {
-      const entry = assetManifest[path];
-      return {
-        blake3: entry.blake3,
-        md5: entry.md5,
-        size: entry.size,
-        // Signed into the presigned PUT; dispatch serves with the same table.
-        contentType: getContentType(path),
-      };
-    });
-
-    cliLog?.info('presign_request_start', {
-      assetCount: assetsToUpload.length,
-      dedupedFrom: needed.length,
-    });
-    const presignStartedAt = Date.now();
-    const urls = await client.requestUploadUrls(projectId, assetsToUpload);
-    cliLog?.info('presign_request_end', {
-      urlsReceived: Object.keys(urls).length,
-      durationMs: Date.now() - presignStartedAt,
-    });
-
-    // Map unique-by-hash paths → DirectR2PutItem, with the asset bytes
-    // pulled from the in-memory cache (no disk reads here).
-    const items: Array<DirectR2PutItem> = uniqueNeeded.map((path) => {
-      const entry = assetManifest[path];
-      const presigned = urls[entry.blake3];
-      if (!presigned) {
-        throw new Error(
-          `Platform did not return an upload URL for ${path} (blake3=${entry.blake3}). ` +
-            `This indicates a server-side bug or a stale client.`,
-        );
-      }
-      const body = assetFiles.get(path);
-      if (!body) {
-        throw new Error(
-          `internal: asset ${path} declared in manifest but missing from buffer cache`,
-        );
-      }
-      return {
-        path,
-        hash: entry.blake3,
-        body,
-        url: presigned.url,
-        headers: presigned.headers,
-      };
-    });
-
-    const message = `Uploading ${formatCount(items.length, 'asset')} to R2...`;
-    // Per-PUT cleanup: once R2 acks the upload, drop the buffer from the
-    // CLI-side cache so peak memory under the bounded upload pool stays
-    // within `R2_PUT_MAX_BYTES_IN_FLIGHT`, not the full bundle.
-    await uploadBatch(items, { s, message, cliLog, progress }, (item) => {
-      assetFiles.delete(item.path);
-    });
+    await uploadNeededAssets(
+      client,
+      projectId,
+      { assetManifest, assetPaths, needed },
+      { s, cliLog, progress },
+    );
   } else {
-    // Fully reused Worker/static assets need no bytes during finalization.
-    assetFiles.clear();
     cliLog?.info('presign_skipped', { reason: 'no_needed_assets' });
   }
 

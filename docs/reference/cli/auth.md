@@ -49,6 +49,12 @@ saved login instead, unset `VOID_TOKEN`.
 
 This is optional if you already completed auth during `void connect` or the interactive `void init` flow.
 
+#### When a platform refuses the login {#refused-login}
+
+If a platform refuses your login or can't complete it, the browser and the terminal both show the reason, and the command exits with an error. For example, `This identity is not approved to join the platform.` means an administrator must [give your account access](/guide/platform/administration/access#giving-people-access) before you run the command again. This applies to every command that signs in through the browser, including `void connect` and `void deploy`.
+
+With an older version of the CLI or the platform, the command can keep waiting while only the browser shows the reason. Press Ctrl+C to stop it, or it times out after five minutes.
+
 #### When the keychain is locked or missing {#locked-keychain}
 
 Commands that need your saved login, such as `void deploy`, `void account whoami`, and `void account login`, stop with a keychain error when the system keychain is locked or unavailable. They don't treat you as signed out. A token that an older CLI version saved in its config file still works. Unlock the keychain and run the command again. In a headless environment, set `VOID_TOKEN` and `VOID_API_URL` instead to skip the saved Void login. If the platform is behind Cloudflare Access, its Access login is still read from the keychain.
@@ -69,7 +75,7 @@ machine. If the platform can't be reached, logout still removes the token and
 warns that the platform may accept it until it expires. Says you're not logged
 in when there is no saved token. With `--everywhere`, it first ends every
 session of your account on the platform: other browsers, CLI logins and
-connected apps. Project deploy tokens keep working. The
+connected apps. Project tokens keep working. The
 optional dashboard has the same action, **Sign out everywhere**, under **Account**. If the keychain is locked or unavailable, logout still removes a token that an older CLI version saved in its config file, then fails with the keychain error because the keychain couldn't be checked. Unlock the keychain and run it again.
 
 ### `void account whoami` {#void-account-whoami}

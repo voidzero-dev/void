@@ -43,3 +43,6 @@ Framework-specific guides can use their own syntax.
 2. **Read it again for cuts.** What would the reader lose if this paragraph
    disappeared? Cut repeated setup, narration of obvious code, and sentences
    about unrelated things Void doesn’t do.
+
+To preview with a local theme, set `@voidzero-dev/vitepress-theme` in `docs/package.json`
+to `link:../../../theme` and run `vp install`. Revert it before committing.

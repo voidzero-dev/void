@@ -20,7 +20,9 @@ export default defineAuth(({ defaults }) => ({
 }));
 ```
 
-The function receives `defaults`, `env`, `dialect` and `origin`, the site address such as `https://example.com`. It runs once for each origin, when Void builds that origin's Better Auth instance, so it receives no request. Read per-request values in hooks. An `auth.ts` that reads `request` throws; replace `new URL(request.url).origin` with `origin`. See [One config per origin](../../guide/auth.md#config-per-origin).
+The function receives `defaults`, `env`, `dialect` and `origin`, the site address such as `https://example.com`. It runs for each request, so it may open connections and should stay cheap. It doesn't receive the request itself: read per-request values in hooks. An `auth.ts` that reads `request` throws; replace `new URL(request.url).origin` with `origin`.
+
+If your config needs none of these values, export a plain object. Void merges it over `defaults` and builds it once instead of on each request. See [Object or function](../../guide/auth.md#config-per-origin).
 
 **Signature:**
 
@@ -62,7 +64,7 @@ function getSession(): AuthState | null;
 
 ## `getAuth(c)` {#getauth-c}
 
-Returns the Better Auth instance serving the current request, including plugin APIs inferred from `auth.ts`. Void builds one instance for each origin and reuses it for later requests. Use it with Better Auth plugin helpers or to forward requests to `auth.handler`.
+Returns the Better Auth instance serving the current request, including plugin APIs inferred from `auth.ts`. Later requests to the same origin reuse the instance, unless `auth.ts` exports a function. Use it with Better Auth plugin helpers or to forward requests to `auth.handler`.
 
 ```ts
 import { defineHandler } from 'void';
@@ -136,11 +138,12 @@ export default defineAuth(({ defaults }) => ({
 }));
 ```
 
-| Option       | Type                               | Description                                                                                                     |
-| ------------ | ---------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `teamDomain` | `string`                           | Your Zero Trust team domain, an `https` origin with no path. Anything else throws when auth starts.             |
-| `audience`   | `string \| ReadonlyArray<string>`  | The AUD tag of the Access application, or several. A token must carry one. When it's empty, nobody can sign in. |
-| `devUser`    | `{ email: string; name?: string }` | Optional. Signed in on `void dev` when a request has no Access token. Production builds ignore it.              |
+| Option         | Type                               | Description                                                                                                                                                                                                          |
+| -------------- | ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `teamDomain`   | `string`                           | Your Zero Trust team domain, an `https` origin with no path. Anything else throws when auth starts.                                                                                                                  |
+| `audience`     | `string \| ReadonlyArray<string>`  | The AUD tag of the Access application, or several. A token must carry one. When it's empty, nobody can sign in.                                                                                                      |
+| `devUser`      | `{ email: string; name?: string }` | Optional. Signed in on `void dev` when a request has no Access token. Production builds ignore it.                                                                                                                   |
+| `appCallUsers` | `'existing' \| 'create'`           | Optional. Whether a [call from another app](../../guide/calling-another-app.md#local-users-in-the-called-app) gets a local user for its person. Omitted, `getUser()` is `null` on app calls. Any other value throws. |
 
 The app serves only the `get-session` and `sign-out` auth endpoints while the plugin is active.
 

@@ -1,3 +1,9 @@
+import {
+  DEFAULT_SANDBOX_MAX_INSTANCE_TYPE,
+  isSandboxMaxInstanceType,
+  SANDBOX_SIZE_NAMES,
+} from '@void/deploy-core';
+import type { SandboxMaxInstanceType } from '@void/deploy-core';
 import type { PlatformRuntimeProtocol } from './installer.ts';
 import type { PlatformCapabilities } from './manifest.ts';
 import { isPrintableText, record, tableKeys } from './validate.ts';
@@ -339,6 +345,8 @@ export type PlatformPlanDefinition = Readonly<{
   archived: boolean;
   limits: PlanLimits;
   buildInstanceType: BuildInstanceType;
+  /** The largest Sandbox an account can start. */
+  sandboxMaxInstanceType: SandboxMaxInstanceType;
   allowShortSlugs: boolean;
   /**
    * Marks the built-in `standard` plan. Catalogs saved before it existed may hold an
@@ -373,6 +381,7 @@ export function createDefaultPlanCatalog(
       archived: false,
       limits: { ...limits },
       buildInstanceType: id === 'free' ? BUILD_INSTANCE_FREE : BUILD_INSTANCE_LARGE,
+      sandboxMaxInstanceType: DEFAULT_SANDBOX_MAX_INSTANCE_TYPE,
       allowShortSlugs: id !== 'free',
       ...(id === 'standard' ? { builtin: true as const } : {}),
     })),
@@ -525,6 +534,21 @@ export function parseBuildInstanceType(value: unknown): BuildInstanceType {
   return value;
 }
 
+/** The values of `sandboxMaxInstanceType`, smallest first. */
+export const SANDBOX_MAX_INSTANCE_TYPES: ReadonlyArray<SandboxMaxInstanceType> = [
+  ...SANDBOX_SIZE_NAMES,
+  'none',
+];
+
+export function parseSandboxMaxInstanceType(value: unknown): SandboxMaxInstanceType {
+  if (!isSandboxMaxInstanceType(value)) {
+    throw new Error(
+      `sandboxMaxInstanceType must be one of: ${SANDBOX_MAX_INSTANCE_TYPES.join(', ')}.`,
+    );
+  }
+  return value;
+}
+
 /** Strict saved-state validation: invalid configuration must not silently lift quotas. */
 export function parsePlatformPlanCatalog(value: unknown): PlatformPlanCatalog {
   const input = record(value, 'Plan catalog');
@@ -570,6 +594,9 @@ export function parsePlatformPlanCatalog(value: unknown): PlatformPlanCatalog {
       archived: plan.archived,
       limits,
       buildInstanceType: parseBuildInstanceType(plan.buildInstanceType),
+      sandboxMaxInstanceType: parseSandboxMaxInstanceType(
+        plan.sandboxMaxInstanceType ?? DEFAULT_SANDBOX_MAX_INSTANCE_TYPE,
+      ),
       allowShortSlugs: plan.allowShortSlugs,
       ...builtin,
     };

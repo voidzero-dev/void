@@ -12,7 +12,17 @@ export type PlatformFeatureFlag = Readonly<{
 }>;
 
 /** A field of the API's deploy `/capabilities` response that reports a capability. */
-export type PlatformDeployCapability = 'artifacts' | 'flagship' | 'images' | 'workersAi';
+export type PlatformDeployCapability =
+  | 'aiSearch'
+  | 'analyticsEngine'
+  | 'artifacts'
+  | 'flagship'
+  | 'images'
+  | 'media'
+  | 'pipelines'
+  | 'vectorize'
+  | 'dynamicWorkers'
+  | 'workersAi';
 
 /** A permission group on the token-creation page, by its key in Cloudflare's dashboard. */
 export type PlatformTokenPermission = Readonly<{ key: string; type: 'edit' | 'read' | 'purge' }>;
@@ -42,11 +52,32 @@ type PlatformDeploymentEntry = Readonly<{
  * Every deployment schema version this source reads and writes. Versions from 2 each belong to
  * one `PLATFORM_FEATURES` or `PLATFORM_DEPLOYMENT_SETTINGS` entry.
  */
-export type PlatformDeploymentSchemaVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11;
+export type PlatformDeploymentSchemaVersion =
+  | 1
+  | 2
+  | 3
+  | 4
+  | 5
+  | 6
+  | 7
+  | 8
+  | 9
+  | 10
+  | 11
+  | 12
+  | 13
+  | 14
+  | 15
+  | 16
+  | 17
+  | 18
+  | 19;
 
 /** An installation capability: a `capabilities.<name>` boolean in the deployment manifest. */
 export type PlatformFeature = PlatformDeploymentEntry &
   Readonly<{
+    /** Names the feature in the list `void platform status` prints. */
+    title: string;
     /** Names the feature in API errors, such as `This Void platform does not enable …`. */
     label: string;
     /** Value on a new installation. */
@@ -86,6 +117,7 @@ const CONTAINERS_PERMISSIONS: ReadonlyArray<PlatformTokenPermission> = [
  */
 export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, PlatformFeature>> = {
   ai: {
+    title: 'AI',
     label: 'Workers AI',
     default: true,
     hosted: true,
@@ -93,6 +125,7 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
     deployCapability: 'workersAi',
   },
   customDomains: {
+    title: 'Custom domains',
     label: 'custom domains',
     default: false,
     hosted: true,
@@ -105,6 +138,7 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
     runtimeTokenCheck: 'Zone → SSL and Certificates → Edit on the application zone',
   },
   email: {
+    title: 'Email',
     label: 'email',
     default: false,
     hosted: true,
@@ -118,8 +152,15 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
       { key: 'email_sending', type: 'edit' },
     ],
   },
-  githubActions: { label: 'GitHub Actions', default: false, hosted: true, schemaVersion: 1 },
+  githubActions: {
+    title: 'GitHub Actions',
+    label: 'GitHub Actions',
+    default: false,
+    hosted: true,
+    schemaVersion: 1,
+  },
   githubOAuth: {
+    title: 'GitHub sign-in',
     label: 'GitHub sign-in',
     default: true,
     hosted: true,
@@ -127,14 +168,22 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
     loginProvider: 'github',
   },
   googleOAuth: {
+    title: 'Google sign-in',
     label: 'Google sign-in',
     default: false,
     hosted: true,
     schemaVersion: 1,
     loginProvider: 'google',
   },
-  managedBuilds: { label: 'managed builds', default: false, hosted: true, schemaVersion: 1 },
+  managedBuilds: {
+    title: 'Managed builds',
+    label: 'managed builds',
+    default: false,
+    hosted: true,
+    schemaVersion: 1,
+  },
   sandbox: {
+    title: 'Sandboxes',
     label: 'sandbox deployments',
     default: false,
     hosted: true,
@@ -142,6 +191,7 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
     runtimeTokenPermissions: CONTAINERS_PERMISSIONS,
   },
   securityAudits: {
+    title: 'Security audits',
     label: 'security audits',
     default: false,
     // The admin Security page turns scanning on (Scan defaults to Off).
@@ -160,6 +210,7 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
     runtimeTokenPermissions: CONTAINERS_PERMISSIONS,
   },
   flagship: {
+    title: 'Feature flags',
     label: 'feature flags',
     default: false,
     hosted: false,
@@ -171,6 +222,7 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
     deployCapability: 'flagship',
   },
   images: {
+    title: 'Images',
     label: 'Cloudflare Images',
     default: false,
     hosted: false,
@@ -186,6 +238,7 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
     deployCapability: 'images',
   },
   artifacts: {
+    title: 'Artifacts',
     label: 'Cloudflare Artifacts',
     default: false,
     hosted: false,
@@ -204,6 +257,128 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
     runtimeTokenCheck: 'Account → Artifacts → Write',
     deployCapability: 'artifacts',
   },
+  aiSearch: {
+    title: 'AI Search',
+    label: 'AI Search',
+    default: false,
+    hosted: false,
+    schemaVersion: 12,
+    runtime: {
+      protocol: 'aiSearch',
+      unsupported: 'AI Search is enabled. Choose a runtime that supports it.',
+    },
+    flag: {
+      name: '--ai-search',
+      commands: ['install', 'upgrade', 'repair'],
+    },
+    // Account → AI Search → Write has no short key. Deploys create each project's namespace and
+    // project deletion removes it with the runtime token.
+    runtimeTokenPermissions: [{ key: '384a77ea7c2e47d898715dc6a064f3f4', type: 'edit' }],
+    runtimeTokenCheck: 'Account → AI Search → Write',
+    deployCapability: 'aiSearch',
+  },
+  analyticsEngine: {
+    title: 'Analytics Engine',
+    label: 'Analytics Engine',
+    default: false,
+    hosted: false,
+    schemaVersion: 13,
+    runtime: {
+      protocol: 'analyticsEngine',
+      unsupported: 'Analytics Engine is enabled. Choose a runtime that supports it.',
+    },
+    flag: {
+      name: '--analytics-engine',
+      commands: ['install', 'upgrade', 'repair'],
+    },
+    deployCapability: 'analyticsEngine',
+  },
+  media: {
+    title: 'Media Transformations',
+    label: 'Media Transformations',
+    default: false,
+    hosted: false,
+    schemaVersion: 14,
+    runtime: {
+      protocol: 'media',
+      unsupported: 'Media Transformations is enabled. Choose a runtime that supports it.',
+    },
+    flag: {
+      name: '--media',
+      commands: ['install', 'upgrade', 'repair'],
+    },
+    deployCapability: 'media',
+  },
+  // A method of the Workers AI binding, so no deploy asks for it.
+  webSearch: {
+    title: 'Web Search',
+    label: 'Web Search',
+    default: false,
+    hosted: false,
+    schemaVersion: 15,
+    runtime: {
+      protocol: 'webSearch',
+      unsupported: 'Web Search is enabled. Choose a runtime that supports it.',
+    },
+    flag: {
+      name: '--web-search',
+      commands: ['install', 'upgrade', 'repair'],
+    },
+  },
+  dynamicWorkers: {
+    title: 'Dynamic Workers',
+    label: 'Dynamic Workers',
+    default: false,
+    hosted: false,
+    schemaVersion: 16,
+    runtime: {
+      protocol: 'dynamicWorkers',
+      unsupported: 'Dynamic Workers are enabled. Choose a runtime that supports them.',
+    },
+    flag: {
+      name: '--dynamic-workers',
+      commands: ['install', 'upgrade', 'repair'],
+    },
+    deployCapability: 'dynamicWorkers',
+  },
+  vectorize: {
+    title: 'Vectorize',
+    label: 'Vectorize',
+    default: false,
+    hosted: false,
+    schemaVersion: 18,
+    runtime: {
+      protocol: 'vectorize',
+      unsupported: 'Vectorize is enabled. Choose a runtime that supports it.',
+    },
+    flag: {
+      name: '--vectorize',
+      commands: ['install', 'upgrade', 'repair'],
+    },
+    // Account → Vectorize → Write. Deploys create indexes and project deletion removes them.
+    runtimeTokenPermissions: [{ key: '64156ba5be47441096c83c7fc17c488b', type: 'edit' }],
+    runtimeTokenCheck: 'Account → Vectorize → Write',
+    deployCapability: 'vectorize',
+  },
+  pipelines: {
+    title: 'Basin Pipelines',
+    label: 'Basin Pipelines',
+    default: false,
+    hosted: false,
+    schemaVersion: 19,
+    runtime: {
+      protocol: 'pipelines',
+      unsupported: 'Basin Pipelines are enabled. Choose a runtime that supports them.',
+    },
+    flag: {
+      name: '--pipelines',
+      commands: ['install', 'upgrade', 'repair'],
+    },
+    // Account → Pipelines → Write. Deploys create each pipeline and project deletion removes it.
+    runtimeTokenPermissions: [{ key: 'e34111af393449539859485aa5ddd5bd', type: 'edit' }],
+    runtimeTokenCheck: 'Account → Pipelines → Write',
+    deployCapability: 'pipelines',
+  },
 };
 
 /** A deployment manifest setting that introduced a schema version. */
@@ -213,6 +388,7 @@ export type PlatformDeploymentSettingName =
   | 'appAccess'
   | 'runtimeLogs'
   | 'storageLocationHint'
+  | 'projectBindings'
   | 'network';
 
 /**
@@ -272,6 +448,16 @@ export const PLATFORM_DEPLOYMENT_SETTINGS: Readonly<
         'This runtime cannot apply the storage location hint. Upgrade Void or use a current platform runtime.',
       rollback:
         'The rollback target cannot apply the storage location hint. Run `void platform upgrade --storage-location automatic` first, then roll back.',
+    },
+  },
+  projectBindings: {
+    field: 'projectBindings',
+    schemaVersion: 17,
+    enabled: (deployment: PlatformDeploymentManifestContent) =>
+      deployment.projectBindings !== undefined,
+    runtime: {
+      protocol: 'projectBindings',
+      unsupported: 'Choose a platform runtime that supports project bindings.',
     },
   },
   network: {

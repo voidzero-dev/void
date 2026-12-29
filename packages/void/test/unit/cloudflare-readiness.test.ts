@@ -3,11 +3,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import {
+  readCachedWorkersDevSubdomain,
   readCloudflareWorkersDevSubdomain,
   rememberCloudflareWorkersDevSubdomain,
   resolveCloudflareReadinessAccessOrigin,
-  resolveCloudflareWorkersDevSubdomain,
-  withRecordedReadinessAccessOrigin,
+  resolveOperatorWorkersDevSubdomain,
+  withRecordedReadinessEnv,
 } from '../../src/cli/cloudflare-readiness.ts';
 
 const roots: Array<string> = [];
@@ -25,30 +26,25 @@ afterEach(async () => {
 });
 
 describe('Cloudflare readiness state', () => {
-  it('prefers and normalizes the environment override', async () => {
-    const root = await tempRoot();
+  it('normalizes the operator subdomain', () => {
     expect(
-      resolveCloudflareWorkersDevSubdomain(root, 'account-a', {
+      resolveOperatorWorkersDevSubdomain({
         CLOUDFLARE_WORKERS_SUBDOMAIN: 'Developer-Platform-Experience.workers.dev',
       }),
     ).toBe('developer-platform-experience');
   });
 
-  it('rejects an invalid environment override', async () => {
-    const root = await tempRoot();
+  it('rejects an invalid operator subdomain', () => {
     expect(() =>
-      resolveCloudflareWorkersDevSubdomain(root, 'account-a', {
+      resolveOperatorWorkersDevSubdomain({
         CLOUDFLARE_WORKERS_SUBDOMAIN: 'https://example.com/path',
       }),
     ).toThrow('CLOUDFLARE_WORKERS_SUBDOMAIN');
   });
 
-  it('treats an unset GitHub Actions variable as absent', async () => {
-    const root = await tempRoot();
+  it('treats an unset GitHub Actions variable as absent', () => {
     expect(
-      resolveCloudflareWorkersDevSubdomain(root, 'account-a', {
-        CLOUDFLARE_WORKERS_SUBDOMAIN: '',
-      }),
+      resolveOperatorWorkersDevSubdomain({ CLOUDFLARE_WORKERS_SUBDOMAIN: '' }),
     ).toBeUndefined();
   });
 
@@ -61,10 +57,8 @@ describe('Cloudflare readiness state', () => {
         'https://void-ready-abc-app.developer-platform-experience.workers.dev',
       ),
     ).toBe(true);
-    expect(resolveCloudflareWorkersDevSubdomain(root, 'account-a', {})).toBe(
-      'developer-platform-experience',
-    );
-    expect(resolveCloudflareWorkersDevSubdomain(root, 'account-b', {})).toBeUndefined();
+    expect(readCachedWorkersDevSubdomain(root, 'account-a')).toBe('developer-platform-experience');
+    expect(readCachedWorkersDevSubdomain(root, 'account-b')).toBeUndefined();
     expect(JSON.parse(await readFile(join(root, '.void', 'cloudflare.json'), 'utf8'))).toEqual({
       workersDevSubdomains: { 'account-a': 'developer-platform-experience' },
     });
@@ -75,8 +69,8 @@ describe('Cloudflare readiness state', () => {
     rememberCloudflareWorkersDevSubdomain(root, 'account-a', 'https://app.first-team.workers.dev');
     rememberCloudflareWorkersDevSubdomain(root, 'account-b', 'https://app.second-team.workers.dev');
 
-    expect(resolveCloudflareWorkersDevSubdomain(root, 'account-a', {})).toBe('first-team');
-    expect(resolveCloudflareWorkersDevSubdomain(root, 'account-b', {})).toBe('second-team');
+    expect(readCachedWorkersDevSubdomain(root, 'account-a')).toBe('first-team');
+    expect(readCachedWorkersDevSubdomain(root, 'account-b')).toBe('second-team');
   });
 
   it('ignores URLs outside workers.dev', async () => {
@@ -84,7 +78,7 @@ describe('Cloudflare readiness state', () => {
     expect(rememberCloudflareWorkersDevSubdomain(root, 'account-a', 'https://example.com')).toBe(
       false,
     );
-    expect(resolveCloudflareWorkersDevSubdomain(root, 'account-a', {})).toBeUndefined();
+    expect(readCachedWorkersDevSubdomain(root, 'account-a')).toBeUndefined();
   });
 });
 
@@ -120,25 +114,24 @@ describe('Cloudflare readiness Access origin', () => {
       resolveCloudflareReadinessAccessOrigin({ CF_ACCESS_READINESS_ORIGIN: '  ' }),
     ).toBeUndefined();
   });
+});
 
-  it('records the operator value once and keeps it after the environment changes', () => {
-    const later = { CF_ACCESS_READINESS_ORIGIN: 'https://collector.example.com' };
-    expect(withRecordedReadinessAccessOrigin({}, {})).toEqual({ readinessAccessOrigin: null });
-    expect(
-      withRecordedReadinessAccessOrigin(
-        {},
-        { CF_ACCESS_READINESS_ORIGIN: 'https://app.example.com' },
-      ),
-    ).toEqual({ readinessAccessOrigin: 'https://app.example.com' });
-    expect(withRecordedReadinessAccessOrigin({ readinessAccessOrigin: null }, later)).toEqual({
-      readinessAccessOrigin: null,
-    });
-    expect(
-      withRecordedReadinessAccessOrigin(
-        { readinessAccessOrigin: 'https://app.example.com' },
-        later,
-      ),
-    ).toEqual({ readinessAccessOrigin: 'https://app.example.com' });
+describe('recorded readiness input', () => {
+  it('records the operator values once and keeps them after the environment changes', () => {
+    const operator = {
+      CLOUDFLARE_WORKERS_SUBDOMAIN: 'my-team',
+      CF_ACCESS_READINESS_ORIGIN: 'https://app.example.com',
+    };
+    const later = {
+      CLOUDFLARE_WORKERS_SUBDOMAIN: 'collector',
+      CF_ACCESS_READINESS_ORIGIN: 'https://collector.example.com',
+    };
+    const recorded = withRecordedReadinessEnv({}, { ...operator, PATH: '/bin' });
+    expect(recorded).toEqual({ readinessEnv: operator });
+    expect(withRecordedReadinessEnv(recorded, later)).toEqual({ readinessEnv: operator });
+
+    const unset = withRecordedReadinessEnv({}, {});
+    expect(withRecordedReadinessEnv(unset, later)).toEqual({ readinessEnv: {} });
   });
 });
 

@@ -1,9 +1,183 @@
 {
-  "id": "af598a43-9223-4ad9-b8ba-656e60a35f68",
-  "prevId": "371f83f0-ff58-4d9e-92f3-98177f816346",
+  "id": "bd3b872d-0862-4239-aa19-f66b57a96521",
+  "prevId": "d23c6ae3-9b37-4100-bf77-00aa46ed91b3",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
+    "public.asset_locations": {
+      "name": "asset_locations",
+      "schema": "",
+      "columns": {
+        "segment_id": {
+          "name": "segment_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "project_id": {
+          "name": "project_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "hash": {
+          "name": "hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "offset": {
+          "name": "offset",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "size": {
+          "name": "size",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "idx_asset_locations_project_hash": {
+          "name": "idx_asset_locations_project_hash",
+          "columns": [
+            {
+              "expression": "project_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "hash",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "asset_locations_segment_id_asset_segments_id_fk": {
+          "name": "asset_locations_segment_id_asset_segments_id_fk",
+          "tableFrom": "asset_locations",
+          "tableTo": "asset_segments",
+          "columnsFrom": ["segment_id"],
+          "columnsTo": ["id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "asset_locations_segment_id_hash_pk": {
+          "name": "asset_locations_segment_id_hash_pk",
+          "columns": ["segment_id", "hash"]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.asset_segments": {
+      "name": "asset_segments",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "project_id": {
+          "name": "project_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "key": {
+          "name": "key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "size": {
+          "name": "size",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "state": {
+          "name": "state",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "stored_at": {
+          "name": "stored_at",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "idx_asset_segments_project_key": {
+          "name": "idx_asset_segments_project_key",
+          "columns": [
+            {
+              "expression": "project_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "key",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "asset_segments_project_id_projects_id_fk": {
+          "name": "asset_segments_project_id_projects_id_fk",
+          "tableFrom": "asset_segments",
+          "tableTo": "projects",
+          "columnsFrom": ["project_id"],
+          "columnsTo": ["id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
     "public.auth_codes": {
       "name": "auth_codes",
       "schema": "",
@@ -505,6 +679,71 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
+    "public.deployment_segments": {
+      "name": "deployment_segments",
+      "schema": "",
+      "columns": {
+        "deployment_id": {
+          "name": "deployment_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "segment_id": {
+          "name": "segment_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "idx_deployment_segments_segment": {
+          "name": "idx_deployment_segments_segment",
+          "columns": [
+            {
+              "expression": "segment_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "deployment_segments_deployment_id_deployments_id_fk": {
+          "name": "deployment_segments_deployment_id_deployments_id_fk",
+          "tableFrom": "deployment_segments",
+          "tableTo": "deployments",
+          "columnsFrom": ["deployment_id"],
+          "columnsTo": ["id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "deployment_segments_segment_id_asset_segments_id_fk": {
+          "name": "deployment_segments_segment_id_asset_segments_id_fk",
+          "tableFrom": "deployment_segments",
+          "tableTo": "asset_segments",
+          "columnsFrom": ["segment_id"],
+          "columnsTo": ["id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "deployment_segments_deployment_id_segment_id_pk": {
+          "name": "deployment_segments_deployment_id_segment_id_pk",
+          "columns": ["deployment_id", "segment_id"]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
     "public.deployments": {
       "name": "deployments",
       "schema": "",
@@ -586,6 +825,24 @@
         "asset_hashes": {
           "name": "asset_hashes",
           "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "asset_index": {
+          "name": "asset_index",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "asset_count": {
+          "name": "asset_count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "asset_bytes": {
+          "name": "asset_bytes",
+          "type": "bigint",
           "primaryKey": false,
           "notNull": false
         },
@@ -4543,19 +4800,19 @@
       "checkConstraints": {
         "project_credentials_kind": {
           "name": "project_credentials_kind",
-          "value": "\"project_credentials\".\"kind\" IN ('ci', 'build', 'prerender', 'approval')"
+          "value": "\"project_credentials\".\"kind\" IN ('ci', 'secrets', 'build', 'prerender', 'approval')"
         },
         "project_credentials_scopes": {
           "name": "project_credentials_scopes",
-          "value": "cardinality(\"project_credentials\".\"scopes\") > 0 AND \"project_credentials\".\"scopes\" <@ ARRAY['deploy', 'bindings', 'publish']::text[]"
+          "value": "cardinality(\"project_credentials\".\"scopes\") > 0 AND \"project_credentials\".\"scopes\" <@ ARRAY['deploy', 'secrets', 'bindings', 'publish']::text[]"
         },
         "project_credentials_name": {
           "name": "project_credentials_name",
-          "value": "(\"project_credentials\".\"kind\" = 'ci') = (\"project_credentials\".\"name\" IS NOT NULL) AND (\"project_credentials\".\"name\" IS NULL OR length(\"project_credentials\".\"name\") BETWEEN 1 AND 80)"
+          "value": "(\"project_credentials\".\"kind\" IN ('ci', 'secrets')) = (\"project_credentials\".\"name\" IS NOT NULL) AND (\"project_credentials\".\"name\" IS NULL OR length(\"project_credentials\".\"name\") BETWEEN 1 AND 80)"
         },
         "project_credentials_binding": {
           "name": "project_credentials_binding",
-          "value": "CASE \"project_credentials\".\"kind\"\n        WHEN 'ci' THEN num_nonnulls(\"project_credentials\".\"parent_credential_id\", \"project_credentials\".\"build_id\", \"project_credentials\".\"session_id\", \"project_credentials\".\"approval_id\") = 0\n        WHEN 'build' THEN \"project_credentials\".\"build_id\" IS NOT NULL AND num_nonnulls(\"project_credentials\".\"parent_credential_id\", \"project_credentials\".\"session_id\", \"project_credentials\".\"approval_id\") = 0\n        WHEN 'prerender' THEN num_nonnulls(\"project_credentials\".\"parent_credential_id\", \"project_credentials\".\"session_id\") = 1 AND num_nonnulls(\"project_credentials\".\"build_id\", \"project_credentials\".\"approval_id\") = 0\n        ELSE \"project_credentials\".\"approval_id\" IS NOT NULL AND num_nonnulls(\"project_credentials\".\"parent_credential_id\", \"project_credentials\".\"build_id\", \"project_credentials\".\"session_id\") = 0\n      END"
+          "value": "CASE \"project_credentials\".\"kind\"\n        WHEN 'ci' THEN num_nonnulls(\"project_credentials\".\"parent_credential_id\", \"project_credentials\".\"build_id\", \"project_credentials\".\"session_id\", \"project_credentials\".\"approval_id\") = 0\n        WHEN 'secrets' THEN num_nonnulls(\"project_credentials\".\"parent_credential_id\", \"project_credentials\".\"build_id\", \"project_credentials\".\"session_id\", \"project_credentials\".\"approval_id\") = 0\n        WHEN 'build' THEN \"project_credentials\".\"build_id\" IS NOT NULL AND num_nonnulls(\"project_credentials\".\"parent_credential_id\", \"project_credentials\".\"session_id\", \"project_credentials\".\"approval_id\") = 0\n        WHEN 'prerender' THEN num_nonnulls(\"project_credentials\".\"parent_credential_id\", \"project_credentials\".\"session_id\") = 1 AND num_nonnulls(\"project_credentials\".\"build_id\", \"project_credentials\".\"approval_id\") = 0\n        ELSE \"project_credentials\".\"approval_id\" IS NOT NULL AND num_nonnulls(\"project_credentials\".\"parent_credential_id\", \"project_credentials\".\"build_id\", \"project_credentials\".\"session_id\") = 0\n      END"
         },
         "project_credentials_token": {
           "name": "project_credentials_token",
@@ -5587,6 +5844,12 @@
           "notNull": true,
           "default": true
         },
+        "asset_locations_backfilled_at": {
+          "name": "asset_locations_backfilled_at",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": false
+        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp",
@@ -5914,11 +6177,29 @@
           "primaryKey": false,
           "notNull": false
         },
+        "disk_mb": {
+          "name": "disk_mb",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "parent_snapshot_id": {
+          "name": "parent_snapshot_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "state": {
           "name": "state",
           "type": "text",
           "primaryKey": false,
           "notNull": true
+        },
+        "replaces_snapshot_id": {
+          "name": "replaces_snapshot_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
         },
         "created_at": {
           "name": "created_at",
@@ -5929,6 +6210,12 @@
         },
         "expires_at": {
           "name": "expires_at",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "delete_after": {
+          "name": "delete_after",
           "type": "timestamp",
           "primaryKey": false,
           "notNull": false
@@ -5946,6 +6233,21 @@
             },
             {
               "expression": "state",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "sandbox_snapshots_parent": {
+          "name": "sandbox_snapshots_parent",
+          "columns": [
+            {
+              "expression": "parent_snapshot_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"

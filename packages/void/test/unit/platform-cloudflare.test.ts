@@ -846,6 +846,66 @@ describe('platform Cloudflare client', () => {
     expect(failure).toContain('Account → Artifacts → Write');
   });
 
+  it.each([
+    ['vectorize', '/vectorize/', 'Account → Vectorize → Write'],
+    ['pipelines', '/pipelines/', 'Account → Pipelines → Write'],
+  ])('checks %s access only when it is enabled', async (feature, path, permission) => {
+    const probe = async (enabled: boolean) => {
+      const requests: Array<string> = [];
+      const client = new PlatformCloudflareClient('token', {
+        fetcher: async (input) => {
+          const { pathname } = new URL(String(input));
+          requests.push(pathname);
+          return pathname.includes(path)
+            ? Response.json({ success: false, errors: [] }, { status: 403 })
+            : Response.json({ success: true, result: [] });
+        },
+      });
+      const failure = await verifyPlatformRuntimeTokenPermissions(client, {
+        accountId: 'account',
+        applicationDomain: '',
+        customDomains: false,
+        [feature]: enabled,
+        zoneId: null,
+      }).then(() => '', String);
+      return { failure, asked: requests.some((request) => request.includes(path)) };
+    };
+    expect(await probe(false)).toEqual({ failure: '', asked: false });
+    expect((await probe(true)).failure).toContain(permission);
+  });
+
+  it('checks AI Search access, and for a service token, only when it is enabled', async () => {
+    const probe = async (aiSearch: boolean, tokens: () => Response) => {
+      const requests: Array<string> = [];
+      const client = new PlatformCloudflareClient('token', {
+        fetcher: async (input) => {
+          const { pathname } = new URL(String(input));
+          requests.push(pathname);
+          return pathname.includes('/ai-search/')
+            ? tokens()
+            : Response.json({ success: true, result: [] });
+        },
+      });
+      const failure = await verifyPlatformRuntimeTokenPermissions(client, {
+        accountId: 'account',
+        applicationDomain: '',
+        aiSearch,
+        customDomains: false,
+        zoneId: null,
+      }).then(() => null, String);
+      return { failure, asked: requests.some((path) => path.includes('/ai-search/')) };
+    };
+    const none = () => Response.json({ success: true, result: [] });
+    // Any project could index every R2 bucket in the account through a service token.
+    const registered = () => Response.json({ success: true, result: [{ id: 'service-token' }] });
+    const denied = () => Response.json({ success: false, errors: [] }, { status: 403 });
+
+    expect(await probe(true, none)).toEqual({ failure: null, asked: true });
+    expect(await probe(false, registered)).toEqual({ failure: null, asked: false });
+    expect((await probe(true, registered)).failure).toContain('AI Search service token');
+    expect((await probe(true, denied)).failure).toContain('Account → AI Search → Write');
+  });
+
   it.each([401, 403, 404, 429, 500, 503])(
     'distinguishes HTTP %s during token preflight without leaking upstream text',
     async (status) => {

@@ -9,6 +9,8 @@ import type { CliInput } from './cli-command.ts';
 import { getErrorMessage } from './output.ts';
 import { toPlatformConfigArgs } from './platform-config-args.ts';
 import type { PlatformConfigArgs } from './platform-config-args.ts';
+import { platformFeatureArgs } from './platform-features.ts';
+import type { PlatformFeatureRequests } from './platform-features.ts';
 import { toPlatformPlansArgs } from './platform-plans-args.ts';
 import type { PlatformPlansArgs } from './platform-plans-args.ts';
 import { parsePlatformStorageLocation } from './platform-storage.ts';
@@ -19,7 +21,7 @@ export type PlatformArgs =
   | PlatformPlansArgs
   | { subcommand: 'list' }
   | { subcommand: 'use'; selector: string }
-  | { subcommand: 'status'; selector: string; check: boolean }
+  | { subcommand: 'status'; selector: string; check: boolean; json: boolean }
   | { subcommand: 'discover'; account: string; selector: string }
   | {
       subcommand: 'domain';
@@ -30,8 +32,9 @@ export type PlatformArgs =
       plan: boolean;
       yes: boolean;
     }
-  | {
+  | (PlatformFeatureRequests & {
       subcommand: 'install';
+      givenOptions: GivenOptions;
       authConfig?: string;
       loginMethods?: Array<PlatformLoginKind>;
       accessProtection?: boolean;
@@ -39,10 +42,6 @@ export type PlatformArgs =
       hyperdrive?: string;
       noControlPlaneDomain?: true;
       dedicatedZoneSpecified?: true;
-      customDomains?: true;
-      securityAudits?: true;
-      images?: true;
-      artifacts?: true;
       account: string;
       applicationDomain: string;
       controlPlaneDomain: string;
@@ -59,19 +58,18 @@ export type PlatformArgs =
       /** Omitted keeps the recorded value; `full` clears it. */
       runtimeLogs?: PlatformRuntimeLogsChoice;
       storageLocation?: PlatformStorageLocation;
-    }
-  | {
+    })
+  | (PlatformFeatureRequests & {
       subcommand: 'upgrade' | 'repair' | 'disable' | 'enable';
+      givenOptions: GivenOptions;
       /** repair only: replaces the login settings while first administrator setup is pending. */
       authConfig?: string;
       controlPlaneDomain?: string;
       dashboardUrl?: string;
-      customDomains?: true;
-      securityAudits?: true;
-      images?: true;
-      artifacts?: true;
       /** upgrade only: omitted keeps the recorded value; `full` clears it. */
       runtimeLogs?: PlatformRuntimeLogsChoice;
+      /** Upgrade only. Omit the file to retain the approved binding targets. */
+      bindings?: string;
       /** upgrade only: omitted keeps the recorded outbound network policy. */
       outbound?: 'on' | 'off';
       /** upgrade only: replaces the operator's outbound deny list and turns the policy on. */
@@ -81,9 +79,10 @@ export type PlatformArgs =
       plan: boolean;
       runtime: string;
       yes: boolean;
-    }
+    })
   | {
       subcommand: 'rollback';
+      givenOptions: GivenOptions;
       selector: string;
       plan: boolean;
       runtime: string;
@@ -100,6 +99,11 @@ export type PlatformArgs =
       yes: boolean;
     };
 
+/**
+ * Every option as it was typed. Printed commands repeat these, so they can't leave one out. None
+ * of them takes a secret: those come from environment variables and prompts.
+ */
+type GivenOptions = CliInput['values'];
 type PlatformRuntimeLogsChoice = 'full' | 'minimal';
 type InstalledLifecycleSubcommand = 'upgrade' | 'repair' | 'disable' | 'enable';
 
@@ -127,7 +131,10 @@ export function toPlatformArgs(input: CliInput): PlatformArgs {
     case 'use':
       return { subcommand, selector };
     case 'status':
-      return { subcommand, selector, check: input.values.check === true };
+      if (flag('check') && flag('json')) {
+        throw new Error('platform: Use either --check or --json.');
+      }
+      return { subcommand, selector, check: flag('check'), json: flag('json') };
     case 'discover':
       return {
         subcommand,
@@ -157,6 +164,7 @@ export function toPlatformArgs(input: CliInput): PlatformArgs {
       }
       return {
         subcommand,
+        givenOptions: input.values,
         selector,
         plan: flag('plan'),
         runtime,
@@ -193,6 +201,7 @@ function toInstalledLifecycleArgs(
   const string = (name: string) => input.values[name] as string | undefined;
   const flag = (name: string) => input.values[name] === true;
   const selector = (input.args.id as string | undefined) ?? '';
+  const bindings = string('bindings');
   const outbound = string('outbound') as 'on' | 'off' | undefined;
   const outboundDenyInput = string('outbound-deny');
   // An empty list clears the operator's entries; the platform's own hostnames stay denied.
@@ -208,6 +217,7 @@ function toInstalledLifecycleArgs(
   const storageLocation = string('storage-location');
   return {
     subcommand,
+    givenOptions: input.values,
     selector,
     plan: flag('plan'),
     runtime: string('runtime') ?? '',
@@ -219,11 +229,9 @@ function toInstalledLifecycleArgs(
     ...(dashboardUrl !== undefined
       ? { dashboardUrl: normalizePlatformDashboardUrl(dashboardUrl) }
       : {}),
-    ...(flag('custom-domains') ? { customDomains: true as const } : {}),
-    ...(flag('security-audits') ? { securityAudits: true as const } : {}),
-    ...(flag('images') ? { images: true as const } : {}),
-    ...(flag('artifacts') ? { artifacts: true as const } : {}),
+    ...platformFeatureArgs(input),
     ...(runtimeLogs !== undefined ? { runtimeLogs } : {}),
+    ...(bindings !== undefined ? { bindings } : {}),
     ...(outbound !== undefined ? { outbound } : {}),
     ...(outboundDeny !== undefined ? { outboundDeny } : {}),
     ...(storageLocation !== undefined
@@ -296,12 +304,10 @@ function toPlatformInstallArgs(input: CliInput): Extract<PlatformArgs, { subcomm
   }
   return {
     subcommand: 'install',
+    givenOptions: input.values,
     ...(noControlPlaneDomain ? { noControlPlaneDomain: true as const } : {}),
     ...(noDedicatedZone ? { dedicatedZoneSpecified: true as const } : {}),
-    ...(customDomains ? { customDomains: true as const } : {}),
-    ...(flag('security-audits') ? { securityAudits: true as const } : {}),
-    ...(flag('images') ? { images: true as const } : {}),
-    ...(flag('artifacts') ? { artifacts: true as const } : {}),
+    ...platformFeatureArgs(input),
     ...(hyperdrive !== undefined ? { hyperdrive } : {}),
     ...(loginMethods
       ? { loginMethods: [...new Set(loginMethods)] as Array<PlatformLoginKind> }

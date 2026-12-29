@@ -29,7 +29,7 @@ Use `--plan` to preview changes and affected accounts, then `--yes` to apply the
 
 - `show` reports limits, the signup default, assignments, and pending updates. `show <plan-id>` includes the plan's AI logging default and security scan cap.
 - `--security-cap` on `add` or `set` sets the most each project on the plan may spend on [security scans](./platform-security.md#models-limits-budget) in a month: a USD amount, `none` for no cap, or `inherit` for the default project cap. A limit set for one project comes first. `add` copies the source plan's cap.
-- `reset` restores a built-in plan's original limits and build size, and adds a built-in plan the catalog doesn't have.
+- `reset` restores a built-in plan's original limits, build size and Sandbox size, and adds a built-in plan the catalog doesn't have.
 - `archive` stops new assignments while keeping existing accounts. Choose another signup default before archiving the current one.
 - `remove` requires a replacement if the plan has accounts or is the signup default.
 - `default` chooses the plan for new accounts. It also changes AI logging for accounts whose assigned plan is missing from the catalog.
@@ -38,14 +38,15 @@ Use `--plan` to preview changes and affected accounts, then `--yes` to apply the
 
 For `add` and `set`, `--file` reads a JSON object. All fields are optional; omitted fields keep their current values or the copied plan's values.
 
-| Field               | Values                                                                                          |
-| ------------------- | ----------------------------------------------------------------------------------------------- |
-| `name`              | Display name                                                                                    |
-| `limits`            | Partial object of resource limits as nonnegative whole numbers; `0` means unlimited by the plan |
-| `buildInstanceType` | `standard-3` or `standard-4`                                                                    |
-| `allowShortSlugs`   | `true` permits future project slugs of five characters or fewer; `false` requires longer names  |
-| `aiLogging`         | `off`, `metadata`, or `full`; `inherit` clears the plan's override                              |
-| `securityCap`       | Monthly security scan cap per project: a USD amount, `"none"`, or `"inherit"`                   |
+| Field                    | Values                                                                                                                                     |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `name`                   | Display name                                                                                                                               |
+| `limits`                 | Partial object of resource limits as nonnegative whole numbers; `0` means unlimited by the plan                                            |
+| `buildInstanceType`      | `standard-3` or `standard-4`                                                                                                               |
+| `sandboxMaxInstanceType` | The [largest Sandbox](../../guide/platform/administration/plans.md#sandbox-size): `lite`, `basic`, `standard-1` to `standard-4`, or `none` |
+| `allowShortSlugs`        | `true` permits future project slugs of five characters or fewer; `false` requires longer names                                             |
+| `aiLogging`              | `off`, `metadata`, or `full`; `inherit` clears the plan's override                                                                         |
+| `securityCap`            | Monthly security scan cap per project: a USD amount, `"none"`, or `"inherit"`                                                              |
 
 Build timeouts have a platform maximum of 60 minutes; `0` uses that maximum. Storage quotas are not editable. Changing `allowShortSlugs` preserves existing URLs. See [Plans and Limits](../../guide/platform/administration/plans.md) for the supported limits and file examples, and [AI Gateway logging](./platform-users.md#ai-gateway-logging) for logging modes.
 

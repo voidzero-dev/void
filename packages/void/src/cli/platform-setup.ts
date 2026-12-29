@@ -3,6 +3,8 @@ import type { PlatformDeploymentManifest } from '@void/platform';
 import { isCancel } from '@voidzero-dev/vite-plus-prompts';
 import type { CANCEL_SYMBOL } from '@voidzero-dev/vite-plus-prompts';
 import { openBrowser } from './auth.ts';
+import { optionArguments } from './cli-command.ts';
+import type { CliInput } from './cli-command.ts';
 import { formatLink, pc, log } from './output.ts';
 import type { PlatformManagementAccess } from './platform-auth.ts';
 import { platformFeatureFlagArguments } from './platform-features.ts';
@@ -310,7 +312,6 @@ export type PlatformInstallCommandOptions = {
   runtime: string;
   runtimeLogs?: 'full' | 'minimal';
   storageLocation?: PlatformStorageLocation;
-  resumeId?: string;
   yes: boolean;
 };
 
@@ -323,35 +324,28 @@ export function platformInstallCommandArguments(
       parts.push(name, value);
     }
   };
-  if (options.resumeId) {
-    parts.push('--resume');
-    flag('--name', options.resumeId);
+  flag('--name', options.installationSlug);
+  flag('--account', options.accountId);
+  flag('--display-name', options.displayName);
+  if (options.workersDev) {
+    parts.push('--workers-dev');
   } else {
-    flag('--name', options.installationSlug);
-    flag('--account', options.accountId);
-    flag('--display-name', options.displayName);
-    if (options.workersDev) {
-      parts.push('--workers-dev');
+    flag('--application-domain', options.applicationDomain);
+    flag('--zone', options.zoneName);
+    if (options.dedicatedZone) {
+      parts.push('--dedicated-zone');
     } else {
-      flag('--application-domain', options.applicationDomain);
-      flag('--zone', options.zoneName);
-      if (options.dedicatedZone) {
-        parts.push('--dedicated-zone');
-      } else {
-        parts.push('--no-dedicated-zone');
-      }
+      parts.push('--no-dedicated-zone');
     }
-    flag('--control-plane-domain', options.controlPlaneDomain);
-    if (!options.controlPlaneDomain) {
-      parts.push('--no-control-plane-domain');
-    }
+  }
+  flag('--control-plane-domain', options.controlPlaneDomain);
+  if (!options.controlPlaneDomain) {
+    parts.push('--no-control-plane-domain');
   }
   flag('--hyperdrive', options.hyperdrive ?? '');
   flag('--auth-config', options.authConfig ?? '');
-  if (!options.resumeId && options.appAccess) {
-    flag('--app-access', options.appAccess);
-  }
-  if (!options.authConfig && !options.resumeId && options.authentication) {
+  flag('--app-access', options.appAccess ?? '');
+  if (!options.authConfig && options.authentication) {
     flag('--login-methods', options.authentication.providers.join(','));
     parts.push(
       options.authentication.accessProtection ? '--access-protection' : '--no-access-protection',
@@ -369,16 +363,34 @@ export function platformInstallCommandArguments(
 }
 
 export function formatPlatformInstallCommand(options: PlatformInstallCommandOptions): string {
-  return platformInstallCommandArguments(options)
-    .map((value) => {
-      if (/^[A-Za-z0-9_@%+=:,./-]+$/.test(value)) {
-        return value;
-      }
-      return process.platform === 'win32'
-        ? `'${value.replaceAll("'", "''")}'`
-        : `'${value.replaceAll("'", String.raw`'\''`)}'`;
-    })
+  return platformInstallCommandArguments(options).map(commandArgument).join(' ');
+}
+
+/** The command that continues an install, with the options to repeat. */
+export function formatPlatformResumeCommand(
+  commandName: PlatformInstallCommandOptions['commandName'],
+  installationId: string,
+  options: CliInput['values'],
+): string {
+  const resume = { resume: true, name: installationId };
+  return [
+    commandName,
+    'platform',
+    'install',
+    ...optionArguments({ ...resume, ...options, ...resume }),
+  ]
+    .map(commandArgument)
     .join(' ');
+}
+
+/** Quotes an argument for a command line to print. */
+export function commandArgument(value: string): string {
+  if (/^[A-Za-z0-9_@%+=:,./-]+$/.test(value)) {
+    return value;
+  }
+  return process.platform === 'win32'
+    ? `'${value.replaceAll("'", "''")}'`
+    : `'${value.replaceAll("'", String.raw`'\''`)}'`;
 }
 
 export function openPlatformSetupPage(

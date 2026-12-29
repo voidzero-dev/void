@@ -51,12 +51,15 @@ import { cloudflareAssetIgnore } from '../shared/cloudflare-asset-ignore.ts';
 import { workerAssetFiles } from '../shared/worker-assets.ts';
 import type { CfBuildOutput } from './cf-build-output.ts';
 import { safePositional } from './cf-command-values.ts';
+import { ensureAiSearchNamespaces, unreadableAiSearchError } from './cloudflare-ai-search.ts';
 import {
   isUnsafeBuildOutputBinding,
   knownUploadBinding,
   unsafeUploadBinding,
 } from './cloudflare-upload-bindings.ts';
 import type { ContainerImagePush } from './container-image.ts';
+import { log } from './output.ts';
+import { checkVectorizeIndexes } from './vectorize-indexes.ts';
 
 type BuildOutput = Awaited<ReturnType<typeof readBuildOutput>>;
 type BuildOutputExports = NonNullable<ParsedBuildOutputWorkerConfig['exports']>;
@@ -493,6 +496,7 @@ async function preflightContainerApplications(
   plans: ReadonlyArray<ContainerPlan>,
   liveBindings: ReadonlyArray<CloudflareBindingReply>,
   workerName: string,
+  deploy: boolean,
 ): Promise<void> {
   for (const plan of plans) {
     const namespaces = new Set<string>();
@@ -505,32 +509,28 @@ async function preflightContainerApplications(
       throw new Error(`Cloudflare Container ${plan.name} active namespace was ambiguous.`);
     }
     const [namespace] = namespaces;
-    if (namespace === undefined) {
-      if (Object.keys(plan.images).length === 0) {
-        throw new Error(
-          `Cloudflare Container ${plan.name} has no images and no verified existing namespace application.`,
+    if (namespace !== undefined) {
+      if (!/^[a-f0-9]{32}$/.test(namespace)) {
+        throw new Error('The active Container namespace ID was invalid.');
+      }
+      try {
+        const application = await api.request<CloudflareContainerApplicationReply>(
+          'GET',
+          containerApplicationPath(accountId, namespace),
         );
+        assertContainerApplicationIdentity(application, plan, namespace);
+        assertContainerApplicationSettings(application, plan);
+        continue;
+      } catch (cause) {
+        if (!(cause instanceof CloudflareApiError) || cause.status !== 404) {
+          throw cause;
+        }
       }
-      continue;
     }
-    if (!/^[a-f0-9]{32}$/.test(namespace)) {
-      throw new Error('The active Container namespace ID was invalid.');
-    }
-    try {
-      const application = await api.request<CloudflareContainerApplicationReply>(
-        'GET',
-        containerApplicationPath(accountId, namespace),
+    if (!deploy && Object.keys(plan.images).length === 0) {
+      throw new Error(
+        `Cloudflare Container ${plan.name} has no named images. Run \`cf deploy --prebuilt\` to provision it before uploading versions.`,
       );
-      assertContainerApplicationIdentity(application, plan, namespace);
-      assertContainerApplicationSettings(application, plan);
-    } catch (cause) {
-      if (
-        !(cause instanceof CloudflareApiError) ||
-        cause.status !== 404 ||
-        Object.keys(plan.images).length === 0
-      ) {
-        throw cause;
-      }
     }
   }
 }
@@ -667,7 +667,6 @@ async function prepareContainerMetadata(
   images: CloudflareContainerImages,
   signal: AbortSignal | undefined,
 ): Promise<Array<CloudflareWorkerContainer>> {
-  const deadline = Date.now() + 15 * 60_000;
   const prepared = new Map<string, string>();
   const result: Array<CloudflareWorkerContainer> = [];
   for (const plan of plans) {
@@ -680,7 +679,10 @@ async function prepareContainerMetadata(
         image = local
           ? await pushLocalContainerImage(api, accountId, reference, images, signal)
           : reference;
-        await prepareContainerImage(api, accountId, image, { deadline });
+        // Each image has its own time: pushing the ones before it can take long.
+        await prepareContainerImage(api, accountId, image, {
+          deadline: Date.now() + 15 * 60_000,
+        });
         prepared.set(reference, image);
       }
       references[name] = image;
@@ -857,7 +859,14 @@ export async function uploadBuildOutputAssets(
       const bytes = readFileSync(path);
       return new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength).slice();
     },
-    contentType: (path) => mime.getType(path) ?? CLOUDFLARE_UNKNOWN_ASSET_TYPE,
+    contentType: (path) => {
+      const type = mime.getType(path);
+      if (type === null) {
+        return CLOUDFLARE_UNKNOWN_ASSET_TYPE;
+      }
+      // Cloudflare serves the uploaded type as is, so label text as UTF-8 like Wrangler does.
+      return type.startsWith('text/') ? `${type}; charset=utf-8` : type;
+    },
   });
 }
 
@@ -1222,12 +1231,20 @@ export async function uploadCloudflareWorkerVersion(
   const { api, accountId, output, workerName, deploy } = upload;
   const worker = await readCloudflareBuildOutputWorker(output, workerName);
   const { config } = worker;
+  // Refuses before the first write below.
+  const createIndexes = await checkVectorizeIndexes(api, accountId, output.vectorizeIndexes);
   // Void writes this file: one JSON object of secret names to values.
   // oxlint-disable-next-line typescript/no-unsafe-assignment -- typed once, at the parse.
   const explicitSecrets: Record<string, string> = upload.secretsFilePath
     ? JSON.parse(readFileSync(upload.secretsFilePath, 'utf8'))
     : {};
   if (deploy) {
+    if (output.codeUpdateStrategy) {
+      log.warn(
+        "Cloudflare does not support code_update_strategy on atomic uploads. This deployment uses Cloudflare's default Durable Object update strategy.",
+        { output: process.stderr },
+      );
+    }
     await ensureCloudflareWorker(api, accountId, workerName, config, upload.createOnly === true);
   }
   const inherited = await inheritedBindings({
@@ -1245,7 +1262,7 @@ export async function uploadCloudflareWorkerVersion(
     ...worker.unsafeBindings,
   ]);
   await preflightWorkflowExports(api, accountId, workerName, worker.exports);
-  await preflightContainerApplications(api, accountId, plans, inherited.source, workerName);
+  await preflightContainerApplications(api, accountId, plans, inherited.source, workerName, deploy);
   const containers = await prepareContainerMetadata(
     api,
     accountId,
@@ -1253,6 +1270,8 @@ export async function uploadCloudflareWorkerVersion(
     upload.containerImages,
     upload.signal,
   );
+  const unreadableAiSearch = await ensureAiSearchNamespaces(api, accountId, worker.bindings);
+  await createIndexes();
   const jwt = await uploadBuildOutputAssets(api, accountId, output, workerName);
   const body = await encodeWorkerVersionBody({
     mainModule: worker.mainModule,
@@ -1261,9 +1280,6 @@ export async function uploadCloudflareWorkerVersion(
     ...(config.compatibilityFlags ? { compatibilityFlags: config.compatibilityFlags } : {}),
     bindings,
     unsafeBindings: worker.unsafeBindings,
-    ...(deploy && output.codeUpdateStrategy
-      ? { codeUpdateStrategy: output.codeUpdateStrategy }
-      : {}),
     ...(config.limits
       ? { limits: { cpu_ms: config.limits.cpuMs, subrequests: config.limits.subrequests } }
       : {}),
@@ -1309,7 +1325,11 @@ export async function uploadCloudflareWorkerVersion(
         { cause },
       );
     }
-    throw missingSecretsError(cause, worker.secretNames) ?? cause;
+    throw (
+      missingSecretsError(cause, worker.secretNames) ??
+      unreadableAiSearchError(cause, unreadableAiSearch) ??
+      cause
+    );
   }
   const versionId = uploaded.id;
   if (!VERSION_ID.test(versionId)) {

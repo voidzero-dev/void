@@ -14,6 +14,11 @@ import { testEnvMiniflare } from '../../src/testing/rooms.ts';
 
 declare module 'void/routes' {
   interface WebSocketRouteMap {
+    '/testing-entry': {
+      params: Record<never, never>;
+      client: { type: 'who' };
+      server: { app: string | null };
+    };
     '/testing-plain': {
       params: Record<never, never>;
       client: { type: 'ping' };
@@ -21,6 +26,7 @@ declare module 'void/routes' {
       actions: {
         limit: (context: RoomActionContext) => number;
         token: (context: RoomActionContext) => string;
+        send: (context: RoomActionContext) => Promise<string>;
       };
     };
     '/testing-bytes': {
@@ -210,7 +216,24 @@ beforeAll(async () => {
     join(root, 'vite.config.ts'),
     `export default { resolve: { alias: { '~lib': ${JSON.stringify(join(root, 'lib'))} } } };\n`,
   );
-  await writeFile(join(root, 'void.config.ts'), 'export default { auth: {} };\n');
+  await writeFile(
+    join(root, 'void.config.ts'),
+    "export default { auth: {}, callers: { 'front-door': 'front-door' } };\n",
+  );
+  await writeFile(
+    join(root, 'routes/testing-entry.ws.ts'),
+    `import { getCaller } from 'void';
+import { defineRoom } from 'void/ws';
+const anything = { '~standard': { version: 1, vendor: 'test', validate: (value) => ({ value }) } };
+export const allowApps = ['front-door'];
+export default defineRoom({
+  messages: { client: anything, server: anything },
+  async onMessage(ctx) {
+    await ctx.connection.send({ app: getCaller()?.app ?? null });
+  },
+});
+`,
+  );
   await writeFile(
     join(root, 'env.ts'),
     "import { defineEnv, number } from 'void/env';\nexport default defineEnv({ LIMIT: number().default(10) });\n",
@@ -262,6 +285,23 @@ describe('TestEnv.room()', () => {
     expect(typeof stats.bookmark).toBe('string');
   });
 
+  it('uses the local database in a room when vars replaces it for t.run()', async () => {
+    const statement = { bind: () => ({ all: async () => ({ results: [{ text: 'fake' }] }) }) };
+    const DB = { withSession: () => ({ prepare: () => statement }) };
+    await using replaced = await createTestEnv({ root, rooms: true, vars: { DB } });
+    const lobby = replaced.room('/testing/[room]', { params: { room: 'lobby' } });
+    await (await lobby.connect()).send({ type: 'say', text: 'local' });
+
+    const rows = await replaced.run(async () => {
+      const { db, sql } = await import('../../src/runtime/db/index.ts');
+      return db.all<{ text: string }>(sql`SELECT text FROM notes`);
+    });
+
+    expect((await lobby.actions.stats()).notes).toEqual(['local']);
+    expect(rows).toEqual([{ text: 'fake' }]);
+    expect(replaced.env.DB).toBe(DB);
+  });
+
   it('runs onClose for room-side closes and client closes', async () => {
     const lobby = t.room('/testing/[room]', { params: { room: 'lobby' } });
     const target = await lobby.connect({ user: ada });
@@ -304,6 +344,28 @@ describe('TestEnv.room()', () => {
       new Uint8Array([1, 2]),
     ]);
     expect(peer.received).toEqual([new Uint8Array([0, 255])]);
+  });
+
+  it('connects as another app to a route with allowApps, and as nobody else', async () => {
+    const entry = t.room('/testing-entry');
+    const computer = await entry.connect({ caller: { app: 'front-door' } });
+    await computer.send({ type: 'who' });
+    expect(computer.received).toEqual([{ app: 'front-door' }]);
+    expect((await entry.connect()).response?.status).toBe(403);
+    expect((await entry.connect({ user: ada })).response?.status).toBe(403);
+    expect((await entry.connect({ caller: { app: 'someone' } })).response?.status).toBe(403);
+  });
+
+  it('keeps connections that open at the same time apart', async () => {
+    const entry = t.room('/testing-entry');
+    const computers = await Promise.all(
+      Array.from({ length: 6 }, () => entry.connect({ caller: { app: 'front-door' } })),
+    );
+    await Promise.all(computers.map((computer) => computer.send({ type: 'who' })));
+    for (const computer of computers) {
+      expect(computer.received).toEqual([{ app: 'front-door' }]);
+      await computer.close();
+    }
   });
 
   it('returns the onBeforeConnect response', async () => {
@@ -509,7 +571,7 @@ describe('TestEnv.room()', () => {
   it('throws for a path with no room', () => {
     const path: string = '/testing/[nope]';
     expect(() => t.room(path as TestRoomPath)).toThrow(
-      'testing: No room matches "/testing/[nope]". The app\'s rooms are /testing-bytes, /testing/[room].',
+      'testing: No room matches "/testing/[nope]". The app\'s rooms are /testing-bytes, /testing-entry, /testing/[room].',
     );
   });
 
@@ -725,12 +787,18 @@ describe('rooms in an app without auth', () => {
     await symlink(packageRoot, join(plainRoot, 'node_modules/void'), 'junction');
     await writeFile(join(plainRoot, 'package.json'), '{ "name": "fixture", "type": "module" }');
     await writeFile(
+      join(plainRoot, 'void.config.ts'),
+      "export default { email: { from: 'config@example.com' } };\n",
+    );
+    await writeFile(
       join(plainRoot, 'env.ts'),
       "import { defineEnv, number, string } from 'void/env';\nexport default defineEnv({ LIMIT: number().default(10), TOKEN: string() });\n",
     );
     await writeFile(
       join(plainRoot, 'routes/testing-plain.ws.ts'),
       `import { literal, object } from 'valibot';
+import { sendEmail } from 'void/email';
+import { createEmailTestHarness } from 'void/email/testing';
 import { env } from 'void/env';
 import { defineRoom } from 'void/ws';
 
@@ -739,6 +807,15 @@ export default defineRoom({
   actions: {
     limit: () => env.LIMIT,
     token: () => env.TOKEN,
+    async send() {
+      const inbox = createEmailTestHarness();
+      try {
+        const result = await sendEmail({ to: 'ada@example.com', subject: 'Hi', text: 'Hi' });
+        return result.ok ? inbox.messages[0].from.email : result.error.code;
+      } finally {
+        inbox.dispose();
+      }
+    },
   },
 });
 `,
@@ -748,6 +825,10 @@ export default defineRoom({
   afterAll(async () => {
     await plain?.dispose();
     await rm(plainRoot, { recursive: true, force: true });
+  });
+
+  it('sends from email.from in void.config.ts', async () => {
+    expect(await plain.room('/testing-plain').actions.send()).toBe('config@example.com');
   });
 
   it('converts vars through env.ts', async () => {

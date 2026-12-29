@@ -26,9 +26,7 @@ export async function runProjectCommand(root: string, args: ProjectArgs): Promis
   }
   if (args.subcommand === 'token') {
     if (cloudflare) {
-      throw new Error(
-        'project: CI deploy credentials are available only for Void platform projects.',
-      );
+      throw new Error('project: Project tokens are available only for Void platform projects.');
     }
     const { runProjectTokenCommand } = await import('./project-token.ts');
     return runProjectTokenCommand(root, args);
@@ -61,6 +59,15 @@ export async function runProjectCommand(root: string, args: ProjectArgs): Promis
     }
     const { runProjectSecurityCommand } = await import('./project-security.ts');
     return runProjectSecurityCommand(root, args);
+  }
+  if (args.subcommand === 'durable-objects') {
+    if (cloudflare) {
+      throw new Error(
+        'project: Durable Object classes are listed and deleted here only for projects hosted on a Void platform.',
+      );
+    }
+    const { runProjectDurableObjectsCommand } = await import('./project-durable-objects.ts');
+    return runProjectDurableObjectsCommand(root, args);
   }
   if (args.subcommand === 'logs') {
     const { runLogsCommand } = await import('./logs.ts');

@@ -98,6 +98,48 @@ Before advertising Artifacts on a release that changes it, verify on a disposabl
 - Delete the project. Confirm its repositories and namespaces are gone, and that the cleanup job retried until Cloudflare finished deleting the repositories.
 - Confirm an app without Artifacts gets no binding, and that a runtime token without Artifacts Write fails the upgrade preflight with the permission named.
 
+## AI Search
+
+Before advertising AI Search on a release that changes it, verify on a disposable platform, in an account without an AI Search service token, with `void platform upgrade --ai-search`:
+
+- Deploy two projects that bind `cloudflare.ai_search_namespaces` and open an index with the same name. Add an item in each and confirm neither project can find, list or open the other's. A Worker in a dispatch namespace was confirmed to accept the binding, and to stay in its namespace, outside an installed platform.
+- From one project, call `create({ type: 'r2', source: '<a bucket in the account>' })` and confirm Cloudflare refuses it.
+- Deploy again, rename the binding and roll back. Confirm the items are still found.
+- Delete a project. Confirm its indexes and namespace are gone.
+- Confirm an app without AI Search gets no binding.
+- With a runtime token that has no AI Search access, confirm the upgrade preflight stops and names **Account → AI Search → Write**. The preflight only lists namespaces and service tokens, so a read-only token can pass. Verify Write access by deploying a new project and deleting it.
+- Confirm the upgrade refuses an account with an AI Search service token.
+
+## Pipelines
+
+Before advertising Pipelines on a release that changes it, verify on a disposable platform with `void platform upgrade --pipelines`:
+
+- Deploy a new project that uses `void/storage` and binds a pipeline. Its first deploy creates the bucket and the sink together, which was only tested against a fake API. Confirm Cloudflare accepts the key for a bucket that new.
+- Send events and confirm a file appears under `pipelines/` in that project's bucket, and in no other.
+- Replace the R2 key with an upgrade, wait for the next hourly run, then revoke the old key. Confirm that the pipeline is still running and new files appear. Cloudflare documents that a pipeline keeps its sink's old key until it's updated, and this was only tested against a fake API.
+- Delete the project while it still sends events. Confirm its stream, sink and pipeline are gone, then its bucket and every file in it once the background cleanup has run.
+
+## Vectorize
+
+Before advertising Vectorize on a release that changes it, verify on a disposable platform with `void platform upgrade --vectorize`:
+
+- Deploy a new project whose index has `metadata_indexes`, on the platform and with `--platform cloudflare`. Confirm its first deploy succeeds. It adds the metadata indexes right after creating the index, and Cloudflare doesn't say how soon a new index accepts them.
+- Deploy two projects with the same `index_name`. Add a vector in each and confirm neither project's query finds the other's.
+- Filter by a property from `metadata_indexes`. Add another property, deploy, and confirm it filters vectors added afterwards.
+- Change `dimensions` and deploy. Confirm the deploy stops and the old vectors are still found.
+- Delete a project and confirm its index is gone.
+
+## Dynamic Workers
+
+With the outbound network policy on, deploy a project that loads a Dynamic Worker without `globalOutbound`. Confirm its `fetch()` to a denied host gets a `403`. Cloudflare doesn't document that an outbound Worker covers loaded code, so check it again on each release that changes either.
+
+## Analytics Engine
+
+Before advertising Analytics Engine on a release that changes it, verify on a disposable platform with `void platform upgrade --analytics-engine`:
+
+- Deploy an app whose `dataset` is 64 characters long, the most Void accepts. With the project's ID in front, the name on Cloudflare has 82. Cloudflare documents no limit, so confirm that the deploy succeeds.
+- Write an event and find it with the SQL API under that full name. Cloudflare can't delete a dataset, so its events stay for three months.
+
 ## AI Gateway logging
 
 On a disposable gateway with logging enabled, send identifiable test requests through a linked project after its logging policy has propagated.

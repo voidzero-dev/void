@@ -76,6 +76,7 @@ export function createProjectTsconfig(
   const includeEnv = existsSync(join(outDir, 'env.d.ts'));
   const includeAuth = existsSync(join(outDir, 'auth.d.ts'));
   const includeBindings = existsSync(join(outDir, 'bindings.d.ts'));
+  const includeAppNames = existsSync(join(outDir, 'app-names.d.ts'));
   const files = [
     ...(includeRoutes ? ['routes.d.ts'] : []),
     ...(hasDb ? ['db.d.ts'] : []),
@@ -84,6 +85,7 @@ export function createProjectTsconfig(
     ...(includeEnv ? ['env.d.ts'] : []),
     ...(includeAuth ? ['auth.d.ts'] : []),
     ...(includeBindings ? ['bindings.d.ts'] : []),
+    ...(includeAppNames ? ['app-names.d.ts'] : []),
   ];
 
   const tsconfig: ProjectTsconfig = { files };
@@ -158,7 +160,7 @@ export function syncAuthTypesInProjectTsconfig(root: string): boolean {
 
 export function syncTypeInProjectTsconfig(
   root: string,
-  declaration: 'auth.d.ts' | 'bindings.d.ts',
+  declaration: 'auth.d.ts' | 'bindings.d.ts' | 'app-names.d.ts',
 ): boolean {
   const outDir = join(root, '.void');
   const tsconfigPath = join(outDir, 'tsconfig.json');
@@ -169,8 +171,15 @@ export function syncTypeInProjectTsconfig(
     return false;
   }
   const files = Array.isArray(tsconfig.files) ? tsconfig.files : [];
-  const others = files.filter((file) => file !== declaration);
-  tsconfig.files = existsSync(join(outDir, declaration)) ? [...others, declaration] : others;
+  const hasDeclaration = files.includes(declaration);
+  const declarationExists = existsSync(join(outDir, declaration));
+  if (declarationExists && !hasDeclaration) {
+    tsconfig.files = [...files, declaration];
+  } else if (!declarationExists && hasDeclaration) {
+    tsconfig.files = files.filter((file) => file !== declaration);
+  } else if (!Array.isArray(tsconfig.files)) {
+    tsconfig.files = files;
+  }
   if (declaration === 'auth.d.ts') {
     syncAuthSchemaPath(tsconfig, outDir);
   }

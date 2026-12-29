@@ -1,5 +1,5 @@
 import { getToken } from './auth.ts';
-import { PlatformClient } from './client.ts';
+import { parsePlatformErrorBody, PlatformApiError, PlatformClient } from './client.ts';
 import { outro, log, select, confirm, isCancel, cancel } from './interactive-prompts.ts';
 import { createSpinner, dim, formatCount, formatRelativeTime, printSuccess } from './output.ts';
 import { readDeploymentPlatform, readProjectConfig } from './project.ts';
@@ -83,29 +83,43 @@ export async function runRollbackCommand(
   const targetMigrations: Array<string> = target.applied_migrations
     ? (JSON.parse(target.applied_migrations) as Array<string>)
     : [];
-  const migrationDiff = currentMigrations.filter((m) => !targetMigrations.includes(m));
-  await confirmUnrevertedMigrations(migrationDiff, 'deployment');
+  let migrationDiff = currentMigrations.filter((m) => !targetMigrations.includes(m));
 
-  const s = createSpinner();
-  s.start('Rolling back...');
-
-  let result: Awaited<ReturnType<PlatformClient['rollback']>>;
-  try {
-    // Echo the confirmed diff so the server can reject if `currentActive`
-    // drifted between our preflight and its in-lock re-read.
-    result = await client.rollback(linked.projectId, targetId, {
-      allowDestructive: migrationDiff.length > 0 ? migrationDiff : undefined,
-    });
-    s.stop('Rollback complete.');
-  } catch (err) {
-    s.stop('Rollback failed.');
-    throw err;
+  let result: Awaited<ReturnType<PlatformClient['rollback']>> | undefined;
+  while (!result) {
+    await confirmUnrevertedMigrations(migrationDiff, 'deployment');
+    const s = createSpinner();
+    s.start('Rolling back...');
+    try {
+      // Echo the confirmed diff so the server can reject if `currentActive`
+      // drifted between our preflight and its in-lock re-read.
+      result = await client.rollback(linked.projectId, targetId, {
+        allowDestructive: migrationDiff.length > 0 ? migrationDiff : undefined,
+      });
+      s.stop('Rollback complete.');
+    } catch (err) {
+      // After an earlier rollback, the platform still counts the migrations of the newer deployment.
+      // The live one doesn't list them. Ask about the platform's list instead.
+      const applied =
+        err instanceof PlatformApiError && err.code === 'destructive_rollback'
+          ? parsePlatformErrorBody(err.body)?.destructiveMigrations
+          : undefined;
+      if (!applied) {
+        s.stop('Rollback failed.');
+        throw err;
+      }
+      s.stop('The platform has another list of applied migrations.');
+      migrationDiff = applied;
+    }
   }
 
   if (!result.ok) {
     throw new Error(result.error ?? 'Rollback failed.');
   }
   log.info('Traffic is now serving the rolled-back deployment.');
+  if (result.certificateWarning) {
+    log.warn(result.certificateWarning);
+  }
   printSuccess(`Rolled back to ${targetId}.`);
 }
 

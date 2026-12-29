@@ -51,14 +51,19 @@ async function invokeWorker(
   if (message.proxyToken) {
     headers['x-void-internal'] = message.proxyToken;
   }
-  const body = JSON.stringify({ cron: message.cron, scheduledTime: message.scheduledTime });
+  // A Worker built before Void answered this ahead of the app can redirect it to a sign-in page.
+  // Following that would take the page's 200 for a run.
+  const init = {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ cron: message.cron, scheduledTime: message.scheduledTime }),
+    redirect: 'manual',
+  } as const;
 
   let res: Response;
   try {
     const worker = getLimitedUserWorker(env.DISPATCH, message.workerName, limits);
-    res = await worker.fetch(
-      new Request('https://internal/__void/scheduled', { method: 'POST', headers, body }),
-    );
+    res = await worker.fetch(new Request('https://internal/__void/scheduled', init));
     // Legacy: workers deployed before /__void/* migration listened on /__scheduled.
     if (res.status === 404) {
       // Drain the orphaned 404 body before reassigning — same reason as
@@ -66,9 +71,7 @@ async function invokeWorker(
       // the outer try; a throwing body read would otherwise route into the
       // `catch (err)` block and mis-categorize as a transport failure.
       await res.arrayBuffer().catch(() => {});
-      res = await worker.fetch(
-        new Request('https://internal/__scheduled', { method: 'POST', headers, body }),
-      );
+      res = await worker.fetch(new Request('https://internal/__scheduled', init));
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -188,12 +191,12 @@ export async function processCronFiresBatch(
           // /sync resyncs the token. Logged with a stable greppable marker so
           // ops can alert on this. Right after a token rotation patches the
           // Worker, its old version can still answer for a moment; that fire
-          // is dropped too, never replayed with another token, because the
-          // Worker's own middleware already ran.
+          // is dropped too, never replayed with another token, because an
+          // older Worker already ran the app's middleware.
           console.error(
             `[cron-fires] AUTH_DRIFT non-delivery for ${workerName} (cron ${cron}): status=${status} body=${outcome.bodySnippet ?? ''}; acking — next deploy will resync token`,
           );
-        } else if (status !== null && status !== undefined && status >= 400) {
+        } else if (status !== null && status !== undefined && status >= 300) {
           console.warn(
             `[cron-fires] non-ok response from ${workerName} (cron ${cron}): status=${status} body=${outcome.bodySnippet ?? ''}`,
           );

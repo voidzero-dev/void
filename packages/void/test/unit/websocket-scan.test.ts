@@ -68,6 +68,56 @@ describe('JSX WebSocket discovery', () => {
     }
     expect(scanWebSocketRoutesSync(root)).toHaveLength(3);
   });
+
+  it('stops at an onRequest that allowApps would never let run', async () => {
+    const root = await createRoot();
+    const source = (allowApps: string) =>
+      `import { defineRoom } from 'void/ws';
+${allowApps}
+export default defineRoom({ onRequest() { return new Response(); } });`;
+    await createRoute(root, 'computers/[computer].ws.ts', source(''));
+    expect(scanWebSocketRoutesSync(root)).toHaveLength(1);
+    await createRoute(
+      root,
+      'computers/[computer].ws.ts',
+      source("export const allowApps = ['front-door'];"),
+    );
+    expect(() => scanWebSocketRoutesSync(root)).toThrow(
+      "'computers/[computer].ws.ts' has allowApps and onRequest",
+    );
+  });
+
+  it.each([
+    ['spread in', '...shared', true],
+    ['spread in through another object', '...nested', true],
+    ['spread in, then removed', '...shared, onRequest: undefined', false],
+    ['removed, then spread in', 'onRequest: undefined, ...shared', true],
+    ['spread in, then removed by a spread', '...shared, ...none', false],
+    ['null', 'onRequest: null', false],
+    ['void 0', '...shared, onRequest: void 0', false],
+    ['under a quoted name', "'onRequest': shared.onRequest", true],
+    // The room says it when it starts.
+    ['spread in from another file', '...imported', false],
+  ])('sees an onRequest that is %s', async (_how, options, refused) => {
+    const root = await createRoot();
+    await createRoute(
+      root,
+      'computers.ws.ts',
+      `import { defineRoom } from 'void/ws';
+import { imported } from '../src/shared';
+const shared = { onRequest() { return new Response(); } };
+const nested = { ...shared };
+const none = { onRequest: undefined };
+export const allowApps = ['front-door'];
+export default defineRoom({ ${options} });`,
+    );
+    const scan = () => scanWebSocketRoutesSync(root);
+    if (refused) {
+      expect(scan).toThrow("'computers.ws.ts' has allowApps and onRequest");
+    } else {
+      expect(scan()).toHaveLength(1);
+    }
+  });
 });
 
 describe('WebSocket resource names', () => {

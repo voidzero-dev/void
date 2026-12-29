@@ -822,7 +822,7 @@ describe('auth.api cookies on requests from another origin', () => {
       return c.json({ ok: true });
     });
     app.get('/login', async (c) => {
-      const { email, password } = c.req.query();
+      const { email = '', password = '' } = c.req.query();
       await getAuth(c).api.signInEmail({ body: { email, password } });
       return c.json({ ok: true });
     });

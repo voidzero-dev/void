@@ -12,13 +12,13 @@ void info
 void info --json
 ```
 
-List each Durable State, WebSocket, and Workflow with its source file, resource name, Worker class, and binding. `void info` works offline. The JSON output also includes each WebSocket’s route.
+List each Durable State, WebSocket, and Workflow with its source file, resource name, Worker class, and binding. `void info` works offline, so it can't show what a Void platform still stores for definitions you removed. Use [`void project durable-objects list`](./project.md#void-project-durable-objects) for that. The JSON output also includes each WebSocket’s route. In an app with [`callers`](../config.md#callers), `Called by` lists every route other apps can call, by app, with its method and file.
 
 Before moving a deployed definition, copy the suggested `name` into its helper so the new file still uses the same resource. See [Durable State](../../guide/durable-state.md#rename-a-file-while-keeping-its-state), [moving a WebSocket route or renaming its parameters](../../guide/websockets.md#move-a-route-while-keeping-its-state), and [Workflow names](../../guide/workflows.md#names-and-bindings).
 
 Resources recorded in `void.lock.json` without a matching definition appear separately. Adopt a suggested name only after identifying the resource you moved. If Void cannot suggest a name, restore its original source and inspect it before moving it again.
 
-`--json` returns `resources` and `recordedResources`. Current entries contain `file`, `definition`, `name`, `nameSource` (`inferred` or `explicit`), `className`, `bindingName`, and an optional `route`. Recorded entries contain `className` and `bindingName`, with `name` and `definition` when a matching name is available.
+`--json` returns `calledBy`, `resources` and `recordedResources`. A `calledBy` entry contains `app`, `method` (`WebSocket` for a WebSocket route), `path` and `file`. Current entries contain `file`, `definition`, `name`, `nameSource` (`inferred` or `explicit`), `className`, `bindingName`, and an optional `route`. Recorded entries contain `className` and `bindingName`, with `name` and `definition` when a matching name is available.
 
 ## `void migrate` {#void-migrate}
 
@@ -60,7 +60,7 @@ Void preserves existing package-manager versions and lockfiles. New projects wit
 
 A new app points Vite at Vite+ through an override or resolution and, with Yarn, the `node-modules` linker. A starter in a workspace package gets Vite+ in that package’s `package.json` and leaves the workspace root’s settings unchanged, so other packages keep their Vite. If the root pins a `vite` version with an override or resolution, the pin also applies to the new app.
 
-In an existing app, Void adds missing dependencies and scripts and updates the Vite config. In an Astro app, it adds `@astrojs/cloudflare` and updates the Astro config with the adapter and `voidPlugin()`. If it cannot edit your config, it prints the snippet to add. Void keeps the app’s toolchain and leaves its overrides, resolutions and Yarn linker setting unchanged. An app without Vite gets plain Vite, in the version its overrides or resolutions pin if Void supports it. A workspace package without Vite uses the workspace root’s Vite+ if the root has it. To move an existing app to Vite+, run `npx -p vite-plus vp migrate`.
+In an existing app, Void adds missing dependencies and scripts and updates the Vite config. In an Astro app, it adds `@astrojs/cloudflare` and updates the Astro config with the adapter and `voidPlugin()`. In a Nuxt app, it adds `wrangler` and updates the Nuxt config with the Cloudflare preset, `void/nitro` and `voidPlugin()`. In an Analog app, it adds `nitro-cloudflare-dev` and `wrangler` and updates the Vite config with the Cloudflare preset, the Nitro modules and `voidPlugin()`. If it cannot edit your config, it prints the snippet to add. Void keeps the app’s toolchain and leaves its overrides, resolutions and Yarn linker setting unchanged. An app without Vite gets plain Vite, in the version its overrides or resolutions pin if Void supports it. A workspace package without Vite uses the workspace root’s Vite+ if the root has it. To move an existing app to Vite+, run `npx -p vite-plus vp migrate`.
 
 The wizard configures TypeScript and environment declarations. If you skip sign-in during setup, run `void connect` when you’re ready to deploy. See the [Quickstart](../../guide/quickstart.md).
 

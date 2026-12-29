@@ -57,7 +57,7 @@ Flags also accept strings, finite numbers, booleans, and arrays. For an object f
 
 ## Roll out the checkout
 
-Your Void platform must support feature flags. Platforms created with `void platform install` have them disabled. On a platform without flag support, importing `void/flags` stops a source deploy before the build. If the whole site is prerendered, you can still build locally and publish it with `void deploy --platform void --dir dist/client`.
+Your Void platform must support feature flags. Platforms created with `void platform install` have them disabled, and [`void platform status`](/reference/cli/platform#platform-features) shows it. On a platform without flag support, importing `void/flags` stops a source deploy before the build. If the whole site is prerendered, you can still build locally and publish it with `void deploy --platform void --dir dist/client`.
 
 On a platform with flags enabled, deploy to set up your project’s flags. Then create `new-checkout` with the existing checkout as its live default.
 
@@ -87,7 +87,13 @@ void flags set layout '{"columns":3,"showImages":false}'
 
 Plain text such as `dark` sets a string. For text that looks like a JSON value, include the double quotes, as in `void flags set release-label '"42"'`.
 
-When the value already exists, Void selects that variation. Adding a new value to an existing flag requires a full update in Flagship. Avoid editing the same flag in the dashboard or another deploy job while adding a variation.
+When the flag already has the value, Void selects that variation. To try a value the flag doesn't have yet, such as four columns, add the variation in the Flagship dashboard or pass `--replace-definition`.
+
+```sh
+void flags set layout '{"columns":4,"showImages":false}' --replace-definition
+```
+
+The option replaces the whole flag when it adds a variation, so an edit made at the same time in the dashboard or by another deploy job can be lost. [`void flags set`](../reference/cli/flags.md#add-a-value)
 
 ## Try it locally
 

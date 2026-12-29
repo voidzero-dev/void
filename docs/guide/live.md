@@ -105,13 +105,13 @@ An open stream can have a topic that's still retrying or was refused. Use the su
 
 A subscription is always in one of five states. Pass `onStatus` to show it, and `signal` to clean it up:
 
-| State        | When                                                                                                                               |
-| ------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `connecting` | The subscribe request is on its way.                                                                                               |
-| `live`       | The server accepted it. `missed` is `true` when events were published while it wasn't live.                                        |
-| `retrying`   | A temporary refusal or a lost connection. It tries again at `retryAt`.                                                             |
-| `paused`     | The tab is hidden. It released its connection after `releaseHiddenAfter` (a minute by default), or a retry is waiting for the tab. |
-| `refused`    | A permanent refusal. `error.code` says why. It doesn't retry.                                                                      |
+| State        | When                                                                                                                                                    |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `connecting` | The subscribe request is on its way.                                                                                                                    |
+| `live`       | The server accepted it. `missed` is `true` when events were published while it wasn't live, or a [relay](#relay-topics-from-another-app) couldn't tell. |
+| `retrying`   | A temporary refusal or a lost connection. It tries again at `retryAt`.                                                                                  |
+| `paused`     | The tab is hidden. It released its connection after `releaseHiddenAfter` (a minute by default), or a retry is waiting for the tab.                      |
+| `refused`    | A permanent refusal. `error.code` says why. It doesn't retry.                                                                                           |
 
 `subscribe()` resolves when the subscription is `live`, stays pending while it's `retrying`, and rejects with a `LiveSubscriptionError` when it's `refused`. Aborting the `signal` removes the subscription, even while it retries, and rejects with `signal.reason`.
 
@@ -230,7 +230,8 @@ export function usePostTitle(postId: string, initial: string) {
         onEvent: (event) => (title = event.data.title),
         onStatus: (next) => {
           status = next;
-          if (next.state === 'live' && next.missed) void fetchTitle(postId).then((v) => (title = v));
+          if (next.state === 'live' && next.missed)
+            void fetchTitle(postId).then((v) => (title = v));
         },
       })
       .catch(() => {});
@@ -300,7 +301,7 @@ Each error code lands in one state:
 | Code                                                                                                                   | State      | Retries                 |
 | ---------------------------------------------------------------------------------------------------------------------- | ---------- | ----------------------- |
 | `TOPIC_FULL`                                                                                                           | `retrying` | Yes                     |
-| `INTERNAL_ERROR`                                                                                                       | `retrying` | Yes                     |
+| `INTERNAL_ERROR`, for example when [`onSubscribe` fails](#retry-when-onsubscribe-fails)                                | `retrying` | Yes                     |
 | A failed request: a network error, a 5xx, or `CONNECTION_NOT_FOUND` (a 404, the server lost the connection)            | `retrying` | Yes, with the reconnect |
 | `CONNECTION_CLOSED` (the stream dropped)                                                                               | `retrying` | Yes, with the reconnect |
 | `FORBIDDEN` (from `onSubscribe`)                                                                                       | `refused`  | No                      |
@@ -358,7 +359,7 @@ With Void auth, the signed-in user owns the connection. Only that user can chang
 
 If `identifyConnection` returns `null` or `undefined`, Void falls back to `user:${user.id}` for a signed-in user with a string ID. A request without an owner gets `403` unless you enable `allowAnonymousControl`.
 
-Ownership alone allows a connection to subscribe to any topic. For private posts, check read permission in `onSubscribe` each time a reader subscribes. In this example, `canReadPost` is your app’s permission check. A reader can also subscribe to their own inbox. Return a `Response` to refuse everything else.
+Ownership alone allows a connection to subscribe to any topic. For private posts, check read permission in `onSubscribe` each time a reader subscribes. In this example, `canReadPost` is your app’s permission check. A reader can also subscribe to their own inbox. Return a `Response` to refuse everything else. After a `403`, the client doesn't retry the topic. If `onSubscribe` can't check the permission, [let the client retry](#retry-when-onsubscribe-fails).
 
 ```ts
 export const live = defineLiveStream({
@@ -372,6 +373,60 @@ export const live = defineLiveStream({
   },
 });
 ```
+
+### Retry When `onSubscribe` Fails
+
+`onSubscribe` can depend on a service that is temporarily down. If it returns a `5xx` or throws an error, the browser client retries that topic. In this example, the permission service returns `403` when the reader isn't allowed to read the topic:
+
+```ts
+// src/live.ts
+import { defineLiveStream } from 'void/live';
+
+export const live = defineLiveStream({
+  id: 'app',
+  async onSubscribe(ctx) {
+    const query = new URLSearchParams({ topic: ctx.topic, reader: ctx.owner ?? '' });
+    const response = await fetch(`https://permissions.example.com/check?${query}`, {
+      signal: AbortSignal.timeout(2000),
+    });
+    if (response.ok) return;
+    // 403: the reader isn't allowed. Report anything else as a 503, so the client retries.
+    return new Response(null, { status: response.status === 403 ? 403 : 503 });
+  },
+});
+```
+
+`fetch` throws an error after the 2 second timeout, so the client retries then too.
+
+Only that topic is `retrying`, with the code `INTERNAL_ERROR`. The other topics on the connection stay `live`.
+
+`onSubscribe` runs again for each topic when a stream reconnects, so a topic that was `live` can become `retrying`. When it's `live` again, `missed` says whether to [refetch](#subscription-status).
+
+The client receives the status of a `5xx` response, but not its body. For a thrown error it receives a fixed message. The dev server sends the error's message instead. Void logs the first failure of each request and the number of failures.
+
+| `onSubscribe`                                    | Code             | State      |
+| ------------------------------------------------ | ---------------- | ---------- |
+| Returns nothing                                  | None             | `live`     |
+| Responds with `401` or `403`                     | `FORBIDDEN`      | `refused`  |
+| Responds with a `5xx`, or throws any other error | `INTERNAL_ERROR` | `retrying` |
+| Responds with another status                     | `BAD_REQUEST`    | `refused`  |
+| Returns any other value                          | `INTERNAL_ERROR` | `retrying` |
+
+`onSubscribe` responds with a status when it returns a `Response`, throws a `Response`, or throws Hono's `HTTPException`. An `HTTPException` must be thrown. Any other return value, such as a returned `HTTPException`, `null` or `false`, is an error. The client retries the topic, and Void logs the error.
+
+`ctx.user` is the signed-in user, or `null`. To allow only signed-in users, return a `401`:
+
+```ts
+if (!ctx.user) return new Response(null, { status: 401 });
+```
+
+Each visible tab retries all its `retrying` topics together, after a random delay. The maximum delay doubles with each attempt, up to 30 seconds. If new topics are waiting too, requests with retries and requests without them alternate.
+
+#### Many Topics On One Page
+
+The client subscribes to up to 100 topics in one request by default. Void calls `onSubscribe` for all of them at the same time, and responds when the last call finishes. Set a timeout in `onSubscribe`, because one slow call delays the other topics of its request.
+
+If `onSubscribe` calls a service, one tab can start 100 calls at the same time. A Worker waits for [at most six responses at a time](https://developers.cloudflare.com/workers/platform/limits/#simultaneous-open-connections), and the other calls queue. If the service is slow, calls can time out in the queue. For pages with many topics, load the reader's permissions once per request with a [request cache](./request-state.md#a-request-cache), and use them for every topic.
 
 ### Revoke Access
 
@@ -413,6 +468,34 @@ A subscribe that `onSubscribe` allowed just before the revoke could otherwise la
 
 `void/live/client` reports a revoked subscription as `refused` with `REVOKED` and stops calling its `onEvent`. Clients from earlier versions don't handle the `revoked` event: the subscription stops receiving events without the client reporting it, and when the client reconnects and subscribes again, `onSubscribe` decides.
 
+## Forwarding A Stream
+
+Use a [relay](#relay-topics-from-another-app) when the other app can share a subscription across viewers. If it needs to authorize and revoke each viewer separately, you can forward a stream per viewer using their credentials. Call `forwardLiveStream` from `void/live` for both GET and POST. Authenticate the viewer first. In this example, the app has already obtained a token for that viewer in Directory.
+
+```ts
+import { forwardLiveStream } from 'void/live';
+
+function directoryStream(request: Request, token: string) {
+  return forwardLiveStream(request, {
+    authorize(topic) {
+      if (topic !== 'announcements') {
+        return new Response('Forbidden', { status: 403 });
+      }
+    },
+    fetch(upstream) {
+      const url = new URL('/live', 'https://directory.example');
+      url.search = new URL(upstream.url).search;
+      upstream.headers.set('authorization', 'Bearer ' + token);
+      return fetch(new Request(url, upstream));
+    },
+  });
+}
+```
+
+Keep the destination fixed. The helper builds a fresh request with the connection ID or the approved control operations. It omits the browser's headers and other query parameters. Directory still checks the connection owner and runs its own subscription policy. Revoke active subscriptions in Directory.
+
+When your route has already decoded a control POST, pass the parsed JSON as `body`. Set `maxOperationsPerControlRequest` to match the upstream stream if it allows more than 100 operations.
+
 ## Limits
 
 By default, a stream allows:
@@ -448,10 +531,28 @@ export const live = defineLiveStream({
 
 A tab that closes without unsubscribing keeps its place until Void notices it's gone. A publish notices, and so does a check each topic runs every minute. Before a full topic refuses a subscriber, it also checks the 256 subscribers in its first Durable Object.
 
+## Relay Topics From Another App
+
+When another Void app owns live data, such as who's online, relay its topics into your stream instead of publishing copies. Name the app from `apps` in `void.config.ts`, the route that serves its stream, and the topics to relay:
+
+```ts
+// src/live.ts
+import { defineLiveStream } from 'void/live';
+
+export const live = defineLiveStream({
+  id: 'app',
+  relay: { dashboard: { path: '/live', topics: ['presence', 'Person:*'] } },
+});
+```
+
+Your tabs subscribe to `dashboard:presence` or `dashboard:Person:1` like any topic, and `onSubscribe` still decides who may. A `*` segment matches one segment, and a `*` at the end matches the rest of the topic. Each relayed topic holds one subscription to the other app while any tab is subscribed, always as your app alone, and reconnects and resumes on its own. When it can't tell what it missed, its subscriptions report `live` with `missed: true` again. That includes the moment it first opens, so the first tab on a topic refetches once.
+
+The other app has to allow it. [Live subscriptions](./calling-another-app.md#live-subscriptions) covers both sides, who a subscription is for, its limits and its cost.
+
 ## Delivery Semantics
 
 Events are ordered within a topic and delivered at most once. That holds for large topics too: Void sends each event to every part before it sends the next, so subscribers in different parts may receive an event a few milliseconds apart, each in publish order. Deploys, rollbacks, restarts, and reconnects can drop live state, so clients may miss events. A connection or part of a large topic that doesn't answer in time misses that event, and `publish()` still resolves: retrying would deliver it twice to everyone else. `revoke()` rejects instead when a part doesn't answer, because a revoke must hold, so call it again. Raw HTTP clients must resubscribe after reconnecting.
 
-Each event carries a `cursor`. A raw HTTP client can resubscribe with `resume` set to the last cursor it saw. The result then has `missed: true` when the topic published since, or when Void can't tell, for example after the topic restarted. When `revoke()` removes a subscription, its connection receives a `revoked` event whose data is `{ subscriptionId, topic, code: 'REVOKED' }`. Each stream starts with a `ready` event whose data is `{ maxOperationsPerControlRequest, generation }`, so a client can size its control requests to the stream's limit. Send `generation` back in each control request body, next to `connectionId` and `operations`. A request for a stream that has since closed or reconnected is then refused with `CONNECTION_CLOSED` before it changes any subscription, so a slow request can't undo what the client subscribed to on the new stream. Without `generation`, the server applies the request to whichever stream is open when it arrives, so wait for its answer before you send requests on a new stream.
+Each event carries a `cursor`. A raw HTTP client can resubscribe with `resume` set to the last cursor it saw. The result then has `missed: true` when the topic published since, or when Void can't tell, for example after the topic restarted. When `revoke()` removes a subscription, its connection receives a `revoked` event whose data is `{ subscriptionId, topic, code: 'REVOKED' }`. When a relayed topic can't tell what it missed, each of its subscriptions receives a `missed` event whose data is `{ subscriptionId, topic }`. Each stream starts with a `ready` event whose data is `{ maxOperationsPerControlRequest, generation }`, so a client can size its control requests to the stream's limit. Send `generation` back in each control request body, next to `connectionId` and `operations`. A request for a stream that has since closed or reconnected is then refused with `CONNECTION_CLOSED` before it changes any subscription, so a slow request can't undo what the client subscribed to on the new stream. Without `generation`, the server applies the request to whichever stream is open when it arrives, so wait for its answer before you send requests on a new stream.
 
 For replay, store events in your application and use `eventId` and `lastEventId` to resume. Void does not store events or manage client state.

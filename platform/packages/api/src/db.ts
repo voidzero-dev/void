@@ -50,7 +50,6 @@ export {
   getProjectsByIds,
   getProjectsWithOwnerByIds,
   updateProjectType,
-  updateProjectWebSocketVersion,
 } from './db/projects.ts';
 
 export {
@@ -75,7 +74,10 @@ export {
   failStaleDeployments,
   getActiveDeployment,
   getPendingDeploymentOperation,
-  getLatestLiveDeployment,
+  getRoutedDeployment,
+  mayHaveSubdomainsAtAccess,
+  mayServeSubdomains,
+  routedDeploymentManifest,
   cancelDeployment,
   setActiveDeployment,
   markDeploymentRetained,
@@ -91,7 +93,6 @@ export {
   migrationRenameExists,
   invalidateMigrationRenamesForOldName,
   getRetainedDeploymentsExcluding,
-  getInFlightDeploymentsExcluding,
   getActivatedDeployments,
   getTerminalFailedDeployments,
   getDeploymentByProjectAndCommit,

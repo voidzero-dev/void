@@ -446,6 +446,9 @@ describe('Access-protected platform requests', () => {
       ).status,
     ).toBe(200);
     expect((await request('/.well-known/void-platform', access)).status).toBe(200);
+    expect((await request('/capabilities')).status).toBe(403);
+    expect((await request('/capabilities', access)).status).toBe(200);
+    expect((await request('/capabilities', access, undefined, {})).status).toBe(403);
     expect((await request('/admin/login', access)).status).toBe(403);
     expect((await request('/auth/login', access)).status).toBe(403);
     expect((await request('/projects', access)).status).toBe(403);

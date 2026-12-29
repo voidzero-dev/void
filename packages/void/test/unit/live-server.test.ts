@@ -1,6 +1,8 @@
-import { describe, expect, it, vi } from 'vite-plus/test';
+import { HTTPException } from 'hono/http-exception';
+import { describe, expect, it, onTestFinished, vi } from 'vite-plus/test';
 import type { CloudContext } from '../../src/runtime/handler/index.ts';
-import { __setLiveDev, defineLiveStream } from '../../src/runtime/live/index.ts';
+import { UsageLimit } from '../../src/runtime/limits/index.ts';
+import { __setLiveDev, defineLiveStream, forwardLiveStream } from '../../src/runtime/live/index.ts';
 import type { LiveControlOperationResult, LiveLimits } from '../../src/runtime/live/index.ts';
 import { createLiveDurableObject } from '../../src/runtime/live/server.ts';
 
@@ -117,6 +119,80 @@ describe('live Durable Object runtime', () => {
       ],
     });
     await reader.cancel();
+  });
+
+  it('relays the topics that match a relay pattern, and only those', async () => {
+    const relayed = new Map<string, unknown>();
+    const harness = createHarness({
+      fetch(name, request) {
+        if (!name.includes(':topic:') || new URL(request.url).pathname !== '/register') {
+          return undefined;
+        }
+        return request.json<{ topic: string; relay?: unknown }>().then((body) => {
+          relayed.set(body.topic, body.relay ?? null);
+          return Response.json({ ok: true, part: 0, count: 1, cursor: 'test:0' });
+        });
+      },
+    });
+    const stream = defineLiveStream({
+      id: `relay-${crypto.randomUUID()}`,
+      allowAnonymousControl: true,
+      relay: { dashboard: { path: '/live', topics: ['presence', 'changed:*:count', 'Person:*'] } },
+    });
+    const connectionId = 'connection-relay-1';
+    const reader = (
+      await stream.connect(
+        liveContext(harness.env, `https://void.live/live?connectionId=${connectionId}`),
+      )
+    ).body!.getReader();
+    await readConnected(reader);
+    const topics = [
+      'dashboard:presence',
+      'dashboard:changed:a:count',
+      'dashboard:changed:a:b:count',
+      'dashboard:Person:1',
+      'dashboard:Person:org:1',
+      'dashboard:Person',
+      'dashboard:presence:extra',
+      'inbox:presence',
+      'presence',
+    ];
+    await stream.control(
+      liveContext(harness.env, 'https://void.live/live', {
+        connectionId,
+        operations: topics.map((topic, index) => ({ kind: 'subscribe', id: `s${index}`, topic })),
+      }),
+    );
+    const via = (topic: string) => ({ app: 'dashboard', path: '/live', topic });
+    expect(Object.fromEntries(relayed)).toEqual({
+      'dashboard:presence': via('presence'),
+      'dashboard:changed:a:count': via('changed:a:count'),
+      'dashboard:changed:a:b:count': null,
+      'dashboard:Person:1': via('Person:1'),
+      'dashboard:Person:org:1': via('Person:org:1'),
+      'dashboard:Person': null,
+      'dashboard:presence:extra': null,
+      'inbox:presence': null,
+      presence: null,
+    });
+    await reader.cancel();
+  });
+
+  it('rejects a relay pattern with a partial wildcard or an empty segment', () => {
+    const define =
+      (topics: Array<string>, path = '/live') =>
+      () =>
+        defineLiveStream({
+          id: `relay-invalid-${crypto.randomUUID()}`,
+          relay: { dashboard: { path, topics } },
+        });
+    expect(define(['Person*'])).toThrow(
+      'live: relay.dashboard.topics has "Person*". Each segment between colons is a name or a whole "*".',
+    );
+    expect(define(['Person::1'])).toThrow('Each segment between colons is a name or a whole "*"');
+    expect(define(['presence'], 'live')).toThrow(
+      'live: relay.dashboard.path must be a route path starting with "/".',
+    );
   });
 
   it('prunes stale topic rows before enforcing the topic cap', async () => {
@@ -1008,6 +1084,167 @@ describe('live Durable Object runtime', () => {
     expect(await harness.subscriberCount(topicName)).toBe(0);
   });
 
+  it.each([500, 503, 599])(
+    'refuses only the topic whose check answers %i, as an error the client retries',
+    async (status) => {
+      const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+      onTestFinished(() => consoleError.mockRestore());
+      const harness = createHarness();
+      const stream = defineLiveStream({
+        id: `subscribe-unavailable-${crypto.randomUUID()}`,
+        allowAnonymousControl: true,
+        onSubscribe: ({ topic }) =>
+          topic === 'post:12' ? new Response('secret detail', { status }) : undefined,
+      });
+      const url = 'https://void.live/live';
+      const connectionId = 'connection-subscribe-unavailable';
+      const opened = await stream.connect(
+        liveContext(harness.env, `${url}?connectionId=${connectionId}`),
+      );
+      const response = await stream.control(
+        liveContext(harness.env, url, {
+          connectionId,
+          operations: [
+            { kind: 'subscribe', id: 'card', topic: 'post:12' },
+            { kind: 'subscribe', id: 'other', topic: 'post:13' },
+          ],
+        }),
+      );
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        accepted: true,
+        results: [
+          {
+            ok: false,
+            id: 'card',
+            error: {
+              code: 'INTERNAL_ERROR',
+              message: `live: checking this topic failed with status ${status}.`,
+            },
+          },
+          { ok: true, id: 'other' },
+        ],
+      });
+      expect(consoleError.mock.calls).toEqual([
+        [
+          'live: failed topic checks in this request: 1. First, "post:12":',
+          `live: checking this topic failed with status ${status}.`,
+        ],
+      ]);
+      await opened.body!.cancel();
+    },
+  );
+
+  it.each([
+    [401, 'FORBIDDEN'],
+    [403, 'FORBIDDEN'],
+    [404, 'BAD_REQUEST'],
+    [429, 'BAD_REQUEST'],
+    [499, 'BAD_REQUEST'],
+  ])('refuses a topic for good when its check answers %i', async (status, code) => {
+    const harness = createHarness();
+    const stream = defineLiveStream({
+      id: `subscribe-refused-${crypto.randomUUID()}`,
+      allowAnonymousControl: true,
+      onSubscribe: () => new Response('Ask an editor', { status }),
+    });
+    const response = await stream.control(
+      liveContext(harness.env, 'https://void.live/live', {
+        connectionId: 'connection-subscribe-refused',
+        operations: [{ kind: 'subscribe', id: 'card', topic: 'post:12' }],
+      }),
+    );
+
+    expect(await response.json()).toMatchObject({
+      accepted: true,
+      results: [{ ok: false, error: { code, message: 'Ask an editor' } }],
+    });
+  });
+
+  it.each([
+    ['an HTTPException', () => new HTTPException(403, { message: 'Ask an editor' }), 'FORBIDDEN'],
+    ['a 401, as from requireAuth()', () => new HTTPException(401), 'FORBIDDEN'],
+    ['a Response', () => new Response('Ask an editor', { status: 403 }), 'FORBIDDEN'],
+    ['a 404', () => new HTTPException(404), 'BAD_REQUEST'],
+    ['a 503', () => new HTTPException(503), 'INTERNAL_ERROR'],
+    // Its 429 says that a service is out of room for now, not that the reader may not read.
+    [
+      'a usage limit',
+      () => new UsageLimit({ resource: 'ai', reason: 'rate_limit', message: 'Busy' }),
+      'INTERNAL_ERROR',
+    ],
+  ])('answers a check that throws %s as if it returned it', async (_name, thrown, code) => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    onTestFinished(() => consoleError.mockRestore());
+    const stream = defineLiveStream({
+      id: `subscribe-throws-${crypto.randomUUID()}`,
+      allowAnonymousControl: true,
+      onSubscribe() {
+        // oxlint-disable-next-line typescript/only-throw-error -- Apps throw a Response to answer.
+        throw thrown();
+      },
+    });
+    const response = await stream.control(
+      liveContext(createHarness().env, 'https://void.live/live', {
+        connectionId: 'connection-subscribe-throws',
+        operations: [{ kind: 'subscribe', id: 'card', topic: 'post:12' }],
+      }),
+    );
+
+    expect(await response.json()).toMatchObject({
+      accepted: true,
+      results: [{ ok: false, error: { code } }],
+    });
+    expect(consoleError).toHaveBeenCalledTimes(code === 'INTERNAL_ERROR' ? 1 : 0);
+  });
+
+  it('runs the checks of one request at the same time, and logs their failures once', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    onTestFinished(() => consoleError.mockRestore());
+    const harness = createHarness();
+    const topics = Array.from({ length: 100 }, (_, index) => `post:${index}`);
+    const error = new Error('timed out');
+    let started = 0;
+    let allStarted!: () => void;
+    const together = new Promise<void>((resolve) => {
+      allStarted = resolve;
+    });
+    const stream = defineLiveStream({
+      id: `subscribe-together-${crypto.randomUUID()}`,
+      allowAnonymousControl: true,
+      async onSubscribe({ topic }) {
+        started += 1;
+        if (started === topics.length) {
+          allStarted();
+        }
+        await together;
+        if (topic !== 'post:7') {
+          throw error;
+        }
+      },
+    });
+    const url = 'https://void.live/live';
+    const connectionId = 'connection-subscribe-together';
+    const opened = await stream.connect(
+      liveContext(harness.env, `${url}?connectionId=${connectionId}`),
+    );
+    const response = await stream.control(
+      liveContext(harness.env, url, {
+        connectionId,
+        operations: topics.map((topic) => ({ kind: 'subscribe', id: topic, topic })),
+      }),
+    );
+
+    const { results } = await response.json<{ results: Array<LiveControlOperationResult> }>();
+    expect(results.map(({ id }) => id)).toEqual(topics);
+    expect(results.filter(({ ok }) => ok).map(({ id }) => id)).toEqual(['post:7']);
+    expect(consoleError.mock.calls).toEqual([
+      ['live: failed topic checks in this request: 99. First, "post:0":', error],
+    ]);
+    await opened.body!.cancel();
+  });
+
   it('hides internal error text when a subscribe hook throws', async () => {
     const harness = createHarness();
     const error = new Error('secret detail');
@@ -1028,13 +1265,15 @@ describe('live Durable Object runtime', () => {
       );
       const text = await response.text();
 
-      expect(response.status).toBe(500);
-      expect(JSON.parse(text)).toEqual({
-        accepted: false,
-        error: { code: 'INTERNAL_ERROR', message: 'live: internal error.' },
+      expect(response.status).toBe(200);
+      expect(JSON.parse(text)).toMatchObject({
+        accepted: true,
+        results: [
+          { ok: false, error: { code: 'INTERNAL_ERROR', message: 'live: internal error.' } },
+        ],
       });
       expect(text).not.toContain('secret detail');
-      expect(consoleError).toHaveBeenCalledWith(error);
+      expect(consoleError).toHaveBeenCalledWith(expect.any(String), error);
     } finally {
       consoleError.mockRestore();
     }
@@ -1115,18 +1354,14 @@ describe('live Durable Object runtime', () => {
     try {
       __setLiveDev(true);
       const devResponse = await control();
-      expect(devResponse.status).toBe(500);
-      await expect(devResponse.json()).resolves.toEqual({
-        accepted: false,
-        error: { code: 'INTERNAL_ERROR', message: 'hook detail' },
+      await expect(devResponse.json()).resolves.toMatchObject({
+        results: [{ error: { code: 'INTERNAL_ERROR', message: 'hook detail' } }],
       });
 
       __setLiveDev(false);
       const prodResponse = await control();
-      expect(prodResponse.status).toBe(500);
-      await expect(prodResponse.json()).resolves.toEqual({
-        accepted: false,
-        error: { code: 'INTERNAL_ERROR', message: 'live: internal error.' },
+      await expect(prodResponse.json()).resolves.toMatchObject({
+        results: [{ error: { code: 'INTERNAL_ERROR', message: 'live: internal error.' } }],
       });
     } finally {
       __setLiveDev(false);
@@ -1157,6 +1392,174 @@ describe('live Durable Object runtime', () => {
       accepted: false,
       error: { code: 'BAD_REQUEST', message: 'live: control request body must be JSON.' },
     });
+  });
+  it('frees the connection slot of an app connection whose object restarted without closing', async () => {
+    const harness = createHarness();
+    const connect = (connectionId: string) =>
+      harness.stub(`live:app:connection:${connectionId}`).fetch(
+        jsonRequest('/connect', {
+          streamId: 'app',
+          connectionId,
+          owner: 'app:inbox',
+          limits: LIMITS,
+          appCall: { caller: 'inbox', lifetimeMs: 60_000, maxSubscriptions: 10, maxConnections: 1 },
+        }),
+      );
+    const lost = await connect('connection-lost');
+    await readConnected(lost.body!.getReader());
+    const refused = await connect('connection-next');
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toEqual({
+      accepted: false,
+      error: {
+        code: 'SUBSCRIPTION_LIMIT',
+        message:
+          'live: app "inbox" already holds 1 open connections to this stream, the most one calling app may hold.',
+      },
+    });
+
+    // The object loses its memory, so its stream never runs the cleanup that gives the slot back.
+    harness.restart('live:app:connection:connection-lost');
+    // The refusal above checked the connections, and that answer stands for five seconds.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    expect((await connect('connection-next')).status).toBe(409);
+    vi.setSystemTime(Date.now() + 5000);
+    const next = await connect('connection-next');
+    expect(next.status).toBe(200);
+    await readConnected(next.body!.getReader());
+  });
+
+  it('gives a connection slot back when its stream closes on time, without asking around', async () => {
+    const checks: Array<string> = [];
+    const harness = createHarness({ fetch: countChecks(checks) });
+    const terms = { ...APP_CALL_TERMS, lifetimeMs: 50, maxConnections: 1 };
+    const first = await openAppConnection(harness, 'connection-timed', terms);
+    // The stream ends after its lifetime.
+    while (!(await first.reader.read()).done) {
+      // Nothing else is sent on it.
+    }
+    await flushMicrotasks();
+    await openAppConnection(harness, 'connection-next', terms);
+    expect(checks).toEqual([]);
+  });
+
+  it('gives back the slot of an app connection whose caller left before reading it, on time', async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const checks: Array<string> = [];
+    const harness = createHarness({ fetch: countChecks(checks) });
+    const terms = { ...APP_CALL_TERMS, maxConnections: 1 };
+    const left = await harness
+      .stub('live:app:connection:connection-left')
+      .fetch(jsonRequest('/connect', appCallMessage('connection-left', terms)));
+    expect(left.status).toBe(200);
+    await vi.advanceTimersByTimeAsync(terms.lifetimeMs);
+    // The close gives up on the unread events one task later.
+    await vi.advanceTimersByTimeAsync(1);
+    await openAppConnection(harness, 'connection-next', terms);
+    expect(checks).toEqual([]);
+  });
+
+  it('keeps an app connection whose caller starts reading late', async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const harness = createHarness();
+    const connection = harness.stub('live:app:connection:connection-late');
+    const response = await connection.fetch(
+      jsonRequest('/connect', appCallMessage('connection-late', APP_CALL_TERMS)),
+    );
+    // Middleware may hold the response this long after `next()`.
+    await vi.advanceTimersByTimeAsync(APP_CALL_TERMS.lifetimeMs - 1000);
+    const reader = response.body!.getReader();
+    let text = '';
+    while (!text.includes('event: ready')) {
+      text += new TextDecoder().decode((await reader.read()).value);
+    }
+    const check = await connection.fetch(jsonRequest('/check', { subscriptions: [] }));
+    expect(check.status).toBe(200);
+  });
+
+  it("asks a calling app's connections once for a burst of connects at its limit", async () => {
+    const checks: Array<string> = [];
+    const harness = createHarness({ fetch: countChecks(checks) });
+    const terms = { ...APP_CALL_TERMS, maxConnections: 1 };
+    await openAppConnection(harness, 'connection-held', terms);
+    const connect = (connectionId: string) =>
+      harness
+        .stub(`live:app:connection:${connectionId}`)
+        .fetch(jsonRequest('/connect', appCallMessage(connectionId, terms)));
+    const burst = await Promise.all([1, 2, 3, 4, 5].map((n) => connect(`connection-burst-${n}`)));
+    expect(burst.map((response) => response.status)).toEqual([409, 409, 409, 409, 409]);
+    // One more right after finds the answer still fresh.
+    expect((await connect('connection-late')).status).toBe(409);
+    expect(checks).toEqual(['live:app:connection:connection-held']);
+  });
+
+  it('keeps the slot of a connection that reconnects while its old stream is being checked', async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let answered!: () => void;
+    const checked = new Promise<void>((resolve) => {
+      answered = resolve;
+    });
+    let hold = true;
+    const lost = 'live:app:connection:connection-lost';
+    const harness = createHarness({
+      fetch(name, request) {
+        if (!hold || name !== lost || new URL(request.url).pathname !== '/check') {
+          return undefined;
+        }
+        hold = false;
+        return (async () => {
+          const response = await harness.stub(name).fetch(request);
+          expect(response.status).toBe(410);
+          answered();
+          await held;
+          return response;
+        })();
+      },
+    });
+    const terms = { ...APP_CALL_TERMS, maxConnections: 2 };
+    const connect = (connectionId: string) =>
+      harness
+        .stub(`live:app:connection:${connectionId}`)
+        .fetch(jsonRequest('/connect', appCallMessage(connectionId, terms)));
+    await openAppConnection(harness, 'connection-lost', terms);
+    await openAppConnection(harness, 'connection-open', terms);
+    // The object loses its memory and stream, so a check on the old stream answers that it's gone.
+    harness.restart(lost);
+    const third = connect('connection-third');
+    await checked;
+    // The same connection comes back before that answer arrives, and takes over its slot.
+    await openAppConnection(harness, 'connection-lost', terms);
+    release();
+    expect((await third).status).toBe(409);
+    // The slot is still in storage too, for when the counting object restarts.
+    harness.restart('live:app:caller:inbox');
+    expect((await connect('connection-third')).status).toBe(409);
+  });
+
+  it("asks a calling app's connections once for a burst of subscribes at its limit", async () => {
+    const checks: Array<string> = [];
+    const harness = createHarness({ fetch: countChecks(checks) });
+    const terms = { ...APP_CALL_TERMS, maxSubscriptions: 1 };
+    const held = await openAppConnection(harness, 'connection-held', terms);
+    expect((await held.control([subscribe('post:1')]))[0].ok).toBe(true);
+    const others = await Promise.all(
+      [1, 2, 3, 4, 5].map((n) => openAppConnection(harness, `connection-burst-${n}`, terms)),
+    );
+    const results = await Promise.all(others.map((other) => other.control([subscribe('post:2')])));
+    expect(results.map(([result]) => result.ok)).toEqual([false, false, false, false, false]);
+    expect(checks).toEqual(['live:app:connection:connection-held']);
   });
 });
 
@@ -2022,6 +2425,50 @@ async function openConnection(
   };
 }
 
+const APP_CALL_TERMS = {
+  caller: 'inbox',
+  lifetimeMs: 60_000,
+  maxSubscriptions: 10,
+  maxConnections: 10,
+};
+
+function appCallMessage(connectionId: string, appCall: typeof APP_CALL_TERMS) {
+  return { streamId: 'app', connectionId, owner: 'app:inbox', limits: LIMITS, appCall };
+}
+
+/** A connection from another app, as a relay opens it. */
+async function openAppConnection(
+  harness: ReturnType<typeof createHarness>,
+  connectionId: string,
+  appCall: typeof APP_CALL_TERMS,
+) {
+  const connection = harness.stub(`live:app:connection:${connectionId}`);
+  const message = appCallMessage(connectionId, appCall);
+  const response = await connection.fetch(jsonRequest('/connect', message));
+  expect(response.status).toBe(200);
+  const reader = response.body!.getReader();
+  await readConnected(reader);
+  return {
+    reader,
+    async control(operations: Array<Record<string, unknown>>) {
+      const result = await connection.fetch(
+        jsonRequest('/control', { ...message, operations, authorizedAt: Date.now() }),
+      );
+      return (await result.json<{ results: Array<LiveControlOperationResult> }>()).results;
+    },
+  };
+}
+
+/** Records the connection each stale check goes to, and lets it through. */
+function countChecks(checks: Array<string>) {
+  return (name: string, request: Request) => {
+    if (new URL(request.url).pathname === '/check') {
+      checks.push(name);
+    }
+    return undefined;
+  };
+}
+
 async function openConnections(
   harness: ReturnType<typeof createHarness>,
   count: number,
@@ -2042,3 +2489,354 @@ async function flushMicrotasks(count = 10): Promise<void> {
     await Promise.resolve();
   }
 }
+
+/** Checks that all throw or return the same value, as with a permission lookup they share. */
+function throwsShared(value: unknown): () => never {
+  return () => {
+    throw value;
+  };
+}
+
+function returnsShared(value: unknown): () => unknown {
+  return () => value;
+}
+
+/** Each check throws its own exception, with the one response they share. */
+function wrapsShared(res: Response): () => never {
+  return () => {
+    throw new HTTPException(403, { res });
+  };
+}
+
+describe('forwardLiveStream', () => {
+  it('forwards only approved operations with their generation and restores every result in order', async () => {
+    const operations = [
+      { kind: 'subscribe', id: 'a', topic: 'public', resume: 'cursor' },
+      { kind: 'subscribe', id: 'b', topic: 'other' },
+      { kind: 'subscribe', id: 'c', topic: '' },
+      { kind: 'unsubscribe', id: 'd' },
+    ];
+    const request = new Request('https://host/live?ignored=1', {
+      method: 'POST',
+      headers: { cookie: 'private' },
+      body: JSON.stringify({ connectionId: 'test-client-connection', generation: 2, operations }),
+    });
+    const fetch = vi.fn(async (req: Request) => {
+      expect(req.headers.has('cookie')).toBe(false);
+      expect(req.url).toBe('https://host/live');
+      expect(await req.json()).toEqual({
+        connectionId: 'test-client-connection',
+        generation: 2,
+        operations: [operations[0], operations[3]],
+      });
+      return Response.json({
+        accepted: true,
+        connectionId: 'test-client-connection',
+        results: [
+          { kind: 'subscribe', id: 'a', ok: true, missed: true, cursor: 'now' },
+          { kind: 'unsubscribe', id: 'd', ok: true },
+        ],
+      });
+    });
+    const response = await forwardLiveStream(request, {
+      fetch,
+      authorize: (topic) =>
+        topic !== 'public' ? new Response('Denied', { status: 403 }) : undefined,
+    });
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(await response.json()).toMatchObject({
+      accepted: true,
+      results: [
+        { id: 'a', ok: true, missed: true, cursor: 'now' },
+        { id: 'b', ok: false, error: { code: 'FORBIDDEN' } },
+        { id: 'c', ok: false, error: { code: 'INVALID_TOPIC' } },
+        { id: 'd', ok: true },
+      ],
+    });
+  });
+  it('keeps a check that fails to its own topic and forwards the others', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    onTestFinished(() => consoleError.mockRestore());
+    const response = await forwardLiveStream(
+      jsonRequest('/live', {
+        connectionId: 'test-client-connection',
+        operations: ['down', 'throws', 'public'].map((topic) => ({
+          kind: 'subscribe',
+          id: topic,
+          topic,
+        })),
+      }),
+      {
+        authorize(topic) {
+          if (topic === 'throws') {
+            throw new Error('secret detail');
+          }
+          return topic === 'down' ? new Response('secret detail', { status: 502 }) : undefined;
+        },
+        fetch: async (upstream) => {
+          const { connectionId, operations } = await upstream.json<{
+            connectionId: string;
+            operations: Array<{ id: string }>;
+          }>();
+          const results = operations.map(({ id }) => ({ ok: true, kind: 'subscribe', id }));
+          return Response.json({ accepted: true, connectionId, results });
+        },
+      },
+    );
+    const error = (message: string) => ({ code: 'INTERNAL_ERROR', message });
+    expect(await response.json()).toEqual({
+      accepted: true,
+      connectionId: 'test-client-connection',
+      results: [
+        {
+          ok: false,
+          kind: 'subscribe',
+          id: 'down',
+          error: error('live: checking this topic failed with status 502.'),
+        },
+        { ok: false, kind: 'subscribe', id: 'throws', error: error('live: internal error.') },
+        { ok: true, kind: 'subscribe', id: 'public' },
+      ],
+    });
+  });
+
+  const denied = () => new Response('Ask an editor', { status: 403 });
+  it.each<[string, () => unknown, code: string]>([
+    ['throws a shared 403', throwsShared(new HTTPException(403, { res: denied() })), 'FORBIDDEN'],
+    [
+      'throws a shared 503',
+      throwsShared(new HTTPException(503, { res: denied() })),
+      'INTERNAL_ERROR',
+    ],
+    ['throws a shared Response', throwsShared(denied()), 'FORBIDDEN'],
+    ['returns a shared Response', returnsShared(denied()), 'FORBIDDEN'],
+    ['wraps a shared Response', wrapsShared(denied()), 'FORBIDDEN'],
+    [
+      'throws an error whose getResponse() returns an object',
+      throwsShared(Object.assign(new Error('denied'), { status: 403, getResponse: () => ({}) })),
+      'INTERNAL_ERROR',
+    ],
+    [
+      'throws an error whose getResponse() throws',
+      throwsShared(
+        Object.assign(new Error('denied'), {
+          status: 403,
+          getResponse() {
+            throw new Error('no response');
+          },
+        }),
+      ),
+      'INTERNAL_ERROR',
+    ],
+    ['throws an object without a prototype', throwsShared(Object.create(null)), 'INTERNAL_ERROR'],
+    ['throws undefined', throwsShared(undefined), 'INTERNAL_ERROR'],
+    ['returns an HTTPException', returnsShared(new HTTPException(403)), 'INTERNAL_ERROR'],
+    ['returns false', returnsShared(false), 'INTERNAL_ERROR'],
+    ['returns null', returnsShared(null), 'INTERNAL_ERROR'],
+  ])(
+    'forwards only the healthy topic when the check of two others %s',
+    async (_name, check, code) => {
+      const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+      onTestFinished(() => consoleError.mockRestore());
+      // Dev sends the message of a thrown error, which not every thrown value has.
+      __setLiveDev(true);
+      onTestFinished(() => __setLiveDev(false));
+      const forwarded: Array<string> = [];
+      const response = await forwardLiveStream(
+        jsonRequest('/live', {
+          connectionId: 'test-client-connection',
+          operations: ['a', 'b', 'open'].map((topic) => ({ kind: 'subscribe', id: topic, topic })),
+        }),
+        {
+          authorize: (topic) => (topic === 'open' ? undefined : (check() as Response)),
+          fetch: async (upstream) => {
+            const { connectionId, operations } = await upstream.json<{
+              connectionId: string;
+              operations: Array<{ id: string }>;
+            }>();
+            forwarded.push(...operations.map(({ id }) => id));
+            const results = operations.map(({ id }) => ({ ok: true, kind: 'subscribe', id }));
+            return Response.json({ accepted: true, connectionId, results });
+          },
+        },
+      );
+      expect(forwarded).toEqual(['open']);
+      const message = code === 'FORBIDDEN' ? 'Ask an editor' : expect.any(String);
+      expect(await response.json()).toMatchObject({
+        accepted: true,
+        results: [
+          { id: 'a', ok: false, error: { code, message } },
+          { id: 'b', ok: false, error: { code, message } },
+          { id: 'open', ok: true },
+        ],
+      });
+      expect(consoleError).toHaveBeenCalledTimes(code === 'INTERNAL_ERROR' ? 1 : 0);
+    },
+  );
+
+  it.each([
+    ['a 403 and then a 503', [403, 503]],
+    ['a 503 and then a 403', [503, 403]],
+    ['a 503, a 401 and a 404', [503, 401, 404]],
+  ])('keeps the status of each HTTPException when %s share a response', async (_name, statuses) => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    onTestFinished(() => consoleError.mockRestore());
+    const res = new Response('Ask an editor');
+    const response = await forwardLiveStream(
+      jsonRequest('/live', {
+        connectionId: 'test-client-connection',
+        operations: statuses.map((status) => ({
+          kind: 'subscribe',
+          id: String(status),
+          topic: String(status),
+        })),
+      }),
+      {
+        authorize(topic) {
+          throw new HTTPException(Number(topic) as 403, { res });
+        },
+        fetch: vi.fn(),
+      },
+    );
+    const errors: Record<number, unknown> = {
+      401: { code: 'FORBIDDEN', message: 'Ask an editor' },
+      403: { code: 'FORBIDDEN', message: 'Ask an editor' },
+      404: { code: 'BAD_REQUEST', message: 'Ask an editor' },
+      503: {
+        code: 'INTERNAL_ERROR',
+        message: 'live: checking this topic failed with status 503.',
+      },
+    };
+    expect(await response.json()).toMatchObject({
+      results: statuses.map((status) => ({ id: String(status), error: errors[status] })),
+    });
+  });
+
+  it.each([
+    [401, 'FORBIDDEN'],
+    [403, 'FORBIDDEN'],
+    [404, 'BAD_REQUEST'],
+  ] as const)(
+    'refuses a topic after an HTTPException with %i whose response was already read',
+    async (status, code) => {
+      const authorize = async () => {
+        const res = new Response('Ask an editor');
+        await res.text();
+        throw new HTTPException(status, { res });
+      };
+      const response = await forwardLiveStream(
+        jsonRequest('/live', {
+          connectionId: 'test-client-connection',
+          operations: [{ kind: 'subscribe', id: 'a', topic: 'a' }],
+        }),
+        { authorize, fetch: vi.fn() },
+      );
+      expect(await response.json()).toMatchObject({ results: [{ id: 'a', error: { code } }] });
+    },
+  );
+
+  it('refuses a topic in each request that throws the same HTTPException', async () => {
+    const denied = new HTTPException(403, { res: new Response('Ask an editor') });
+    for (const id of ['first', 'second']) {
+      const response = await forwardLiveStream(
+        jsonRequest('/live', {
+          connectionId: 'test-client-connection',
+          operations: [{ kind: 'subscribe', id, topic: id }],
+        }),
+        {
+          authorize() {
+            throw denied;
+          },
+          fetch: vi.fn(),
+        },
+      );
+      expect(await response.json()).toMatchObject({
+        results: [{ id, error: { code: 'FORBIDDEN' } }],
+      });
+    }
+  });
+
+  it('refuses a topic whose check throws an HTTPException that another check returned', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    onTestFinished(() => consoleError.mockRestore());
+    const exception = new HTTPException(403, { message: 'Ask an editor' });
+    const response = await forwardLiveStream(
+      jsonRequest('/live', {
+        connectionId: 'test-client-connection',
+        operations: ['returns', 'throws'].map((topic) => ({ kind: 'subscribe', id: topic, topic })),
+      }),
+      {
+        authorize(topic) {
+          if (topic === 'returns') {
+            return exception as unknown as Response;
+          }
+          throw exception;
+        },
+        fetch: vi.fn(),
+      },
+    );
+    expect(await response.json()).toMatchObject({
+      results: [
+        { id: 'returns', error: { code: 'INTERNAL_ERROR' } },
+        { id: 'throws', error: { code: 'FORBIDDEN', message: 'Ask an editor' } },
+      ],
+    });
+  });
+
+  // In Node, canceling a clone waits for its original, which nobody reads.
+  it('answers when a check returns a clone of a failed response', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    onTestFinished(() => consoleError.mockRestore());
+    const original = new Response('service detail', { status: 503 });
+    const response = await forwardLiveStream(
+      jsonRequest('/live', {
+        connectionId: 'test-client-connection',
+        operations: [{ kind: 'subscribe', id: 'a', topic: 'down' }],
+      }),
+      { authorize: () => original.clone(), fetch: vi.fn() },
+    );
+    expect(await response.json()).toMatchObject({
+      results: [{ ok: false, error: { code: 'INTERNAL_ERROR' } }],
+    });
+  });
+
+  it('keeps only the connection ID when opening and stops malformed or oversized requests locally', async () => {
+    const fetch = vi.fn(async (req: Request) => new Response(req.url));
+    const options = { authorize: vi.fn(), fetch, maxOperationsPerControlRequest: 1 };
+    const opened = await forwardLiveStream(
+      new Request('https://host/app?graph=x&connectionId=test-client-connection'),
+      options,
+    );
+    expect(await opened.text()).toBe('https://host/app?connectionId=test-client-connection');
+    expect((await forwardLiveStream(new Request('https://host/app'), options)).status).toBe(400);
+    expect(
+      (
+        await forwardLiveStream(
+          jsonRequest('/live', { connectionId: 'test-client-connection', operations: [{}, {}] }),
+          options,
+        )
+      ).status,
+    ).toBe(413);
+    expect(options.authorize).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+});
+
+it.each([401, 403, 413])(
+  'preserves middleware refusals from a remote stream (%i)',
+  async (status) => {
+    const request = jsonRequest('/live', {
+      connectionId: 'test-connection-id',
+      operations: [{ kind: 'subscribe', id: 'a', topic: 'public' }],
+    });
+    const response = await forwardLiveStream(request, {
+      authorize: () => {},
+      fetch: async () => new Response('Private detail', { status }),
+    });
+    expect(response.status).toBe(status);
+    expect(await response.json()).toMatchObject({
+      accepted: false,
+      error: { code: status === 413 ? 'PAYLOAD_TOO_LARGE' : 'FORBIDDEN' },
+    });
+  },
+);

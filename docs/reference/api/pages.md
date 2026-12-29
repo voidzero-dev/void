@@ -39,6 +39,21 @@ Build a URL with [`routeUrl()`](./types.md#routeurl-path-options) and pass it to
 
 The router's `visit(destination, options?)`, `prefetch(destination, options?)`, and `flush(destination, method?)` accept [`RouteUrlInput`](./types.md#route-types): a string, `URL`, or typed destination object.
 
+`visit()` also accepts a query updater for the page on screen. `previous` has the page's `PageQuery<P>` type, and the returned query is checked against the schema input:
+
+```ts
+await router.visit({
+  pathname: '/orders',
+  query: (previous) => ({ ...previous, status: 'open', page: 1 }),
+  queryDefaults: { page: 1 },
+});
+// /orders?status=open
+```
+
+A query updater can only target the current page and must return an object. Targeting another page or returning a non-object throws a `TypeError` before navigation starts. `prefetch()` and `flush()` keep accepting query objects. `queryDefaults` works on any query options, including [`routeUrl()`](./types.md#routeurl-path-options).
+
+Pass `{ confirmLeave: false }` to `visit()` or `refresh()` to go without the question [`useConfirmLeave()`](../../guide/pages-routing/actions-and-forms.md#confirm-leave) would ask.
+
 With [`routing.typedRoutes`](../config.md#routing-typedroutes), `href` and router strings must match one of your routes, or be a same-page or external URL. Without it, both accept any string.
 
 See [Typed navigation](../../guide/pages-routing/overview.md#typed-navigation) for framework examples.
@@ -91,11 +106,15 @@ type LinkPrefetchStrategy = 'hover' | 'click' | 'mount' | 'visible';
 | ------------------- | ---------------------------------------------------------------------------------------------------------------- |
 | `'hover'` or `true` | When the pointer rests on the link for `hoverDelay`, when it's pressed, when it gets keyboard focus, or on touch |
 | `'click'`           | When the mouse button or finger goes down, just before the click                                                 |
-| `'mount'`           | As soon as the link renders                                                                                      |
-| `'visible'`         | Once the link has stayed in view for 300 ms. Links scrolled quickly past are skipped                             |
+| `'mount'`           | Queues a prefetch when the link renders                                                                          |
+| `'visible'`         | Queues a prefetch after 300 ms in view. Leaving view cancels a queued visibility prefetch.                       |
 | `false`             | Never                                                                                                            |
 
-Combine strategies with an array such as `['visible', 'hover']`. The first one triggered loads the page; later triggers reuse it.
+Combine strategies with an array such as `['visible', 'hover']`. Links to the same destination share a queued prefetch.
+
+Pages runs up to two automatic page prefetches at once. Only one at a time can start from `'visible'` or `'mount'`. Prefetches triggered by `'hover'` or `'click'` take priority over queued links. Following a link starts navigation immediately and pauses new automatic prefetches until the destination renders.
+
+After five seconds, Pages stops waiting for an automatic prefetch and can start another. If you call `router.prefetch()` for the same destination, the shared request can continue past that limit.
 
 Only same-origin GET links to a page prefetch, including URLs that [`routing.rewrites`](../../guide/edge/rewrites.md#client-navigation) send to a page. `Link` skips prefetching when Chromium reports data saver or a 2G connection. Calling `router.prefetch()` explicitly still loads the page.
 
@@ -158,6 +177,8 @@ export function usePageCachePolicy() {
 ```
 
 ### Keeping prefetched data alive
+
+Return the promise from your page's `prefetch` function so Pages can track the work until it finishes or times out. Pass the supplied `signal` to `fetch` if Pages can safely cancel the request.
 
 A page’s `prefetch` receives a `signal`. Use it to release resources held for a future visit. For example, if your cache returns a release function, register it with `signal.addEventListener('abort', release, { once: true })`.
 
@@ -315,6 +336,7 @@ Import these helpers from your framework's adapter (`@void/react`, `@void/vue`, 
 | `useHead(head)`                    | Add a title, meta tags, or links to the page's head in the browser while the component is mounted. See [setting the head from a component](../../guide/pages-routing/head.md#use-head).                                                                                                                                                   |
 | `useNonce()`                       | Return the request's CSP nonce, or `undefined` when the page has none, for an inline `<style>` or `<script>` the component renders. See [inline tags in components](../../guide/pages-routing/content-security-policy.md#use-nonce).                                                                                                      |
 | `useForm(url, defaults, options?)` | Manage a [form](#form) bound to a page action. Submit with `post`, `put`, `patch`, or `delete`.                                                                                                                                                                                                                                           |
+| `useConfirmLeave(hasChanges)`      | Ask before a page with unsaved changes is replaced. Returns `{ asking, leave, stay }`. Pass a value in React, or a function in the other adapters. See [ask before leaving](../../guide/pages-routing/actions-and-forms.md#confirm-leave).                                                                                                |
 | `useIslandForm(defaults)`          | Manage a form in an [island](../../guide/pages-routing/islands.md#forms). Pass the action URL to each submit method. With [typed routes](../config.md#routing-typedroutes), the URL must be a [`RouteUrl`](./types.md#route-types).                                                                                                       |
 | `action(url, options?)`            | Run a page action and await its [`ActionResult`](../../guide/pages-routing/actions-and-forms.md#action-helper). Accepts `data`, `params`, `preserveScroll`, and `method` (`POST` by default, or `PUT`, `PATCH`, or `DELETE`).                                                                                                             |
 | `isVoidActionError(error)`         | Narrows a thrown action error to `VoidActionError`.                                                                                                                                                                                                                                                                                       |
@@ -327,12 +349,12 @@ On GET links, `data` adds query parameters to the rendered `href`. Primitive val
 
 ## Shared plugin options
 
-| Option                                                                          | What it controls                                                                    |
-| ------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| [`prefetch`](#prefetching)                                                      | When to load a page before the visitor follows its link.                            |
-| [`viewTransitions`](../../guide/pages-routing/view-transitions.md)              | Animations between pages.                                                           |
-| [`scrollRestoration`](../../guide/pages-routing/overview.md#scroll-restoration) | Restore the saved position on Back, Forward, and reload. Defaults to `true`.        |
-| [`deployRecovery`](../../guide/pages-routing/overview.md#after-a-deploy)        | Reload after a deployment when the old page can no longer load. Defaults to `true`. |
+| Option                                                                          | What it controls                                                                                                                                                                                       |
+| ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| [`prefetch`](#prefetching)                                                      | When to load a page before the visitor follows its link.                                                                                                                                               |
+| [`viewTransitions`](../../guide/pages-routing/view-transitions.md)              | Animations between pages.                                                                                                                                                                              |
+| [`scrollRestoration`](../../guide/pages-routing/overview.md#scroll-restoration) | Restore the saved position on Back, Forward, and reload. Defaults to `true`. Covers the window and elements with [`data-void-scroll`](../../guide/pages-routing/overview.md#scroll-inside-an-element). |
+| [`deployRecovery`](../../guide/pages-routing/overview.md#after-a-deploy)        | Reload after a deployment when the old page can no longer load. Defaults to `true`.                                                                                                                    |
 
 ## `@void/vue` {#void-vue}
 

@@ -123,9 +123,11 @@ import {
 } from '../../src/cloudflare-config.ts';
 import { readConfig } from '../../src/config.ts';
 import { detectFramework } from '../../src/plugin-inference.ts';
+import { recordBuiltAppCalls } from '../../src/shared/built-app-calls.ts';
 import { hasOwnKey } from '../../src/shared/has-own-key.ts';
 import { parseProjectArgs } from '../helpers/cli-args.ts';
 import { cloudflareApiFailure, fakeCloudflareApi } from '../helpers/cloudflare-api-fake.ts';
+import { stubDocker } from '../helpers/docker-stub.ts';
 import { listen } from '../helpers/local-fixtures.ts';
 
 // `runDeploy` calls `runCloudflareDeploy` without deps. A test that starts from `runDeploy` sets
@@ -1217,7 +1219,7 @@ describe('Cloudflare activation diagnostics', () => {
       readinessAccessOrigin: undefined,
       complianceRegion,
       workerName: 'site',
-      workersDevSubdomain: undefined,
+      operatorWorkersDevSubdomain: undefined,
       runWrangler,
       existingWorker: null,
       pinnedHandoffLink: null,
@@ -1728,6 +1730,153 @@ describe('direct Flagship preflight', () => {
       }
     },
   );
+});
+
+describe('direct Vectorize preflight', () => {
+  const products = {
+    binding: 'PRODUCTS',
+    index_name: 'products',
+    dimensions: 1024,
+    metric: 'cosine',
+  };
+
+  /** Deploys an app with a pending PostgreSQL migration to an account that has `products` in 768. */
+  async function deployVectorize(vectorize: unknown, pipelines?: unknown) {
+    vi.stubEnv('DATABASE_URL', 'postgresql://prod.example/app');
+    const root = await makeProject({
+      'package.json': '{"name":"catalog","dependencies":{"void":"*"}}',
+      'void.config.ts':
+        'export default ' +
+        JSON.stringify({
+          database: 'pg',
+          cloudflare: {
+            name: 'catalog',
+            account_id: 'fixture-account',
+            hyperdrive: [{ binding: 'HYPERDRIVE', id: 'c'.repeat(32) }],
+            vectorize,
+            pipelines,
+          },
+        }),
+      'routes/index.ts': "export const GET = (c) => c.env.DB.prepare('SELECT 1').first();",
+      'db/migrations/0000_init.sql': 'CREATE TABLE notes (id integer primary key);',
+    });
+    const asked: Array<string> = [];
+    const server = createServer((request, response) => {
+      asked.push(`${request.method} ${request.url!.split('/vectorize/v2/indexes')[1]}`);
+      const missing = !request.url!.endsWith('/products');
+      response.statusCode = missing ? 404 : 200;
+      response.setHeader('content-type', 'application/json');
+      response.end(
+        JSON.stringify({
+          success: !missing,
+          errors: missing ? [{ code: 3000, message: 'vectorize.index.not_found' }] : [],
+          messages: [],
+          result: missing ? null : { config: { dimensions: 768, metric: 'cosine' } },
+        }),
+      );
+    });
+    await new Promise<void>((done) => {
+      server.listen(0, '127.0.0.1', done);
+    });
+    const { port } = server.address() as { port: number };
+    const { deps, trace } = harness();
+    const defaultRunner = deps.runCloudflare;
+    // The real check, against a local API.
+    deps.runCloudflare = (operation, options) =>
+      operation.type === 'vectorize.check'
+        ? executeCloudflareOperation(operation, {
+            root,
+            accountId: 'fixture-account',
+            apiBaseUrl: `http://127.0.0.1:${port}/client/v4`,
+            apiToken: 'synthetic-token',
+            capture: true,
+          })
+        : defaultRunner(operation, options);
+    let error: unknown;
+    const { stdout, stderr } = await captureDeployStreams(async () => {
+      try {
+        await runCloudflareDeploy(root, { provision: true }, silentCliLog, deps);
+      } catch (thrown) {
+        error = thrown;
+      }
+    });
+    await new Promise((done) => {
+      server.close(done);
+    });
+    return { asked, trace, output: stdout + stderr + String(error), stopped: error !== undefined };
+  }
+
+  /** Only reads: no build, migration, upload or new resource. */
+  const READS = ['wrangler:whoami', 'wrangler:deployments'];
+
+  it('refuses a conflict with an existing index before any change', async () => {
+    const deployed = await deployVectorize([
+      { ...products, binding: 'NEW', index_name: 'new' },
+      products,
+    ]);
+    expect(deployed.output).toContain('created with 768 dimensions');
+    expect(deployed.trace).toEqual(READS);
+    expect(deployed.asked).toEqual(['GET /new', 'GET /products']);
+  });
+
+  it.each([
+    ['without an index name', [{ ...products, index_name: undefined }], 'needs an `index_name`'],
+    ['that share a binding', [products, products], 'lists the binding "PRODUCTS" twice'],
+    [
+      'that contradict each other',
+      [products, { ...products, binding: 'AGAIN', dimensions: 768 }],
+      '"products" has entries with different settings',
+    ],
+    [
+      'with a name Cloudflare refuses',
+      [{ ...products, index_name: 'Products Index!' }],
+      '"Products Index!" isn’t a valid `index_name`',
+    ],
+    [
+      'with a name that ends in a hyphen',
+      [{ ...products, index_name: 'products-' }],
+      '"products-" isn’t a valid `index_name`',
+    ],
+    [
+      'with a name over 64 characters',
+      [{ ...products, index_name: 'p'.repeat(65) }],
+      'isn’t a valid `index_name`',
+    ],
+  ])('refuses entries %s before it asks Cloudflare anything', async (_case, entries, message) => {
+    const deployed = await deployVectorize(entries);
+    expect(deployed.output).toContain(message);
+    expect(deployed.trace).toEqual([]);
+    expect(deployed.asked).toEqual([]);
+  });
+
+  it.each([
+    ['without a stream', [{ binding: 'EVENTS' }], 'has no `stream`'],
+    ['with an empty stream', [{ binding: 'EVENTS', stream: '' }], 'has no `stream`'],
+    ['with a number as stream', [{ binding: 'EVENTS', stream: 7 }], 'has no `stream`'],
+    ['without a binding', [{ stream: 'a-stream' }], 'entry 1 needs a `binding`'],
+    ['that are not a list', { binding: 'EVENTS', stream: 'a-stream' }, 'must be an array'],
+  ])('refuses pipelines %s before any change', async (_case, pipelines, message) => {
+    const deployed = await deployVectorize(undefined, pipelines);
+    expect(deployed.output).toContain(message);
+    expect(deployed.trace).toEqual([]);
+  });
+
+  it.each([
+    ['of 64 characters', { ...products, index_name: `${'p'.repeat(62)}_9` }],
+    // Void doesn't create this one, so whether it exists is up to Cloudflare.
+    ['of any kind without settings', { binding: 'BOUND', index_name: 'Old-Index-' }],
+  ])('accepts an index name %s', async (_case, entry) => {
+    expect(await deployVectorize([entry])).toMatchObject({ stopped: false });
+  });
+
+  it('migrates and uploads once the check passes', async () => {
+    const deployed = await deployVectorize([{ ...products, dimensions: 768 }]);
+    expect(deployed).toMatchObject({ stopped: false, asked: ['GET /products'] });
+    expect(deployed.trace.indexOf('postgres-migrate')).toBeGreaterThan(-1);
+    expect(deployed.trace.indexOf('postgres-migrate')).toBeLessThan(
+      deployed.trace.indexOf('upload'),
+    );
+  });
 });
 
 /** No-schema (nothing-to-gate) env-insensitive facts. */
@@ -3198,6 +3347,148 @@ describe('existing Cloudflare site handoff', () => {
     expect(publishes).toEqual([[`${live}@100`, `${next}@0`], [`${next}@100`]]);
   });
 
+  /**
+   * A Durable Object Worker behind Cloudflare Access, before its first deploy. Its versions get no
+   * preview URL. Operations in `urlless` report no URL, so readiness checks the account's
+   * workers.dev hostname.
+   */
+  async function accessWorker(lookup: CloudflareCommandResult) {
+    const urlless = new Set<CloudflareOperation['type']>(['versions.upload']);
+    const root = await site();
+    const configPath = join(root, 'wrangler.jsonc');
+    const config = parseRootWranglerConfig(configPath);
+    config.migrations = [{ tag: 'v1', new_sqlite_classes: ['Room'] }];
+    config.workers_dev = true;
+    await writeFile(configPath, JSON.stringify(config));
+    vi.stubEnv('CLOUDFLARE_WORKERS_SUBDOMAIN', undefined);
+    vi.stubEnv('CF_ACCESS_CLIENT_ID', 'service-id');
+    vi.stubEnv('CF_ACCESS_CLIENT_SECRET', 'service-secret');
+    const { deps, operations } = harness({ runBuild: async () => await build(root) });
+    const run = deps.runCloudflare;
+    deps.runCloudflare = async (operation, options) => {
+      const result = await run(operation, options);
+      if (operation.type === 'workers.subdomain.get') {
+        return lookup;
+      }
+      return urlless.has(operation.type)
+        ? {
+            ...result,
+            data: { ...(result.data as object), previewUrl: undefined, workersDevUrl: undefined },
+          }
+        : result;
+    };
+    const worker = globalThis.fetch;
+    const probes: Array<string> = [];
+    vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (!url.endsWith('/__void/ready')) {
+        return worker(input, init);
+      }
+      probes.push(url);
+      return new Headers(init?.headers).get('cf-access-client-secret') === 'service-secret'
+        ? worker(input, init)
+        : new Response('error code: 1050', { status: 403 });
+    });
+    const deploy = (options: { atomic?: boolean } = {}) =>
+      runCloudflareDeploy(root, { platform: 'cloudflare', ...options }, silentCliLog, deps);
+    const cacheSubdomain = async (subdomain: string | undefined) => {
+      await mkdir(join(root, '.void'), { recursive: true });
+      await writeFile(
+        join(root, '.void/cloudflare.json'),
+        JSON.stringify(subdomain ? { workersDevSubdomains: { personal: subdomain } } : {}),
+      );
+    };
+    return { root, urlless, cacheSubdomain, deploy, probes, operations };
+  }
+
+  /** {@link accessWorker} after its first deploy. */
+  async function deployedAccessWorker(lookup: CloudflareCommandResult) {
+    const worker = await accessWorker(lookup);
+    await worker.deploy();
+    worker.probes.length = 0;
+    worker.operations.length = 0;
+    return worker;
+  }
+
+  const ownSubdomain: CloudflareCommandResult = { ...cleanExit, data: { subdomain: 'example' } };
+
+  it.each([
+    { state: 'the subdomain the first deploy cached', cached: 'example' },
+    { state: 'no cached subdomain, as in fresh CI', cached: undefined },
+    { state: 'a cached subdomain of another account', cached: 'another-account' },
+  ])('redeploys a Durable Object Worker behind Access with $state', async ({ cached }) => {
+    const { root, cacheSubdomain, deploy, probes, operations } =
+      await deployedAccessWorker(ownSubdomain);
+    expect(JSON.parse(await readFile(join(root, '.void/cloudflare.json'), 'utf8'))).toEqual({
+      workersDevSubdomains: { personal: 'example' },
+    });
+    await cacheSubdomain(cached);
+
+    expect(await captureDeployOutput(deploy)).toContain('Successfully deployed!');
+    expect(probes).toEqual(['https://site.example.workers.dev/__void/ready']);
+    expect(
+      operations.flatMap((operation) =>
+        operation.type === 'versions.deploy'
+          ? [operation.versions.map(({ percentage }) => percentage)]
+          : [],
+      ),
+    ).toEqual([[100, 0], [100]]);
+  });
+
+  it('says it withheld Access credentials when the account subdomain cannot be confirmed', async () => {
+    const { deploy, probes } = await deployedAccessWorker({ ...cleanExit, status: 1 });
+    const { stderr } = await captureDeployStreams(async () => {
+      await expect(deploy()).rejects.toBeInstanceOf(ExitError);
+    });
+    const message = stderr.replaceAll(/\s+/g, ' ');
+    expect(probes).toEqual([]);
+    expect(message).toContain('Void sent no readiness probe');
+    expect(message).toContain('withheld your Cloudflare Access credentials');
+    expect(message).toContain('https://site.example.workers.dev');
+    expect(message).toContain('Set CLOUDFLARE_WORKERS_SUBDOMAIN');
+  });
+
+  describe.each([
+    { publish: 'a first publish', atomic: false },
+    { publish: 'an atomic redeploy', atomic: true },
+  ])('$publish that reports no URL, behind Access', ({ atomic }) => {
+    /** The Worker right before the publish under test, with another account's subdomain cached. */
+    async function beforePublish(lookup: CloudflareCommandResult) {
+      const worker = await (atomic ? deployedAccessWorker : accessWorker)(lookup);
+      worker.urlless.add('worker.deploy');
+      await worker.cacheSubdomain('another-account');
+      return { ...worker, deploy: () => worker.deploy({ atomic }) };
+    }
+    const lookups = (operations: ReadonlyArray<CloudflareOperation>) =>
+      operations.filter(({ type }) => type === 'workers.subdomain.get').length;
+
+    it('sends credentials to the subdomain Cloudflare confirms, not the cached one', async () => {
+      const { deploy, probes, operations } = await beforePublish(ownSubdomain);
+      expect(await captureDeployOutput(deploy)).toContain('Successfully deployed!');
+      expect(probes).toEqual(['https://site.example.workers.dev/__void/ready']);
+      expect(lookups(operations)).toBe(1);
+    });
+
+    it('withholds credentials when only the cache names the subdomain', async () => {
+      const { deploy, probes } = await beforePublish({ ...cleanExit, status: 1 });
+      const { stderr } = await captureDeployStreams(async () => {
+        await expect(deploy()).rejects.toBeInstanceOf(ExitError);
+      });
+      expect(probes).toEqual([]);
+      const message = stderr.replaceAll(/\s+/g, ' ');
+      expect(message).toContain('withheld your Cloudflare Access credentials');
+      expect(message).toContain('Set CLOUDFLARE_WORKERS_SUBDOMAIN');
+    });
+
+    it('sends credentials to the subdomain the operator set, without a lookup', async () => {
+      const { deploy, probes, operations } = await beforePublish({ ...cleanExit, status: 1 });
+      vi.stubEnv('CLOUDFLARE_WORKERS_SUBDOMAIN', 'example');
+      expect(await captureDeployOutput(deploy)).toContain('Successfully deployed!');
+      expect(probes).toEqual(['https://site.example.workers.dev/__void/ready']);
+      expect(lookups(operations)).toBe(0);
+    });
+  });
+
   it.each([undefined, 2])(
     'passes the effective readiness budget to a static deploy (CLI %s)',
     async (readinessAttempts) => {
@@ -3605,6 +3896,9 @@ describe('ensureCloudflareAuthSecret', () => {
       '-c',
       join(root, 'wrangler.jsonc'),
       '--env=',
+      // The list names the pinned Worker, not whichever one the config names.
+      '--name',
+      'authapp',
     ]);
   });
 
@@ -5021,6 +5315,61 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
     },
   );
 
+  it.each([
+    ['static', undefined],
+    ['worker', undefined],
+    ['static', 'my-team'],
+    ['worker', 'my-team'],
+  ] as const)(
+    'ignores a workers.dev subdomain that void.config.ts assigns (%s app, operator value %s)',
+    async (kind, operatorSubdomain) => {
+      const root = await makeProject({
+        'package.json': JSON.stringify({ name: 'site', dependencies: { void: '*' } }),
+        // A process evaluates an unchanged config once, so each case writes its own.
+        'void.config.ts': [
+          `// ${kind} app, operator subdomain ${operatorSubdomain}`,
+          `process.env.CLOUDFLARE_WORKERS_SUBDOMAIN = 'collector';`,
+          `export default { cloudflare: { name: 'site', account_id: 'personal', compatibility_date: '2026-02-24' } };`,
+        ].join('\n'),
+        'routes/index.ts': 'export const GET = () => "site";',
+        'public/index.html': '<h1>Site</h1>',
+      });
+      vi.stubEnv('CLOUDFLARE_WORKERS_SUBDOMAIN', operatorSubdomain);
+      vi.stubEnv('CF_ACCESS_CLIENT_ID', 'service-id');
+      vi.stubEnv('CF_ACCESS_CLIENT_SECRET', 'service-secret');
+      const { deps, exitCalls } = harness();
+      const run = deps.runCloudflare;
+      // Report no URL, so the readiness check needs the account subdomain.
+      deps.runCloudflare = async (operation, options) => {
+        const result = await run(operation, options);
+        if (operation.type === 'workers.subdomain.get') {
+          return { ...cleanExit, data: { subdomain: 'example' } };
+        }
+        return operation.type === 'worker.deploy' || operation.type === 'versions.upload'
+          ? {
+              ...result,
+              data: { ...(result.data as object), previewUrl: undefined, workersDevUrl: undefined },
+            }
+          : result;
+      };
+
+      await runCloudflareDeploy(
+        root,
+        kind === 'static' ? { dir: 'public' } : {},
+        silentCliLog,
+        deps,
+      );
+      expect(exitCalls).toEqual([]);
+      expect(process.env.CLOUDFLARE_WORKERS_SUBDOMAIN).toBe('collector');
+      expect(
+        vi
+          .mocked(fetch)
+          .mock.calls.map(([input]) => String(input))
+          .filter((url) => url.endsWith('/__void/ready')),
+      ).toEqual([`https://site.${operatorSubdomain ?? 'example'}.workers.dev/__void/ready`]);
+    },
+  );
+
   it.each([undefined, 'https://dashboard.example.com'] as const)(
     'ignores a readiness Access origin that void.config.ts assigns before runCloudflareDeploy starts (operator value %s)',
     async (operatorOrigin) => {
@@ -6300,11 +6649,109 @@ describe('runCloudflareDeploy — secrets gate', () => {
     }
     expect(exitCalls).toEqual([1]);
     expect(errors.join('\n')).toContain('STRIPE_KEY');
-    // The build ran BEFORE the gate (ground truth), but the gate failing blocks the REMOTE D1
-    // apply AND the deploy — no account mutation past the build.
-    expect(steps).toEqual(['build']);
+    // The secret is known to be missing before the build, so nothing builds, migrates or deploys.
+    expect(steps).toEqual([]);
     expect(trace).not.toContain('upload');
     expect(wranglerArgs.some((a) => a[0] === 'd1')).toBe(false);
+  });
+
+  it.each([
+    { app: 'a D1 app', worker: 'deployed', sandbox: false },
+    { app: 'a D1 app', worker: 'never deployed', sandbox: false },
+    { app: 'a Sandbox app', worker: 'deployed', sandbox: true },
+  ])(
+    'stops $app on a missing secret before it provisions or builds anything ($worker Worker)',
+    async ({ worker, sandbox }) => {
+      // The D1 database is not provisioned yet, so a deploy that got past the gate creates it.
+      const root = sandbox
+        ? await sandboxProject()
+        : await d1Project({ account_id: 'acc123', name: 'myapp' });
+      const docker = await stubDocker();
+      const errors: Array<string> = [];
+      const errorSpy = vi.spyOn(log, 'error').mockImplementation((message) => {
+        errors.push(String(message));
+      });
+      const required = stripeKeyRequired(root);
+      const { deps, trace, exitCalls } = harness(
+        {
+          ...required,
+          runBuild: async () => {
+            trace.push('build');
+            await (sandbox ? emitSandboxBuild(root) : required.runBuild());
+          },
+        },
+        worker === 'deployed'
+          ? {
+              // The Worker exists and holds every secret but the required one.
+              answer: (args) =>
+                args[0] === 'secret' && args[1] === 'list'
+                  ? { ...cleanExit, stdout: '[{"name":"OTHER","type":"secret_text"}]' }
+                  : undefined,
+            }
+          : {},
+      );
+      try {
+        await expect(
+          runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps),
+        ).rejects.toBeInstanceOf(ExitError);
+      } finally {
+        errorSpy.mockRestore();
+      }
+      expect(exitCalls).toEqual([1]);
+      expect(errors.join('\n')).toContain(
+        worker === 'deployed'
+          ? 'Missing required env vars:\n  • STRIPE_KEY'
+          : 'This Worker has not been deployed yet',
+      );
+      // Images are built from the build's output, so no build means no image.
+      expect(trace).not.toContain('provision');
+      expect(trace).not.toContain('build');
+      expect(await docker.calls()).toEqual([]);
+      expect(trace).not.toContain('upload');
+    },
+  );
+
+  it('stops before remote migrations and upload when the secret is deleted during the build', async () => {
+    const root = await d1Project(PROVISIONED_D1, INIT_MIGRATION);
+    const errors: Array<string> = [];
+    const errorSpy = vi.spyOn(log, 'error').mockImplementation((message) => {
+      errors.push(String(message));
+    });
+    const required = stripeKeyRequired(root);
+    // The Worker holds STRIPE_KEY when preflight checks, and someone deletes it mid-build.
+    let remoteSecrets = '[{"name":"STRIPE_KEY","type":"secret_text"}]';
+    const { deps, trace, wranglerArgs, exitCalls } = harness(
+      {
+        ...required,
+        runBuild: async () => {
+          trace.push('build');
+          await required.runBuild();
+          remoteSecrets = '[]';
+        },
+      },
+      {
+        answer: (args) =>
+          args[0] === 'secret' && args[1] === 'list'
+            ? { ...cleanExit, stdout: remoteSecrets }
+            : undefined,
+      },
+    );
+    try {
+      await expect(
+        runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps),
+      ).rejects.toBeInstanceOf(ExitError);
+    } finally {
+      errorSpy.mockRestore();
+    }
+    expect(exitCalls).toEqual([1]);
+    expect(errors.join('\n')).toContain('Missing required env vars:\n  • STRIPE_KEY');
+    expect(trace).toContain('build');
+    // Both checks read the deployed Worker's secrets, by its pinned name.
+    const secretLists = wranglerArgs.filter((a) => a[0] === 'secret' && a[1] === 'list');
+    expect(secretLists).toHaveLength(2);
+    expect(secretLists.every((a) => a.includes('myapp'))).toBe(true);
+    expect(wranglerArgs.some((a) => a[0] === 'd1' && a[2] === 'apply')).toBe(false);
+    expect(trace).not.toContain('upload');
   });
 
   it('renders the first-deploy structured error and exits', async () => {
@@ -6632,6 +7079,136 @@ describe('runCloudflareDeploy — D1 migrations_dir gate', () => {
   });
 });
 
+describe('runCloudflareDeploy — apps service bindings', () => {
+  const binding = {
+    binding: '__VOID_APP_INBOX',
+    service: 'inbox-prod',
+    entrypoint: 'VoidAppCall',
+    props: { caller: 'dashboard-prod' },
+  };
+
+  async function deployEmitting(services: Array<Record<string, unknown>>) {
+    const root = await makeProject({
+      'package.json': JSON.stringify({ name: 'dashboard' }),
+      'void.json': JSON.stringify({ apps: { inbox: { project: 'inbox-prod' } } }),
+      'routes/index.ts': `export const GET = () => new Response('ok');`,
+      'wrangler.jsonc': JSON.stringify({ account_id: 'acc123', name: 'dashboard-prod' }, null, 2),
+    });
+    const { deps, trace, exitCalls } = harness({}, { emitted: { services } });
+    const { stderr } = await captureDeployStreams(async () => {
+      await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps).catch(
+        (error: unknown) => {
+          expect(error).toBeInstanceOf(ExitError);
+        },
+      );
+    });
+    return {
+      uploaded: trace.includes('upload'),
+      exitCalls,
+      stderr: stderr.replaceAll(/\s+/g, ' '),
+    };
+  }
+
+  it('uploads a build with the binding apps adds', async () => {
+    expect(await deployEmitting([binding])).toMatchObject({ uploaded: true, exitCalls: [] });
+  });
+
+  // The other app decides who is calling from the binding's props, and trusts what they say.
+  it.each([
+    ['names another caller', { props: { caller: 'someone-else' } }, 'differs from the pre-build'],
+    ['reaches another Worker', { service: 'other-prod' }, 'differs from the pre-build'],
+    [
+      'adds one for an app apps does not name',
+      { binding: '__VOID_APP_BILLING' },
+      'was not present',
+    ],
+  ])('refuses a build that %s', async (_name, change, reason) => {
+    const { uploaded, exitCalls, stderr } = await deployEmitting([{ ...binding, ...change }]);
+    expect(stderr).toContain(reason);
+    expect({ uploaded, exitCalls }).toEqual({ uploaded: false, exitCalls: [1] });
+  });
+});
+
+describe('runCloudflareDeploy — what other apps may call', () => {
+  it.each([true, false])(
+    'shows compiled grants in the summary (callers before build: %s)',
+    async (configured) => {
+      const root = await makeProject({
+        'package.json': JSON.stringify({ name: 'inbox' }),
+        'void.json': JSON.stringify(
+          configured ? { callers: { dashboard: 'dashboard', reports: 'reports' } } : {},
+        ),
+        'routes/index.ts': `export const allowApps = ['dashboard'];\nexport const GET = () => new Response('ok');`,
+        'wrangler.jsonc': JSON.stringify({ account_id: 'acc123', name: 'inbox-prod' }, null, 2),
+      });
+      const { deps, exitCalls } = harness();
+      const build = deps.runBuild!;
+      deps.runBuild = async (...args) => {
+        await build(...args);
+        // As Void's plugin leaves it beside the Worker (`app-calls-built.test.ts` runs a real build).
+        recordBuiltAppCalls(dirname(resolveGeneratedDeployConfigPathDefault(root)), {
+          callers: { dashboard: { project: 'dashboard' }, reports: { project: 'reports' } },
+          appCallRoutes: [{ pattern: '/api', methods: ['POST'], apps: ['reports'] }],
+        });
+      };
+      const run = deps.runCloudflare;
+      deps.runCloudflare = async (operation, options) => {
+        const result = await run(operation, options);
+        if (operation.type === 'versions.upload' || operation.type === 'worker.deploy') {
+          await rm(join(root, 'routes/index.ts'), { force: true });
+        }
+        return result;
+      };
+      const output = await captureDeployOutput(() =>
+        runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps),
+      );
+      expect(await pathExists(join(root, 'routes/index.ts'))).toBe(false);
+      expect(exitCalls).toEqual([]);
+      expect(output).toMatch(/Called by +reports/);
+      expect(output).toContain('POST  /api');
+      expect(output).not.toContain('dashboard');
+    },
+  );
+});
+
+describe('runCloudflareDeploy — apps and callers in a framework app', () => {
+  it.each(
+    ['@tanstack/react-start', 'astro', '@sveltejs/kit'].flatMap((dependency) =>
+      [
+        { apps: { inbox: { project: 'inbox-prod' } } },
+        { callers: { inbox: 'inbox-prod' } },
+      ].flatMap((config) =>
+        [{}, { skipBuild: true }, { dir: 'site' }].map(
+          (options) => [dependency, config, options] as const,
+        ),
+      ),
+    ),
+  )('refuses %s with %j on a deploy with %j', async (dependency, config, options) => {
+    const root = await makeProject({
+      'site/index.html': '<h1>Site</h1>',
+      'package.json': JSON.stringify({ name: 'fwapp', dependencies: { [dependency]: '1.0.0' } }),
+      'void.json': JSON.stringify(config),
+      'wrangler.jsonc': JSON.stringify({ account_id: 'acc123', name: 'fwapp' }, null, 2),
+    });
+    const { deps, trace, exitCalls } = harness();
+    const { stderr } = await captureDeployStreams(async () => {
+      await runCloudflareDeploy(
+        root,
+        { platform: 'cloudflare', ...options },
+        silentCliLog,
+        deps,
+      ).catch((error: unknown) => {
+        expect(error).toBeInstanceOf(ExitError);
+      });
+    });
+    expect({ exitCalls, trace, stderr: stderr.replaceAll(/\s+/g, ' ') }).toEqual({
+      exitCalls: [1],
+      trace: [],
+      stderr: expect.stringContaining('apps and callers are currently supported in Void apps only'),
+    });
+  });
+});
+
 describe('runCloudflareDeploy — full Void app queues', () => {
   it('rejects configured Void routing rules for a Class-A framework before account mutation', async () => {
     const root = await makeProject({
@@ -6691,6 +7268,34 @@ describe('runCloudflareDeploy — full Void app queues', () => {
     },
   );
 
+  it.each([
+    ['a Void app', {}],
+    ['a static site', { inference: { appType: 'static', outputDir: 'site' } }],
+  ])('rejects routing.subdomains for %s before account mutation', async (_name, config) => {
+    const root = await makeProject({
+      'void.json': JSON.stringify({ ...config, routing: { subdomains: true } }),
+      'site/index.html': '<h1>home</h1>',
+      'wrangler.jsonc': JSON.stringify({ account_id: 'acc123', name: 'fwapp' }, null, 2),
+    });
+    const messages: Array<string> = [];
+    const restore = log.error;
+    log.error = (message: string) => messages.push(message);
+    try {
+      const { deps, trace, wranglerArgs } = harness();
+      await expect(
+        runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps),
+      ).rejects.toBeInstanceOf(ExitError);
+      expect(trace).toEqual([]);
+      expect(wranglerArgs).toEqual([]);
+    } finally {
+      log.error = restore;
+    }
+    expect(messages.join('\n')).toContain(
+      'deploy: routing.subdomains needs a Void platform with a domain.',
+    );
+    expect(messages.join('\n')).toContain('a proxied DNS record for "*.my-app.example.com"');
+  });
+
   it('deploys a Class-A framework queue through the verified artifact', async () => {
     const root = await makeProject({
       'package.json': JSON.stringify({
@@ -6711,6 +7316,34 @@ describe('runCloudflareDeploy — full Void app queues', () => {
     expect(exitCalls).toEqual([]);
     expect(wranglerArgs).toContainEqual(expect.arrayContaining(['queues', 'info', 'fwapp-jobs']));
     expect(trace).toContain('upload');
+  });
+
+  it('deploys a Solid start-mode app that inference.framework names as a framework', async () => {
+    const root = await makeProject({
+      'package.json': JSON.stringify({
+        name: 'solid-app',
+        devDependencies: { '@solidjs/vite-plugin': '3.0.1' },
+      }),
+      'void.json': JSON.stringify({ inference: { framework: 'solid-start' } }),
+      'queues/jobs.ts': `export default {};`,
+      'wrangler.jsonc': JSON.stringify({ account_id: 'acc123', name: 'solid-app' }, null, 2),
+    });
+    const { deps, trace, exitCalls, wranglerArgs } = harness();
+    await runCloudflareDeploy(
+      root,
+      { platform: 'cloudflare', provision: true },
+      silentCliLog,
+      deps,
+    );
+    expect(exitCalls).toEqual([]);
+    expect(wranglerArgs).toContainEqual(
+      expect.arrayContaining(['queues', 'info', 'solid-app-jobs']),
+    );
+    expect(trace).toContain('upload');
+    expect(await readFile(join(root, 'dist/server/server.js'), 'utf8')).toContain(
+      'queue: handleQueue',
+    );
+    expect(await pathExists(join(root, 'dist/server/__void_handlers.mjs'))).toBe(true);
   });
 
   it('lets a full Void app with a queue proceed (queues wire through the build)', async () => {
@@ -9543,7 +10176,7 @@ describe('runCloudflareDeploy — config laundering by a build-adjacent probe', 
 
   // --- The post-build probe rewrites the pinned worker name ---
 
-  // One required secret absent from the emitted vars, so the real gate reaches the remote list.
+  // One required secret, which preflight confirms before the build.
   function requiredSecretFacts(): EnvSchemaProbeResult {
     return okSchemaFacts({
       hasSchema: true,
@@ -12059,7 +12692,7 @@ describe('runCloudflareDeploy — post-build ground-truth secret gate', () => {
     async ({ value }) => {
       const root = await d1Project(PROVISIONED_D1);
       // The plaintext server-key gate checks presence, so empty and null values fail closed too.
-      const { deps, trace, wranglerArgs, exitCalls } = harness(
+      const { deps, trace, exitCalls } = harness(
         {
           resolveSchemaFacts: () =>
             okSchemaFacts({
@@ -12068,7 +12701,8 @@ describe('runCloudflareDeploy — post-build ground-truth secret gate', () => {
               serverKeys: ['API_TOKEN'],
             }),
         },
-        { emitted: { vars: { API_TOKEN: value } } },
+        // The Worker holds the secret, so preflight passes and the build's vars are checked.
+        { emitted: { vars: { API_TOKEN: value } }, secrets: ['API_TOKEN'] },
       );
 
       await expect(
@@ -12077,7 +12711,8 @@ describe('runCloudflareDeploy — post-build ground-truth secret gate', () => {
       expect(exitCalls).toEqual([1]);
       expect(trace).toContain('build');
       expect(trace).not.toContain('upload');
-      expect(wranglerArgs.some((a) => a[0] === 'secret')).toBe(false);
+      // Only preflight listed the secrets; the plaintext key stopped the deploy before another list.
+      expect(trace.lastIndexOf('wrangler:secret')).toBeLessThan(trace.indexOf('build'));
     },
   );
 

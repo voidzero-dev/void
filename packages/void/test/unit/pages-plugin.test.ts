@@ -92,6 +92,7 @@ describe('shared Pages plugin scan lifecycle', () => {
     const events = new Map<string, (path: string) => Promise<void>>();
     plugin.configureServer({
       watcher: {
+        options: {},
         on(event: string, callback: (path: string) => Promise<void>) {
           return events.set(event, callback);
         },
@@ -132,6 +133,7 @@ describe('shared Pages plugin scan lifecycle', () => {
     const send = vi.fn();
     plugin.configureServer({
       watcher: {
+        options: {},
         on(event: string, callback: (path: string) => Promise<void>) {
           return events.set(event, callback);
         },

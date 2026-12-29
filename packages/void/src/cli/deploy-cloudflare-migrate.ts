@@ -2,6 +2,7 @@ import {
   encodeCloudflareVersionMessage,
   readCloudflareTriggerConfig,
 } from '@void/deploy-cloudflare';
+import { readProjectPaths } from '../project-paths.ts';
 import {
   verifyGeneratedDeployConfig,
   verifyCloudflareDeployArtifact,
@@ -171,6 +172,11 @@ async function migrateCloudflareWorker(input: MigrationInput): Promise<number> {
     runWrangler,
     assertUploaderStillPinned,
     readDeploymentPlatform(root) !== 'cloudflare',
+    {
+      migrations,
+      migrationsDir,
+      directory: readProjectPaths(root).sourceRelative('db/migrations'),
+    },
   );
   if (!d1) {
     return exit(1);

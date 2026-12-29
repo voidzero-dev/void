@@ -10,18 +10,6 @@ import type { DeployManifest } from '../../src/cli/types.ts';
 import { withPlatformDiscovery } from '../helpers/platform-discovery.ts';
 import { isolateVoidHome } from '../helpers/temp-void-home.ts';
 
-// Spy on `readFileSync` to count asset reads. Mocked before any importer of
-// `node:fs` so `package.ts` binds to the spy.
-vi.mock('node:fs', async () => {
-  const actual = await vi.importActual<typeof import('node:fs')>('node:fs');
-  return {
-    ...actual,
-    readFileSync: vi.fn((...args: Parameters<typeof actual.readFileSync>) =>
-      actual.readFileSync(...args),
-    ),
-  };
-});
-
 // `@voidzero-dev/vite-plus-prompts` opens TTY-bound spinners we don't want to render in tests.
 const noopSpinner = {
   start: vi.fn(),
@@ -62,9 +50,6 @@ vi.mock('../../src/cli/output.ts', async () => {
   };
 });
 
-const fsModule = await import('node:fs');
-const readFileSyncMock = fsModule.readFileSync as unknown as ReturnType<typeof vi.fn>;
-
 const { runStaticDeploy } = await import('../../src/cli/deploy-managed-static.ts');
 const { streamDirectR2Deploy } = await import('../../src/cli/deploy-managed-events.ts');
 const { collectAndHashAssets } = await import('../../src/cli/package.ts');
@@ -98,7 +83,6 @@ beforeEach(async () => {
   originalFetch = globalThis.fetch;
   globalThis.fetch = withPlatformDiscovery(fetchMock);
   fetchMock.mockReset();
-  readFileSyncMock.mockClear();
 });
 
 afterEach(async () => {
@@ -355,65 +339,22 @@ describe('direct-to-R2 deploy flow', () => {
     expect(finalizeBody.workerFiles).toBeUndefined();
   });
 
-  it('reads each asset file from disk EXACTLY ONCE end-to-end', async () => {
-    installPlatformMocks();
+  it('uploads only the needed assets, with the bytes on disk', async () => {
+    const state = installPlatformMocks({
+      preflightNeeded: ['/index.html', '/large.bin'],
+      preflightSkipped: 2,
+    });
 
     await deploy();
 
-    // Other files, such as config, are read through the same mock.
-    const reads = readFileSyncMock.mock.calls.filter(([p]: Array<unknown>) => {
-      const path = String(p);
-      return (
-        path.endsWith('index.html') ||
-        path.endsWith('style.css') ||
-        path.endsWith('script.js') ||
-        path.endsWith('large.bin')
-      );
-    });
-
-    expect(reads).toHaveLength(4);
-    const uniquePaths = new Set(reads.map(([p]: Array<unknown>) => String(p)));
-    expect(uniquePaths.size).toBe(4);
-  });
-
-  it('prunes the in-memory assetFiles cache to needed-only after preflight', async () => {
-    installPlatformMocks({
-      preflightNeeded: ['/index.html'],
-      preflightSkipped: 3,
-    });
-    const cliLog = openDeployLog();
-    const logPath = cliLog.path;
-    expect(logPath).toBeTruthy();
-    const client = new PlatformClient('test-token', { apiUrl: 'https://api.test', cliLog });
-
-    await deploy({ client, cliLog });
-
-    await cliLog.close();
-    const lines = (await readFile(logPath as string, 'utf8'))
-      .trim()
-      .split('\n')
-      .map((l) => JSON.parse(l) as { msg: string; before?: number; after?: number });
-    const prune = lines.find((l) => l.msg === 'asset_cache_pruned');
-    expect(prune).toBeDefined();
-    expect(prune?.before).toBe(4);
-    expect(prune?.after).toBe(1);
-  });
-
-  it('does not log asset_cache_pruned when nothing was skipped', async () => {
-    installPlatformMocks();
-    const cliLog = openDeployLog();
-    const logPath = cliLog.path;
-    expect(logPath).toBeTruthy();
-    const client = new PlatformClient('test-token', { apiUrl: 'https://api.test', cliLog });
-
-    await deploy({ client, cliLog });
-
-    await cliLog.close();
-    const lines = (await readFile(logPath as string, 'utf8'))
-      .trim()
-      .split('\n')
-      .map((l) => JSON.parse(l) as { msg: string });
-    expect(lines.find((l) => l.msg === 'asset_cache_pruned')).toBeUndefined();
+    const bodies = state.r2PutCalls.map(({ init }) => Buffer.from(init.body as Uint8Array));
+    expect(bodies).toHaveLength(2);
+    expect(bodies).toEqual(
+      expect.arrayContaining([
+        Buffer.from(fixtureFiles['/index.html']),
+        Buffer.from(fixtureFiles['/large.bin']),
+      ]),
+    );
   });
 
   it('skips upload-urls + R2 PUT phase when no assets are needed', async () => {
@@ -637,13 +578,13 @@ describe('Worker module uploads', () => {
     needed: Array<string> = [],
     manifest: DeployManifest = workerManifest,
   ): Promise<void> {
-    const { assetManifest, assetFiles } = await collectAndHashAssets(assetsDir);
+    const { assetManifest, assetPaths } = await collectAndHashAssets(assetsDir);
     await streamDirectR2Deploy({
       client: new PlatformClient('test-token', { apiUrl: origin }),
       projectId: 'proj_t',
       manifest,
       assetManifest,
-      assetFiles,
+      assetPaths,
       needed,
       preflightUsed: false,
       workerFiles: files,
@@ -743,14 +684,14 @@ describe('Worker module uploads', () => {
     const messages: Array<string> = [];
     const spinner = { ...noopSpinner, message: (msg: string) => messages.push(msg) };
     const progress = new DeployProgress(['upload', 'platform'], []);
-    const { assetManifest, assetFiles } = await collectAndHashAssets(assetsDir);
+    const { assetManifest, assetPaths } = await collectAndHashAssets(assetsDir);
 
     await streamDirectR2Deploy({
       client: new PlatformClient('test-token', { apiUrl: directOrigin }),
       projectId: 'proj_t',
       manifest: workerManifest,
       assetManifest,
-      assetFiles,
+      assetPaths,
       needed: ['/index.html'],
       preflightUsed: false,
       workerFiles: workerFiles(),
@@ -798,13 +739,13 @@ describe('D1 read replication', () => {
   };
 
   async function deployWith(origin: string, deployManifest: DeployManifest): Promise<void> {
-    const { assetManifest, assetFiles } = await collectAndHashAssets(assetsDir);
+    const { assetManifest, assetPaths } = await collectAndHashAssets(assetsDir);
     await streamDirectR2Deploy({
       client: new PlatformClient('test-token', { apiUrl: origin }),
       projectId: 'proj_t',
       manifest: deployManifest,
       assetManifest,
-      assetFiles,
+      assetPaths,
       needed: ['/index.html'],
       preflightUsed: false,
       spinner: noopSpinner as unknown as SpinnerResult,

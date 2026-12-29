@@ -24,12 +24,16 @@ it('starts the dev server without Docker and rejects Sandbox calls with a clear 
 import { getSandbox, SandboxUnavailableError } from 'void/sandbox';
 export const GET = defineHandler(async (c) => {
   try {
-    const sandbox = await getSandbox('default');
+    const instanceType = JSON.parse(c.req.query('size') ?? '"basic"');
+    const sandbox = await getSandbox('default', { instanceType });
     await sandbox.run(['true']);
     return c.text('ran');
   } catch (error) {
     if (error instanceof SandboxUnavailableError) {
       return c.json({ name: error.name, message: error.message }, 503);
+    }
+    if (error instanceof TypeError) {
+      return c.json({ name: error.name, message: error.message }, 400);
     }
     throw error;
   }
@@ -63,6 +67,15 @@ export const GET = defineHandler((c) => c.text('pong'));
     name: 'SandboxUnavailableError',
     message:
       "Docker isn't running, so sandboxes are unavailable in the dev server. Start Docker and restart the dev server.",
+  });
+  // Sizes are checked as they are after a deploy.
+  const undersized = await fetch(
+    `${server.base}/api/sandbox?size=${encodeURIComponent('{"vcpu":1,"memoryMib":255,"diskMb":4000}')}`,
+  );
+  expect(undersized.status, server.output()).toBe(400);
+  expect(await undersized.json()).toMatchObject({
+    name: 'TypeError',
+    message: expect.stringContaining('Sandbox instanceType must be lite, basic'),
   });
   expect(server.output()).toContain(
     "Docker isn't running, so sandboxes are unavailable. Start Docker and restart the dev server to use them.",

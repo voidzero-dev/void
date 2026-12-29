@@ -445,6 +445,46 @@ export default {
     ]);
   }, 60_000);
 
+  it('runs the built Worker with its own compatibility date and flags', async () => {
+    const root = await createTempWorkerDir();
+    const workerDir = join(root, 'dist', 'ssr');
+    await mkdir(workerDir, { recursive: true });
+    // What the app sets isn't what it was built with: the build adds the flags Void needs.
+    await writeFile(
+      join(root, 'void.json'),
+      JSON.stringify({
+        worker: {
+          compatibility_date: '2026-02-12',
+          compatibility_flags: ['global_fetch_strictly_public'],
+        },
+      }),
+    );
+    await writeFile(
+      join(workerDir, 'wrangler.json'),
+      JSON.stringify({
+        main: 'index.js',
+        compatibility_date: '2026-02-12',
+        compatibility_flags: ['global_fetch_strictly_public', 'nodejs_als'],
+      }),
+    );
+    await writeFile(
+      join(workerDir, 'index.js'),
+      `
+import { AsyncLocalStorage } from 'node:async_hooks';
+const paths = new AsyncLocalStorage();
+export default {
+  fetch() {
+    return paths.run(['/from-storage'], () => Response.json({ paths: paths.getStore() }));
+  },
+};
+`,
+    );
+
+    await expect(
+      collectPrerenderPaths({ root, workerDir, persistDir: join(root, '.void') }),
+    ).resolves.toEqual(['/from-storage']);
+  }, 60_000);
+
   // Prerendered pages and images can render through void/image.
   it('provides the Browser Run binding of the built Worker', async () => {
     const root = await createTempWorkerDir();

@@ -1,23 +1,22 @@
 /** @jsxImportSource react */
 
-import { Badge } from '@astryxdesign/core/Badge';
-import { Banner } from '@astryxdesign/core/Banner';
-import { Button } from '@astryxdesign/core/Button';
-import { RadioList, RadioListItem } from '@astryxdesign/core/RadioList';
-import { Table, TableBody, TableCell, TableRow } from '@astryxdesign/core/Table';
-import { Heading } from '@astryxdesign/core/Text';
+import { Button, RadioGroup } from '@nkzw/design';
+import { Link } from '@void/react';
 import { useState } from 'react';
 import { useRequest, useView } from 'react-fate';
 import { SecurityView, securityRequest } from '../../fate/views.ts';
 import type { AdminPageProps } from '../page-utils.ts';
 import { AdminCard } from './AdminCard.tsx';
+import { AdminTable } from './AdminTable.tsx';
 import { formatDateTime } from './format.ts';
 import { FormCheckbox, FormNumberInput, FormSelector } from './FormControls.tsx';
 import { Layout } from './Layout.tsx';
+import { Notice } from './Notice.tsx';
 import { PageStack } from './PageStack.tsx';
 import { Pagination } from './Pagination.tsx';
 import { bypassActor, scanStatusText, TableHead, usd } from './ProjectSecuritySection.tsx';
 import { SectionStack } from './SectionStack.tsx';
+import { StatusBadge } from './StatusBadge.tsx';
 
 const HOME = '/admin/security';
 const UPGRADE = 'void platform upgrade --security-audits';
@@ -60,13 +59,15 @@ function Tabs({
   unseenBypasses: number;
 }) {
   const tab = (id: string, href: string, label: string) => (
-    <Button
+    <Link
       key={id}
       href={href}
-      label={label}
-      size="sm"
-      variant={section === id ? 'primary' : 'secondary'}
-    />
+      className="nkzw-button"
+      data-variant={section === id ? 'primary' : 'quiet'}
+      data-size="small"
+    >
+      {label}
+    </Link>
   );
   return (
     <nav aria-label="Security sections" className="void-admin-security-tabs">
@@ -98,13 +99,15 @@ function FilterLinks({
   return (
     <div className="void-admin-security-tabs">
       {items.map((item) => (
-        <Button
+        <Link
           key={item.label}
           href={withQuery(path, { ...item.changes, page: null })}
-          label={item.label}
-          size="sm"
-          variant={item.on ? 'primary' : 'secondary'}
-        />
+          className="nkzw-button"
+          data-variant={item.on ? 'primary' : 'quiet'}
+          data-size="small"
+        >
+          {item.label}
+        </Link>
       ))}
     </div>
   );
@@ -120,7 +123,7 @@ export function SecurityPage({ path, platformName, username }: AdminPageProps) {
     <Layout platformName={platformName} title="Security" username={username}>
       <PageStack className="void-admin-security">
         <SectionStack as="header" className="void-admin-security-intro">
-          <Heading level={1}>Security</Heading>
+          <h1>Security</h1>
           <p>
             AI security reviews of what projects deploy. Findings never block a deploy. With the
             public gate on, they hold only a change from protected to public.
@@ -132,7 +135,7 @@ export function SecurityPage({ path, platformName, username }: AdminPageProps) {
           unseenBypasses={data.unseenBypasses}
         />
         {!capability && section !== 'settings' && (
-          <Banner
+          <Notice
             status="info"
             title="Security audits are not installed"
             description={`Old findings and records stay listed. Run: ${UPGRADE}`}
@@ -197,21 +200,21 @@ function SettingsSection({
       <AdminCard
         title="Status"
         headerAccessory={
-          <Badge
+          <StatusBadge
             label={capability ? 'On' : 'Not installed'}
             variant={capability ? 'success' : 'neutral'}
           />
         }
       >
         {settings.unreadable && (
-          <Banner
+          <Notice
             status="error"
             title="The saved policy is unreadable"
             description="Scans treat it as off. Saving a policy below replaces it."
           />
         )}
         {capability && settings.lowConfirmation && (
-          <Banner
+          <Notice
             status="warning"
             title="Few findings are confirmed; most results are leads that need a human look."
             description="Scans read the code only. Check each lead before acting on it."
@@ -232,7 +235,9 @@ function SettingsSection({
                   : `failed: ${probe.missing.join(', ')}`}
             </p>
             <form method="post" action={`${HOME}/probe`}>
-              <Button type="submit" label="Check again" variant="secondary" size="sm" />
+              <Button type="submit" variant="quiet" size="small">
+                Check again
+              </Button>
             </form>
           </>
         )}
@@ -245,22 +250,23 @@ function SettingsSection({
         >
           <SectionStack as="form" method="post" action={`${HOME}/policy`}>
             <input type="hidden" name="expectedRevision" value={revision} />
-            <RadioList
+            <RadioGroup
               label="Scan"
-              size="sm"
-              htmlName="mode"
+              name="mode"
               value={mode}
               onChange={(value: string) => setMode(value as typeof mode)}
-            >
-              <RadioListItem value="disabled" label="Off" />
-              <RadioListItem value="public" label="Public projects only" />
-              <RadioListItem value="all" label="All projects" />
-              <RadioListItem
-                value="selected"
-                label="Selected projects only"
-                description="Only projects whose rule is Always scan. New projects start as Follow, so they are not scanned."
-              />
-            </RadioList>
+              options={[
+                { value: 'disabled', label: 'Off' },
+                { value: 'public', label: 'Public projects only' },
+                { value: 'all', label: 'All projects' },
+                {
+                  value: 'selected',
+                  label: 'Selected projects only',
+                  description:
+                    'Only projects whose rule is Always scan. New projects start as Follow, so they are not scanned.',
+                },
+              ]}
+            />
             {gateNeedsZeroTrust ? (
               <p>
                 Public gate: turn on platform Zero Trust first (Zero Trust, then Configure). The
@@ -281,7 +287,7 @@ function SettingsSection({
               </>
             )}
             {settings.publicGate && settings.newProjectsStartPublic && (
-              <Banner
+              <Notice
                 status="warning"
                 title="New projects start public"
                 description="Protect new projects by default is off in Zero Trust, so new projects are not covered by the gate."
@@ -334,7 +340,9 @@ function SettingsSection({
               />
             </div>
             <input type="hidden" name="step" value="preview" />
-            <Button type="submit" label="Preview change" />
+            <Button type="submit" variant="primary">
+              Preview change
+            </Button>
           </SectionStack>
         </AdminCard>
       )}
@@ -373,7 +381,9 @@ function SettingsSection({
               width={220}
             />
             <input type="hidden" name="step" value="preview" />
-            <Button type="submit" label="Preview change" />
+            <Button type="submit" variant="primary">
+              Preview change
+            </Button>
           </SectionStack>
         </AdminCard>
       )}
@@ -422,48 +432,46 @@ function FindingsSection({
       {findings.findings.length === 0 ? (
         <p>No findings match.</p>
       ) : (
-        <Table>
+        <AdminTable>
           <TableHead
             labels={['ID', 'Project', 'Severity', 'Title', 'File', 'First seen', 'State']}
           />
-          <TableBody>
+          <tbody>
             {findings.findings.map((finding) => (
-              <TableRow key={`${finding.projectId}:${finding.id}`}>
-                <TableCell>
+              <tr key={`${finding.projectId}:${finding.id}`}>
+                <td>
                   <span className="void-admin-nowrap">{finding.id}</span>
-                </TableCell>
-                <TableCell>
+                </td>
+                <td>
                   <a
                     className="void-admin-resource-link void-admin-nowrap"
                     href={`/admin/projects/${finding.projectId}#security`}
                   >
                     {finding.project}
                   </a>
-                </TableCell>
-                <TableCell>
-                  <Badge
+                </td>
+                <td>
+                  <StatusBadge
                     label={finding.severity ?? 'lead'}
                     variant={SEVERITY_VARIANT[finding.severity ?? ''] ?? 'neutral'}
                   />
-                </TableCell>
-                <TableCell>
+                </td>
+                <td>
                   {finding.title}
                   {finding.verdict === 'needs_validation' ? ' (lead)' : ''}
-                </TableCell>
-                <TableCell>
+                </td>
+                <td>
                   {finding.file ? `${finding.file}${finding.line ? `:${finding.line}` : ''}` : '-'}
-                </TableCell>
-                <TableCell>
-                  {finding.firstSeenAt ? formatDateTime(finding.firstSeenAt, tz) : '-'}
-                </TableCell>
-                <TableCell>
+                </td>
+                <td>{finding.firstSeenAt ? formatDateTime(finding.firstSeenAt, tz) : '-'}</td>
+                <td>
                   {finding.state}
                   {finding.resolution ? ` (${finding.resolution.split('_').join(' ')})` : ''}
-                </TableCell>
-              </TableRow>
+                </td>
+              </tr>
             ))}
-          </TableBody>
-        </Table>
+          </tbody>
+        </AdminTable>
       )}
     </AdminCard>
   );
@@ -486,21 +494,21 @@ function ScansSection({
   return (
     <>
       {scans.installationFailureAlert && (
-        <Banner
+        <Notice
           status="warning"
           title="Scans are failing across the platform"
           description={`${Math.round(scans.installationFailureAlert.rate * 100)}% of the ${scans.installationFailureAlert.finished} scans that finished in the last 24 hours did not succeed.`}
         />
       )}
       {scans.silentGaps.length > 0 && (
-        <Banner
+        <Notice
           status="warning"
           title="Projects with a scan gap"
           description={`Three scans in a row did not succeed: ${scans.silentGaps.map((gap) => gap.slug).join(', ')}.`}
         />
       )}
       {scans.protectionChurn.length > 0 && (
-        <Banner
+        <Notice
           status="warning"
           title="Projects switching Zero Trust protection"
           description={`Protection changed 2 or more times in 7 days while urgent findings are open, so some deploys may not have been scanned: ${scans.protectionChurn.map((project) => `${project.slug} (${project.changes} changes)`).join(', ')}.`}
@@ -555,7 +563,7 @@ function ScansSection({
         {scans.scans.length === 0 ? (
           <p>No scans match.</p>
         ) : (
-          <Table>
+          <AdminTable>
             <TableHead
               labels={[
                 'Status',
@@ -568,42 +576,47 @@ function ScansSection({
                 'Actions',
               ]}
             />
-            <TableBody>
+            <tbody>
               {scans.scans.map((scan) => (
-                <TableRow key={scan.id}>
-                  <TableCell>
-                    <Badge label={scan.status} variant={SCAN_VARIANT[scan.status] ?? 'neutral'} />
+                <tr key={scan.id}>
+                  <td>
+                    <StatusBadge
+                      label={scan.status}
+                      variant={SCAN_VARIANT[scan.status] ?? 'neutral'}
+                    />
                     {scanStatusText(scan)}
                     {scan.trigger === 'gate' ? ' gate' : ''}
-                  </TableCell>
-                  <TableCell>
+                  </td>
+                  <td>
                     <a
                       className="void-admin-resource-link void-admin-nowrap"
                       href={`/admin/projects/${scan.projectId}#security`}
                     >
                       {scan.project}
                     </a>
-                  </TableCell>
-                  <TableCell>{scan.coverageLabel ?? scan.tier ?? '-'}</TableCell>
-                  <TableCell>{scan.model ?? '-'}</TableCell>
-                  <TableCell>{usd(scan.meteredUsd)}</TableCell>
-                  <TableCell>{usd(scan.gatewayUsd)}</TableCell>
-                  <TableCell>{formatDateTime(scan.startedAt ?? scan.createdAt, tz)}</TableCell>
-                  <TableCell>
+                  </td>
+                  <td>{scan.coverageLabel ?? scan.tier ?? '-'}</td>
+                  <td>{scan.model ?? '-'}</td>
+                  <td>{usd(scan.meteredUsd)}</td>
+                  <td>{usd(scan.gatewayUsd)}</td>
+                  <td>{formatDateTime(scan.startedAt ?? scan.createdAt, tz)}</td>
+                  <td>
                     {capability && CANCELABLE.has(scan.status) && (
                       <form
                         method="post"
                         action={`${HOME}/scans/${scan.id}/cancel`}
                         data-confirm="Cancel this scan?"
                       >
-                        <Button type="submit" label="Cancel" variant="secondary" size="sm" />
+                        <Button type="submit" variant="quiet" size="small">
+                          Cancel
+                        </Button>
                       </form>
                     )}
-                  </TableCell>
-                </TableRow>
+                  </td>
+                </tr>
               ))}
-            </TableBody>
-          </Table>
+            </tbody>
+          </AdminTable>
         )}
       </AdminCard>
     </>
@@ -626,7 +639,7 @@ function RequestsSection({
   return (
     <>
       {!emailEnabled && (
-        <Banner
+        <Notice
           status="info"
           title="Email is off"
           description="Installation admins see bypasses only here."
@@ -649,7 +662,7 @@ function RequestsSection({
         {requests.requests.length === 0 ? (
           <p>No requests match.</p>
         ) : (
-          <Table>
+          <AdminTable>
             <TableHead
               labels={[
                 'Project',
@@ -661,62 +674,62 @@ function RequestsSection({
                 'Blockers',
               ]}
             />
-            <TableBody>
+            <tbody>
               {requests.requests.map((request) => (
-                <TableRow key={request.id}>
-                  <TableCell>
+                <tr key={request.id}>
+                  <td>
                     <a
                       className="void-admin-resource-link void-admin-nowrap"
                       href={`/admin/projects/${request.projectId}#zero-trust`}
                     >
                       {request.project}
                     </a>
-                  </TableCell>
-                  <TableCell>
+                  </td>
+                  <td>
                     {request.state}
                     {requests.staleIds.includes(request.id) ? ' (held over 7 days)' : ''}
-                  </TableCell>
-                  <TableCell>{request.heldReason?.split('_').join(' ') ?? '-'}</TableCell>
-                  <TableCell>{request.requestedVia}</TableCell>
-                  <TableCell>
-                    {request.requestedAt ? formatDateTime(request.requestedAt, tz) : '-'}
-                  </TableCell>
-                  <TableCell>{request.gateScanId ?? '-'}</TableCell>
-                  <TableCell>
+                  </td>
+                  <td>{request.heldReason?.split('_').join(' ') ?? '-'}</td>
+                  <td>{request.requestedVia}</td>
+                  <td>{request.requestedAt ? formatDateTime(request.requestedAt, tz) : '-'}</td>
+                  <td>{request.gateScanId ?? '-'}</td>
+                  <td>
                     {request.blockers.count > 0
                       ? `${request.blockers.count} (${request.blockers.ids.join(', ')})`
                       : '0'}
-                  </TableCell>
-                </TableRow>
+                  </td>
+                </tr>
               ))}
-            </TableBody>
-          </Table>
+            </tbody>
+          </AdminTable>
         )}
       </AdminCard>
       <AdminCard
         title="Bypasses"
         description="Every bypass of the public gate scan, newest first."
         headerAccessory={
-          unseen > 0 ? <Badge label={`${unseen} new`} variant="warning" /> : undefined
+          unseen > 0 ? <StatusBadge label={`${unseen} new`} variant="warning" /> : undefined
         }
       >
         {unseen > 0 && (
           <form method="post" action={`${HOME}/bypasses/seen`}>
             <input type="hidden" name="through" value={requests.bypasses[0]?.createdAt ?? ''} />
-            <Button type="submit" label="Mark all as seen" variant="secondary" size="sm" />
+            <Button type="submit" variant="quiet" size="small">
+              Mark all as seen
+            </Button>
           </form>
         )}
         {requests.bypasses.length === 0 ? (
           <p>No bypasses.</p>
         ) : (
-          <Table>
+          <AdminTable>
             <TableHead
               labels={['Project', 'Who', 'When', 'Reason', 'Request then', 'Deployment']}
             />
-            <TableBody>
+            <tbody>
               {requests.bypasses.map((bypass) => (
-                <TableRow key={bypass.id}>
-                  <TableCell>
+                <tr key={bypass.id}>
+                  <td>
                     <a
                       className="void-admin-resource-link void-admin-nowrap"
                       href={`/admin/projects/${bypass.projectId}#zero-trust`}
@@ -724,24 +737,22 @@ function RequestsSection({
                       {bypass.project}
                     </a>
                     {bypass.unseen ? ' ' : ''}
-                    {bypass.unseen && <Badge label="new" variant="warning" />}
-                  </TableCell>
-                  <TableCell>
+                    {bypass.unseen && <StatusBadge label="new" variant="warning" />}
+                  </td>
+                  <td>
                     {bypassActor(bypass)} ({bypass.actorUserId})
-                  </TableCell>
-                  <TableCell>
-                    {bypass.createdAt ? formatDateTime(bypass.createdAt, tz) : '-'}
-                  </TableCell>
-                  <TableCell>{bypass.reason}</TableCell>
-                  <TableCell>
+                  </td>
+                  <td>{bypass.createdAt ? formatDateTime(bypass.createdAt, tz) : '-'}</td>
+                  <td>{bypass.reason}</td>
+                  <td>
                     {bypass.requestState}
                     {bypass.blockers.count > 0 ? `, ${bypass.blockers.count} blockers` : ''}
-                  </TableCell>
-                  <TableCell>{bypass.deploymentId}</TableCell>
-                </TableRow>
+                  </td>
+                  <td>{bypass.deploymentId}</td>
+                </tr>
               ))}
-            </TableBody>
-          </Table>
+            </tbody>
+          </AdminTable>
         )}
       </AdminCard>
     </>
@@ -784,8 +795,12 @@ export function SecurityPreviewPage({
             ))}
             <input type="hidden" name="step" value="apply" />
             <div className="void-admin-zero-trust-actions">
-              <Button type="submit" label="Apply change" />
-              <Button href={back} label="Back" variant="secondary" />
+              <Button type="submit" variant="primary">
+                Apply change
+              </Button>
+              <Link href={back} className="nkzw-button" data-variant="quiet">
+                Back
+              </Link>
             </div>
           </SectionStack>
         </AdminCard>

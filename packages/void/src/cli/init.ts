@@ -7,6 +7,7 @@ import type { PlatformDiscoveryDocument } from '@void/platform';
 import { parse } from 'jsonc-parser';
 import type { ParseError } from 'jsonc-parser';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'pathslash';
+import wrangler from 'wrangler/package.json' with { type: 'json' };
 import {
   MATERIALIZED_CLOUDFLARE_FILE,
   materializeCloudflareConfig,
@@ -50,13 +51,14 @@ import {
   workspaceFilePackageManager,
 } from '../shared/package-managers.ts';
 import type { PackageManager } from '../shared/package-managers.ts';
-import { findViteConfig } from '../shared/vite-config.ts';
+import { findViteConfig, VITE_CONFIG_FILES } from '../shared/vite-config.ts';
 import {
   detectAgents,
   getOwnVersion,
   getPackageDir,
   getVoidPeerDependencyRange,
 } from './agents.ts';
+import { ANALOG_CONFIG, patchAnalogConfig } from './analog-config-patch.ts';
 import { ASTRO_CONFIG, patchAstroConfig } from './astro-config-patch.ts';
 import type { CliInput } from './cli-command.ts';
 import { connectCloudflare } from './cloudflare-connect.ts';
@@ -73,12 +75,14 @@ import {
 } from './init-vite-plus.ts';
 import { log, confirm, isCancel, cancel, select, text } from './interactive-prompts.ts';
 import { migrateLegacyVoidConfig } from './migrate.ts';
+import { NUXT_BINDINGS_DATE, nuxtConfig, patchNuxtConfig } from './nuxt-config-patch.ts';
+import { runsOnRootNuxtConfig } from './nuxt-setup.ts';
 import { formatDuration, formatUrl, note, printSuccess } from './output.ts';
 import { discoverPlatform, saveDiscoveredPlatform } from './platform-cmd.ts';
-import { formatProjectCommand } from './preset.ts';
+import { formatProjectCommand, FRAMEWORK_PRESETS } from './preset.ts';
 import { readDeploymentPlatform, readProjectConfig, writeDeploymentPlatform } from './project.ts';
 import type { DeploymentPlatform } from './project.ts';
-import { parseVersion, satisfiesRange } from './runtime-support.ts';
+import { NODE_ENGINES, parseVersion, satisfiesRange } from './runtime-support.ts';
 import { runBehindSpinner } from './subprocess.ts';
 import {
   createPagesStarterTemplate,
@@ -2094,13 +2098,36 @@ export async function generateStarterMigration(
   }
 }
 
+/**
+ * Whether the app or a folder above it selects a Node.js version. Vite+ uses the nearest folder
+ * that does, so a range in the app would replace the version of the repository around it.
+ */
+function selectsNodeVersion(root: string): boolean {
+  for (let dir = root; ; dir = dirname(dir)) {
+    const pkg = readPackageJson(dir);
+    // The field also declares Bun or Deno, as one runtime or as a list.
+    const runtimes = [asRecord(pkg?.devEngines)?.runtime].flat().map(asRecord);
+    if (
+      existsSync(join(dir, '.node-version')) ||
+      existsSync(join(dir, '.nvmrc')) ||
+      runtimes.some((runtime) => runtime?.name === 'node' && runtime.version) ||
+      asRecord(pkg?.engines)?.node
+    ) {
+      return true;
+    }
+    if (dirname(dir) === dir) {
+      return false;
+    }
+  }
+}
+
 function scaffoldPagesApp(
   root: string,
   packageManager: PackageManager,
   framework: ScaffoldFramework,
   starterMode: ScaffoldStarterMode,
   report: InitReport,
-  writeDevEnginesPackageManager: boolean,
+  writeEngines: boolean,
 ): boolean {
   const packageJsonPath = join(root, 'package.json');
   const packageJsonExisted = existsSync(packageJsonPath);
@@ -2207,7 +2234,13 @@ function scaffoldPagesApp(
     configureVitePlusToolchain(root, pkg, packageManager, report);
   }
 
-  if (writeDevEnginesPackageManager) {
+  // A workspace member uses the versions of its workspace.
+  if (writeEngines) {
+    // With this range, Vite+ does not run the app on a global default that Void rejects.
+    if (!selectsNodeVersion(root)) {
+      pkg.engines = { ...asRecord(pkg.engines), node: NODE_ENGINES };
+    }
+
     const devEngines = asRecord(pkg.devEngines) ?? {};
     devEngines.packageManager ??= { name: packageManager, onFail: 'download' };
     pkg.devEngines = devEngines;
@@ -2411,10 +2444,9 @@ export default defineConfig({
 `;
 }
 
-function noteManualViteConfigSetup(configPath?: string): void {
-  const target = configPath ?? 'your framework Vite config';
+function noteManualViteConfigSetup(configPath: string): void {
   note(
-    `Could not safely update ${target} automatically.\n\n` +
+    `Could not safely update ${configPath} automatically.\n\n` +
       `Add \`voidPlugin()\` to the top-level Vite plugins array:\n\n` +
       `import { voidPlugin } from "void";\n\n` +
       `export default defineConfig({\n` +
@@ -2424,14 +2456,32 @@ function noteManualViteConfigSetup(configPath?: string): void {
   );
 }
 
-function noteManualFrameworkConfigSetup(framework: DetectedFramework): void {
+/**
+ * The end of a manual step. The setup alone does not let Void deploy an app whose own options decide
+ * where the build output goes, what the server is built from or what is left out. The build may
+ * succeed all the same.
+ */
+function keepDeployedOutput(name: 'astro' | 'nuxt' | 'analog'): string {
+  const { workerDir, workerMain, assetsDir } = FRAMEWORK_PRESETS[name];
+  const options =
+    name === 'astro'
+      ? 'move or rename them, such as `outDir` or\n`build.serverEntry`, from the config and scripts'
+      : 'make Nitro build them elsewhere, from another entry\nor not at all, such as `output`, `entry`, `rollupConfig.input` or\n`static`, from the config, `nitro.config.*` and `.nitrorc`';
+  return (
+    `\n\nVoid deploys \`${workerDir}/${workerMain}\` and \`${assetsDir}\`.\n` +
+    `Remove options that ${options}.`
+  );
+}
+
+function noteManualFrameworkConfigSetup(framework: DetectedFramework, root: string): void {
   if (framework.name === 'astro') {
     note(
       `Void init could not finish the Astro setup, so complete it by hand.\n\n` +
         `Void works with \`${astroCloudflare.name}@${ASTRO_ADAPTER_MAJOR}\`, which needs Astro ${astroCloudflare.peerDependencies.astro}.\n` +
         `Install it as a dev dependency, then add the adapter and \`voidPlugin()\`\n` +
         `to the config that your app loads:\n\n` +
-        ASTRO_CONFIG.trimEnd(),
+        ASTRO_CONFIG.trimEnd() +
+        keepDeployedOutput('astro'),
       'Manual Astro config step',
     );
     return;
@@ -2439,21 +2489,14 @@ function noteManualFrameworkConfigSetup(framework: DetectedFramework): void {
 
   if (framework.name === 'nuxt') {
     note(
-      `Detected Nuxt. Void init does not patch nuxt.config.* automatically.\n\n` +
-        `Add \`voidPlugin()\` to the Nuxt Vite plugins option, the \`@schema\` alias that \`nuxi typecheck\` reads, and the Cloudflare preset, \`void/nitro\` and the generated Cloudflare config to the Nitro options:\n\n` +
-        `import { resolve } from "node:path";\n` +
-        `import { voidPlugin } from "void";\n\n` +
-        `export default defineNuxtConfig({\n` +
-        `  alias: {\n` +
-        `    "@schema": resolve(import.meta.dirname, "db/schema.ts"),\n` +
-        `  },\n` +
-        `  nitro: {\n` +
-        `    preset: "cloudflare-module",\n` +
-        `    modules: ["void/nitro"],\n` +
-        `    cloudflare: { dev: { configPath: "./.void-wrangler.jsonc" } },\n` +
-        `  },\n` +
-        `  vite: { plugins: [voidPlugin()] },\n` +
-        `});`,
+      `Void init could not finish the Nuxt setup, so complete it by hand.\n\n` +
+        `Void works with Nuxt ${NUXT_RANGE}. For the Cloudflare bindings of \`nuxt dev\`,\n` +
+        `install \`wrangler@${WRANGLER_MAJOR}\` as a dev dependency, and keep \`compatibilityDate\`\n` +
+        `unset or at ${NUXT_BINDINGS_DATE} or later. Then add the Nitro options and\n` +
+        `\`voidPlugin()\` to the config that your app loads, and the \`@schema\` alias\n` +
+        `for \`nuxi typecheck\`:\n\n` +
+        nuxtConfig(readProjectPaths(root).sourceRelative('db/schema')).trimEnd() +
+        keepDeployedOutput('nuxt'),
       'Manual Nuxt config step',
     );
     return;
@@ -2461,41 +2504,20 @@ function noteManualFrameworkConfigSetup(framework: DetectedFramework): void {
 
   if (framework.name === 'analog') {
     note(
-      `Detected Analog. Void init does not patch vite.config.* automatically.\n\n` +
-        `Install \`nitro-cloudflare-dev\` as a dev dependency. Add \`voidPlugin()\` to the Vite plugins, and the Cloudflare preset, \`void/nitro\` and the generated Cloudflare config to Analog's Nitro options:\n\n` +
-        `import analog from "@analogjs/platform";\n` +
-        `import { voidPlugin } from "void";\n\n` +
-        `export default defineConfig({\n` +
-        `  plugins: [\n` +
-        `    analog({\n` +
-        `      ssr: true,\n` +
-        `      nitro: {\n` +
-        `        preset: "cloudflare-module",\n` +
-        `        modules: ["nitro-cloudflare-dev", "void/nitro"],\n` +
-        `        cloudflareDev: { configPath: "./.void-wrangler.jsonc" },\n` +
-        `      },\n` +
-        `    }),\n` +
-        `    voidPlugin(),\n` +
-        `  ],\n` +
-        `});`,
+      `Void init could not finish the Analog setup, so complete it by hand.\n\n` +
+        `Void works with Analog ${ANALOG_RANGE} and Vite ${getVoidPeerDependencyRange('vite')}. For the Cloudflare\n` +
+        `bindings of the dev server, install \`nitro-cloudflare-dev@${CLOUDFLARE_DEV_LINE}\` and\n` +
+        `\`wrangler@${WRANGLER_MAJOR}\` as dev dependencies. Then add \`voidPlugin()\` and the\n` +
+        `Nitro options to the config that your app loads. The \`import type\`\n` +
+        `line is for a TypeScript config, where it types \`cloudflareDev\`:\n\n` +
+        ANALOG_CONFIG.trimEnd() +
+        keepDeployedOutput('analog'),
       'Manual Analog config step',
     );
-    return;
   }
-
-  noteManualViteConfigSetup();
 }
 
-function ensureExistingProjectViteConfig(
-  root: string,
-  report: InitReport,
-  framework?: DetectedFramework,
-): void {
-  if (framework?.class === 'c') {
-    noteManualFrameworkConfigSetup(framework);
-    return;
-  }
-
+function ensureExistingProjectViteConfig(root: string, report: InitReport): void {
   const fullPath = findViteConfig(root);
   if (!fullPath) {
     const pkg = readPackageJson(root);
@@ -2544,26 +2566,31 @@ function releaseFits(root: string, name: string, range: string, spec = ''): bool
   const [, caret, wanted = ''] = /^(\^?)(\d+\.\d+\.\d+)$/.exec(spec) ?? [];
   const release = directory ? String(readPackageJson(directory)?.version) : wanted;
   const version = release.includes('-') ? null : parseVersion(release);
-  if (version === null || !satisfiesRange(version, range)) {
-    return false;
-  }
-  return release === wanted || (caret === '^' && satisfiesRange(version, spec));
+  // A caret range below 1.0.0 also keeps the minor, which `satisfiesRange` does not compare.
+  const isIn = (releases: string) =>
+    version !== null &&
+    satisfiesRange(version, releases) &&
+    (version[0] > 0 || releases.startsWith(`^0.${version[1]}.`));
+  return isIn(range) && (release === wanted || (caret === '^' && isIn(spec)));
 }
 
 /**
  * Whether init can tell that the app loads the Astro config in its root, on packages that the
- * adapter runs on. A script can pass another config or root to Astro.
+ * adapter runs on. A script can pass another config, root or output folder to Astro. Any `--outDir`
+ * counts, even for another tool: a script can pass it on to the one that runs Astro.
  */
 function canSetUpAstroAdapter(root: string): boolean {
   const pkg = readPackageJson(root) ?? {};
   const peers = astroCloudflare.peerDependencies;
   const declared = getPackageDependencies(pkg, DEPENDENCY_FIELDS);
   const fits = (name: string, range: string) => releaseFits(root, name, range, declared[name]);
-  const otherConfig = Object.values(asRecord(pkg.scripts) ?? {}).some(
-    (script) => typeof script === 'string' && /\bastro\b.*--(config|root)\b/.test(script),
+  const otherSetup = Object.values(asRecord(pkg.scripts) ?? {}).some(
+    (script) =>
+      typeof script === 'string' &&
+      /\bastro\b.*--(config|root)\b|--(outDir|out-dir)\b/s.test(script),
   );
   return (
-    !otherConfig &&
+    !otherSetup &&
     fits('astro', peers.astro) &&
     (!(astroCloudflare.name in declared) ||
       fits(astroCloudflare.name, `^${ASTRO_ADAPTER_MAJOR}.0.0`)) &&
@@ -2571,34 +2598,139 @@ function canSetUpAstroAdapter(root: string): boolean {
   );
 }
 
+/** The names that Nitro loads options from. `nitro.config` is a folder with an index file. */
+const NITRO_CONFIG = /^(nitro\.config(\.([cm]?[jt]s|json[c5]?|ya?ml|toml))?|\.nitrorc)$/i;
+
+/** Whether Nitro has options in a file of its own, which it merges into the ones of the app's config. */
+function hasNitroConfig(root: string): boolean {
+  return readdirSync(root).some((name) => NITRO_CONFIG.test(name));
+}
+
+/** Nuxt loads the first of these that the project root holds. */
+const NUXT_CONFIG_FILES = ['js', 'ts', 'mjs', 'cjs', 'mts', 'cts'].map(
+  (ext) => `nuxt.config.${ext}`,
+);
 /**
- * Add the Cloudflare adapter and `voidPlugin()` to an Astro app. The plugin fails every request
- * without the adapter, so init writes the whole setup or prints the manual step.
- * Returns whether the project needs an install: for an added dependency, or for the adapter of
- * the setup when an earlier run left it out.
+ * Nuxt 4 has the Nitro that gives `nuxt dev` the Cloudflare bindings, and its default
+ * compatibility date turns them on.
  */
-function setupExistingAstroProject(
+const NUXT_RANGE = '^4.0.0';
+/** Nitro loads Wrangler for those bindings, and no package of a Nuxt app brings it. */
+const NUXT_DEPENDENCIES = { wrangler: `^${wrangler.version}` };
+/** Init sets up an app that has Wrangler in the major that the setup is tested with: Nitro loads an API that old releases lack. */
+const WRANGLER_MAJOR = wrangler.version.split('.')[0];
+/**
+ * Whether init can tell that the app runs on the Nuxt config in its root, on the Nuxt and Wrangler
+ * that the setup works with.
+ */
+function canSetUpNuxt(root: string): boolean {
+  const declared = getPackageDependencies(readPackageJson(root) ?? {}, DEPENDENCY_FIELDS);
+  const fits = (name: string, range: string) => releaseFits(root, name, range, declared[name]);
+  return (
+    runsOnRootNuxtConfig(root) &&
+    !hasNitroConfig(root) &&
+    fits('nuxt', NUXT_RANGE) &&
+    (!('wrangler' in declared) || fits('wrangler', `^${WRANGLER_MAJOR}.0.0`))
+  );
+}
+
+/**
+ * Analog 2 passes the Nitro options of `analog()` on to Nitro, from the release that runs on the
+ * Vite that Void needs. Analog 3 takes them in a plugin of its own.
+ */
+const ANALOG_RANGE = '^2.4.0';
+/** The Nitro module that gives the dev server the Cloudflare bindings, and the Wrangler that it loads. */
+const ANALOG_DEPENDENCIES = {
+  'nitro-cloudflare-dev': '^0.2.2',
+  wrangler: `^${wrangler.version}`,
+};
+/**
+ * Init sets up an app that has the module in this release line, which the setup is tested with.
+ * Before 0.1.2 the module reads no `cloudflareDev.configPath`, and looks for a `wrangler.toml`.
+ */
+const CLOUDFLARE_DEV_LINE = '0.2';
+/**
+ * A script that runs Vite on another config, itself or through Vite+, or builds the app for another
+ * platform: through a preset for Analog or Nitro, or through the variable of a host, which Analog
+ * follows before any preset.
+ */
+const OTHER_ANALOG_SETUP =
+  /\b(vite|vp (dev|build|preview))\b[^&|;]*\s(--config|-c)\b|\b((BUILD|NITRO|SERVER)_PRESET|VERCEL|NETLIFY|CF_PAGES|NG_BUILD_LOGS_JSON)=/;
+
+/**
+ * Whether init can tell that the app runs on the Vite config in its root, on the Analog, Vite,
+ * Wrangler and Nitro module that the setup works with. Init goes by the versions in package.json
+ * and the installed ones, as for Astro and Nuxt. It reads neither overrides nor a directory that
+ * a script passes to Vite.
+ */
+function canSetUpAnalog(root: string): boolean {
+  const pkg = readPackageJson(root) ?? {};
+  const declared = getPackageDependencies(pkg, DEPENDENCY_FIELDS);
+  const fits = (name: string, range: string, spec = declared[name]) =>
+    releaseFits(root, name, range, spec);
+  const voidVite = getVoidPeerDependencyRange('vite');
+  const { vite = voidVite } = declared;
+  const otherSetup = Object.values(asRecord(pkg.scripts) ?? {}).some(
+    (script) => typeof script === 'string' && OTHER_ANALOG_SETUP.test(script),
+  );
+  return (
+    !otherSetup &&
+    !hasNitroConfig(root) &&
+    fits('@analogjs/platform', ANALOG_RANGE) &&
+    // Void loads the Vite of the app, and Analog 2 also runs on older ones. An install updates the
+    // Vite of a caret range for Void, and npm refuses to install Void next to an older exact one.
+    fits('vite', vite.startsWith('^') ? `^${majorVersion(voidVite)}.0.0` : voidVite, vite) &&
+    (!('wrangler' in declared) || fits('wrangler', `^${WRANGLER_MAJOR}.0.0`)) &&
+    (!('nitro-cloudflare-dev' in declared) ||
+      fits('nitro-cloudflare-dev', `^${CLOUDFLARE_DEV_LINE}.0`))
+  );
+}
+
+/** What init needs to set up a framework that keeps its Cloudflare integration in its own config. */
+type FrameworkConfigSetup = {
+  /** The framework loads the first of these that the project root holds. */
+  files: Array<string>;
+  /** Returns the config with the setup, or `undefined` for a form that init does not edit. */
+  patch: (file: string, code: string) => string | undefined;
+  /** Whether init can tell that the app loads that config, on releases that the setup works with. */
+  supported: boolean;
+  /** The packages that the setup loads, which init adds and installs with `void`. */
+  devDependencies: Record<string, string>;
+  /** What the summary says about a config that init edits. */
+  summary: string;
+};
+
+/**
+ * Add the Cloudflare integration and `voidPlugin()` to an Astro, Nuxt or Analog app. A part of
+ * the setup fails the app's requests, so init writes the whole setup or prints the manual step.
+ * Returns whether the project needs an install: for an added dependency, or for a package of the
+ * setup when an earlier run left it out.
+ */
+function setupExistingFrameworkConfig(
   root: string,
   report: InitReport,
   packageManager: PackageManager,
   framework: DetectedFramework,
+  setup: FrameworkConfigSetup,
 ): boolean {
-  const file = ASTRO_CONFIG_FILES.find((candidate) => existsSync(join(root, candidate)));
+  const file = setup.files.find((candidate) => existsSync(join(root, candidate)));
   const original = file ? readFileSync(join(root, file), 'utf8') : '';
-  const patched = file ? patchAstroConfig(file, original) : undefined;
-  const updated = canSetUpAstroAdapter(root) ? patched : undefined;
+  const patched = file ? setup.patch(file, original) : undefined;
+  const updated = setup.supported ? patched : undefined;
   const dependencyAdded = ensureExistingProjectPackage(root, report, packageManager, {
     viteSetup: false,
-    devDependencies: updated === undefined ? {} : ASTRO_ADAPTER_DEPENDENCIES,
+    devDependencies: updated === undefined ? {} : setup.devDependencies,
   });
   if (!file || updated === undefined) {
-    noteManualFrameworkConfigSetup(framework);
+    noteManualFrameworkConfigSetup(framework, root);
   } else if (updated !== original) {
     writeFileSync(join(root, file), updated);
-    report.updated(file, 'set up the Cloudflare adapter and voidPlugin()');
+    report.updated(file, setup.summary);
   }
-  const adapterMissing = updated !== undefined && !findInstalledPackage(astroCloudflare.name, root);
-  return dependencyAdded || adapterMissing;
+  const packageMissing =
+    updated !== undefined &&
+    Object.keys(setup.devDependencies).some((name) => !findInstalledPackage(name, root));
+  return dependencyAdded || packageMissing;
 }
 
 /** Returns whether a dependency was added. */
@@ -2609,12 +2741,49 @@ function setupExistingProject(
   framework?: DetectedFramework,
 ): boolean {
   if (framework?.name === 'astro') {
-    return setupExistingAstroProject(root, report, packageManager, framework);
+    return setupExistingFrameworkConfig(root, report, packageManager, framework, {
+      files: ASTRO_CONFIG_FILES,
+      patch: patchAstroConfig,
+      supported: canSetUpAstroAdapter(root),
+      devDependencies: ASTRO_ADAPTER_DEPENDENCIES,
+      summary: 'set up the Cloudflare adapter and voidPlugin()',
+    });
   }
-  const dependencyAdded = ensureExistingProjectPackage(root, report, packageManager, {
-    viteSetup: framework?.class !== 'c',
-  });
-  ensureExistingProjectViteConfig(root, report, framework);
+  if (framework?.name === 'nuxt') {
+    const supported = canSetUpNuxt(root);
+    // Only type-checking reads the `@schema` alias, so init leaves it to an app with a schema,
+    // and names it for the config that it has set up.
+    let withoutAlias: string | undefined;
+    const needsInstall = setupExistingFrameworkConfig(root, report, packageManager, framework, {
+      files: NUXT_CONFIG_FILES,
+      patch(file, code) {
+        const patched = patchNuxtConfig(file, code);
+        withoutAlias = supported && patched?.schemaAlias === false ? file : undefined;
+        return patched?.code;
+      },
+      supported,
+      devDependencies: NUXT_DEPENDENCIES,
+      summary: 'set up the Cloudflare preset, void/nitro and voidPlugin()',
+    });
+    if (withoutAlias && hasDrizzleSchema(root)) {
+      const schema = readProjectPaths(root).sourceRelative('db/schema');
+      report.next(
+        `Add the \`@schema\` alias for ${schema} to ${withoutAlias} for \`nuxi typecheck\`, as the Nuxt guide shows`,
+      );
+    }
+    return needsInstall;
+  }
+  if (framework?.name === 'analog') {
+    return setupExistingFrameworkConfig(root, report, packageManager, framework, {
+      files: [...VITE_CONFIG_FILES],
+      patch: patchAnalogConfig,
+      supported: canSetUpAnalog(root),
+      devDependencies: ANALOG_DEPENDENCIES,
+      summary: 'set up the Cloudflare preset, the Nitro modules and voidPlugin()',
+    });
+  }
+  const dependencyAdded = ensureExistingProjectPackage(root, report, packageManager);
+  ensureExistingProjectViteConfig(root, report);
   return dependencyAdded;
 }
 
@@ -2827,7 +2996,7 @@ async function runInitSteps(root: string, report: InitReport, initArgs?: InitArg
   let deploymentPlatform: DeploymentPlatform | null = null;
   let voidPlatformDiscovery: PlatformDiscoveryDocument | null = null;
   if (!targeted && !interactive) {
-    if (!detectFramework(root) && isScaffoldableEmptyProject(root)) {
+    if (isScaffoldableEmptyProject(root) && !detectFramework(root)) {
       await promptScaffoldFramework(detectPagesFramework(root) ?? initArgs?.framework);
       await promptStarterMode(initArgs?.starter);
     }
@@ -2998,10 +3167,10 @@ async function runInitSteps(root: string, report: InitReport, initArgs?: InitArg
   if (framework) {
     setupWranglerConfig(root, framework, report);
   }
-  // The Astro setup above has written the adapter's path, or has printed the manual step for a
-  // config that init does not edit.
-  const astroConfigHandled = !targeted && !didScaffoldStarter && framework?.name === 'astro';
-  if (!hadTypedConfig && !astroConfigHandled) {
+  // The Astro, Nuxt or Analog setup above has written the path of the generated config, or has
+  // printed the manual step for a config that init does not edit.
+  const frameworkConfigHandled = !targeted && !didScaffoldStarter && framework?.class === 'c';
+  if (!hadTypedConfig && !frameworkConfigHandled) {
     migrateFrameworkAdapterPaths(root);
   }
 

@@ -3,6 +3,8 @@ import type { RedirectRule } from '@void/deploy-core';
 export type {
   AssetConfig,
   DeployAssetManifestEntry,
+  DeployAssetSegment,
+  DeployAssetSegmentUrlsResponse,
   DeployAssetUploadRequest,
   DeployEvent,
   DeployManifest,

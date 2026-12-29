@@ -1,18 +1,37 @@
+import { APP_NAME_PATTERN, PROJECT_SLUG_PATTERN, appCallBindingName } from './app-calls.ts';
+import { canonicalJson } from './canonical-json.ts';
 import { FLAGS_BINDING, isWorkerManifestWithFlags } from './flags.ts';
+import type { RateLimitManifestBinding, VectorizeManifestBinding } from './index.ts';
 import { isRecord } from './is-record.ts';
 import {
+  AI_SEARCH_MANIFEST_VERSION,
+  ANALYTICS_AND_MEDIA_MANIFEST_VERSION,
+  APP_CALLS_MANIFEST_VERSION,
+  APP_CALL_SOCKETS_MANIFEST_VERSION,
   ARTIFACTS_MANIFEST_VERSION,
   BROWSER_MANIFEST_VERSION,
   DURABLE_OBJECTS_MANIFEST_VERSION,
   FLAGS_MANIFEST_VERSION,
   IMAGES_MANIFEST_VERSION,
+  PIPELINES_MANIFEST_VERSION,
+  RATE_LIMITS_MANIFEST_VERSION,
+  SANDBOX_IMAGES_MANIFEST_VERSION,
+  VECTORIZE_MANIFEST_VERSION,
+  WORKER_LOADERS_MANIFEST_VERSION,
   WORKER_SETTINGS_MANIFEST_VERSION,
   WORKFLOWS_MANIFEST_VERSION,
   STORAGE_MANIFEST_VERSION,
   isSupportedManifestVersion,
   unsupportedManifestVersionMessage,
 } from './manifest-version.ts';
+import { isSandboxPlatformImage, sandboxImageNamesError } from './sandbox-images.ts';
+import { isSandboxInstanceType, SANDBOX_INSTANCE_TYPE_RULE } from './sandbox-size.ts';
 import { isR2LocationHint } from './storage.ts';
+import {
+  isVectorizeIndexName,
+  MAX_PLATFORM_VECTORIZE_INDEX_NAME,
+  vectorizeSettingsProblem,
+} from './vectorize.ts';
 import { isWorkflowSettings } from './workflows.ts';
 
 export const MANIFEST_REDIRECT_RULE_STATUSES: ReadonlySet<number> = new Set([
@@ -216,6 +235,9 @@ export function validateManifestShape(manifest: unknown): string | null {
     ['images', IMAGES_MANIFEST_VERSION],
     ['workersAi', WORKER_SETTINGS_MANIFEST_VERSION],
     ['versionMetadata', WORKER_SETTINGS_MANIFEST_VERSION],
+    ['aiSearch', AI_SEARCH_MANIFEST_VERSION],
+    ['media', ANALYTICS_AND_MEDIA_MANIFEST_VERSION],
+    ['pipeline', PIPELINES_MANIFEST_VERSION],
   ] as const) {
     const name = bindings[key];
     if (name === undefined) {
@@ -268,6 +290,76 @@ export function validateManifestShape(manifest: unknown): string | null {
     if (new Set(lowercase).size !== names.length) {
       return 'invalid manifest shape: bindings.artifacts names must differ by more than case, because each gets its own lowercase Artifacts namespace';
     }
+  }
+
+  for (const [key, minimum, isEntry, shape] of [
+    [
+      'rateLimits',
+      RATE_LIMITS_MANIFEST_VERSION,
+      isRateLimitManifestBinding,
+      '{ name, namespace_id, simple: { limit, period }, scope }, with a valid binding name, a whole limit above 0, a period of 10 or 60, and "global" as the only scope',
+    ],
+    [
+      'analyticsEngine',
+      ANALYTICS_AND_MEDIA_MANIFEST_VERSION,
+      isAnalyticsEngineManifestBinding,
+      '{ name, dataset }, with a valid binding name and a dataset of up to 64 letters, digits, "_" and "-"',
+    ],
+    [
+      'workerLoaders',
+      WORKER_LOADERS_MANIFEST_VERSION,
+      isWorkerLoaderManifestBinding,
+      '{ name }, with a valid binding name',
+    ],
+    [
+      'vectorize',
+      VECTORIZE_MANIFEST_VERSION,
+      isVectorizeManifestBinding,
+      '{ name, indexName, dimensions, metric, metadataIndexes }, with a valid binding name and an index name of 2 to 46 lowercase letters, digits, "-" and "_" that starts with a letter and ends with a letter or digit',
+    ],
+  ] as const) {
+    const entries = bindings[key];
+    if (entries === undefined) {
+      continue;
+    }
+    if (version < minimum) {
+      return `invalid manifest shape: bindings.${key} requires manifest version ${minimum} or later`;
+    }
+    const invalid = `invalid manifest shape: bindings.${key} must be a non-empty array of ${shape}`;
+    if (!Array.isArray(entries) || entries.length === 0) {
+      return invalid;
+    }
+    const names: Array<string> = [];
+    const settingsByIndex =
+      key === 'vectorize' && entries.length > 1 ? new Map<string, string>() : undefined;
+    for (const entry of entries) {
+      if (!isEntry(entry)) {
+        return invalid;
+      }
+      names.push(entry.name);
+      // Provisioning creates each Vectorize index once, even when several bindings name it.
+      if (settingsByIndex && 'indexName' in entry) {
+        const { indexName, dimensions, metric, metadataIndexes = {} } = entry;
+        const settings = canonicalJson({ dimensions, metric, metadataIndexes });
+        const previous = settingsByIndex.get(indexName);
+        if (previous !== undefined && previous !== settings) {
+          return `invalid manifest shape: bindings.vectorize has different settings for index "${indexName}"`;
+        }
+        settingsByIndex.set(indexName, settings);
+      }
+    }
+    const others = otherBindingNames(manifest, { ...bindings, [key]: undefined });
+    const durable = isRecord(manifest.durableObjects) ? manifest.durableObjects.bindings : [];
+    for (const binding of Array.isArray(durable) ? durable : []) {
+      others.add(isRecord(binding) ? binding.bindingName : undefined);
+    }
+    if (new Set(names).size !== names.length || names.some((name) => others.has(name))) {
+      return `invalid manifest shape: bindings.${key} names must be unique among bindings and vars`;
+    }
+  }
+
+  if (bindings.pipeline !== undefined && !(Array.isArray(bindings.r2) && bindings.r2.length)) {
+    return 'invalid manifest shape: bindings.pipeline requires an R2 binding';
   }
 
   if (manifest.queues !== undefined) {
@@ -453,6 +545,11 @@ export function validateManifestShape(manifest: unknown): string | null {
     }
   }
 
+  const appCallsError = validateAppCalls(manifest, version, otherBindingNames(manifest, bindings));
+  if (appCallsError) {
+    return appCallsError;
+  }
+
   if (manifest.placement !== undefined) {
     if (version < WORKER_SETTINGS_MANIFEST_VERSION) {
       return `invalid manifest shape: placement requires manifest version ${WORKER_SETTINGS_MANIFEST_VERSION} or later`;
@@ -539,6 +636,9 @@ export function validateManifestShape(manifest: unknown): string | null {
   if (manifest.alwaysUseHttps !== undefined && typeof manifest.alwaysUseHttps !== 'boolean') {
     return 'invalid manifest shape: alwaysUseHttps must be a boolean';
   }
+  if (manifest.subdomains !== undefined && typeof manifest.subdomains !== 'boolean') {
+    return 'invalid manifest shape: subdomains must be a boolean';
+  }
 
   const redirectRulesError = validateRoutingRules(manifest.redirectRules, 'redirectRules');
   if (redirectRulesError) {
@@ -616,18 +716,15 @@ export function validateManifestShape(manifest: unknown): string | null {
       if (!isRecord(route)) {
         return 'invalid manifest shape: websocket.routes entries must be objects';
       }
-      if (typeof route.className !== 'string') {
-        return 'invalid manifest shape: websocket.routes entries must have a string className';
+      if (!isClassName(route.className)) {
+        return 'invalid manifest shape: websocket.routes entries must have a className that is a JavaScript class name';
       }
       if (route.bindingName !== undefined && typeof route.bindingName !== 'string') {
         return 'invalid manifest shape: websocket.routes entry bindingName must be a string';
       }
     }
-    if (
-      !Array.isArray(websocket.classes) ||
-      !websocket.classes.every((x) => typeof x === 'string')
-    ) {
-      return 'invalid manifest shape: websocket.classes must be an array of strings';
+    if (!Array.isArray(websocket.classes) || !websocket.classes.every(isClassName)) {
+      return 'invalid manifest shape: websocket.classes must be an array of JavaScript class names';
     }
     const migrationsError = validateClassMigrations(
       'websocket.migrations',
@@ -661,8 +758,25 @@ export function validateManifestShape(manifest: unknown): string | null {
     if (isLocalImageReference(image)) {
       return 'invalid manifest shape: sandbox.image must be a registry image reference';
     }
-    if (sandbox.instanceType !== undefined && typeof sandbox.instanceType !== 'string') {
-      return 'invalid manifest shape: sandbox.instanceType must be a string';
+    if (sandbox.images !== undefined) {
+      if (version < SANDBOX_IMAGES_MANIFEST_VERSION) {
+        return `invalid manifest shape: sandbox.images requires manifest version ${SANDBOX_IMAGES_MANIFEST_VERSION} or later`;
+      }
+      if (!isRecord(sandbox.images)) {
+        return 'invalid manifest shape: sandbox.images must be an object';
+      }
+      const namesError = sandboxImageNamesError(Object.keys(sandbox.images));
+      if (namesError) {
+        return `invalid manifest shape: sandbox.images ${namesError}`;
+      }
+      for (const [name, reference] of Object.entries(sandbox.images)) {
+        if (!isSandboxPlatformImage(reference)) {
+          return `invalid manifest shape: sandbox.images.${name} must be a digest-pinned Cloudflare registry image of at most 400 characters`;
+        }
+      }
+    }
+    if (sandbox.instanceType !== undefined && !isSandboxInstanceType(sandbox.instanceType)) {
+      return `invalid manifest shape: sandbox.instanceType ${SANDBOX_INSTANCE_TYPE_RULE}`;
     }
     if (
       sandbox.maxInstances !== undefined &&
@@ -690,6 +804,9 @@ export function validateManifestShape(manifest: unknown): string | null {
       if (typeof live[key] !== 'string' || live[key].length === 0) {
         return `invalid manifest shape: live.${key} must be a non-empty string`;
       }
+    }
+    if (!isClassName(live.className)) {
+      return 'invalid manifest shape: live.className must be a JavaScript class name';
     }
     if (live.storage !== 'sqlite') {
       return 'invalid manifest shape: live.storage must be "sqlite"';
@@ -810,20 +927,110 @@ export function validateManifestShape(manifest: unknown): string | null {
         }
       }
     }
-    if (isRecord(manifest.websocket) && Array.isArray(manifest.websocket.classes)) {
-      const routes = Array.isArray(manifest.websocket.routes) ? manifest.websocket.routes : [];
-      const bound = new Set(routes.map((route) => (isRecord(route) ? route.className : undefined)));
-      for (const className of manifest.websocket.classes) {
-        if (!bound.has(className)) {
-          names.add(className);
-        }
-      }
-    }
     if (names.has(FLAGS_BINDING)) {
       return `invalid manifest shape: ${FLAGS_BINDING} is reserved for feature flags`;
     }
   }
   return null;
+}
+
+// One entry per route file, plus the auth routes in front of them.
+const MAX_APP_CALL_ROUTES = MAX_PAGES + 3;
+const MAX_APP_CALL_NAMES = 100;
+const APP_CALL_METHODS: ReadonlySet<unknown> = new Set([
+  'GET',
+  'POST',
+  'PUT',
+  'PATCH',
+  'DELETE',
+  'OPTIONS',
+]);
+
+/** `apps`, `callers` and the routes other apps can call (record 0105). */
+function validateAppCalls(
+  manifest: Readonly<{
+    apps?: unknown;
+    callers?: unknown;
+    appCallRoutes?: unknown;
+    appCallSocketRoutes?: unknown;
+  }>,
+  version: number,
+  boundNames: ReadonlySet<unknown>,
+): string | null {
+  for (const key of ['apps', 'callers', 'appCallRoutes', 'appCallSocketRoutes'] as const) {
+    const since =
+      key === 'appCallSocketRoutes'
+        ? APP_CALL_SOCKETS_MANIFEST_VERSION
+        : APP_CALLS_MANIFEST_VERSION;
+    if (manifest[key] !== undefined && version < since) {
+      return `invalid manifest shape: ${key} requires manifest version ${since} or later`;
+    }
+  }
+  for (const key of ['apps', 'callers'] as const) {
+    const declared = manifest[key];
+    if (declared === undefined) {
+      continue;
+    }
+    if (!isRecord(declared) || Object.keys(declared).length > MAX_APP_CALL_NAMES) {
+      return `invalid manifest shape: ${key} must be an object with at most ${MAX_APP_CALL_NAMES} entries`;
+    }
+    const bindings = new Set<string>();
+    for (const [name, entry] of Object.entries(declared)) {
+      if (!APP_NAME_PATTERN.test(name)) {
+        return `invalid manifest shape: ${key} name "${name}" must start with a letter and use only letters, digits, "_" and "-"`;
+      }
+      const binding = appCallBindingName(name);
+      if (bindings.has(binding)) {
+        return `invalid manifest shape: ${key} names must differ by more than case and "-" versus "_"`;
+      }
+      if (key === 'apps' && boundNames.has(binding)) {
+        return `invalid manifest shape: apps.${name} needs the binding name ${binding}, which a var or another binding has`;
+      }
+      bindings.add(binding);
+      if (
+        !isRecord(entry) ||
+        Object.keys(entry).some((field) => field !== 'project') ||
+        typeof entry.project !== 'string' ||
+        !PROJECT_SLUG_PATTERN.test(entry.project)
+      ) {
+        return `invalid manifest shape: ${key}.${name}.project must be a project slug`;
+      }
+    }
+  }
+  const { callers } = manifest;
+  for (const key of ['appCallRoutes', 'appCallSocketRoutes'] as const) {
+    const routes = manifest[key];
+    if (routes === undefined) {
+      continue;
+    }
+    if (!isRecord(callers)) {
+      return `invalid manifest shape: ${key} requires callers`;
+    }
+    if (!Array.isArray(routes) || routes.length > MAX_APP_CALL_ROUTES) {
+      return `invalid manifest shape: ${key} must be an array of at most ${MAX_APP_CALL_ROUTES} routes`;
+    }
+    for (const route of routes) {
+      if (
+        !isRecord(route) ||
+        Object.keys(route).some((field) => !['pattern', 'methods', 'apps'].includes(field)) ||
+        typeof route.pattern !== 'string' ||
+        !route.pattern.startsWith('/') ||
+        (route.methods !== undefined &&
+          (!Array.isArray(route.methods) ||
+            !route.methods.every((method) => APP_CALL_METHODS.has(method)))) ||
+        !Array.isArray(route.apps) ||
+        !route.apps.every((app) => typeof app === 'string' && Object.hasOwn(callers, app))
+      ) {
+        return `invalid manifest shape: ${key} entries must have a route pattern, HTTP methods, and apps named in callers`;
+      }
+    }
+  }
+  return null;
+}
+
+/** The platform writes these names into the script that hosts each class. */
+function isClassName(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z_$][\w$]*$/.test(value);
 }
 
 /** A binding name the application may own: not reserved for the platform. */
@@ -835,31 +1042,130 @@ function isApplicationBindingName(name: string): boolean {
   );
 }
 
-/** Every application binding and var name other than custom Durable Objects. */
+const RATE_LIMIT_FIELDS: ReadonlySet<string> = new Set(['name', 'namespace_id', 'simple', 'scope']);
+
+/** Refuses fields it doesn't know, so an option Cloudflare adds later is never dropped silently. */
+function isRateLimitManifestBinding(value: unknown): value is RateLimitManifestBinding {
+  return (
+    isRecord(value) &&
+    Object.keys(value).every((key) => RATE_LIMIT_FIELDS.has(key)) &&
+    typeof value.name === 'string' &&
+    isApplicationBindingName(value.name) &&
+    typeof value.namespace_id === 'string' &&
+    isRecord(value.simple) &&
+    Object.keys(value.simple).every((key) => key === 'limit' || key === 'period') &&
+    Number.isInteger(value.simple.limit) &&
+    Number(value.simple.limit) > 0 &&
+    (value.simple.period === 10 || value.simple.period === 60) &&
+    (value.scope === undefined || value.scope === 'global')
+  );
+}
+
+function isAnalyticsEngineManifestBinding(
+  value: unknown,
+): value is { name: string; dataset: string } {
+  return (
+    isRecord(value) &&
+    Object.keys(value).every((key) => key === 'name' || key === 'dataset') &&
+    typeof value.name === 'string' &&
+    isApplicationBindingName(value.name) &&
+    typeof value.dataset === 'string' &&
+    /^[\w-]{1,64}$/.test(value.dataset)
+  );
+}
+
+const VECTORIZE_FIELDS: ReadonlySet<string> = new Set([
+  'name',
+  'indexName',
+  'dimensions',
+  'metric',
+  'metadataIndexes',
+]);
+
+function isVectorizeManifestBinding(value: unknown): value is VectorizeManifestBinding {
+  return (
+    isRecord(value) &&
+    Object.keys(value).every((key) => VECTORIZE_FIELDS.has(key)) &&
+    typeof value.name === 'string' &&
+    isApplicationBindingName(value.name) &&
+    isVectorizeIndexName(value.indexName, MAX_PLATFORM_VECTORIZE_INDEX_NAME) &&
+    vectorizeSettingsProblem({
+      dimensions: value.dimensions,
+      metric: value.metric,
+      metadataIndexes: value.metadataIndexes,
+    }) === undefined
+  );
+}
+
+function isWorkerLoaderManifestBinding(value: unknown): value is { name: string } {
+  return (
+    isRecord(value) &&
+    Object.keys(value).every((key) => key === 'name') &&
+    typeof value.name === 'string' &&
+    isApplicationBindingName(value.name)
+  );
+}
+
+/** The entries of an array field of an unvalidated object, or none. */
+function untrustedEntries(value: unknown, key: string): ReadonlyArray<unknown> {
+  const entries = isRecord(value) ? value[key] : undefined;
+  return Array.isArray(entries) ? entries : [];
+}
+
+/** A string field of an unvalidated object. */
+function untrustedName(value: unknown, key: string): string | undefined {
+  const name = isRecord(value) ? value[key] : undefined;
+  return typeof name === 'string' ? name : undefined;
+}
+
+/**
+ * Every name a manifest binds for its app, from any release: earlier ones list WebSocket and live
+ * classes only on their own. Vars are not included. Reads the `bindings` fields by shape, a name
+ * or an array of names or named objects, so a new kind of binding is included without a change
+ * here. Skips malformed fields, because validation calls it too.
+ */
+export function manifestBindingNames(manifest: unknown): Set<string> {
+  if (!isRecord(manifest)) {
+    return new Set();
+  }
+  const { bindings, websocket, durableObjects } = manifest;
+  const routes = untrustedEntries(websocket, 'routes');
+  const routed = new Set<unknown>(routes.map((route) => untrustedName(route, 'className')));
+  const names = [
+    ...Object.values(isRecord(bindings) ? bindings : {})
+      .flat()
+      .map((entry) => (isRecord(entry) ? entry.name : entry)),
+    ...(isWorkerManifestWithFlags(manifest) ? [FLAGS_BINDING] : []),
+    ...[
+      ...untrustedEntries(manifest, 'queues'),
+      ...untrustedEntries(manifest, 'workflows'),
+      ...untrustedEntries(durableObjects, 'bindings'),
+      manifest.live,
+    ].map((entry) => untrustedName(entry, 'bindingName')),
+    ...routes.map(
+      (route) => untrustedName(route, 'bindingName') ?? untrustedName(route, 'className'),
+    ),
+    // A class listed without its route is bound to its own name.
+    ...untrustedEntries(websocket, 'classes').filter((className) => !routed.has(className)),
+  ];
+  return new Set(names.filter((name) => typeof name === 'string'));
+}
+
+/** Every binding and var name other than Durable Objects, Workflows and feature flags. */
 function otherBindingNames(
   // oxlint-disable-next-line quality/no-unsafe-dictionary-type -- Reads untrusted manifest fields before their shape is validated.
   manifest: Record<string, unknown>,
   // oxlint-disable-next-line quality/no-unsafe-dictionary-type -- Reads untrusted manifest fields before their shape is validated.
   bindings: Record<string, unknown>,
 ): Set<unknown> {
-  const websocket = manifest.websocket;
   return new Set([
-    ...Object.values(bindings)
-      .filter((value): value is Array<unknown> => Array.isArray(value))
-      .flat(),
-    ...[bindings.browser, bindings.images, bindings.workersAi, bindings.versionMetadata].filter(
-      (name) => typeof name === 'string',
-    ),
+    ...manifestBindingNames({
+      ...manifest,
+      bindings: { ...bindings, flagship: undefined },
+      durableObjects: undefined,
+      workflows: undefined,
+    }),
     ...Object.keys(isRecord(manifest.vars) ? manifest.vars : {}),
-    ...(Array.isArray(manifest.queues)
-      ? manifest.queues.map((queue) => (isRecord(queue) ? queue.bindingName : undefined))
-      : []),
-    ...(isRecord(websocket) && Array.isArray(websocket.routes)
-      ? websocket.routes.map((route) =>
-          isRecord(route) ? (route.bindingName ?? route.className) : undefined,
-        )
-      : []),
-    ...(isRecord(manifest.live) ? [manifest.live.bindingName] : []),
   ]);
 }
 

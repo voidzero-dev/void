@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { deployArtifactDigest } from '@void/deploy-core';
+import { deployArtifactDigest, validateManifestShape } from '@void/deploy-core';
 import { beforeEach, afterEach, it, expect, vi } from 'vite-plus/test';
 import { Buffer } from '../../src/cli/node-buffer.ts';
 import { prepareDeployArtifact } from '../../src/deploy.ts';
@@ -34,6 +34,7 @@ beforeEach(async () => {
 afterEach(async () => {
   await rm(root, { recursive: true, force: true });
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 it('packages real Worker and asset bytes without credentials or provider calls', async () => {
   const result = await prepareDeployArtifact(root);
@@ -147,13 +148,13 @@ it('refuses cloudflare settings a managed deployment cannot honor', async () => 
     `export default ${JSON.stringify({
       cloudflare: {
         name: 'my-app',
-        analytics_engine_datasets: [{ binding: 'TELEMETRY', dataset: 'my_app' }],
+        mtls_certificates: [{ binding: 'PARTNER', certificate_id: 'cert-1' }],
         r2_buckets: [{ binding: 'UPLOADS', bucket_name: 'uploads' }],
       },
     })};`,
   );
   await expect(prepareDeployArtifact(root)).rejects.toThrow(
-    "Void platforms don't support cloudflare.analytics_engine_datasets in void.config.ts.",
+    "Void platforms don't support cloudflare.mtls_certificates in void.config.ts.",
   );
 });
 it('refuses only bindings missing from the packaged Worker', async () => {
@@ -354,6 +355,21 @@ it.each([true, false, undefined])(
   },
 );
 
+it.each(['static', 'spa', 'void'])(
+  'preserves project subdomains in a prepared %s artifact',
+  async (appType) => {
+    const inference = appType === 'void' ? undefined : { appType, outputDir: 'dist/client' };
+    await writeConfig({ inference, routing: { subdomains: true } });
+    const { artifact } = await prepareDeployArtifact(root);
+    expect(artifact.manifest.type).toBe(appType);
+    expect(artifact.manifest.subdomains).toBe(true);
+    expect(validateManifestShape(artifact.manifest)).toBeNull();
+
+    await writeConfig({ inference, routing: { subdomains: false } });
+    expect((await prepareDeployArtifact(root)).artifact.manifest).not.toHaveProperty('subdomains');
+  },
+);
+
 async function writeConfig(config: Record<string, unknown>): Promise<void> {
   await writeFile(join(root, 'void.config.ts'), `export default ${JSON.stringify(config)};`);
 }
@@ -423,4 +439,201 @@ it.each([
 ])('refuses %j', async (config, message) => {
   await writeConfig(config);
   await expect(prepareDeployArtifact(root)).rejects.toThrow(message);
+});
+
+it('declares apps, callers, and the routes in router order with the callers each grants', async () => {
+  const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+  await writeFile(
+    join(root, 'void.config.ts'),
+    `export default {
+      apps: { inbox: { project: 'inbox-prod' }, archive: { project: undefined } },
+      callers: { dashboard: 'dashboard-prod', feeds: 'feed-importer', staging: undefined },
+    };`,
+  );
+  const route = (allowApps: string) =>
+    `export const allowApps = ${allowApps};\nexport const GET = () => new Response('ok');\nexport const POST = GET;`;
+  await mkdir(join(root, 'routes/api/notifications'), { recursive: true });
+  await writeFile(join(root, 'routes/api/notifications/[id].ts'), route("['dashboard', 'feeds']"));
+  // 'retired' was removed from callers; this file still lists it.
+  await writeFile(join(root, 'routes/api/presence.ts'), route("['dashboard', 'retired']"));
+  await writeFile(join(root, 'routes/api/[...rest].ts'), route("['staging']"));
+  await writeFile(
+    join(root, 'routes/api/private.ts'),
+    "export const GET = () => new Response('private');",
+  );
+
+  const { manifest } = (await prepareDeployArtifact(root)).artifact;
+
+  expect(manifest.version).toBe(16);
+  expect(manifest.apps).toEqual({ inbox: { project: 'inbox-prod' } });
+  expect(manifest.callers).toEqual({
+    dashboard: { project: 'dashboard-prod' },
+    feeds: { project: 'feed-importer' },
+  });
+  // The catch-all grants only an unset caller, so it can only refuse and is left off.
+  expect(manifest.appCallRoutes).toEqual([
+    { pattern: '/api/presence', methods: ['GET', 'POST'], apps: ['dashboard'] },
+    { pattern: '/api/private', methods: ['GET'], apps: [] },
+    {
+      pattern: '/api/notifications/:id',
+      methods: ['GET', 'POST'],
+      apps: ['dashboard', 'feeds'],
+    },
+  ]);
+  expect(validateManifestShape(manifest)).toBeNull();
+  expect(log).toHaveBeenCalledWith(
+    expect.stringContaining(
+      "routes: allowApps in 'api/presence.ts' lists 'retired', which callers in void.config.ts gives no project",
+    ),
+  );
+  // An unset project grants nothing, as if the caller were removed.
+  expect(log).toHaveBeenCalledWith(expect.stringContaining("api/[...rest].ts' lists 'staging'"));
+});
+
+it('declares neither apps nor callers for an app without them', async () => {
+  await mkdir(join(root, 'routes'));
+  await writeFile(
+    join(root, 'routes/ping.ts'),
+    "export const allowApps = ['dashboard-unlisted'];\nexport const GET = () => new Response('ok');",
+  );
+  vi.spyOn(console, 'log').mockImplementation(() => {});
+  const { manifest } = (await prepareDeployArtifact(root)).artifact;
+  expect(manifest.version).toBe(3);
+  expect(manifest).not.toHaveProperty('apps');
+  expect(manifest).not.toHaveProperty('callers');
+});
+it.each([{ apps: { inbox: { project: 'inbox-prod' } } }, { callers: { inbox: 'inbox-prod' } }])(
+  'refuses a framework app with %j',
+  async (config) => {
+    await writeFile(
+      join(root, 'package.json'),
+      JSON.stringify({ name: 'site', dependencies: { astro: '1.0.0' } }),
+    );
+    await writeFile(join(root, 'void.json'), JSON.stringify(config));
+    await expect(prepareDeployArtifact(root)).rejects.toThrow(
+      'apps and callers are currently supported in Void apps only',
+    );
+  },
+);
+
+const LIVE_ROUTE =
+  "import { defineLiveStream } from 'void/live'; export const feed = defineLiveStream({ id: 'feed' }); export const GET = () => feed;";
+const SANDBOX_ROUTE =
+  "import { getSandbox } from 'void/sandbox'; export const GET = (c) => getSandbox(c.env);";
+const PLATFORM_IMAGE = `registry.cloudflare.com/account/code-sandbox@sha256:${'a'.repeat(64)}`;
+
+it('packages void/live with the Durable Object names the build gave the Worker', async () => {
+  await mkdir(join(root, 'routes'));
+  await writeFile(join(root, 'routes/feed.ts'), LIVE_ROUTE);
+  const { manifest } = (await prepareDeployArtifact(root)).artifact;
+  expect(manifest.live).toEqual({
+    bindingName: 'VOID_LIVE',
+    className: 'VoidLiveStreamDurableObject',
+    storage: 'sqlite',
+    classes: ['VoidLiveStreamDurableObject'],
+    migrations: [{ tag: 'live-v1', newSqliteClasses: ['VoidLiveStreamDurableObject'] }],
+  });
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it('keeps a pinned void/live class and steers fresh names clear of app resources', async () => {
+  await mkdir(join(root, 'routes'));
+  await writeFile(join(root, 'routes/feed.ts'), LIVE_ROUTE);
+  // The build reserves Durable Object names before Wrangler sync writes them.
+  await mkdir(join(root, 'durable-objects'));
+  await writeFile(
+    join(root, 'durable-objects/void-live-stream.ts'),
+    "import {defineDurableObject} from 'void/durable'; export default defineDurableObject({name:'void-live-stream',class: class Stream {}});",
+  );
+  const fresh = (await prepareDeployArtifact(root)).artifact.manifest;
+  expect(fresh.durableObjects?.bindings).toContainEqual(
+    expect.objectContaining({ className: 'VoidLiveStreamDurableObject' }),
+  );
+  expect(fresh.live?.className).toMatch(/^VoidLiveStreamDurableObject_[0-9a-f]{8}$/);
+
+  await writeFile(
+    join(root, 'wrangler.jsonc'),
+    JSON.stringify({
+      durable_objects: {
+        bindings: [
+          { name: 'VOID_LIVE_a1b2c3d4', class_name: 'VoidLiveStreamDurableObject_a1b2c3d4' },
+        ],
+      },
+    }),
+  );
+  const pinned = (await prepareDeployArtifact(root)).artifact.manifest;
+  expect(pinned.live).toMatchObject({
+    bindingName: 'VOID_LIVE_a1b2c3d4',
+    className: 'VoidLiveStreamDurableObject_a1b2c3d4',
+  });
+});
+
+it('packages a Sandbox that references a pushed platform image', async () => {
+  await mkdir(join(root, 'routes'));
+  await writeFile(join(root, 'routes/run.ts'), SANDBOX_ROUTE);
+  await writeConfig({ sandbox: { image: './Dockerfile', platformImage: PLATFORM_IMAGE } });
+  const { manifest } = (await prepareDeployArtifact(root)).artifact;
+  expect(manifest.sandbox).toEqual({
+    controllerProtocol: 2,
+    bindingName: 'SANDBOX',
+    className: 'SandboxV1',
+    containerName: 'void-sandbox-v1',
+    image: PLATFORM_IMAGE,
+  });
+  expect(manifest.compatibilityFlags).toContain('nodejs_compat');
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it('refuses a Sandbox whose image only exists as a local Dockerfile', async () => {
+  await mkdir(join(root, 'routes'));
+  await writeFile(join(root, 'routes/run.ts'), SANDBOX_ROUTE);
+  await writeConfig({ sandbox: { image: './Dockerfile' } });
+  await expect(prepareDeployArtifact(root)).rejects.toThrow(
+    '`sandbox.image` points at a local Dockerfile. Add `sandbox.platformImage`',
+  );
+});
+
+// The manifest versions these platform releases accept, as they shipped. 1.10.0 was the first with
+// version 5, 1.13.0 with 6 and 7, and 1.21.0 with 17 to 19. An older one ignores the setting.
+it.each([
+  ['routing: { subdomains: true }', { refused: 16, accepted: 19 }],
+  [
+    "routing: { subdomains: true }, inference: { appType: 'static', outputDir: 'dist/client' }",
+    { refused: 16, accepted: 19 },
+  ],
+  [
+    'database: { readReplication: false }, inference: { bindings: { db: true } }',
+    { refused: 5, accepted: 7 },
+  ],
+  // Platforms that don't know the setting turn replication on for every database.
+  ['database: { readReplication: true }, inference: { bindings: { db: true } }', { accepted: 3 }],
+  ['routing: { alwaysUseHttps: true }', { refused: 4, accepted: 5 }],
+  // They never redirect to HTTPS either.
+  ['routing: { alwaysUseHttps: false }', { accepted: 3 }],
+  ['', { accepted: 3 }],
+] as const)(
+  'asks for a manifest version that platforms without the setting refuse: %s',
+  async (config, platform: { refused?: number; accepted: number }) => {
+    await writeFile(join(root, 'void.config.ts'), `export default { ${config} };`);
+    const { manifest } = (await prepareDeployArtifact(root)).artifact;
+    expect(validateManifestShape(manifest)).toBeNull();
+    expect(manifest.version).toBeLessThanOrEqual(platform.accepted);
+    expect(manifest.version).toBeGreaterThan(platform.refused ?? 0);
+  },
+);
+
+it('asks for a manifest version that platforms without queue concurrency limits refuse', async () => {
+  await mkdir(join(root, 'queues'));
+  const queue = (config: string) =>
+    `import { defineQueue } from 'void/queues';\n${config}\nexport default defineQueue(async () => {});`;
+  await writeFile(join(root, 'queues/mail.ts'), queue('export const maxRetries = 2;'));
+  expect((await prepareDeployArtifact(root)).artifact.manifest).toMatchObject({
+    version: 3,
+    queues: [{ name: 'mail', maxRetries: 2 }],
+  });
+  await writeFile(join(root, 'queues/mail.ts'), queue('export const maxConcurrency = 1;'));
+  expect((await prepareDeployArtifact(root)).artifact.manifest).toMatchObject({
+    version: 5,
+    queues: [{ name: 'mail', maxConcurrency: 1 }],
+  });
 });

@@ -2,6 +2,8 @@ import { setImmediate as nextTurn } from 'node:timers/promises';
 import { PLATFORM_HEALTH_HOSTNAME_LABEL } from '@void/platform';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 import { verifyPlatformHealth } from '../../src/cli/platform-installer-health.ts';
+import type { PlatformHealthCheckUrls } from '../../src/cli/platform-installer-health.ts';
+import type { PlatformHealthCheckContext } from '../../src/cli/platform-installer-types.ts';
 
 const wait = vi.hoisted(() => vi.fn(async (_milliseconds: number) => {}));
 vi.mock('node:timers/promises', async (importOriginal) => ({
@@ -14,23 +16,105 @@ afterEach(() => vi.unstubAllEnvs());
 
 const api = 'https://api.example.com';
 const proxy = 'https://proxy.example.com';
-const check = (fetcher: typeof fetch) =>
-  verifyPlatformHealth(
-    api,
-    'installation',
-    proxy,
-    'apps.example.com',
-    '1.2.1',
-    2,
-    'private-probe',
-    fetcher,
-  );
+const dispatch = `https://${PLATFORM_HEALTH_HOSTNAME_LABEL}.apps.example.com/health`;
+const urls: PlatformHealthCheckUrls = {
+  api: `${api}/health`,
+  discovery: `${api}/.well-known/void-platform`,
+  proxy: `${proxy}/health`,
+  dispatch,
+};
+const check = (
+  fetcher: typeof fetch,
+  context?: PlatformHealthCheckContext,
+  checked: PlatformHealthCheckUrls = urls,
+) => verifyPlatformHealth(checked, 'installation', '1.2.1', 2, 'private-probe', fetcher, context);
 const healthy = (url: string) =>
   Response.json(
     url.endsWith('/.well-known/void-platform')
       ? { installationId: 'installation', platformVersion: '1.2.1', usageProtocolVersion: 2 }
       : { ok: true },
   );
+
+const discovery = `${api}/.well-known/void-platform`;
+const mail = 'https://mail.example.com';
+const withEmail = { ...urls, emailGateway: `${mail}/health` };
+const upgrade = {
+  accountName: 'Team',
+  workers: [],
+  previousVersion: '1.2.0',
+};
+const previous = { installationId: 'installation', platformVersion: '1.2.0' };
+const current = { installationId: 'installation', platformVersion: '1.2.1' };
+const ready = (url: string) =>
+  url === `${mail}/health` ? Response.json({ ...current, emailProtocolVersion: 1 }) : healthy(url);
+
+it.each([discovery, `${mail}/health`])('waits only for the previous Worker at %s', async (url) => {
+  const calls: Array<string> = [];
+  const onProgress = vi.fn();
+  await check(
+    async (input) => {
+      const target = String(input);
+      calls.push(target);
+      return target === url && calls.filter((call) => call === url).length < 3
+        ? Response.json(previous)
+        : ready(target);
+    },
+    { ...upgrade, onProgress },
+    withEmail,
+  );
+  expect(calls).toHaveLength(7);
+  expect(calls.slice(-2)).toEqual([url, url]);
+  expect(wait.mock.calls.map(([ms]) => ms)).toEqual([2000, 2000]);
+  expect(onProgress).toHaveBeenCalledExactlyOnceWith(
+    'Waiting for Cloudflare to propagate platform version 1.2.1 (currently serving 1.2.0)…',
+  );
+});
+
+it('does not wait when both Workers already serve the requested version', async () => {
+  await check(async (input) => ready(String(input)), upgrade, withEmail);
+  expect(wait).not.toHaveBeenCalled();
+});
+
+it.each([
+  [discovery, { ...previous, installationId: 'another' }, 'identity'],
+  [discovery, { ...previous, platformVersion: '1.1.9' }, 'version'],
+  [discovery, { ...current, usageProtocolVersion: 1 }, 'usage protocol'],
+  [`${mail}/health`, { ...previous, installationId: 'another' }, 'identity'],
+  [`${mail}/health`, { ...current, emailProtocolVersion: 0 }, 'protocol'],
+] as const)('rejects an unexpected response from %s immediately', async (url, body, error) => {
+  await expect(
+    check(
+      async (input) => (String(input) === url ? Response.json(body) : ready(String(input))),
+      upgrade,
+      withEmail,
+    ),
+  ).rejects.toThrow(error);
+  expect(wait).not.toHaveBeenCalled();
+});
+
+it('stops waiting after a minute when discovery keeps serving the previous version', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  wait.mockImplementation(async (ms) => {
+    if (wait.mock.calls.length > 30) {
+      throw new Error('Exceeded the rollout deadline');
+    }
+    vi.advanceTimersByTime(ms);
+  });
+  try {
+    await expect(
+      check(
+        async (input) =>
+          String(input) === discovery ? Response.json(previous) : ready(String(input)),
+        upgrade,
+        withEmail,
+      ),
+    ).rejects.toThrow(/1\.2\.1.*1\.2\.0/);
+    expect(wait).toHaveBeenCalledTimes(30);
+  } finally {
+    wait.mockReset();
+    vi.useRealTimers();
+  }
+});
 
 it('retries a transient transport failure without repeating successful health probes', async () => {
   const calls: Array<string> = [];
@@ -68,7 +152,6 @@ it('identifies the unreachable endpoint after bounded transport retries', async 
   expect(wait.mock.calls.map(([ms]) => ms)).toEqual([250, 500]);
 });
 
-const dispatch = `https://${PLATFORM_HEALTH_HOSTNAME_LABEL}.apps.example.com/health`;
 const defaultDeny = () =>
   new Response(
     '<title>Blocked by this account&#39;s &#60;strong&#62;Default-Deny&#60;/strong&#62; policy.</title><script>var b={errorCode: 1050};</script>untrusted-response-content',
@@ -88,10 +171,8 @@ it('reports the first Access retry once across concurrent health checks', async 
   const onProgress = vi.fn();
   const blocked = new Set<string>();
   await verifyPlatformHealth(
-    api,
+    urls,
     'installation',
-    proxy,
-    'apps.example.com',
     '1.2.1',
     2,
     'private-probe',
@@ -103,7 +184,6 @@ it('reports the first Access retry once across concurrent health checks', async 
       blocked.add(url);
       return url === dispatch ? accessLogin() : defaultDeny();
     },
-    undefined,
     { accountName: 'Team', workers: [], onProgress },
   );
   expect(blocked.size).toBeGreaterThan(1);
@@ -111,7 +191,7 @@ it('reports the first Access retry once across concurrent health checks', async 
   expect(onProgress).toHaveBeenCalledWith('Waiting for Cloudflare Access rules to propagate…');
 });
 
-it.each(['Access', 'transport'])(
+it.each(['Access', 'transport', 'rollout'])(
   'stops a pending %s retry when another probe fails',
   async (kind) => {
     let resume!: () => void;
@@ -124,21 +204,29 @@ it.each(['Access', 'transport'])(
         await paused;
       });
     });
+    const retryUrl = kind === 'rollout' ? discovery : `${api}/health`;
     let apiCalls = 0;
-    const verification = check(async (input) => {
-      const url = String(input);
-      if (url === `${api}/health` && ++apiCalls === 1) {
-        if (kind === 'Access') {
-          return defaultDeny();
+    const verification = check(
+      async (input) => {
+        const url = String(input);
+        if (url === retryUrl && ++apiCalls === 1) {
+          if (kind === 'rollout') {
+            return Response.json(previous);
+          }
+          if (kind === 'Access') {
+            return defaultDeny();
+          }
+          throw new TypeError('temporary failure');
         }
-        throw new TypeError('temporary failure');
-      }
-      if (url === `${proxy}/health`) {
-        await waiting;
-        throw new TypeError('proxy unavailable');
-      }
-      return healthy(url);
-    });
+        if (url === `${proxy}/health`) {
+          await waiting;
+          throw new TypeError('proxy unavailable');
+        }
+        return ready(url);
+      },
+      upgrade,
+      withEmail,
+    );
     await expect(verification).rejects.toThrow(`could not reach ${proxy}/health`);
     resume();
     await nextTurn();
@@ -187,18 +275,10 @@ it.each([
         })
       : healthy(url);
   };
-  await verifyPlatformHealth(
-    api,
-    'installation',
-    proxy,
-    'apps.example.com',
-    '1.2.1',
-    2,
-    'private-probe',
-    fetcher,
-    undefined,
-    { accountName: 'Team', workers: [], emailGatewayUrl: 'https://mail.example.com' },
-  );
+  await verifyPlatformHealth(withEmail, 'installation', '1.2.1', 2, 'private-probe', fetcher, {
+    accountName: 'Team',
+    workers: [],
+  });
   expect(calls).toHaveLength(6);
   expect(calls.at(-1)).toBe(blocked);
   expect(wait.mock.calls.map(([ms]) => ms)).toEqual([2000]);
@@ -235,15 +315,12 @@ it.each([
       return url === blockedUrl ? defaultDeny() : healthy(url);
     }) as typeof fetch;
     const failure = await verifyPlatformHealth(
-      api,
+      { ...urls, dispatch: 'https://void-example-dispatch.account.workers.dev/health' },
       'installation',
-      proxy,
-      'account.workers.dev',
       '1.2.1',
       2,
       'probe-token',
       fetcher,
-      'https://void-example-dispatch.account.workers.dev',
       {
         accountName: 'Example account',
         workers: ['legacy-api-123', 'custom-proxy', 'custom-dispatch'],

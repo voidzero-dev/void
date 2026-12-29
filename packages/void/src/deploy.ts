@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createDeployArtifact } from '@void/deploy-core';
 import type { DeployArtifact, DeployManifest } from '@void/deploy-core';
 import { resolve, join } from 'pathslash';
@@ -6,17 +6,17 @@ import { analyzeApplication } from './application-routing.ts';
 import { resolveAssetConfig, hasApiRoutes, hasDocumentRoutes } from './asset-routing.ts';
 import { resolveDistDir, resolveWorkerDirName } from './cli/build-output-dir.ts';
 import { prepareCfBuildOutput as prepareInternalCfBuildOutput } from './cli/cf-build-output.ts';
-import { assertDeploySchemaDriftFree } from './cli/deploy-drift.ts';
 import {
   resolveDeployWorkerMain,
   resolveDeployWranglerCompat,
   assertWorkerMainUploaded,
-  validateDeployMigrations,
   toManifestSchedulesAndQueues,
   resolveStaticDeployPreset,
+  resolveManagedSandboxConfig,
 } from './cli/deploy-helpers.ts';
 import { mergeAndLintRoutingRules } from './cli/deploy-managed-events.ts';
 import { assembleVoidManifest } from './cli/deploy-managed-static.ts';
+import { validateDeployMigrations } from './cli/deploy-migrations.ts';
 import {
   findRefusedManagedCloudflareKeys,
   checkManagedCloudflareBindings,
@@ -30,9 +30,12 @@ import { resolveManagedCloudflareSettings } from './cli/managed-cloudflare-suppo
 import { buildStaticManifest, collectAndHashAssets, collectWorkerFiles } from './cli/package.ts';
 import { detectPreset } from './cli/preset.ts';
 import { findStaticOutputProblem } from './cli/static-output.ts';
+import { resolveAppLiveBindingConfig } from './cli/wrangler.ts';
 import { readConfig, isNodeTarget } from './config.ts';
 import { collectRevalidate } from './isr-config.ts';
+import { appCallTargets, frameworkAppCallsRefusal } from './router/app-callers.ts';
 import { hasEmailHandlers } from './router/email.ts';
+import { deployedAppCalls } from './shared/built-app-calls.ts';
 import { hasWorkerReadiness } from './shared/worker-readiness.ts';
 import { validateSsrEntry } from './ssr/entry.ts';
 import { managedWorkflowDefinitions } from './workflows/config.ts';
@@ -104,7 +107,8 @@ export async function prepareDeployArtifact(
   }
   const refusal =
     managedCloudflareRefusal(findRefusedManagedCloudflareKeys(authoredConfig)) ??
-    managedRunWorkerFirstRefusal(authoredConfig);
+    managedRunWorkerFirstRefusal(authoredConfig) ??
+    frameworkAppCallsRefusal(root, authoredConfig);
   if (refusal) {
     throw refusal;
   }
@@ -142,13 +146,14 @@ export async function prepareDeployArtifact(
       throw new Error('Static build output is missing. Run the app build first.');
     }
     const rules = mergeAndLintRoutingRules(preset.outputDir, config.routing);
-    const { assetManifest, assetFiles } = await collectAndHashAssets(preset.outputDir);
-    if (!assetFiles.size) {
+    const { assetManifest, assetPaths } = await collectAndHashAssets(preset.outputDir);
+    if (!assetPaths.size) {
       throw new Error('Static build output is empty. Run the app build first.');
     }
     const manifest = buildStaticManifest({
       appType: preset.appType,
       alwaysUseHttps: config.routing?.alwaysUseHttps,
+      subdomains: config.routing?.subdomains,
       hashedAssetsPrefix: 'assets',
       notFound: config.routing?.notFound,
       ...rules,
@@ -156,7 +161,7 @@ export async function prepareDeployArtifact(
     return {
       artifact: createDeployArtifact({ manifest, assetManifest }),
       assets: Object.fromEntries(
-        [...assetFiles].map(([path, bytes]) => [path, bytes.toString('base64')]),
+        [...assetPaths].map(([path, file]) => [path, readFileSync(file).toString('base64')]),
       ),
       warnings: warningsFor(manifest),
     };
@@ -165,10 +170,13 @@ export async function prepareDeployArtifact(
   if (analysis.framework && analysis.workflows.length) {
     throw new Error(FRAMEWORK_WORKFLOWS_ERROR);
   }
-  if (analysis.bindings.needsSandbox || analysis.bindings.needsLive) {
-    throw new Error(
-      'Artifact preparation does not yet support Sandbox or Live resources. Use void deploy for those apps.',
-    );
+  // A Sandbox ships as a reference to its pushed platform image; preparation never builds one.
+  const sandboxConfig = resolveManagedSandboxConfig(root, config, {
+    isFrameworkMode: analysis.framework !== null && analysis.framework !== undefined,
+    needsSandbox: analysis.bindings.needsSandbox,
+  });
+  if (analysis.framework && analysis.bindings.needsLive) {
+    throw new Error('void/live is currently supported in Void apps only.');
   }
   if (config.routing?.prerender?.length || config.remote) {
     throw new Error(
@@ -178,18 +186,20 @@ export async function prepareDeployArtifact(
   const dist = resolveDistDir(root);
   const workerDir = join(dist, resolveWorkerDirName(dist));
   const clientDir = join(dist, 'client');
-  const { paths, dialect, bindings, authEnabled, scan, websockets } = analysis;
-  assertDeploySchemaDriftFree(root, dialect);
-  const migrations = validateDeployMigrations(
-    paths.migrationsDir,
-    analysis.migrations,
-    dialect,
-    paths.sourceRelative,
-  );
+  const { paths, dialect, bindings, authEnabled, scan } = analysis;
+  const { gate, webSockets: websockets } = deployedAppCalls(workerDir, analysis);
+  const liveConfig = bindings.needsLive
+    ? resolveAppLiveBindingConfig(root, analysis, sandboxConfig?.className)
+    : undefined;
+  const migrations = validateDeployMigrations(root, dialect, analysis.migrations);
   const { schedules, queues } = toManifestSchedulesAndQueues(analysis.jobs, analysis.queues);
   const pages = existsSync(paths.pagesDir);
   const ssr = Boolean(validateSsrEntry(root, paths)) || pages;
-  const compat = resolveDeployWranglerCompat(root, config, workerDir, { authEnabled, dialect });
+  const compat = resolveDeployWranglerCompat(root, config, workerDir, {
+    authEnabled,
+    dialect,
+    needsSandbox: bindings.needsSandbox,
+  });
   const workerMain = resolveDeployWorkerMain(config, workerDir);
   const workerFiles = collectWorkerFiles(workerDir);
   if (!workerFiles.size) {
@@ -204,6 +214,7 @@ export async function prepareDeployArtifact(
       bindings,
       cloudflareSettings: resolveManagedCloudflareSettings(config, bindings),
       alwaysUseHttps: config.routing?.alwaysUseHttps,
+      subdomains: config.routing?.subdomains,
       storage: config.storage,
       database: typeof config.database === 'object' ? config.database : undefined,
       vars: config.worker?.vars,
@@ -215,6 +226,8 @@ export async function prepareDeployArtifact(
       webSockets: websockets,
       durableObjects: analysis.durableObjects,
       workflows: managedWorkflowDefinitions(config.cloudflare, analysis.workflows),
+      apps: appCallTargets(config),
+      appCallGate: gate,
       ssr:
         ssr ||
         scan.routes.length > 0 ||
@@ -230,7 +243,7 @@ export async function prepareDeployArtifact(
         hasMiddleware: scan.middleware.length > 0,
         hasWebSockets: hasDocumentRoutes(websockets),
         authEnabled,
-        liveEnabled: false,
+        liveEnabled: liveConfig !== undefined,
         notFound: config.routing?.notFound,
       }),
       options: {
@@ -239,6 +252,8 @@ export async function prepareDeployArtifact(
         compatibilityFlags: compat?.compatibilityFlags,
         cpuMs: config.worker?.limits?.cpu_ms,
         workerMain,
+        ...(sandboxConfig && { sandbox: sandboxConfig }),
+        ...(liveConfig && { live: liveConfig }),
         revalidateQueryAllowlist: config.routing?.revalidateQueryAllowlist,
       },
       ...rules,
@@ -249,7 +264,7 @@ export async function prepareDeployArtifact(
   if (hasWorkerReadiness(workerDir, workerMain ?? 'index.js', workerFiles)) {
     manifest.workerReadiness = true;
   }
-  const { assetManifest, assetFiles } = await collectAndHashAssets(clientDir);
+  const { assetManifest, assetPaths } = await collectAndHashAssets(clientDir);
   return {
     artifact: createDeployArtifact({
       manifest,
@@ -259,7 +274,7 @@ export async function prepareDeployArtifact(
       ),
     }),
     assets: Object.fromEntries(
-      [...assetFiles].map(([path, bytes]) => [path, bytes.toString('base64')]),
+      [...assetPaths].map(([path, file]) => [path, readFileSync(file).toString('base64')]),
     ),
     warnings: warningsFor(manifest),
   };

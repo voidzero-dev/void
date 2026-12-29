@@ -14,6 +14,7 @@ import { createRoot, hydrateRoot } from 'react-dom/client';
 import {
   createRouterFacade,
   createVoidRouter,
+  deferredPropError,
   idleNavigationState,
   pageBoundarySlots,
   showTerminalPageError,
@@ -104,13 +105,13 @@ function resolveDeferredResource<T>(ref: T, value: unknown): T {
   return ref;
 }
 
-function rejectDeferredResource<T>(ref: T, error: string): T {
+function rejectDeferredResource<T>(ref: T, error: string, status?: number): T {
   if (typeof ref !== 'object' || ref === null) {
     return ref;
   }
   const state = deferredState.get(ref);
   if (state?.status === 'pending') {
-    state.reject(new Error(error));
+    state.reject(deferredPropError(error, status));
     deferredState.set(ref, { status: 'rejected' });
   }
   return ref;
@@ -160,11 +161,13 @@ function renderedRouteUrl(page: RenderedReactPage, url: string): string {
 // Memoized so a navigation state update re-renders only the components that read it.
 const RouteView = React.memo(function RouteView({
   view,
+  getShownPage,
   onRendered,
   onHydrated,
   config,
 }: {
   view: ReactPagesView;
+  getShownPage: () => { url: string; query: Record<string, unknown> };
   onRendered: (view: ReactPagesView) => void;
   onHydrated: () => void;
   config: ReactPagesConfig;
@@ -197,8 +200,9 @@ const RouteView = React.memo(function RouteView({
       () => routeParams,
       () => routeQuery,
       () => page.prefetchSignal,
+      getShownPage,
     );
-  }, [outerRouter, page, url, routeParams, routeQuery]);
+  }, [outerRouter, page, url, routeParams, routeQuery, getShownPage]);
 
   const boundaries = pageBoundarySlots(
     config.boundaryManifest,
@@ -376,6 +380,7 @@ export async function startReactPages(config: ReactPagesConfig): Promise<ReactPa
       hydratedRoute = committingHydration ? { page: initialPage, url } : null;
       // React can replay this update over a suspended transition to another page.
       const { page } = viewOnScreen;
+      viewOnScreen = { ...viewOnScreen, url };
       updateView((view) => (view.page !== page || view.url === url ? view : { ...view, url }));
     },
     onNavigationChange(navigation) {
@@ -404,7 +409,7 @@ export async function startReactPages(config: ReactPagesConfig): Promise<ReactPa
     prefetchSignal: undefined,
   };
   initialView = { page: initialPage, url: initialRouteUrl, pending: null };
-  // The view React last committed.
+  // The view React last committed, at the URL the router last reported for it.
   let viewOnScreen = initialView;
 
   const appEl = document.getElementById('app');
@@ -414,6 +419,10 @@ export async function startReactPages(config: ReactPagesConfig): Promise<ReactPa
 
   let initialRenderCommitted = false;
   let committingHydration = false;
+  const getShownPage = () => ({
+    url: renderedRouteUrl(viewOnScreen.page, viewOnScreen.url),
+    query: viewOnScreen.page.pageData.query ?? EMPTY_QUERY,
+  });
   const onRendered = (view: ReactPagesView) => {
     viewOnScreen = view;
     const { page } = view;
@@ -465,7 +474,15 @@ export async function startReactPages(config: ReactPagesConfig): Promise<ReactPa
     }, [isTransitionPending, lastNavigation, navigation]);
 
     const routerValue = useMemo(
-      () => createRouterFacade(router, () => renderedRouteUrl(view.page, view.url)),
+      () =>
+        createRouterFacade(
+          router,
+          () => renderedRouteUrl(view.page, view.url),
+          undefined,
+          undefined,
+          undefined,
+          getShownPage,
+        ),
       [view.page, view.url],
     );
 
@@ -483,7 +500,7 @@ export async function startReactPages(config: ReactPagesConfig): Promise<ReactPa
                 ? React.createElement(NavigationFallback, { initialPageData })
                 : null,
           },
-          React.createElement(RouteView, { view, onRendered, onHydrated, config }),
+          React.createElement(RouteView, { view, getShownPage, onRendered, onHydrated, config }),
         ),
       ),
     );

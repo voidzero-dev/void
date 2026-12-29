@@ -63,7 +63,8 @@ export function pagesPlugin(pagesDir: string, options?: PagesPluginOptions): Plu
 function generateRendererModule(scan: PageScanResult, pagesDir: string): string {
   return `
 import { PageErrorBoundary } from "@void/solid/pages-boundary";
-import { renderToStringAsync, generateHydrationScript } from "solid-js/web";
+import { renderPageHtml } from "@void/solid/pages-server";
+import { generateHydrationScript } from "solid-js/web";
 import { createComponent } from "solid-js";
 import { SharedContext, ErrorsContext, ParamsContext, RouterContext, NavigationContext } from "@void/solid";
 import { createSsrRouter, idleNavigationState } from "void/pages-client";
@@ -120,7 +121,7 @@ export async function renderPage(pageObj, assetTags, requestUrl) {
   }
 
   // Use createComponent to match the client's hydration tree structure
-  const html = await renderToStringAsync(() => createComponent(ServerApp, {}), { nonce: assetTags.nonce });
+  const html = await renderPageHtml(() => createComponent(ServerApp, {}), { nonce: assetTags.nonce });
   const renderedCss = (await assetTags.renderedCss?.()) ?? "";
   return renderPageDocument({
     page: pageObj,

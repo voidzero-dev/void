@@ -165,6 +165,29 @@ export function toNativeCloudflareConfig(
   return { ...config, worker: config.worker };
 }
 
+// Let the Cloudflare plugin emit sandboxes that use its managed image. Only
+// containers with app-supplied images need Void's deploy-time image preparation.
+export function deferContainerImages(
+  config: CloudflareConfig,
+): NonNullable<CloudflareConfig['containers']> {
+  const deferred = (config.containers ?? []).filter(
+    (container) =>
+      container.schedulingPolicy !== 'durable-object' || container.images !== undefined,
+  );
+  if (deferred.length) {
+    config.containers = config.containers?.filter((container) => !deferred.includes(container));
+    for (const declaration of Object.values(config.worker.exports ?? {})) {
+      if (
+        'container' in declaration &&
+        deferred.some(({ name }) => name === declaration.container)
+      ) {
+        delete declaration.container;
+      }
+    }
+  }
+  return deferred;
+}
+
 export type D1PreviewIds = Array<[binding: string, id: string]>;
 
 export function applyLocalD1PreviewIds(

@@ -54,6 +54,13 @@ export const GET = defineHandler((c) => {
   return root;
 }
 
+async function cleanupApp(root?: string) {
+  if (root) {
+    // Windows can keep the working directory locked briefly after a child process exits.
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+}
+
 for (const mode of ['dev', 'production'] as const) {
   describe(`getAccessIdentity() in a Void app without auth.ts (${mode})`, () => {
     let root: string;
@@ -97,9 +104,7 @@ for (const mode of ['dev', 'production'] as const) {
       if (server) {
         await killChild(server.child);
       }
-      if (root) {
-        await rm(root, { recursive: true, force: true });
-      }
+      await cleanupApp(root);
     });
 
     async function me(headers: Record<string, string> = {}): Promise<[number, string]> {
@@ -139,11 +144,7 @@ for (const mode of ['dev', 'production'] as const) {
 describe('the root void entry in browser code', () => {
   let root: string;
 
-  afterAll(async () => {
-    if (root) {
-      await rm(root, { recursive: true, force: true });
-    }
-  });
+  afterAll(() => cleanupApp(root));
 
   it('builds and loads without Node built-ins', async () => {
     root = await createApp();
@@ -197,11 +198,7 @@ describe('the root void entry outside Vite', () => {
     await writeFile(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
   });
 
-  afterAll(async () => {
-    if (root) {
-      await rm(root, { recursive: true, force: true });
-    }
-  });
+  afterAll(() => cleanupApp(root));
 
   it('typechecks the documented import', async () => {
     await writeFile(

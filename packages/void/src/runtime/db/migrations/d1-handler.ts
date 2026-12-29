@@ -6,6 +6,7 @@ import {
   splitSqlStatements,
 } from '@void/deploy-core';
 import type { MigrationExecutionPlan, MigrationPlanBundle } from '../../../migrations/plan.ts';
+import { formatRowLossError } from '../../../migrations/row-loss-error.ts';
 
 export type MigrationEntry = {
   name: string;
@@ -279,6 +280,18 @@ async function runD1AppMigrations(
     warnings = verified.plans.flatMap((plan, index) =>
       applied.has(migrations[index].name) ? [] : (plan.warnings ?? []),
     );
+    // A database without migrations has no rows to lose, nor do tables this run creates.
+    const refused = verified.plans.flatMap(({ name, rowLoss }) =>
+      rowLoss &&
+      applied.size > 0 &&
+      !applied.has(name) &&
+      (rowLoss.onlyAfter === undefined || applied.has(rowLoss.onlyAfter))
+        ? [{ name, loss: rowLoss }]
+        : [],
+    );
+    if (refused.length > 0) {
+      throw new Error(formatRowLossError(refused));
+    }
 
     for (let index = 0; index < migrations.length; index++) {
       const migration = migrations[index];
@@ -650,8 +663,27 @@ async function hashPlan(plan: MigrationExecutionPlan): Promise<string> {
   return sha256Hex(canonicalJson(getMigrationPlanHashInput(plan)));
 }
 
-/** @internal Apply SQL migrations in order and record them, as an unversioned migrate request does. */
-export async function runD1LegacyMigrations(
+/** @internal Apply every migration to a new database, each in one batch as a deploy does. */
+export async function applyMigrationPlans(
+  db: D1Database,
+  migrations: Array<MigrationEntry>,
+  plans: Array<MigrationExecutionPlan>,
+): Promise<void> {
+  await createTrackingTable(db);
+  for (const [index, migration] of migrations.entries()) {
+    try {
+      await executeMigrationPlan(db, migration, plans[index]);
+    } catch (error) {
+      throw new Error(
+        `migration ${migration.name} failed: ${error instanceof Error ? error.message : String(error)}`,
+        { cause: error },
+      );
+    }
+  }
+}
+
+/** Apply SQL migrations in order and record them, for an unversioned migrate request. */
+async function runD1LegacyMigrations(
   db: D1Database,
   migrations: Array<MigrationEntry>,
 ): Promise<MigrationResponse> {

@@ -4,6 +4,10 @@ import { definePagesFirstLoadChunksTest } from '../../../../test/pages-first-loa
 definePagesFirstLoadChunksTest({
   packageDir: join(import.meta.dirname, '../..'),
   pluginName: 'voidReact',
+  extension: 'tsx',
+  component: (code, layout) => `${code}
+${layout ? `export const layout = ${layout};` : ''}
+export default function Component({ children }) { return <div>{text}{children}</div>; }`,
   files: {
     'tsconfig.json': JSON.stringify({ compilerOptions: { jsx: 'react-jsx' } }),
     'src/Counter.tsx': `import './counter-state';

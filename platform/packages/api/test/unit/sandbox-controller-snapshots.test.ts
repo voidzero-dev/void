@@ -25,41 +25,44 @@ import { WorkerEntrypoint, RpcTarget } from 'cloudflare:workers';
 import { SandboxService as Service, SandboxController } from ${JSON.stringify(join(root, 'platform/packages/api/src/sandbox-controller-runtime.ts'))};
 export { default } from ${JSON.stringify(join(root, 'platform/packages/api/src/sandbox-controller-runtime.ts'))};
 // The platform's snapshot records, shared by every sandbox in this isolate.
-const platform = { snapshots: new Map(), deleted: [], commits: [], replaced: [], full: false, overLimit: false, dropReply: false, limit: Infinity, taken: 0 };
+const platform = { snapshots: new Map(), authorized: [], expired: new Set(), deleted: [], commits: [], replaced: [], origins: [], started: [], full: false, olderPlatform: false, overLimit: false, dropReply: false, limit: Infinity, taken: 0 };
 const image = 'registry.example/app@sha256:1';
 const control = {
   reserve: async () => ({ ok: true }),
-  started: async () => ({ ok: true }),
+  started: async ({ boot }) => { platform.started.push(boot.snapshot); return { ok: true }; },
   heartbeat: async () => ({ ok: true }),
   stopped: async () => {},
-  reserveSnapshot: async (snapshotImage, replaces) => {
+  reserveSnapshot: async ({ image: snapshotImage, replaces, parent, diskMb }) => {
+    platform.origins.push({ parent, diskMb });
     platform.replaced.push(['reserve', replaces ?? null]);
     // Like the platform, the snapshot being replaced doesn't count.
     const counted = [...platform.snapshots.keys()].filter((id) => id !== replaces).length;
     return platform.full || counted >= platform.limit
-      ? { ok: false, reason: 'snapshots' }
+      ? { ok: false, reason: 'snapshots', ...(!platform.olderPlatform && { message: 'This project has 10 of the 10 Sandbox snapshots its plan allows.' }) }
       : { ok: true, reservation: snapshotImage };
   },
   // Like the platform, a repeated commit returns the first one's outcome.
-  commitSnapshot: async (reservation, snapshot, replaces) => {
+  commitSnapshot: async ({ reservation, snapshot, replaces }) => {
     platform.replaced.push(['commit', replaces ?? null]);
     platform.commits.push(snapshot?.id ?? null);
     // Over the storage limit, the platform refuses the snapshot and deletes it.
     if (snapshot && !platform.overLimit) {
       platform.snapshots.set(snapshot.id, reservation);
-      // The platform marks the snapshot this one replaces for deletion.
-      if (replaces) platform.snapshots.delete(replaces);
     }
     // As when the reply is lost after the platform recorded the commit.
     if (platform.dropReply) {
       platform.dropReply = false;
       throw new Error('connection lost');
     }
-    return platform.overLimit && snapshot ? { ok: false, reason: 'snapshots' } : { ok: true };
+    return platform.overLimit && snapshot ? { ok: false, reason: 'snapshots', message: 'This project uses 20 GB.' } : { ok: true };
   },
-  authorizeSnapshot: async (id, snapshotImage) =>
-    platform.snapshots.get(id) === snapshotImage ? { ok: true } : { ok: false, reason: 'snapshot_unavailable' },
+  authorizeSnapshot: async (id) => {
+    platform.authorized.push(id);
+    const image = platform.snapshots.get(id);
+    return image && !platform.expired.has(id) ? { ok: true, image } : { ok: false, reason: 'snapshot_unavailable' };
+  },
   deleteSnapshot: async (id) => {
+    if (platform.failDeletes) throw new Error('connection lost');
     platform.deleted.push(id);
     return platform.snapshots.delete(id) ? { ok: true } : { ok: false, reason: 'snapshot_unavailable' };
   },
@@ -95,8 +98,10 @@ export class Native extends SandboxController {
     // The alarm stops a sandbox only once its inactivity timeout has passed,
     // and the Workers clock only moves across I/O: let that time pass first.
     await new Promise((resolve) => setTimeout(resolve, 5));
+    // Consume the alarm just as workerd does when it fires.
+    await this.ctx.storage.deleteAlarm();
     await this.alarm();
-    return this.record();
+    return { ...this.record(), armed: (await this.ctx.storage.getAlarm()) !== null };
   }
 }
 export class SandboxService extends Service {
@@ -106,13 +111,16 @@ export class SandboxService extends Service {
   failNext(id) { return this.stub(id).failNext(); }
   slowNext(id) { return this.stub(id).slowNext(); }
   idle(id) { return this.stub(id).idle(); }
+  stop(id) { return this.stub(id).destroy(); }
   platform() { return { ...platform, snapshots: [...platform.snapshots.keys()] }; }
   full(value) { platform.full = value; }
+  olderPlatform(value) { platform.olderPlatform = value; }
   overLimit(value) { platform.overLimit = value; }
+  failDeletes(value) { platform.failDeletes = value; }
   dropReply() { platform.dropReply = true; }
   forget(id) { platform.snapshots.delete(id); }
-  // As after an image change: the record still counts but no longer restores.
-  retag(id) { platform.snapshots.set(id, 'registry.example/app@sha256:0'); }
+  // The record still counts until the clean-up, but is refused.
+  expire(id) { platform.expired.add(id); }
   limit(value) { platform.limit = value; }
 }
 // A platform from before snapshots: its controller has no snapshot operation,
@@ -149,13 +157,15 @@ export default { async fetch(request, env) {
       await sandbox.run(['true']);
       return Response.json(await service.record(id));
     }
+    if (route === 'older-platform') return Response.json(await service.olderPlatform(value === 'on') ?? null);
+    if (route === 'fail-deletes') return Response.json(await service.failDeletes(value === 'on') ?? null);
     if (route === 'drop-reply') return Response.json(await service.dropReply() ?? null);
     if (route === 'delete') return Response.json(await deleteSandboxSnapshot(value) ?? null);
     if (route === 'fail-next') return Response.json(await service.failNext(id) ?? null);
     if (route === 'full') return Response.json(await service.full(value === 'on') ?? null);
     if (route === 'over-limit') return Response.json(await service.overLimit(value === 'on') ?? null);
     if (route === 'idle-run') {
-      const sandbox = await getSandbox(id, { inactivityTimeoutMs: 1, snapshotOnIdle: true });
+      const sandbox = await getSandbox(id, { inactivityTimeoutMs: 1, snapshotOnIdle: true, snapshot: value });
       await sandbox.run(['true']);
       return Response.json(await service.record(id));
     }
@@ -172,8 +182,26 @@ export default { async fetch(request, env) {
       await idle;
       return Response.json(null);
     }
+    // The app uses the sandbox while it saves, so it goes on running.
+    if (route === 'use-during-idle') {
+      await service.slowNext(id);
+      const idle = service.idle(id);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      const sandbox = await getSandbox(id, { inactivityTimeoutMs: 1, snapshotOnIdle: true });
+      await sandbox.run(['true']);
+      return Response.json(await idle);
+    }
+    // As when the platform ends the run, which keeps the files.
+    if (route === 'stop-during-idle') {
+      await service.slowNext(id);
+      const idle = service.idle(id);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      await service.stop(id);
+      await idle;
+      return Response.json(null);
+    }
     if (route === 'idle') return Response.json(await service.idle(id));
-    if (route === 'retag') return Response.json(await service.retag(value) ?? null);
+    if (route === 'expire') return Response.json(await service.expire(value) ?? null);
     if (route === 'limit') return Response.json(await service.limit(Number(value)) ?? null);
     if (route === 'forget') return Response.json(await service.forget(value) ?? null);
     return Response.json(await service.platform());
@@ -238,10 +266,19 @@ export default { async fetch(request, env) {
   it('reports a full snapshot quota as a Sandbox limit', async () => {
     await call('/full/x/on');
     try {
+      // The app gets what the platform says about the limit.
       expect(await call('/snapshot/quota')).toMatchObject({
         error: 'SandboxLimitError',
         reason: 'snapshots',
+        message: 'This project has 10 of the 10 Sandbox snapshots its plan allows.',
       });
+      // One that was rolled back to a release without it says nothing.
+      await call('/older-platform/x/on');
+      expect(await call('/snapshot/quota')).toMatchObject({
+        error: 'SandboxLimitError',
+        message: 'Sandbox limit reached: snapshots',
+      });
+      await call('/older-platform/x/off');
     } finally {
       await call('/full/x/off');
     }
@@ -296,6 +333,18 @@ export default { async fetch(request, env) {
     });
   });
 
+  it('authorizes only the idle copy when resuming a seeded Sandbox', async () => {
+    const { id } = (await call('/snapshot/seed')) as { id: string };
+    const start = () => call(`/idle-run/seeded/${id}`);
+    await start();
+    await call('/idle/seeded');
+    const { snapshots } = (await call('/platform')) as { snapshots: Array<string> };
+    const idle = snapshots.at(-1);
+    expect(await start()).toMatchObject({ starts: [id, idle] });
+    const { authorized } = (await call('/platform')) as { authorized: Array<string> };
+    expect(authorized.slice(-2)).toEqual([id, idle]);
+  });
+
   it('snapshots an idle sandbox before stopping it and resumes from that snapshot', async () => {
     expect(await call('/idle-run/resume')).toEqual({ starts: [null], running: true });
     const stopped = (await call('/idle/resume')) as { running: boolean };
@@ -316,6 +365,51 @@ export default { async fetch(request, env) {
       ['commit', idle],
     ]);
     expect(after.snapshots).not.toContain(idle);
+  });
+
+  it('tells the platform what each run started from, and what each snapshot is built on', async () => {
+    const seen = async () =>
+      (await call('/platform')) as {
+        started: Array<string | null>;
+        origins: Array<{ parent: string | null; diskMb: number }>;
+        taken: number;
+      };
+    await call('/idle-run/origins');
+    await call('/idle/origins');
+    const first = await seen();
+    expect(first.started.at(-1)).toBeNull();
+    // From an image, on the 2 GB disk of a lite Sandbox.
+    expect(first.origins.at(-1)).toEqual({ parent: null, diskMb: 2000 });
+    const saved = `snap-${first.taken}`;
+    await call('/idle-run/origins');
+    await call('/idle/origins');
+    const second = await seen();
+    expect(second.started.at(-1)).toBe(saved);
+    expect(second.origins.at(-1)).toEqual({ parent: saved, diskMb: 2000 });
+  });
+
+  it('retries a replaced snapshot until deletion succeeds even if the sandbox stays stopped', async () => {
+    await call('/idle-run/retry');
+    await call('/idle/retry');
+    const before = (await call('/platform')) as { snapshots: Array<string> };
+    const old = before.snapshots.at(-1)!;
+    await call('/idle-run/retry');
+    await call('/fail-deletes/x/on');
+    try {
+      // Both the save and stop fail to reach the platform. The next alarm fails too.
+      for (let attempt = 0; attempt < 2; attempt++) {
+        expect(await call('/idle/retry')).toMatchObject({ running: false, armed: true });
+      }
+      const pending = (await call('/platform')) as { snapshots: Array<string> };
+      expect(pending.snapshots).toContain(old);
+      expect(pending.snapshots).toHaveLength(before.snapshots.length + 1);
+    } finally {
+      await call('/fail-deletes/x/off');
+    }
+    expect(await call('/idle/retry')).toMatchObject({ running: false, armed: false });
+    const after = (await call('/platform')) as { snapshots: Array<string> };
+    expect(after.snapshots).not.toContain(old);
+    expect(after.snapshots).toHaveLength(before.snapshots.length);
   });
 
   it('keeps the new idle snapshot, and replaces the old one, when its commit reply was lost', async () => {
@@ -359,6 +453,46 @@ export default { async fetch(request, env) {
     expect(await call('/idle-run/wiped')).toEqual({ starts: [null, null], running: true });
   });
 
+  it("saves one sandbox at the project's limit while another goes on after its save", async () => {
+    for (const id of ['limit-a', 'limit-b']) {
+      await call(`/idle-run/${id}`);
+      await call(`/idle/${id}`);
+      await call(`/idle-run/${id}`);
+    }
+    const { snapshots } = (await call('/platform')) as { snapshots: Array<string> };
+    await call(`/limit/x/${snapshots.length}`);
+    try {
+      expect(await call('/use-during-idle/limit-a')).toMatchObject({ running: true });
+      await call('/idle/limit-b');
+      const { taken } = (await call('/platform')) as { taken: number };
+      expect(await call('/idle-run/limit-b')).toEqual({
+        starts: [null, expect.any(String), 'snap-' + taken],
+        running: true,
+      });
+      const after = (await call('/platform')) as { snapshots: Array<string> };
+      expect(after.snapshots).toHaveLength(snapshots.length);
+    } finally {
+      await call('/limit/x/Infinity');
+    }
+  });
+
+  it('finishes a save when the sandbox stops, and starts from the new files', async () => {
+    await call('/idle-run/cut-off');
+    await call('/idle/cut-off');
+    const { snapshots } = (await call('/platform')) as { snapshots: Array<string> };
+    const saved = snapshots.at(-1)!;
+    await call('/idle-run/cut-off');
+    expect(await call('/stop-during-idle/cut-off')).toBeNull();
+    const after = (await call('/platform')) as { snapshots: Array<string>; taken: number };
+    const next = 'snap-' + after.taken;
+    expect(after.snapshots).toContain(next);
+    expect(after.snapshots).not.toContain(saved);
+    expect(await call('/idle-run/cut-off')).toEqual({
+      starts: [null, saved, next],
+      running: true,
+    });
+  });
+
   it("doesn't bring back files destroyed while an idle snapshot was taken", async () => {
     await call('/idle-run/raced');
     expect(await call('/destroy-during-idle/raced')).toBeNull();
@@ -371,12 +505,12 @@ export default { async fetch(request, env) {
     expect(await call('/idle-run/raced')).toEqual({ starts: [null, null], running: true });
   });
 
-  it('replaces an idle snapshot the image no longer allows, even at the snapshot limit', async () => {
+  it('replaces an idle snapshot that expired, even at the snapshot limit', async () => {
     await call('/idle-run/rebuilt');
     await call('/idle/rebuilt');
     const before = (await call('/platform')) as { snapshots: Array<string> };
     const stale = before.snapshots.at(-1)!;
-    await call('/retag/x/' + stale);
+    await call('/expire/x/' + stale);
     await call(`/limit/x/${before.snapshots.length}`);
     try {
       // The stale snapshot is skipped, and the next idle stop replaces it.

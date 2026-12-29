@@ -306,11 +306,11 @@ describe('email verification gating on account linking', () => {
         );
         expect(await getUserByOAuthAccount(env.db, 'github', '44444')).not.toBeNull();
       } else {
-        // Managed login refuses in place instead of redirecting to `/signup-restricted`: every
-        // sign-in failure is answered on the callback itself, as JSON for the CLI or a page for a
-        // browser, with a stable error code.
-        expect(res.status).toBe(403);
-        expect(await res.json()).toMatchObject({ error: 'signup_restricted' });
+        // The CLI waits on its own callback, so the refusal goes there.
+        expect(res.status).toBe(302);
+        expect(res.headers.get('Location')).toMatch(
+          /^http:\/\/localhost:3456\/callback\?state=cli-state&error=signup_restricted&/,
+        );
         expect(await getUserByOAuthAccount(env.db, 'github', '44444')).toBeNull();
       }
       expect(fetchMock).toHaveBeenCalledTimes(3);

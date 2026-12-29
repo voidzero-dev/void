@@ -28,6 +28,8 @@ void platform deployment logs <id> [--since <time>] [--cursor <cursor>] [--limit
 
 The default is the last hour, oldest first, with up to 100 records. `--since` accepts a duration such as `10m`, `2h`, or `1d`, an ISO date, or epoch milliseconds. Set `--limit` from 1 to 500 and pass the response's `nextCursor` as `--cursor` to read another page. Without `--json`, log and exception messages keep their colors, tabs and line breaks; other terminal escape sequences are removed, as in `void logs`.
 
+Entries from the app's [Sandboxes](../../guide/sandboxes.md#logs) have no deployment and aren't listed. Project members read them with `void project logs`.
+
 `--follow` reads the remaining pages and checks for new logs every two seconds until you press Ctrl+C. It checks a five-minute overlap for delayed records and suppresses replayed rows. Records that arrive later may need a subsequent historical query. Following stops with an error if a window exceeds 10,000 records; use a narrower historical query in that case.
 
 ## Builds {#operator-builds}
@@ -67,7 +69,7 @@ void platform system rotate-proxy-tokens [--project <id> | --all]
 
 `sandbox-drain` removes legacy tenant-owned Sandbox resources. Use `--plan` to preview and `--yes` to apply, then pass `nextCursor` as `--cursor` to continue. Application traffic stays paused during cleanup.
 
-`materialize-durable-snapshots` copies the code saved for each custom Durable Object release back to the layout that platform releases before the shared Worker module store read. Run it before rolling the platform back to such a release, or rollbacks and cutovers onto Durable Object releases saved since the upgrade fail. Use `--plan` to preview and `--yes` to apply, then pass `nextCursor` as `--cursor` until `complete` is true. Each run copies for up to about four minutes. A release it does not finish, or that R2 failed to read or write, continues on the next run. A release is reported and skipped when its saved code is missing or does not match its recorded digest, or when its copy location already holds other bytes, since running again with `--cursor` cannot fix it. Run it again without `--cursor` to retry every reported release from the start.
+`materialize-durable-snapshots` copies the code saved for each release with Durable Objects, WebSocket routes or `void/live` back to the layout that platform releases before the shared Worker module store read. Run it before rolling the platform back to such a release, or rollbacks and cutovers onto Durable Object releases saved since the upgrade fail. Use `--plan` to preview and `--yes` to apply, then pass `nextCursor` as `--cursor` until `complete` is true. Each run copies for up to about four minutes. A release it does not finish, or that R2 failed to read or write, continues on the next run. A release is reported and skipped when its saved code is missing or does not match its recorded digest, or when its copy location already holds other bytes, since running again with `--cursor` cannot fix it. Run it again without `--cursor` to retry every reported release from the start.
 
 Use `rotate-proxy-tokens` to replace a project’s platform credentials without redeploying its code. It updates the live Worker and retained rollback Workers whose author can still deploy. Other retained Workers keep the old credentials.
 

@@ -1083,11 +1083,3 @@ export async function getProjectsWithOwnerByIds(
 export async function updateProjectType(db: Db, id: string, type: Project['type']): Promise<void> {
   await db.update(projects).set({ type }).where(eq(projects.id, id));
 }
-
-export async function updateProjectWebSocketVersion(
-  db: Db,
-  id: string,
-  websocketVersion: number,
-): Promise<void> {
-  await db.update(projects).set({ websocket_version: websocketVersion }).where(eq(projects.id, id));
-}

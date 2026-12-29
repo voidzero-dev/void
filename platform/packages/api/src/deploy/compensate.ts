@@ -2,6 +2,7 @@ import { sleep } from '@void/deploy-core/async';
 import { platformProjectHostname, readPlatformApplication } from '@void/platform';
 import { sql as drizzleSql } from 'drizzle-orm';
 import type { Context } from 'hono';
+import { deleteDeploymentAssetIndex } from '../asset-segments/deployment-index.ts';
 import { deleteDispatchScript, dispatchScriptCleanupJob, retryWithBackoff } from '../cf-api.ts';
 import { platformCloudflareApi } from '../cloudflare-client.ts';
 import {
@@ -43,6 +44,11 @@ import type {
   DeploymentStatus,
 } from '../types.ts';
 import type { WorkerModule } from '../worker-upload.ts';
+import {
+  markUnusedProjectSubdomains,
+  openProjectSubdomains,
+  repairProjectSubdomains,
+} from '../zero-trust/project.ts';
 import {
   resolveProjectZeroTrustRoutingForPublication,
   withProjectZeroTrustRouting,
@@ -153,11 +159,12 @@ export async function recoverFailedDeployment(input: {
   if (!routingSwitched && input.wfpMirroredManifestDeploymentId) {
     const id = input.wfpMirroredManifestDeploymentId;
     input.wfpMirroredManifestDeploymentId = null;
-    await context.env.ROUTING.delete(`manifest:${id}`).catch((e: unknown) =>
-      logger.warn('catch', 'mirrored_manifest_evict_failed', {
-        deploymentId: id,
-        err: e instanceof Error ? e.message : String(e),
-      }),
+    await deleteDeploymentAssetIndex(context.env, context.get('db'), projectId, id).catch(
+      (e: unknown) =>
+        logger.warn('catch', 'mirrored_manifest_evict_failed', {
+          deploymentId: id,
+          err: e instanceof Error ? e.message : String(e),
+        }),
     );
   }
 
@@ -425,7 +432,7 @@ export async function recoverFailedDeployment(input: {
     if (claim !== null) {
       const compensationClaim = claim.id;
       const { hostMoves } = claim;
-      // Moving a custom Durable Object host back replays every module of the
+      // Moving a Durable Object host back replays every module of the
       // committed release onto it, which takes minutes for a large app: longer
       // than a transaction holding the project lock keeps its connection. Move
       // the hosts first, under this deployment's compensation claim, which
@@ -509,18 +516,28 @@ export async function recoverFailedDeployment(input: {
             const committedActive = lockedProject.active_deployment_id
               ? await getDeployment(tx, lockedProject.active_deployment_id)
               : null;
+            const committedManifest = committedActive?.manifest
+              ? (JSON.parse(committedActive.manifest) as DeployManifest)
+              : null;
             await reconcileManagedResources(
               context.env,
               tx,
               projectId,
               committedActive?.id ?? null,
-              committedActive?.manifest
-                ? (JSON.parse(committedActive.manifest) as DeployManifest)
-                : null,
+              committedManifest,
               undefined,
               undefined,
               { verifyHosts: true },
             );
+            // The routes are back on the committed deployment already, or never left it.
+            await markUnusedProjectSubdomains(tx, projectId, committedManifest);
+            const closeSubdomains = await openProjectSubdomains(
+              context.env,
+              tx,
+              projectId,
+              committedManifest,
+            );
+            await closeSubdomains();
             if (!routingSwitched) {
               return 'failed';
             }
@@ -563,6 +580,7 @@ export async function recoverFailedDeployment(input: {
         );
       }
       if (failedInRestore) {
+        await repairProjectSubdomains(context.env, context.get('db'), projectId);
         // The restore has committed. A stale marker is private to this terminal
         // deployment, so a KV failure must not block the next deployment.
         await deleteCutoverMarkers();

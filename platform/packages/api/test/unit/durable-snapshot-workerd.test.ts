@@ -1,55 +1,8 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
-import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
-import { build } from 'vite';
 import { expect, it } from 'vite-plus/test';
-
-/** Bundles `contents`, whose `./` imports name files in `src`, and runs it in workerd. */
-async function runSnapshotWorker(contents: string) {
-  const root = resolve(import.meta.dirname, '../../src');
-  const temporary = await mkdtemp(join(tmpdir(), 'void-durable-snapshot-'));
-  let runtime: Miniflare | undefined;
-  try {
-    await writeFile(
-      join(temporary, 'worker.ts'),
-      contents.replaceAll("from './", `from '${root}/`),
-    );
-    await build({
-      configFile: false,
-      logLevel: 'silent',
-      ssr: { noExternal: true },
-      build: {
-        ssr: join(temporary, 'worker.ts'),
-        outDir: temporary,
-        emptyOutDir: false,
-        target: 'esnext',
-        rollupOptions: {
-          external: [/^cloudflare:/, /^node:/],
-          output: { entryFileNames: 'worker.mjs', codeSplitting: false },
-        },
-      },
-    });
-    runtime = new Miniflare(
-      convertV4MiniflareOptions({
-        modules: true,
-        compatibilityDate: '2026-02-12',
-        compatibilityFlags: ['nodejs_compat'],
-        r2Buckets: ['RELEASES'],
-        modulesRoot: temporary,
-        scriptPath: join(temporary, 'worker.mjs'),
-      }),
-    );
-    const response = await runtime.dispatchFetch('http://localhost/');
-    return await response.json();
-  } finally {
-    await runtime?.dispose();
-    await rm(temporary, { recursive: true, force: true });
-  }
-}
+import { runInWorkerd } from '../workerd.ts';
 
 it('aborting a stalled R2 copy cancels its source and ends the R2 PUT in workerd', async () => {
-  const result = await runSnapshotWorker(`
+  const result = await runInWorkerd(`
 import { putDurableSnapshotModule } from './provisioning/durable-snapshot.ts';
 import { r2WorkerModule } from './worker-upload.ts';
 export default {
@@ -87,7 +40,7 @@ export default {
 });
 
 it('cancels the upstream asset reader when a restore stalls after receiving bytes', async () => {
-  const result = await runSnapshotWorker(`
+  const result = await runInWorkerd(`
 import { readR2Bytes } from './worker-upload.ts';
 export default {
   async fetch() {

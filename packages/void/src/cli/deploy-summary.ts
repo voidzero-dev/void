@@ -1,7 +1,13 @@
+import { formatSandboxInstanceType } from '@void/deploy-core';
+import type { SandboxInstanceType } from '@void/deploy-core';
+import { formatAppCallEntryPoints } from '../router/app-call-entry-points.ts';
+import type { AppCallEntryPoint } from '../router/app-call-entry-points.ts';
+import type { ProjectSubdomains } from './client.ts';
 import type { DeployTiming } from './deploy-progress.ts';
 import {
   formatCountBold,
   formatDuration,
+  log,
   note,
   pc,
   printSuccess,
@@ -22,6 +28,9 @@ export function printDeploySuccess(published = true): void {
 }
 
 type DeploySummaryDetails = {
+  /** The names below the project's own hostname, when `routing.subdomains` is on. */
+  subdomains?: ProjectSubdomains;
+  certificateWarning?: string;
   workerName?: string;
   workers?: number;
   assets?: number;
@@ -31,16 +40,23 @@ type DeploySummaryDetails = {
   d1MigrationsCurrent?: boolean;
   cronJobs?: number;
   queues?: number;
+  /** For an app with Sandboxes: its images besides the default, and the size without a choice. */
+  sandbox?: { images: ReadonlyArray<string>; instanceType: SandboxInstanceType } | undefined;
   prerenderedPages?: number;
   ssr?: boolean;
   revalidate?: number | Record<string, number>;
   framework?: string | true;
+  /** Every way in for other apps. */
+  calledBy?: ReadonlyArray<AppCallEntryPoint>;
   /** How long the deploy took, from `DeployProgress.timing()`. */
   timing?: DeployTiming;
 };
 
 /** The box that closes a deploy, titled with the deployed URL when there is one. */
 export function printDeploySummary(details: DeploySummaryDetails, url?: string): void {
+  if (details.certificateWarning && !details.subdomains?.certificateWarning) {
+    log.warn(details.certificateWarning);
+  }
   note(formatDeploySummary(details), url);
 }
 
@@ -76,6 +92,14 @@ function counted(count: number, text: string): string {
  */
 export function formatDeploySummary(details: DeploySummaryDetails): string {
   const rows: Array<[label: string, value: string]> = [];
+  if (details.subdomains) {
+    const { hostname, certificateWarning } = details.subdomains;
+    const unchecked =
+      certificateWarning || details.certificateWarning
+        ? `${pc.dim(' · ')}${pc.yellow('certificate not checked')}`
+        : '';
+    rows.push(['Names', pc.bold(hostname) + unchecked]);
+  }
   if (details.typeLabel) {
     rows.push(['Type', details.typeLabel]);
   }
@@ -103,6 +127,10 @@ export function formatDeploySummary(details: DeploySummaryDetails): string {
     rows.push(['Assets', assets]);
   }
 
+  if (details.calledBy?.length) {
+    rows.push(['Called by', formatAppCallEntryPoints(details.calledBy, ['method', 'path'])]);
+  }
+
   const migrations: Array<string> = [];
   if (details.migrations) {
     migrations.push(counted(details.migrations, 'applied'));
@@ -118,6 +146,14 @@ export function formatDeploySummary(details: DeploySummaryDetails): string {
   }
   if (details.queues) {
     rows.push(['Queues', counted(details.queues, 'configured')]);
+  }
+  if (details.sandbox) {
+    const { images, instanceType } = details.sandbox;
+    const size = `${pc.bold(formatSandboxInstanceType(instanceType))} unless the code picks a size`;
+    if (images.length > 0) {
+      rows.push(['Sandbox', ['default', ...images].map((name) => pc.cyan(name)).join(', ')]);
+    }
+    rows.push([images.length > 0 ? '' : 'Sandbox', size]);
   }
   if (details.prerenderedPages) {
     rows.push(['Pages', counted(details.prerenderedPages, 'prerendered')]);
@@ -146,5 +182,8 @@ export function formatDeploySummary(details: DeploySummaryDetails): string {
   }
 
   const width = Math.max(...rows.map(([label]) => label.length));
-  return rows.map(([label, value]) => `${pc.dim(label.padEnd(width))}  ${value}`).join('\n');
+  const indent = `\n${' '.repeat(width + 2)}`;
+  return rows
+    .map(([label, value]) => `${pc.dim(label.padEnd(width))}  ${value.replaceAll('\n', indent)}`)
+    .join('\n');
 }

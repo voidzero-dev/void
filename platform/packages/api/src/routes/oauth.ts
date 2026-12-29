@@ -3,7 +3,7 @@ import {
   deployArtifactDigest,
   validateManifestShape,
 } from '@void/deploy-core';
-import type { DeployArtifact } from '@void/deploy-core';
+import type { DeployArtifact, DeployManifest } from '@void/deploy-core';
 import { browserPageLead, escapeBrowserHtml } from '@void/platform/browser-page';
 import { and, eq, gt, isNull, desc, or } from 'drizzle-orm';
 import { Hono } from 'hono';
@@ -61,6 +61,16 @@ export function oauthMetadata(context: Context<ApiEnv>) {
     code_challenge_methods_supported: ['S256'],
   });
 }
+/** Resources to name on the approval page; the full manifest is shown below them. */
+function approvalResources(manifest: DeployManifest): Array<string> {
+  return [
+    ...Object.keys(manifest.bindings),
+    ...(manifest.workflows?.length ? ['workflows'] : []),
+    ...(manifest.sandbox ? ['sandbox'] : []),
+    ...(manifest.live ? ['live'] : []),
+  ];
+}
+
 function origin(context: Context<ApiEnv>) {
   if (!context.env.AUTH_REDIRECT_URI) {
     throw new OAuthError('server_error', 'The platform authentication URL is not configured.');
@@ -246,7 +256,7 @@ async function consentPage(context: Context<ApiEnv>, request: typeof oauthReques
   }
   const summary =
     artifact && artifactDigest
-      ? `<p>Resources: ${h([...Object.keys(artifact.manifest.bindings), ...(artifact.manifest.workflows?.length ? ['workflows'] : [])].join(', ') || 'none')}. ${Object.keys(artifact.assetManifest).length} assets; ${request.data.workerModules?.length ?? 0} Worker modules.</p><details><summary>Deployment details</summary><pre>${h(JSON.stringify(artifact.manifest, null, 2))}</pre><p>Artifact: ${h(artifactDigest)}</p></details>`
+      ? `<p>Resources: ${h(approvalResources(artifact.manifest).join(', ') || 'none')}. ${Object.keys(artifact.assetManifest).length} assets; ${request.data.workerModules?.length ?? 0} Worker modules.</p><details><summary>Deployment details</summary><pre>${h(JSON.stringify(artifact.manifest, null, 2))}</pre><p>Artifact: ${h(artifactDigest)}</p></details>`
       : '';
   // Chrome makes same-origin form Origin opaque under no-referrer. Keep the
   // strict Origin check while suppressing referrers to every external client.

@@ -14,6 +14,7 @@ import {
   hasSharedCacheOptOut,
   hasUnlistedQueryParams,
   isFrameworkDocumentRequest,
+  isPageRedirect,
   isSharedCacheableResponse,
   isrCacheResponse,
   isStale,
@@ -520,6 +521,7 @@ async function revalidateInBackground(
       }
     } else if (
       isUncacheableRender(response, ttl, htmlOnly) ||
+      isPageRedirect(response) ||
       // The page now sends a nonce, so it renders live. Drop the copy it replaces,
       // which would otherwise keep serving. A cold miss has nothing to drop.
       (response.status === 200 && usesCspNonce(response.headers)) ||

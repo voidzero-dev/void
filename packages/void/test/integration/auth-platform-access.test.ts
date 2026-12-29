@@ -217,6 +217,15 @@ function serve(root: string, mode: 'dev' | 'production', env: NodeJS.ProcessEnv 
   );
 }
 
+async function cleanupApp({ server, root }: { server?: StartedServer; root?: string }) {
+  if (server) {
+    await killChild(server.child);
+  }
+  if (root) {
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+}
+
 function startApp(
   mode: 'dev' | 'production',
   env: NodeJS.ProcessEnv,
@@ -230,14 +239,7 @@ function startApp(
     }
     state.server = await serve(state.root, mode, env);
   }, 150_000);
-  afterAll(async () => {
-    if (state.server) {
-      await killChild(state.server.child);
-    }
-    if (state.root) {
-      await rm(state.root, { recursive: true, force: true });
-    }
-  });
+  afterAll(() => cleanupApp(state));
   return state;
 }
 
@@ -516,14 +518,7 @@ describe('an app with an auth.ts on a protected Void platform project (productio
 
 describe('an Access user getting back in once the project is public (production)', () => {
   const state: { root?: string; server?: StartedServer } = {};
-  afterAll(async () => {
-    if (state.server) {
-      await killChild(state.server.child);
-    }
-    if (state.root) {
-      await rm(state.root, { recursive: true, force: true });
-    }
-  });
+  afterAll(() => cleanupApp(state));
 
   function post(path: string, body: unknown, jar = new CookieJar()) {
     return fetch(state.server!.base + path, {

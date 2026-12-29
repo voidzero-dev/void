@@ -10,10 +10,13 @@
     "./reserved-slugs": "./src/reserved-slugs.ts",
     "./routing": "./src/routing.ts",
     "./routing-records": "./src/routing-records.ts",
+    "./asset-index-records": "./src/asset-index-records.ts",
     "./isr-store": "./src/isr-store.ts",
     "./usage-auth": "./src/usage-auth.ts",
+    "./person-grant-key": "./src/person-grant-key.ts",
     "./proxy-token": "./src/proxy-token.ts",
-    "./platform-gate": "./src/platform-gate.ts"
+    "./platform-gate": "./src/platform-gate.ts",
+    "./suspension": "./src/suspension.ts"
   },
   "scripts": {
     "check:ai-logging": "node scripts/check-ai-logging.ts",
@@ -28,12 +31,10 @@
     "typecheck": "tsrs --noEmit"
   },
   "dependencies": {
-    "@astryxdesign/core": "catalog:",
-    "@astryxdesign/theme-neutral": "catalog:",
     "@cloudflare/containers": "0.3.7",
     "@cloudflare/sandbox": "catalog:",
+    "@nkzw/design": "catalog:",
     "@nkzw/fate": "catalog:",
-    "@stylexjs/stylex": "catalog:",
     "@void/deploy-cloudflare": "workspace:*",
     "@void/deploy-core": "workspace:*",
     "@void/edge": "workspace:*",

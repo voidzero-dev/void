@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import type spawn from 'cross-spawn';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { collectBrowserDiagnostics } from '../../../../test/browser-helpers.ts';
+import { execFileAsync } from '../../../../test/child-process.ts';
 import {
   createIsolatedPlayground,
   killChild,
@@ -19,6 +20,54 @@ async function removeWranglerConfig(root: string) {
   await rm(join(root, 'wrangler.jsonc'), { force: true });
   await rm(join(root, 'wrangler.json'), { force: true });
 }
+
+it('builds the Nuxt Worker from the config that void init sets up', async () => {
+  const playground = await createIsolatedPlayground(ROOT, 'playground/nuxt');
+  const { root } = playground;
+  const init = async () => {
+    const cli = join(ROOT, 'packages/void/dist/cli/cli.mjs');
+    await execFileAsync(process.execPath, [cli, 'init', '--deploy', 'none', '--no-install'], {
+      cwd: root,
+      stdio: 'pipe',
+    });
+    return await Promise.all(
+      ['nuxt.config.ts', 'package.json'].map((file) => readFile(join(root, file), 'utf8')),
+    );
+  };
+  try {
+    // The config of a new app, which asks for Nuxt with a caret range and has no Wrangler yet.
+    await writeFile(
+      join(root, 'nuxt.config.ts'),
+      "export default defineNuxtConfig({\n  compatibilityDate: '2025-07-15',\n})\n",
+    );
+    const read = async (file: string) =>
+      JSON.parse(await readFile(join(root, file), 'utf8')) as Record<string, unknown>;
+    const manifest = await read('package.json');
+    const nuxt = String((await read('node_modules/nuxt/package.json')).version);
+    const devDependencies = Object.fromEntries(
+      Object.entries(manifest.devDependencies as object).filter(([name]) => name !== 'wrangler'),
+    );
+    await writeFile(
+      join(root, 'package.json'),
+      JSON.stringify({ ...manifest, dependencies: { nuxt: `^${nuxt}` }, devDependencies }, null, 2),
+    );
+    const setup = await init();
+    expect(setup[0].match(/voidPlugin\(\)/g)).toHaveLength(1);
+    expect(setup[1]).toContain('"wrangler": "^');
+    expect(await init()).toEqual(setup);
+    await execFileAsync(process.execPath, [join(root, 'node_modules/nuxt/bin/nuxt.mjs'), 'build'], {
+      cwd: root,
+      stdio: 'pipe',
+      env: { ...process.env, NUXT_TELEMETRY_DISABLED: '1', VOID_INSPECTOR_PORT: 'false' },
+    });
+    // Nitro resolves the `@schema` of the server routes only with `void/nitro`, and writes a
+    // Worker only with the Cloudflare preset.
+    expect((await read('.output/nitro.json')).preset).toBe('cloudflare-module');
+    expect(await pathExists(join(root, '.output/server/index.mjs'))).toBe(true);
+  } finally {
+    await playground.cleanup();
+  }
+});
 
 describe(
   'playground/nuxt dev',

@@ -1,8 +1,18 @@
 import { createHash } from 'node:crypto';
 import { apiPath } from '@void/deploy-cloudflare/api';
 import type { CloudflareApiAnswer } from '@void/deploy-cloudflare/api';
-import { mapPool, sleep, within } from '@void/deploy-core/async';
-import { and, eq, sql } from 'drizzle-orm';
+import { mapPool, retry, sleep, within } from '@void/deploy-core/async';
+import { APP_SOCKET_TAG } from '@void/edge/app-call';
+import { and, eq, inArray, sql } from 'drizzle-orm';
+import {
+  assetIndexLocations,
+  assetIndexManifest,
+  isDeployLocalAsset,
+  readDeploymentAssetIndex,
+} from '../asset-segments/deployment-index.ts';
+import { bucketAssetLoader, readAssetBytes } from '../asset-segments/reader.ts';
+import type { AssetLocation } from '../asset-segments/reader.ts';
+import { legacyAssetKey } from '../asset-segments/store.ts';
 import {
   assetReadTimer,
   assetUploadSlots,
@@ -17,15 +27,21 @@ import { deleteDispatchScript } from '../cf-api.ts';
 import { platformCloudflareApi } from '../cloudflare-client.ts';
 import { R2_CALLS_AWAITING_HEADERS } from '../concurrency.ts';
 import { DEFAULT_DISPATCH_NAMESPACE } from '../constants.ts';
-import { getProjectResources } from '../db.ts';
-import type { Db } from '../db.ts';
+import { getDeployment, getProject, getProjectResources } from '../db.ts';
+import type { Db, DbOrTx } from '../db.ts';
 import { assertProjectNotDeleting } from '../deploy/guards.ts';
 import { projectObservability } from '../deploy/shared.ts';
 import type { ApiEnv } from '../env.ts';
 import { generateId } from '../id.ts';
 import type { InvocationBudget } from '../invocation-budget.ts';
-import { encryptPlatformCredential, decryptPlatformCredential } from '../project-secrets.ts';
-import { projects, resources, deployments } from '../schema.ts';
+import { recordProjectAuditEvent, SYSTEM_ACTOR } from '../project-audit.ts';
+import {
+  decryptPlatformCredential,
+  deleteWorkerSecret,
+  encryptPlatformCredential,
+  putWorkerSecret,
+} from '../project-secrets.ts';
+import { projectCleanupJobs, projects, resources, deployments } from '../schema.ts';
 import type { DeployManifest, Deployment, Resource } from '../types.ts';
 import {
   findStoredWorkerModules,
@@ -139,7 +155,7 @@ async function readBindings(
 const BINDING_READ_DELAYS_MS = [250, 500, 1000];
 
 /**
- * How many custom Durable Object hosts move at once. Each upload holds one of
+ * How many Durable Object hosts move at once. Each upload holds one of
  * the 6 connections a Worker may have waiting for headers until its body ends,
  * and its body waits on a pack read that needs another. Four leave two for
  * those reads and the polls that confirm each move.
@@ -183,9 +199,7 @@ export function verifyManagedDurableObjectOwnership(
 ): string {
   const owner = bindings.find((binding) => binding.name === OWNER && binding.type === 'plain_text');
   if (owner?.text !== marker(env, projectId, resource.binding_name)) {
-    throw new Error(
-      'Custom Durable Object ownership differs from this project; refusing to modify it.',
-    );
+    throw new Error('Durable Object ownership differs from this project; refusing to modify it.');
   }
   const binding = bindings.find(
     (value) =>
@@ -194,13 +208,13 @@ export function verifyManagedDurableObjectOwnership(
       (value.script_name === undefined || value.script_name === resource.cf_id),
   );
   if (typeof binding?.namespace_id !== 'string' || !binding.namespace_id) {
-    throw new Error('Custom Durable Object namespace is missing.');
+    throw new Error('Durable Object namespace is missing.');
   }
   if (
     resource.metadata.namespaceId !== undefined &&
     resource.metadata.namespaceId !== binding.namespace_id
   ) {
-    throw new Error('Custom Durable Object namespace changed; refusing to replace its storage.');
+    throw new Error('Durable Object namespace changed; refusing to replace its storage.');
   }
   return binding.namespace_id;
 }
@@ -211,7 +225,7 @@ function release(bindings: Array<Binding>): string | null {
     (binding) => binding.name === RELEASE && binding.type === 'plain_text',
   )?.text;
   if (typeof value !== 'string') {
-    throw new Error('Custom Durable Object release identity is missing.');
+    throw new Error('Durable Object release identity is missing.');
   }
   return value || null;
 }
@@ -249,8 +263,8 @@ async function upload(
       (timeout
         ? new Error(
             timeout === 'deadline' && runLimited
-              ? 'The deployment reached its time limit during the custom Durable Object upload.'
-              : `Custom Durable Object upload timed out (${timeout}).`,
+              ? 'The deployment reached its time limit during the Durable Object upload.'
+              : `Durable Object upload timed out (${timeout}).`,
             { cause: error },
           )
         : error)
@@ -280,7 +294,7 @@ async function upload(
       return;
     }
     if (response.status < 200 || response.status >= 300) {
-      throw new Error(`Custom Durable Object upload failed (HTTP ${response.status}).`);
+      throw new Error(`Durable Object upload failed (HTTP ${response.status}).`);
     }
     let result: { success: boolean };
     try {
@@ -289,12 +303,61 @@ async function upload(
       throw failed(error);
     }
     if (!result.success) {
-      throw new Error('Custom Durable Object upload failed.');
+      throw new Error('Durable Object upload failed.');
     }
   } finally {
     watchdog.dispose();
     body.release();
   }
+}
+
+/** Classes one project can have. A class it removed counts until its storage is deleted. */
+export const MAX_PROJECT_CLASSES = 32;
+
+/**
+ * Whether a class was created. Its namespace is recorded once its Worker exists, so a row without
+ * one is left by a deploy that failed first: it holds no data and takes no place in the limit.
+ */
+export function isCreatedDurableObjectClass(resource: Pick<Resource, 'metadata'>): boolean {
+  return resource.metadata.namespaceId !== undefined;
+}
+
+/**
+ * Every class a deployment names. A deployment from before rooms and `void/live` had lasting
+ * storage lists theirs only under `websocket` and `live`.
+ */
+export function manifestDurableObjectClasses(manifest: DeployManifest | null): Set<string> {
+  return new Set([
+    ...(manifest?.durableObjects?.bindings.map(({ className }) => className) ?? []),
+    ...(manifest?.websocket?.classes ?? []),
+    ...(manifest?.live?.classes ?? []),
+  ]);
+}
+
+/** What to do about the class limit: delete a class neither the live app nor this deploy uses. */
+async function classLimitError(
+  db: Db,
+  projectId: string,
+  existing: ReadonlySet<string>,
+  added: ReadonlyArray<string>,
+  manifest: DeployManifest,
+): Promise<Error> {
+  const activeId = (await getProject(db, projectId))?.active_deployment_id;
+  const live = activeId ? await getDeployment(db, activeId) : null;
+  const used = manifestDurableObjectClasses(
+    live?.manifest ? (JSON.parse(live.manifest) as DeployManifest) : null,
+  );
+  for (const className of manifestDurableObjectClasses(manifest)) {
+    used.add(className);
+  }
+  const unused = [...existing].filter((className) => !used.has(className)).sort();
+  return new Error(
+    `This project would have ${existing.size + added.length} Durable Object classes, and the limit is ${MAX_PROJECT_CLASSES}. WebSocket routes, void/live and the classes in durable-objects/ all count. Classes you removed count too, until you delete their storage. ${
+      unused.length > 0
+        ? `These are unused: ${unused.join(', ')}. To delete one for good, run \`void project durable-objects delete <class>\`.`
+        : 'To replace a class the live app uses, deploy without it, run `void project durable-objects delete <class>`, then deploy the new one.'
+    }`,
+  );
 }
 
 type IdleWorkerUpload = { metadata: Record<string, unknown>; modules: Array<WorkerModule> };
@@ -323,7 +386,9 @@ function idle(env: Env, projectId: string, className: string, create = false): I
         ENTRY,
         new Blob(
           [
-            `import {DurableObject} from 'cloudflare:workers';\nexport class ${className} extends DurableObject {fetch(){return new Response('Durable Object is inactive',{status:503});}}\nexport default {fetch(){return new Response(null,{status:404});}};`,
+            // Closes the connections other apps left in a removed room, as the SDK's own does
+            // (`createTombstoneDurableObject`). Their timer is what wakes a quiet one.
+            `import {DurableObject} from 'cloudflare:workers';\nexport class ${className} extends DurableObject {constructor(ctx,env){super(ctx,env);const sockets=ctx.getWebSockets('${APP_SOCKET_TAG}');for(const socket of sockets)if(socket.readyState===1)socket.close(1012,'Durable Object is inactive');if(sockets.length)ctx.waitUntil(ctx.storage.deleteAlarm());}alarm(){}fetch(){return new Response('Durable Object is inactive',{status:503});}webSocketMessage(socket){socket.close(1012,'Durable Object is inactive');}}\nexport default {fetch(){return new Response(null,{status:404});}};`,
           ],
           { type: 'application/javascript+module' },
         ),
@@ -340,33 +405,68 @@ export async function prepareManagedDurableObjects(
   deploymentId: string,
   manifest: DeployManifest,
 ): Promise<DeployManifest['durableObjects']> {
-  const namespaces = Object.create(null) as Record<string, string>;
-  for (const binding of manifest.durableObjects?.bindings ?? []) {
-    const worker = await durableObjectWorkerName(projectId, binding.className);
-    await db.transaction(async (tx) => {
-      await tx.execute(sql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
-      const existing = (await getProjectResources(tx, projectId)).filter(
-        (value) => value.type === 'durable-object',
+  const bindings = manifest.durableObjects?.bindings ?? [];
+  if (bindings.length === 0) {
+    return undefined;
+  }
+  const classes = await Promise.all(
+    [...new Set(bindings.map(({ className }) => className))].map(async (className) => ({
+      className,
+      worker: await durableObjectWorkerName(projectId, className),
+    })),
+  );
+  // Lock the project and return its class rows. Throws when this deploy's new classes would take
+  // it over the limit. A row without a namespace is left by a deploy whose class was never
+  // created: it holds no storage, so it counts only while this deploy wants the class.
+  const lockClasses = async (tx: DbOrTx) => {
+    await tx.execute(sql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
+    const rows = (await getProjectResources(tx, projectId)).filter(
+      (value) => value.type === 'durable-object',
+    );
+    const stored = new Set(
+      rows.filter(isCreatedDurableObjectClass).map(({ binding_name }) => binding_name),
+    );
+    const added = classes.filter(({ className }) => !stored.has(className));
+    if (added.length > 0 && stored.size + added.length > MAX_PROJECT_CLASSES) {
+      throw await classLimitError(
+        tx,
+        projectId,
+        stored,
+        added.map(({ className }) => className),
+        manifest,
       );
-      if (
-        existing.length >= 32 &&
-        !existing.some((value) => value.binding_name === binding.className)
-      ) {
-        throw new Error(
-          'This project already has 32 custom Durable Object classes. Removed classes retain storage until the project is deleted.',
-        );
-      }
-      await tx
-        .insert(resources)
-        .values({
+    }
+    return rows;
+  };
+  // Check the whole batch before creating anything, so a refused deploy creates no class.
+  await db.transaction(lockClasses);
+  // A class added back after its storage was deleted must not find the old storage.
+  const deletions = await db
+    .select({ target: projectCleanupJobs.target })
+    .from(projectCleanupJobs)
+    .where(eq(projectCleanupJobs.project_id, projectId));
+  const unfinished = new Set(deletions.map(({ target }) => target));
+  for (const { worker } of classes) {
+    if (unfinished.has(durableObjectDeletionTarget(projectId, worker))) {
+      await finishDurableObjectDeletion(env, db, projectId, worker);
+    }
+  }
+  const namespaces = Object.create(null) as Record<string, string>;
+  for (const { className, worker } of classes) {
+    // Commit a class's row before its Worker exists, so deleting the project finds the Worker.
+    // Check the limit again, because another deploy can add classes in between.
+    await db.transaction(async (tx) => {
+      const rows = await lockClasses(tx);
+      if (!rows.some((row) => row.binding_name === className)) {
+        await tx.insert(resources).values({
           id: generateId('res'),
           project_id: projectId,
           type: 'durable-object',
           cf_id: worker,
-          binding_name: binding.className,
+          binding_name: className,
           metadata: { dispatchNamespace: namespace(env) },
-        })
-        .onConflictDoNothing();
+        });
+      }
     });
     await db.transaction(async (tx) => {
       await tx.execute(sql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
@@ -384,43 +484,40 @@ export async function prepareManagedDurableObjects(
         throw new Error('deployment canceled');
       }
       const resource = (await getProjectResources(tx, projectId)).find(
-        (value) => value.type === 'durable-object' && value.binding_name === binding.className,
+        (value) => value.type === 'durable-object' && value.binding_name === className,
       );
       if (
         !resource ||
         resource.cf_id !== worker ||
         resource.metadata.dispatchNamespace !== namespace(env)
       ) {
-        throw new Error('Custom Durable Object resource identity differs from this installation.');
+        throw new Error('Durable Object resource identity differs from this installation.');
       }
-      let bindings = await readBindings(env, worker);
-      if (!bindings) {
-        const initial = idle(env, projectId, binding.className, true);
+      let current = await readBindings(env, worker);
+      if (!current) {
+        const initial = idle(env, projectId, className, true);
         await upload(env, worker, initial.metadata, initial.modules, true);
-        bindings = await readBindingsUntil(env, worker, (value) => Boolean(value?.length));
+        current = await readBindingsUntil(env, worker, (value) => Boolean(value?.length));
       }
-      if (!bindings) {
-        throw new Error('Custom Durable Object was not visible after provisioning.');
+      if (!current) {
+        throw new Error('Durable Object was not visible after provisioning.');
       }
-      const namespaceId = verify(env, projectId, resource, bindings);
-      namespaces[binding.className] = namespaceId;
+      const namespaceId = verify(env, projectId, resource, current);
+      namespaces[className] = namespaceId;
       await tx
         .update(resources)
         .set({ metadata: { ...resource.metadata, namespaceId } })
         .where(eq(resources.id, resource.id));
     });
   }
-  if (!manifest.durableObjects?.bindings.length) {
-    return undefined;
-  }
-  return { bindings: manifest.durableObjects.bindings, runtime: { protocol: 1, namespaces } };
+  return { bindings, runtime: { protocol: 1, namespaces } };
 }
 
 export function managedDurableObjectBindings(manifest: DeployManifest): Array<Binding> {
   return (manifest.durableObjects?.bindings ?? []).map((binding) => {
     const namespaceId = manifest.durableObjects?.runtime?.namespaces[binding.className];
     if (!namespaceId) {
-      throw new Error('Custom Durable Object storage has not been verified.');
+      throw new Error('Durable Object storage has not been verified.');
     }
     // Bind the verified namespace directly: cross-script names in a dispatch namespace
     // are not resolved like ordinary Worker names.
@@ -466,7 +563,7 @@ export async function verifyManagedDurableObjectApplicationBindings(
       actual = await read();
     }
     if (!matchesExpected(actual)) {
-      throw new Error('Application custom Durable Object binding could not be verified.');
+      throw new Error('Application Durable Object binding could not be verified.');
     }
   } catch (error) {
     if (signal.aborted) {
@@ -516,7 +613,7 @@ export async function storeDurableObjectSnapshot(
   budget?: InvocationBudget,
 ): Promise<void> {
   if (modules.some((module) => module.name === ENTRY)) {
-    throw new Error('Reserved custom Durable Object module name.');
+    throw new Error('Reserved Durable Object module name.');
   }
   // Every write checks the budget before it starts, and its end stops a
   // write that does not return.
@@ -531,7 +628,7 @@ export async function storeDurableObjectSnapshot(
       }
       const bytes = assetsByHash.get(asset.hash)?.bytes;
       if (!bytes) {
-        throw new Error('Custom Durable Object deployment asset is missing.');
+        throw new Error('Durable Object deployment asset is missing.');
       }
       checkBudget();
       await putDurableSnapshotObject(
@@ -706,6 +803,59 @@ async function readSnapshot(
 }
 
 /**
+ * Set a project secret, or delete it with `null`, in the live release's class hosts. The release
+ * snapshot takes the change first: a host that moves back to this release, such as after a failed
+ * deploy, gets its secrets from there.
+ */
+export async function setDurableObjectSecret(
+  env: Env,
+  projectId: string,
+  live: Pick<Deployment, 'id' | 'manifest'>,
+  name: string,
+  value: string | null,
+): Promise<void> {
+  const manifest = live.manifest ? (JSON.parse(live.manifest) as DeployManifest) : null;
+  const classes = new Set(manifest?.durableObjects?.bindings.map(({ className }) => className));
+  if (classes.size === 0) {
+    return;
+  }
+  const snapshot = await readSnapshot(env, projectId, live.id);
+  if (!snapshot) {
+    throw new WorkerModuleIntegrityError('Durable Object release snapshot is missing.');
+  }
+  // As in the application Worker, a new secret replaces a plain variable of the same name.
+  const bindings = snapshot.metadata.bindings.filter(
+    (binding) => binding.name !== name || (value === null && binding.type !== 'secret_text'),
+  );
+  if (value !== null) {
+    bindings.push({ type: 'secret_text', name, text: value });
+  }
+  const credential = await encryptPlatformCredential(
+    env,
+    projectId,
+    `durable:${live.id}`,
+    JSON.stringify({
+      ...snapshot,
+      metadata: { ...snapshot.metadata, bindings },
+    } satisfies Snapshot),
+  );
+  await retry(
+    () => env.STATIC_ASSETS_R2.put(snapshotKey(projectId, live.id), JSON.stringify(credential)),
+    { delays: [200, 400], retryOn: () => true },
+  );
+  await mapPool(
+    [...classes],
+    async (className) => {
+      const worker = await durableObjectWorkerName(projectId, className);
+      await (value === null
+        ? deleteWorkerSecret(env, namespace(env), worker, name)
+        : putWorkerSecret(env, namespace(env), worker, name, value));
+    },
+    { concurrency: HOST_MOVES_AT_ONCE },
+  );
+}
+
+/**
  * The modules of a release's pack, in pack order, from its version 2
  * snapshot: the upload body wrote the pack from the same module list.
  * Undefined for a release without one; the pack is then not used. The read
@@ -742,11 +892,11 @@ async function loadSnapshot(
   // stays that way: these throw WorkerModuleIntegrityError, which no retry
   // fixes. Anything else may be R2 failing for a moment.
   if (!snapshot) {
-    throw new WorkerModuleIntegrityError('Custom Durable Object release snapshot is missing.');
+    throw new WorkerModuleIntegrityError('Durable Object release snapshot is missing.');
   }
   const errors = {
-    missing: 'Custom Durable Object release module is missing.',
-    changed: 'Custom Durable Object release module changed.',
+    missing: 'Durable Object release module is missing.',
+    changed: 'Durable Object release module changed.',
   };
   // A version 1 release keeps its modules under its own prefix, and one
   // listing gives every module's size, which the streamed upload declares
@@ -883,7 +1033,7 @@ async function restoreObject(
   };
   const current = await readBindings(env, resource.cf_id);
   if (!current) {
-    throw new Error('Custom Durable Object Worker is missing.');
+    throw new Error('Durable Object Worker is missing.');
   }
   const namespaceId = verify(env, projectId, resource, current);
   if (release(current) === deploymentId) {
@@ -938,6 +1088,7 @@ async function restoreObject(
       migrations: _migrations,
       assets: originalAssets,
       assetManifest: originalAssetManifest,
+      assetIndex,
       appWorker: _appWorker,
       customClasses: _classes,
       logProject: _logProject,
@@ -948,7 +1099,30 @@ async function restoreObject(
     let assets: ReturnType<typeof buildAssetMetadata> | undefined;
     if (bindings.some((binding) => binding.type === 'assets')) {
       const assetStartedAt = Date.now();
-      const assetManifest = originalAssetManifest as Record<string, AssetManifestEntry>;
+      // A snapshot binds its deployment's index by digest (design doc 0107);
+      // older snapshots list every asset, each in its own object.
+      const deployLocal = (originalAssetManifest ?? {}) as Record<string, AssetManifestEntry>;
+      const index =
+        typeof assetIndex === 'string'
+          ? await readDeploymentAssetIndex(
+              env.STATIC_ASSETS_R2,
+              projectId,
+              deploymentId,
+              assetIndex,
+            )
+          : null;
+      const assetManifest = index ? assetIndexManifest(index) : deployLocal;
+      const locations = index ? assetIndexLocations(index) : new Map<string, AssetLocation>();
+      for (const [path, entry] of Object.entries(assetManifest)) {
+        const key = isDeployLocalAsset(path)
+          ? `worker-bundles/${projectId}/${deploymentId}/durable/assets/${entry.hash}`
+          : index
+            ? undefined
+            : legacyAssetKey(projectId, entry.hash);
+        if (key) {
+          locations.set(entry.hash, { key, offset: 0, size: entry.size });
+        }
+      }
       const session = await createAssetUploadSession(
         env.CF_ACCOUNT_ID,
         env.CF_API_TOKEN,
@@ -962,35 +1136,27 @@ async function restoreObject(
       // release's budget rather than spending the Worker upload's time.
       const signal = budget?.signal ?? new AbortController().signal;
       const readTimer = assetReadTimer();
+      const readBucket = bucketAssetLoader(session.buckets, (bucket, stop) =>
+        readTimer.time(readAssetBytes(env.STATIC_ASSETS_R2, locations, bucket, stop)),
+      );
       let jwt: string;
       try {
         jwt = await uploadAssetBuckets(
           env.CF_ACCOUNT_ID,
           session.jwt,
           session.buckets,
-          async (hash, reads) => {
-            // Once the restore has failed or its budget has ended, nothing new
-            // starts: no fallback read, and a late body is cancelled unread.
-            const stop = AbortSignal.any([signal, reads]);
-            const read = (key: string) => readR2Bytes(env.STATIC_ASSETS_R2, key, stop);
-            const bytes = await readTimer.time(
-              (async () =>
-                (await read(`assets/${projectId}/${hash}`)) ??
-                (await read(
-                  `worker-bundles/${projectId}/${deploymentId}/durable/assets/${hash}`,
-                )))(),
-            );
-            if (!bytes) {
-              throw new Error('Custom Durable Object release asset is missing.');
-            }
-            return { bytes, ...typeOf(hash) };
-          },
+          async (hash, reads) => ({
+            // Once the restore has failed or reached its deadline, nothing new
+            // starts, and a late body is cancelled unread.
+            bytes: await readBucket(hash, AbortSignal.any([signal, reads])),
+            ...typeOf(hash),
+          }),
           { readTimer, slots },
         );
       } catch (error) {
         if (signal.aborted) {
           throw new Error(
-            'The deployment reached its time limit while reading custom Durable Object assets.',
+            'The deployment reached its time limit while reading Durable Object assets.',
             { cause: error },
           );
         }
@@ -1076,7 +1242,7 @@ async function restoreObject(
     budget,
   );
   if (!published(after)) {
-    throw new Error('Custom Durable Object publication could not be verified.');
+    throw new Error('Durable Object publication could not be verified.');
   }
   console.info('[durable-objects] host released', {
     worker: resource.cf_id,
@@ -1151,6 +1317,19 @@ export async function reconcileManagedDurableObjects(
       budget === undefined || restoreEach
         ? budget
         : budget.share((budget.remainingMs() - movedMs) / 2);
+    // Write each class's row before its upload can land: a class deletion takes the row's version
+    // as proof that the class has not run since it was reviewed. A write after the upload would
+    // be skipped when the call fails although Cloudflare applied it, and a retry then finds the
+    // host in place and moves nothing.
+    await db
+      .update(resources)
+      .set({ metadata: sql`${resources.metadata}` })
+      .where(
+        inArray(
+          resources.id,
+          batch.map(({ resource }) => resource.id),
+        ),
+      );
     const outcomes = await Promise.allSettled(
       batch.map(async ({ resource, previous, next }) => {
         recordUndo?.(() => restoreObject(env, projectId, resource, previous));
@@ -1181,7 +1360,7 @@ export async function reconcileManagedDurableObjects(
   if (failures.length > 0) {
     throw new AggregateError(
       failures.map(({ error }) => error),
-      `Custom Durable Object hosts could not be restored: ${failures
+      `Durable Object hosts could not be restored: ${failures
         .map(({ resource }) => resource.binding_name)
         .join(', ')}.`,
     );
@@ -1219,11 +1398,16 @@ async function planHostMoves(
       resource.cf_id !== (await durableObjectWorkerName(projectId, resource.binding_name)) ||
       resource.metadata.dispatchNamespace !== namespace(env)
     ) {
-      throw new Error('Custom Durable Object resource does not belong to this installation.');
+      throw new Error('Durable Object resource does not belong to this installation.');
     }
     const current = await readBindings(env, resource.cf_id);
     if (!current) {
-      throw new Error('Custom Durable Object Worker is missing.');
+      // A deploy that ends before it creates a class's Worker leaves only the class's row. The
+      // namespace is recorded once the Worker exists, so without one there is nothing to idle.
+      if (resource.metadata.namespaceId === undefined && !desired.has(resource.binding_name)) {
+        return;
+      }
+      throw new Error('Durable Object Worker is missing.');
     }
     // Skip a host this pass leaves alone before checking it against
     // `manifest`, so that host cannot stop the pass for the others.
@@ -1233,7 +1417,7 @@ async function planHostMoves(
     const namespaceId = verify(env, projectId, resource, current);
     const expected = manifest?.durableObjects?.runtime?.namespaces[resource.binding_name];
     if (desired.has(resource.binding_name) && expected !== namespaceId) {
-      throw new Error('Custom Durable Object release references different storage.');
+      throw new Error('Durable Object release references different storage.');
     }
     const previous = release(current);
     const next = desired.has(resource.binding_name) ? deploymentId : null;
@@ -1385,7 +1569,7 @@ export async function verifyManagedDurableObjects(
   if (moves.length > 0) {
     const [{ resource, previous, next }] = moves;
     throw new DurableObjectHostsNotInPlaceError(
-      `Custom Durable Object host ${resource.cf_id} runs ${previous ?? 'no release'}, not ${next ?? 'no release'}.`,
+      `Durable Object host ${resource.cf_id} runs ${previous ?? 'no release'}, not ${next ?? 'no release'}.`,
     );
   }
 }
@@ -1397,7 +1581,7 @@ export async function deleteManagedDurableObject(
 ): Promise<void> {
   const worker = await durableObjectWorkerName(projectId, resource.binding_name);
   if (worker !== resource.cf_id || resource.metadata.dispatchNamespace !== namespace(env)) {
-    throw new Error('Custom Durable Object cleanup ownership differs.');
+    throw new Error('Durable Object cleanup ownership differs.');
   }
   const bindings = await readBindings(env, worker);
   if (!bindings) {
@@ -1411,4 +1595,122 @@ export async function deleteManagedDurableObject(
     worker,
     { force: true },
   );
+}
+
+function durableObjectDeletionTarget(projectId: string, worker: string): string {
+  return `durable-object-storage:${projectId}:${worker}`;
+}
+
+/**
+ * Queue the deletion of a class's storage; `finishDurableObjectDeletion` runs it. Call it under
+ * the project lock. It replaces a job already queued for the class, which names either the same
+ * storage or storage that went when the class was created again.
+ *
+ * The job has its own kind so an earlier platform release leaves it alone. That release would run
+ * a `cf-resource` job without checking whether a deploy has since taken the storage back.
+ */
+export async function queueDurableObjectDeletion(
+  tx: Db,
+  projectId: string,
+  resource: Pick<Resource, 'cf_id' | 'binding_name' | 'metadata'>,
+): Promise<void> {
+  const payload = {
+    cfId: resource.cf_id,
+    className: resource.binding_name,
+    metadata: JSON.stringify(resource.metadata),
+  };
+  await tx
+    .insert(projectCleanupJobs)
+    .values({
+      target: durableObjectDeletionTarget(projectId, resource.cf_id),
+      project_id: projectId,
+      kind: 'durable-object-storage',
+      payload,
+    })
+    .onConflictDoUpdate({
+      target: projectCleanupJobs.target,
+      set: { payload, attempts: 0, last_error: null, next_attempt_at: sql`now()` },
+    });
+}
+
+/**
+ * How a class deletion ended: Cloudflare no longer has the storage, or an earlier platform release
+ * deployed the class again first and so kept it.
+ */
+export type DurableObjectDeletionOutcome = 'deleted' | 'canceled';
+
+/**
+ * Run the recorded deletion of a class's storage, if it is still unfinished. The command that
+ * deleted the class, the hourly retry and a deploy that adds the class back all come here. The
+ * project lock keeps a retry from deleting the storage a deploy just created under the same name.
+ *
+ * The job goes only once the storage is certainly gone, or belongs to the app again. A failure
+ * keeps it. The outcome is about `storageId`, the storage the caller means, and is decided under
+ * the lock, so nothing that happens to the class afterwards changes it. Without a `storageId`,
+ * it is about whatever the job names.
+ */
+export async function finishDurableObjectDeletion(
+  env: Env,
+  db: Db,
+  projectId: string,
+  worker: string,
+  storageId?: string | null,
+): Promise<DurableObjectDeletionOutcome> {
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
+    const isJob = eq(projectCleanupJobs.target, durableObjectDeletionTarget(projectId, worker));
+    const [job] = await tx.select().from(projectCleanupJobs).where(isJob);
+    const metadata = job
+      ? (JSON.parse(job.payload.metadata) as Record<string, unknown>)
+      : undefined;
+    // A deploy creates a class only after this has finished, so an earlier platform release
+    // deployed this one. It took the storage back, or made new storage after ours was gone.
+    const created = (await getProjectResources(tx, projectId)).find(
+      (resource) =>
+        resource.type === 'durable-object' &&
+        resource.cf_id === worker &&
+        isCreatedDurableObjectClass(resource),
+    );
+    if (!metadata || (storageId !== undefined && storageId !== (metadata.namespaceId ?? null))) {
+      // Another run finished this deletion. A job left now is about storage made since.
+      return created && created.metadata.namespaceId === storageId ? 'canceled' : 'deleted';
+    }
+    await tx.delete(projectCleanupJobs).where(isJob);
+    const { className } = job.payload;
+    if (created) {
+      if (
+        metadata.namespaceId === undefined ||
+        metadata.namespaceId === created.metadata.namespaceId
+      ) {
+        await recordProjectAuditEvent(tx, {
+          projectId,
+          actor: SYSTEM_ACTOR,
+          action: 'durable_object_deletion_canceled',
+          details: { className },
+        });
+        return 'canceled';
+      }
+      return 'deleted';
+    }
+    const held = (await readBindings(env, worker))?.find(
+      (binding) => binding.type === 'durable_object_namespace' && binding.class_name === className,
+    )?.namespace_id;
+    if (held !== undefined && metadata.namespaceId !== undefined && held !== metadata.namespaceId) {
+      // The script was created again, so the storage it held before went with the old one.
+      return 'deleted';
+    }
+    await deleteManagedDurableObject(env, projectId, {
+      cf_id: worker,
+      binding_name: className,
+      metadata,
+    });
+    // An empty list is no proof: Cloudflare can hide the bindings of a Worker that is still there,
+    // and a deploy would bind its storage once they show again.
+    if (
+      (await readBindingsUntil(env, worker, (bindings) => bindings === undefined)) !== undefined
+    ) {
+      throw new Error('Cloudflare is still deleting the Durable Object storage. Try again.');
+    }
+    return 'deleted';
+  });
 }

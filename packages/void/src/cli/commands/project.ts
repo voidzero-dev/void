@@ -15,7 +15,11 @@ const jsonOption = {
 const projectJsonOptions = { ...projectOption, ...jsonOption } as const;
 
 const expiresInOption = {
-  'expires-in': { type: 'string', value: '<days>', description: 'Expiry from 1 to 90 days' },
+  'expires-in': {
+    type: 'string',
+    value: '<days>',
+    description: 'Expiry from 1 to 90 days (default: 30)',
+  },
 } as const satisfies Record<string, CliOption>;
 
 const commentOption = {
@@ -40,26 +44,30 @@ async function runProject(input: CliInput): Promise<void> {
 }
 
 const tokenCommand = defineCommand({
-  description: 'Manage project-scoped CI deploy credentials',
-  summary: 'Manage revocable, project-scoped credentials for CI deploys.',
+  description: 'Manage project tokens for CI',
+  summary: 'Manage revocable tokens for CI that deploy one project or set its secrets.',
   subcommands: {
     create: defineCommand({
-      description: 'Create a CI deploy credential',
+      description: 'Create a token that can only deploy, or only set secrets',
       options: {
         ...projectOption,
-        name: { type: 'string', value: '<label>', description: 'Credential label' },
+        name: { type: 'string', value: '<label>', description: 'Token label' },
+        secrets: {
+          type: 'boolean',
+          description: 'The token can only set secrets, not deploy',
+        },
         ...expiresInOption,
         ...jsonOption,
       },
       run: runProject,
     }),
     list: defineCommand({
-      description: 'List CI deploy credentials',
+      description: 'List project tokens and what each can do',
       options: projectJsonOptions,
       run: runProject,
     }),
     renew: defineCommand({
-      description: 'Replace a credential with a new token; the old one stops working',
+      description: 'Replace a token with a new one; the old one stops working',
       args: ['<credential-id>'],
       options: {
         ...projectOption,
@@ -69,7 +77,7 @@ const tokenCommand = defineCommand({
       run: runProject,
     }),
     revoke: defineCommand({
-      description: 'Revoke a credential now',
+      description: 'Revoke a token now',
       args: ['<credential-id>'],
       options: projectJsonOptions,
       run: runProject,
@@ -78,9 +86,13 @@ const tokenCommand = defineCommand({
   examples: [
     [
       'void project token create --name github-actions --expires-in 30',
-      'Create a CI deploy credential',
+      'Create a token that deploys from CI',
     ],
-    ['void project token revoke <id>', 'Revoke a credential now'],
+    [
+      'void project token create --name secrets-job --secrets --expires-in 90',
+      'Create a token that sets secrets from CI',
+    ],
+    ['void project token revoke <id>', 'Revoke a token now'],
   ],
 });
 
@@ -433,6 +445,39 @@ const analyticsCommand = refuseRepeatedOptions(
   }),
 );
 
+const durableObjectOptions = {
+  project: { ...projectOption.project, once: true },
+  ...jsonOption,
+} as const;
+
+const durableObjectsCommand = defineCommand({
+  description: 'List Durable Object classes and delete unused ones',
+  summary:
+    'List the Durable Object classes a Void platform stores for a project, and permanently delete ones the live deployment no longer uses.',
+  subcommands: {
+    list: defineCommand({
+      description: 'List classes, show which are unused, and how many the project can have',
+      options: durableObjectOptions,
+      run: runProject,
+    }),
+    delete: defineCommand({
+      description: 'Permanently delete an unused class and its data (admin or owner)',
+      summary:
+        'Permanently delete a class the live deployment does not use, with all its data. Older deployments that use it can no longer be rolled back to. There is no undo.',
+      args: ['<class>'],
+      options: {
+        yes: { type: 'boolean', description: 'Skip the confirmation prompt (needed in CI)' },
+        ...durableObjectOptions,
+      },
+      run: runProject,
+    }),
+  },
+  examples: [
+    ['void project durable-objects list', 'Find classes the app no longer uses'],
+    ['void project durable-objects delete LobbyWs', 'Delete one and everything it stored'],
+  ],
+});
+
 export const projectCommand: CliCommand = defineCommand({
   description: 'Manage Void projects and deployments',
   subcommands: {
@@ -454,6 +499,7 @@ export const projectCommand: CliCommand = defineCommand({
     team: teamCommand,
     'zero-trust': zeroTrustCommand,
     security: securityCommand,
+    'durable-objects': durableObjectsCommand,
     logs: defineCommand({
       description: 'Show runtime logs from the deployed project',
       options: {

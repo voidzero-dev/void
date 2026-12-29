@@ -35,6 +35,7 @@ import {
   renderHtmlAttrs,
 } from './head.ts';
 import type { HeadConfig } from './head.ts';
+import { httpExceptionMessage, isRecoverableHttpException } from './http-exception.ts';
 import { requestNonce } from './nonce.ts';
 import { withLoaderNotFoundDecision } from './not-found-context.ts';
 import { logPageError } from './page-error-log.ts';
@@ -91,6 +92,8 @@ export type PageObject = {
   deferredKeys?: Record<string, string> | undefined;
   /** Error message per failed deferred group in a prefetch payload. */
   deferredErrors?: Record<string, string> | undefined;
+  /** Status per failed deferred group whose message an error component may show. */
+  deferredErrorStatuses?: Record<string, number> | undefined;
 };
 
 export type PageRenderResult = string | ReadableStream<Uint8Array>;
@@ -608,19 +611,6 @@ async function runLoader(
   );
 }
 
-function isRecoverableHttpException(error: unknown): error is HTTPException {
-  // Application middleware may use a different installed copy of Hono.
-  const exception = error as HTTPException | null | undefined;
-  return (
-    !!exception &&
-    typeof exception.getResponse === 'function' &&
-    !exception.res &&
-    typeof exception.status === 'number' &&
-    exception.status >= 400 &&
-    exception.status < 600
-  );
-}
-
 export function isPageResponseError(error: unknown): error is Pick<HTTPException, 'getResponse'> {
   return (
     !!error &&
@@ -744,12 +734,10 @@ async function renderPageFailure(
     varyPagesResponse(c);
   }
   let status = recoverHttpError ? error.status : notFound ? 404 : 500;
-  let message = notFound
-    ? httpError && error instanceof Error
-      ? error.message || 'Not Found'
-      : 'Not Found'
-    : recoverHttpError
-      ? error.message || explicit?.statusText || 'HTTP Error'
+  let message = recoverHttpError
+    ? httpExceptionMessage(error, explicit?.statusText)
+    : notFound
+      ? (httpError && error instanceof Error && error.message) || 'Not Found'
       : 'Internal Server Error';
   if (!notFound && !recoverHttpError && options?.dev && error instanceof Error) {
     message = error.message;
@@ -971,24 +959,22 @@ function renderedResponse(
   });
 }
 
+/** `status` is set when an error component may show the message too. */
+type DeferredRejection = { error: string; status?: number };
+
 /**
- * Message sent to the browser for a rejected deferred prop. HTTPException
+ * What the browser receives for a rejected deferred prop. HTTPException
  * messages are deliberate and pass through, as in the page error handler.
  * Anything else is logged and, outside dev, replaced with a generic message so
  * internal details (SQL, hostnames, URLs) do not reach the page.
  */
-function deferredErrorMessage(c: CloudContext, err: unknown, dev: boolean): string {
-  const message = err instanceof Error ? err.message : String(err);
-  if (
-    err &&
-    typeof err === 'object' &&
-    'getResponse' in err &&
-    typeof err.getResponse === 'function'
-  ) {
-    return message;
+function deferredRejection(c: CloudContext, err: unknown, dev: boolean): DeferredRejection {
+  const error = err instanceof Error ? err.message : String(err);
+  if (isPageResponseError(err)) {
+    return { error, ...(isRecoverableHttpException(err) && { status: err.status }) };
   }
   logPageError(c.req.raw, 500, err, 'deferred prop failed');
-  return dev ? message : 'Internal Server Error';
+  return { error: dev ? error : 'Internal Server Error' };
 }
 
 /** Build a streaming response that sends an initial chunk then streams deferred results. */
@@ -999,7 +985,7 @@ function streamDeferredResponse(
   contentType: string,
   dev: boolean,
   formatResolved: (group: string, data: unknown) => string,
-  formatRejected: (group: string, error: string) => string,
+  formatRejected: (group: string, rejection: DeferredRejection) => string,
   assetTags?: AssetTags,
 ): Response {
   const encoder = new TextEncoder();
@@ -1010,7 +996,7 @@ function streamDeferredResponse(
   const pendingChunks = entries.map(([group, { resolver }]) =>
     resolver(c)
       .then((data) => formatResolved(group, data))
-      .catch((err: unknown) => formatRejected(group, deferredErrorMessage(c, err, dev))),
+      .catch((err: unknown) => formatRejected(group, deferredRejection(c, err, dev))),
   );
 
   (async () => {
@@ -1180,6 +1166,7 @@ async function runPageGet(
           if (resolvesDeferredInline(c) && hasDeferred) {
             const resolvedProps = { ...immediateProps };
             let deferredErrors: Record<string, string> | undefined;
+            let deferredErrorStatuses: Record<string, number> | undefined;
             await Promise.all(
               Object.entries(deferredMap).map(async ([group, { resolver, keys }]) => {
                 try {
@@ -1196,11 +1183,11 @@ async function runPageGet(
                     }
                   }
                 } catch (err) {
-                  (deferredErrors ??= {})[group] = deferredErrorMessage(
-                    c,
-                    err,
-                    options?.dev === true,
-                  );
+                  const { error, status } = deferredRejection(c, err, options?.dev === true);
+                  (deferredErrors ??= {})[group] = error;
+                  if (status !== undefined) {
+                    (deferredErrorStatuses ??= {})[group] = status;
+                  }
                   for (const key of keys) {
                     delete resolvedProps[key];
                   }
@@ -1212,6 +1199,7 @@ async function runPageGet(
               props: resolvedProps,
               deferred: undefined,
               ...(deferredErrors && { deferredErrors }),
+              ...(deferredErrorStatuses && { deferredErrorStatuses }),
             });
           }
 
@@ -1232,7 +1220,7 @@ async function runPageGet(
             'application/x-ndjson',
             options?.dev === true,
             (group, data) => serializePageData({ __deferred: group, data }) + '\n',
-            (group, error) => serializePageData({ __deferred: group, error }) + '\n',
+            (group, rejection) => serializePageData({ __deferred: group, ...rejection }) + '\n',
           );
         }
 
@@ -1260,9 +1248,9 @@ async function runPageGet(
             const g = safeJsonStringify(group);
             return `\n<script${nonceAttr(assetTags.nonce)}>(function(d){window.__resolveDeferred?window.__resolveDeferred(${g},d,true):(window.__deferredQueue??=[]).push([${g},d,0,true])})(${serializePageData(data)})</script>`;
           },
-          (group, error) => {
+          (group, { error, status }) => {
             const g = safeJsonStringify(group);
-            return `\n<script${nonceAttr(assetTags.nonce)}>(function(e){window.__rejectDeferred?window.__rejectDeferred(${g},e):(window.__deferredQueue??=[]).push([${g},0,e])})(${safeJsonStringify(error)})</script>`;
+            return `\n<script${nonceAttr(assetTags.nonce)}>(function(e,s){window.__rejectDeferred?window.__rejectDeferred(${g},e,s):(window.__deferredQueue??=[]).push([${g},0,e,s])})(${safeJsonStringify(error)}${status === undefined ? '' : `,${status}`})</script>`;
           },
           assetTags,
         );

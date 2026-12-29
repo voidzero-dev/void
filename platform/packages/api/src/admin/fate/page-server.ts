@@ -1,6 +1,8 @@
 import { dataView, FateRequestError, resolver, resolveSourceById } from '@nkzw/fate/server';
 import type { Entity, SourceDefinition, SourceInput, SourceRegistry } from '@nkzw/fate/server';
 import type { Context } from 'hono';
+import { object, string } from 'valibot';
+import type { InferOutput } from 'valibot';
 import type { ApiEnv } from '../../env.ts';
 import { OperatorError } from '../../operator/common.ts';
 import {
@@ -25,6 +27,7 @@ import {
   loadSignupPage,
   loadUserDetailPage,
   loadUsersPage,
+  loadBindingsPage,
   loadZeroTrustPage,
 } from './page-data.ts';
 
@@ -58,6 +61,7 @@ type AuthNewRecord = Awaited<ReturnType<typeof loadAuthNewPage>>;
 type AuthEditRecord = Awaited<ReturnType<typeof loadAuthEditPage>>;
 type EmailSettingsRecord = Awaited<ReturnType<typeof loadEmailSettingsPage>>;
 type EmailProjectRecord = Awaited<ReturnType<typeof loadEmailProjectPage>>;
+type BindingsRecord = Awaited<ReturnType<typeof loadBindingsPage>>;
 type ZeroTrustRecord = Awaited<ReturnType<typeof loadZeroTrustPage>>;
 type SecurityRecord = Awaited<ReturnType<typeof loadSecurityPage>>;
 
@@ -226,6 +230,13 @@ const securityDataView = dataView<SecurityRecord>('AdminSecurity')({
   scans: true,
   requests: true,
 });
+const bindingsDataView = dataView<BindingsRecord>('AdminBindings')({
+  id: true,
+  enabled: true,
+  configured: true,
+  resources: true,
+  grants: true,
+});
 const zeroTrustDataView = dataView<ZeroTrustRecord>('AdminZeroTrust')({
   id: true,
   publicGate: true,
@@ -264,6 +275,7 @@ export type AdminAuthNew = Entity<typeof authNewDataView, 'AdminAuthNew'>;
 export type AdminAuthEdit = Entity<typeof authEditDataView, 'AdminAuthEdit'>;
 export type AdminEmailSettings = Entity<typeof emailSettingsDataView, 'AdminEmailSettings'>;
 export type AdminEmailProject = Entity<typeof emailProjectDataView, 'AdminEmailProject'>;
+export type AdminBindings = Entity<typeof bindingsDataView, 'AdminBindings'>;
 export type AdminZeroTrust = Entity<typeof zeroTrustDataView, 'AdminZeroTrust'>;
 export type AdminSecurity = Entity<typeof securityDataView, 'AdminSecurity'>;
 
@@ -312,6 +324,7 @@ const emailProjectSource: SourceDefinition<EmailProjectRecord> = {
   id: 'id',
   view: emailProjectDataView,
 };
+const bindingsSource: SourceDefinition<BindingsRecord> = { id: 'id', view: bindingsDataView };
 const zeroTrustSource: SourceDefinition<ZeroTrustRecord> = { id: 'id', view: zeroTrustDataView };
 const securitySource: SourceDefinition<SecurityRecord> = { id: 'id', view: securityDataView };
 
@@ -332,6 +345,7 @@ export const pageSourceByType = new Map<string, SourceDefinition>([
   ['AdminAuthEdit', authEditSource],
   ['AdminEmailSettings', emailSettingsSource],
   ['AdminEmailProject', emailProjectSource],
+  ['AdminBindings', bindingsSource],
   ['AdminZeroTrust', zeroTrustSource],
   ['AdminSecurity', securitySource],
 ]);
@@ -379,16 +393,9 @@ registerPage(authNewSource, loadAuthNewPage);
 registerPage(authEditSource, loadAuthEditPage);
 registerPage(emailSettingsSource, loadEmailSettingsPage);
 registerPage(emailProjectSource, loadEmailProjectPage);
+registerPage(bindingsSource, loadBindingsPage);
 registerPage(zeroTrustSource, loadZeroTrustPage);
 registerPage(securitySource, loadSecurityPage);
-
-function pagePath(input: { args?: Record<string, unknown> }) {
-  const path = input.args?.path;
-  if (typeof path !== 'string') {
-    throw new Error('Admin page path is required.');
-  }
-  return path;
-}
 
 export const PageRoot = {
   plans: plansDataView,
@@ -407,16 +414,21 @@ export const PageRoot = {
   authEdit: authEditDataView,
   emailSettings: emailSettingsDataView,
   emailProject: emailProjectDataView,
+  bindings: bindingsDataView,
   zeroTrust: zeroTrustDataView,
   security: securityDataView,
 };
 
+const pageArgs = object({ path: string() });
+type PageInput = SourceInput & { args: InferOutput<typeof pageArgs> };
+
 function pageQuery(source: SourceDefinition) {
   return {
-    resolve: ({ ctx, input }: { ctx: AdminContext; input: SourceInput }) =>
+    args: pageArgs,
+    resolve: ({ ctx, input }: { ctx: AdminContext; input: PageInput }) =>
       resolveSourceById({
         ctx,
-        id: pagePath(input),
+        id: input.args.path,
         input,
         registry: pageRegistry,
         source,
@@ -441,6 +453,7 @@ export const pageQueries = {
   authEdit: pageQuery(authEditSource),
   emailSettings: pageQuery(emailSettingsSource),
   emailProject: pageQuery(emailProjectSource),
+  bindings: pageQuery(bindingsSource),
   zeroTrust: pageQuery(zeroTrustSource),
   security: pageQuery(securitySource),
 };

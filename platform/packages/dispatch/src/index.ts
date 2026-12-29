@@ -1,6 +1,5 @@
 import { errorMessage } from '@void/deploy-core';
-import { isolateCache, readJson, readText, within } from '@void/deploy-core/async';
-import type { IsolateCache } from '@void/deploy-core/async';
+import { readJson, readText, within } from '@void/deploy-core/async';
 import {
   isClientManifest,
   isStaleBuildReload,
@@ -9,7 +8,10 @@ import {
   PAGES_BUILD_HEADER,
   PAGES_PROTOCOL_VERSION,
   redirectToHttps,
+  VoidHeader,
 } from '@void/edge';
+import { appCallErrorResponse } from '@void/edge/app-call';
+import type { AppCallBindingProps } from '@void/edge/app-call';
 import { PlatformHeader } from '@void/edge/platform-headers';
 import {
   checkVoidCredential,
@@ -34,7 +36,6 @@ import {
   readQueueRoute,
   readRecentAssetDeployments,
   readRoutingEntry,
-  readServingAssetManifest,
   recentAssetDeploymentsKey,
 } from '@voidcloud/api/routing-records';
 import type { RoutingEntry } from '@voidcloud/api/routing-records';
@@ -42,9 +43,25 @@ import { WorkerEntrypoint } from 'cloudflare:workers';
 import { getPath } from 'hono/utils/url';
 import { forwardProjectAccess, projectAccessVerifier } from './access.ts';
 import { readAnalyticsSetting } from './analytics-setting.ts';
+import { deliverAppCall, issuePersonGrant } from './app-call.ts';
+import {
+  findListedAsset,
+  openDeploymentAssetIndex,
+  resolveDeploymentAsset,
+  STATIC_ASSET_HEDGE_DELAY_MS,
+  StaticAssetReadError,
+  staticAssetHedgeDelayMs,
+} from './asset-index.ts';
+import type {
+  DeploymentAsset,
+  DeploymentAssetIndex,
+  ListedDeploymentAsset,
+  ResolvedDeploymentAsset,
+} from './asset-index.ts';
 import type { Env } from './env.ts';
 import { createErrorResponse, createMaintenanceResponse } from './error-page.ts';
 import { applyHeaderRules } from './headers.ts';
+import { extractSubdomainSlug } from './hostname.ts';
 import {
   readIsrCache,
   writeIsrCache,
@@ -56,6 +73,7 @@ import {
   hasCurrentPagesJsonCachePolicy,
   hasCurrentSharedCachePolicy,
   hasSharedCacheOptOut,
+  isPageRedirect,
   isSharedCacheableResponse,
   markPagesJsonCachePolicy,
   usesCspNonce,
@@ -75,10 +93,12 @@ import type { FailureKind, RequestType } from './metering.ts';
 import { classifyPageView, isHtmlResponse } from './page-view.ts';
 import type { PageView } from './page-view.ts';
 import { applicationEdgeCache, resolveProjectHostname } from './project-hostname.ts';
+import { isProjectSuspended } from './project-suspension.ts';
 import { classifyDynamicRequestType, hasExtension, isApiPath } from './request-type.ts';
 import { applyRoutingRules, mergeQueryIntoLocation } from './routing-rules.ts';
-import { resolveStaticPath, resolveAssetContentType, safeDecodePathname } from './static.ts';
+import { getContentType, resolveAssetContentType, safeDecodePathname } from './static.ts';
 import type { AssetConfig } from './static.ts';
+import { getWorker, isReservedWorkerPath, rebuildRequest } from './user-worker.ts';
 import {
   buildVariantOriginalUrl,
   exactQueryAllowlist,
@@ -87,15 +107,15 @@ import {
 import {
   dispatchDeadline,
   DispatchTimeoutError,
+  remainingTimeoutBudget,
   resolveTimeoutMs,
   withDelayedHedge,
 } from './with-timeout.ts';
 
-// Written by the API (suspension.ts projectSuspensionKey) while an administrator
-// has suspended the project's owner.
-async function isProjectSuspended(env: Env, projectId: string): Promise<boolean> {
+// A failed read relays the batch rather than holding it.
+async function pausesQueueRelay(env: Env, projectId: string): Promise<boolean> {
   try {
-    return (await env.ROUTING.get(`project-suspended:${projectId}`, { cacheTtl: 60 })) !== null;
+    return await isProjectSuspended(env, projectId);
   } catch (error) {
     console.error(`[queue-relay] suspension check failed project="${projectId}"; relaying`, error);
     return false;
@@ -108,7 +128,6 @@ type QueueRelayHeaders = {
 };
 
 const CLIENT_REVALIDATE_CACHE_CONTROL = 'public, max-age=0, must-revalidate';
-const STATIC_ASSET_HEDGE_DELAY_MS = 1000;
 const RECENT_ASSET_LOOKUP_TIMEOUT_MS = 1000;
 // The recent-deployments list names at most RECENT_ASSET_DEPLOYMENT_LIMIT IDs.
 const RECENT_ASSET_DEPLOYMENTS_READ_LIMIT = 64 * 1024;
@@ -381,124 +400,6 @@ function isLikelyCfAssetStub(response: Response): boolean {
   return contentLength > 0 && contentLength < CF_ASSETS_STUB_MAX_LENGTH;
 }
 
-// The ms left of a static-asset budget, for a hedged read that sets its own deadline.
-function remainingTimeoutBudget(startedAt: number, timeoutMs: number): number {
-  if (!(timeoutMs > 0 && Number.isFinite(timeoutMs))) {
-    return timeoutMs;
-  }
-  const remainingMs = timeoutMs - (Date.now() - startedAt);
-  if (remainingMs <= 0) {
-    throw new DispatchTimeoutError('static-asset');
-  }
-  return remainingMs;
-}
-
-function staticAssetHedgeDelayMs(timeoutMs: number): number {
-  return timeoutMs > 0 && Number.isFinite(timeoutMs)
-    ? Math.min(STATIC_ASSET_HEDGE_DELAY_MS, timeoutMs / 2)
-    : 0;
-}
-
-// Parsed serving manifests, by ROUTING binding (so each environment reads its
-// own) and deployment ID. The API writes a deployment's manifest before
-// routing points at it and does not change it after, except for an operator
-// asset migration that keeps the original files, so a cached manifest stays
-// correct; a day, the KV edge cache TTL of the same key, still bounds how long
-// an isolate keeps one. A parsed manifest takes about 1.7 bytes of heap per
-// character of JSON (around 100 bytes per asset), so the cache keeps at most
-// ASSET_MANIFEST_CACHE_CHARACTERS of JSON, about 28 MB of a 128 MB isolate:
-// a 50,000-asset manifest is 3.4M characters. A missing manifest may be a
-// write that has not reached this location yet, so it is never kept.
-const ASSET_MANIFEST_CACHE_CHARACTERS = 16 * 1024 * 1024;
-type CachedAssetManifest = Readonly<{ manifest: Record<string, string>; length: number }> | null;
-const assetManifestCaches = new WeakMap<KVNamespace, IsolateCache<string, CachedAssetManifest>>();
-
-async function fetchAssetManifest(
-  env: Env,
-  deploymentId: string,
-  projectId: string,
-  timeoutMs: number,
-  cacheTtl = 86_400,
-): Promise<Record<string, string> | null> {
-  let assetManifests = assetManifestCaches.get(env.ROUTING);
-  if (!assetManifests) {
-    assetManifests = isolateCache({
-      max: 64,
-      ttlMs: 86_400_000,
-      weight: {
-        of: (read) => read?.length ?? Number.POSITIVE_INFINITY,
-        max: ASSET_MANIFEST_CACHE_CHARACTERS,
-      },
-    });
-    assetManifestCaches.set(env.ROUTING, assetManifests);
-  }
-  const read = await assetManifests.get(deploymentId, () =>
-    readAssetManifest(env, deploymentId, projectId, timeoutMs, cacheTtl),
-  );
-  return read?.manifest ?? null;
-}
-
-async function readAssetManifest(
-  env: Env,
-  deploymentId: string,
-  projectId: string,
-  timeoutMs: number,
-  cacheTtl: number,
-): Promise<Readonly<{ manifest: Record<string, string>; length: number }> | null> {
-  const hedgeDelayMs = staticAssetHedgeDelayMs(timeoutMs);
-  try {
-    const raw = await withDelayedHedge(
-      () => env.ROUTING.get(`manifest:${deploymentId}`, { cacheTtl }),
-      {
-        delayMs: hedgeDelayMs,
-        timeoutMs,
-        label: 'static-asset',
-        onHedge: () => {
-          console.warn(
-            JSON.stringify({
-              event: 'wfp-asset-manifest-read-hedge',
-              projectId,
-              deploymentId,
-              delayMs: hedgeDelayMs,
-              ts: Date.now(),
-            }),
-          );
-        },
-      },
-    );
-    if (!raw) {
-      return null;
-    }
-    const manifest = readServingAssetManifest(raw);
-    if (!manifest) {
-      throw new Error('Invalid persisted serving manifest');
-    }
-    return { manifest, length: raw.length };
-  } catch (error) {
-    console.error(
-      JSON.stringify({
-        event:
-          error instanceof DispatchTimeoutError
-            ? 'wfp-asset-manifest-timeout'
-            : 'wfp-asset-manifest-read-error',
-        projectId,
-        deploymentId,
-        error:
-          error instanceof DispatchTimeoutError
-            ? undefined
-            : error instanceof Error
-              ? error.message
-              : String(error),
-        ts: Date.now(),
-      }),
-    );
-    if (error instanceof DispatchTimeoutError) {
-      throw error;
-    }
-    throw new StaticAssetReadError(error);
-  }
-}
-
 /**
  * Whether the routed deployment answered a hashed-asset path without the asset:
  * a 404, or the HTML shell that `not_found_handling` serves for an unknown path.
@@ -547,23 +448,33 @@ async function serveRecentDeploymentAsset(
       if (deploymentId === routedId) {
         continue;
       }
-      const manifest = await fetchAssetManifest(
-        env,
-        deploymentId,
-        routing.projectId,
-        remainingTimeoutBudget(startedAt, timeoutMs),
-        RECENT_DEPLOYMENT_MANIFEST_CACHE_TTL,
-      ).catch(() => null);
-      const path = manifest?.[pathname] ? pathname : safeDecodePathname(pathname);
-      const hash = manifest?.[path];
-      const buildHash = manifest?.['/.vite/manifest.json'];
-      if (!hash || !buildHash) {
+      let listed: ListedDeploymentAsset | null = null;
+      let buildAsset: DeploymentAsset | undefined;
+      try {
+        const assetIndex = await openDeploymentAssetIndex(
+          env,
+          deploymentId,
+          routing.projectId,
+          remainingTimeoutBudget(startedAt, timeoutMs),
+          RECENT_DEPLOYMENT_MANIFEST_CACHE_TTL,
+        );
+        if (assetIndex) {
+          [listed, buildAsset] = await Promise.all([
+            findListedAsset(assetIndex, pathname),
+            assetIndex.file('/.vite/manifest.json'),
+          ]);
+        }
+      } catch {
+        // A deployment whose index cannot be read is skipped, like one without the file.
+      }
+      if (!listed || !buildAsset) {
         continue;
       }
+      const { path } = listed;
       // The same directory can contain both fingerprinted build outputs and public files.
       const build = await fetchStaticAsset(
         env,
-        buildHash,
+        buildAsset,
         '/.vite/manifest.json',
         routing.projectId,
         deploymentId,
@@ -584,7 +495,7 @@ async function serveRecentDeploymentAsset(
       }
       const asset = await fetchStaticAsset(
         env,
-        hash,
+        listed.asset,
         path,
         routing.projectId,
         deploymentId,
@@ -623,25 +534,29 @@ async function serveWfpAssetFallback(
   pathname: string,
   timeoutMs = 10_000,
   fallbackPathname?: string,
+  findRecent?: () => Promise<Response | null>,
 ): Promise<{ response: Response; pathname: string } | null> {
   if (!routing.assetManifestId) {
     return null;
   }
-  const startedAt = Date.now();
-  const assetManifest = await fetchAssetManifest(
+  const assetIndex = await openDeploymentAssetIndex(
     env,
     routing.assetManifestId,
     routing.projectId,
-    remainingTimeoutBudget(startedAt, timeoutMs),
+    timeoutMs,
   );
-  if (!assetManifest) {
+  if (!assetIndex) {
     return null;
   }
   const assetConfig: AssetConfig = routing.assetConfig ?? { not_found_handling: 'none' };
   let resolvedPathname = pathname;
-  let resolved = resolveStaticPath(pathname, assetManifest, assetConfig);
+  const answer = await resolveDeploymentAsset(assetIndex, pathname, assetConfig, findRecent);
+  if ('recent' in answer) {
+    return { response: answer.recent, pathname };
+  }
+  let { resolved } = answer;
   if ((!resolved || resolved.notFound) && fallbackPathname && fallbackPathname !== pathname) {
-    const fallbackResolved = resolveStaticPath(fallbackPathname, assetManifest, assetConfig);
+    const fallbackResolved = await assetIndex.resolve(fallbackPathname, assetConfig);
     if (fallbackResolved && !fallbackResolved.notFound) {
       resolved = fallbackResolved;
       resolvedPathname = fallbackPathname;
@@ -661,11 +576,11 @@ async function serveWfpAssetFallback(
   }
   const assetResponse = await fetchStaticAsset(
     env,
-    resolved.hash,
+    resolved.asset,
     resolved.path,
     routing.projectId,
     routing.assetManifestId,
-    remainingTimeoutBudget(startedAt, timeoutMs),
+    assetIndex.budget.remaining(),
   );
   if (!assetResponse) {
     return null;
@@ -705,7 +620,15 @@ async function maybeServeWfpAssetFallback(opts: {
   timeoutMs?: number;
   deadline?: Readonly<{ startedAt: number; timeoutMs: number }>;
   fallbackPathname?: string;
-}): Promise<{ response: Response; failureKind?: FailureKind; pathname: string }> {
+  /** For a hashed asset, see `resolveDeploymentAsset`. */
+  findRecent?: () => Promise<Response | null>;
+}): Promise<{
+  response: Response;
+  failureKind?: FailureKind;
+  pathname: string;
+  /** Dispatch gave up on the app's answer and wrote this one. */
+  timedOut?: true;
+}> {
   const startedAt = opts.deadline?.startedAt ?? Date.now();
   const timeoutMs = opts.deadline?.timeoutMs ?? opts.timeoutMs ?? 10_000;
   if (isEventStreamResponse(opts.response)) {
@@ -730,6 +653,7 @@ async function maybeServeWfpAssetFallback(opts: {
       opts.pathname,
       remainingTimeoutBudget(startedAt, timeoutMs),
       opts.fallbackPathname,
+      opts.findRecent,
     );
   } catch (error) {
     // Once the CF poison stub is confirmed, never pass its HTTP 200 through:
@@ -740,6 +664,7 @@ async function maybeServeWfpAssetFallback(opts: {
         return {
           response: timeoutResponse(503, 'dispatch'),
           pathname: opts.pathname,
+          timedOut: true,
         };
       }
       return {
@@ -777,45 +702,13 @@ async function maybeServeWfpAssetFallback(opts: {
   return fallback;
 }
 
-/**
- * Rebuild a `Request` with mutated headers, optionally under a new URL.
- * Handles the body-preservation cases we hit at three points in the fetch
- * handler (ingress header-strip, rewrite URL swap, post-ISR dispatch):
- *
- * - Body already consumed/locked: drop body and any stale framing headers
- *   (`content-length` / `transfer-encoding`) — some runtimes reject bodiless
- *   frames that still advertise a framing size.
- * - GET / HEAD: no body to forward; skip the body + duplex dance.
- * - Everything else: forward the streaming body with `duplex: 'half'`.
- */
-export function rebuildRequest(
-  request: Request,
-  url: string,
-  mutateHeaders: (headers: Headers) => void,
-): Request {
-  const headers = new Headers(request.headers);
-  mutateHeaders(headers);
-  // `cf` (country, colo, botManagement, tlsClientAuth, …) is populated by
-  // the CF edge and read by user workers. A plain `new Request(url, init)`
-  // does not propagate it; we have to thread it through init.cf explicitly.
-  const cfProperties = request.cf;
-  if (request.bodyUsed || request.body?.locked) {
-    headers.delete('content-length');
-    headers.delete('transfer-encoding');
-    return new Request(url, { method: request.method, headers, cf: cfProperties });
-  }
-  if (request.method === 'GET' || request.method === 'HEAD') {
-    return new Request(url, { method: request.method, headers, cf: cfProperties });
-  }
-  return new Request(url, {
-    method: request.method,
-    headers,
-    body: request.body,
-    cf: cfProperties,
-    // @ts-expect-error -- duplex required for streaming bodies in CF Workers
-    duplex: 'half',
-  });
-}
+/** What the entry point needs to know about an answer; `fetch` below fills it in. */
+type DispatchOutcome = {
+  /** The hostname is one level below a project's own, whether or not such a project exists. */
+  subdomain?: boolean;
+  /** The answer came from the app's code or one of its files, not from dispatch. */
+  answeredByApp?: boolean;
+};
 
 const dispatcher = {
   async fetch(
@@ -823,8 +716,11 @@ const dispatcher = {
     env: Env,
     ctx: ExecutionContext,
     privatePreview = false,
+    outcome: DispatchOutcome = {},
   ): Promise<Response> {
     env = await resolvePlatformApplicationEnvironment(env);
+    const subdomainSlug = projectSubdomainSlug(request, env);
+    outcome.subdomain = subdomainSlug !== null;
     // Record 0103: dispatch checks the one credential it reads, then strips every credential and
     // every header a Void hop asserts. Dispatch sets its own after this, so app code only sees the
     // copies dispatch verified and never a secret.
@@ -879,25 +775,15 @@ const dispatcher = {
     const timeoutMs = resolveTimeoutMs(env.DISPATCH_TIMEOUT_MS);
     const workerTimeoutMs = resolveTimeoutMs(env.DISPATCH_TIMEOUT_MS, 0);
 
-    // Block Void-internal routes from external HTTP access.
-    // Only /__void/* is reserved by the platform — other __ prefixes
-    // (e.g. /__nuxt_content, /__og-image__) are user/framework assets.
-    // The project Worker matches routes on Hono's decoded path, where
-    // `/%5F%5Fvoid/queue` is `/__void/queue`, so check that path, not the raw one.
-    const routePath = getPath(request);
-    if (
-      routePath === '/__void' ||
-      routePath.startsWith('/__void/') ||
-      // Legacy: old SDK versions register these top-level paths. Block them
-      // at the edge so we don't rely solely on worker-side token checks.
-      // TODO: remove once all deployed workers use /__void/* paths. See #88
-      routePath === '/__scheduled' ||
-      routePath === '/__queue'
-    ) {
+    // Block Void-internal routes from external HTTP access, at the edge so we don't rely solely
+    // on worker-side token checks.
+    if (isReservedWorkerPath(getPath(request))) {
       return createErrorResponse(request, 404, 'Not Found');
     }
 
-    const selected = await resolveProjectHostname(url.hostname, env);
+    const selected: Awaited<ReturnType<typeof resolveProjectHostname>> = subdomainSlug
+      ? { slug: subdomainSlug, workersDev: false }
+      : await resolveProjectHostname(url.hostname, env);
     const slug = selected.slug;
     if (selected.workersDev && !selected.projectId) {
       return createErrorResponse(request, 404, 'Not Found');
@@ -911,7 +797,7 @@ const dispatcher = {
       },
     );
     let previewRoute = privatePreview;
-    if (!routingRaw && !privatePreview && slug?.startsWith('preview-')) {
+    if (!routingRaw && !privatePreview && !subdomainSlug && slug?.startsWith('preview-')) {
       routingRaw = await env.ROUTING.get(previewRouteKey(routingKey), { cacheTtl: 60 });
       previewRoute = true;
     }
@@ -930,6 +816,17 @@ const dispatcher = {
     }
     if (selected.projectId && selected.projectId !== routing.projectId) {
       return createErrorResponse(request, 404, 'Not Found');
+    }
+    if (subdomainSlug) {
+      if (!routing.subdomains || privatePreview) {
+        return createErrorResponse(request, 404, 'Not Found', {
+          'Cache-Control': 'public, max-age=30',
+        });
+      }
+      const redirect = redirectToHttps(request);
+      if (redirect) {
+        return redirect;
+      }
     }
     // Keep omission distinct from false so a future platform default can change
     // without overriding an application's explicit opt-out.
@@ -958,10 +855,13 @@ const dispatcher = {
     if (Boolean(routing.privatePreview) !== privatePreview) {
       return createErrorResponse(request, 404, 'Not Found', { 'Cache-Control': 'no-store' });
     }
-    // Only a GET outside a preview can be a page view. Start the setting read
-    // now so it has usually finished by the time `meter()` runs.
+    // Anyone can make up a project's subdomains, so they would fill the shared caches, and an app
+    // that caches one by mistake would show it to others. Every request there reaches the app.
+    const usesSharedCache = !subdomainSlug;
+    // Only a GET outside a preview and a project's subdomains can be a page view. Start the
+    // setting read now so it has usually finished by the time `meter()` runs.
     const analyticsSetting =
-      request.method === 'GET' && !previewRoute && !routing.privatePreview
+      request.method === 'GET' && !previewRoute && !routing.privatePreview && !subdomainSlug
         ? readAnalyticsSetting(env.ROUTING, routing.projectId)
         : undefined;
 
@@ -999,10 +899,15 @@ const dispatcher = {
             return null;
           }
           const path = resource === 'requests' ? '/usage-limit.html' : '/execution-limit.html';
-          const manifest = await fetchAssetManifest(env, deploymentId, routing.projectId, 2000);
-          const hash = manifest?.[path];
-          return hash
-            ? fetchStaticAsset(env, hash, path, routing.projectId, deploymentId, 2000)
+          const assetIndex = await openDeploymentAssetIndex(
+            env,
+            deploymentId,
+            routing.projectId,
+            2000,
+          );
+          const asset = await assetIndex?.file(path);
+          return asset
+            ? fetchStaticAsset(env, asset, path, routing.projectId, deploymentId, 2000)
             : null;
         },
       );
@@ -1099,6 +1004,11 @@ const dispatcher = {
     };
     const meterStaticAssetFailure = (kind: FailureKind) =>
       meter(staticAssetFailureResponse(kind), kind);
+    // Every return of an answer the app's code or files gave. The rest are dispatch's own.
+    const meterAppAnswer = (response: Response) => {
+      outcome.answeredByApp = true;
+      return meter(response);
+    };
 
     // The user's worker blew the dispatch budget. It returned nothing, so it
     // logged nothing, and its own tail event records only `canceled` — which a
@@ -1167,9 +1077,14 @@ const dispatcher = {
       !/\.html?$/i.test(pathname) &&
       pathname.startsWith('/' + routing.hashedAssetsPrefix + '/'),
     );
+    // One lookup per request, whichever of the paths below needs it first.
+    const hashedPathname = pathname;
+    let recentAsset: Promise<Response | null> | undefined;
+    const findRecentAsset = () =>
+      (recentAsset ??= serveRecentDeploymentAsset(env, routing, hashedPathname, timeoutMs));
     // Edge-cache hashed static assets (immutable, content-addressed URLs)
     if (hashedAssetRequest && !workerFirst) {
-      if (isSharedStaticCacheRequestEligible(request)) {
+      if (usesSharedCache && isSharedStaticCacheRequestEligible(request)) {
         // Cache key tracks the post-rewrite (hash-bearing) URL, not the
         // request URL: hashed entries are stored with a 1-year immutable
         // Cache-Control, so a redirect rule that maps a stable path like
@@ -1254,9 +1169,14 @@ const dispatcher = {
               response: cached,
               userAgent: request.headers.get('user-agent'),
               timeoutMs,
+              findRecent: findRecentAsset,
             });
             if (repairResult.response !== cached) {
-              if (isStaticCacheResponseEligible(repairResult.response)) {
+              if (
+                isStaticCacheResponseEligible(repairResult.response) &&
+                // Never cache a miss as the asset: a 200 here can be the HTML shell.
+                !isHashedAssetMiss(repairResult.response)
+              ) {
                 const repaired = new Response(repairResult.response.body, repairResult.response);
                 repaired.headers.set('Cache-Control', 'public, max-age=31536000, immutable');
                 markSharedCachePolicy(repaired.headers);
@@ -1278,14 +1198,16 @@ const dispatcher = {
         // Cache miss — fetch from KV/R2 for static deployments, or invoke worker
         if (routing.staticDeploymentId) {
           const staticAssetStartedAt = Date.now();
-          let assetManifest: Record<string, string> | null;
+          let assetIndex: DeploymentAssetIndex | null;
+          let listed: ListedDeploymentAsset | null;
           try {
-            assetManifest = await fetchAssetManifest(
+            assetIndex = await openDeploymentAssetIndex(
               env,
               routing.staticDeploymentId,
               routing.projectId,
               remainingTimeoutBudget(staticAssetStartedAt, timeoutMs),
             );
+            listed = assetIndex && (await findListedAsset(assetIndex, pathname));
           } catch (err) {
             if (err instanceof DispatchTimeoutError) {
               return meterStaticAssetFailure(PLATFORM_STATIC_ASSET_TIMEOUT);
@@ -1295,34 +1217,22 @@ const dispatcher = {
             }
             throw err;
           }
-          if (!assetManifest) {
+          if (!assetIndex) {
             return meterStaticAssetFailure(PLATFORM_STATIC_ASSET_MISSING);
           }
-          // Manifest keys are decoded on-disk paths, but `pathname` stays
-          // percent-encoded. Try the raw key, then the decoded key (e.g. a
-          // hashed file named `oxc masthead.riv` requested as `oxc%20masthead.riv`).
-          let assetPath = pathname;
-          let hash = assetManifest[pathname];
-          if (!hash) {
-            const decoded = safeDecodePathname(pathname);
-            if (decoded !== pathname && assetManifest[decoded]) {
-              assetPath = decoded;
-              hash = assetManifest[decoded];
-            }
-          }
           let response: Response;
-          if (hash) {
+          if (listed) {
             try {
               const assetResponse = await fetchStaticAsset(
                 env,
-                hash,
-                assetPath,
+                listed.asset,
+                listed.path,
                 routing.projectId,
                 routing.staticDeploymentId,
                 remainingTimeoutBudget(staticAssetStartedAt, timeoutMs),
               );
               if (!assetResponse) {
-                logStaticAssetMissing(routing, assetPath, hash);
+                logStaticAssetMissing(routing, listed.path, listed.asset);
                 return meterStaticAssetFailure(PLATFORM_STATIC_ASSET_MISSING);
               }
               response = assetResponse;
@@ -1338,9 +1248,7 @@ const dispatcher = {
               throw err;
             }
           } else {
-            response =
-              (await serveRecentDeploymentAsset(env, routing, pathname, timeoutMs)) ??
-              createErrorResponse(request, 404, 'Not Found');
+            response = (await findRecentAsset()) ?? createErrorResponse(request, 404, 'Not Found');
           }
           if (isStaticCacheResponseEligible(response)) {
             const res = new Response(response.body, response);
@@ -1368,11 +1276,12 @@ const dispatcher = {
             response,
             userAgent: request.headers.get('user-agent'),
             deadline: { startedAt: wfpAssetStartedAt, timeoutMs },
+            findRecent: findRecentAsset,
           });
           response = fallbackResult.response;
           const failureKind = fallbackResult.failureKind;
           if (!failureKind && isHashedAssetMiss(response)) {
-            const recent = await serveRecentDeploymentAsset(env, routing, pathname, timeoutMs);
+            const recent = await findRecentAsset();
             if (!recent) {
               // Never cache a miss as the asset: a 200 here is the HTML shell.
               return finalizeAsset(response);
@@ -1429,6 +1338,7 @@ const dispatcher = {
         // Let the app negotiate older clients instead of serving a rich JSON cache hit.
         (!request.headers.has('X-VoidPages') ||
           request.headers.get('X-VoidPages-Version') === PAGES_PROTOCOL_VERSION) &&
+        usesSharedCache &&
         !shouldBypassIsr(request)
       ) {
         const isPagesRequest = request.headers.has('X-VoidPages');
@@ -1780,7 +1690,7 @@ const dispatcher = {
     const knownStaticAsset = isStaticCacheRequestEligible(request, staticCachePathname, routing)
       ? await isKnownStaticAssetPath(env, staticCachePathname, routing, timeoutMs)
       : undefined;
-    const isStaticCandidate = knownStaticAsset === true && !workerFirst;
+    const isStaticCandidate = usesSharedCache && knownStaticAsset === true && !workerFirst;
 
     let staticCacheKey: Request | undefined;
     if (isStaticCandidate) {
@@ -1855,19 +1765,50 @@ const dispatcher = {
 
     // KV/R2-backed static serving — no WfP worker needed
     if (routing.staticDeploymentId) {
-      const staticAssetStartedAt = Date.now();
-      let assetManifest: Record<string, string> | null;
+      const assetConfig: AssetConfig = routing.assetConfig ?? {};
+      // Capture pathname before the fallback rewrite potentially mutates it.
+      // The edge cache must be keyed on the path seen here (what the client
+      // requested, post any pre-asset rewrites), not the rewrite target —
+      // otherwise future requests to this path miss the cache entry.
+      const fallbackOriginPathname = pathname;
+      let resolved: ResolvedDeploymentAsset | null;
       let routedAssetTimeoutMs: number;
       try {
-        assetManifest = await fetchAssetManifest(
+        const assetIndex = await openDeploymentAssetIndex(
           env,
           routing.staticDeploymentId,
           routing.projectId,
           timeoutMs,
         );
-        // The manifest and routed file share a budget. An advisory history read between them
-        // has its own deadline so it cannot exhaust the time left to serve the routed file.
-        routedAssetTimeoutMs = remainingTimeoutBudget(staticAssetStartedAt, timeoutMs);
+        if (!assetIndex) {
+          return meterStaticAssetFailure(PLATFORM_STATIC_ASSET_MISSING);
+        }
+        // Requests the shared cache skips (credentials, Range) reach here.
+        const answer = await resolveDeploymentAsset(
+          assetIndex,
+          pathname,
+          assetConfig,
+          hashedAssetRequest ? findRecentAsset : undefined,
+        );
+        if ('recent' in answer) {
+          return meterAppAnswer(applyHeaderRules(answer.recent, pathname, routing.headerRules));
+        }
+        ({ resolved } = answer);
+        // Fallback rules run on an asset miss, before serving a custom 404 page.
+        // Single-pass: re-resolve with rewritten path, no further fallbacks.
+        // `fallbackRules` are status-200-only (enforced at API ingest), so
+        // `applyRoutingRules` only ever yields `type: 'rewrite'` here.
+        if ((!resolved || resolved.notFound) && routing.fallbackRules?.length) {
+          const fallback = applyRoutingRules(pathname, routing.fallbackRules, url.hostname);
+          if (fallback?.type === 'rewrite') {
+            // Same trust model as the redirectRules rewrite above — framework +
+            // API both validate destination shape before the manifest lands here.
+            pathname = fallback.destination;
+            url.pathname = pathname;
+            resolved = await assetIndex.resolve(pathname, assetConfig);
+          }
+        }
+        routedAssetTimeoutMs = assetIndex.budget.remaining();
       } catch (err) {
         if (err instanceof DispatchTimeoutError) {
           return meterStaticAssetFailure(PLATFORM_STATIC_ASSET_TIMEOUT);
@@ -1877,42 +1818,6 @@ const dispatcher = {
         }
         throw err;
       }
-      if (!assetManifest) {
-        return meterStaticAssetFailure(PLATFORM_STATIC_ASSET_MISSING);
-      }
-      const assetConfig: AssetConfig = routing.assetConfig ?? {};
-
-      // Capture pathname before the fallback rewrite potentially mutates it.
-      // The edge cache must be keyed on the path seen here (what the client
-      // requested, post any pre-asset rewrites), not the rewrite target —
-      // otherwise future requests to this path miss the cache entry.
-      const fallbackOriginPathname = pathname;
-      let resolved = resolveStaticPath(pathname, assetManifest, assetConfig);
-
-      // Requests the shared cache skips (credentials, Range) reach here. The
-      // manifest does not list the path when it resolves to nothing or a shell.
-      if (hashedAssetRequest && (!resolved || resolved.notFound || resolved.spa)) {
-        const recent = await serveRecentDeploymentAsset(env, routing, pathname, timeoutMs);
-        if (recent) {
-          return meter(applyHeaderRules(recent, pathname, routing.headerRules));
-        }
-      }
-
-      // Fallback rules run on an asset miss, before serving a custom 404 page.
-      // Single-pass: re-resolve with rewritten path, no further fallbacks.
-      // `fallbackRules` are status-200-only (enforced at API ingest), so
-      // `applyRoutingRules` only ever yields `type: 'rewrite'` here.
-      if ((!resolved || resolved.notFound) && routing.fallbackRules?.length) {
-        const fallback = applyRoutingRules(pathname, routing.fallbackRules, url.hostname);
-        if (fallback?.type === 'rewrite') {
-          // Same trust model as the redirectRules rewrite above — framework +
-          // API both validate destination shape before the manifest lands here.
-          pathname = fallback.destination;
-          url.pathname = pathname;
-          resolved = resolveStaticPath(pathname, assetManifest, assetConfig);
-        }
-      }
-
       if (!resolved) {
         return meter(createErrorResponse(request, 404, 'Not Found'));
       }
@@ -1930,7 +1835,7 @@ const dispatcher = {
       try {
         assetResponse = await fetchStaticAsset(
           env,
-          resolved.hash,
+          resolved.asset,
           resolved.path,
           routing.projectId,
           routing.staticDeploymentId,
@@ -1960,7 +1865,7 @@ const dispatcher = {
         if (resolved.notFound) {
           return meter(createErrorResponse(request, 404, 'Not Found'));
         }
-        logStaticAssetMissing(routing, resolved.path, resolved.hash);
+        logStaticAssetMissing(routing, resolved.path, resolved.asset);
         return meterStaticAssetFailure(PLATFORM_STATIC_ASSET_MISSING);
       }
 
@@ -1976,7 +1881,7 @@ const dispatcher = {
       // rewrite target — otherwise future requests to the original path miss.
       const edgeCacheKey =
         staticCacheKey ??
-        (isSharedStaticCacheRequestEligible(request)
+        (usesSharedCache && isSharedStaticCacheRequestEligible(request)
           ? new Request(`${url.origin}${fallbackOriginPathname}?_v=${routing.staticDeploymentId}`)
           : undefined);
       if (edgeCacheKey && isStaticCacheResponseEligible(finalRes)) {
@@ -1989,11 +1894,23 @@ const dispatcher = {
         ctx.waitUntil(applicationEdgeCache.put(edgeCacheKey, cached.clone()));
       }
 
-      return meter(clientRevalidateResponse(finalRes));
+      return meterAppAnswer(clientRevalidateResponse(finalRes));
     }
 
     // Dispatch to user worker — CF handles static assets transparently
     const worker = getWorker(env, routing);
+    // A project that calls other apps gets a person grant, so its calls during this request carry
+    // this person (record 0105). Never on a preview: preview code could otherwise act for whoever
+    // opened it at production callees. An asset dispatch serves itself needs none, and ISR never
+    // renders a request that carries an identity.
+    if (accessIdentity && routing.callsApps && !previewRoute && !privatePreview) {
+      const personGrant = await issuePersonGrant(env, routing.projectId, accessIdentity);
+      if (personGrant) {
+        workerRequest = rebuildRequest(workerRequest, workerRequest.url, (headers) =>
+          headers.set(VoidHeader.PersonAuth.name, personGrant),
+        );
+      }
+    }
     try {
       let dispatchReq = workerRequest;
       if (dispatchReq.bodyUsed) {
@@ -2020,6 +1937,7 @@ const dispatcher = {
       );
       let isEventStream = isEventStreamResponse(response);
       let responseFailureKind: FailureKind | undefined;
+      let timedOut: true | undefined;
 
       // Safety net for CF asset dedupe poisoning (WC-4511). See
       // meta/design-docs/0066. Pre-check gates body read so non-asset
@@ -2032,8 +1950,10 @@ const dispatcher = {
           response,
           userAgent: request.headers.get('user-agent'),
           deadline: workerDeadline,
+          findRecent: hashedAssetRequest && !workerFirst ? findRecentAsset : undefined,
         });
         response = assetFallbackResult.response;
+        ({ timedOut } = assetFallbackResult);
         responseFailureKind = assetFallbackResult.failureKind;
         isEventStream = isEventStreamResponse(response);
       }
@@ -2046,9 +1966,10 @@ const dispatcher = {
           ? routing.type === 'void' &&
             response.status === 404 &&
             response.headers.get('X-Void-Asset-Miss') === '1'
-          : isHashedAssetMiss(response));
+          : // The stub's repair above may have found the asset already.
+            isHashedAssetMiss(response) || response === (await recentAsset));
       if (recoverableMiss) {
-        const recent = await serveRecentDeploymentAsset(env, routing, pathname, timeoutMs);
+        const recent = await findRecentAsset();
         if (recent) {
           const asset = applyHeaderRules(recent, pathname, routing.headerRules);
           if (workerFirst) {
@@ -2078,9 +1999,9 @@ const dispatcher = {
             headers.delete('CDN-Cache-Control');
             headers.delete('Cloudflare-CDN-Cache-Control');
             headers.delete('Surrogate-Control');
-            return meter(new Response(asset.body, { status: asset.status, headers }));
+            return meterAppAnswer(new Response(asset.body, { status: asset.status, headers }));
           }
-          return meter(asset);
+          return meterAppAnswer(asset);
         }
       }
 
@@ -2124,6 +2045,7 @@ const dispatcher = {
               deadline: workerDeadline,
             });
             response = assetFallbackResult.response;
+            ({ timedOut } = assetFallbackResult);
             responseFailureKind = assetFallbackResult.failureKind;
             isEventStream = isEventStreamResponse(response);
           }
@@ -2197,6 +2119,7 @@ const dispatcher = {
         request.method === 'GET' &&
         !request.headers.has('Range') &&
         (routing.type !== 'framework' || isFrameworkDocumentRequest(request)) &&
+        usesSharedCache &&
         !shouldBypassIsr(request)
       ) {
         const configTtl = resolvePageTtl(
@@ -2264,7 +2187,10 @@ const dispatcher = {
       }
 
       // `meter()` strips `x-void-page-data` with every other asserted response header.
-      return meter(applyHeaderRules(response, pathname, routing.headerRules), responseFailureKind);
+      const answer = applyHeaderRules(response, pathname, routing.headerRules);
+      return responseFailureKind || timedOut
+        ? meter(answer, responseFailureKind)
+        : meterAppAnswer(answer);
     } catch (err) {
       if (err instanceof DispatchTimeoutError) {
         if (err.label === 'static-asset') {
@@ -2335,7 +2261,7 @@ const dispatcher = {
       return;
     }
     const { workerName, projectId, queueName, proxyToken } = routing;
-    if (projectId && (await isProjectSuspended(env, projectId))) {
+    if (projectId && (await pausesQueueRelay(env, projectId))) {
       console.warn(
         `[queue-relay] project suspended; retrying queue="${batch.queue}" in ${SUSPENDED_PROJECT_QUEUE_RETRY_DELAY_SECONDS}s`,
       );
@@ -2364,6 +2290,9 @@ const dispatcher = {
           method: 'POST',
           headers: queueHeaders,
           body,
+          // A Worker built before Void answered this ahead of the app can redirect it to a sign-in
+          // page. Following that would take the page's 200 for a delivery.
+          redirect: 'manual',
         }),
       );
       // Legacy: fall back for workers deployed before the /__void/ migration.
@@ -2374,6 +2303,7 @@ const dispatcher = {
             method: 'POST',
             headers: queueHeaders,
             body,
+            redirect: 'manual',
           }),
         );
       }
@@ -2391,8 +2321,8 @@ const dispatcher = {
         console.error(
           `[queue-relay] relay failed queue="${queueName}" worker="${workerName}" status=${res.status} body=${JSON.stringify(snippet)}`,
         );
-        // Never relayed again with another token: the Worker's own middleware
-        // has already run for this request. A later delivery runs it again, as
+        // Never relayed again with another token: an older Worker has already
+        // run the app's middleware for this request. A later delivery runs it again, as
         // any queue retry does.
         if (res.status === 401 || res.status === 403) {
           batch.retryAll({ delaySeconds: QUEUE_TOKEN_REJECTED_RETRY_DELAY_SECONDS });
@@ -2457,7 +2387,63 @@ const dispatcher = {
   },
 } satisfies ExportedHandler<Env>;
 
-export default dispatcher;
+/**
+ * For dispatch's own answers on a project's subdomains. Such a name can serve pages nobody
+ * reviewed. An answer without a policy on the same origin would let one frame it, reach into it and
+ * act from there without the policy the app gave the page.
+ */
+const SUBDOMAIN_ANSWER_POLICY = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+
+function projectSubdomainSlug(request: Request, env: Env): string | null {
+  return extractSubdomainSlug(new URL(request.url).hostname, env.BASE_HOSTNAME);
+}
+
+export default {
+  ...dispatcher,
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    const outcome: DispatchOutcome = {};
+    let response: Response;
+    try {
+      response = await dispatcher.fetch(request, env, ctx, false, outcome);
+    } catch (error) {
+      // Unset when reading the platform's own state failed, before dispatch looked at the name.
+      outcome.subdomain ??= projectSubdomainSlug(request, env) !== null;
+      if (!outcome.subdomain) {
+        throw error;
+      }
+      // Cloudflare's page for an uncaught error can't carry the policy.
+      console.error('[dispatch] request to a project subdomain failed', error);
+      outcome.answeredByApp = false;
+      response = createErrorResponse(request, 500, 'Internal Server Error', {
+        'Cache-Control': 'no-store',
+      });
+    }
+    if (!outcome.subdomain || outcome.answeredByApp) {
+      return response;
+    }
+    const guarded = new Response(response.body, response);
+    guarded.headers.append('Content-Security-Policy', SUBDOMAIN_ANSWER_POLICY);
+    return guarded;
+  },
+} satisfies ExportedHandler<Env>;
+
+/**
+ * The target of every caller's `__VOID_APP_*` binding (record 0105). Like `PreviewDispatcher`, it
+ * is a named entrypoint with no route, so only a binding the API injects can reach it, and the
+ * binding's props name the calling project.
+ */
+export class AppCallDispatcher extends WorkerEntrypoint<Env, AppCallBindingProps> {
+  async fetch(request: Request): Promise<Response> {
+    try {
+      const env = await resolvePlatformApplicationEnvironment(this.env);
+      return await deliverAppCall(request, env, this.ctx, this.ctx.props);
+    } catch (error) {
+      // A failed read of routing or platform state. callApp() reports it as AppCallError.
+      console.error('[app-call] dispatch failed', error);
+      return appCallErrorResponse('unavailable');
+    }
+  }
+}
 
 /** Only the platform API is bound to this entrypoint; public HTTP uses dispatcher. */
 export class PreviewDispatcher extends WorkerEntrypoint<Env> {
@@ -2466,18 +2452,15 @@ export class PreviewDispatcher extends WorkerEntrypoint<Env> {
   }
 }
 
-class StaticAssetReadError extends Error {
-  constructor(cause: unknown) {
-    super('Static asset storage read failed', { cause });
-    this.name = 'StaticAssetReadError';
-  }
-}
-
-function logStaticAssetMissing(routing: RoutingEntry, pathname: string, hash: string): void {
+function logStaticAssetMissing(
+  routing: RoutingEntry,
+  pathname: string,
+  asset: DeploymentAsset,
+): void {
   console.error(
     JSON.stringify({
       event: 'static-asset-missing',
-      store: hash.startsWith('!') ? 'r2' : 'kv',
+      store: deploymentAssetStore(asset),
       projectId: routing.projectId,
       deploymentId: routing.staticDeploymentId ?? routing.assetManifestId,
       pathname,
@@ -2486,9 +2469,14 @@ function logStaticAssetMissing(routing: RoutingEntry, pathname: string, hash: st
   );
 }
 
+/** Segmented files and `!`-prefixed legacy hashes are in R2; other legacy hashes in KV. */
+function deploymentAssetStore(asset: DeploymentAsset): 'r2' | 'kv' {
+  return asset.segment || asset.hash.startsWith('!') ? 'r2' : 'kv';
+}
+
 /**
- * Fetch a static asset from KV (legacy small files) or R2 (`!`-prefixed modern
- * direct uploads and legacy large files).
+ * Fetch a static asset from an R2 segment (sharded indexes), KV (legacy small
+ * files) or R2 (`!`-prefixed modern direct uploads and legacy large files).
  *
  * The complete scoped→legacy sequence gets one delayed hedge and one absolute
  * timeout. Hedging the sequence (rather than each binding result) means a KV
@@ -2502,7 +2490,7 @@ function logStaticAssetMissing(routing: RoutingEntry, pathname: string, hash: st
  */
 async function fetchStaticAsset(
   env: Env,
-  hash: string,
+  asset: DeploymentAsset,
   path: string,
   projectId?: string,
   deploymentId?: string,
@@ -2513,7 +2501,7 @@ async function fetchStaticAsset(
   let hedged = false;
 
   try {
-    const result = await withDelayedHedge(() => fetchStaticAssetOnce(env, hash, path, projectId), {
+    const result = await withDelayedHedge(() => fetchStaticAssetOnce(env, asset, path, projectId), {
       delayMs: hedgeDelayMs,
       timeoutMs,
       label: 'static-asset',
@@ -2525,7 +2513,7 @@ async function fetchStaticAsset(
         console.warn(
           JSON.stringify({
             event: 'static-asset-read-hedge',
-            store: hash.startsWith('!') ? 'r2' : 'kv',
+            store: deploymentAssetStore(asset),
             projectId,
             deploymentId,
             pathname: path,
@@ -2540,7 +2528,7 @@ async function fetchStaticAsset(
       console.warn(
         JSON.stringify({
           event: 'static-asset-read-hedge-result',
-          store: hash.startsWith('!') ? 'r2' : 'kv',
+          store: deploymentAssetStore(asset),
           projectId,
           deploymentId,
           pathname: path,
@@ -2558,7 +2546,7 @@ async function fetchStaticAsset(
           error instanceof DispatchTimeoutError
             ? 'static-asset-timeout'
             : 'static-asset-read-error',
-        store: hash.startsWith('!') ? 'r2' : 'kv',
+        store: deploymentAssetStore(asset),
         projectId,
         deploymentId,
         pathname: path,
@@ -2582,10 +2570,14 @@ async function fetchStaticAsset(
 
 async function fetchStaticAssetOnce(
   env: Env,
-  hash: string,
+  asset: DeploymentAsset,
   path: string,
   projectId?: string,
 ): Promise<Response | null> {
+  if (asset.segment) {
+    return fetchSegmentAsset(env, asset.hash, asset.segment, path);
+  }
+  const { hash } = asset;
   const isLarge = hash.startsWith('!');
   const cleanHash = isLarge ? hash.slice(1) : hash;
   const scopedKey = projectId ? `assets/${projectId}/${cleanHash}` : null;
@@ -2632,15 +2624,30 @@ async function fetchStaticAssetOnce(
   return (scopedKey ? await readKvAsset(scopedKey) : null) ?? readKvAsset(legacyKey);
 }
 
-/** Get a dispatch worker, applying custom limits if configured. */
-function getWorker(env: Env, routing: Pick<RoutingEntry, 'workerName' | 'limits'>): Fetcher {
-  if (routing.workerName === undefined) {
-    throw new Error('Worker routing entry is missing a Worker name');
+/**
+ * Serve a file of a sharded index with one ranged read of its segment.
+ * Segments hold no per-file metadata, so the type comes from the path and the
+ * asset hash is the ETag.
+ */
+async function fetchSegmentAsset(
+  env: Env,
+  hash: string,
+  segment: NonNullable<DeploymentAsset['segment']>,
+  path: string,
+): Promise<Response | null> {
+  const headers = {
+    ETag: `"${hash}"`,
+    'Content-Length': String(segment.size),
+    'Content-Type': getContentType(path),
+  };
+  // An empty file has no bytes to read, and R2 rejects a zero-length range.
+  if (segment.size === 0) {
+    return new Response(null, { headers });
   }
-  if (routing.limits) {
-    return env.DISPATCH.get(routing.workerName, {}, { limits: routing.limits });
-  }
-  return env.DISPATCH.get(routing.workerName);
+  const obj = await env.STATIC_ASSETS_R2.get(segment.key, {
+    range: { offset: segment.offset, length: segment.size },
+  });
+  return obj ? new Response(obj.body, { headers }) : null;
 }
 
 /**
@@ -2779,20 +2786,21 @@ async function revalidateInBackground(
       await populateJsonEdgeCache(cache, jsonCacheKey, response, ttl, 'HIT');
       return true;
     } else if (
-      response.status === 200 &&
       !isApiPath(effectiveBgPathname) &&
       !fallbackResult.applied &&
-      (ttl === 0 ||
-        hasSharedCacheOptOut(response) ||
-        // The page now sends a CSP nonce, so it renders live from here on.
-        usesCspNonce(response.headers) ||
-        (routing.type === 'framework' && !isHtmlResponse(response)))
+      (isPageRedirect(response) ||
+        (response.status === 200 &&
+          (ttl === 0 ||
+            hasSharedCacheOptOut(response) ||
+            // The page now sends a CSP nonce, so it renders live from here on.
+            usesCspNonce(response.headers) ||
+            (routing.type === 'framework' && !isHtmlResponse(response)))))
     ) {
       // Evict the stale shared entry ONLY on an AUTHORITATIVE opt-out render of the
       // ORIGIN page itself: a successful render (200, NOT an `/api/*` fallback, and
       // NOT ANY applied fallback) that has withdrawn its public representation —
-      // either a permanent `x-revalidate: 0` opt-out OR a `Cache-Control` opt-out
-      // (private/no-store/no-cache). A FALLBACK firing means the ORIGIN page 404'd
+      // a permanent `x-revalidate: 0` opt-out, a `Cache-Control` opt-out
+      // (private/no-store/no-cache) OR a redirect. A FALLBACK firing means the ORIGIN page 404'd
       // (often transiently — deploy race); the fallback TARGET's cache intent must
       // NOT delete the origin page's last-known-good entry, so `!fallbackResult.applied`
       // gates eviction to an authoritative render of the origin page. A transient
@@ -2953,28 +2961,26 @@ async function isKnownStaticAssetPath(
     return undefined;
   }
   try {
-    const manifest = await fetchAssetManifest(
+    const assetIndex = await openDeploymentAssetIndex(
       env,
       routing.assetManifestId,
       routing.projectId,
       Math.min(timeoutMs, STATIC_ASSET_HEDGE_DELAY_MS),
     );
-    if (!manifest) {
+    if (!assetIndex) {
       return undefined;
     }
-    if (Object.hasOwn(manifest, pathname)) {
-      return true;
-    }
-    const decoded = safeDecodePathname(pathname);
-    if (decoded !== pathname && Object.hasOwn(manifest, decoded)) {
+    if (await findListedAsset(assetIndex, pathname)) {
       return true;
     }
     // Not a listed file, but Cloudflare's asset layer may still serve or
     // redirect it from an HTML file, so it is not known to be the worker's.
     const htmlHandling = routing.assetConfig?.html_handling ?? 'auto-trailing-slash';
+    const decoded = safeDecodePathname(pathname);
     if (
       htmlHandling !== 'none' &&
-      (hasHtmlHandlingSource(manifest, pathname) || hasHtmlHandlingSource(manifest, decoded))
+      ((await hasHtmlHandlingSource(assetIndex, pathname)) ||
+        (decoded !== pathname && (await hasHtmlHandlingSource(assetIndex, decoded))))
     ) {
       return undefined;
     }
@@ -2992,7 +2998,10 @@ async function isKnownStaticAssetPath(
  * `/x/index.html`, `/x.html` from `/x/index.html`, and `/x/index.html` from
  * `/x.html`. Every mode except `none` reads these same files.
  */
-function hasHtmlHandlingSource(manifest: Record<string, string>, pathname: string): boolean {
+async function hasHtmlHandlingSource(
+  assetIndex: DeploymentAssetIndex,
+  pathname: string,
+): Promise<boolean> {
   const sources = [`${pathname}.html`, `${pathname}/index.html`];
   if (pathname.endsWith('.html')) {
     const base = pathname.slice(0, -'.html'.length);
@@ -3001,7 +3010,8 @@ function hasHtmlHandlingSource(manifest: Record<string, string>, pathname: strin
       sources.push(`${base.slice(0, -'/index'.length)}.html`);
     }
   }
-  return sources.some((source) => Object.hasOwn(manifest, source));
+  const found = await Promise.all(sources.map((source) => assetIndex.file(source)));
+  return found.some((asset) => asset !== undefined);
 }
 
 /**

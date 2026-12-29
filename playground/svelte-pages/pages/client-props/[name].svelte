@@ -1,15 +1,17 @@
 <script module lang="ts">
-  import type { PageClientProps } from "void/routes";
-  import { clientVisits } from "./_helper.ts";
+  import type { PageClientProps } from 'void/routes';
+  import { clientVisits } from './_helper.ts';
 
   // Client navigations render at once from the URL. `/client-props/loader` runs the loader.
-  export const clientProps: PageClientProps<"/client-props/[name]"> = ({ params }) =>
-    params.name === "loader" ? undefined : { name: params.name, source: "client", visits: Promise.resolve(clientVisits) };
+  export const clientProps: PageClientProps<'/client-props/[name]'> = ({ params }) =>
+    params.name === 'loader'
+      ? undefined
+      : { name: params.name, source: 'client', visits: Promise.resolve(clientVisits) };
 </script>
 
 <script lang="ts">
-  import { Link, useHead, useRouter } from "@void/svelte";
-  import type { Props } from "./[name].server.ts";
+  import { Link, useHead, useRouter } from '@void/svelte';
+  import type { Props } from './[name].server.ts';
 
   let { name, source, visits }: Props = $props();
   const router = useRouter();

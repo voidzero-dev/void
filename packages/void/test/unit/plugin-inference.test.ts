@@ -649,6 +649,43 @@ describe('detectFramework', () => {
     },
   );
 
+  it('detects solid-start from inference.framework', async () => {
+    const root = await createTempRoot();
+    await writeFile(
+      join(root, 'package.json'),
+      JSON.stringify({ devDependencies: { '@solidjs/vite-plugin': '^3.0.1' } }),
+    );
+    expect(detectFramework(root)).toBeUndefined();
+    await writeFile(
+      join(root, 'void.config.ts'),
+      "export default { inference: { framework: 'solid-start' } };\n",
+    );
+    expect(detectFramework(root)).toEqual({ name: 'solid-start', class: 'a' });
+  });
+
+  it('prefers inference.framework over a framework package', async () => {
+    const root = await createTempRoot();
+    await writeFile(
+      join(root, 'package.json'),
+      JSON.stringify({ dependencies: { '@tanstack/solid-start': '^1.0.0' } }),
+    );
+    await writeFile(
+      join(root, 'void.json'),
+      JSON.stringify({ inference: { framework: 'solid-start' } }),
+    );
+    expect(detectFramework(root)).toEqual({ name: 'solid-start', class: 'a' });
+  });
+
+  it('reports a void.config.ts that fails to load', async () => {
+    const root = await createTempRoot();
+    await writeFile(
+      join(root, 'package.json'),
+      JSON.stringify({ dependencies: { '@react-router/dev': '^7.0.0' } }),
+    );
+    await writeFile(join(root, 'void.config.ts'), 'export default {\n');
+    expect(() => detectFramework(root)).toThrow();
+  });
+
   it('lets framework-mode configResolved run without touching websocket TDZ state', async () => {
     const root = await createTempRoot();
     await writeCompatConfig(root);

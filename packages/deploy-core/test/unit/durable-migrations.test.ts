@@ -1,3 +1,5 @@
+import { planWebSocketMigrations as publishedPlanWebSocketMigrations } from '@void/deploy-core';
+import type { PlannedWebSocketMigrations } from '@void/deploy-core';
 import { describe, expect, it } from 'vite-plus/test';
 import { appendSqliteClassMigration, planWebSocketMigrations } from '../../src/index.ts';
 
@@ -30,6 +32,24 @@ describe('Durable Object migration planning', () => {
       { tag: 'ws-v1', newClasses: ['LegacyRoom'] },
       { tag: 'ws-v2', newSqliteClasses: ['PresenceRoom'] },
     ]);
+  });
+
+  it('still publishes the deprecated WebSocket planner', () => {
+    const planned: PlannedWebSocketMigrations = publishedPlanWebSocketMigrations({
+      nextClasses: ['ChatRoom', 'PresenceRoom'],
+      previousClasses: ['ChatRoom'],
+      previousMigrations: [{ tag: 'ws-v1', newSqliteClasses: ['ChatRoom'] }],
+      currentVersion: 1,
+    });
+    expect(planned).toEqual({
+      classes: ['ChatRoom', 'PresenceRoom'],
+      migrations: [
+        { tag: 'ws-v1', newSqliteClasses: ['ChatRoom'] },
+        { tag: 'ws-v2', newSqliteClasses: ['PresenceRoom'] },
+      ],
+      changed: true,
+      nextVersion: 2,
+    });
   });
 
   it('does not reclassify a legacy Wrangler migration', () => {

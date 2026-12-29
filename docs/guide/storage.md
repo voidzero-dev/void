@@ -76,3 +76,11 @@ export const GET = defineHandler((c) => {
   return storage.list();
 });
 ```
+
+## Deleting a Project {#deleting-a-project}
+
+On a Void platform, each project has its own bucket. `void project delete` permanently deletes that bucket and every file in it, so download anything you want to keep first.
+
+The command returns before the files are gone. The platform deletes them in the background, up to 20,000 files every two minutes, then deletes the bucket. If your app left a multipart upload unfinished, the bucket stays until Cloudflare [discards the upload](https://developers.cloudflare.com/r2/buckets/object-lifecycles/), about a week after it started.
+
+On your own Cloudflare account, Void never deletes your buckets. [Remove them in Cloudflare](../integrations/cloudflare.md) when you no longer need them.

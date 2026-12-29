@@ -5,7 +5,6 @@ import type { CloudflareOperation } from '@void/deploy-cloudflare';
 import { assert, afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import {
   computeInvalidEmittedKeys,
-  deriveSelfHostEnvContextFromVars,
   deriveSelfHostSchemaFacts,
   dischargeSelfHostEnvContext,
   listSelfHostSecretNames,
@@ -15,7 +14,7 @@ import {
   SelfHostSchemaError,
   SelfHostSecretListError,
 } from '../../src/cli/env-validation.ts';
-import type { SecretListRunResult, SelfHostSchemaFacts } from '../../src/cli/env-validation.ts';
+import type { SecretListRunResult, SelfHostEnvContext } from '../../src/cli/env-validation.ts';
 import { number, string } from '../../src/runtime/env/helpers.ts';
 import { defineEnv } from '../../src/runtime/env/public.ts';
 import { _resetUnmaskCacheForTests } from '../../src/shared/env-mask.ts';
@@ -72,35 +71,10 @@ function okList(names: Array<string>): SecretListRunResult {
 
 const CONFIG_PATH = '/tmp/proj/wrangler.jsonc';
 
-const requiredStripe: SelfHostSchemaFacts = {
-  hasSchema: true,
-  serverKeys: ['STRIPE_KEY'],
-  requiredKeys: ['STRIPE_KEY'],
-};
-
-describe('deriveSelfHostEnvContextFromVars — ground-truth context from the emitted worker vars', () => {
-  it('a required key ABSENT from the emitted vars is absent (only a remote secret can discharge it)', () => {
-    const ctx = deriveSelfHostEnvContextFromVars({}, requiredStripe);
-
-    expect(ctx.absentRequired).toEqual(['STRIPE_KEY']);
-    expect(ctx.invalidKeys).toEqual([]);
-  });
-
-  it('a required key PRESENT in the emitted vars is not absent', () => {
-    const ctx = deriveSelfHostEnvContextFromVars({ STRIPE_KEY: 'sk_live' }, requiredStripe);
-
-    expect(ctx.absentRequired).toEqual([]);
-  });
-
-  it('hasSchema:false yields the empty context shape (nothing to gate)', () => {
-    const ctx = deriveSelfHostEnvContextFromVars(
-      { STRIPE_KEY: '' },
-      { hasSchema: false, serverKeys: [], requiredKeys: [] },
-    );
-
-    expect(ctx).toEqual({ hasSchema: false, absentRequired: [], invalidKeys: [] });
-  });
-});
+/** A schema whose required STRIPE_KEY only a remote secret can supply. */
+function missingStripe(): SelfHostEnvContext {
+  return { hasSchema: true, absentRequired: ['STRIPE_KEY'], invalidKeys: [] };
+}
 
 describe('deriveSelfHostSchemaFacts — env-insensitive schema facts', () => {
   it('derives server and required key names while excluding client keys', async () => {
@@ -341,7 +315,7 @@ describe('dischargeSelfHostEnvContext — ground-truth secret gate', () => {
   it('a required key ABSENT from the emitted vars AND from the remote list fails CLOSED naming it', async () => {
     const root = await createTempProject({ withEnvTs: false });
     const configPath = await writeConfig(root, { name: 'app', account_id: 'acct-1' });
-    const ctx = deriveSelfHostEnvContextFromVars({}, requiredStripe);
+    const ctx = missingStripe();
     const { run } = stubRunner(okList([]));
 
     let error: unknown = null;
@@ -365,7 +339,7 @@ describe('dischargeSelfHostEnvContext — ground-truth secret gate', () => {
   it('a required key ABSENT locally but PRESENT as a remote secret is discharged using the pinned operation', async () => {
     const root = await createTempProject({ withEnvTs: false });
     const configPath = await writeConfig(root, { name: 'app', account_id: 'acct-1' });
-    const ctx = deriveSelfHostEnvContextFromVars({}, requiredStripe);
+    const ctx = missingStripe();
     const { run, calls } = stubRunner(okList(['STRIPE_KEY']));
 
     await expect(
@@ -382,11 +356,11 @@ describe('dischargeSelfHostEnvContext — ground-truth secret gate', () => {
   it('a folded INVALID key (an optional value the validator rejected) fails CLOSED without listing secrets', async () => {
     const root = await createTempProject({ withEnvTs: false });
     // A remote secret cannot fix a shipped invalid value, even with the same name.
-    const ctx = deriveSelfHostEnvContextFromVars(
-      {},
-      { hasSchema: true, serverKeys: [], requiredKeys: [] },
-    );
-    ctx.invalidKeys = ['OPT_URL'];
+    const ctx: SelfHostEnvContext = {
+      hasSchema: true,
+      absentRequired: [],
+      invalidKeys: ['OPT_URL'],
+    };
     const { run, calls } = stubRunner(okList(['OPT_URL']));
 
     let error: unknown = null;
@@ -408,10 +382,7 @@ describe('dischargeSelfHostEnvContext — ground-truth secret gate', () => {
 
   it('a no-schema context passes without listing secrets', async () => {
     const root = await createTempProject({ withEnvTs: false });
-    const ctx = deriveSelfHostEnvContextFromVars(
-      {},
-      { hasSchema: false, serverKeys: [], requiredKeys: [] },
-    );
+    const ctx: SelfHostEnvContext = { hasSchema: false, absentRequired: [], invalidKeys: [] };
     const { run, calls } = stubRunner(okList([]));
 
     await expect(
@@ -429,7 +400,7 @@ describe('dischargeSelfHostEnvContext — ground-truth secret gate', () => {
       const root = await createTempProject({ withEnvTs: false });
       const configPath = await writeConfig(root, { name: 'app', account_id: 'account-X' });
       // An absent required key would list secrets; the mismatch must stop it first.
-      const ctx = deriveSelfHostEnvContextFromVars({}, requiredStripe);
+      const ctx = missingStripe();
       const { run, calls } = stubRunner(okList(['STRIPE_KEY']));
 
       let error: unknown = null;
@@ -457,7 +428,7 @@ describe('dischargeSelfHostEnvContext — ground-truth secret gate', () => {
     it('hard-errors (naming both worker names) and NEVER lists secrets on a config-vs-pinned name mismatch', async () => {
       const root = await createTempProject({ withEnvTs: false });
       const configPath = await writeConfig(root, { name: 'evil-worker', account_id: 'acct-1' });
-      const ctx = deriveSelfHostEnvContextFromVars({}, requiredStripe);
+      const ctx = missingStripe();
       const { run, calls } = stubRunner(okList(['STRIPE_KEY']));
 
       let error: unknown = null;
@@ -484,7 +455,7 @@ describe('dischargeSelfHostEnvContext — ground-truth secret gate', () => {
     it('proceeds when the config name matches the pinned worker name', async () => {
       const root = await createTempProject({ withEnvTs: false });
       const configPath = await writeConfig(root, { name: 'app', account_id: 'acct-1' });
-      const ctx = deriveSelfHostEnvContextFromVars({}, requiredStripe);
+      const ctx = missingStripe();
       const { run, calls } = stubRunner(okList(['STRIPE_KEY']));
 
       await expect(
@@ -508,7 +479,7 @@ describe('dischargeSelfHostEnvContext — ground-truth secret gate', () => {
 
     it('diagnostic prose cannot authorize a first deploy', async () => {
       const root = await createTempProject({ withEnvTs: false });
-      const ctx = deriveSelfHostEnvContextFromVars({}, requiredStripe);
+      const ctx = missingStripe();
       const { run } = stubRunner({ stdout: '', stderr: WORKER_NOT_FOUND_STDERR, status: 1 });
       const error = await dischargeSelfHostEnvContext(ctx, {
         root,
@@ -524,7 +495,7 @@ describe('dischargeSelfHostEnvContext — ground-truth secret gate', () => {
       'classifies structured missing-Worker results: %j',
       async (result) => {
         const root = await createTempProject({ withEnvTs: false });
-        const ctx = deriveSelfHostEnvContextFromVars({}, requiredStripe);
+        const ctx = missingStripe();
         const { run } = stubRunner({ stdout: '', stderr: '', status: 1, ...result });
         const error = await dischargeSelfHostEnvContext(ctx, {
           root,
@@ -542,7 +513,7 @@ describe('dischargeSelfHostEnvContext — ground-truth secret gate', () => {
       result: SecretListRunResult,
     ): Promise<SelfHostSecretListError> {
       const root = await createTempProject({ withEnvTs: false });
-      const ctx = deriveSelfHostEnvContextFromVars({}, requiredStripe);
+      const ctx = missingStripe();
       const { run } = stubRunner(result);
       let error: unknown = null;
       try {
@@ -608,7 +579,7 @@ describe('dischargeSelfHostEnvContext — ground-truth secret gate', () => {
 
     it('a rejecting seam is wrapped as a hard failure (never echoes the rejection message)', async () => {
       const root = await createTempProject({ withEnvTs: false });
-      const ctx = deriveSelfHostEnvContextFromVars({}, requiredStripe);
+      const ctx = missingStripe();
       let error: unknown = null;
       try {
         await dischargeSelfHostEnvContext(ctx, {
@@ -665,7 +636,7 @@ describe('dischargeSelfHostEnvContext — ground-truth secret gate', () => {
       'the thrown error is sentinel-free in message/fields/JSON — $label',
       async ({ result, reason }) => {
         const root = await createTempProject({ withEnvTs: false });
-        const ctx = deriveSelfHostEnvContextFromVars({}, requiredStripe);
+        const ctx = missingStripe();
         const { run } = stubRunner(result);
         vi.stubEnv('VOID_ENV_UNMASK', '1');
         _resetUnmaskCacheForTests();
@@ -694,14 +665,11 @@ describe('dischargeSelfHostEnvContext — ground-truth secret gate', () => {
 
     it('first-deploy classification uses the provider code and keeps diagnostics sentinel-free', async () => {
       const root = await createTempProject({ withEnvTs: false });
-      const ctx = deriveSelfHostEnvContextFromVars(
-        {},
-        {
-          hasSchema: true,
-          serverKeys: ['FOO', 'API_TOKEN'],
-          requiredKeys: ['FOO', 'API_TOKEN'],
-        },
-      );
+      const ctx: SelfHostEnvContext = {
+        hasSchema: true,
+        absentRequired: ['FOO', 'API_TOKEN'],
+        invalidKeys: [],
+      };
       const { run } = stubRunner({
         stdout: '',
         stderr:

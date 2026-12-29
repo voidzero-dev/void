@@ -43,6 +43,37 @@ const installFeatureOptions = {
     description:
       'Give each project its own Cloudflare Artifacts namespace. Needs Account → Artifacts → Write on the runtime token',
   },
+  'ai-search': {
+    type: 'boolean',
+    description:
+      'Let up to 100 projects bind Cloudflare AI Search, unmetered. Needs Account → AI Search → Write on the runtime token',
+  },
+  'analytics-engine': {
+    type: 'boolean',
+    description: 'Let projects write to Analytics Engine datasets of their own, unmetered',
+  },
+  media: {
+    type: 'boolean',
+    description: 'Let projects bind Cloudflare Media Transformations, unmetered',
+  },
+  'web-search': {
+    type: 'boolean',
+    description: 'Let projects search the web through the platform AI Gateway, unmetered',
+  },
+  'dynamic-workers': {
+    type: 'boolean',
+    description: 'Let projects load code as Dynamic Workers, unmetered',
+  },
+  vectorize: {
+    type: 'boolean',
+    description:
+      'Give projects Vectorize indexes of their own, unmetered. Needs Account → Vectorize → Write on the runtime token',
+  },
+  pipelines: {
+    type: 'boolean',
+    description:
+      'Let up to 20 projects send events to files in their own storage with Basin Pipelines, unmetered. Needs Account → Pipelines → Write on the runtime token',
+  },
 } as const satisfies Record<string, CliOption>;
 
 /** Optional platform features, as `upgrade` and `repair` turn them on for an installation. */
@@ -64,6 +95,39 @@ const installedFeatureOptions = {
     type: 'boolean',
     description:
       'Give each project its own Cloudflare Artifacts namespace; omission keeps the saved setting',
+  },
+  'ai-search': {
+    type: 'boolean',
+    description:
+      'Let up to 100 projects bind Cloudflare AI Search, unmetered; omission keeps the saved setting',
+  },
+  'analytics-engine': {
+    type: 'boolean',
+    description:
+      'Let projects write to Analytics Engine datasets of their own; omission keeps the saved setting',
+  },
+  media: {
+    type: 'boolean',
+    description:
+      'Let projects bind Cloudflare Media Transformations; omission keeps the saved setting',
+  },
+  'web-search': {
+    type: 'boolean',
+    description:
+      'Let projects search the web through the platform AI Gateway; omission keeps the saved setting',
+  },
+  'dynamic-workers': {
+    type: 'boolean',
+    description: 'Let projects load code as Dynamic Workers; omission keeps the saved setting',
+  },
+  vectorize: {
+    type: 'boolean',
+    description: 'Give projects Vectorize indexes of their own; omission keeps the saved setting',
+  },
+  pipelines: {
+    type: 'boolean',
+    description:
+      'Let up to 20 projects send events to files in their own storage with Basin Pipelines; omission keeps the saved setting',
   },
 } as const satisfies Record<string, CliOption>;
 
@@ -92,6 +156,12 @@ const upgradeOptions = {
     choices: ['full', 'minimal'],
     description:
       'minimal keeps request URLs, console and exception messages out of runtime logs; omission keeps the saved setting',
+  },
+  bindings: {
+    type: 'string',
+    value: '<file>',
+    description:
+      'Replace the approved project binding catalog from a JSON file. Use [] to remove all resources.',
   },
   outbound: {
     type: 'string',
@@ -540,7 +610,7 @@ export const platformCommand: CliCommand = defineCommand({
       run: runPlatform,
     }),
     status: defineCommand({
-      description: 'Inspect a platform and its health',
+      description: 'Inspect a platform, its health and its optional features',
       args: ['[id]'],
       options: {
         check: {
@@ -548,6 +618,7 @@ export const platformCommand: CliCommand = defineCommand({
           description:
             'Also check the saved installation in Cloudflare, such as signup grants that still name GitHub usernames',
         },
+        json: { type: 'boolean', description: 'Print structured output' },
       },
       run: runPlatform,
     }),
@@ -616,7 +687,10 @@ export const platformCommand: CliCommand = defineCommand({
     }),
     rollback: defineCommand({
       description: 'Restore a compatible earlier platform runtime',
-      summary: 'Restore a compatible earlier runtime without reversing database migrations.',
+      // The link is on a line of its own so that it isn't wrapped at 80 columns.
+      summary:
+        'Restore a compatible earlier runtime without reversing database migrations. If apps on the platform use Sandboxes, first read\n' +
+        'https://void.cloud/guide/platform/installation/maintenance#sandboxes',
       usage: ['void platform rollback [id] --runtime <earlier-path> [options]'],
       args: ['[id]'],
       options: {

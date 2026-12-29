@@ -1,8 +1,7 @@
 /** @jsxImportSource react */
 
-import { createStaticSource, Typeahead, TypeaheadItem } from '@astryxdesign/core/Typeahead';
-import type { SearchableItem, SearchSource } from '@astryxdesign/core/Typeahead';
-import { useMemo, useState } from 'react';
+import { Typeahead, TypeaheadDataSource, TypeaheadDataSourceEntry } from '@nkzw/design';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 export type SearchSuggestion = Readonly<{
   id: string;
@@ -11,116 +10,131 @@ export type SearchSuggestion = Readonly<{
   description?: string;
 }>;
 
-type SearchItem = SearchableItem<{
-  keywords: ReadonlyArray<string>;
-  description?: string;
-}>;
-const noSuggestions: ReadonlyArray<string | SearchSuggestion | null | undefined> = [];
+type Suggestions = ReadonlyArray<string | SearchSuggestion | null | undefined>;
+const empty: Suggestions = [];
 
 export function SearchTypeahead({
   label,
   onChange,
   onSelect,
   onClear,
-  suggestions = noSuggestions,
+  suggestions = empty,
   remoteSearch,
   initialValue = '',
   initialSelection,
   width = 320,
+  placeholder = label,
+  id,
+  selectionOnly = false,
 }: {
   label: string;
   onChange: (value: string) => void;
-  onSelect?: (id: string) => void;
+  onSelect?: (id: string, item: SearchSuggestion) => void;
   onClear?: () => void;
-  suggestions?: ReadonlyArray<string | SearchSuggestion | null | undefined>;
+  suggestions?: Suggestions;
   remoteSearch?: (query: string) => Promise<ReadonlyArray<SearchSuggestion>>;
   initialValue?: string;
   initialSelection?: SearchSuggestion;
   width?: number;
+  placeholder?: string;
+  id?: string;
+  selectionOnly?: boolean;
 }) {
-  const items = useMemo(() => {
-    return searchItems(suggestions);
-  }, [suggestions]);
-  const source = useMemo<SearchSource<SearchItem>>(
-    () =>
-      remoteSearch
-        ? {
-            bootstrap: () => [],
-            search: async (query: string) => searchItems(await remoteSearch(query)),
-          }
-        : createStaticSource(items, {
-            keywords: (item: SearchItem) => [...(item.auxiliaryData?.keywords ?? [])],
-          }),
-    [items, remoteSearch],
-  );
-  const [selected, setSelected] = useState<SearchItem | null>(() =>
-    initialValue
-      ? (items.find((item) => item.id === initialValue) ??
-        (initialSelection?.id === initialValue
-          ? searchItems([initialSelection])[0]
-          : undefined) ?? {
-          id: initialValue,
-          label: initialValue,
-        })
-      : null,
-  );
+  const [query, setQuery] = useState(initialSelection?.label ?? initialValue);
+  const [result, setResult] = useState<{ query: string; items: Suggestions; failed?: boolean }>();
+  const picked = useRef(false);
+  useEffect(() => {
+    if (!remoteSearch || query.trim().length < 2) {
+      return;
+    }
+    let active = true;
+    const timer = setTimeout(async () => {
+      try {
+        const items = await remoteSearch(query);
+        if (active) {
+          setResult({ query, items });
+        }
+      } catch {
+        if (active) {
+          setResult({ query, items: empty, failed: true });
+        }
+      }
+    }, 200);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [query, remoteSearch]);
+
+  // Scope each server response to its query. Fate also matches substrings and IDs
+  // that need not be present in the visible label.
+  const remote = remoteSearch && result?.query === query ? result : undefined;
+  const { source, entries } = useMemo(() => {
+    const unique = new Map<string, SearchSuggestion>();
+    for (const suggestion of remoteSearch ? (remote?.items ?? empty) : suggestions) {
+      if (!suggestion) {
+        continue;
+      }
+      const item =
+        typeof suggestion === 'string' ? { id: suggestion, label: suggestion } : suggestion;
+      unique.set(item.id, item);
+    }
+    const entries = [...unique.values()].map(
+      (item) =>
+        new TypeaheadDataSourceEntry(
+          item.label,
+          item.id,
+          item,
+          remote ? [remote.query] : item.keywords?.filter((word): word is string => !!word),
+        ),
+    );
+    const source = new TypeaheadDataSource<SearchSuggestion>(null, 12);
+    source.addEntries(entries);
+    return { source, entries };
+  }, [remote, remoteSearch, suggestions]);
 
   return (
-    <Typeahead
-      label={label}
-      isLabelHidden
-      placeholder={label}
-      searchSource={source}
-      value={selected}
-      renderItem={(item: SearchItem) => (
-        <TypeaheadItem item={item} description={item.auxiliaryData?.description} />
-      )}
-      onChange={(item: SearchItem | null) => {
-        setSelected(item);
-        onChange(item?.id ?? '');
-        if (item) {
-          onSelect?.(item.id);
-        } else {
-          onClear?.();
+    <div className="void-search-field" style={{ width }}>
+      <Typeahead
+        id={id}
+        inputProps={{ 'aria-label': label }}
+        placeholder={placeholder}
+        dataSource={source}
+        value={query}
+        clearable
+        icon
+        emptySuggestions={remoteSearch ? undefined : entries.slice(0, 12)}
+        emptyResult={
+          remote?.failed
+            ? 'Search unavailable. Try again.'
+            : remote
+              ? 'No matching results.'
+              : undefined
         }
-      }}
-      onChangeQuery={(query: string) => {
-        setSelected(null);
-        onChange(query);
-      }}
-      hasEntriesOnFocus={!remoteSearch}
-      hasClear
-      minQueryLength={remoteSearch ? 2 : 1}
-      debounceMs={remoteSearch ? 200 : 0}
-      width={width}
-      emptySearchText={
-        remoteSearch ? 'No matching results.' : 'No suggestions. Search for any text.'
-      }
-    />
+        renderItem={({ data }) => (
+          <span className="void-search-result">
+            {data.label}
+            {data.description && <small>{data.description}</small>}
+          </span>
+        )}
+        onSelect={({ data }) => {
+          picked.current = true;
+          onChange(data.id);
+          onSelect?.(data.id, data);
+        }}
+        onValueChange={(value) => {
+          setQuery(value);
+          // Apollo reports the display label immediately after the selected ID.
+          if (picked.current) {
+            picked.current = false;
+            return;
+          }
+          onChange(selectionOnly ? '' : value);
+          if (!value) {
+            onClear?.();
+          }
+        }}
+      />
+    </div>
   );
-}
-
-function searchItems(suggestions: ReadonlyArray<string | SearchSuggestion | null | undefined>) {
-  const byId = new Map<string, SearchItem>();
-  for (const suggestion of suggestions) {
-    if (!suggestion) {
-      continue;
-    }
-    const item: SearchItem =
-      typeof suggestion === 'string'
-        ? { id: suggestion, label: suggestion, auxiliaryData: { keywords: [] } }
-        : {
-            id: suggestion.id,
-            label: suggestion.label,
-            auxiliaryData: {
-              keywords:
-                suggestion.keywords?.filter((value): value is string => Boolean(value)) ?? [],
-              description: suggestion.description,
-            },
-          };
-    if (item.id && item.label) {
-      byId.set(item.id, item);
-    }
-  }
-  return [...byId.values()];
 }

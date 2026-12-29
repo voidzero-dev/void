@@ -4,6 +4,7 @@ import { stashCloudflareDeployPointer } from '../cloudflare-config.ts';
 import { readConfig } from '../config.ts';
 import type { VoidConfig } from '../config.ts';
 import { detectFramework } from '../plugin-inference.ts';
+import { frameworkAppCallsRefusal } from '../router/app-callers.ts';
 import { hasOwnKey } from '../shared/has-own-key.ts';
 import { buildEnv } from '../shared/untrusted-env.ts';
 import { FRAMEWORK_WORKFLOWS_ERROR } from '../workflows/platform.ts';
@@ -11,10 +12,11 @@ import { scanWorkflowModules } from '../workflows/scan.ts';
 import { getApiUrl, getToken, getTokenSource } from './auth.ts';
 import { isExpiredTokenError, PlatformClient } from './client.ts';
 import { maybeLinkCloudflareDeploy } from './cloudflare-link.ts';
-import { withRecordedReadinessAccessOrigin } from './cloudflare-readiness.ts';
+import { withRecordedReadinessEnv } from './cloudflare-readiness.ts';
 import { runCloudflareDeploy } from './deploy-cloudflare.ts';
 import {
   log,
+  assertEnvSchemaValid,
   assertProjectDeployAccess,
   createProjectFromSlug,
   promptDeployProjectConfig,
@@ -70,7 +72,7 @@ export function resolveDeploymentPlatform(
 /** Run `void deploy`; a failure carries a summary of the deploy log in its message. */
 export async function runDeploy(root: string, options?: RunDeployOptions): Promise<void> {
   // The Cloudflare link check can evaluate void.config.ts, so record operator input first.
-  options = withRecordedReadinessAccessOrigin(options ?? {});
+  options = withRecordedReadinessEnv(options ?? {});
 
   const cliLog = openDeployLog({
     mirrorToStderr: options?.debug === true || process.env.VOID_DEPLOY_DEBUG === '1',
@@ -231,9 +233,10 @@ async function runManagedDeploy(
       cliLog.info('managed_cloudflare_settings_refused', { settings: refused.join(', ') });
       throw refusal;
     }
-    const runWorkerFirstRefusal = managedRunWorkerFirstRefusal(config);
-    if (runWorkerFirstRefusal) {
-      throw runWorkerFirstRefusal;
+    const unsupported =
+      managedRunWorkerFirstRefusal(config) ?? frameworkAppCallsRefusal(root, config);
+    if (unsupported) {
+      throw unsupported;
     }
     for (const note of managedCloudflareSkipNotes(config)) {
       log.info(note);
@@ -259,6 +262,12 @@ async function runManagedDeploy(
     }
     loadedConfig = { voidConfig, staticPreset, framework };
     return loadedConfig;
+  }
+  /** Before the deploy creates a project or builds: what an older platform would only ignore. */
+  async function requirePlatformSupport(client: PlatformClient): Promise<void> {
+    if (loadDeployConfig().voidConfig.routing?.subdomains) {
+      await client.requireSubdomainsSupport();
+    }
   }
   while (true) {
     try {
@@ -325,7 +334,7 @@ async function runManagedDeploy(
         config = project ? { projectId: project.id, slug: project.slug } : null;
 
         if (!config) {
-          loadDeployConfig();
+          await requirePlatformSupport(client);
           if (!process.stdin.isTTY) {
             // CI: auto-create when --project is explicitly specified
             config = await createProjectFromSlug(root, client, requestedProjectSlug, cliLog);
@@ -363,7 +372,7 @@ async function runManagedDeploy(
       }
 
       if (!config) {
-        loadDeployConfig();
+        await requirePlatformSupport(client);
         config = await promptDeployProjectConfig(root, client, cliLog);
       }
 
@@ -379,6 +388,13 @@ async function runManagedDeploy(
         displayedProject = config.slug;
       }
       const { voidConfig, staticPreset: preset, framework: detected } = loadDeployConfig();
+      await requirePlatformSupport(client);
+      const subdomains = voidConfig.routing?.subdomains
+        ? await client.getProjectSubdomains(config.projectId)
+        : undefined;
+      if (subdomains?.certificateWarning) {
+        log.warn(subdomains.certificateWarning);
+      }
 
       // Once packaged: entries of keys the platform provides, beyond what it binds for this app.
       function assertCloudflareBindingsProvided(manifest: DeployManifest): void {
@@ -392,6 +408,14 @@ async function runManagedDeploy(
         if (note) {
           log.info(note);
         }
+      }
+
+      // A Worker deploy that would stop on a missing secret stops before it builds the app or
+      // sets up Hyperdrive. The deploy checks again after the build, before the upload. Static
+      // sites have no Worker to read secrets, and a static-output Void app learns whether it ships
+      // one only after prerendering, so only the final check covers it.
+      if (!preset && !(voidConfig.output === 'static' && !detected)) {
+        await assertEnvSchemaValid(root, client, config.projectId, voidConfig.worker?.vars);
       }
 
       // Detect git commit before build (only when not skipping build). Same scrub as
@@ -429,6 +453,7 @@ async function runManagedDeploy(
             cliLog,
             options.skipMigrations,
             assertCloudflareBindingsProvided,
+            subdomains,
           );
         } else {
           // Class A: preset is optional (e.g. vinext probes at runtime)
@@ -444,6 +469,7 @@ async function runManagedDeploy(
             cliLog,
             options.skipMigrations,
             assertCloudflareBindingsProvided,
+            subdomains,
           );
         }
         return;
@@ -472,6 +498,10 @@ async function runManagedDeploy(
           voidConfig.routing,
           cliLog,
           assertCloudflareBindingsProvided,
+          undefined,
+          undefined,
+          undefined,
+          subdomains,
         );
       } else {
         await runFullDeploy(
@@ -486,6 +516,7 @@ async function runManagedDeploy(
           cliLog,
           options.skipMigrations,
           assertCloudflareBindingsProvided,
+          subdomains,
         );
       }
       return;

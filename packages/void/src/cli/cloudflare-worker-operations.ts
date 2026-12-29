@@ -24,6 +24,7 @@ import { dirname, join, resolve } from 'pathslash';
 import { prepareCfBuildOutput } from './cf-build-output.ts';
 import type { CfBuildOutput } from './cf-build-output.ts';
 import { withCloudflareVersionMessage } from './cf-version-message.ts';
+import { ensureAiSearchNamespaces, unreadableAiSearchError } from './cloudflare-ai-search.ts';
 import { deployCloudflareWorkerTriggers } from './cloudflare-worker-triggers.ts';
 import type { WranglerTriggerConfig } from './cloudflare-worker-triggers.ts';
 import {
@@ -34,6 +35,7 @@ import {
 } from './cloudflare-worker-upload.ts';
 import type { CloudflareContainerImages } from './cloudflare-worker-upload.ts';
 import { pushContainerImage } from './container-image.ts';
+import { checkVectorizeIndexes } from './vectorize-indexes.ts';
 
 type Json = Record<string, unknown>;
 
@@ -525,6 +527,8 @@ async function deployPreview(
       : { tail_consumers: wrangler.tail_consumers.map(({ service }) => ({ name: service })) }),
   };
   const { api, workerName } = scope;
+  // Refuses before the first write below.
+  const createIndexes = await checkVectorizeIndexes(api, scope.accountId, output.vectorizeIndexes);
   const previewsPath = `${scope.workerPath()}/previews`;
   const previewPath = `${previewsPath}${apiPath`/${operation.previewName}`}`;
   let preview: CloudflarePreviewReply | undefined;
@@ -591,6 +595,8 @@ async function deployPreview(
   }
   const assets = wrangler.assets;
   const { placement } = wrangler;
+  const unreadableAiSearch = await ensureAiSearchNamespaces(api, scope.accountId, worker.bindings);
+  await createIndexes();
   const jwt = await uploadBuildOutputAssets(api, scope.accountId, output, workerName);
   const metadata = {
     main_module: worker.mainModule,
@@ -627,10 +633,15 @@ async function deployPreview(
       new File([module.content], module.name, { type: cloudflareModuleContentType(module.type) }),
     );
   }
-  const deployment = await api.request<CloudflarePreviewDeploymentReply>('POST', deploymentsPath, {
-    form,
-    deadlineMs: 120_000,
-  });
+  let deployment: CloudflarePreviewDeploymentReply;
+  try {
+    deployment = await api.request<CloudflarePreviewDeploymentReply>('POST', deploymentsPath, {
+      form,
+      deadlineMs: 120_000,
+    });
+  } catch (cause) {
+    throw unreadableAiSearchError(cause, unreadableAiSearch) ?? cause;
+  }
   const previewUrl = firstUrl(preview.urls);
   const deploymentUrl = firstUrl(deployment.urls);
   const data: CloudflarePreviewUploadResult = {

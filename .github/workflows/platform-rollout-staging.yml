@@ -19,7 +19,7 @@ on:
         required: true
       CF_ACCESS_CLIENT_SECRET_STAGING:
         required: true
-      VOID_TOKEN_STAGING:
+      VOID_KITCHEN_SINK_TOKEN_STAGING:
         required: true
 
 permissions: {}
@@ -30,7 +30,7 @@ jobs:
     if: ${{ vars.VOID_PLATFORM_DEPLOY_ENABLED == 'true' && github.ref == 'refs/heads/main' }}
     outputs:
       deployed: ${{ steps.publish.outcome == 'success' }}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     environment: Staging
     permissions:
       actions: read
@@ -90,4 +90,4 @@ jobs:
     secrets:
       CF_ACCESS_CLIENT_ID_STAGING: ${{ secrets.CF_ACCESS_CLIENT_ID_STAGING }}
       CF_ACCESS_CLIENT_SECRET_STAGING: ${{ secrets.CF_ACCESS_CLIENT_SECRET_STAGING }}
-      VOID_TOKEN_STAGING: ${{ secrets.VOID_TOKEN_STAGING }}
+      VOID_KITCHEN_SINK_TOKEN_STAGING: ${{ secrets.VOID_KITCHEN_SINK_TOKEN_STAGING }}

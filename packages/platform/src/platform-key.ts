@@ -18,7 +18,8 @@ export type PlatformKeyPurpose =
   | 'github-connect'
   | 'auth-recovery'
   | 'protection-authority'
-  | 'usage-events';
+  | 'usage-events'
+  | 'person-grant';
 
 /**
  * The purposes the proxy Worker signs or verifies. The installer sends only these keys
@@ -47,6 +48,7 @@ const HKDF_INPUTS: Readonly<Record<PlatformKeyPurpose, readonly [salt: string, i
   'auth-recovery': ['void-platform-key', 'auth-recovery'],
   'protection-authority': ['void-platform-key', 'protection-authority'],
   'usage-events': ['void-platform-key', 'usage-events'],
+  'person-grant': ['void-platform-key', 'person-grant'],
 };
 
 const encoder = new TextEncoder();

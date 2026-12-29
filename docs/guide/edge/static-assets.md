@@ -69,13 +69,17 @@ Browsers can revalidate a file using its `ETag`. An unchanged file returns `304 
 
 ## Custom headers
 
+On Cloudflare and Void platforms, Void adds `charset=utf-8` to `text/*` types by default. For example, a generated `/llms.txt` gets `text/plain; charset=utf-8` and `/docs/guide.md` gets `text/markdown; charset=utf-8`. You don't need `routing.headers` rules for these files.
+
+Void doesn't add a charset to JSON, source maps, web manifests, XML, or SVG. This lets XML and SVG files declare their own encoding. A Void platform keeps explicit content types stored with existing assets, including any charset.
+
 You can override caching headers or add your own for any static asset path using [Custom Headers](./headers).
 
 ## Navigation and middleware
 
 Void serves static files directly unless application code needs to handle the request first. API requests reach your Worker. Apps with middleware, routes outside `/api`, Pages, or SSR run application code before serving fallback HTML.
 
-On direct Cloudflare deployments with Void routing, Cloudflare can serve files like `public/favicon.ico` and `public/robots.txt` without starting your Worker. Void keeps matching routes, middleware, and redirect or header rules in control. Fingerprinted chunks get priority within Cloudflare’s 100 routing rules. Public files keep their normal cache policy.
+On direct Cloudflare deployments with Void routing, Cloudflare can serve files like `public/favicon.ico`, `public/robots.txt`, and fingerprinted CSS, fonts, and images without starting your Worker. Void keeps matching routes, middleware, and redirect or header rules in control. Within Cloudflare’s 100 routing rules, fingerprinted chunks come first, then public files, then other fingerprinted files. Public files keep their normal cache policy.
 
 SPAs serve `index.html` for unmatched HTML navigation so client-side routing works. For a static site with a `404.html` page, set [`routing.notFound`](../../reference/config.md#routing-notfound):
 

@@ -31,7 +31,7 @@ export const GET = defineHandler(async () => {
 });
 
 export const POST = defineHandler(async (c) => {
-  const body = await c.req.json();
+  const body = await c.req.json<{ name: string }>();
   await db.insert(users).values({ name: body.name });
   return { created: true };
 });
@@ -145,6 +145,36 @@ Return values are automatically converted:
 - **`null`/`undefined`** → `204 No Content`
 - **`Response`** → returned as-is
 
+A status, header or cookie that you set on `c` applies to the converted response, except `Content-Type`, which follows the value. Return a `Response` to change it. To answer with `201 Created`:
+
+```ts
+// routes/api/users/index.ts
+import { users } from '@schema';
+import { defineHandler } from 'void';
+import { db } from 'void/db';
+
+export const POST = defineHandler(async (c) => {
+  const { name } = await c.req.json<{ name: string }>();
+  await db.insert(users).values({ name });
+  c.status(201);
+  return { created: true };
+});
+```
+
+`null` and `undefined` always answer `204`. Any other value after `c.status(204)`, `205` or `304` answers `500`, because those statuses can't have a body.
+
+For an error, return `c.json()` with its status:
+
+```ts
+if (!name) {
+  return c.json({ error: 'Name is required' }, 400);
+}
+```
+
+The [typed client](./typed-fetch.md#error-handling) throws a `FetchError` for a `4xx` or `5xx` status, also when you set it with `c.status()`. A `3xx` status doesn't throw: a browser follows its `Location`, and a call on the server returns the value. The response type of a call includes the values a handler returns, but not a `Response`. With `c.json()` for errors, the type is only what a successful call returns, here `{ created: boolean }`.
+
+A handler with middleware or validators returns a `Response` when another handler calls it, so the caller's `c.status()` doesn't apply to that result. Move the shared code to a plain function and call that from both handlers.
+
 ## Validation
 
 `defineHandler.withValidator()` adds input validation for `body`, `query`, and `params`. The recommended approach is to derive validators from your [Drizzle schema](./database.md#schema-derived-validators), which keeps validation in sync with the database.
@@ -236,7 +266,7 @@ You can apply middleware globally, to a route directory, or to a single handler.
 
 ### Global middleware
 
-Global middleware runs on every request. Place files in `middleware/` and use numeric prefixes for ordering:
+Global middleware applies to every path by default. Place files in `middleware/` and use numeric prefixes for ordering:
 
 - `middleware/01.logger.ts`
 - `middleware/02.auth.ts`
@@ -249,6 +279,10 @@ export default defineMiddleware(async (c, next) => {
   await next();
 });
 ```
+
+Cron jobs, queue batches and Void's other `/__void` endpoints don't go through global middleware or your routes, so a sign-in redirect or a catch-all route can't answer them. To log or time a job, [do it in the handler](./jobs.md#logging-and-timing).
+
+In development, Vite serves its own files and your source modules, such as `/src/main.tsx`, without running middleware. Source modules in a folder that a route, redirect or header rule covers go through it, as do requests for pages, API routes and every other path.
 
 Use `basicAuth()` for a temporary site gate. Void's reserved `/__void` endpoints remain accessible for deployment and development tooling. Read credentials through callbacks:
 
@@ -288,14 +322,17 @@ Suppose the pages under `/account` require sign-in. Put the check in global midd
 // middleware/02.account.ts
 import { defineMiddleware } from 'void';
 import { requireAuth } from 'void/auth';
+import type { MiddlewarePaths } from 'void/routes';
+
+export const paths = ['/account/**'] satisfies MiddlewarePaths;
 
 export default defineMiddleware(async (c, next) => {
-  if (c.req.path === '/account' || c.req.path.startsWith('/account/')) {
-    requireAuth(c);
-  }
+  requireAuth(c);
   await next();
 });
 ```
+
+`/account/**` covers `/account` and everything below it. On direct Cloudflare deployments, eligible fingerprinted JavaScript skips the Worker when every global middleware file exports `paths` and none of the patterns match the assets directory.
 
 A signed-out visitor gets a `401`. If a page also requires a particular permission, check it before continuing and return `403` when a signed-in user lacks it.
 

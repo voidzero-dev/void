@@ -337,7 +337,8 @@ export async function sendSecurityLocalCheck(
         {
           path: 'security check archive',
           hash: packed.request.md5,
-          body: packed.archive,
+          size: packed.archive.length,
+          body: () => packed.archive,
           url: created.upload.url,
           headers: created.upload.headers,
         },

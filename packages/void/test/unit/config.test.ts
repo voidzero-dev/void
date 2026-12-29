@@ -1,6 +1,7 @@
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { inspect } from 'node:util';
+import type { SandboxInstanceType } from '@void/deploy-core';
 import { describe, it, expect, vi, beforeEach } from 'vite-plus/test';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
 
@@ -27,7 +28,11 @@ import {
   countSplats,
 } from '../../src/config.ts';
 import { voidWarn } from '../../src/log.ts';
-import { resolveSandboxConfig } from '../../src/sandbox/config.ts';
+import {
+  largeSandboxWarning,
+  resolveSandboxConfig,
+  sandboxContainerConfig,
+} from '../../src/sandbox/config.ts';
 
 const warnMock = vi.mocked(voidWarn);
 
@@ -174,6 +179,23 @@ describe('routing.alwaysUseHttps', () => {
     } finally {
       await cleanup();
     }
+  });
+});
+
+describe('routing.subdomains', () => {
+  it.each([true, false, undefined])('preserves %s', (subdomains) => {
+    expect(validateConfig({ routing: { subdomains } }).routing?.subdomains).toBe(subdomains);
+  });
+  it.each(['true', 1, null, {}])('rejects non-boolean %s', (subdomains) => {
+    expect(() => validateConfig({ routing: { subdomains } })).toThrow(
+      '"routing.subdomains" in void.json must be a boolean.',
+    );
+  });
+  it.each(['node', 'bun', 'deno'])('needs a Void platform, not target %s', (target) => {
+    expect(() => validateConfig({ target, routing: { subdomains: true } })).toThrow(
+      `"routing.subdomains" in void.json needs a Void platform with a domain. It is not available with target: "${target}".`,
+    );
+    expect(() => validateConfig({ target, routing: { subdomains: false } })).not.toThrow();
   });
 });
 
@@ -522,6 +544,90 @@ describe('readConfig', () => {
     await cleanup();
   });
 
+  it('resolves each listed sandbox image like the default', () => {
+    const digest = `@sha256:${'a'.repeat(64)}`;
+    const python = `registry.cloudflare.com/account/python${digest}`;
+    const config = resolveSandboxConfig(
+      {
+        sandbox: {
+          image: './node.Dockerfile',
+          images: {
+            python: {
+              image: './sandboxes/python.Dockerfile',
+              imageBuildContext: '.',
+              platformImage: python,
+            },
+            pinned: { image: python },
+          },
+        },
+      },
+      '/app',
+    );
+    expect(config.images).toEqual({
+      python: {
+        image: '/app/sandboxes/python.Dockerfile',
+        imageBuildContext: '/app',
+        platformImage: python,
+      },
+      pinned: { image: python, platformImage: python },
+    });
+    expect(sandboxContainerConfig(config).images).toEqual({
+      default: { dockerfile: '/app/node.Dockerfile' },
+      python: { dockerfile: '/app/sandboxes/python.Dockerfile', build_context: '/app' },
+      pinned: { image: python },
+    });
+    expect(() =>
+      resolveSandboxConfig({ sandbox: { images: { python: { image: 'python:3' } } } }, '/app'),
+    ).toThrow('sandbox.images.python.image must be a Dockerfile');
+    // An app that lists none gets the container it had.
+    expect(sandboxContainerConfig(resolveSandboxConfig({ sandbox: true }, '/app')).images).toEqual({
+      default: { dockerfile: expect.stringMatching(/sandbox\.Dockerfile$/) },
+    });
+  });
+
+  it.each([
+    [
+      { default: { image: './a' } },
+      "can't list an image named default. The default image is sandbox.image.",
+    ],
+    [{ Python: { image: './a' } }, 'has the name "Python". A name starts with a lowercase letter'],
+    [{ ['p'.repeat(33)]: { image: './a' } }, 'up to 32 lowercase letters, digits and hyphens.'],
+    [{ python: {} }, '"sandbox.images.python.image" in void.json is required.'],
+    [{ python: { image: '' } }, '"sandbox.images.python.image" in void.json is required.'],
+    [{ python: './a' }, '"sandbox.images.python" in void.json must be an object with an image.'],
+    [{ python: { image: 1 } }, '"sandbox.images.python.image" in void.json must be a string.'],
+    [
+      { python: { image: './a', instanceType: 'lite' } },
+      "Unknown key 'sandbox.images.python.instanceType'",
+    ],
+    [[], '"sandbox.images" in void.json must be an object.'],
+  ])('refuses the sandbox images %j', async (images, message) => {
+    await setup(JSON.stringify({ sandbox: { images } }));
+    expect(() => readConfig(tmpDir)).toThrow(message);
+    await cleanup();
+  });
+
+  it('takes a sandbox image whose platformImage is not set, as from the environment', () => {
+    const resolved = (python: object) =>
+      resolveSandboxConfig(validateConfig({ sandbox: { images: { python } } }), '/app').images;
+    expect(resolved({ image: './python.Dockerfile', platformImage: undefined })).toEqual(
+      resolved({ image: './python.Dockerfile' }),
+    );
+  });
+
+  it('takes up to 10 sandbox images with the default', async () => {
+    const images = (count: number) =>
+      Object.fromEntries(Array.from({ length: count }, (_, i) => [`image-${i}`, { image: './a' }]));
+    await setup(JSON.stringify({ sandbox: { images: images(9) } }));
+    expect(readConfig(tmpDir).sandbox).toEqual({ images: images(9) });
+    await cleanup();
+    await setup(JSON.stringify({ sandbox: { images: images(10) } }));
+    expect(() => readConfig(tmpDir)).toThrow(
+      '"sandbox.images" in void.json lists 11 images with the default. An app can have up to 10.',
+    );
+    await cleanup();
+  });
+
   it('preserves registry sandbox images when resolving config', () => {
     const config = resolveSandboxConfig(
       {
@@ -581,10 +687,44 @@ describe('readConfig', () => {
     await cleanup();
   });
 
+  it('accepts a sandbox size in numbers, down to the smallest', async () => {
+    const instanceType = { vcpu: 0.0625, memoryMib: 256, diskMb: 2000 };
+    await setup(JSON.stringify({ sandbox: { instanceType } }));
+    expect(readConfig(tmpDir).sandbox).toEqual({ instanceType });
+    await cleanup();
+  });
+
+  it("warns about a sandbox size only over Cloudflare's usual maximum", () => {
+    const max = { vcpu: 8, memoryMib: 24_576, diskMb: 40_000 };
+    const warning = (instanceType: SandboxInstanceType) =>
+      largeSandboxWarning({ sandbox: { instanceType } });
+    expect(warning(max)).toBeUndefined();
+    expect(largeSandboxWarning({ sandbox: true })).toBeUndefined();
+    expect(warning({ ...max, diskMb: 40_001 })).toBe(
+      'sandbox.instanceType in void.config.ts is 8 vCPU, 24 GiB, 40001 MB. Cloudflare allows up to 8 vCPU, 24 GiB, 40 GB unless it raised the limit for your account.',
+    );
+    expect(warning({ ...max, vcpu: 8.5 })).toBeDefined();
+    expect(warning({ ...max, memoryMib: 24_577 })).toBeDefined();
+  });
+
   it('throws on invalid sandbox config', async () => {
     await setup(JSON.stringify({ sandbox: { instanceType: 'huge' } }));
-    expect(() => readConfig(tmpDir)).toThrow('"sandbox.instanceType"');
+    expect(() => readConfig(tmpDir)).toThrow(
+      '"sandbox.instanceType" in void.json must be lite, basic, standard-1, standard-2, standard-3, standard-4, or { vcpu, memoryMib, diskMb } with at least 0.0625 vCPU, 256 MiB and 2000 MB, in whole MiB and MB.',
+    );
     await cleanup();
+
+    for (const instanceType of [
+      { vcpu: 1, memoryMib: 1024 },
+      { vcpu: 0.06, memoryMib: 256, diskMb: 2000 },
+      { vcpu: 1, memoryMib: 255, diskMb: 2000 },
+      { vcpu: 1, memoryMib: 256, diskMb: 1999 },
+      { vcpu: 1, memoryMib: 256.5, diskMb: 2000 },
+    ]) {
+      await setup(JSON.stringify({ sandbox: { instanceType } }));
+      expect(() => readConfig(tmpDir)).toThrow('"sandbox.instanceType"');
+      await cleanup();
+    }
 
     await setup(JSON.stringify({ sandbox: { maxInstances: 0 } }));
     expect(() => readConfig(tmpDir)).toThrow('sandbox.maxInstances');
@@ -816,6 +956,27 @@ describe('readConfig', () => {
     await setup(JSON.stringify({ inference: { scanDirs: ['../secrets'] } }));
     expect(() => readConfig(tmpDir)).toThrow('must be a relative directory');
     await cleanup();
+  });
+});
+
+describe('inference.framework', () => {
+  it('accepts solid-start', () => {
+    expect(validateConfig({ inference: { framework: 'solid-start' } })).toMatchObject({
+      inference: { framework: 'solid-start' },
+    });
+    expect(
+      validateConfig({ inference: { framework: 'solid-start', appType: 'framework' } }),
+    ).toMatchObject({ inference: { framework: 'solid-start' } });
+  });
+
+  it.each(['solid', 'tanstack-start', 1])('rejects %s', (framework) => {
+    expect(() => validateConfig({ inference: { framework } })).toThrow('must be "solid-start".');
+  });
+
+  it.each(['spa', 'static', 'void'])('rejects it with appType %s', (appType) => {
+    expect(() => validateConfig({ inference: { framework: 'solid-start', appType } })).toThrow(
+      'needs "inference.appType" to be "framework" or unset',
+    );
   });
 });
 
@@ -1927,5 +2088,64 @@ describe('top-level email config validation', () => {
     expect(config.email?.from).toBe('noreply@mail.acme.com');
     expect(config.inference?.bindings?.email).toBe(true);
     await cleanup();
+  });
+});
+
+describe('apps and callers', () => {
+  it('accepts names with project slugs, and unset targets', () => {
+    const config = validateConfig(
+      {
+        apps: { inbox: { project: 'inbox-prod' }, feeds: { project: undefined } },
+        callers: { dashboard: 'dashboard-prod', staging: undefined },
+      },
+      'void.config.ts',
+    );
+    expect(config.apps).toEqual({
+      inbox: { project: 'inbox-prod' },
+      feeds: { project: undefined },
+    });
+    expect(config.callers).toEqual({ dashboard: 'dashboard-prod', staging: undefined });
+  });
+
+  it.each([
+    [{ apps: [] }, '"apps" in void.config.ts must be an object.'],
+    [{ callers: 'dashboard-prod' }, '"callers" in void.config.ts must be an object.'],
+    [
+      { apps: { '1inbox': { project: 'inbox' } } },
+      `"apps" name '1inbox' in void.config.ts must start with a letter`,
+    ],
+    [{ callers: { 'dash.board': 'dashboard' } }, `"callers" name 'dash.board'`],
+    [{ apps: { inbox: 'inbox-prod' } }, '"apps.inbox" in void.config.ts must be an object'],
+    [
+      { apps: { inbox: { project: 'inbox', url: 'x' } } },
+      `Unknown key 'apps.inbox.url' in void.config.ts. Valid: project.`,
+    ],
+    [
+      { apps: { inbox: { project: 'Inbox_Prod' } } },
+      '"apps.inbox.project" in void.config.ts must be a project slug',
+    ],
+    [
+      { callers: { dashboard: 42 } },
+      '"callers.dashboard" in void.config.ts must be a project slug',
+    ],
+    [
+      { apps: { 'my-inbox': { project: 'a' }, MY_INBOX: { project: 'b' } } },
+      `"apps" names 'my-inbox' and 'MY_INBOX' in void.config.ts differ only by case`,
+    ],
+    [
+      { callers: { dashboard: 'dashboard-prod', board: 'dashboard-prod' } },
+      `"callers.dashboard" and "callers.board" in void.config.ts both name project 'dashboard-prod'`,
+    ],
+  ])('rejects %j', (config, message) => {
+    expect(() => validateConfig(config, 'void.config.ts')).toThrow(message);
+  });
+
+  it('lets two apps reach one project, and unset callers repeat', () => {
+    expect(() =>
+      validateConfig({
+        apps: { inbox: { project: 'inbox-prod' }, mail: { project: 'inbox-prod' } },
+        callers: { dashboard: undefined, board: undefined },
+      }),
+    ).not.toThrow();
   });
 });

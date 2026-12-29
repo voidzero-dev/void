@@ -1,3 +1,5 @@
+export { projectBindingCatalog, projectResourceBinding } from './project-bindings.ts';
+export type { ProjectBindingResource } from './project-bindings.ts';
 export {
   isPlatformAccessCompanyIdentityProvider,
   isPlatformAccessEmailDomain,
@@ -133,6 +135,7 @@ export {
   platformHealthHostname,
   platformProjectHostname,
   platformProjectHostnames,
+  platformProjectSubdomains,
   matchesPlatformProjectIngressBindings,
   platformProjectIngressBindings,
   platformProjectIngressName,

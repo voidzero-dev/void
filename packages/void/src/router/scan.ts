@@ -6,8 +6,13 @@ import type { ProjectPaths } from '../project-paths.ts';
 import { readProjectPages } from '../project/pages.ts';
 import { hasDotSegment, listSourceFiles } from '../project/source-tree.ts';
 import type { QueueDefinition } from '../queues/scan.ts';
+import type { AstNode } from '../shared/ast.ts';
 import { listRouteFiles } from '../shared/convention-files.ts';
 import { isDeclarationFile, SCRIPT_EXTENSIONS } from '../shared/file-extensions.ts';
+import { readModuleExports } from '../shared/module-exports.ts';
+import { parseRouteSegment } from '../shared/route-segment.ts';
+import { staticExports, staticLiteral, unwrapStaticExpression } from '../shared/static-exports.ts';
+import { readAllowApps } from './app-callers.ts';
 import { detectHttpExports } from './detect-exports.ts';
 import type { DirectoryMiddlewareScan } from './directory-middleware.ts';
 import type { EmailHandlersScan } from './email.ts';
@@ -21,6 +26,7 @@ export type ScanResult = {
   routes: Array<RouteDefinition>;
   websockets?: Array<WebSocketRouteDefinition>;
   middleware: Array<MiddlewareDefinition>;
+  middlewareDiagnostic?: string;
   directoryMiddleware?: DirectoryMiddlewareScan;
   jobs: Array<JobDefinition>;
   queues: Array<QueueDefinition>;
@@ -33,7 +39,56 @@ export type MiddlewareDefinition = {
   order: number;
   /** Original filename */
   filePath: string;
+  paths?: Array<string>;
 };
+
+const MIDDLEWARE_PATHS_EXPORT = new Set(['paths']);
+
+function isMiddlewarePath(pattern: string): boolean {
+  if (!pattern.startsWith('/') || pattern.includes('//')) {
+    return false;
+  }
+  const path = pattern.endsWith('/**') ? pattern.slice(0, -3) : pattern;
+  return (
+    !/[*?#{}\\\p{Cc}]/u.test(path) &&
+    path.split('/').every((segment) => {
+      const { kind } = parseRouteSegment(segment);
+      return (
+        segment !== '.' &&
+        segment !== '..' &&
+        kind !== 'rest' &&
+        (!/[[\]]/.test(segment) || (segment[0] !== ':' && kind !== 'static'))
+      );
+    })
+  );
+}
+
+function readMiddlewarePaths(path: string, filename: string): Array<string> | string | undefined {
+  const exports = staticExports(readModuleExports(path), MIDDLEWARE_PATHS_EXPORT);
+  const initializer = exports.initializers.get('paths');
+  const unreadable = exports.unreadable.has('paths');
+  if (!initializer && !unreadable) {
+    return;
+  }
+  const message = `middleware: '${filename}' must declare paths in that file as a nonempty array of literal paths. Use exact paths like /account or subtree paths ending in /**, such as \`export const paths = ['/account/**']\`.`;
+  const array = unwrapStaticExpression(initializer);
+  const elements =
+    array?.type === 'ArrayExpression'
+      ? ((array.elements as Array<AstNode | null> | undefined) ?? [])
+      : [];
+  if (unreadable || elements.length === 0) {
+    return message;
+  }
+  const paths: Array<string> = [];
+  for (const entry of elements) {
+    const value = staticLiteral(entry ?? undefined);
+    if (typeof value !== 'string' || !isMiddlewarePath(value)) {
+      return message;
+    }
+    paths.push(value);
+  }
+  return paths;
+}
 
 function parseMiddlewareDefinitions(files: Array<string>): Array<MiddlewareDefinition> {
   return files
@@ -61,7 +116,7 @@ export async function scanRoutes(
     output?: 'server' | 'static';
     paths: ProjectPaths;
     inventory: Omit<ScanResult, 'pages'>;
-    checkPageRoutes?: boolean;
+    usesVoidRouting?: boolean;
     /** Keep only pages for this environment. Unset keeps every page. */
     environment?: RouteEnvironment;
   },
@@ -71,7 +126,7 @@ export async function scanRoutes(
     trailingSlash: options.trailingSlash,
     output: options.output,
     pagesDir: paths.pagesDir,
-    checkRoutes: options.checkPageRoutes,
+    checkRoutes: options.usesVoidRouting,
     environment: options.environment,
   });
   const routes = inventory.routes
@@ -83,10 +138,25 @@ export async function scanRoutes(
           `routes: '${route.filePath}' exports HEAD. HEAD requests are answered by the GET handler; remove the HEAD export.`,
         );
       }
-      return { ...route, methods };
+      const allowApps = readAllowApps(join(paths.routesDir, route.filePath), route.filePath);
+      return { ...route, methods, ...(allowApps && { allowApps }) };
     })
     .sort(compareRouteSpecificity);
-  return { ...inventory, routes, pages };
+  let middlewareDiagnostic: string | undefined;
+  const middleware = inventory.middleware.map((file) => {
+    if (options.usesVoidRouting === false) {
+      return file;
+    }
+    const middlewarePaths = readMiddlewarePaths(
+      join(paths.middlewareDir, file.filePath),
+      paths.sourceRelative(`middleware/${file.filePath}`),
+    );
+    if (typeof middlewarePaths === 'string') {
+      middlewareDiagnostic ??= middlewarePaths;
+    }
+    return Array.isArray(middlewarePaths) ? { ...file, paths: middlewarePaths } : file;
+  });
+  return { ...inventory, routes, pages, middleware, middlewareDiagnostic };
 }
 
 export function scanMiddlewareSync(

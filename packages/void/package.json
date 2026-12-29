@@ -1,6 +1,6 @@
 {
   "name": "void",
-  "version": "1.18.1",
+  "version": "1.21.1",
   "description": "Full-stack framework and deployment CLI for Cloudflare Workers, powered by Vite.",
   "homepage": "https://void.cloud",
   "bugs": {
@@ -28,6 +28,7 @@
   "type": "module",
   "imports": {
     "#self/_env": "./dist/runtime/env/runtime.mjs",
+    "#self/ai-search-local": "./dist/runtime/ai-search/local-worker.mjs",
     "#self/runtime/db-session": "./dist/runtime/db/session.mjs",
     "#self/email": "./dist/runtime/email/index.mjs",
     "#self/env": "./dist/runtime/env/public.mjs",
@@ -78,6 +79,11 @@
       "types": "./dist/runtime/handler/index.d.mts",
       "import": "./dist/runtime/handler/index.mjs",
       "require": "./dist/runtime/handler/index.mjs"
+    },
+    "./apps": {
+      "types": "./dist/runtime/app-call/apps.d.mts",
+      "import": "./dist/runtime/app-call/apps.mjs",
+      "require": "./dist/runtime/app-call/apps.mjs"
     },
     "./response": {
       "types": "./dist/runtime/handler/response.d.mts",
@@ -391,6 +397,11 @@
       "types": "./dist/runtime/sandbox/container.d.mts",
       "import": "./dist/runtime/sandbox/container.mjs"
     },
+    "./ai-search": {
+      "types": "./dist/runtime/ai-search/index.d.mts",
+      "import": "./dist/runtime/ai-search/index.mjs",
+      "require": "./dist/runtime/ai-search/index.mjs"
+    },
     "./limits": {
       "types": "./dist/runtime/limits/index.d.mts",
       "import": "./dist/runtime/limits/index.mjs",
@@ -421,6 +432,8 @@
     "@cloudflare/workers-auth": "catalog:",
     "@cloudflare/workers-types": "catalog:",
     "@cloudflare/workers-utils": "catalog:",
+    "@hono/bun": "catalog:",
+    "@hono/deno": "catalog:",
     "@napi-rs/keyring": "catalog:",
     "@void/deploy-cloudflare": "workspace:*",
     "@void/deploy-core": "workspace:*",
@@ -438,7 +451,7 @@
     "drizzle-zod": "^0.8.3",
     "email-validator": "^2.0.4",
     "esbuild": "^0.28.2",
-    "get-tsconfig": "^4.14.3",
+    "get-tsconfig": "^4.14.8",
     "gray-matter": "^4.0.3",
     "hono": "catalog:",
     "ignore": "catalog:",
@@ -486,6 +499,7 @@
   },
   "peerDependencies": {
     "arktype": ">=2.0.0",
+    "hono": "catalog:",
     "valibot": ">=1.0.0-beta.7",
     "vite": "^8.4.2",
     "zod": "^3.25.0 || ^4.0.0"
@@ -525,6 +539,7 @@
   ],
   "manifestOnlyDependencies": [
     "@astrojs/cloudflare",
-    "vite-plus"
+    "vite-plus",
+    "wrangler"
   ]
 }

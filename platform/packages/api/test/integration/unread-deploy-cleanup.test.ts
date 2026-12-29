@@ -9,6 +9,7 @@ import {
   mockCfApi,
   setupEnv,
   teardownEnv,
+  stageUploadedAsset,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
 import { setGetProjectOverride } from './setup.ts';
@@ -57,7 +58,7 @@ describe('fixture cleanup after an unread deploy stream', () => {
     const project = await createTestProject(env.db, user.id, 'unread-deploy');
     mockCfApi();
     const bytes = new TextEncoder().encode('<h1>hi</h1>');
-    await env.STATIC_ASSETS_R2.put(`assets/${project.id}/${HASH(1)}`, bytes.buffer);
+    await stageUploadedAsset(env, project.id, HASH(1), bytes);
 
     let reached!: () => void;
     const locked = new Promise<void>((resolve) => {

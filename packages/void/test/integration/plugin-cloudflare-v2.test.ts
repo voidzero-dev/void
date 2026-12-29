@@ -1,4 +1,13 @@
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile, realpath } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  symlink,
+  writeFile,
+  realpath,
+} from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -10,6 +19,7 @@ import {
 import { createBuilder, createServer, normalizePath, preview, resolveConfig } from 'vite';
 import type { InlineConfig } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
+import { voidPlugin } from 'void';
 import { execFileAsync } from '../../../../test/child-process.ts';
 import { pathExists } from '../../../../test/path-exists.ts';
 import { prepareNativeWorkerDeploy } from '../../src/cli/cf-worker-deploy-output.ts';
@@ -45,6 +55,41 @@ afterEach(async () => {
 });
 
 describe('Cloudflare v2 compatibility', () => {
+  it('previews a Void Auth app with a shell-only secret', async () => {
+    const root = await project();
+    await mkdir(join(root, 'node_modules'));
+    await symlink(join(import.meta.dirname, '../..'), join(root, 'node_modules/void'), 'junction');
+    await mkdir(join(root, 'routes'));
+    await writeFile(
+      join(root, 'void.config.ts'),
+      'export default { auth: { providers: ["email"] } };',
+    );
+    await writeFile(
+      join(root, 'routes/index.ts'),
+      'export const GET = (c) => c.text("Auth preview");',
+    );
+    vi.stubEnv('BETTER_AUTH_SECRET', undefined);
+    vi.stubEnv('VOID_CLOUDFLARE_DEPLOY_BUILD', undefined);
+    vi.stubEnv('VOID_INSPECTOR_PORT', 'false');
+    const config = (): InlineConfig => ({
+      root,
+      configFile: false,
+      logLevel: 'silent',
+      plugins: voidPlugin(),
+    });
+    await (await createBuilder(config())).buildApp();
+
+    vi.stubEnv('BETTER_AUTH_SECRET', 'void-preview-test-secret-0123456789abcdef');
+    const server = await preview({ ...config(), preview: { host: '127.0.0.1', port: 0 } });
+    try {
+      const response = await fetch(server.resolvedUrls!.local[0]);
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe('Auth preview');
+    } finally {
+      await server.close();
+    }
+  });
+
   it('uses local D1 IDs in dev and preview for entry and auxiliary Workers', async () => {
     const root = await project();
     const configPath = join(root, 'worker-config.json');
@@ -630,11 +675,71 @@ INSERT INTO users VALUES ('${name}');`,
     expect(toNativeCloudflareConfig(raw, root).worker?.name).toBe('production-app');
   });
 
-  it('keeps Container builds deferred and prepares their native declarations without Docker', async () => {
+  it.each(['class_name', 'exports'])(
+    'builds a managed sandbox without a named image via %s',
+    async (link) => {
+      const root = await project();
+      await writeFile(
+        join(root, 'worker.js'),
+        "export class Box {}\nexport default { fetch: () => new Response('ok') };\n",
+      );
+      const builder = await createBuilder({
+        root,
+        configFile: false,
+        logLevel: 'silent',
+        plugins: cloudflare({
+          config: () => ({
+            name: 'container-app',
+            account_id: 'account-id',
+            main: 'worker.js',
+            durable_objects: { bindings: [{ name: 'BOX', class_name: 'Box' }] },
+            ...(link === 'exports'
+              ? {
+                  exports: { Box: { type: 'durable-object', storage: 'sqlite', container: 'box' } },
+                }
+              : { migrations: [{ tag: 'v1', new_sqlite_classes: ['Box'] }] }),
+            containers: [
+              {
+                name: 'box',
+                scheduling_policy: 'durable_object',
+                ...(link === 'class_name' && { class_name: 'Box' }),
+              },
+            ],
+          }),
+          viteEnvironment: { name: 'ssr' },
+        }),
+      });
+      await builder.buildApp();
+      const checkOutput = async (directory: string) => {
+        const { workers, containers } = await readBuildOutput(directory);
+        expect(workers.default.config.exports?.Box).toMatchObject({
+          container: 'box',
+          storage: 'sqlite',
+        });
+        expect(containers.map(({ config }) => config)).toEqual([
+          { name: 'box', schedulingPolicy: 'durable-object' },
+        ]);
+      };
+      await checkOutput(root);
+      const deploy = await prepareNativeWorkerDeploy(
+        root,
+        join(root, 'dist/ssr/wrangler.json'),
+        'account-id',
+      );
+      try {
+        await deploy.output.verifySettings?.();
+        await checkOutput(deploy.output.directory);
+      } finally {
+        await deploy.output.dispose();
+      }
+    },
+  );
+
+  it('defers only app-supplied images when building multiple containers', async () => {
     const root = await project();
     await writeFile(
       join(root, 'worker.js'),
-      "export class Box {}\nexport default { fetch: () => new Response('ok') };\n",
+      "export class Box {}\nexport class Managed {}\nexport default { fetch: () => new Response('ok') };\n",
     );
     await writeFile(
       join(root, 'helper.js'),
@@ -650,9 +755,17 @@ INSERT INTO users VALUES ('${name}');`,
           account_id: 'account-id',
           main: 'worker.js',
           compatibility_date: '2026-02-24',
-          durable_objects: { bindings: [{ name: 'BOX', class_name: 'Box' }] },
-          migrations: [{ tag: 'v1', new_sqlite_classes: ['Box'] }],
-          containers: [{ name: 'box', class_name: 'Box', image: 'docker.io/example/box:1' }],
+          durable_objects: {
+            bindings: [
+              { name: 'BOX', class_name: 'Box' },
+              { name: 'MANAGED', class_name: 'Managed' },
+            ],
+          },
+          migrations: [{ tag: 'v1', new_sqlite_classes: ['Box', 'Managed'] }],
+          containers: [
+            { name: 'box', class_name: 'Box', image: 'docker.io/example/box:1' },
+            { name: 'managed', class_name: 'Managed', scheduling_policy: 'durable_object' },
+          ],
         }),
         viteEnvironment: { name: 'ssr' },
         auxiliaryWorkers: [
@@ -664,9 +777,9 @@ INSERT INTO users VALUES ('${name}');`,
       }),
     });
     await builder.buildApp();
-    const helper = Object.values((await readBuildOutput(root)).workers).find(
-      (worker) => worker.config.name === 'helper',
-    )!;
+    const built = await readBuildOutput(root);
+    expect(built.containers.map(({ config }) => config.name)).toEqual(['managed']);
+    const helper = Object.values(built.workers).find((worker) => worker.config.name === 'helper')!;
     await writeFile(join(helper.bundleDir!, 'undeclared.txt'), 'must not be uploaded');
     const artifact = await prepareCfBuildOutput(root);
     expect(artifact).not.toBeNull();
@@ -679,11 +792,16 @@ INSERT INTO users VALUES ('${name}');`,
         (worker) => worker.config.name === 'helper',
       )!;
       expect(await pathExists(join(preparedHelper.bundleDir!, 'undeclared.txt'))).toBe(false);
-      expect(prepared.containers).toHaveLength(1);
-      expect(prepared.containers[0]?.config).toMatchObject({
-        name: 'box',
-        image: { reference: 'docker.io/example/box:1' },
-      });
+      expect(prepared.containers.map(({ config }) => config.name).sort()).toEqual([
+        'box',
+        'managed',
+      ]);
+      expect(prepared.containers.find(({ config }) => config.name === 'box')?.config).toMatchObject(
+        {
+          name: 'box',
+          image: { reference: 'docker.io/example/box:1' },
+        },
+      );
     } finally {
       await artifact?.dispose();
     }
@@ -697,10 +815,20 @@ INSERT INTO users VALUES ('${name}');`,
       const staged = await readBuildOutput(deploy.output.directory);
       expect(Object.keys(staged.workers)).toEqual(['default']);
       expect(staged.workers.default.config.exports?.Box).toMatchObject({ container: 'box' });
-      expect(staged.containers.map((container) => container.config.name)).toEqual(['box']);
+      expect(staged.workers.default.config.exports?.Managed).toMatchObject({
+        container: 'managed',
+      });
+      expect(staged.containers.map(({ config }) => config.name).sort()).toEqual(['box', 'managed']);
     } finally {
       await deploy.output.dispose();
     }
+    await writeFile(
+      built.containers[0].configPath,
+      JSON.stringify({ ...built.containers[0].config, name: 'other' }),
+    );
+    await expect(
+      prepareNativeWorkerDeploy(root, join(root, 'dist/ssr/wrangler.json'), 'account-id'),
+    ).rejects.toThrow('does not match');
     const metadataPath = join(dirname(getRootConfigPath(root)), 'void-containers.json');
     await writeFile(metadataPath, JSON.stringify({ workerDirectory: '../outside' }));
     await expect(prepareCfBuildOutput(root)).rejects.toThrow('Invalid Void Container');

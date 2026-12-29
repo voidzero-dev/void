@@ -24,7 +24,7 @@ import type { BindingIdentitySnapshot, DeployVerification } from './deploy-types
 import type { DesiredResourceSet, ProvisionDriftEntry } from './provision.ts';
 import {
   readExistingLiveBindingConfig,
-  resolveLiveBindingConfig,
+  resolveAppLiveBindingConfig,
   bindingEntriesForField,
   FRIENDLY_BINDING_NAMES,
   hasDurableObjectSqliteMigration,
@@ -134,10 +134,11 @@ export const DEPLOY_PASSTHROUGH_EXCLUDE_FIELDS: ReadonlySet<string> = new Set<st
 ]);
 
 /**
- * Every known binding field ({@link FRIENDLY_BINDING_NAMES}) that Void does not emit. An emitted
- * entry in one of these must come verbatim from the root config; any other entry (a `services`
- * binding, an `unsafe` binding, ...) was added by the build. New registry fields are checked
- * until they are excluded above.
+ * Every other known binding field ({@link FRIENDLY_BINDING_NAMES}). An emitted entry in one of
+ * these must come verbatim from the root config, or be one the deploy worked out before the build:
+ * Void's own Workflows, and the `services` bindings `apps` adds. Any other entry (another
+ * `services` binding, an `unsafe` binding, ...) was added by the build. New registry fields are
+ * checked until they are excluded above.
  */
 export const DEPLOY_PASSTHROUGH_ASSERT_FIELDS: ReadonlyArray<string> = Object.keys(
   FRIENDLY_BINDING_NAMES,
@@ -319,20 +320,8 @@ export function reconstructExpectedDurableObjectState(
   }
 
   const analysis = options.analysis ?? analyzeApplicationSync(root, { config });
-  const websocketRoutes = analysis.allWebsockets;
-  const durableObjects = analysis.durableObjects;
   const live = options.needsLive
-    ? resolveLiveBindingConfig(root, {
-        reservedBindings: [
-          ...websocketRoutes.map((route) => route.bindingName),
-          ...durableObjects.map((module) => module.bindingName),
-        ],
-        reservedClasses: [
-          ...websocketRoutes.map((route) => route.className),
-          ...durableObjects.map((module) => module.className),
-          sandbox?.className,
-        ],
-      })
+    ? resolveAppLiveBindingConfig(root, analysis, sandbox?.className)
     : readExistingLiveBindingConfig(root);
   if (live) {
     if (!bindings.some((binding) => binding.name === live.bindingName)) {

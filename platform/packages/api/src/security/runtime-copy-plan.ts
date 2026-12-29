@@ -5,15 +5,21 @@
  *   d1 / kv / r2            a new EMPTY store per binding (D1 gets the live schema, no rows)
  *   Durable Objects         the same classes, new and empty (never the live namespace)
  *   queue producers         QueueStub in the copy sandbox (messages dropped)
+ *   Analytics Engine        AnalyticsEngineStub in the copy sandbox (data points dropped)
  *   platform proxy          PlatformStub (AI, email, revalidation answer a stub)
  *   project secrets         fake values; text vars whose name looks secret too
  *   other text vars         kept
+ *   rate limiters           the same limits, with counts of their own
  *   hyperdrive, artifacts,  left out (named in `dropped`)
- *   sandbox,
+ *   AI Search, Vectorize, pipelines,
+ *   media,
+ *   Worker Loaders, sandbox,
  *   assets, cron, consumers
  */
+import type { CloudflareWorkerBinding } from '@void/deploy-cloudflare/api';
 import { createDeployIntent, FLAGS_BINDING, isWorkerManifestWithFlags } from '@void/deploy-core';
 import type { SecurityEngine } from '@void/platform/security-models';
+import { rateLimitUploadBindings } from '../deploy/rate-limits.ts';
 import type { DeployManifest } from '../types.ts';
 import { runtimeCopyStoreName } from './runtime-copy-names.ts';
 import { COPY_ENTRY_MODULE_NAME } from './runtime-copy-sources.ts';
@@ -43,7 +49,9 @@ export type SecurityCopyPlan = Readonly<{
   stores: ReadonlyArray<SecurityCopyStore>;
   durableObjects: ReadonlyArray<Readonly<{ binding: string; className: string }>>;
   queues: ReadonlyArray<string>;
+  analyticsEngine: ReadonlyArray<string>;
   vars: ReadonlyArray<Readonly<{ name: string; value: string }>>;
+  rateLimits: ReadonlyArray<CloudflareWorkerBinding>;
   fakes: ReadonlyArray<string>;
   dropped: ReadonlyArray<string>;
   mainModule: string;
@@ -125,6 +133,17 @@ export function planSecurityRuntimeCopy(
       case 'artifacts':
         dropped.push(`${resource.bindingName} (artifacts)`);
         break;
+      // Nor its real search indexes.
+      case 'ai-search':
+        dropped.push(`${resource.bindingName} (AI Search)`);
+        break;
+      // Its events would land in the live project's bucket.
+      case 'pipeline':
+        dropped.push(`${resource.bindingName} (pipeline)`);
+        break;
+      case 'vectorize':
+        dropped.push(`${resource.bindingName} (Vectorize)`);
+        break;
     }
   }
   const durableObjects = new Map<string, string>();
@@ -143,6 +162,14 @@ export function planSecurityRuntimeCopy(
   for (const binding of manifest.durableObjects?.bindings ?? []) {
     // The live app binds its verified namespace; the copy gets the class, new and empty.
     durableObjects.set(binding.bindingName, binding.className);
+  }
+  // A scan must not run up the platform's bill.
+  if (manifest.bindings?.media) {
+    dropped.push(`${manifest.bindings.media} (media)`);
+  }
+  // Loaded code would start without the copy's network guard.
+  for (const { name } of manifest.bindings?.workerLoaders ?? []) {
+    dropped.push(`${name} (Worker Loader)`);
   }
   if (manifest.sandbox) {
     dropped.push(`${manifest.sandbox.bindingName} (sandbox)`);
@@ -175,7 +202,10 @@ export function planSecurityRuntimeCopy(
     stores,
     durableObjects: [...durableObjects].map(([binding, className]) => ({ binding, className })),
     queues,
+    analyticsEngine: (manifest.bindings?.analyticsEngine ?? []).map(({ name }) => name),
     vars,
+    // A scan must not use up the live app's limits.
+    rateLimits: rateLimitUploadBindings(options.script, manifest.bindings?.rateLimits),
     fakes: [...fakes].sort(),
     dropped: [...dropped, 'assets'],
     mainModule: manifest.workerMain ?? 'index.js',
@@ -231,9 +261,18 @@ export function securityRuntimeCopyMetadata(
       entrypoint: 'QueueStub',
     });
   }
+  for (const name of plan.analyticsEngine) {
+    bindings.push({
+      type: 'service',
+      name,
+      service: names.sandbox,
+      entrypoint: 'AnalyticsEngineStub',
+    });
+  }
   for (const { name, value } of plan.vars) {
     bindings.push({ type: 'plain_text', name, text: value });
   }
+  bindings.push(...plan.rateLimits);
   for (const name of plan.fakes) {
     bindings.push({ type: 'secret_text', name, text: ids.fakes.get(name) ?? '' });
   }

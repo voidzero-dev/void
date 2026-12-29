@@ -90,8 +90,8 @@ export class InvocationBudget {
 
 /**
  * What a queued deployment run has left: `uploads` ends when its Worker
- * uploads must, keeping time to compensate, and `cutover`, for custom Durable
- * Object host moves, `DEPLOYMENT_CUTOVER_MS` later.
+ * uploads must, keeping time to compensate, and `cutover`, for Durable Object
+ * host moves, `DEPLOYMENT_CUTOVER_MS` later.
  */
 export type DeploymentRunBudget = Readonly<{
   uploads: InvocationBudget;

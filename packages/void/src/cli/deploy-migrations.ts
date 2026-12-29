@@ -5,8 +5,11 @@ import { Minimatch } from 'minimatch';
 import { dirname, join, normalize, resolve } from 'pathslash';
 import type { VoidAuthMigrationSchema } from '../auth/drizzle.ts';
 import type { DatabaseDialect } from '../config.ts';
+import { classifyMigration } from '../migrations/plan.ts';
+import { assertPendingMigrationsKeepRows } from '../migrations/row-loss.ts';
 import { openMigrationValidationDatabase } from '../migrations/sqlite-validation.ts';
 import { assertJournalCoherence, validateMigrations } from '../migrations/validate.ts';
+import type { MigrationFile } from '../migrations/validate.ts';
 import { readProjectPaths } from '../project-paths.ts';
 import { isCleanCloudflareExit } from './cloudflare-child-report.ts';
 import { hasDeploySchemaDrift, getDeploySchemaDriftMessage } from './deploy-drift.ts';
@@ -384,22 +387,33 @@ export function formatCloudflareDriftMessage(
 }
 
 /**
- * Run the managed deploy's migration checks (schema drift, journal coherence, destructive
- * statements without a pragma). Throws instead of exiting, so the caller handles the failure.
+ * The checks every deploy and `void db status` make on the migration files. Throws with the fix.
+ * Returns the migrations with their destructive flags, or undefined when there are none.
+ *
+ * The journal comes first. drizzle-kit doesn't read the SQL files, so if one has no entry there,
+ * `void db generate` would write its change a second time.
  */
-export function assertRemoteMigrationsDeployable(
+export function validateDeployMigrations(
   root: string,
   dialect: DatabaseDialect,
-  migrationsDir: string,
   migrations: Array<{ name: string; sql: string }>,
-): void {
+): Array<MigrationFile> | undefined {
+  const { migrationsDir, sourceRelative } = readProjectPaths(root);
+  assertJournalCoherence(migrationsDir, migrations, sourceRelative);
   if (hasDeploySchemaDrift(root, dialect)) {
     throw new Error(getDeploySchemaDriftMessage(root));
   }
-  assertJournalCoherence(migrationsDir, migrations, readProjectPaths(root).sourceRelative);
-  if (migrations.length > 0) {
-    validateMigrations(migrations, dialect);
+  if (migrations.length === 0) {
+    return undefined;
   }
+  const validated = validateMigrations(migrations, dialect);
+  if (dialect === 'sqlite') {
+    // The build plans how D1 runs each file, and fails for one that it can't plan.
+    for (const migration of migrations) {
+      classifyMigration(migration);
+    }
+  }
+  return validated;
 }
 
 /**
@@ -627,6 +641,8 @@ export async function applyAndVerifyRemoteD1Migrations(
   assertUploaderStillPinned: () => boolean,
   /** Set after a one-off `--platform cloudflare` deploy, which does not change the saved platform. */
   restorePlatformFlag = false,
+  /** The migration files, to refuse a pending one that would delete rows of other tables. */
+  source?: Omit<Parameters<typeof assertPendingMigrationsKeepRows>[0], 'applied'>,
 ): Promise<false | { restoreCommand: string | undefined }> {
   let restoreCommand: string | undefined;
   // Runs only after every local gate passes, so a failed gate never changes remote D1.
@@ -664,6 +680,18 @@ export async function applyAndVerifyRemoteD1Migrations(
       return false;
     }
     let restoreHint = '';
+    if (source) {
+      const names = source.migrations.map((migration) => migration.name);
+      try {
+        assertPendingMigrationsKeepRows({
+          ...source,
+          applied: new Set(names.filter((name) => !pendingBefore.includes(name))),
+        });
+      } catch (error) {
+        log.error(`deploy: ${getErrorMessage(error)}`);
+        return false;
+      }
+    }
     if (pendingBefore.length > 0) {
       const restorePoint = await Promise.resolve(
         runWrangler(
@@ -709,12 +737,12 @@ export async function applyAndVerifyRemoteD1Migrations(
     if (!isCleanCloudflareExit(migrate)) {
       log.error(
         `deploy: remote D1 migrations failed for "${d1MigrateToken}". ` +
-          'Fix the migration and rerun. Note: D1 always enforces foreign_keys=ON, so PRAGMA ' +
-          'foreign_keys=OFF in a Drizzle table rebuild has no effect. PRAGMA defer_foreign_keys ' +
-          'works only when no other table references the rebuilt table. If one does, dropping ' +
-          'it fails, or with ON DELETE CASCADE deletes rows in the tables that reference it, ' +
-          'and in the tables that reference those. Before applying, run the migration on a copy ' +
-          'of the database and compare the row counts of the dependent tables. See ' +
+          'Fix the migration and rerun. Note: D1 always enforces foreign keys, so PRAGMA ' +
+          'foreign_keys=OFF has no effect. Table rebuilds from `void db generate` set the rows of ' +
+          'referencing tables aside and put them back. A rebuild written by hand or by an older ' +
+          'Void version does not: dropping a referenced table fails, or with ON DELETE CASCADE ' +
+          'deletes rows in the tables that reference it, and in the tables that reference those. ' +
+          'Generate such a migration again before applying it. See ' +
           'https://developers.cloudflare.com/d1/sql-api/foreign-keys/' +
           restoreHint,
       );

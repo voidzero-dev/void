@@ -39,6 +39,21 @@ Jobs sharing a cron expression each run once per invocation. Void waits for all 
 
 Each run is one [request](./request-state.md#what-counts-as-a-request): request locals start fresh for every run.
 
+## Logging and timing
+
+[Global middleware](./server-routing.md#global-middleware) doesn't run for jobs. Put logging, timing or tracing in the handler:
+
+```ts
+// crons/hourly-heartbeat.ts
+export default defineScheduled(async (controller) => {
+  const start = Date.now();
+  await kv.put('jobs:last-heartbeat', controller.scheduledTime);
+  console.log(`${controller.cron} took ${Date.now() - start} ms`);
+});
+```
+
+On a Void platform, an app deployed with an older version of Void runs its middleware before each job until you deploy it again. If that middleware redirects, the job doesn't run and the platform logs the run as failed.
+
 ## Local development
 
 To try the heartbeat without waiting for the next hour, start the dev server and copy the `curl` command it prints. It includes your port and trigger token. Local schedules run only when you trigger them, in both native Void apps and supported frameworks.

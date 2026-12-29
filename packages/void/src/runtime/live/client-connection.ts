@@ -19,6 +19,9 @@ export type EventSourceConstructor = new (
  */
 export type LiveConnectionState = 'closed' | 'connecting' | 'open' | 'paused';
 
+/** The events a stream sends about its subscriptions, beside `ready`. */
+export type LiveStreamEventName = 'message' | 'revoked' | 'missed';
+
 export type LiveClientConnectionOptions = {
   streamUrl: () => string;
   eventSource: EventSourceConstructor;
@@ -27,7 +30,7 @@ export type LiveClientConnectionOptions = {
   releaseHiddenAfter: number | false;
   /** Called after every change to the state, the stream, the retry or the tab's visibility. */
   onChange: () => void;
-  onEvent: (type: 'message' | 'revoked', data: string) => void;
+  onEvent: (type: LiveStreamEventName, data: string) => void;
   onError: (error: Event | Error) => void;
 };
 
@@ -138,14 +141,12 @@ export class LiveClientConnection {
       'ready',
       current((data) => opened(JSON.parse(data) as LiveReadyEvent)),
     );
-    source.addEventListener(
-      'message',
-      current((data) => this.options.onEvent('message', data)),
-    );
-    source.addEventListener(
-      'revoked',
-      current((data) => this.options.onEvent('revoked', data)),
-    );
+    for (const name of ['message', 'revoked', 'missed'] as const) {
+      source.addEventListener(
+        name,
+        current((data) => this.options.onEvent(name, data)),
+      );
+    }
     source.addEventListener('error', (event) => {
       this.options.onError(event);
       if (this.source === source) {

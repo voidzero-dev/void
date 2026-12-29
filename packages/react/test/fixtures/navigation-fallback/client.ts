@@ -1,6 +1,7 @@
 import React from 'react';
 import type { NavigationState, VoidRouter } from 'void/pages-client';
 import { startReactPages } from '../../../src/runtime/pages-client.ts';
+import { useConfirmLeave } from '../../../src/runtime/use-confirm-leave.ts';
 import { useNavigation } from '../../../src/runtime/use-navigation.ts';
 import { useRouter } from '../../../src/runtime/use-router.ts';
 
@@ -131,6 +132,7 @@ function DraftPage({ saveOnMount }: { saveOnMount?: boolean }) {
     }
   }, [pageRouter, saveOnMount]);
   const [draft, setDraft] = React.useState('');
+  const leaving = useConfirmLeave(location.hash === '#guard' && draft !== '');
   if (draft === 'Render failure') {
     throw new Error('Draft failed');
   }
@@ -152,6 +154,7 @@ function DraftPage({ saveOnMount }: { saveOnMount?: boolean }) {
       },
       'Save',
     ),
+    leaving.asking && React.createElement('button', { onClick: leaving.stay }, 'Keep editing'),
   );
 }
 

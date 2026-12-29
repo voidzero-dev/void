@@ -51,6 +51,8 @@ Both deploy workflows serialize deployments without cancelling an active rollout
 
 Staging CI can run while a previous rollout finishes. Once a run acquires the staging lock, it compares its commit to the latest staging run on `main`. Superseded commits skip deployment and smoke testing, so they cannot qualify for release. The lock stays held through the smoke test.
 
+The Staging environment uses two separate Void credentials. The release smoke test uses [a project deploy token for kitchen-sink](../scripts/kitchen-sink-smoke-test.md#hosted-staging) in `VOID_KITCHEN_SINK_TOKEN_STAGING`. Only the scheduled or manually dispatched security audit uses `VOID_TOKEN_STAGING`, which needs administrator access.
+
 #### Prepare a stable release
 
 Use the repository Node version, Vite+ and an authenticated GitHub CLI. Start from a clean, current `main`. The dry run reads the local release history and npm, then prints the planned files without committing or publishing anything.
@@ -182,6 +184,10 @@ Before rolling the platform back, let running rotations finish (`--plan` shows n
 ### Worker module store
 
 Releases with the content-addressed Worker module store ([design doc 0097](./design-docs/0097-content-addressed-worker-modules.md)) save custom Durable Object releases as version 2 snapshots, whose modules live under `worker-modules/{projectId}/`. Do not roll the platform back to a release without the store once one with it has run. The older release looks for those modules under each deployment's own prefix, so a rollback to, or a cutover onto, a Durable Object release saved since the upgrade fails with "Custom Durable Object release module is missing". Deploys queued with store uploads fail with "Durable deployment input is missing" and must be deployed again. Store objects are not collected until the platform is upgraded again. If such a rollback is unavoidable, first run `void platform system materialize-durable-snapshots --plan`, then `--yes` on the current release, passing `nextCursor` as `--cursor` until `complete`. Each run copies for up to about four minutes and may return the release it stopped in. It copies each stored release's modules back to the layout older releases read. Releases saved after the rollback do not need it.
+
+### Asset segments
+
+Releases that store assets in segments ([design doc 0107](./design-docs/0107-asset-segments.md)) record deployments with a per-deployment asset index instead of `asset_hashes` and a full `manifest:{id}` map. Do not roll the platform back to a release without segments once a deploy has run on one. The older release cannot serve, roll back to or restore a deployment made since the upgrade: dispatch finds no asset map, and its upload reads per-asset objects that segmented uploads never wrote. If such a rollback happened, upgrade again and deploy each affected project again.
 
 ### Void header strip
 

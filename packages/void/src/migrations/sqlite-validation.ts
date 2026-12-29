@@ -10,7 +10,11 @@ export class SqliteMigrationError extends Error {
   }
 }
 
-/** Replay migration history without touching an application's database. Caller owns the result. */
+/**
+ * Replay migration history without touching an application's database. Each file runs in one
+ * transaction, as on D1: `defer_foreign_keys` holds until its end, and `foreign_keys=OFF` does
+ * nothing. Caller owns the result.
+ */
 export function openMigrationValidationDatabase(
   migrations: Array<{ name: string; sql: string }>,
   afterEach?: (migration: { name: string }, db: DatabaseSync) => void,
@@ -22,7 +26,9 @@ export function openMigrationValidationDatabase(
   try {
     for (const migration of migrations) {
       try {
+        db.exec('BEGIN');
         db.exec(migration.sql);
+        db.exec('COMMIT');
       } catch (cause) {
         throw new SqliteMigrationError(migration.name, cause);
       }

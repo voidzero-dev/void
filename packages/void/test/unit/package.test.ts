@@ -1,6 +1,8 @@
+import { createHash, randomBytes } from 'node:crypto';
 import { mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { validateManifestShape } from '@void/deploy-core';
+import { toSlash } from 'pathslash';
 import { afterEach, beforeEach, describe, expect, it } from 'vite-plus/test';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
 import { resolveManagedCloudflareSettings } from '../../src/cli/managed-cloudflare-support.ts';
@@ -12,6 +14,7 @@ import {
   buildVoidManifest,
   computeAssetHash,
   collectAndHashAssets,
+  hashAssetFile,
   collectWorkerFiles,
   resolveSpaFallbackChain,
 } from '../../src/cli/package.ts';
@@ -119,6 +122,27 @@ describe('worker packaging', () => {
       }
     },
   );
+  it('sends a manifest version that older platforms refuse only when several images are listed', () => {
+    const reference = (name: string) =>
+      `registry.cloudflare.com/account/${name}@sha256:${'a'.repeat(64)}`;
+    const image = { image: reference('app'), platformImage: reference('app') };
+    const manifest = (images: Record<string, typeof image>) =>
+      buildVoidManifest({
+        bindings: makeBindings({ needsSandbox: true }),
+        options: {
+          sandbox: {
+            binding: 'SANDBOX',
+            className: 'Sandbox',
+            containerName: 'void-sandbox',
+            ...image,
+            images,
+          },
+        },
+      });
+    expect(manifest({ python: image }).version).toBe(20);
+    expect(manifest({}).version).toBe(buildVoidManifest({ bindings: makeBindings() }).version);
+  });
+
   it('marks Sandbox bundles as controller-capable and omits metadata for apps without Sandbox', () => {
     const manifest = buildVoidManifest({
       bindings: makeBindings({ needsSandbox: true }),
@@ -131,6 +155,7 @@ describe('worker packaging', () => {
             'registry.cloudflare.com/account/code-sandbox@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
           platformImage:
             'registry.cloudflare.com/account/code-sandbox@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+          images: {},
         },
       },
     });
@@ -194,7 +219,10 @@ describe('buildVoidManifest', () => {
     expect(withStorage.durableObjects).toEqual(durable.durableObjects);
   });
   it('raises the manifest version to the newest feature the app uses', () => {
-    const cloudflareSettings = resolveManagedCloudflareSettings({}, { needsBrowser: true });
+    const cloudflareSettings = resolveManagedCloudflareSettings(
+      {},
+      { needsBrowser: true, needsR2: false },
+    );
     const browser = buildVoidManifest({ bindings: makeBindings(), cloudflareSettings });
     expect(browser.version).toBe(6);
     expect(browser.bindings.browser).toBe('BROWSER');
@@ -215,6 +243,32 @@ describe('buildVoidManifest', () => {
         cloudflareSettings,
       }).version,
     ).toBe(6);
+  });
+  it('declares apps and callers at version 16 only when the app has them', () => {
+    for (const absent of [{}, { apps: {} }]) {
+      const manifest = buildVoidManifest({ bindings: makeBindings(), ...absent });
+      expect(manifest.version).toBe(3);
+      expect(manifest).not.toHaveProperty('apps');
+      expect(manifest).not.toHaveProperty('callers');
+    }
+    const caller = buildVoidManifest({
+      bindings: makeBindings(),
+      apps: { inbox: { project: 'inbox-prod' } },
+    });
+    expect(caller).toMatchObject({ version: 16, apps: { inbox: { project: 'inbox-prod' } } });
+    expect(caller).not.toHaveProperty('callers');
+    const callers = { dashboard: { project: 'dashboard-prod' } };
+    const appCallRoutes = [
+      { pattern: '/api/notifications/secret', methods: ['GET'], apps: [] },
+      { pattern: '/api/notifications/:id', apps: ['dashboard'] },
+    ];
+    const callee = buildVoidManifest({
+      bindings: makeBindings(),
+      appCallGate: { callers, appCallRoutes },
+    });
+    expect(callee).toMatchObject({ version: 16, callers, appCallRoutes });
+    expect(callee).not.toHaveProperty('apps');
+    expect(validateManifestShape(callee)).toBeNull();
   });
   it('advertises authenticated email protocol only for a managed inbound handler', () => {
     expect(
@@ -471,13 +525,31 @@ describe('collectAndHashAssets', () => {
     await writeFile(join(TMP, 'index.html'), '<html>hello</html>');
     await writeFile(join(TMP, 'assets', 'app.js'), "console.log('hi')");
 
-    const { assetManifest, assetFiles } = await collectAndHashAssets(TMP);
+    const { assetManifest, assetPaths } = await collectAndHashAssets(TMP);
 
     expect(Object.keys(assetManifest).sort()).toEqual(['/assets/app.js', '/index.html']);
     expect(assetManifest['/index.html'].hash).toHaveLength(32);
     expect(assetManifest['/index.html'].size).toBe(Buffer.from('<html>hello</html>').length);
-    expect(assetFiles.size).toBe(2);
+    expect(assetPaths.get('/assets/app.js')).toBe(toSlash(join(TMP, 'assets', 'app.js')));
+    expect(assetPaths.size).toBe(2);
   });
+
+  // The hasher reads 1.5 MiB at a time and streams only files larger than that.
+  const chunk = 3 * 512 * 1024;
+  it.each([0, 1, 2, 3, 4, chunk - 1, chunk, chunk + 1, chunk + 2, 2 * chunk + 1])(
+    'streams a %d-byte file to the same hash as computeAssetHash',
+    async (size) => {
+      const bytes = randomBytes(size);
+      const file = join(TMP, 'asset.woff2');
+      await writeFile(file, bytes);
+
+      expect(hashAssetFile(file)).toEqual({
+        blake3: computeAssetHash(bytes, file),
+        md5: createHash('md5').update(bytes).digest('hex'),
+        size,
+      });
+    },
+  );
 
   it('emits { blake3, md5, size, hash } per entry', async () => {
     await writeFile(join(TMP, 'a.js'), 'hello\n');
@@ -499,10 +571,10 @@ describe('collectAndHashAssets', () => {
   });
 
   it('returns empty manifest for missing directory', async () => {
-    const { assetManifest, assetFiles } = await collectAndHashAssets(join(TMP, 'nonexistent'));
+    const { assetManifest, assetPaths } = await collectAndHashAssets(join(TMP, 'nonexistent'));
 
     expect(Object.keys(assetManifest)).toHaveLength(0);
-    expect(assetFiles.size).toBe(0);
+    expect(assetPaths.size).toBe(0);
   });
 
   it('excludes _headers, _redirects, and .assetsignore from manifest', async () => {
@@ -511,10 +583,10 @@ describe('collectAndHashAssets', () => {
     await writeFile(join(TMP, '_redirects'), '/old /new 301');
     await writeFile(join(TMP, '.assetsignore'), '');
 
-    const { assetManifest, assetFiles } = await collectAndHashAssets(TMP);
+    const { assetManifest, assetPaths } = await collectAndHashAssets(TMP);
 
     expect(Object.keys(assetManifest)).toEqual(['/index.html']);
-    expect(assetFiles.size).toBe(1);
+    expect(assetPaths.size).toBe(1);
   });
 
   it('excludes macOS .DS_Store metadata files from manifest', async () => {
@@ -523,10 +595,10 @@ describe('collectAndHashAssets', () => {
     await writeFile(join(TMP, '.DS_Store'), 'metadata');
     await writeFile(join(TMP, 'assets', '.DS_Store'), 'metadata');
 
-    const { assetManifest, assetFiles } = await collectAndHashAssets(TMP);
+    const { assetManifest, assetPaths } = await collectAndHashAssets(TMP);
 
     expect(Object.keys(assetManifest)).toEqual(['/index.html']);
-    expect(assetFiles.size).toBe(1);
+    expect(assetPaths.size).toBe(1);
   });
 
   it('excludes dotenv files from manifest', async () => {
@@ -536,10 +608,10 @@ describe('collectAndHashAssets', () => {
     await writeFile(join(TMP, '.env.production.local'), 'PROD_SECRET=should-not-be-public');
     await writeFile(join(TMP, 'nested', '.env'), 'NESTED_SECRET=should-not-be-public');
 
-    const { assetManifest, assetFiles } = await collectAndHashAssets(TMP);
+    const { assetManifest, assetPaths } = await collectAndHashAssets(TMP);
 
     expect(Object.keys(assetManifest)).toEqual(['/index.html']);
-    expect(assetFiles.size).toBe(1);
+    expect(assetPaths.size).toBe(1);
   });
 
   it('honors custom .assetsignore patterns', async () => {
@@ -572,10 +644,10 @@ describe('_worker.js safety guard (collectAndHashAssets)', () => {
     await symlink('../outside-secret.txt', join(TMP, 'linked-secret.txt'));
     await writeFile(join(TMP, '.assetsignore'), 'linked-secret.txt');
 
-    const { assetManifest, assetFiles } = await collectAndHashAssets(TMP);
+    const { assetManifest, assetPaths } = await collectAndHashAssets(TMP);
 
     expect(Object.keys(assetManifest)).toEqual(['/index.html']);
-    expect(assetFiles.size).toBe(1);
+    expect(assetPaths.size).toBe(1);
   });
 
   it('allows symlinks excluded by deploy ignore patterns', async () => {
@@ -583,12 +655,12 @@ describe('_worker.js safety guard (collectAndHashAssets)', () => {
     await writeFile(join(import.meta.dirname, 'outside-secret.txt'), 'secret');
     await symlink('../outside-secret.txt', join(TMP, 'linked-secret.txt'));
 
-    const { assetManifest, assetFiles } = await collectAndHashAssets(TMP, undefined, {
+    const { assetManifest, assetPaths } = await collectAndHashAssets(TMP, undefined, {
       ignorePatterns: ['/linked-secret.txt'],
     });
 
     expect(Object.keys(assetManifest)).toEqual(['/index.html']);
-    expect(assetFiles.size).toBe(1);
+    expect(assetPaths.size).toBe(1);
   });
 
   it('throws when _worker.js file exists without .assetsignore', async () => {

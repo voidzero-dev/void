@@ -885,3 +885,41 @@ describe('proxy token generations', () => {
     expect(read.sent).toHaveLength(0);
   });
 });
+
+describe('a deployed Worker whose app redirects binding calls', () => {
+  const PROJECT_ID = 'proj_000000000001';
+
+  // As workerd does: a redirect is followed unless the call says not to.
+  function redirectingApp() {
+    return createEnv({ [PROJECT_ID]: 'user-app' }, async (url, init) =>
+      new Request(url, init).redirect === 'follow'
+        ? new Response('<h1>Sign in</h1>')
+        : new Response(null, { status: 303, headers: { Location: '/login' } }),
+    ) as unknown as Env;
+  }
+
+  it('reports a write as failed instead of returning the page it redirects to', async () => {
+    const response = await dispatchToWorker(redirectingApp(), PROJECT_ID, '/kv/put', {
+      binding: 'CACHE',
+      key: 'greeting',
+      value: 'hello',
+    });
+
+    expect(response?.status).toBe(502);
+    expect(await response?.json()).toEqual({
+      error: 'the deployed app redirected this call instead of running it; deploy the app again',
+    });
+  });
+
+  it('lets a read use its REST fallback', async () => {
+    const response = await dispatchToWorker(
+      redirectingApp(),
+      PROJECT_ID,
+      '/kv/get',
+      { binding: 'CACHE', key: 'greeting' },
+      { fallbackOnDispatchError: true },
+    );
+
+    expect(response).toBeNull();
+  });
+});

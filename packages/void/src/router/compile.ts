@@ -1,4 +1,5 @@
 import { fileURLToPath } from 'node:url';
+import type { AppCallGate, SandboxInstanceType } from '@void/deploy-core';
 import { basename, relative } from 'pathslash';
 import { normalizePath } from 'vite';
 import type { VoidAuthProvider } from '../auth/providers.ts';
@@ -11,12 +12,14 @@ import { patternToRegex } from '../pages/manifest.ts';
 import { cloudflareQueueName } from '../queues/cloudflare-names.ts';
 import type { CloudflareQueueNames } from '../queues/cloudflare-names.ts';
 import { generateQueueResolverSource } from '../queues/dispatch.ts';
+import type { DevAppCallTargets } from '../runtime/app-call/apps.ts';
 import { INTERNAL_BINDING_EXACT_NAMES, INTERNAL_BINDING_PREFIXES } from '../runtime/env/raw.ts';
 import { ASSET_EXTENSIONS } from '../runtime/routing/assets.ts';
 import type { SegmentParams } from '../runtime/routing/segment-params.ts';
 import { DEFAULT_SANDBOX_CLASS_NAME } from '../sandbox/config.ts';
 import { readModuleExports } from '../shared/module-exports.ts';
 import { parseRouteSegment } from '../shared/route-segment.ts';
+import { grantedAppCalls, webSocketRouteMeta } from './app-callers.ts';
 import { ISR_BUILD_ID_PLACEHOLDER } from './isr-build-id.ts';
 import type { ScanResult } from './scan.ts';
 
@@ -123,6 +126,17 @@ export type CompileOptions = {
    * `VOID_DEV_ACCESS_EMAIL`. Only emitted when `dev` is true.
    */
   devAccessEmail?: string;
+  /**
+   * The projects allowed to call this app, by their `callers` name (`appCallers`). Mounts the
+   * route gate, which refuses an app call unless the route file that answers it grants the caller.
+   * Exported as `__voidAppCallers`, which the dev server and the native `VoidAppCall` entrypoint
+   * check the calling project against. Unset without `callers`.
+   */
+  appCallers?: AppCallGate['callers'];
+  /** The other apps' dev servers that `callApp()` reaches. Only emitted when `dev` is true. */
+  devAppCalls?: DevAppCallTargets;
+  /** Whether the app has `apps` or `callers`, so its Node entry takes app calls into account. */
+  appCalls?: boolean;
   /** Auth configuration (null = disabled) */
   auth: AuthCompileOptions | null;
   /** `node`/`bun`/`deno` target — omits executionCtx from ALS context */
@@ -160,8 +174,8 @@ export type CompileOptions = {
   liveRuntimePath?: string;
   /** Whether the app uses void/live. */
   hasLive?: boolean;
-  /** Removed WebSocket classes retained to preserve Durable Object storage. */
-  webSocketTombstones?: Array<string>;
+  /** Removed WebSocket and `durable-objects/` classes retained to preserve their storage. */
+  durableObjectTombstones?: Array<string>;
   /** Cloudflare queue names chosen by `void deploy --platform cloudflare`. */
   cloudflareQueueNames?: CloudflareQueueNames;
   /** `csp` from void.config.ts. Unset mounts no CSP step, report route or nonce. */
@@ -253,10 +267,12 @@ export function compileRouteTable(
 ): string {
   const lines: Array<string> = [];
   const auth = options.auth;
+  const middleware = scan.middlewareDiagnostic ? [] : scan.middleware;
   const webSockets = scan.websockets ?? [];
   const directoryDiagnostic = scan.directoryMiddleware?.diagnostic;
-  if (directoryDiagnostic && !options.dev) {
-    throw new Error(directoryDiagnostic);
+  const middlewareDiagnostic = directoryDiagnostic ?? scan.middlewareDiagnostic;
+  if (middlewareDiagnostic && !options.dev) {
+    throw new Error(middlewareDiagnostic);
   }
   const directory = directoryDiagnostic ? undefined : scan.directoryMiddleware;
   const guardFiles = new Set(Object.values(directory?.chains ?? {}).flat());
@@ -277,7 +293,7 @@ export function compileRouteTable(
 
   lines.push(
     `import { AsyncLocalStorage } from "node:async_hooks";`,
-    `import { Hono, createRoutingRuntime as __createRoutingRuntime, createHttpRouteHandler as __createHttpRouteHandler, createErrorRenderer as __createErrorRenderer, createPageGetHandler as __createPageGetHandler, createStaticNotFound as __createStaticNotFound, createPageMutationHandler as __createPageMutationHandler, createPageRouteMarker as __createPageRouteMarker, markRouteHandler as __markRouteHandler, createPagesFallback as __createPagesFallback, createModuleLoader as __createModuleLoader, createClientAssetTags as __createClientAssetTags, createManifestLoader as __createManifestLoader, createSsrFallback as __createSsrFallback, createAssetNotFound as __createAssetNotFound, buildPrerenderPath as __buildPrerenderPath, hasRuntimeCredential as __hasRuntimeCredential } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
+    `import { Hono, createRoutingRuntime as __createRoutingRuntime, createHttpRouteHandler as __createHttpRouteHandler, createErrorRenderer as __createErrorRenderer, createPageGetHandler as __createPageGetHandler, createStaticNotFound as __createStaticNotFound, createPageMutationHandler as __createPageMutationHandler, createPageRouteMarker as __createPageRouteMarker, markRouteHandler as __markRouteHandler, createPagesFallback as __createPagesFallback, createModuleLoader as __createModuleLoader, createClientAssetTags as __createClientAssetTags, createManifestLoader as __createManifestLoader, createSsrFallback as __createSsrFallback, createAssetNotFound as __createAssetNotFound, buildPrerenderPath as __buildPrerenderPath, hasRuntimeCredential as __hasRuntimeCredential, scopeMiddleware as __scopeMiddleware } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
   );
   if (pages) {
     lines.push(
@@ -289,7 +305,12 @@ export function compileRouteTable(
       `import { withNodeRequest as __withNodeRequest, serveNodeRequest as __serveNodeRequest } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
       `const withRuntimeEnv = (_env, fn) => __withNodeRequest(fn);`,
       // The built Node server and the Node dev server both enter through here.
-      `export function __voidServeNode(request, env) { return __serveNodeRequest(app, request, env, __voidDevAuth); }`,
+      ...(options.appCalls
+        ? [
+            `import { appCallEntry as __appCallEntry } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
+          ]
+        : []),
+      `export function __voidServeNode(request, env) { return __serveNodeRequest(app, request, env, __voidDevAuth${options.appCalls ? ', __appCallEntry' : ''}${options.dev === true && options.appCallers ? ', __voidDevAppCall' : ''}); }`,
     );
   } else {
     lines.push(`import { withRuntimeEnv } from ${JSON.stringify(options.runtimeEnvPath)};`);
@@ -297,6 +318,24 @@ export function compileRouteTable(
   if (options.dev === true && options.devAccessEmail) {
     lines.push(
       `globalThis[Symbol.for("void.devAccessEmail.v1")] = ${JSON.stringify(options.devAccessEmail)};`,
+    );
+  }
+  if (options.dev === true && options.devAppCalls) {
+    lines.push(
+      `globalThis[Symbol.for("void.devAppCalls.v1")] = ${JSON.stringify(options.devAppCalls)};`,
+    );
+  }
+  if (options.appCallers) {
+    lines.push(
+      `export const __voidAppCallers = ${JSON.stringify(options.appCallers)};`,
+      `import { appCallRouteGate as __appCallRouteGate, grantAppCalls as __grantAppCalls, grantAppSockets as __grantAppSockets } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
+    );
+  }
+  // The dev server's check of calls from other dev servers. A production build never emits it.
+  if (options.dev === true && options.appCallers) {
+    lines.push(
+      `import { enterDevAppCall as __enterDevAppCall } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
+      'export const __voidDevAppCall = (request) => __enterDevAppCall(request, __voidAppCallers);',
     );
   }
 
@@ -315,11 +354,11 @@ export function compileRouteTable(
     }
   }
   if (
-    (webSockets.length > 0 || options.webSocketTombstones?.length) &&
+    (webSockets.length > 0 || options.durableObjectTombstones?.length) &&
     options.webSocketRuntimePath
   ) {
     lines.push(
-      `import { createWebSocketDurableObject as __createWebSocketDurableObject, createWebSocketTombstoneDurableObject as __createWebSocketTombstoneDurableObject, forwardWebSocketRequest as __forwardWebSocketRequest, __registerWebSocketRoutes } from ${JSON.stringify(options.webSocketRuntimePath)};`,
+      `import { createWebSocketDurableObject as __createWebSocketDurableObject, createTombstoneDurableObject as __createTombstoneDurableObject, forwardWebSocketRequest as __forwardWebSocketRequest, __registerWebSocketRoutes } from ${JSON.stringify(options.webSocketRuntimePath)};`,
     );
   }
   if (options.hasLive && options.liveRuntimePath) {
@@ -329,8 +368,7 @@ export function compileRouteTable(
   }
   lines.push('');
 
-  for (let i = 0; i < scan.middleware.length; i++) {
-    const mw = scan.middleware[i];
+  for (const [i, mw] of middleware.entries()) {
     lines.push(`import middleware${i} from ${JSON.stringify(`${middlewareDir}/${mw.filePath}`)};`);
   }
   for (const [file, name] of guardNames) {
@@ -391,12 +429,16 @@ export function compileRouteTable(
   }
   const blockedExts = ASSET_EXTENSIONS.filter((e) => !usedExts.has(e));
   lines.push(
-    `const __routingRuntime = __createRoutingRuntime(app, ${JSON.stringify({ dev: options.dev === true, nodeTarget: options.nodeTarget === true, managedDispatch, blockedAssetExtensions: blockedExts, middlewareDiagnostic: directoryDiagnostic, ...(Object.keys(segmentParams).length > 0 && { segmentParams }) })});`,
+    `const __routingRuntime = __createRoutingRuntime(app, ${JSON.stringify({ dev: options.dev === true, nodeTarget: options.nodeTarget === true, managedDispatch, blockedAssetExtensions: blockedExts, middlewareDiagnostic, ...(Object.keys(segmentParams).length > 0 && { segmentParams }) })});`,
     'export const requestContext = __routingRuntime.requestContext;',
     'app.use(__routingRuntime.contextMiddleware);',
     'app.use(__routingRuntime.requestMiddleware);',
     '',
   );
+  // First, so it refuses an app call before CSP, routing rules, Better Auth or app middleware runs.
+  if (options.appCallers) {
+    lines.push('app.use(__appCallRouteGate);', '');
+  }
   // Before routing rules, auth and app middleware: they read and replace `c.get('csp')`,
   // and the report endpoint must answer signed-out pages too.
   if (options.csp) {
@@ -464,10 +506,13 @@ export function compileRouteTable(
     lines.push('app.use("*", __routingRuntime.headerMiddleware(__headerRules));');
   }
 
-  for (let i = 0; i < scan.middleware.length; i++) {
-    lines.push(`app.use(middleware${i});`);
+  for (const [i, { paths }] of middleware.entries()) {
+    const handler = paths
+      ? `__scopeMiddleware(middleware${i}, ${JSON.stringify(paths)})`
+      : `middleware${i}`;
+    lines.push(`app.use(${handler});`);
   }
-  if (scan.middleware.length > 0) {
+  if (middleware.length > 0) {
     lines.push('');
   }
 
@@ -483,12 +528,13 @@ export function compileRouteTable(
   for (let i = 0; i < webSockets.length; i++) {
     const route = webSockets[i];
     const forward = `(c) => __forwardWebSocketRequest(c.req.raw, c.env, __voidWebSocketRoutes[${i}])`;
+    const apps = options.appCallers ? grantedAppCalls(options.appCallers, route) : [];
     lines.push(
       `const __wsHandler${i} = ${wrapWithDirectoryMiddleware(route.filePath, forward)};`,
-      `app.all(${JSON.stringify(route.pattern)}, __markRouteHandler((c, next) => {`,
+      `app.all(${JSON.stringify(route.pattern)}, ${apps.length > 0 ? '__grantAppSockets(' : ''}__markRouteHandler((c, next) => {`,
       '  if (!__isWebSocketUpgrade(c)) return next();',
       `  return __wsHandler${i}(c);`,
-      '}, __isWebSocketUpgrade));',
+      `}, __isWebSocketUpgrade)${apps.length > 0 ? `, ${JSON.stringify(apps)})` : ''});`,
     );
   }
   if (webSockets.length > 0) {
@@ -522,10 +568,12 @@ export function compileRouteTable(
       );
     }
 
+    const apps = options.appCallers ? grantedAppCalls(options.appCallers, route) : [];
     const handler = (method: string) => {
       const unguarded = `__createHttpRouteHandler(${loaderName}, ${JSON.stringify(method)})`;
       const guarded = wrapWithDirectoryMiddleware(route.filePath, unguarded);
-      return guarded === unguarded ? unguarded : `__markRouteHandler(${guarded})`;
+      const marked = guarded === unguarded ? unguarded : `__markRouteHandler(${guarded})`;
+      return apps.length > 0 ? `__grantAppCalls(${marked}, ${JSON.stringify(apps)})` : marked;
     };
     if (route.methods.length === 0) {
       // No recognized HTTP exports — register as all()
@@ -544,33 +592,19 @@ export function compileRouteTable(
   lines.push('');
 
   if (webSockets.length > 0) {
+    const roomRoute = (route: (typeof webSockets)[number]) =>
+      webSocketRouteMeta(route, options.appCallers);
     for (let i = 0; i < webSockets.length; i++) {
       const route = webSockets[i];
       lines.push(
         `export const ${route.className} = __createWebSocketDurableObject(websocket${i}, ${JSON.stringify(
-          {
-            pattern: route.pattern,
-            params: route.params,
-            className: route.className,
-            bindingName: route.bindingName,
-            mode: route.mode,
-            ...(route.name !== undefined && { name: route.name }),
-          },
+          roomRoute(route),
         )}, ${auth ? '__voidAuthOptions' : 'undefined'}, ${auth ? '__resolveVoidAuthState' : 'undefined'});`,
       );
     }
     lines.push(
       '',
-      `const __voidWebSocketRoutes = ${JSON.stringify(
-        webSockets.map((route) => ({
-          pattern: route.pattern,
-          params: route.params,
-          className: route.className,
-          bindingName: route.bindingName,
-          mode: route.mode,
-          ...(route.name !== undefined && { name: route.name }),
-        })),
-      )};`,
+      `const __voidWebSocketRoutes = ${JSON.stringify(webSockets.map(roomRoute))};`,
       '',
     );
   }
@@ -581,12 +615,12 @@ export function compileRouteTable(
     // Register after `key` is attached so getRoom() shares the client's addressing.
     lines.push('__registerWebSocketRoutes(__voidWebSocketRoutes);');
   }
-  for (const className of options.webSocketTombstones ?? []) {
+  for (const className of options.durableObjectTombstones ?? []) {
     lines.push(
-      `export const ${className} = __createWebSocketTombstoneDurableObject(${JSON.stringify(className)});`,
+      `export const ${className} = __createTombstoneDurableObject(${JSON.stringify(className)});`,
     );
   }
-  if (options.webSocketTombstones?.length) {
+  if (options.durableObjectTombstones?.length) {
     lines.push('');
   }
 
@@ -618,7 +652,8 @@ export function compileRouteTable(
   }
   if (options.nodeTarget) {
     lines.push(
-      `export { isDirectoryDenial as __voidIsDirectoryDenial } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
+      // The name stays, so that preview also reads it from an app that an older Void built.
+      `export { isIntentionalNotFound as __voidIsDirectoryDenial } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
     );
   }
 
@@ -731,11 +766,7 @@ export function compileRouteTable(
     lines.push('export async function scheduled() {}', '');
   }
 
-  const triggerPaths: Array<string> = [];
-  function registerTrigger(path: string, handler: string): string {
-    triggerPaths.push(path);
-    return `app.post(${JSON.stringify(path)}, __markRouteHandler(${handler}));`;
-  }
+  const triggers: Array<string> = [];
 
   if (scan.jobs.length > 0 || scan.queues.length > 0) {
     // Builds embed no per-build secret: one would change the Worker on every rebuild.
@@ -753,21 +784,21 @@ export function compileRouteTable(
     const crons = [...new Set(scan.jobs.flatMap((job) => job.crons))];
     lines.push(
       `const __jobCrons = ${JSON.stringify(crons)};`,
-      'const __scheduledHandler = async (c) => {',
-      '  if (__voidTriggerUnauthorized()) return c.json({ error: "unauthorized" }, 401);',
-      '  const { cron, scheduledTime } = await c.req.json();',
+      'const __scheduledHandler = async (request, env, ctx) => {',
+      '  if (__voidTriggerUnauthorized()) return Response.json({ error: "unauthorized" }, { status: 401 });',
+      '  const { cron, scheduledTime } = await request.json();',
       // In dev, report a cron that no job exports, as the framework dev trigger does.
       // Deployed Workers keep answering 200: the platform relay treats 404 as a legacy Worker.
       '  if (__VOID_SERVE && !__jobCrons.includes(cron)) {',
-      '    return c.json({ error: `No cron handler matches "${cron}"` }, 404);',
+      '    return Response.json({ error: `No cron handler matches "${cron}"` }, { status: 404 });',
       '  }',
       '  const controller = { cron, scheduledTime, noRetry() {} };',
-      '  await scheduled(controller, c.env, c.executionCtx);',
-      '  return c.json({ ok: true });',
+      '  await scheduled(controller, env, ctx);',
+      '  return Response.json({ ok: true });',
       '};',
-      registerTrigger('/__void/scheduled', '__scheduledHandler'),
       '',
     );
+    triggers.push('"/__void/scheduled": __scheduledHandler');
   }
 
   if (scan.queues.length > 0) {
@@ -839,18 +870,18 @@ export function compileRouteTable(
       '  return { ok: __ok, ...(__decisions.size > 0 ? { decisions: Object.fromEntries(__decisions) } : {}) };',
       '}',
       '',
-      'const __queueHandler = async (c) => {',
-      '  if (__voidTriggerUnauthorized()) return c.json({ error: "unauthorized" }, 401);',
-      '  const payload = await c.req.json();',
-      '  const result = await __processQueue(payload, c.env);',
+      'const __queueHandler = async (request, env) => {',
+      '  if (__voidTriggerUnauthorized()) return Response.json({ error: "unauthorized" }, { status: 401 });',
+      '  const payload = await request.json();',
+      '  const result = await __processQueue(payload, env);',
       // In dev, report a queue that no handler exports with 404, as the framework dev trigger does.
       // Deployed Workers keep answering 200: the platform relay treats 404 as a legacy Worker.
-      '  if (__VOID_SERVE && __resolveQueueIndex(payload.queue) === -1) return c.json(result, 404);',
-      '  return c.json(result);',
+      '  if (__VOID_SERVE && __resolveQueueIndex(payload.queue) === -1) return Response.json(result, { status: 404 });',
+      '  return Response.json(result);',
       '};',
-      registerTrigger('/__void/queue', '__queueHandler'),
       '',
     );
+    triggers.push('"/__void/queue": __queueHandler');
   }
 
   // Inbound email: the first recipient pattern in scanner order wins, then `_default`.
@@ -931,17 +962,28 @@ export function compileRouteTable(
     lines.push('}', '');
   }
 
-  // The binding handler owns the remaining namespace. Without it, only the
-  // configured POST triggers still need to pass through application middleware.
-  const internalFallback = options.bindingHandlerPath
-    ? ['  return null;']
-    : [
-        ...triggerPaths.map(
-          (path) =>
-            `  if (request.method === "POST" && pathname === ${JSON.stringify(path)}) return null;`,
-        ),
-        '  return new Response(null, { status: 404 });',
-      ];
+  // Void answers its whole namespace before the app. App middleware or a catch-all route that
+  // answered one of these calls first would lose the queue batch, cron run or binding call.
+  const internalRoutes = [
+    ...(triggers.length > 0
+      ? [
+          `  const trigger = request.method === "POST" ? { ${triggers.join(', ')} }[pathname] : undefined;`,
+          '  if (trigger) {',
+          // The scope a server-side `fetch` in a handler reads.
+          '    return requestContext.run({ request, executionCtx: ctx }, async () => {',
+          '      try {',
+          '        return await trigger(request, env, ctx);',
+          '      } catch (error) {',
+          '        return Response.json({ error: String(error) }, { status: 500 });',
+          '      }',
+          '    });',
+          '  }',
+        ]
+      : []),
+    options.bindingHandlerPath
+      ? '  return __voidHandleBindingCall(request);'
+      : '  return new Response(null, { status: 404 });',
+  ];
 
   // /__void/migrate handler — runs bundled DB + auth migrations in-worker
   if (options.migrationHandlerPath && (options.migrations?.length || auth)) {
@@ -981,7 +1023,7 @@ export function compileRouteTable(
       '  );',
       '  return (request) => handler(request, __hasRuntimeCredential("project"));',
       '}',
-      'export async function __voidHandleInternalRoute(request, pathname) {',
+      'export async function __voidHandleInternalRoute(request, pathname, env, ctx) {',
       '  if (request.method === "POST" && pathname === "/__void/migrate") {',
       `    return __voidCreateMigrationRequestHandler(${auth ? 'true' : 'false'}, false)(request);`,
       '  }',
@@ -1002,24 +1044,11 @@ export function compileRouteTable(
         '  }',
       );
     }
-    lines.push(
-      ...internalFallback,
-      '}',
-      `app.post("/__void/migrate", __markRouteHandler((c) => __voidCreateMigrationRequestHandler(${auth ? 'true' : 'false'}, false)(c.req.raw)));`,
-      `app.get("/__void/migrate/capabilities", __markRouteHandler((c) => __voidCreateMigrationRequestHandler(${auth ? 'true' : 'false'}, true)(c.req.raw)));`,
-      'app.post("/__void/migrate/app", __markRouteHandler((c) => __voidCreateMigrationRequestHandler(false, true)(c.req.raw)));',
-      'app.get("/__void/migrate/app/attempt/:attemptId", __markRouteHandler((c) => __voidCreateMigrationRequestHandler(false, true)(c.req.raw)));',
-    );
-    if (auth) {
-      lines.push(
-        'app.post("/__void/migrate/auth", __markRouteHandler((c) => __voidCreateMigrationRequestHandler(true, true)(c.req.raw)));',
-      );
-    }
-    lines.push('');
+    lines.push(...internalRoutes, '}', '');
   } else {
     lines.push(
-      'export async function __voidHandleInternalRoute(request, pathname) {',
-      ...internalFallback,
+      'export async function __voidHandleInternalRoute(request, pathname, env, ctx) {',
+      ...internalRoutes,
       '}',
       '',
     );
@@ -1030,13 +1059,13 @@ export function compileRouteTable(
     lines.push(
       `import { createBindingHandler as __createBindingHandler } from ${JSON.stringify(options.bindingHandlerPath)};`,
       'let __voidBindingApp;',
-      'app.all("/__void/*", __markRouteHandler(async (c) => {',
-      '  if (!__hasRuntimeCredential("project")) return c.json({ error: "unauthorized" }, 403);',
+      'function __voidHandleBindingCall(request) {',
+      '  if (!__hasRuntimeCredential("project")) return Response.json({ error: "unauthorized" }, { status: 403 });',
       '  if (!__voidBindingApp) __voidBindingApp = __createBindingHandler(__getRawEnv());',
-      '  const url = new URL(c.req.url);',
+      '  const url = new URL(request.url);',
       '  url.pathname = url.pathname.slice(7);',
-      '  return __voidBindingApp.fetch(new Request(url.toString(), c.req.raw));',
-      '}));',
+      '  return __voidBindingApp.fetch(new Request(url.toString(), request));',
+      '}',
       '',
     );
   }
@@ -1387,18 +1416,26 @@ export interface WorkerEntryOptions {
   };
   assetsDir?: string;
   webSocketClasses?: Array<string>;
+  /** Removed Durable Object classes, exported unless `worker.exports.ts` provides them. */
+  durableObjectTombstones?: Array<string>;
   runtimeEnvPath?: string;
   /** Path to the `void/email` runtime used by the generated email handlers. */
   runtimeEmailPath?: string;
   envSchemaModule?: { importPath: string; helperPath: string };
   sandbox?:
     | boolean
-    | { bindingName?: string; className?: string; instanceType?: string; runtimePath?: string };
+    | {
+        bindingName?: string;
+        className?: string;
+        instanceType?: SandboxInstanceType;
+        runtimePath?: string;
+      };
   /**
    * Emit an SPA-style fallback in the asset-fallthrough path: when
    * `assetConfig.not_found_handling = "none"`, the worker returns
    * `/index.html` for HTML navigations after user routes have run. Pages
-   * and SSR apps leave this disabled so intentional 404s stay 404.
+   * and SSR apps leave this disabled so their 404s stay 404, unless they
+   * set `routing.notFound` to `single-page-application`.
    */
   serveSpaFallback?: boolean;
   /** Emit native email and authenticated receipt handlers. Requires `__emailHandler`. */
@@ -1410,6 +1447,16 @@ export interface WorkerEntryOptions {
    * entries check that each live stream id is defined once.
    */
   dev?: boolean;
+  /**
+   * Whether this entry delivers calls from other apps itself, with `__voidAppCallers` from the route
+   * module (`CompileOptions.appCallers`). The dev
+   * entry passes the route module's `__voidDevAppCall` to the runtime to check calls from other dev
+   * servers; a built entry exports the `VoidAppCall` entrypoint that other Workers'
+   * `__VOID_APP_*` service bindings reach. Without it, neither check is in the Worker.
+   */
+  acceptsAppCalls?: boolean;
+  /** Whether the app has `apps` or `callers`, so its entry takes app calls into account. */
+  appCalls?: boolean;
   /**
    * When present, wraps the render path with the self-host ISR cache ladder.
    * `runtimePath` is the import specifier for `handleIsr`. The deployment id is
@@ -1483,6 +1530,7 @@ export function compileWorkerEntry(options: WorkerEntryOptions = {}): string {
     remote,
     assetsDir = 'assets',
     webSocketClasses = [],
+    durableObjectTombstones = [],
     runtimeEnvPath = 'void/_env',
     runtimeEmailPath = 'void/email',
     envSchemaModule,
@@ -1491,6 +1539,8 @@ export function compileWorkerEntry(options: WorkerEntryOptions = {}): string {
     hasEmail = false,
     live,
     dev = false,
+    acceptsAppCalls = false,
+    appCalls = false,
     isr,
     notFound = 'none',
     durableObjects = [],
@@ -1561,6 +1611,7 @@ export function compileWorkerEntry(options: WorkerEntryOptions = {}): string {
   // An explicit export shadows a star re-export in ESM. Reject collisions before
   // a user-supplied class silently disappears from the Worker.
   const file = options.workerExports;
+  const workerExportNames = new Set<string>();
   if (file) {
     const reserved = new Set([
       ...webSocketClasses,
@@ -1592,9 +1643,14 @@ export function compileWorkerEntry(options: WorkerEntryOptions = {}): string {
               '. Use a different name.',
           );
         }
+        workerExportNames.add(exportName.name);
       }
     }
   }
+  const routeClasses = [
+    ...webSocketClasses,
+    ...durableObjectTombstones.filter((className) => !workerExportNames.has(className)),
+  ];
   const workflowOptions = [
     isr && 'isrDeploymentId: __voidIsrDeploymentId',
     validateEnv && `validateEnv: ${validateEnv}`,
@@ -1647,8 +1703,8 @@ const __voidPrepareEnv = (env) => __voidLoadServerEnv(env${envSchemaModule ? ', 
   // Discovery reads route metadata in a build-time worker without remote
   // secrets. Readiness and application requests must still validate at boot.
   const exactNames = isr ? INTERNAL_BINDING_EXACT_NAMES : [];
-  const filterBindingsHelper = `import { filterInternalBindings as __filterBindings, createWorkerFetch as __createWorkerFetch } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};
-const __filterInternalBindings = (env) => __filterBindings(env, ${JSON.stringify(INTERNAL_BINDING_PREFIXES)}, ${JSON.stringify(exactNames)});
+  const filterBindingsHelper = `import { createBindingFilter as __createBindingFilter, createWorkerFetch as __createWorkerFetch${appCalls ? ', appCallEntry as __appCallEntry' : ''} } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};
+const __filterInternalBindings = __createBindingFilter(${JSON.stringify(INTERNAL_BINDING_PREFIXES)}, ${JSON.stringify(exactNames)});
 `;
 
   const assetHelper = compileAssetFallbackHelper(assetsDir, serveSpaFallback, notFound);
@@ -1670,7 +1726,7 @@ const __filterInternalBindings = (env) => __filterBindings(env, ${JSON.stringify
     app, assets: serveWithAssets, withRawEnv: __withRawEnv, withRuntimeEnv,
     staticNotFound: __voidRenderStaticNotFound,
     filterBindings: __filterInternalBindings,
-    internalRoute: __voidHandleInternalRoute, devAuth: __voidDevAuth,
+    internalRoute: __voidHandleInternalRoute, devAuth: __voidDevAuth,${appCalls ? ' appCalls: __appCallEntry,' : ''}${acceptsAppCalls && dev ? ' devAppCall: __voidDevAppCall,' : ''}
     collectPrerenderPaths: __voidCollectPrerenderPaths${alwaysUseHttps ? ', alwaysUseHttps: true' : ''}${forwardedProto ? ', forwardedProto: true' : ''}${versionMetadataBinding ? ', versionMetadataBinding: ' + JSON.stringify(versionMetadataBinding) : ''}${validateEnv ? ', validateEnv: ' + validateEnv : ''}${remotePath ? ', remoteEnv: (env) => ' + createRemoteEnvCall : ''}${hasEmail ? ', emailReceipt: __handleEmailReceipt' : ''}${isr ? ', isr: { deploymentId: __voidIsrDeploymentId, handle: (request, env, ctx, render) => handleIsr(request, env, ctx, { revalidate: __VOID_ISR_REVALIDATE, pages: __VOID_ISR_PAGES, pathRevalidate: __VOID_ISR_PATH_REVALIDATE, deploymentId: __voidIsrDeploymentId(env), queryAllowlist: ' + JSON.stringify(isr.queryAllowlist) + ' }, render) }' : ''}
   })`;
   const remoteEnvSwap = remotePath
@@ -1736,6 +1792,18 @@ ${envValidateCall}${remoteEnvSwap}  const userEnv = __filterInternalBindings(env
   // platform mail enters through the authenticated receipt fetch endpoint.
   const entryImport = `import { WorkerEntrypoint } from "cloudflare:workers";\n`;
   const fetchDeclaration = `const __voidFetch = ${fetchHandler};`;
+  // Another Worker's `__VOID_APP_<NAME>` service binding (record 0105). The binding's props name the
+  // caller, which `serveAppCall` checks against `callers` before the route gate checks the route.
+  const appCallEntrypoint =
+    acceptsAppCalls && !dev
+      ? `import { serveAppCall as __serveAppCall } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};
+export class VoidAppCall extends WorkerEntrypoint {
+  fetch(request) {
+    return __serveAppCall(__voidAppCallers, this.ctx.props.caller, request, (delivered) => __voidFetch(delivered, this.env, this.ctx));
+  }
+}
+`
+      : '';
   const queueMethodBody = hasQueues
     ? `  async queue(batch) { return __voidQueue(batch, this.env, this.ctx); }\n`
     : '';
@@ -1785,18 +1853,18 @@ ${envValidateCall}${remoteEnvSwap}${isrDeploymentStamp}  const userEnv = __filte
 
 `
     : '';
-  return `${sandboxImport}${entryImport}${liveRuntimeImport}import app, { scheduled, __voidCollectPrerenderPaths, __voidRenderStaticNotFound, __voidHandleInternalRoute, __voidDevAuth, __withRawEnv${queueImport}${emailImport}${webSocketClasses.length > 0 ? `, ${webSocketClasses.join(', ')}` : ''}${liveRouteImport} } from 'virtual:void-routes';
+  return `${sandboxImport}${entryImport}${liveRuntimeImport}import app, { scheduled, __voidCollectPrerenderPaths, __voidRenderStaticNotFound, __voidHandleInternalRoute, __voidDevAuth, __withRawEnv${acceptsAppCalls ? (dev ? ', __voidDevAppCall' : ', __voidAppCallers') : ''}${queueImport}${emailImport}${routeClasses.length > 0 ? `, ${routeClasses.join(', ')}` : ''}${liveRouteImport} } from 'virtual:void-routes';
 ${workflowEntryImport}${runtimeEnvImport}${emailProxyImport}${envSchemaImport}${remoteImport}${isrImport}${filterBindingsHelper}${serverEnvHelper}${assetHelper}
 ${fetchDeclaration}
 ${scheduledHandler}
 ${emailHandler}
 ${emailReceiptHandler}
-${queueFunction}${webSocketClasses.map((name, index) => exportDurableClass(name, name, `__voidWebSocket${index}`)).join('\n')}
+${queueFunction}${routeClasses.map((name, index) => exportDurableClass(name, name, `__voidRouteClass${index}`)).join('\n')}
 ${liveExport}
 ${sandboxExport}
 ${resourceExports(durableObjects, 'durable-objects')}
 ${resourceExports(workflows, 'workflows')}
-${file ? `export * from ${JSON.stringify(normalizePath(file))};` : ''}
+${appCallEntrypoint}${file ? `export * from ${JSON.stringify(normalizePath(file))};` : ''}
 ${entryClass}`;
 }
 
@@ -1813,12 +1881,15 @@ export function compileNodeApp(
   },
 ): string {
   const { envSchemaModule } = options;
-  const staticImport =
+  // Hono 5 has no `hono/bun` or `hono/deno`. The adapter packages are dependencies of Void,
+  // so the app imports them by path. A Node.js app installs `@hono/node-server` itself.
+  const adapter =
     target === 'bun'
-      ? `import { serveStatic } from "hono/bun";`
+      ? import.meta.resolve('@hono/bun')
       : target === 'deno'
-        ? `import { serveStatic } from "hono/deno";`
-        : `import { serveStatic } from "@hono/node-server/serve-static";`;
+        ? import.meta.resolve('@hono/deno')
+        : undefined;
+  const staticImport = `import { serveStatic } from ${JSON.stringify(adapter ? normalizePath(fileURLToPath(adapter)) : '@hono/node-server/serve-static')};`;
 
   const envSchemaImport = envSchemaModule
     ? `import ${JSON.stringify(envSchemaModule.importPath)};\nimport { _validateEnvOnce } from ${JSON.stringify(envSchemaModule.helperPath)};\n`

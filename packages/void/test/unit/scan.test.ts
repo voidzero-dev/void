@@ -51,6 +51,39 @@ describe('scanRoutes', () => {
     }
   });
 
+  it('reads a literal paths array from a global middleware file', async () => {
+    await createFile(
+      'middleware/02.scoped.ts',
+      `export const paths = (['/', '/account/**', '/users/[id]', '/teams/~[id]/**'] as const) satisfies MiddlewarePaths;
+export default (_c, next) => next();`,
+    );
+    await createFile('middleware/10.unscoped.ts', 'export default (_c, next) => next();');
+    expect((await scanRoutes(TMP)).middleware).toEqual([
+      {
+        order: 2,
+        filePath: '02.scoped.ts',
+        paths: ['/', '/account/**', '/users/[id]', '/teams/~[id]/**'],
+      },
+      { order: 10, filePath: '10.unscoped.ts' },
+    ]);
+  });
+
+  it.each([
+    "const account = ['/account']; export const paths = account;",
+    "export { paths } from './elsewhere';",
+    "export const paths = [...['/account']];",
+    "export const paths = ['!/account/**'];",
+    "export const paths = ['/account/**/settings'];",
+    "export const paths = ['/account/../admin'];",
+    "export const paths = ['/account?query'];",
+    "export const paths = ['/account/[...rest]'];",
+  ])('reports the invalid paths declaration %s', async (source) => {
+    await createFile('middleware/02.scoped.ts', source);
+    expect((await scanRoutes(TMP)).middlewareDiagnostic).toContain(
+      "middleware: 'middleware/02.scoped.ts' must declare paths",
+    );
+  });
+
   it('matches the exact directory middleware filename on every filesystem', async () => {
     await createFile('routes/tools/index.ts');
     await createFile('routes/tools/_Middleware.ts', 'export default () => 42;');
@@ -161,6 +194,41 @@ describe('scanRoutes', () => {
 
     await expect(scanRoutes(TMP)).rejects.toThrow(
       "routes: 'api/ping.ts' exports HEAD. HEAD requests are answered by the GET handler; remove the HEAD export.",
+    );
+  });
+
+  it('reads allowApps literals from route files', async () => {
+    await createFile(
+      'routes/api/notifications.ts',
+      "export const allowApps = ['dashboard', `feeds`];\nexport const GET = () => {}",
+    );
+    await createFile(
+      'routes/api/presence.ts',
+      "import type { AllowApps } from 'void';\nexport const allowApps: AllowApps = ['dashboard'] as const satisfies AllowApps;\nexport const POST = () => {}",
+    );
+    await createFile('routes/api/private.ts');
+
+    const routes = Object.fromEntries(
+      (await scanRoutes(TMP)).routes.map((route) => [route.pattern, route.allowApps]),
+    );
+    expect(routes).toEqual({
+      '/api/notifications': ['dashboard', 'feeds'],
+      '/api/presence': ['dashboard'],
+      '/api/private': undefined,
+    });
+  });
+
+  it.each([
+    "const names = ['dashboard'];\nexport const allowApps = names;",
+    "const names = ['dashboard'];\nexport const allowApps = [...names];",
+    "export const allowApps = ['dashboard', 42];",
+    "export const allowApps = 'dashboard';",
+    "export let allowApps = ['dashboard'];",
+    "export { allowApps } from './shared';",
+  ])('rejects an allowApps the source does not show: %s', async (source) => {
+    await createFile('routes/api/ping.ts', `${source}\nexport const GET = () => {}`);
+    await expect(scanRoutes(TMP)).rejects.toThrow(
+      "routes: allowApps in 'api/ping.ts' must be an array of string literals declared in that file",
     );
   });
 

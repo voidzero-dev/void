@@ -109,10 +109,11 @@ import {
   writePendingInstallationSecrets,
 } from '../../src/cli/platform-registry.ts';
 import {
-  completePlatformSetupDraft,
+  startPlatformInstall,
   savePlatformSetupDraft,
 } from '../../src/cli/platform-setup-draft.ts';
 import { resolvePinnedApiBaseUrl } from '../../src/cli/provision.ts';
+import { cfAccessHeaders } from '../../src/shared/cf-access.ts';
 import { platformAccessFixture } from '../fixtures/platform-access.ts';
 
 const directories: Array<string> = [];
@@ -192,6 +193,13 @@ function installPlatform(
     },
   });
 }
+const HEALTH_CHECK_URLS = {
+  api: 'https://api.example.com/health',
+  discovery: 'https://api.example.com/.well-known/void-platform',
+  proxy: 'https://proxy.example.com/health',
+  dispatch: 'https://void-platform-health.apps.example.com/health',
+};
+
 const TEST_PLATFORM_JWT_SECRET = 'test-only-platform-jwt-secret-material';
 const TEST_PLATFORM_EMAIL_SIGNING_SECRET = 'test-only-email-signing-secret-material';
 const TEST_PLATFORM_PROJECT_SECRET_KEY = Buffer.alloc(32, 5).toString('base64');
@@ -487,6 +495,9 @@ describe('platform installer', () => {
       let claimed = false;
       let prepared = false;
       const progress: Array<string> = [];
+      process.env.VOID_ACCESS_CREDENTIALS = JSON.stringify({
+        [plan.apiUrl]: { CF_ACCESS_CLIENT_ID: 'old-client', CF_ACCESS_CLIENT_SECRET: 'old-secret' },
+      });
       const result = await installPlatform(plan, secrets, null, {
         onProgress: (message) => progress.push(message),
         verifyAccessProtection: async (input) => {
@@ -586,7 +597,12 @@ describe('platform installer', () => {
         },
         prepareDatabase,
         revalidateBeforeWorkerDeploy: async () => {},
-        verifyHealth: async () => {},
+        verifyHealth: async () => {
+          // The token that this command created wins over the one in the environment.
+          expect(cfAccessHeaders(process.env, plan.apiUrl)).toMatchObject({
+            'CF-Access-Client-Secret': protection ? 'service-secret' : 'old-secret',
+          });
+        },
         initializeAuthentication: async (url, id, token, json) => {
           initialized++;
           expect(url).toBe(plan.apiUrl);
@@ -681,8 +697,9 @@ describe('platform installer', () => {
       const configs: Array<Record<string, unknown>> = [];
       const secrets = freshSecrets();
       const draft = fromDraft
-        ? completePlatformSetupDraft(
+        ? startPlatformInstall(
             savePlatformSetupDraft(plan, resolvePlatformRuntime().manifest.platformVersion),
+            resolvePlatformRuntime(),
           )
         : null;
       const progress: Array<string> = [];
@@ -736,21 +753,13 @@ describe('platform installer', () => {
           return prepareDatabase();
         },
         revalidateBeforeWorkerDeploy: async () => {},
-        verifyHealth: async (
-          _api,
-          _id,
-          _proxy,
-          _domain,
-          _version,
-          _protocol,
-          _token,
-          _fetcher,
-          dispatchOrigin,
-          context,
-        ) => {
-          expect(dispatchOrigin).toBe(
-            `https://${plan.deployment.resources.dispatchWorker}.workers-subdomain.workers.dev`,
-          );
+        verifyHealth: async (urls, _id, _version, _protocol, _token, _fetcher, context) => {
+          expect(urls).toEqual({
+            api: `${plan.apiUrl}/health`,
+            discovery: `${plan.apiUrl}/.well-known/void-platform`,
+            proxy: `${plan.proxyUrl}/health`,
+            dispatch: `https://${plan.deployment.resources.dispatchWorker}.workers-subdomain.workers.dev/health`,
+          });
           expect(context).toEqual({
             accountName: plan.account.name,
             onProgress,
@@ -2100,16 +2109,12 @@ describe('platform installer', () => {
     }) as typeof fetch;
 
     await verifyPlatformHealth(
-      'https://api.example.com',
+      { ...HEALTH_CHECK_URLS, emailGateway: 'https://email.example.com/health' },
       'example-a1b2c3d4',
-      'https://proxy.example.com',
-      'apps.example.com',
       '1.2.3',
       1,
       'probe-token',
       fetcher,
-      undefined,
-      { accountName: 'Example', workers: [], emailGatewayUrl: 'https://email.example.com' },
     );
 
     expect(requests.map((entry) => entry.url)).toEqual([
@@ -2436,10 +2441,8 @@ describe('platform installer', () => {
       const fetcher = (async () => new Response(body, { status, headers })) as typeof fetch;
       await expect(
         verifyPlatformHealth(
-          'https://api.example.com',
+          HEALTH_CHECK_URLS,
           'example-a1b2c3d4',
-          'https://proxy.example.com',
-          'apps.example.com',
           '1.2.3',
           1,
           'probe-token',
@@ -2483,10 +2486,13 @@ describe('platform installer', () => {
     }) as typeof fetch;
 
     await verifyPlatformHealth(
-      'https://api.staging.void.cloud',
+      {
+        api: 'https://api.staging.void.cloud/health',
+        discovery: 'https://api.staging.void.cloud/.well-known/void-platform',
+        proxy: 'https://proxy.staging.void.cloud/health',
+        dispatch: 'https://void-platform-health.staging.void.app/health',
+      },
       'example-a1b2c3d4',
-      'https://proxy.staging.void.cloud',
-      'staging.void.app',
       '1.2.3',
       1,
       'probe-token',
@@ -2511,10 +2517,8 @@ describe('platform installer', () => {
       )) as typeof fetch;
 
     await verifyPlatformHealth(
-      'https://api.example.com',
+      HEALTH_CHECK_URLS,
       'example-a1b2c3d4',
-      'https://proxy.example.com',
-      'apps.example.com',
       '1.2.3',
       0,
       'probe-token',
@@ -2522,10 +2526,8 @@ describe('platform installer', () => {
     );
     await expect(
       verifyPlatformHealth(
-        'https://api.example.com',
+        HEALTH_CHECK_URLS,
         'example-a1b2c3d4',
-        'https://proxy.example.com',
-        'apps.example.com',
         '1.2.3',
         1,
         'probe-token',
@@ -2615,10 +2617,8 @@ describe('platform installer', () => {
 
     await expect(
       verifyPlatformHealth(
-        'https://api.example.com',
+        HEALTH_CHECK_URLS,
         'example-a1b2c3d4',
-        'https://proxy.example.com',
-        'apps.example.com',
         '1.2.3',
         1,
         'probe-token',
@@ -2645,16 +2645,12 @@ describe('platform installer', () => {
         : Response.json(identity)) as typeof fetch;
     await expect(
       verifyPlatformHealth(
-        'https://api.example.com',
+        { ...HEALTH_CHECK_URLS, emailGateway: 'https://email.example.com/health' },
         identity.installationId,
-        'https://proxy.example.com',
-        'apps.example.com',
         identity.platformVersion,
         1,
         'probe-token',
         fetcher,
-        undefined,
-        { accountName: 'Example', workers: [], emailGatewayUrl: 'https://email.example.com' },
       ),
     ).rejects.toThrow(/email gateway/i);
   });
@@ -6150,10 +6146,78 @@ describe('platform installer', () => {
     expect(upgradeKvWrites).toEqual([]);
   });
 
+  it.each([
+    { protectedByAccess: false, sent: 'environment-secret' },
+    { protectedByAccess: true, sent: 'saved-secret' },
+  ])(
+    'checks the new Workers with the $sent when protection in the database is $protectedByAccess',
+    async ({ protectedByAccess, sent }) => {
+      const { sourceManifest, upgradedPlan, secrets, upgradeClient } = await installedPlatform();
+      const credentials = (secret: string) =>
+        JSON.stringify(
+          Object.fromEntries(
+            [upgradedPlan.apiUrl, upgradedPlan.proxyUrl].map((origin) => [
+              origin,
+              { CF_ACCESS_CLIENT_ID: 'id', CF_ACCESS_CLIENT_SECRET: secret },
+            ]),
+          ),
+        );
+      process.env.VOID_ACCESS_CREDENTIALS = credentials('environment-secret');
+      // `void platform config auth protection` changes the database, not the saved deployment.
+      const deployment = createPlatformDeploymentManifest({
+        ...upgradedPlan.deployment,
+        authentication: {
+          ...upgradedPlan.deployment.authentication,
+          configurable: true,
+          ...(protectedByAccess ? {} : { accessProtection: true }),
+        },
+      });
+      const verifyHealth = vi.fn(async () => {
+        expect(cfAccessHeaders(process.env, upgradedPlan.apiUrl)).toMatchObject({
+          'CF-Access-Client-Secret': sent,
+        });
+      });
+
+      await installPlatform(
+        { ...upgradedPlan, deployment },
+        { ...secrets, accessCredentialsJson: credentials('saved-secret') },
+        { ...sourceManifest, deployment },
+        {
+          acquireDatabaseLifecycleLock: async () =>
+            Object.assign(await acquireDatabaseLifecycleLock(), {
+              readAuthenticationState: async () => ({
+                enabledProviders: [],
+                protectedByAccess,
+                protection: protectedByAccess
+                  ? {
+                      teamDomain: 'https://company.cloudflareaccess.com',
+                      applications: [{ origin: upgradedPlan.apiUrl, audience: 'audience' }],
+                    }
+                  : null,
+                sessionsRequired: true,
+              }),
+            }),
+          claimDatabase,
+          client: upgradeClient,
+          deployWorker: async () => {},
+          prepareDatabase,
+          prepareHealthAccess: async () => {},
+          revalidateBeforeWorkerDeploy: async () => {},
+          verifyAccessProtection: async () => {},
+          verifyHealth,
+        },
+      );
+
+      expect(verifyHealth).toHaveBeenCalled();
+    },
+  );
+
   it('keeps the source version when upgrade health fails', async () => {
     const { directory, secrets, upgradedPlan, upgradeClient, sourceManifest } =
       await installedPlatform();
-    let verifiedTargetVersion = '';
+    const verifyHealth = vi
+      .fn<typeof verifyPlatformHealth>()
+      .mockRejectedValue(new Error('upgrade health failed'));
     const checkpoint = vi.fn(async (_manifest: PlatformInstallationManifest) => {});
     const deployWorker = vi.fn(async () => async () => {});
     await expect(
@@ -6165,13 +6229,12 @@ describe('platform installer', () => {
         deployWorker,
         prepareDatabase,
         revalidateBeforeWorkerDeploy: async () => {},
-        verifyHealth: async (_api, _id, _proxy, _domain, platformVersion) => {
-          verifiedTargetVersion = platformVersion;
-          throw new Error('upgrade health failed');
-        },
+        verifyHealth,
       }),
     ).rejects.toThrow('upgrade health failed');
-    expect(verifiedTargetVersion).toBe(readPlatformRuntimeManifest().platformVersion);
+    const verification = verifyHealth.mock.calls[0];
+    expect(verification[2]).toBe(readPlatformRuntimeManifest().platformVersion);
+    expect(verification[6]?.previousVersion).toBe(sourceManifest.platformVersion);
     expect(deployWorker).toHaveBeenCalled();
     const failed = listInstallationManifests(directory)[0];
     expect(failed).toMatchObject({
@@ -6260,6 +6323,27 @@ describe('platform installer', () => {
     ).rejects.toThrow('saved Sandbox snapshot limits');
     expect(guard).toHaveBeenCalledExactlyOnceWith(['sandboxSnapshotLimits']);
     expect(deployWorker).not.toHaveBeenCalled();
+  });
+
+  it('checks saved Sandbox size limits even if an older CLI dropped the checkpoint marker', async () => {
+    const { secrets, upgradedPlan, upgradeClient, upgraded } = await upgradedPlatform();
+    const current = resolvePlatformRuntime(getPlatformRuntimeDirectory());
+    const { sandboxSizeLimit: _installed, ...checkpoint } = upgraded.manifest;
+    const { sandboxSizeLimit: _target, ...withoutSizeLimit } = current.manifest;
+    const guard = vi.fn().mockRejectedValue(new Error('saved Sandbox size limit'));
+    const preflightDatabaseUpgrade = vi.fn().mockRejectedValue(new Error('reached preflight'));
+    await expect(
+      installPlatform(upgradedPlan, secrets, checkpoint, {
+        acquireDatabaseLifecycleLock,
+        upgradePreflightLock: { assertRollbackSafe: guard, preflightDatabaseUpgrade },
+        revalidateBeforeWorkerDeploy: async () => {},
+        client: upgradeClient,
+        operation: 'upgrade',
+        runtime: { ...current, manifest: withoutSizeLimit, manifestSha256: 'f'.repeat(64) },
+      }),
+    ).rejects.toThrow('saved Sandbox size limit');
+    expect(guard).toHaveBeenCalledExactlyOnceWith(['sandboxSizeLimit']);
+    expect(preflightDatabaseUpgrade).not.toHaveBeenCalled();
   });
 
   it('checks retained flag resources before removing runtime support with feature flags disabled', async () => {

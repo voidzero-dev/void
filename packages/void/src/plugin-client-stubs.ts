@@ -58,6 +58,7 @@ export function createClientStubsPlugin(): Plugin {
       export const createInboundTestHarness = serverOnly('createInboundTestHarness');
     `,
     'void/live': '',
+    'void/apps': '',
     'void/durable': '',
     'void/workflows': '',
     'void/flags': '',

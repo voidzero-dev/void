@@ -12,7 +12,8 @@ import type { ScanResult } from '../../src/router/scan.ts';
 
 /**
  * Record 0103 phase 3: the runtime takes the project, cron and dev credentials at its entry, before
- * app middleware, and the `/__void/*` handlers check what it recorded. Each test runs a generated
+ * app middleware, and the `/__void/*` handlers check what it recorded. No app middleware runs for
+ * those handlers, so their responses carry no `x-seen`. Each test runs a generated
  * Worker in workerd and sends what the platform, a scheduler or the dev CLI sends.
  */
 
@@ -185,7 +186,7 @@ describe('the runtime entry takes credentials before app middleware', () => {
     ]);
   }, 120_000);
 
-  it('hides the cron credential from app middleware on POST /__void/scheduled, and runs the job', async () => {
+  it('runs the job on POST /__void/scheduled without app middleware', async () => {
     const response = await native.dispatchFetch(
       'https://app.test/__void/scheduled',
       post(
@@ -194,7 +195,7 @@ describe('the runtime entry takes credentials before app middleware', () => {
       ),
     );
     expect(response.status).toBe(200);
-    expect(seen(response)).toEqual([]);
+    expect(response.headers.has('x-seen')).toBe(false);
     expect(await (await native.getKVNamespace('EVENTS')).get('cron')).toBe('0 * * * *');
   });
 
@@ -210,11 +211,11 @@ describe('the runtime entry takes credentials before app middleware', () => {
         post(headers, { cron: '0 * * * *', scheduledTime: 0 }),
       );
       expect(response.status).toBe(401);
-      expect(seen(response)).toEqual([]);
+      expect(response.headers.has('x-seen')).toBe(false);
     }
   });
 
-  it('accepts the platform queue relay and hides its token from app middleware', async () => {
+  it('accepts the platform queue relay without app middleware', async () => {
     const relay = (token: string) =>
       native.dispatchFetch(
         'https://app.test/__void/queue',
@@ -223,7 +224,7 @@ describe('the runtime entry takes credentials before app middleware', () => {
     const accepted = await relay(PROJECT_TOKEN);
     expect(accepted.status).toBe(200);
     expect(await accepted.json()).toEqual({ ok: true });
-    expect(seen(accepted)).toEqual([]);
+    expect(accepted.headers.has('x-seen')).toBe(false);
     expect((await relay('guess')).status).toBe(401);
   });
 
@@ -248,11 +249,11 @@ describe('the runtime entry takes credentials before app middleware', () => {
       );
     const refused = await read('guess');
     expect(refused.status).toBe(403);
-    expect(seen(refused)).toEqual([]);
+    expect(refused.headers.has('x-seen')).toBe(false);
     const accepted = await read(PROJECT_TOKEN);
     expect(accepted.status).toBe(200);
     expect(await accepted.json()).toBe('value');
-    expect(seen(accepted)).toEqual([]);
+    expect(accepted.headers.has('x-seen')).toBe(false);
   });
 
   it.each([
@@ -284,7 +285,7 @@ describe('the runtime entry takes credentials before app middleware', () => {
     expect(response.headers.get('x-seen')?.split(',')).toContain('x-agent-token');
   });
 
-  it('accepts only the dev trigger token on the dev server, and hides it from app middleware', async () => {
+  it('accepts only the dev trigger token on the dev server, without app middleware', async () => {
     const scheduled = (headers: Record<string, string>) =>
       dev.dispatchFetch(
         'https://app.test/__void/scheduled',
@@ -292,7 +293,7 @@ describe('the runtime entry takes credentials before app middleware', () => {
       );
     const accepted = await scheduled({ 'x-void-dev-trigger': DEV_TOKEN });
     expect(accepted.status).toBe(200);
-    expect(seen(accepted)).toEqual([]);
+    expect(accepted.headers.has('x-seen')).toBe(false);
     expect((await scheduled({ 'x-void-dev-trigger': 'guess' })).status).toBe(401);
     expect((await scheduled({ 'x-void-internal': PROJECT_TOKEN })).status).toBe(401);
   });
@@ -386,7 +387,7 @@ describe('the framework wrapper takes credentials before the framework', () => {
 });
 
 describe('a platform framework Worker with no jobs, queues or migrations', () => {
-  it('hides the project token on a proxy binding call from the framework', async () => {
+  it('answers a proxy binding call with 404 instead of passing it to the framework', async () => {
     const root = await writeFrameworkWorker('framework-plain');
     // What both managed framework deploys pass for such an app.
     await generateWrapper(join(root, 'worker'), 'index.mjs', root, {
@@ -403,7 +404,8 @@ describe('a platform framework Worker with no jobs, queues or migrations', () =>
       'https://worker/__void/kv/get',
       post({ 'x-void-internal': PROJECT_TOKEN }, { binding: 'EVENTS', key: 'k' }),
     );
-    expect(await response.text()).toBe('framework');
-    expect(seen(response)).toEqual([]);
+    // The proxy then uses the REST API.
+    expect(response.status).toBe(404);
+    expect(response.headers.has('x-seen')).toBe(false);
   }, 120_000);
 });

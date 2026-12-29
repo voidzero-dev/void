@@ -4,6 +4,7 @@ import {
   CloudflareApiError,
   cloudflareBearerAuth,
   createCloudflareApi,
+  hasActiveCertificateForHostname,
 } from '@void/deploy-cloudflare/api';
 import type {
   CloudflareApi,
@@ -13,6 +14,7 @@ import type {
   CloudflarePaginationInit,
 } from '@void/deploy-cloudflare/api';
 import { withCloudflareCliHeaders } from './cloudflare-request-headers.ts';
+import { discardResponse } from './discard-response.ts';
 import { formatUrl } from './output.ts';
 import {
   describePlatformCredential,
@@ -234,6 +236,8 @@ export async function verifyPlatformRuntimeTokenPermissions(
   input: {
     accountId: string;
     applicationDomain: string;
+    /** Deploys create each project's AI Search namespace with this token. */
+    aiSearch?: boolean;
     /** Projects get Artifacts namespaces, which the API cleans up with this token. */
     artifacts?: boolean;
     customDomains: boolean;
@@ -241,6 +245,10 @@ export async function verifyPlatformRuntimeTokenPermissions(
     credential?: PlatformCredentialLabel;
     /** The shared email zone, only when platform email is on. */
     emailZoneId?: string;
+    /** Deploys create each project's pipeline with this token. */
+    pipelines?: boolean;
+    /** Deploys create each project's Vectorize indexes with this token. */
+    vectorize?: boolean;
     zoneId: string | null;
   },
 ): Promise<void> {
@@ -249,6 +257,7 @@ export async function verifyPlatformRuntimeTokenPermissions(
   // authorization answer shows a missing permission; anything else stops.
   const denials: Array<PlatformCredentialDenial & { error: PlatformCloudflareApiError }> = [];
   let emailDenial: PlatformRuntimeTokenEmailPermissionError | undefined;
+  let aiSearchServiceToken = false;
   // Callers keep a token that only lacks email access, so this error keeps
   // its own class when email is the only problem.
   const deniedError = (): Error | undefined =>
@@ -281,6 +290,29 @@ export async function verifyPlatformRuntimeTokenPermissions(
   if (input.artifacts) {
     await check('Account → Artifacts → Write', () =>
       client.request(`${apiPath`/accounts/${input.accountId}/artifacts/namespaces`}?limit=1`),
+    );
+  }
+
+  if (input.aiSearch) {
+    await check('Account → AI Search → Write', async () => {
+      const aiSearch = apiPath`/accounts/${input.accountId}/ai-search`;
+      await client.request(`${aiSearch}/namespaces?per_page=1`);
+      const serviceTokens = await client.request<ReadonlyArray<unknown>>(
+        `${aiSearch}/tokens?per_page=1`,
+      );
+      aiSearchServiceToken = serviceTokens.length > 0;
+    });
+  }
+
+  if (input.pipelines) {
+    await check('Account → Pipelines → Write', () =>
+      client.request(`${apiPath`/accounts/${input.accountId}/pipelines/v1/streams`}?per_page=1`),
+    );
+  }
+
+  if (input.vectorize) {
+    await check('Account → Vectorize → Write', () =>
+      client.request(apiPath`/accounts/${input.accountId}/vectorize/v2/indexes`),
     );
   }
 
@@ -318,6 +350,13 @@ export async function verifyPlatformRuntimeTokenPermissions(
   const denied = deniedError();
   if (denied) {
     throw denied;
+  }
+  // Projects hold their namespace binding directly, and `create({ type: 'r2', source })` reads any
+  // bucket in the account through the account's service token.
+  if (aiSearchServiceToken) {
+    throw new Error(
+      'platform: This Cloudflare account has an AI Search service token, which lets every project that binds AI Search index any R2 bucket in the account, including other projects’ files. Delete the token in the Cloudflare dashboard under AI Search, or install the platform in an account of its own, then retry.',
+    );
   }
 }
 
@@ -853,43 +892,12 @@ export class PlatformCloudflareClient {
     return result.map(parseDnsRecord);
   }
 
-  /** Read deployed edge certificates; requesting a pack is not proof of issuance. */
-  async hasActiveCertificateForHostname(zoneId: string, hostname: string): Promise<boolean> {
-    const expected = hostname.toLowerCase().replace(/\.$/, '');
-    const covers = (value: unknown): boolean => {
-      if (!value || typeof value !== 'object' || Array.isArray(value)) {
-        return false;
-      }
-      const cert = value as Record<string, unknown>;
-      if (cert.status !== 'active' || !Array.isArray(cert.hosts)) {
-        return false;
-      }
-      if (
-        cert.expires_on !== undefined &&
-        (typeof cert.expires_on !== 'string' ||
-          !Number.isFinite(Date.parse(cert.expires_on)) ||
-          Date.parse(cert.expires_on) <= Date.now())
-      ) {
-        return false;
-      }
-      return cert.hosts.some(
-        (host) => typeof host === 'string' && host.toLowerCase().replace(/\.$/, '') === expected,
-      );
-    };
-    const packs = await this.#paginate<Record<string, unknown>>(
-      apiPath`/zones/${zoneId}/ssl/certificate_packs`,
-      { perPage: 50, maxPages: 200, query: { deploy: 'production' } },
+  hasActiveCertificateForHostname(zoneId: string, hostname: string): Promise<boolean> {
+    return hasActiveCertificateForHostname(
+      { paginate: (path, init) => this.#paginate(path, init ?? {}) },
+      zoneId,
+      hostname,
     );
-    for (const pack of packs) {
-      if (Array.isArray(pack.certificates) && pack.certificates.some(covers)) {
-        return true;
-      }
-    }
-    const custom = await this.#paginate<Record<string, unknown>>(
-      apiPath`/zones/${zoneId}/custom_certificates`,
-      { perPage: 50, maxPages: 200 },
-    );
-    return custom.some(covers);
   }
 
   async createDnsRecord(zoneId: string, name: string): Promise<CloudflareDnsRecord> {
@@ -1212,7 +1220,7 @@ export class PlatformCloudflareClient {
         rawBody: { body: value, contentType: 'application/json' },
       }),
     );
-    await response.body?.cancel();
+    discardResponse(response);
   }
 
   getR2Object(accountId: string, bucketName: string, key: string): Promise<string | null> {
@@ -1412,7 +1420,7 @@ export class PlatformCloudflareClient {
       const response = await this.#platformErrors('DELETE', path, () =>
         this.#api.requestResponse('DELETE', path),
       );
-      await response.body?.cancel();
+      discardResponse(response);
     } catch (error) {
       if (error instanceof PlatformCloudflareApiError && error.status === 404) {
         return;

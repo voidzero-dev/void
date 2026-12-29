@@ -32,6 +32,7 @@ account shown by `void cloudflare status`, or set `CLOUDFLARE_API_TOKEN`.
 For a team platform, use `void connect <platform-url>` and link your project.
 Development requests use that platform's account and usage limits.
 If the platform reports that AI is disabled, ask your administrator to enable it.
+[`void platform status`](/reference/cli/platform#platform-features) shows whether it is on.
 This also applies to model listing, Markdown conversion, and provider-native requests.
 
 ## Basic Usage
@@ -43,7 +44,7 @@ import { defineHandler } from 'void';
 import { ai } from 'void/ai';
 
 export const POST = defineHandler(async (c) => {
-  const { prompt } = await c.req.json();
+  const { prompt } = await c.req.json<{ prompt: string }>();
 
   const result = await ai.run('@cf/meta/llama-3.3-70b-instruct-fp8-fast', {
     messages: [{ role: 'user', content: prompt }],
@@ -65,7 +66,7 @@ import { defineHandler } from 'void';
 import { ai } from 'void/ai';
 
 export const POST = defineHandler(async (c) => {
-  const { prompt } = await c.req.json();
+  const { prompt } = await c.req.json<{ prompt: string }>();
 
   return ai.stream('@cf/meta/llama-3.3-70b-instruct-fp8-fast', {
     messages: [{ role: 'user', content: prompt }],
@@ -110,7 +111,7 @@ export default defineConfig({
 });
 ```
 
-Then `c.env.AI.run()` works on a direct deployment and on a team platform. On a team platform, the binding goes through the platform, like `void/ai`: `run()`, `models()` and `toMarkdown()` work and share the same allowance and gateway, while `gateway()` and `autorag()` throw. Over the allowance, a call rejects with the error `AI usage limit exceeded`. The platform must enable AI, or `void deploy` stops before building.
+Then `c.env.AI.run()` works on a direct deployment and on a team platform. On a team platform, the binding goes through the platform, like `void/ai`: `run()`, `models()` and `toMarkdown()` work and share the same allowance and gateway, while `gateway()` and `autorag()` throw. [`websearch()`](#web-search) needs its own switch. Over the allowance, a call rejects with the error `AI usage limit exceeded`. The platform must enable AI, or `void deploy` stops before building.
 
 ## Usage Limits
 
@@ -130,7 +131,7 @@ import { ai } from 'void/ai';
 import { UsageLimit } from 'void/limits';
 
 export const POST = defineHandler(async (c) => {
-  const { prompt } = await c.req.json();
+  const { prompt } = await c.req.json<{ prompt: string }>();
   try {
     const result = await ai.run('@cf/meta/llama-3.3-70b-instruct-fp8-fast', {
       messages: [{ role: 'user', content: prompt }],
@@ -168,6 +169,32 @@ On a team platform, Void selects the gateway and request metadata, and administr
 
 For provider-native requests on a direct deployment, configure [`ai.gateway`](../integrations/cloudflare.md#ai-self-host).
 
+## Web Search {#web-search}
+
+Search the web from your app, or give a model search results to answer with. `websearch()` is a method of the binding, so [name it in `cloudflare.ai`](#calling-the-binding-directly) first:
+
+```ts
+// routes/api/search.ts
+import { defineHandler } from 'void';
+
+export const GET = defineHandler(async (c) => {
+  const response = await c.env.AI.websearch({
+    gatewayId: 'default',
+    query: c.req.query('q') ?? 'Cloudflare Birthday Week',
+    provider: 'ceramic',
+    limit: 5,
+  });
+  if (!response.ok) {
+    return c.json({ error: 'Search failed.' }, 502);
+  }
+  return await response.json();
+});
+```
+
+Each result in `items` has a `url`, `title` and `description`. A search returns at most 10. It's paid from your [AI Gateway credits](https://developers.cloudflare.com/ai-gateway/features/unified-billing/) or with your own key for the [provider](https://developers.cloudflare.com/web-search/providers/). Results are text from other sites, so don't let a model treat them as instructions.
+
+A Void platform supports it once its administrator [turns Web Search on](/reference/cli/platform-installation#lifecycle-commands). Until then, `websearch()` throws. [`void platform status`](/reference/cli/platform#platform-features) shows whether yours has it. The platform uses its own gateway and pays for the searches, so it ignores `gatewayId` and `byokAlias`. Cloudflare logs the text of each search, so it also throws if an administrator has set the project's [AI logging](./platform/administration/projects.md#ai-logging) to `off` or `metadata`.
+
 ## Provider-Native Requests
 
 Use `ai.provider(provider).fetch(path, init)` for a provider-native API with your
@@ -197,7 +224,7 @@ import { defineHandler } from 'void';
 import { ai } from 'void/ai';
 
 export const POST = defineHandler(async (c) => {
-  const { prompt } = await c.req.json();
+  const { prompt } = await c.req.json<{ prompt: string }>();
 
   return ai.provider('openai').fetch('/chat/completions', {
     body: {
@@ -248,7 +275,7 @@ Use `ai.run()` or `ai.image()` for Cloudflare-native image models:
 
 ```ts
 export const POST = defineHandler(async (c) => {
-  const { prompt } = await c.req.json();
+  const { prompt } = await c.req.json<{ prompt: string }>();
   return ai.image('@cf/black-forest-labs/flux-1-schnell', { prompt });
 });
 ```
@@ -257,7 +284,7 @@ Use `ai.provider().fetch()` for provider-native image APIs. Match the [provider'
 
 ```ts
 export const POST = defineHandler(async (c) => {
-  const { prompt } = await c.req.json();
+  const { prompt } = await c.req.json<{ prompt: string }>();
 
   return ai.provider('openai').fetch('/images/generations', {
     body: {

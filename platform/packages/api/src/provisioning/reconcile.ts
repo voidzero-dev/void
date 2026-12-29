@@ -11,7 +11,7 @@ import { applyWorkflowSettings, prepareWorkflowSettingsChange } from './workflow
 
 /**
  * Caller holds the project's cutover lock for the provider writes and tracks their undo on rollback.
- * With `verifyHosts`, custom Durable Object hosts are only checked: a restore
+ * With `verifyHosts`, Durable Object hosts are only checked: a restore
  * moved them outside the lock beforehand.
  */
 export async function reconcileManagedResources(

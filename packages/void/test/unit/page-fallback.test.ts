@@ -1,6 +1,7 @@
+import { HTTPException } from 'hono/http-exception';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { createActionErrorFromResponse } from '../../src/pages/action-result.ts';
-import { reportPageError } from '../../src/pages/boundary-client.ts';
+import { reportPageError, showTerminalPageError } from '../../src/pages/boundary-client.ts';
 import {
   PAGE_FALLBACK_ATTRIBUTE,
   pageFallbackDevDetail,
@@ -176,4 +177,24 @@ describe('reportPageError', () => {
       });
     },
   );
+});
+
+describe('showTerminalPageError', () => {
+  it.each([
+    [new HTTPException(503, { message: 'Billing is down' }), 503],
+    [new Error('SECRET_COMPONENT_DETAILS'), 500],
+  ])('shows the status of %s on the fallback screen', (error, status) => {
+    vi.stubGlobal('reportError', vi.fn());
+    vi.stubGlobal('window', { location: new URL('https://app.test/billing') });
+    vi.stubGlobal('history', { state: null, replaceState: vi.fn() });
+    const template = { innerHTML: '', content: { querySelectorAll: () => [] } };
+    vi.stubGlobal('document', {
+      createElement: (tag: string) => (tag === 'template' ? template : {}),
+      querySelector: () => null,
+      body: { replaceChildren: vi.fn() },
+    });
+    showTerminalPageError(undefined, { error });
+    expect(text(template.innerHTML)).toContain(`${status} browser`);
+    expect(template.innerHTML).not.toContain('SECRET_');
+  });
 });

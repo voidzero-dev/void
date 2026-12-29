@@ -116,6 +116,8 @@ export type CloudflareWorkerBinding =
       {
         namespace_id: string;
         simple: Readonly<{ limit: number; period: number; mitigation_timeout?: number }>;
+        /** Count requests across all of Cloudflare's locations, not in each one. */
+        scope?: 'global';
       }
     >
   | Named<'secrets_store_secret', { store_id: string; secret_name: string }>
@@ -293,8 +295,14 @@ export function cloudflareWorkerMetadata(script: CloudflareWorkerScript): Cloudf
   };
 }
 
-/** Base64 of `bytes`, in chunks so a large module never becomes one huge argument list. */
-export function encodeBase64(bytes: Uint8Array): string {
+/**
+ * Base64 of `bytes`. Node 24 has no `toBase64`, so it converts in chunks, and a large module never
+ * becomes one huge argument list.
+ */
+export function encodeBase64(bytes: Uint8Array & { toBase64?: () => string }): string {
+  if (bytes.toBase64) {
+    return bytes.toBase64();
+  }
   let binary = '';
   for (let offset = 0; offset < bytes.length; offset += 0x80_00) {
     binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x80_00));

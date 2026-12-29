@@ -1,6 +1,6 @@
 /** @jsxImportSource react */
 
-import { Button } from '@astryxdesign/core/Button';
+import { Button } from '@nkzw/design';
 import { Layout } from './Layout.tsx';
 import { SectionStack } from './SectionStack.tsx';
 
@@ -18,7 +18,9 @@ export function AuthErrorPage({
       <SectionStack as="form" method="post" action="/admin/logout">
         <h1>Authentication settings</h1>
         <p>{message}</p>
-        <Button type="submit" label="Sign in again" />
+        <Button type="submit" variant="primary">
+          Sign in again
+        </Button>
       </SectionStack>
     </Layout>
   );

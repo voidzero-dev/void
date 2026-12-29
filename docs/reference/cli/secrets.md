@@ -26,6 +26,8 @@ Value input modes:
 - prompt (TTY): `void secret put API_KEY` (masked input)
 - stdin: `echo -n "abcd" | void secret put API_KEY`
 
+On a Void platform, a name the live app already uses for a binding, such as `DB`, is refused.
+
 On a direct Cloudflare target, the value is stored as an encrypted Worker secret.
 
 ## `void secret sync` {#void-secret-sync}
@@ -41,6 +43,8 @@ void secret sync /secure/path/production.env
 ```
 
 Pass `--yes` to skip confirmation in scripts and CI.
+
+In CI on a Void platform, use a [project token that can only set secrets](../../guide/platform/installation/first-deployment.md#set-secrets-from-ci). `void secret put` accepts it too.
 
 Existing remote secrets absent from the file are kept. Every entry must be a server key declared in `env.ts`, and its value must pass validation.
 

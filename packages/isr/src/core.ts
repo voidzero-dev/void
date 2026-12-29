@@ -5,7 +5,7 @@ import { hasAccessIdentityHeaders, matchLiteralPattern, matchSegmentPattern } fr
  * proven safe to share. Readers reject entries from earlier policies instead
  * of replaying opaque bodies whose private headers were stripped at write time.
  */
-export const SHARED_CACHE_POLICY_VERSION = 4 as const;
+export const SHARED_CACHE_POLICY_VERSION = 5 as const;
 export const SHARED_CACHE_POLICY_HEADER = 'x-void-shared-cache-policy';
 
 /** Stamp an internal edge-cache representation with the policy that admitted it. */
@@ -391,6 +391,14 @@ export function isSharedCacheableResponse(response: Response): boolean {
   return (
     response.status === 200 && !hasSharedCacheOptOut(response) && !usesCspNonce(response.headers)
   );
+}
+
+/**
+ * Return whether a page now redirects. A redirect is never stored, so nothing replaces the page's
+ * stored copy: a refresh that gets one must delete the copy, or it would be served stale for good.
+ */
+export function isPageRedirect(response: Response): boolean {
+  return [301, 302, 303, 307, 308].includes(response.status);
 }
 
 /** Resolve the first matching path TTL using Void route-pattern semantics. */

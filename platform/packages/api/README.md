@@ -102,9 +102,12 @@ drizzle/
     - Secret changes hold the project row lock through active-Worker propagation. A nonterminal deployment or rollback lease returns HTTP 409 before storage changes; retry after that operation completes. Propagation requests time out after 30 seconds so an unavailable upstream cannot hold the project fence indefinitely.
   - domains
   - usage
-  - project-scoped CI deploy credentials (`GET|POST /projects/:id/tokens`,
+  - project tokens that deploy or set secrets (`GET|POST /projects/:id/tokens`,
+    `POST /projects/:id/tokens/secrets`,
     `POST /projects/:id/tokens/:credentialId/renew`, and
-    `DELETE /projects/:id/tokens/:credentialId`)
+    `DELETE /projects/:id/tokens/:credentialId`). Listing and renewing include
+    tokens that set secrets only with `?scopes=deploy,secrets`, because older
+    CLIs call every token a deploy token.
   - project members and invitations
   - project Zero Trust status and owner/admin overrides
   - PostgreSQL and MySQL project database provisioning/update
@@ -389,7 +392,11 @@ still releases container capacity when Postgres is unavailable.
 
 ## Admin UI
 
-The admin surface is built into this worker under `/admin/*`.
+The admin surface is built into this worker under `/admin/*`. Use `@nkzw/design`
+for controls and the shared views in `src/admin/react/views/` for cards, tables and
+forms. The browser build includes the styles and fonts. Both Worker builds skip
+the font imports when rendering the same components on the server.
+
 For installed platforms, System Status probes the proxy through the private
 `PLATFORM_PROXY` service binding while the installer separately verifies its public
 URL. The binding is attached only during enabled cutover, after the proxy exists,
@@ -427,6 +434,10 @@ range from five seconds for build and deployment data to a minute for the plan
 catalog and CLI versions. A visit after that window shows cached data while
 Fate refreshes it. Form submissions reload the page with a fresh cache.
 
+Typeahead searches and log polls use `retention: 'mounted'`. Hold each request
+through `readView` and release it in `finally` so old search terms and log
+cursors can be collected without evicting recently visited pages.
+
 Hovering or focusing a link can fetch its shell and data before navigation.
 Only add read-only destinations to `src/admin/react/prefetch.ts`. Some GETs
 start operations or run external checks. Traffic analytics stay deferred until
@@ -439,11 +450,15 @@ The Fate schema and loaders live in `src/admin/fate/`. The generated client is
 loaders restricted to their matching `/admin/*` paths. Pass the full Fate
 resolver input to sources to preserve request limits and field errors.
 
-Fate 3 uses native HTTP protocol 4. Deploy the API Worker and its bundled admin
-assets together. When changing protocol versions, update the `?fate=4` cache
-key on the client script and the hand-written request fixtures. Refresh open
-admin tabs after an upgrade or rollback. The dashboard keeps its cache in
-memory and has no offline write queue to migrate.
+Fate 3 uses native HTTP protocol 4. Send `Content-Type: application/json` on
+POST requests. Define query arguments with Valibot in `args` and validate
+direct reads by ID in the source, since they bypass the query schema.
+
+Deploy the API Worker and its bundled admin assets together. When changing
+protocol versions, update the `?fate=4` cache key on the client script and the
+hand-written request fixtures. Refresh open admin tabs after an upgrade or
+rollback. The dashboard keeps its cache in memory and has no offline write
+queue to migrate.
 
 `src/admin/fate/client.ts` registers the client schema before requests or
 hydration, in both server rendering and the browser. It owns deployment-log
@@ -549,13 +564,23 @@ Integration coverage includes:
 - scheduled usage enforcement
 - GitHub App connect/webhook/OIDC routes and the `BuildScheduler` queue/concurrency behavior
 
-## Managed custom Durable Objects
+## Managed Durable Object classes
 
-Manifest version 4 declares local SQLite-backed classes. Clients supply class and binding names; namespace IDs are server-owned. The API records a project resource before provisioning its stable dispatch Worker, then verifies the project marker and pinned namespace before changing or deleting it. Tenant code stays inside the installation's dispatch namespace; each stable Worker's default fetch returns 404.
+Every Durable Object class an app exports runs in its own stable dispatch Worker, `void-do-<project>-<hash>`, because each deployment uploads a new application Worker whose own namespaces would start empty. Manifest version 4 declares the classes in `durable-objects/`. `hostRoomAndLiveClasses` adds the WebSocket and `void/live` classes to them on the platform, so clients of any version get this. The Sandbox has its own controller Worker.
 
-Cutover, rollback, and recovery reconcile class code under the project lock. Removed classes become inactive and retain storage; only project deletion force-deletes their owned Workers. Deployment retention removes release bundles without removing these project resources. A project can create at most 32 distinct custom classes.
+Clients supply class and binding names; namespace IDs are server-owned. The API records a project resource before provisioning its stable dispatch Worker, then verifies the project marker and pinned namespace before changing or deleting it. Tenant code stays inside the installation's dispatch namespace; each stable Worker's default fetch returns 404.
 
-Release modules and encrypted binding metadata are stored under the deployment's private `worker-bundles/` R2 prefix. Snapshot ciphertext is bound to the project and deployment; module hashes are checked before replay. Keep encryption key versions available for every retained snapshot. Publication reads the retained application Worker's current proxy token, and token rotation patches active class Workers before revoking the old generation. Rollback changes code, never stored data.
+Cutover, rollback, and recovery reconcile class code under the project lock. Removed classes become inactive and retain storage until the class or the project is deleted. Deployment retention removes release bundles without removing these project resources. A project can have at most 32 classes.
+
+Deleting a class takes two requests. `GET /projects/:id/durable-objects/:className/deletion` returns what would go and a `confirmation`, a digest of the storage's namespace, the version (`xmin`) of the class's row and the deployments that lose rollback. The row is updated before the class moves to a deployment, even if that move then fails, so a confirmation ends once a deploy or rollback used the class again. `DELETE /projects/:id/durable-objects/:className?confirmation=…` computes it again. Both call `authorizeClassDeletion` under the project lock, so a delete never acts on what was only true when someone looked.
+
+The delete commits first: it removes the resource row, stops retaining the bound deployments, records the audit event and queues the cleanup. The database goes first because a resource row without its Worker stops every later deploy and rollback. `finishDurableObjectDeletion` then deletes the stable Worker, which deletes its storage. Its job ends only when Cloudflare answers that the Worker is gone, or when an earlier platform release has deployed the class again, which cancels the deletion. The hourly cleanup retries it, and a deploy that adds the class back finishes it first. All of them hold the project lock. The job has its own kind, so a platform rolled back to an earlier release leaves it alone.
+
+A row without a `namespaceId` belongs to a class that a failed deploy never finished creating. It isn't listed or counted, and deleting it removes a Worker its upload may have left. A deployment retired with its class keeps its Worker for five minutes, because dispatch can still route to one that was just replaced. Until its job has run, no other cleanup removes that Worker.
+
+Deployments from before rooms and live were hosted this way list no such classes and still hold their own. Rolling back to one leaves the stable Workers idle, and the next deployment returns to them. The stored manifest keeps `websocket.migrations` and `live.migrations` for one reason: a platform rolled back to such a release plans the next deployment's migrations from them.
+
+Release modules and encrypted binding metadata are stored under the deployment's private `worker-bundles/` R2 prefix. Snapshot ciphertext is bound to the project and deployment; module hashes are checked before replay. Keep encryption key versions available for every retained snapshot. Publication reads the retained application Worker's current proxy token, and token rotation patches active class Workers before revoking the old generation. Setting or deleting a project secret updates the live application Worker, then the live release's snapshot, then its class Workers, so a class Worker moved back to that release keeps the change. Rollback changes code, never stored data.
 
 A queued deployment moves the class Workers to the release after the application upload, four at a time, each from the release's module pack. The moves have their own deadline, 3.5 minutes past the run's upload deadline, so a long application upload can't leave them too little time. See [release module packs](../../meta/design-docs/0098-durable-object-release-packs.md#time-for-host-moves-in-a-queued-run).
 

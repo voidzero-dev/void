@@ -4,6 +4,10 @@ import { definePagesFirstLoadChunksTest } from '../../../../test/pages-first-loa
 definePagesFirstLoadChunksTest({
   packageDir: join(import.meta.dirname, '../..'),
   pluginName: 'voidSolid',
+  extension: 'tsx',
+  component: (code, layout) => `${code}
+${layout ? `export const layout = ${layout};` : ''}
+export default function Component(props) { return <div>{text}{props.children}</div>; }`,
   files: {
     'tsconfig.json': JSON.stringify({
       compilerOptions: { jsx: 'preserve', jsxImportSource: 'solid-js' },

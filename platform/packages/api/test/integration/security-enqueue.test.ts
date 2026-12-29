@@ -35,6 +35,7 @@ import {
   mockCfApi,
   setupEnv,
   teardownEnv,
+  stageUploadedAsset,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
 import {
@@ -413,7 +414,7 @@ describe('real deploys', () => {
     if (options.rule) {
       await setProjectRule(env, project.id, options.rule);
     }
-    await env.STATIC_ASSETS_R2.put(`assets/${project.id}/${hash}`, bytes.buffer);
+    await stageUploadedAsset(env, project.id, hash, bytes);
     const bindings = {
       ...base,
       SECURITY_SCAN_SCHEDULER: onEnv.SECURITY_SCAN_SCHEDULER,

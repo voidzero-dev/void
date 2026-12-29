@@ -11,6 +11,7 @@ import {
 import type { SpinnerOptions, SpinnerResult } from '@voidzero-dev/vite-plus-prompts';
 import pc from 'picocolors';
 import terminalLink from 'terminal-link';
+import { printAboveSpinner, trackActiveSpinner } from './active-spinner.ts';
 import { Buffer } from './node-buffer.ts';
 
 export { pc };
@@ -73,12 +74,24 @@ export function highlightCommands(text: string): string {
  * intact. The terminal still wraps the display. The 2 extra columns are the symbol and the space
  * the renderer prints before the message.
  */
-export function unwrappedOutput(message: string): Writable {
+export function unwrappedOutput(
+  message: string,
+  stream: Pick<Writable, 'write'> = process.stdout,
+): Writable {
   // oxlint-disable-next-line quality/no-chained-type-assertions -- The prompt renderer only reads columns and calls write on this adapter.
   return {
     columns: Buffer.byteLength(message) + 2,
-    write: (chunk: string) => process.stdout.write(chunk),
+    write: (chunk: string) => stream.write(chunk),
   } as unknown as Writable;
+}
+
+/**
+ * A command to run next, with what it's for. Print it below a box instead of in it: the box breaks
+ * lines, and the first line of a command can be another valid command.
+ */
+export function printCommand(purpose: string, command: string): void {
+  const line = `${purpose}: ${command}`;
+  log.info(line, { output: unwrappedOutput(line) });
 }
 
 /** Something the user should do next, listed in a command's closing summary. */
@@ -126,71 +139,6 @@ export function formatWait(ms: number): string {
 export function cliCommandName(): 'void' | 'void-dev' {
   const entryName = process.argv[1]?.split(/[\\/]/).at(-1);
   return entryName === 'void-dev' || entryName === 'void-dev.cmd' ? 'void-dev' : 'void';
-}
-
-/** The terminal spinner currently drawing on the last line, if any. */
-let activeSpinner: SpinnerResult | undefined;
-
-/**
- * Print persistent output while a spinner may be drawing on the current line. The spinner is
- * cleared first and redrawn below the output, so neither overwrites the other.
- */
-function printAboveSpinner(print: () => void): void {
-  const current = activeSpinner;
-  if (!current) {
-    print();
-    return;
-  }
-  current.pause();
-  try {
-    print();
-  } finally {
-    current.resume();
-  }
-}
-
-/** Record which spinner is drawing so `printAboveSpinner` can move it out of the way. */
-function trackActiveSpinner(inner: SpinnerResult): SpinnerResult {
-  const release = () => {
-    if (activeSpinner === tracked) {
-      activeSpinner = undefined;
-    }
-  };
-  const tracked: SpinnerResult = {
-    start(msg) {
-      inner.start(msg);
-      activeSpinner = tracked;
-    },
-    stop(msg) {
-      release();
-      inner.stop(msg);
-    },
-    cancel(msg) {
-      release();
-      inner.cancel(msg);
-    },
-    error(msg) {
-      release();
-      inner.error(msg);
-    },
-    clear() {
-      release();
-      inner.clear();
-    },
-    message(msg) {
-      inner.message(msg);
-    },
-    pause() {
-      inner.pause();
-    },
-    resume(msg) {
-      inner.resume(msg);
-    },
-    get isCancelled() {
-      return inner.isCancelled;
-    },
-  };
-  return tracked;
 }
 
 /**
@@ -361,7 +309,7 @@ export function helpLine(command: string, description: string): string {
  * DB timestamps lack timezone info — appends 'Z' only when no
  * existing indicator (Z, z, or numeric offset) is present.
  */
-function ensureUtc(s: string): string {
+export function ensureUtc(s: string): string {
   const last = s.at(-1);
   if (last === 'Z' || last === 'z') {
     return s;

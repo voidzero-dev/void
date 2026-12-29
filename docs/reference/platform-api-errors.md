@@ -78,7 +78,7 @@ These failures pass on their own. Wait, then send the same request again.
 | `project_owner_suspended`         | 403    | The project's owner is suspended                                                                       |
 | `platform_administrator_required` | 403    | Only a platform administrator can do this                                                              |
 | `capability_unavailable`          | 501    | The platform doesn't enable this feature. `capability` names it, such as `customDomains` or `flagship` |
-| `cli_outdated`                    | 426    | The CLI is older than the platform supports. `minVersion` is the oldest it accepts                     |
+| `cli_outdated`                    | 426    | The CLI is older than the platform supports. `minVersion`, if present, is the oldest it accepts        |
 
 ## Projects
 
@@ -94,12 +94,30 @@ These failures pass on their own. Wait, then send the same request again.
 
 ## Deploys and Rollbacks
 
-| Code                     | Status | When                                                                                                |
-| ------------------------ | ------ | --------------------------------------------------------------------------------------------------- |
-| `worker_modules_missing` | 409    | Some uploaded Worker modules expired. `missing` lists them; upload them and deploy again            |
-| `deploy_build_inactive`  | 403    | The build behind this deploy token has finished or been canceled. Start a new build                 |
-| `destructive_rollback`   | 400    | The rollback would undo migrations. `destructiveMigrations` lists them; confirm to roll back anyway |
-| `deployment_not_found`   | 404    | The deployment isn't part of this project                                                           |
+| Code                       | Status | When                                                                                                |
+| -------------------------- | ------ | --------------------------------------------------------------------------------------------------- |
+| `worker_modules_missing`   | 409    | Some uploaded Worker modules expired. `missing` lists them; upload them and deploy again            |
+| `deploy_build_inactive`    | 403    | The build behind this deploy token has finished or been canceled. Start a new build                 |
+| `destructive_rollback`     | 400    | The rollback would undo migrations. `destructiveMigrations` lists them; confirm to roll back anyway |
+| `deployment_not_found`     | 404    | The deployment isn't part of this project                                                           |
+| `subdomains_unavailable`   | 409    | The project can't have names below its own, for example on a platform without a domain              |
+| `certificate_missing`      | 409    | No certificate covers the project's names. A platform administrator can order one                   |
+| `certificate_check_failed` | 503    | Cloudflare didn't answer the certificate check. Try again                                           |
+
+When Cloudflare doesn't let the platform's token read certificates, because it's invalid or lacks the permission, the platform doesn't refuse [`routing.subdomains`](../guide/edge/subdomains.md). `GET /projects/:id/deploy/subdomains` and a rollback then answer with a `certificateWarning` to show the person who deploys. `POST /projects/:id/deploy` doesn't repeat it, so a client that deploys without the Void CLI should ask first. Platforms up to 1.21 refuse the setting then, with `certificate_check_failed` and status 409.
+
+## Durable Object Classes
+
+Read `GET /projects/:id/durable-objects/:className/deletion` before you delete a class. It lists what the delete removes, with a `confirmation`. Send that back as `DELETE /projects/:id/durable-objects/:className?confirmation=…`.
+
+| Code                                   | Status | When                                                                                                                                                      |
+| -------------------------------------- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `durable_object_class_in_use`          | 409    | The live deployment uses the class, or an unfinished Workflow run is on an older deployment that does. `deployment` names that older deployment           |
+| `durable_object_class_not_found`       | 404    | The project has no such class, or it was already deleted                                                                                                  |
+| `durable_object_confirmation_required` | 400    | The delete has no `confirmation`                                                                                                                          |
+| `durable_object_deletion_changed`      | 409    | The class or the deployments that use it changed since you read the `confirmation`. Nothing was deleted. Read it again                                    |
+| `durable_object_deletion_canceled`     | 409    | The class was deployed again before its data was deleted, so the data was kept. `retiredDeployments` lists deployments that still can't be rolled back to |
+| `project_requires_normalization`       | 409    | The project doesn't record which deployment is live. A platform operator must run `void platform project normalize`                                       |
 
 ## Secrets and Feature Flags
 

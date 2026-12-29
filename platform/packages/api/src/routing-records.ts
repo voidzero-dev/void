@@ -1,6 +1,7 @@
 import { isRecord } from '@void/deploy-core';
 import type { AssetConfig, HeaderRule, RedirectRule } from '@void/deploy-core';
 import type { ProjectZeroTrustRouting } from '@void/edge';
+import type { AppCallRoutes } from '@void/edge/app-call';
 import type { QueryAllowlist } from '@void/isr/core';
 import type { PlatformApplicationProject } from '@void/platform';
 import { getProjectQueueName } from './naming.ts';
@@ -41,6 +42,8 @@ export type RoutingEntry = Readonly<{
   // List identity encodes the pre-vs-post-asset semantic.
   redirectRules?: ReadonlyArray<RedirectRule>;
   alwaysUseHttps?: boolean;
+  /** Dispatch also serves this route, with its protection, on every `<name>.<slug>.<domain>`. */
+  subdomains?: boolean;
   fallbackRules?: ReadonlyArray<RedirectRule>;
   // Per-pathname allowlist of query params that are part of the ISR variant
   // key on a rewrite. Default (no entry / no allowlist) drops every param,
@@ -52,6 +55,17 @@ export type RoutingEntry = Readonly<{
   zeroTrust?: ProjectZeroTrustRouting;
   privatePreview?: boolean;
   hasCrons?: boolean;
+  /**
+   * The deployment declares `apps`, so dispatch adds a person grant to its production requests
+   * that Access verified (record 0105).
+   */
+  callsApps?: boolean;
+  /** The projects allowed to call this one, by project ID, with their names in `callers` (record 0105). */
+  appCallers?: Readonly<Record<string, string>>;
+  /** The deployment's routes in router order, with the `callers` names each grants (record 0105). */
+  appCallRoutes?: AppCallRoutes;
+  /** The deployment's WebSocket routes, when a caller may open one (record 0105). */
+  appCallSocketRoutes?: AppCallRoutes;
 }>;
 
 export type QueueRoutingEntry = Readonly<{
@@ -159,6 +173,9 @@ function isRoutingEntry(value: Record<string, unknown>): value is RoutingEntry {
     queryAllowlist,
     assetConfig,
     zeroTrust,
+    appCallers,
+    appCallRoutes,
+    appCallSocketRoutes,
   } = value;
   return (
     typeof value.projectId === 'string' &&
@@ -177,7 +194,7 @@ function isRoutingEntry(value: Record<string, unknown>): value is RoutingEntry {
       'staticDeploymentId',
       'assetManifestId',
     ].every((key) => value[key] === undefined || typeof value[key] === 'string') &&
-    ['ssr', 'alwaysUseHttps', 'privatePreview', 'hasCrons'].every(
+    ['ssr', 'alwaysUseHttps', 'subdomains', 'privatePreview', 'hasCrons', 'callsApps'].every(
       (key) => value[key] === undefined || typeof value[key] === 'boolean',
     ) &&
     (revalidate === undefined || typeof revalidate === 'number' || isNumberMap(revalidate)) &&
@@ -193,7 +210,22 @@ function isRoutingEntry(value: Record<string, unknown>): value is RoutingEntry {
     (queryAllowlist === undefined ||
       (isRecord(queryAllowlist) && Object.values(queryAllowlist).every(isStringArray))) &&
     (assetConfig === undefined || isAssetConfig(assetConfig)) &&
-    (zeroTrust === undefined || isZeroTrust(zeroTrust))
+    (zeroTrust === undefined || isZeroTrust(zeroTrust)) &&
+    (appCallers === undefined ||
+      (isRecord(appCallers) &&
+        Object.values(appCallers).every((app) => typeof app === 'string'))) &&
+    [appCallRoutes, appCallSocketRoutes].every(
+      (routes) => routes === undefined || (Array.isArray(routes) && routes.every(isAppCallRoute)),
+    )
+  );
+}
+
+function isAppCallRoute(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    typeof value.pattern === 'string' &&
+    (value.methods === undefined || isStringArray(value.methods)) &&
+    isStringArray(value.apps)
   );
 }
 

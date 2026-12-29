@@ -1,5 +1,14 @@
 import type { VoidRouter } from './client.ts';
 
+export function pageRequestUrl(url: string): string {
+  return url.startsWith('//') ? window.location.origin + url : url;
+}
+
+/** An internal path beginning with two slashes still belongs to the rendered page's origin. */
+export function resolveRenderedPageUrl(path: string, base: string | URL): URL {
+  return new URL(path.startsWith('//') ? '/.' + path : path, base);
+}
+
 export function isSameOrigin(url: URL, origin: string): boolean {
   // Custom schemes have an opaque URL.origin, even for different hosts.
   if (url.protocol === 'capacitor:') {
@@ -95,7 +104,7 @@ export function createHrefCache(): (href: string, base: string) => string {
   let lastResolved = '';
   return (href, base) => {
     if (href !== lastHref || base !== lastBase) {
-      lastResolved = new URL(href, base).href;
+      lastResolved = resolveRenderedPageUrl(href, base).href;
       lastHref = href;
       lastBase = base;
     }
@@ -125,7 +134,7 @@ export function currentRouterUrl(router: VoidRouter): URL {
 
 /** Page data holds a decoded path. Compare it with browser URLs in their encoded form. */
 function encodedPageUrl(url: string): string {
-  const parsed = new URL(url, 'http://localhost');
+  const parsed = resolveRenderedPageUrl(url, 'http://localhost');
   return parsed.pathname + parsed.search;
 }
 

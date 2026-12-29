@@ -293,6 +293,29 @@ export function resolveLiveBindingConfig(
   };
 }
 
+type LiveReservedResource = { readonly bindingName: string; readonly className: string };
+
+/**
+ * The void/live names a Void app's Worker exports: the generated binding in the project's
+ * Wrangler config, or fresh names clear of the app's other Durable Object resources. The build
+ * bakes them into the Worker, so every deploy path must resolve them here to match it.
+ */
+export function resolveAppLiveBindingConfig(
+  root: string,
+  app: {
+    readonly allWebsockets: ReadonlyArray<LiveReservedResource>;
+    readonly durableObjects: ReadonlyArray<LiveReservedResource>;
+    readonly workflows: ReadonlyArray<LiveReservedResource>;
+  },
+  sandboxClassName: string | undefined,
+): LiveBindingConfig {
+  const resources = [...app.allWebsockets, ...app.durableObjects, ...app.workflows];
+  return resolveLiveBindingConfig(root, {
+    reservedBindings: resources.map(({ bindingName }) => bindingName),
+    reservedClasses: [...resources.map(({ className }) => className), sandboxClassName],
+  });
+}
+
 export function readExistingLiveBindingConfig(root: string): LiveBindingConfig | undefined {
   const generated = findGeneratedLiveBinding(readWranglerDurableObjectBindings(root));
   return generated ? { bindingName: generated.name, className: generated.class_name } : undefined;
@@ -389,9 +412,13 @@ export function ensureWranglerCompat(
   root: string,
   config?: VoidConfig,
   buildOutputDir?: string,
-  options?: { rootWrangler?: boolean },
+  options?: { rootWrangler?: boolean; preferBuildFlags?: boolean },
 ): WranglerCompat {
   const fields = readWranglerCompatFields(root, config, buildOutputDir);
+  if (options?.preferBuildFlags && fields.buildFlags) {
+    // The Void plugin combines worker, Cloudflare and inferred flags before prerendering.
+    fields.voidFlags = fields.buildFlags;
+  }
   const hasExplicitDate = fields.voidDate ?? fields.wranglerDate ?? fields.buildDate;
   const defaultDate = hasExplicitDate
     ? undefined
@@ -816,12 +843,12 @@ export function syncWranglerWebSockets(
 }
 
 /**
- * Registered WebSocket classes without a source route. They stay exported while their
- * bindings remain; only classes created by Void's WebSocket migration tag count.
+ * Registered WebSocket and `durable-objects/` classes without a source file. They stay exported
+ * while their bindings remain; only classes created by Void's own migration tags count.
  */
-export function readWranglerWebSocketTombstones(
+export function readWranglerDurableObjectTombstones(
   root: string,
-  websockets: Array<WebSocketRouteDefinition>,
+  current: ReadonlyArray<{ className: string }>,
 ): Array<string> {
   const configPath = projectWranglerPaths(root).find((path) => existsSync(path));
   if (!configPath) {
@@ -833,12 +860,12 @@ export function readWranglerWebSocketTombstones(
     : [];
   const historicalClasses = new Set(
     migrations.flatMap((migration) =>
-      /^void-ws-v1(?:-\d+)?$/.test(migration.tag ?? '')
+      /^void-(?:ws|durable-.+)-v1(?:-\d+)?$/.test(migration.tag ?? '')
         ? [...(migration.new_classes ?? []), ...(migration.new_sqlite_classes ?? [])]
         : [],
     ),
   );
-  const currentClasses = new Set(websockets.map((route) => route.className));
+  const currentClasses = new Set(current.map(({ className }) => className));
   const bindings = (
     parsed.durable_objects as { bindings?: Array<{ class_name?: unknown }> } | undefined
   )?.bindings;

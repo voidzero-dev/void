@@ -21,7 +21,7 @@ import {
   migrationRenames,
   projectMigrations,
 } from '../schema.ts';
-import type { Deployment, DeploymentStatus } from '../types.ts';
+import type { DeployManifest, Deployment, DeploymentStatus, Project } from '../types.ts';
 import type { Db } from './client.ts';
 import { getProject } from './projects.ts';
 
@@ -91,12 +91,14 @@ export async function updateDeploymentManifest(
     commitUrl?: string | null;
     gitRef?: string | null;
     repositoryUrl?: string | null;
+    admissionProtocol?: number;
   },
 ): Promise<Deployment> {
   const [row] = await db
     .update(deployments)
     .set({
       manifest,
+      admission_protocol: metadata?.admissionProtocol,
       source,
       commit,
       repository_url: metadata?.repositoryUrl ?? null,
@@ -307,13 +309,23 @@ export async function updateRollbackLeaseState(
   return updated.length === 1;
 }
 
+/**
+ * Every deployment column except `asset_hashes`, the per-path asset list
+ * older deployments kept on the row (megabytes for a large app). History
+ * and retention never need it; asset readers use the deployment index.
+ */
+const { asset_hashes: _assetHashes, ...deploymentHistoryColumns } = getTableColumns(deployments);
+
+/** A deployment as history and retention queries return it. */
+export type DeploymentHistoryRow = Omit<Deployment, 'asset_hashes'>;
+
 export async function getProjectDeployments(
   db: Db,
   projectId: string,
   limit = 5,
-): Promise<ReadonlyArray<Deployment>> {
+): Promise<ReadonlyArray<DeploymentHistoryRow>> {
   return db
-    .select()
+    .select(deploymentHistoryColumns)
     .from(deployments)
     .where(
       and(
@@ -328,9 +340,9 @@ export async function getProjectDeployments(
 export async function getAllProjectDeployments(
   db: Db,
   projectId: string,
-): Promise<ReadonlyArray<Deployment>> {
+): Promise<ReadonlyArray<DeploymentHistoryRow>> {
   return db
-    .select()
+    .select(deploymentHistoryColumns)
     .from(deployments)
     .where(eq(deployments.project_id, projectId))
     .orderBy(desc(deployments.created_at));
@@ -341,11 +353,13 @@ export async function getAllDeploymentsWithProject(
   limit: number,
   offset: number,
 ): Promise<
-  ReadonlyArray<Deployment & { project_slug: string | null; active_deployment_id: string | null }>
+  ReadonlyArray<
+    DeploymentHistoryRow & { project_slug: string | null; active_deployment_id: string | null }
+  >
 > {
   return db
     .select({
-      ...getTableColumns(deployments),
+      ...deploymentHistoryColumns,
       project_slug: projects.slug,
       active_deployment_id: projects.active_deployment_id,
     })
@@ -426,6 +440,85 @@ export async function getLatestLiveDeployment(
     .orderBy(desc(deployments.created_at))
     .limit(1);
   return row ?? null;
+}
+
+/**
+ * The deployment a project's routes serve: the one in cutover, otherwise the committed one. Cutover
+ * publishes routes before it commits the project pointer. Read it under the project lock.
+ */
+export async function getRoutedDeployment(
+  db: Db,
+  project: Pick<Project, 'id' | 'active_deployment_id'>,
+): Promise<Deployment | null> {
+  const active = await getActiveDeployment(db, project.id);
+  if (active?.status === 'cutover') {
+    return active;
+  }
+  return project.active_deployment_id
+    ? getDeployment(db, project.active_deployment_id)
+    : getLatestLiveDeployment(db, project.id);
+}
+
+export async function routedDeploymentManifest(
+  db: Db,
+  project: Pick<Project, 'id' | 'active_deployment_id'>,
+): Promise<DeployManifest | null> {
+  const routed = await getRoutedDeployment(db, project);
+  return routed?.manifest ? (JSON.parse(routed.manifest) as DeployManifest) : null;
+}
+
+/**
+ * Whether a route of the project may serve `routing.subdomains`, now or once a running switch ends:
+ * the committed deployment, one in cutover or being undone, or the target of a rollback. A deployment
+ * that is still building doesn't count: when it fails, nothing settles the project afterwards.
+ */
+export async function mayServeSubdomains(
+  db: Db,
+  project: Pick<Project, 'id' | 'active_deployment_id'>,
+): Promise<boolean> {
+  const committed = project.active_deployment_id
+    ? await getDeployment(db, project.active_deployment_id)
+    : await getLatestLiveDeployment(db, project.id);
+  let switching = await getActiveDeployment(db, project.id);
+  if (switching?.source === 'rollback-lease' && switching.manifest) {
+    const { targetDeploymentId } = JSON.parse(switching.manifest) as { targetDeploymentId: string };
+    switching = await getDeployment(db, targetDeploymentId);
+  } else if (switching?.status !== 'cutover' && switching?.status !== 'compensating') {
+    switching = null;
+  }
+  return [committed, switching].some(
+    (deployment) =>
+      !!deployment?.manifest &&
+      (JSON.parse(deployment.manifest) as DeployManifest).subdomains === true,
+  );
+}
+
+/**
+ * Whether a deployment that `routing.subdomains` applied to can have left its names at Access
+ * behind: a retained one was live, and an unfinished or the newest one may have failed in cutover.
+ * It stays true after a project turns the setting off, until no retained deployment has it.
+ */
+export async function mayHaveSubdomainsAtAccess(db: Db, projectId: string): Promise<boolean> {
+  const [row] = await db
+    .select({ id: deployments.id })
+    .from(deployments)
+    .where(
+      and(
+        eq(deployments.project_id, projectId),
+        or(
+          eq(deployments.retained, true),
+          notInArray(deployments.status, TERMINAL_DEPLOYMENT_STATUSES),
+          sql`${deployments.id} = (
+            SELECT newest.id FROM deployments newest WHERE newest.project_id = ${projectId}
+            ORDER BY newest.created_at DESC LIMIT 1
+          )`,
+        ),
+        // `manifest` holds JSON.stringify output, which escapes the quotes inside a string value.
+        sql`${deployments.manifest} LIKE '%"subdomains":true%'`,
+      ),
+    )
+    .limit(1);
+  return row !== undefined;
 }
 
 export async function cancelDeployment(
@@ -766,33 +859,15 @@ export async function getRetainedDeploymentsExcluding(
   db: Db,
   projectId: string,
   excludeId: string,
-): Promise<ReadonlyArray<Deployment>> {
+): Promise<ReadonlyArray<DeploymentHistoryRow>> {
   return db
-    .select()
+    .select(deploymentHistoryColumns)
     .from(deployments)
     .where(
       and(
         eq(deployments.project_id, projectId),
         eq(deployments.retained, true),
         ne(deployments.id, excludeId),
-      ),
-    )
-    .orderBy(desc(deployments.created_at));
-}
-
-export async function getInFlightDeploymentsExcluding(
-  db: Db,
-  projectId: string,
-  excludeId?: string | null,
-): Promise<ReadonlyArray<Deployment>> {
-  return db
-    .select()
-    .from(deployments)
-    .where(
-      and(
-        eq(deployments.project_id, projectId),
-        notInArray(deployments.status, TERMINAL_DEPLOYMENT_STATUSES),
-        excludeId ? ne(deployments.id, excludeId) : undefined,
       ),
     )
     .orderBy(desc(deployments.created_at));
@@ -806,9 +881,9 @@ export async function getInFlightDeploymentsExcluding(
 export async function getActivatedDeployments(
   db: Db,
   projectId: string,
-): Promise<ReadonlyArray<Deployment>> {
+): Promise<ReadonlyArray<DeploymentHistoryRow>> {
   return db
-    .select()
+    .select(deploymentHistoryColumns)
     .from(deployments)
     .where(and(eq(deployments.project_id, projectId), isNotNull(deployments.deployed_at)))
     .orderBy(desc(deployments.created_at));
@@ -823,9 +898,9 @@ export async function getActivatedDeployments(
 export async function getTerminalFailedDeployments(
   db: Db,
   projectId: string,
-): Promise<ReadonlyArray<Deployment>> {
+): Promise<ReadonlyArray<DeploymentHistoryRow>> {
   return db
-    .select()
+    .select(deploymentHistoryColumns)
     .from(deployments)
     .where(
       and(

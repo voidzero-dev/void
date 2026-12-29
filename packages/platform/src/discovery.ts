@@ -2,6 +2,8 @@ import { parsePlatformApplication } from './application.ts';
 import type { PlatformApplication } from './application.ts';
 import { parsePlatformLoginDescriptor, parsePlatformLoginId } from './authentication.ts';
 import type { PlatformLoginDescriptor } from './authentication.ts';
+import { PLATFORM_CAPABILITY_NAMES } from './features.ts';
+import type { PlatformCapabilityName } from './features.ts';
 import { parseUsageProtocolVersion } from './installation.ts';
 import {
   normalizeApplicationDomain,
@@ -26,6 +28,11 @@ export type PlatformDiscoveryDocument = Readonly<{
   authenticationProviders: ReadonlyArray<string>;
   authentication?: PlatformAuthenticationDiscovery;
   capabilities: PlatformCapabilities;
+  /**
+   * Set when a document is read: the capabilities it left out, because the platform is older than
+   * them. `capabilities` has them as off.
+   */
+  unreportedCapabilities?: ReadonlyArray<PlatformCapabilityName>;
   displayName: string;
   dashboardUrl?: string;
   /**
@@ -44,6 +51,11 @@ export type PlatformDiscoveryDocument = Readonly<{
    * does not hold. Older platforms omit it.
    */
   workerModuleStore?: boolean;
+  /**
+   * The API stores assets in segments, so `deploy/asset-segment-urls` accepts bundled uploads and
+   * preflight accepts `assetSegments: true`. Older platforms omit it.
+   */
+  assetSegments?: boolean;
 }>;
 
 function normalizeOrigin(value: string, name: 'apiUrl' | 'proxyUrl'): string {
@@ -66,7 +78,12 @@ function normalizeOrigin(value: string, name: 'apiUrl' | 'proxyUrl'): string {
 
 type PlatformDiscoveryInput = Omit<
   PlatformDiscoveryDocument,
-  'directWorkerUpload' | 'schemaVersion' | 'usageProtocolVersion' | 'workerModuleStore'
+  | 'assetSegments'
+  | 'directWorkerUpload'
+  | 'schemaVersion'
+  | 'unreportedCapabilities'
+  | 'usageProtocolVersion'
+  | 'workerModuleStore'
 > & {
   usageProtocolVersion?: 0 | 1 | 2;
 };
@@ -74,7 +91,7 @@ type PlatformDiscoveryInput = Omit<
 /**
  * Builds the document a platform serves at `/.well-known/void-platform`.
  * Every platform built from this source accepts direct Worker uploads into
- * its Worker module store.
+ * its Worker module store, and asset segments.
  */
 export function createPlatformDiscoveryDocument(
   input: PlatformDiscoveryInput,
@@ -83,6 +100,7 @@ export function createPlatformDiscoveryDocument(
     ...normalizeDiscoveryDocument(input),
     directWorkerUpload: true,
     workerModuleStore: true,
+    assetSegments: true,
   };
 }
 
@@ -178,6 +196,9 @@ export function parsePlatformDiscoveryDocument(value: unknown): PlatformDiscover
   }
   assertRecord(capabilities, 'capabilities');
   const parsedCapabilities = readPlatformCapabilities(capabilities, 'capabilities');
+  const unreportedCapabilities = PLATFORM_CAPABILITY_NAMES.filter(
+    (name) => capabilities[name] === undefined,
+  );
   const providers = document.authenticationProviders;
   if (
     !Array.isArray(providers) ||
@@ -214,6 +235,10 @@ export function parsePlatformDiscoveryDocument(value: unknown): PlatformDiscover
   if (workerModuleStore !== undefined && typeof workerModuleStore !== 'boolean') {
     throw new Error('workerModuleStore must be a boolean.');
   }
+  const assetSegments = document.assetSegments;
+  if (assetSegments !== undefined && typeof assetSegments !== 'boolean') {
+    throw new Error('assetSegments must be a boolean.');
+  }
   const parsed = normalizeDiscoveryDocument({
     apiUrl,
     applicationDomain: string('applicationDomain'),
@@ -235,8 +260,10 @@ export function parsePlatformDiscoveryDocument(value: unknown): PlatformDiscover
   // Report only what the platform said: an older platform omits the fields.
   return {
     ...parsed,
+    ...(unreportedCapabilities.length > 0 && { unreportedCapabilities }),
     ...(directWorkerUpload !== undefined && { directWorkerUpload }),
     ...(workerModuleStore !== undefined && { workerModuleStore }),
+    ...(assetSegments !== undefined && { assetSegments }),
   };
 }
 

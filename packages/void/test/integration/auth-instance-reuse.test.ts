@@ -57,11 +57,7 @@ function countBuilds(config: BetterAuthOptions = {}) {
       builds.count++;
     },
   };
-  const userConfig: VoidAuthConfig = ({ defaults }) => ({
-    ...defaults,
-    ...config,
-    plugins: [...(config.plugins ?? []), plugin],
-  });
+  const userConfig: VoidAuthConfig = { ...config, plugins: [...(config.plugins ?? []), plugin] };
   return { builds, userConfig };
 }
 

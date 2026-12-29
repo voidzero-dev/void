@@ -1,4 +1,7 @@
 import type { Files } from '@cloudflare/sandbox';
+import { DEFAULT_SANDBOX_IMAGE_NAME } from '@void/deploy-core';
+import type { SandboxImageName } from '../../app-names.ts';
+import { withoutUnsetOptions } from '../../shared/unset-options.ts';
 import { getRawRuntimeEnv } from '../env/raw.ts';
 import { requireRuntimeBinding } from '../env/runtime.ts';
 import { UsageLimit } from '../limits/index.ts';
@@ -14,6 +17,7 @@ import {
 } from './container.ts';
 import type {
   SandboxCapability,
+  SandboxInstanceType,
   SandboxOptions,
   SandboxExecOptions,
   SandboxProcessWire,
@@ -24,7 +28,14 @@ import { SANDBOX_DEV_UNAVAILABLE_BINDING } from './dev.ts';
 
 // oxlint-disable-next-line import/export -- The resolver misses the sandbox package's conditional exports.
 export * from '@cloudflare/sandbox';
-export type { SandboxOptions, SandboxExecOptions, SandboxSnapshot, SandboxSnapshotOptions };
+export type {
+  SandboxImageName,
+  SandboxInstanceType,
+  SandboxOptions,
+  SandboxExecOptions,
+  SandboxSnapshot,
+  SandboxSnapshotOptions,
+};
 export const DEFAULT_SANDBOX_ID = 'default';
 export const DEFAULT_SANDBOX_BINDING = 'SANDBOX';
 export const SANDBOX_SERVICE_BINDING = '__VOID_SANDBOX';
@@ -58,7 +69,7 @@ export type SandboxClient = {
   /** Snapshots the container's filesystem. Starts the container if it isn't running. */
   snapshot(options?: SandboxSnapshotOptions): Promise<SandboxSnapshot>;
 };
-type SandboxLimitReason = 'concurrency' | 'runtime_budget' | 'snapshots';
+type SandboxLimitReason = 'concurrency' | 'runtime_budget' | 'snapshots' | 'instance_type';
 
 export class SandboxLimitError extends UsageLimit {
   override readonly name = 'SandboxLimitError';
@@ -82,27 +93,54 @@ const SNAPSHOTS_UNSUPPORTED =
   "This Void platform doesn't support Sandbox snapshots. Upgrade it and redeploy.";
 
 function rethrowSandboxError(error: unknown): never {
-  const message = error instanceof Error ? error.message : String(error);
+  // Codes count only at the start. The rest can be text from the app, such as an image name that
+  // came with a request.
+  const message = (error instanceof Error ? error.message : String(error)).replace(
+    /^\w*Error: /,
+    '',
+  );
   // An older controller rejects the operation or the options.
-  if (/Unsupported Sandbox (operation|option): snapshot/.test(message)) {
+  if (/^Unsupported Sandbox (operation|option): snapshot/.test(message)) {
     throw new SandboxUnavailableError(SNAPSHOTS_UNSUPPORTED);
   }
-  for (const reason of ['concurrency', 'runtime_budget', 'snapshots'] as const) {
-    if (message.includes(`VOID_SANDBOX_${reason}`)) {
+  if (/^Unsupported Sandbox option: image\b/.test(message)) {
+    throw new SandboxUnavailableError(
+      'This Void platform runs one Sandbox image per app. Upgrade it and redeploy.',
+    );
+  }
+  if (/^Unsupported Sandbox option: instanceType/.test(message)) {
+    throw new SandboxUnavailableError(
+      "This Void platform doesn't support a size for each Sandbox. Upgrade it and redeploy.",
+    );
+  }
+  const sizeLimit = /^VOID_SANDBOX_unavailable: instance_type: (.+)/.exec(message);
+  if (sizeLimit) {
+    throw new SandboxLimitError('instance_type', sizeLimit[1]);
+  }
+  const refusal = /^VOID_SANDBOX_unavailable: refused: (.+)/.exec(message);
+  if (refusal) {
+    throw new SandboxUnavailableError(refusal[1]);
+  }
+  const snapshotLimit = /^VOID_SANDBOX_snapshots(?:: (.+))?/.exec(message);
+  if (snapshotLimit) {
+    throw new SandboxLimitError('snapshots', snapshotLimit[1]);
+  }
+  for (const reason of ['concurrency', 'runtime_budget'] as const) {
+    if (message.startsWith(`VOID_SANDBOX_${reason}`)) {
       throw new SandboxLimitError(reason);
     }
   }
-  if (message.includes('VOID_SANDBOX_snapshot_unavailable')) {
+  if (message.startsWith('VOID_SANDBOX_snapshot_unavailable')) {
     throw new SandboxUnavailableError(
-      "This Sandbox snapshot can't be restored here. It may have been deleted or expired, belong to another project, or come from a different image.",
+      "This Sandbox snapshot can't be restored here. It may have been deleted or expired, or belong to another project.",
     );
   }
-  if (message.includes('VOID_SANDBOX_unavailable: internet_disabled')) {
+  if (message.startsWith('VOID_SANDBOX_unavailable: internet_disabled')) {
     throw new SandboxUnavailableError(
       'Sandbox internet access is off on this Void platform. Start the Sandbox without enableInternet.',
     );
   }
-  if (message.includes('VOID_SANDBOX_unavailable')) {
+  if (message.startsWith('VOID_SANDBOX_unavailable')) {
     throw new SandboxUnavailableError();
   }
   throw error;
@@ -271,11 +309,17 @@ export async function getSandbox(
   id: string = DEFAULT_SANDBOX_ID,
   options: VoidSandboxOptions = {},
 ): Promise<SandboxClient> {
-  const { binding = sandboxBindingName, normalizeId = true, ...sandboxOptions } = options;
+  const { binding = sandboxBindingName, normalizeId = true, ...rest } = options;
   if (typeof normalizeId !== 'boolean') {
     throw new TypeError('Sandbox normalizeId must be a boolean.');
   }
-  validateSandboxOptions(sandboxOptions);
+  validateSandboxOptions(rest);
+  // Older controllers reject options they don't support, also with the value `undefined`. They run
+  // the default image, so `image: 'default'` is omitted.
+  const sandboxOptions = withoutUnsetOptions({
+    ...rest,
+    image: rest.image === DEFAULT_SANDBOX_IMAGE_NAME ? undefined : rest.image,
+  });
   if (!isSandboxId(id)) {
     throw new TypeError(INVALID_SANDBOX_ID_MESSAGE);
   }

@@ -400,7 +400,7 @@ export async function runCloudflareStaticDeploy(
     rootConfig: parseRootWranglerConfig(configPath),
     deps,
     persistAccount: !(options.reuseExistingWorker || initialCloudflareLink),
-    readinessAccessOrigin: options.readinessAccessOrigin,
+    readinessEnv: options.readinessEnv,
     reporter,
   });
   if (
@@ -420,7 +420,7 @@ export async function runCloudflareStaticDeploy(
     cfUploaderIsPinned,
     assertUploaderStillPinned,
     accountId,
-    workersDevSubdomain,
+    operatorWorkersDevSubdomain,
     readinessAccessOrigin,
     runWrangler,
   } = connection;
@@ -648,7 +648,7 @@ export async function runCloudflareStaticDeploy(
         apiBaseUrl,
         complianceRegion,
         workerName,
-        workersDevSubdomain,
+        operatorWorkersDevSubdomain,
         readinessAccessOrigin,
         runWrangler,
         existingWorker,

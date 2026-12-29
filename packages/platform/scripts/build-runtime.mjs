@@ -96,6 +96,7 @@ try {
           ...sourceAliases,
           ...(name === 'api'
             ? {
+                '#styles/style': join(apiRoot, 'src/admin/react/worker-styles.ts'),
                 'void:sandbox-controller-source': controller.modulePath,
                 'void:security-scanner-controller-source': scannerController.modulePath,
               }

@@ -155,6 +155,36 @@ describe('runPlatformLogin', () => {
     await expect(loginPromise).resolves.toBe('real-token');
   });
 
+  it('stops with the reason when the platform refuses the login', async () => {
+    let resolveLoginUrl!: (url: string) => void;
+    const loginUrlPromise = new Promise<string>((resolve) => {
+      resolveLoginUrl = resolve;
+    });
+    const loginPromise = runPlatformLogin('https://api.test', 'github', resolveLoginUrl);
+    const loginUrl = new URL(await loginUrlPromise);
+    const reason = [
+      'GitHub rejected this platform’s client ID or client secret.',
+      'Error code: github_incorrect_client_credentials',
+      'Callback URL: https://api.test/auth/callback?a=1&b=2',
+    ];
+    const refused = new URL(loginUrl.searchParams.get('redirect')!);
+    refused.searchParams.set('error', 'github_incorrect_client_credentials');
+    refused.searchParams.set('error_description', reason.join('\n'));
+    const rejection = expect(loginPromise).rejects.toThrow(reason.join('\n'));
+
+    const response = await fetch(refused);
+    expect(response.status).toBe(403);
+    const html = await response.text();
+    expect(html).toContain('Login failed');
+    expect(html).toContain(`<p>${reason[0]}</p>`);
+    expect(html).toContain(`<p class="void-auth-note">${reason[1]}</p>`);
+    expect(html).toContain('/auth/callback?a=1&amp;b=2</p>');
+    await rejection;
+    expect(exchangeRequests).toEqual([]);
+    // Without this the platform keeps the failure on its own page, as older CLIs need.
+    expect(loginUrl.searchParams.get('return_errors')).toBe('1');
+  });
+
   it('shows the failure page and throws when the code exchange fails', async () => {
     // Override fetch so the localhost callback still hits the real server, but
     // the API token exchange returns a non-ok response (expired code, etc.).

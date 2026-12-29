@@ -33,7 +33,7 @@ export const DEPLOYMENT_EXECUTION_LEASE_MS = 18 * 60 * 1000;
 // invocation does: the run's `deadline`. The other 10 minutes cover the
 // 8-minute application upload budget and the steps before it.
 export const DEPLOYMENT_COMPENSATION_RESERVE_MS = 5 * 60 * 1000;
-// Custom Durable Object host moves may run this long past the run's
+// Durable Object host moves may run this long past the run's
 // `deadline`, out of the reserve above, so the application upload can never
 // spend their time. Hosts move four at a time, each replaying the release from
 // its pack (design doc 0098), so a batch takes about as long as one move. Each
@@ -198,6 +198,31 @@ async function writeDeploymentInputReceipt(
   await r2.put(`${prefix}receipt-void-platform-${kind}`, JSON.stringify({ createdAt: Date.now() }));
 }
 
+export async function inlineDeploymentInput(
+  projectId: string,
+  body: Record<string, unknown>,
+  files: Array<{ name: string; content: Blob }>,
+  options: DeploymentInputOptions,
+) {
+  const prefix = deploymentInputPrefix(projectId, crypto.randomUUID());
+  // Hash one module at a time so at most one extra copy of module bytes is
+  // alive beside the decoded Blobs; a near-cap request already sits close
+  // to the isolate memory limit.
+  const modules: DeploymentInput['modules'] = [];
+  for (let index = 0; index < files.length; index++) {
+    const { name, content } = files[index];
+    const digest = await sha256Hex(await content.arrayBuffer());
+    modules.push({
+      name,
+      key: `${prefix}${index}`,
+      digest,
+      type: content.type,
+      size: content.size,
+    });
+  }
+  return uploadedDeploymentInput(prefix, body, modules, options);
+}
+
 export async function prepareDeploymentInput(
   r2: R2Bucket,
   projectId: string,
@@ -205,37 +230,20 @@ export async function prepareDeploymentInput(
   files: Array<{ name: string; content: Blob }>,
   options: DeploymentInputOptions,
 ) {
-  const prefix = deploymentInputPrefix(projectId, crypto.randomUUID());
-  const input = deploymentInputRecord(body, options);
+  const prepared = await inlineDeploymentInput(projectId, body, files, options);
+  const { prefix, input } = prepared;
   try {
-    // Hash one module at a time so at most one extra copy of module bytes is
-    // alive beside the decoded Blobs; a near-cap request already sits close
-    // to the isolate memory limit.
-    const modules: DeploymentInput['modules'] = [];
-    for (let index = 0; index < files.length; index++) {
-      const { name, content } = files[index];
-      const digest = await sha256Hex(await content.arrayBuffer());
-      modules.push({
-        name,
-        key: `${prefix}${index}`,
-        digest,
-        type: content.type,
-        size: content.size,
-      });
-    }
     // The request has not answered yet, so upload the Blobs themselves in
     // parallel. Workers let at most six R2 calls wait for a response at once
     // (R2_CALLS_AWAITING_HEADERS); a larger pool would only queue inside the runtime.
     // After the first failure no new put starts, and every started put
     // settles before cleanup so none lands under the prefix after it was
     // deleted.
-    await mapPool(files, (file, index) => r2.put(modules[index].key, file.content), {
+    await mapPool(files, (file, index) => r2.put(input.modules[index].key, file.content), {
       concurrency: R2_CALLS_AWAITING_HEADERS,
     });
-    input.modules = modules;
-    const digest = await deploymentInputDigest(input);
     await writeDeploymentInputReceipt(r2, prefix, options.appType, files.length);
-    return { input, prefix, digest };
+    return prepared;
   } catch (error) {
     await paginatedR2Delete(r2, prefix).catch(() => {});
     throw error;
@@ -651,7 +659,11 @@ export async function processDeploymentBatch(
           id,
           ownerId,
           result.event.event === 'done'
-            ? { ...result.event, workers: operation.payload.modules.length }
+            ? {
+                ...result.event,
+                workers: operation.payload.modules.length,
+                certificateWarning: operation.payload.certificateWarning,
+              }
             : result.event,
         );
       } else {

@@ -42,9 +42,8 @@ export default {
     if (path === '/approved-assets') {
       return Response.json(await settled((body) => verifyApprovedAssets({
         bucket: { get: async () => ({ size: 2, body }) },
-        projectId: 'project',
+        locations: new Map([['hash', { key: 'assets/project/hash', offset: 0, size: 2 }]]),
         manifest: { '/a.txt': { hash: 'hash', size: 2 } },
-        declaredSizeByHash: new Map([['hash', 2]]),
         budget: new InvocationBudget(30),
       })));
     }

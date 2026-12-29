@@ -1,14 +1,22 @@
 import { CLOUDFLARE_API_BASE_URL } from '@void/deploy-cloudflare/api';
+import {
+  DEFAULT_SANDBOX_INSTANCE_TYPE,
+  SANDBOX_NODE_IMAGE,
+  sandboxInstanceTypeText,
+  sortedSandboxImageNames,
+} from '@void/deploy-core';
+import { within } from '@void/deploy-core/async';
 import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { deleteDispatchScript } from '../cf-api.ts';
 import { platformCloudflareApi } from '../cloudflare-client.ts';
 import { DEFAULT_DISPATCH_NAMESPACE, SANDBOX_CONTROLLER_COMPATIBILITY_DATE } from '../constants.ts';
 import type { Db } from '../db.ts';
+import { projectTailConsumers } from '../deploy/shared.ts';
 import type { ApiEnv } from '../env.ts';
 import { getProjectDeploymentWorkerName } from '../naming.ts';
 import type { SandboxConcurrencyCounter } from '../sandbox-concurrency-counter.ts';
 import { getSandboxControllerSource } from '../sandbox-controller-source.ts';
-import { deployments, projects } from '../schema.ts';
+import { deployments, projectCleanupJobs, projects } from '../schema.ts';
 import type { DeployManifest } from '../types.ts';
 import {
   CF_API_BASE,
@@ -20,7 +28,7 @@ import {
   deleteContainerApplicationIdempotent,
   findContainerApplication,
   perDeployContainerApplicationName,
-  prepareContainerImage,
+  prepareContainerImages,
   tryCreateContainerApplication,
 } from './containers.ts';
 
@@ -28,6 +36,7 @@ const CONTROLLER_CLASS = 'SandboxController';
 const CONTROLLER_BINDING = 'SANDBOX';
 const OWNER_BINDING = '__VOID_SANDBOX_OWNER';
 const SANDBOX_SERVICE_BINDING = '__VOID_SANDBOX';
+const IMAGES_BINDING = '__VOID_SANDBOX_IMAGES';
 
 export type SandboxControllerIdentity = Readonly<{
   projectId: string;
@@ -49,6 +58,7 @@ type WorkerSettings = {
 };
 
 type SandboxCounterNamespace = DurableObjectNamespace<SandboxConcurrencyCounter>;
+type SandboxTailConsumers = ReturnType<typeof projectTailConsumers>;
 
 export function sandboxControllerWorkerName(projectId: string, deploymentId: string): string {
   return `void-sb-${projectId}-${deploymentId}`.toLowerCase().replaceAll('_', '-');
@@ -57,6 +67,17 @@ export function sandboxControllerWorkerName(projectId: string, deploymentId: str
 export function isManagedSandbox(manifest: DeployManifest | null | undefined): boolean {
   return manifest?.sandbox?.runtime?.protocol === 1 || manifest?.sandbox?.runtime?.protocol === 2;
 }
+
+/**
+ * `admission_protocol` of deployments with several Sandbox images. Releases up to 1.21 support only
+ * the default image. They reject values below 3 when they start a Sandbox or roll back.
+ */
+export const SEVERAL_IMAGES_ADMISSION_PROTOCOL = -4;
+/** The admission protocol of a deployment, with or without several images. */
+export function admissionProtocol(deployment: Readonly<{ admission_protocol: number }>): number {
+  return Math.abs(deployment.admission_protocol);
+}
+export const deploymentAdmissionProtocol = sql<number>`abs(${deployments.admission_protocol})`;
 
 /**
  * Project status notice while the outbound network policy refuses the live
@@ -77,7 +98,7 @@ export async function sandboxRedeployWarning(
     .from(deployments)
     .where(eq(deployments.id, activeDeploymentId))
     .limit(1);
-  if (!deployment || deployment.admission_protocol >= 4) {
+  if (!deployment || admissionProtocol(deployment) >= 4) {
     return null;
   }
   return isManagedSandbox(JSON.parse(deployment.manifest ?? 'null') as DeployManifest | null)
@@ -123,7 +144,7 @@ export async function claimProjectSandboxController(
       .select({
         id: deployments.id,
         manifest: deployments.manifest,
-        admissionProtocol: deployments.admission_protocol,
+        admission_protocol: deployments.admission_protocol,
       })
       .from(deployments)
       .where(and(eq(deployments.id, project.activeId), eq(deployments.project_id, projectId)))
@@ -132,7 +153,7 @@ export async function claimProjectSandboxController(
     const runtime = manifest?.sandbox?.runtime as { cleanupComplete?: unknown } | undefined;
     if (
       active &&
-      active.admissionProtocol >= 3 &&
+      admissionProtocol(active) >= 3 &&
       isManagedSandbox(manifest) &&
       runtime?.cleanupComplete !== true
     ) {
@@ -186,6 +207,7 @@ export async function provisionProjectSandboxController(input: {
   apiToken: string;
   apiService: string;
   counters: SandboxCounterNamespace;
+  tailConsumers: SandboxTailConsumers;
   db: Db;
   projectId: string;
   deploymentId: string;
@@ -223,6 +245,7 @@ export async function provisionProjectSandboxController(input: {
     apiToken: input.apiToken,
     apiService: input.apiService,
     counters: input.counters,
+    tailConsumers: input.tailConsumers,
     identity: {
       projectId: input.projectId,
       deploymentId: controller,
@@ -298,6 +321,7 @@ export async function provisionDeploymentSandboxController(
     apiToken: input.apiToken,
     apiService: input.apiService,
     counters: input.counters,
+    tailConsumers: input.tailConsumers,
     identity: {
       projectId: input.projectId,
       deploymentId: input.deploymentId,
@@ -316,6 +340,7 @@ type ProjectSandboxControllerEnv = Pick<
   | 'DISPATCH_NAMESPACE'
   | 'SANDBOX_CONTROL_SERVICE'
   | 'SANDBOX_CONCURRENCY_COUNTER'
+  | 'TAIL_SERVICE_NAME'
 >;
 
 /**
@@ -360,6 +385,7 @@ export async function reconcileProjectSandboxController(
     apiToken: env.CF_API_TOKEN,
     apiService: env.SANDBOX_CONTROL_SERVICE ?? 'void-api',
     counters: env.SANDBOX_CONCURRENCY_COUNTER,
+    tailConsumers: projectTailConsumers(env),
     db,
     projectId,
     deploymentId,
@@ -456,6 +482,7 @@ export async function prepareSandboxControllerRestore(
       apiToken: env.CF_API_TOKEN,
       apiService: env.SANDBOX_CONTROL_SERVICE ?? 'void-api',
       counters: env.SANDBOX_CONCURRENCY_COUNTER,
+      tailConsumers: projectTailConsumers(env),
       identity: {
         projectId,
         deploymentId: controller,
@@ -620,9 +647,11 @@ interface ControllerTextBindings {
 function controllerTextBindings(
   identity: SandboxControllerIdentity,
   digest: string,
-  image: string,
-  instance: string,
+  sandbox: NonNullable<DeployManifest['sandbox']>,
 ): ControllerTextBindings {
+  const { image, images = {}, instanceType = DEFAULT_SANDBOX_INSTANCE_TYPE } = sandbox;
+  // In one order, so a deploy that only reorders the list changes nothing.
+  const [, ...names] = sortedSandboxImageNames(images);
   return {
     __VOID_SANDBOX_SOURCE: digest,
     __VOID_USER_ID: identity.userId,
@@ -630,7 +659,12 @@ function controllerTextBindings(
     __VOID_PROJECT_SLUG: identity.slug,
     __VOID_DEPLOYMENT_ID: identity.deploymentId,
     __VOID_SANDBOX_IMAGE: image,
-    __VOID_SANDBOX_INSTANCE: instance,
+    __VOID_SANDBOX_INSTANCE: sandboxInstanceTypeText(instanceType),
+    ...(names.length > 0 && {
+      [IMAGES_BINDING]: JSON.stringify(
+        Object.fromEntries(names.map((name) => [name, images[name]])),
+      ),
+    }),
   };
 }
 
@@ -645,10 +679,10 @@ async function expectedControllerText(
     ),
     (byte) => byte.toString(16).padStart(2, '0'),
   ).join('');
-  return controllerTextBindings(identity, digest, sandbox.image, sandbox.instanceType ?? 'lite');
+  return controllerTextBindings(identity, digest, sandbox);
 }
 
-/** Whether the controller already runs this source, image, instance type and identity. */
+/** Whether the controller already runs this source, images, instance type and identity. */
 function configurationMatches(
   settings: WorkerSettings,
   apiService: string,
@@ -663,6 +697,8 @@ function configurationMatches(
     Object.entries(expectedText).every(
       ([name, value]) => plainTextBinding(settings, name) === value,
     ) &&
+    // A deploy that lists no images must also replace a controller that does.
+    plainTextBinding(settings, IMAGES_BINDING) === expectedText[IMAGES_BINDING] &&
     control?.service === apiService &&
     control.entrypoint === 'SandboxControl'
   );
@@ -673,6 +709,7 @@ export async function provisionSandboxController(input: {
   apiToken: string;
   apiService: string;
   counters: SandboxCounterNamespace;
+  tailConsumers: SandboxTailConsumers;
   identity: SandboxControllerIdentity;
   sandbox: NonNullable<DeployManifest['sandbox']>;
 }): Promise<void> {
@@ -697,13 +734,19 @@ export async function provisionSandboxController(input: {
     if (settings) {
       await releasePreviousOwnerCapacity(counters, settings, identity);
     }
-    await prepareContainerImage(accountId, apiToken, sandbox.image);
+    const images = { ...sandbox.images, default: sandbox.image };
+    await prepareContainerImages(accountId, apiToken, Object.values(images));
     const create = !settings;
     const form = new FormData();
     const metadata = {
       main_module: 'index.js',
       compatibility_date: SANDBOX_CONTROLLER_COMPATIBILITY_DATE,
       compatibility_flags: ['nodejs_compat'],
+      // Only with an upload: changing either on its own also restarts the
+      // running Durable Objects. No deployment tag, since the controller
+      // outlives the deployment that uploaded it.
+      tags: [`void-project:user-${identity.slug}`],
+      tail_consumers: input.tailConsumers,
       bindings: [
         {
           type: 'durable_object_namespace',
@@ -733,7 +776,9 @@ export async function provisionSandboxController(input: {
         {
           class_name: CONTROLLER_CLASS,
           name: applicationName,
-          images: sandbox.image === 'cloudflare/debian-trixie' ? {} : { default: sandbox.image },
+          images: Object.fromEntries(
+            Object.entries(images).filter(([, image]) => image !== SANDBOX_NODE_IMAGE),
+          ),
         },
       ],
     };
@@ -806,8 +851,27 @@ async function releasePreviousOwnerCapacity(
   if (!previous || previous === identity.userId) {
     return;
   }
-  const counter = counters.get(counters.idFromName(`account:${previous}`));
-  await counter.revokeDeployment(identity.projectId, identity.deploymentId);
+  await revokeAccountCapacity(counters, previous, identity.projectId, identity.deploymentId);
+}
+
+/**
+ * Releases the slots that an account's run counter holds for a controller. The counter can be slow
+ * or not answer, and callers hold a lock or have other work to do. All of them can be tried again.
+ */
+async function revokeAccountCapacity(
+  counters: SandboxCounterNamespace,
+  userId: string,
+  projectId: string,
+  deploymentId: string,
+): Promise<void> {
+  const counter = counters.get(counters.idFromName(`account:${userId}`));
+  await within(
+    {
+      ms: 10_000,
+      reason: () => new Error('The Sandbox run counter did not answer within 10 seconds.'),
+    },
+    async () => counter.revokeDeployment(projectId, deploymentId),
+  );
 }
 
 /**
@@ -819,7 +883,11 @@ async function releasePreviousOwnerCapacity(
 export async function rebindProjectSandboxController(
   env: Pick<
     ApiEnv['Bindings'],
-    'CF_ACCOUNT_ID' | 'CF_API_TOKEN' | 'SANDBOX_CONTROL_SERVICE' | 'SANDBOX_CONCURRENCY_COUNTER'
+    | 'CF_ACCOUNT_ID'
+    | 'CF_API_TOKEN'
+    | 'SANDBOX_CONTROL_SERVICE'
+    | 'SANDBOX_CONCURRENCY_COUNTER'
+    | 'TAIL_SERVICE_NAME'
   >,
   db: Db,
   projectId: string,
@@ -889,6 +957,7 @@ async function rebindLockedProjectSandboxController(
     apiToken: env.CF_API_TOKEN,
     apiService: env.SANDBOX_CONTROL_SERVICE ?? 'void-api',
     counters: env.SANDBOX_CONCURRENCY_COUNTER,
+    tailConsumers: projectTailConsumers(env),
     db,
     projectId,
     deploymentId: source.id,
@@ -1024,8 +1093,7 @@ async function revokeDeploymentCapacity(
     throw new Error('Cannot release Sandbox capacity without the deployment owner identity.');
   }
   for (const userId of userIds) {
-    const counter = counters.get(counters.idFromName(`account:${userId}`));
-    await counter.revokeDeployment(projectId, deploymentId);
+    await revokeAccountCapacity(counters, userId, projectId, deploymentId);
   }
 }
 
@@ -1075,7 +1143,7 @@ export async function retrySandboxControllerCleanup(
     .innerJoin(projects, eq(projects.id, deployments.project_id))
     .where(
       and(
-        sql`${deployments.admission_protocol} >= 3`,
+        sql`${deploymentAdmissionProtocol} >= 3`,
         sql`${deployments.status} IN ('live', 'failed', 'canceled')`,
         // An evicted deployment that isn't live, or one whose cutover moved it
         // off its candidate and left that candidate to delete. A live
@@ -1084,6 +1152,9 @@ export async function retrySandboxControllerCleanup(
           OR (${deployments.manifest}::jsonb #>> '{sandbox,runtime,controller}' <> ${deployments.id}
             AND ${deployments.manifest}::jsonb #>> '{sandbox,runtime,cleanupComplete}' = 'false'))`,
         sql`${projects.sandbox_controller_deployment_id} IS DISTINCT FROM ${deployments.id}`,
+        // A deployment retired between deploys may still be serving. Its own job removes it.
+        sql`NOT EXISTS (SELECT 1 FROM ${projectCleanupJobs}
+          WHERE ${projectCleanupJobs.target} = 'retired-deployment:' || ${deployments.project_id} || ':' || ${deployments.id})`,
         sql`${deployments.manifest}::jsonb #>> '{sandbox,runtime,protocol}' IN ('1', '2')`,
         sql`COALESCE(${deployments.manifest}::jsonb #>> '{sandbox,runtime,cleanupComplete}', 'false') <> 'true'`,
       ),

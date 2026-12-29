@@ -9,6 +9,8 @@ Use your framework’s routes and rendering with Void’s [database](../../guide
 
 Add `voidPlugin()` to the framework’s Vite config. TanStack Start and React Router use the Cloudflare plugin included with Void. SvelteKit, Nuxt, Analog, and Astro use their own Cloudflare integrations.
 
+In an existing Astro, Nuxt or Analog app, [`void init`](../../reference/cli/setup.md#void-init) adds the plugin and the framework’s Cloudflare integration to a config in the standard form. Each guide describes the configs that it edits.
+
 ![void relationships with meta frameworks and deployment targets](./void-relationships.svg)
 
 ## Supported Frameworks
@@ -16,13 +18,14 @@ Add `voidPlugin()` to the framework’s Vite config. TanStack Start and React Ro
 | Framework                             | Package                                            | Integration                                                                  |
 | ------------------------------------- | -------------------------------------------------- | ---------------------------------------------------------------------------- |
 | [TanStack Start](./tanstack-start.md) | `@tanstack/react-start` or `@tanstack/solid-start` | Vite plugin composition. `voidPlugin()` runs alongside the framework plugin. |
+| [Solid start mode](./solid-start.md)  | `@solidjs/vite-plugin` with `inference.framework`  | Vite plugin composition. Setup matches TanStack Start.                       |
 | [React Router v7](./react-router.md)  | `@react-router/dev`                                | Vite plugin composition. Setup matches TanStack Start.                       |
 | [SvelteKit](./sveltekit.md)           | `@sveltejs/kit`                                    | Vite-based, uses its own Cloudflare adapter                                  |
 | [Nuxt](./nuxt.md)                     | `nuxt`                                             | Own CLI and build toolchain                                                  |
-| [Analog](./analog.md)                 | `@analogjs/platform`                               | Vite-based, uses Nitro with Cloudflare preset                                |
+| [Analog **v2**](./analog.md)          | `@analogjs/platform`                               | Vite-based, uses Nitro with Cloudflare preset (v2.4 or a later v2)           |
 | [Astro **v7+**](./astro.md)           | `astro`                                            | Own CLI and Cloudflare adapter (v7 required)                                 |
 
-Detection is automatic. The CLI reads your `package.json` dependencies.
+Detection is automatic. The CLI reads your `package.json` dependencies. Solid start mode is the exception: set `inference.framework` to `"solid-start"` in `void.config.ts`.
 
 In vinext apps, `middleware.ts` and `proxy.ts` also apply to files in `public/`. When either file is present, static requests go through the Worker and count toward its request usage. Apps without middleware keep static asset delivery.
 
@@ -32,7 +35,7 @@ In vinext apps, `middleware.ts` and `proxy.ts` also apply to files in `public/`.
 - **Typed database:** query types come from your Drizzle schema.
 - **Migrations:** local D1 is updated on dev startup, and migrations are validated and deployed with `void deploy`.
 - **Runtime helpers:** [`void/db`](../../guide/database.md), [`void/kv`](../../guide/kv.md), [`void/storage`](../../guide/storage.md), and [`void/ai`](../../guide/ai.md) give you typed access to Cloudflare bindings in dev and production.
-- **Environment variables:** TanStack Start, React Router, and vinext support validated values from [`void/env`](#environment-variables).
+- **Environment variables:** TanStack Start, React Router, vinext, and [Solid start mode](./solid-start.md) support validated values from [`void/env`](#environment-variables).
 - **Auth:** Use Better Auth’s integration for your framework.
 - **[Cron jobs](../../guide/jobs.md):** scheduled handlers via the `crons/` directory.
 - **[Queue consumers](../../guide/queues.md):** define typed consumers in `queues/`. To run one locally, [send a batch to the dev server](../../guide/queues.md#local-development).
@@ -40,13 +43,13 @@ In vinext apps, `middleware.ts` and `proxy.ts` also apply to files in `public/`.
 
 For framework apps, Void revalidation caches public HTML document responses with both `void deploy` and `void deploy --platform cloudflare`. Client data requests continue to use the framework's own behavior. A response with `Set-Cookie` or `Cache-Control: private`, `no-store`, or `no-cache` is never shared.
 
-Frameworks can also access bindings directly via the framework's own mechanisms (e.g. `env` from `cloudflare:workers` in SvelteKit 3, Analog, and Astro, `platform.env` in SvelteKit 2, `event.context.cloudflare.env` in Nuxt).
+Frameworks can also access bindings directly via the framework's own mechanisms (e.g. `env` from `cloudflare:workers` in SvelteKit 3 and Astro, `platform.env` in SvelteKit 2, `event.context.cloudflare.env` in Nuxt and Analog).
 
 ## Configuration
 
 ### Environment variables
 
-In TanStack Start, React Router, and vinext, import `env` from `void/env` to read values validated by your [`env.ts`](../../guide/env-vars.md) schema. Defaults, type conversions, and async validators work in both development and production.
+In TanStack Start, React Router, vinext, and Solid start mode, import `env` from `void/env` to read values validated by your [`env.ts`](../../guide/env-vars.md) schema. Defaults, type conversions, and async validators work in both development and production.
 
 Reading a missing or invalid value throws an error. Requests that do not read that value can still run. For other frameworks, use the framework's environment API.
 

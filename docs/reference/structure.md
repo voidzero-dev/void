@@ -94,11 +94,11 @@ See [Pages Routing](/guide/pages-routing/overview) for the full guide.
 
 ## `middleware/`
 
-Global middleware that runs on every request. Numeric prefixes control execution order.
+Global middleware applies to every path by default. Export [`paths`](./api/types.md#middlewarepaths) to limit a file to specific paths. Numeric prefixes control execution order.
 
 <FileTree :items="middlewareItems" default-expanded />
 
-Each file default-exports a `defineMiddleware()` handler. Use middleware to set shared context (auth, logging, rate limiting) available to all routes.
+Each file default-exports a `defineMiddleware()` handler. Use middleware to set shared context (auth, logging, rate limiting) available to the routes it runs on.
 
 ## `db/`
 

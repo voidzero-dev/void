@@ -339,6 +339,33 @@ export function scanMisplacedPageMiddleware(pagesDir: string): Array<string> {
   );
 }
 
+/** The route a page file answers. `file` is relative to pages/. */
+function parsePageFile(file: string, ext: string, hasIslandSuffix: boolean) {
+  // Convert component extensions to .ts so the route parser handles them uniformly.
+  // Strip .island suffix before parsing so route patterns are clean.
+  return parseRouteFilename(
+    hasIslandSuffix ? file.replace(`.island${ext}`, '.ts') : file.replace(ext, '.ts'),
+  );
+}
+
+/**
+ * The URL patterns of the page files in `pagesDir`, from their names alone. Unlike `scanPages`,
+ * it reads no file and keeps the layouts and boundaries the scan sets aside, so it can list more
+ * patterns than the app has pages, never fewer.
+ */
+export function listPagePatternsSync(pagesDir: string): Array<string> {
+  if (!isSourceDirectory(pagesDir)) {
+    return [];
+  }
+  return listSourceFiles(pagesDir).flatMap((file) => {
+    const ext = extname(file);
+    if (hasDotSegment(file) || !COMPONENT_EXTENSIONS.includes(ext.slice(1))) {
+      return [];
+    }
+    return [parsePageFile(file, ext, basename(file, ext).endsWith('.island')).pattern];
+  });
+}
+
 export async function scanPages(root: string, options?: PageScanOptions): Promise<PageScanResult> {
   const trailingSlash = options?.trailingSlash ?? readConfig(root).routing?.trailingSlash;
   const pagesDir = options?.pagesDir ?? options?.paths?.pagesDir ?? readProjectPaths(root).pagesDir;
@@ -466,12 +493,7 @@ export async function scanPages(root: string, options?: PageScanOptions): Promis
     }
 
     // Page files — parse as route
-    // Convert component extensions to .ts so the route parser handles them uniformly.
-    // Strip .island suffix before parsing so route patterns are clean.
-    const parseName = hasIslandSuffix
-      ? file.replace(`.island${ext}`, '.ts')
-      : file.replace(ext, '.ts');
-    const route = parseRouteFilename(parseName);
+    const route = parsePageFile(file, ext, hasIslandSuffix);
     // Skip pages for the other environment before reading their companion.
     if (!isRouteEnabledForEnvironment(route, options?.environment)) {
       continue;

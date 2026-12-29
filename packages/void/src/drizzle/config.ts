@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'pathslash';
 import { getPackageDir } from '../cli/agents.ts';
@@ -23,6 +23,7 @@ export const PLACEHOLDER_DB_URL: Record<DrizzleDialect, string> = {
  * anywhere (see `outDir`). It carries `database.casing` from the project's
  * config, which `void/db` also passes to drizzle.
  *
+ * @param options.migrationsDir Folder drizzle-kit writes migrations to, instead of the project's.
  * @param options.outDir Directory for the config file. When set, the file is
  *   written readable by the owner only.
  * @returns Absolute path to the written config file.
@@ -31,7 +32,12 @@ export function writeDrizzleConfig(
   root: string,
   dbPath: string,
   dialect: DrizzleDialect = 'sqlite',
-  options?: { additionalSchemas?: Array<string>; outDir?: string; tablesFilter?: Array<string> },
+  options?: {
+    additionalSchemas?: Array<string>;
+    migrationsDir?: string;
+    outDir?: string;
+    tablesFilter?: Array<string>;
+  },
 ): string {
   const projectConfig = readConfig(root);
   const paths = resolveProjectPaths(root, projectConfig);
@@ -42,8 +48,11 @@ export function writeDrizzleConfig(
     ...(options?.additionalSchemas ?? []).map((path) => `./${relative(root, path)}`),
   ];
   if (schemaPaths.length === 0) {
+    const file = paths.sourceRelative('db/schema.ts');
     throw new Error(
-      `db: No Drizzle schema found. Create ${paths.sourceRelative('db/schema.ts')} or run \`void gen model <name>\`.`,
+      existsSync(join(paths.migrationsDir, 'meta', '_journal.json'))
+        ? `db: No Drizzle schema found. Restore ${file}. If you intend to drop all remaining tables, create ${file} with \`export {};\` and review the generated migration before applying it.`
+        : `db: No Drizzle schema found. Create ${file} or run \`void gen model <name>\`.`,
     );
   }
 
@@ -54,7 +63,7 @@ export function writeDrizzleConfig(
     dialect,
     ...(casing ? { casing } : {}),
     schema: schemaPaths.length === 1 ? schemaPaths[0] : schemaPaths,
-    out: `./${relative(root, paths.migrationsDir)}`,
+    out: `./${relative(root, options?.migrationsDir ?? paths.migrationsDir)}`,
     migrations: { prefix: 'timestamp' },
     ...(options?.tablesFilter ? { tablesFilter: options.tablesFilter } : {}),
     dbCredentials: { url: dbPath },

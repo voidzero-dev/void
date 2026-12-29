@@ -16,6 +16,12 @@ import { currentRequestResources } from '../request-local.ts';
 
 const ORIGINAL_URL = VoidHeader.OriginalUrl.name.toLowerCase();
 
+/** Only read this on requests from a platform dispatch that sets the header itself. */
+export function readDispatchOriginalUrl(request: Request): URL | null {
+  const original = request.headers.get(ORIGINAL_URL);
+  return original ? URL.parse(original) : null;
+}
+
 /** A credential the runtime reads: the project token, the cron secret or the dev trigger token. */
 export type RuntimeCredential = 'project' | 'cron' | 'dev';
 

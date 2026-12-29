@@ -18,6 +18,7 @@ import {
   mergePlatformAccessCredentials,
   isPlatformAuthenticationPreparationKey,
 } from './platform-access-setup.ts';
+import type { InstallationAccessCredentials } from './platform-access-setup.ts';
 import { PlatformAppAccessCredentialError } from './platform-app-access.ts';
 import { PlatformCloudflareApiError } from './platform-cloudflare.ts';
 import { verifyPlatformDeploymentExecutionDrain } from './platform-installer-health.ts';
@@ -132,7 +133,12 @@ async function verifyInstallationAccessSetup(
   });
 }
 
-function installationAccessCredentials(state: PlatformInstallRunState): string | undefined {
+/** `plan.deployment` must have the authentication settings of the platform database. */
+type InstallationAccessState = Pick<PlatformInstallRunState, 'plan' | 'secrets'>;
+
+function installationAccessCredentials(
+  state: InstallationAccessState,
+): InstallationAccessCredentials | undefined {
   if (!state.secrets.accessCredentialsJson) {
     return undefined;
   }
@@ -150,7 +156,22 @@ function installationAccessCredentials(state: PlatformInstallRunState): string |
       ),
     ),
     origins,
+    state.plan.deployment.authentication.accessProtection === true,
   );
+}
+
+/**
+ * Uses the saved Access credentials of the API and the proxy in the requests of this process.
+ * Keep a saved service token available if Access rejects the user's sign-in during preflight.
+ */
+export function activateInstallationAccessCredentials(
+  state: InstallationAccessState,
+): InstallationAccessCredentials | undefined {
+  const merged = installationAccessCredentials(state);
+  if (merged) {
+    process.env.VOID_ACCESS_CREDENTIALS = merged.credentials;
+  }
+  return merged;
 }
 
 export async function preflightInstallationAuthentication(
@@ -207,13 +228,7 @@ export async function prepareInstallationAuthentication(
       ? await releaseDatabaseLock.readAuthenticationState?.()
       : checkedAuthentication;
   applyInstallationAuthentication(input, liveAuthentication);
-  const activateAccessCredentials = () => {
-    const credentials = installationAccessCredentials(state);
-    if (credentials !== undefined) {
-      process.env.VOID_ACCESS_CREDENTIALS = credentials;
-    }
-  };
-  activateAccessCredentials();
+  activateInstallationAccessCredentials(state);
   state.manifest = checkpointAuthenticationResources(state.manifest, state.secrets, now());
   writeInstallationManifest(state.manifest);
   await releaseDatabaseLock.checkpoint?.(state.manifest);
@@ -293,7 +308,7 @@ export async function prepareInstallationAuthentication(
     state.manifest = checkpointAuthenticationResources(state.manifest, state.secrets, now());
     writeInstallationManifest(state.manifest);
     await releaseDatabaseLock.checkpoint?.(state.manifest);
-    activateAccessCredentials();
+    activateInstallationAccessCredentials(state);
     assertRequiredPlatformSecrets(state.plan, state.manifest, state.secrets);
     if (
       state.secrets.authenticationSetupJson &&

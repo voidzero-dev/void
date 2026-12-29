@@ -1,8 +1,6 @@
 /** @jsxImportSource react */
 
-import { Button } from '@astryxdesign/core/Button';
-import { RadioList, RadioListItem } from '@astryxdesign/core/RadioList';
-import { Heading } from '@astryxdesign/core/Text';
+import { Button, RadioGroup } from '@nkzw/design';
 import { useState } from 'react';
 import { useRequest, useView } from 'react-fate';
 import type { EmailDomainManagement, EmailRecipientPolicy } from '../../../email/settings.ts';
@@ -19,7 +17,7 @@ const EMAIL_SETUP_GUIDE = 'https://void.cloud/guide/platform/installation/creden
 function EmailSettingsHeader() {
   return (
     <SectionStack as="header" className="void-admin-email-intro">
-      <Heading level={1}>Email</Heading>
+      <h1>Email</h1>
       <p>
         Manage email settings for the platform. Each project’s email page contains its usage,
         limits, and domains.
@@ -42,12 +40,9 @@ export function EmailSettingsPage({
           <AdminCard title="Enable email">
             <p>Email is not enabled on this platform.</p>
             <p>Set up a shared sender domain and Cloudflare zone, then upgrade the platform.</p>
-            <Button
-              as="a"
-              href={EMAIL_SETUP_GUIDE}
-              label="How to enable email"
-              variant="secondary"
-            />
+            <a href={EMAIL_SETUP_GUIDE} className="nkzw-button" data-variant="quiet">
+              How to enable email
+            </a>
           </AdminCard>
         </PageStack>
       </Layout>
@@ -86,30 +81,31 @@ function EnabledEmailSettingsPage({ path, platformName, username }: AdminPagePro
             action="/admin/email/policy"
             className="void-admin-email-choice-form"
           >
-            <RadioList
+            <RadioGroup
               label="Recipient policy"
-              isLabelHidden
-              size="sm"
-              htmlName="mode"
+              name="mode"
               value={mode}
               onChange={(value: string) => setMode(value as EmailRecipientPolicy['mode'])}
-            >
-              <RadioListItem
-                value="verified"
-                label="verified"
-                description="Only each project's verified destinations (default)"
-              />
-              <RadioListItem
-                value="domains"
-                label="domains"
-                description="Verified destinations, plus any address on these domains. Addresses on the platform's own mail domain stay verified-destination-only."
-              />
-              <RadioListItem
-                value="any"
-                label="any"
-                description="Every recipient; addresses on the platform's own mail domain stay verified-destination-only, so no project reaches another project's inbox without its consent."
-              />
-            </RadioList>
+              options={[
+                {
+                  value: 'verified',
+                  label: 'Verified recipients only',
+                  description: "Only each project's verified destinations (default)",
+                },
+                {
+                  value: 'domains',
+                  label: 'Verified recipients and allowed domains',
+                  description:
+                    "Verified destinations, plus any address on these domains. Addresses on the platform's own mail domain stay verified-destination-only.",
+                },
+                {
+                  value: 'any',
+                  label: 'Anyone',
+                  description:
+                    "Addresses on the platform's own mail domain stay verified-destination-only, so no project reaches another project's inbox without its consent.",
+                },
+              ]}
+            />
             <FormTextArea
               label="Allowed domains"
               name="domains"
@@ -117,13 +113,14 @@ function EnabledEmailSettingsPage({ path, platformName, username }: AdminPagePro
               width={360}
               placeholder="example.com, corp.example.net"
             />
-            <Button type="submit" label="Save policy" />
+            <Button type="submit" variant="primary">
+              Save policy
+            </Button>
           </SectionStack>
           <p>
-            With <code>domains</code> or <code>any</code>, Cloudflare still refuses a destination it
-            has not verified unless the platform mail domain is onboarded for Email Sending (Workers
-            Paid). Those refusals arrive as per-recipient <code>UNVERIFIED_DESTINATION</code>{' '}
-            results.
+            Even if you allow more recipients, Cloudflare refuses a destination it has not verified
+            unless the platform mail domain is onboarded for Email Sending (Workers Paid). Those
+            refusals arrive as per-recipient <code>UNVERIFIED_DESTINATION</code> results.
           </p>
         </AdminCard>
         <AdminCard title="Domain management">
@@ -134,26 +131,29 @@ function EnabledEmailSettingsPage({ path, platformName, username }: AdminPagePro
             action="/admin/email/settings"
             className="void-admin-email-choice-form"
           >
-            <RadioList
+            <RadioGroup
               label="Domain management"
-              isLabelHidden
-              size="sm"
-              htmlName="domains"
+              name="domains"
               value={domainManagement}
               onChange={(value: string) => setDomainManagement(value as EmailDomainManagement)}
-            >
-              <RadioListItem
-                value="self-serve"
-                label="self-serve"
-                description="Project owners grant a Cloudflare credential from void email domain add."
-              />
-              <RadioListItem
-                value="admin"
-                label="admin"
-                description="Administrators add domains; void email domain add prints the administrator's command instead."
-              />
-            </RadioList>
-            <Button type="submit" label="Save" />
+              options={[
+                {
+                  value: 'self-serve',
+                  label: 'Project owners',
+                  description:
+                    'Project owners grant a Cloudflare credential from void email domain add.',
+                },
+                {
+                  value: 'admin',
+                  label: 'Administrators only',
+                  description:
+                    "The void email domain add command prints the administrator's command instead.",
+                },
+              ]}
+            />
+            <Button type="submit" variant="primary">
+              Save
+            </Button>
           </SectionStack>
         </AdminCard>
       </PageStack>

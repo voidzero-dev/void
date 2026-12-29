@@ -8,10 +8,19 @@ import type {
   CloudflareWorkerBinding,
   CloudflareWorkerScript,
 } from '@void/deploy-cloudflare/api';
+import { manifestBindingNames } from '@void/deploy-core';
 import { deadline } from '@void/deploy-core/async';
 import { eq } from 'drizzle-orm';
 import type { Context } from 'hono';
-import { revokedAssetsPrefix } from '../asset-inventory.ts';
+import { appCallBindings } from '../app-calls.ts';
+import {
+  buildDeploymentAssetIndex,
+  isDeployLocalAsset,
+  publishDeploymentAssetIndex,
+} from '../asset-segments/deployment-index.ts';
+import { discardSegments } from '../asset-segments/lifecycle.ts';
+import { bucketAssetLoader, readAssetBytes } from '../asset-segments/reader.ts';
+import type { AssetLocation } from '../asset-segments/reader.ts';
 import {
   AssetDigestError,
   assetReadTimer,
@@ -28,6 +37,7 @@ import type { ApiEnv } from '../env.ts';
 import type { InvocationBudget } from '../invocation-budget.ts';
 import type { DeployLogger } from '../observability/logger.ts';
 import { SYSTEM_ACTOR } from '../project-audit.ts';
+import { projectWorkerBindings } from '../project-bindings.ts';
 import {
   BETTER_AUTH_SECRET_NAME,
   decryptProjectSecret,
@@ -70,7 +80,6 @@ import {
   WORKER_UPLOAD_MIN_ATTEMPT_MS,
   WORKER_UPLOAD_RESPONSE_MS,
   WorkerModuleIntegrityError,
-  readR2Bytes,
   uploadWatchdog,
   withKnownLength,
   workerUploadBody,
@@ -82,21 +91,15 @@ import type {
   UploadWatchdog,
   WorkerModule,
 } from '../worker-upload.ts';
-import { ASSET_PACK_MAX_BYTES, assetPackKey, readAssetPack, writeAssetPack } from './asset-pack.ts';
-import {
-  buildWebSocketUploadBindings,
-  buildSandboxUploadBindings,
-  buildLiveUploadBindings,
-  buildDurableObjectUploadMigrations,
-} from './durable-bindings.ts';
+import { buildSandboxUploadBindings } from './durable-bindings.ts';
 import { assertDeploymentCanProceed } from './guards.ts';
 import { isCfAssetPlainText } from './migrations.ts';
-import { StaticAssetDisappearedError, attachServingStoreMetadata } from './serving-assets.ts';
+import { rateLimitUploadBindings } from './rate-limits.ts';
 import {
-  DEFAULT_TAIL_SERVICE_NAME,
   CF_RETRY,
   DEFAULT_WORKER_MAIN_MODULE,
   projectObservability,
+  projectTailConsumers,
 } from './shared.ts';
 
 const UNEXPECTED_UPLOAD_RESPONSE = 'worker upload returned an unexpected Cloudflare response';
@@ -225,6 +228,12 @@ function uploadBinding(binding: WorkerBinding): CloudflareWorkerBinding {
       return { type: 'flagship', name, app_id: field(binding.app_id) };
     case 'artifacts':
       return { type: 'artifacts', name, namespace: field(binding.namespace) };
+    case 'ai_search_namespace':
+      return { type: 'ai_search_namespace', name, namespace: field(binding.namespace) };
+    case 'pipelines':
+      return { type: 'pipelines', name, stream: field(binding.stream) };
+    case 'vectorize':
+      return { type: 'vectorize', name, index_name: field(binding.index_name) };
     case 'plain_text':
       return { type: 'plain_text', name, text: field(binding.text) };
     case 'service':
@@ -253,26 +262,21 @@ function savedUploadReplayCode(body: string): number | undefined {
   }
   for (const error of errors) {
     const code = (error as { code?: unknown } | null)?.code;
-    // 100312: the assets completion token was used. 10079: the migration tag moved.
-    if (code === 100_312 || code === 10_079) {
+    // The assets completion token was used.
+    if (code === 100_312) {
       return code;
     }
   }
   return undefined;
 }
 
-/** Whether the dispatch script exists and carries the uploaded migration tag. */
-async function workerScriptSaved(
-  apiToken: string,
-  path: string,
-  migrationTag: string | undefined,
-): Promise<boolean> {
+/** Whether the dispatch script exists. */
+async function workerScriptSaved(apiToken: string, path: string): Promise<boolean> {
   try {
     const saved = await platformCloudflareApi(apiToken, { deadlineMs: 30_000 }).request<{
-      script?: { migration_tag?: unknown } | null;
+      script?: object | null;
     } | null>('GET', path);
-    const script = saved?.script;
-    return !!script && (migrationTag === undefined || script.migration_tag === migrationTag);
+    return !!saved?.script;
   } catch {
     return false;
   }
@@ -294,6 +298,8 @@ export async function uploadDeploymentWorker(input: {
   readonly assetManifest: Record<string, AssetManifestEntry>;
   readonly logger: DeployLogger;
   readonly assetsByHash: Map<string, AssetEntry>;
+  /** Where admission found each declared asset. */
+  readonly assetLocations: ReadonlyMap<string, AssetLocation>;
   readonly incomingAssetManifest: Record<string, AssetManifestEntry>;
   wfpMirroredManifestDeploymentId: string | null;
   readonly workerFiles: ReadonlyArray<WorkerModule>;
@@ -319,6 +325,7 @@ export async function uploadDeploymentWorker(input: {
     assetManifest,
     logger,
     assetsByHash,
+    assetLocations,
     incomingAssetManifest,
     workerFiles,
     owner,
@@ -359,7 +366,9 @@ export async function uploadDeploymentWorker(input: {
   if (manifest.bindings.browser) {
     await ensureProjectUsagePolicy(context.env.USAGE_COUNTER, project, owner);
   }
-  const workerBindings = await provisionBindings(
+  // From the project IDs admission stored in the manifest (record 0105).
+  const appBindings = appCallBindings(project, manifest, context.env.DISPATCH_WORKER_NAME);
+  const provisioned = await provisionBindings(
     context.get('db'),
     context.env.CF_ACCOUNT_ID,
     context.env.CF_API_TOKEN,
@@ -371,9 +380,15 @@ export async function uploadDeploymentWorker(input: {
       proxyToken: proxyToken.token,
       emailSenderDomain: context.env.EMAIL_SENDER_DOMAIN,
       storageLocationHint: context.env.R2_LOCATION_HINT,
+      storageKey: {
+        accessKeyId: context.env.R2_ACCESS_KEY_ID,
+        secretAccessKey: context.env.R2_SECRET_ACCESS_KEY,
+      },
       deploymentId: deployment.id,
     },
   );
+  const grants = await projectWorkerBindings(context.get('db'), context.env, project);
+  const workerBindings = [...provisioned, ...appBindings, ...grants];
   await assertDeploymentCanProceed(context.get('db'), deployment.id, projectId);
 
   if (bindingLabels.length > 0) {
@@ -421,6 +436,7 @@ export async function uploadDeploymentWorker(input: {
   );
 
   let completionJwt: string | undefined;
+  let assetIndexDigest: string | undefined;
   if (assetCount > 0) {
     input.currentStep = 'asset_upload';
     markPhase('asset_upload');
@@ -441,61 +457,26 @@ export async function uploadDeploymentWorker(input: {
       blobsAvailable: assetsByHash.size,
     });
 
-    // Every declared asset was verified in scoped R2 before provisioning.
-    // Read only the bytes Cloudflare actually requests, as the upload reaches
-    // each bucket; the cachebuster already has its deploy-local bytes in
-    // assetsByHash.
+    // Admission found every declared asset in a stored segment. Read only
+    // the bytes Cloudflare asks for, a bucket at a time (design doc 0107); the
+    // cache buster already has its deploy-local bytes in assetsByHash.
     const hashesNeedingBytes = Array.from(new Set(session.buckets.flat())).filter(
       (hash) => !assetsByHash.has(hash),
     );
     const typeOf = resolveAssetTypes(incomingAssetManifest, hashesNeedingBytes);
-    // Keep the requested bytes in one object, and read those the live
-    // release kept from its own (design doc 0099).
-    const sizes = new Map(
-      Object.values(incomingAssetManifest).map((entry) => [entry.hash, entry.size]),
-    );
-    const packKey = assetPackKey(projectId, deployment.id);
-    const pack = writeAssetPack(
-      context.env.STATIC_ASSETS_R2,
-      packKey,
-      hashesNeedingBytes.map((hash) => [hash, sizes.get(hash) ?? 0]),
-    );
-    const baseId = project.active_deployment_id;
-    const baseKey =
-      baseId && baseId !== deployment.id ? assetPackKey(projectId, baseId) : undefined;
-    let base: ReturnType<typeof readAssetPack> | undefined;
-    const fromPack = new Set<string>();
     const readTimer = assetReadTimer();
-    const readStoredAsset = async (hash: string, signal: AbortSignal): Promise<Uint8Array> => {
-      const bytes = await readR2Bytes(
-        context.env.STATIC_ASSETS_R2,
-        `assets/${projectId}/${hash}`,
-        signal,
-      );
-      if (!bytes) {
-        throw new StaticAssetDisappearedError([hash]);
-      }
-      return bytes;
-    };
-    const loadAsset = async (hash: string, signal: AbortSignal) => {
-      const local = assetsByHash.get(hash);
-      if (local) {
-        return local;
-      }
-      base ??= baseKey
-        ? readAssetPack(context.env.STATIC_ASSETS_R2, baseKey)
-        : Promise.resolve({ fallback: 'missing' as const });
-      const read = await base;
-      const basePack = 'slices' in read ? read : undefined;
-      const slice = basePack?.slices.get(hash);
-      if (slice) {
-        fromPack.add(hash);
-      }
-      const bytes = slice ?? (await readTimer.time(readStoredAsset(hash, signal)));
-      // The base pack and the copies the new pack holds share one budget.
-      pack?.add(hash, bytes, !fromPack.has(hash), ASSET_PACK_MAX_BYTES - (basePack?.size ?? 0));
-      return { bytes, ...typeOf(hash) };
-    };
+    const readBucket = bucketAssetLoader(session.buckets, (hashes, signal) =>
+      readTimer.time(
+        readAssetBytes(
+          context.env.STATIC_ASSETS_R2,
+          assetLocations,
+          hashes.filter((hash) => !assetsByHash.has(hash)),
+          signal,
+        ),
+      ),
+    );
+    const loadAsset = async (hash: string, signal: AbortSignal) =>
+      assetsByHash.get(hash) ?? { bytes: await readBucket(hash, signal), ...typeOf(hash) };
     // Every byte was pre-uploaded direct-to-R2 by the CLI, so none are new
     // to this request.
     emit({
@@ -514,19 +495,14 @@ export async function uploadDeploymentWorker(input: {
         { readTimer },
       );
     } catch (error) {
-      if (error instanceof AssetDigestError) {
-        // Remove the bad copy, so the next deploy reads or uploads it again.
-        // A store object is marked first: the live deployment may still list
-        // it, and preflight must ask for it again.
-        const bad = (fromPack.has(error.hash) && baseKey) || `assets/${projectId}/${error.hash}`;
+      // A deploy-local part is built in this request and has no segment.
+      const location =
+        error instanceof AssetDigestError ? assetLocations.get(error.hash) : undefined;
+      if (error instanceof AssetDigestError && location) {
+        // The segment holding the bad part is damaged: take it out of use and
+        // remove its object, so preflight asks for its assets again.
         try {
-          if (bad !== baseKey) {
-            await context.env.STATIC_ASSETS_R2.put(
-              `${revokedAssetsPrefix(projectId)}${error.hash}`,
-              '',
-            );
-          }
-          await context.env.STATIC_ASSETS_R2.delete(bad);
+          await discardSegments(context.env, context.get('db'), projectId, [location.key]);
         } catch (removal) {
           // The next deploy finds the same bytes and removes them again.
           throw new Error(`${error.message} Removing it from storage failed. Deploy again.`, {
@@ -538,29 +514,13 @@ export async function uploadDeploymentWorker(input: {
         });
       }
       throw error;
-    } finally {
-      pack?.end();
-      const read = await base;
-      logger.info('asset_upload', 'asset_pack', {
-        baseDeploymentId: baseKey ? baseId : null,
-        packHits: fromPack.size,
-        packFallback: read && 'fallback' in read ? read.fallback : null,
-        packWritten: pack !== undefined,
-      });
-      // Drop the base pack before the Worker upload.
-      base = undefined;
     }
     // Cloudflare holds the requested asset bytes now. Keep only the
     // deploy-local cache buster, which a Durable Object snapshot stores, so
     // asset bytes are not held through the Worker upload.
-    const deployLocalHashes = new Set(
-      Object.entries(assetManifest)
-        .filter(([path]) => path.startsWith('/.void-deploy/'))
-        .map(([, entry]) => entry.hash),
-    );
-    for (const hash of assetsByHash.keys()) {
-      if (!deployLocalHashes.has(hash)) {
-        assetsByHash.delete(hash);
+    for (const [path, entry] of Object.entries(assetManifest)) {
+      if (!isDeployLocalAsset(path)) {
+        assetsByHash.delete(entry.hash);
       }
     }
     await assertDeploymentCanProceed(context.get('db'), deployment.id, projectId);
@@ -569,26 +529,17 @@ export async function uploadDeploymentWorker(input: {
     });
     emit({ event: 'asset_upload_done' });
 
-    // Mirror serving manifest. Direct-to-R2 already lands assets
-    // in our R2; we just need to write the per-deploy serving
-    // manifest so dispatch's WfP fallback can read them when CF's
-    // asset store returns the dedupe-poisoning stub.
-    const servingManifest = Object.fromEntries(
-      Object.entries(assetManifest)
-        .filter(([path]) => !path.startsWith('/.void-deploy/'))
-        .map(([path, entry]) => [path, `!${entry.hash}`]),
-    );
-    const persistedAssetManifest = attachServingStoreMetadata(assetManifest, servingManifest, true);
-    // Persist exact placement before the serving manifest/ready marker.
-    // GC protects every nonterminal row with asset_hashes, and recovery
-    // can reconstruct a lagging KV manifest without probing 5,000 keys.
-    await context
-      .get('db')
-      .update(deployments)
-      .set({ asset_hashes: JSON.stringify(persistedAssetManifest) })
-      .where(eq(deployments.id, deployment.id));
-    await context.env.ROUTING.put(`manifest:${deployment.id}`, JSON.stringify(servingManifest));
+    // The deployment's index, and the KV shards dispatch's fallback reads
+    // when Cloudflare's asset store answers with its missing-asset stub.
+    // Recorded first, so compensation also cleans up a publish that fails partway.
     input.wfpMirroredManifestDeploymentId = deployment.id;
+    assetIndexDigest = await publishDeploymentAssetIndex(
+      context.env,
+      context.get('db'),
+      projectId,
+      deployment.id,
+      buildDeploymentAssetIndex(assetManifest, assetLocations),
+    );
   }
 
   input.currentStep = 'worker_upload';
@@ -612,12 +563,9 @@ export async function uploadDeploymentWorker(input: {
   const secretNames = new Set(userSecretNames);
   // A secret with a resource binding's name (for example `BROWSER`) would be a
   // duplicate binding that Cloudflare rejects with a less actionable error.
-  const applicationBindings = [
-    ...workerBindings.map((binding) => binding.name),
-    ...(manifest.workflows ?? []).map((binding) => binding.bindingName),
-    ...(manifest.bindings.versionMetadata ? [manifest.bindings.versionMetadata] : []),
-  ];
-  const shadowedBindings = applicationBindings.filter((name) => secretNames.has(name));
+  const shadowedBindings = [...manifestBindingNames(manifest)].filter((name) =>
+    secretNames.has(name),
+  );
   if (shadowedBindings.length > 0) {
     throw new Error(
       `project secrets use binding names: ${shadowedBindings.join(', ')}. Remove or rename these project secrets, then deploy again.`,
@@ -658,7 +606,6 @@ export async function uploadDeploymentWorker(input: {
     input.budget?.endsAt,
   );
   const customDurableBindings = managedDurableObjectBindings(manifest);
-  const websocketBindings = buildWebSocketUploadBindings(manifest.websocket);
   let sandboxControllers: DeploymentSandboxControllers | undefined;
   if (manifest.sandbox) {
     input.currentStep = 'sandbox_container';
@@ -669,6 +616,7 @@ export async function uploadDeploymentWorker(input: {
       apiToken: context.env.CF_API_TOKEN,
       apiService: context.env.SANDBOX_CONTROL_SERVICE ?? 'void-api',
       counters: context.env.SANDBOX_CONCURRENCY_COUNTER,
+      tailConsumers: projectTailConsumers(context.env),
       db: context.get('db'),
       projectId,
       deploymentId: deployment.id,
@@ -695,7 +643,6 @@ export async function uploadDeploymentWorker(input: {
     manifest.sandbox,
     sandboxControllers && sandboxControllerWorkerName(projectId, sandboxControllers.deployment),
   );
-  const liveBindings = buildLiveUploadBindings(manifest.live);
   // No per-project `send_email` binding is uploaded. The framework's
   // `sendEmail()` POSTs MIME + recipients to `__VOID_PROXY/email/send`;
   // the proxy holds the account-level send_email binding and enforces
@@ -706,38 +653,53 @@ export async function uploadDeploymentWorker(input: {
     ...secretBindings,
     ...workerBindings.map(uploadBinding),
     ...workflowBindings,
-    ...websocketBindings,
     ...customDurableBindings.map((binding) => ({
       type: 'durable_object_namespace' as const,
       name: binding.name,
       namespace_id: String(binding.namespace_id),
     })),
     ...sandboxBindings,
-    ...liveBindings,
     ...(completionJwt ? [{ name: 'ASSETS', type: 'assets' as const }] : []),
     ...(manifest.bindings.versionMetadata
       ? [{ name: manifest.bindings.versionMetadata, type: 'version_metadata' as const }]
       : []),
+    ...rateLimitUploadBindings(projectId, manifest.bindings.rateLimits),
+    // Cloudflare creates a dataset on its first write and can't delete one, so nothing is stored
+    // or cleaned up. The project's ID keeps it apart from other projects' and the platform's own.
+    ...(manifest.bindings.analyticsEngine ?? []).map(({ name, dataset }) => ({
+      type: 'analytics_engine' as const,
+      name,
+      dataset: `${projectId}_${dataset}`,
+    })),
+    // Takes only the video the app sends and stores nothing, so projects can share the binding.
+    ...(manifest.bindings.media ? [{ type: 'media' as const, name: manifest.bindings.media }] : []),
+    // Cloudflare keeps loaded Workers apart by the script that loads them, so projects that use
+    // the same ID never share one.
+    ...(manifest.bindings.workerLoaders ?? []).map(({ name }) => ({
+      type: 'worker_loader' as const,
+      name,
+    })),
   ];
 
+  for (const { name } of grants) {
+    if (allBindings.filter((binding) => binding.name === name).length !== 1) {
+      throw new Error(
+        `Project binding ${name} conflicts with another app binding. Choose a different name.`,
+      );
+    }
+  }
   if (!manifest.compatibilityDate) {
     logger.warn('worker_upload', 'missing_compatibility_date');
   }
   const assetConfig = manifest.assetConfig ?? { not_found_handling: 'none' };
-  const durableObjectMigrations = buildDurableObjectUploadMigrations(
-    manifest.websocket?.migrations,
-    manifest.live?.migrations,
-  );
-  const tailServiceName = context.env.TAIL_SERVICE_NAME ?? DEFAULT_TAIL_SERVICE_NAME;
   const script: CloudflareWorkerScript = {
     mainModule: manifest.workerMain ?? DEFAULT_WORKER_MAIN_MODULE,
     compatibilityDate: manifest.compatibilityDate ?? '2026-02-12',
     compatibilityFlags: manifest.compatibilityFlags ?? ['nodejs_compat'],
     bindings: allBindings,
-    ...(durableObjectMigrations ? { migrations: durableObjectMigrations } : {}),
     ...(completionJwt ? { assets: { jwt: completionJwt, config: assetConfig } } : {}),
     observability: projectObservability(context.env),
-    tailConsumers: [{ service: tailServiceName }],
+    tailConsumers: projectTailConsumers(context.env),
     ...(manifest.placement ? { placement: manifest.placement } : {}),
   };
   const metadata = cloudflareWorkerMetadata(script);
@@ -746,7 +708,7 @@ export async function uploadDeploymentWorker(input: {
     const customNames = new Set(customDurableBindings.map((binding) => binding.name));
     for (const name of customNames) {
       if (allBindings.filter((binding) => binding.name === name).length !== 1) {
-        throw new Error('Custom Durable Object binding collides with another application binding.');
+        throw new Error('Durable Object binding collides with another application binding.');
       }
     }
     // The snapshot copies every module before the upload starts. Without its
@@ -760,7 +722,7 @@ export async function uploadDeploymentWorker(input: {
       deployment.id,
       {
         ...metadata,
-        // Custom Durable Object hosts serve the live app once they move, which
+        // Durable Object hosts serve the live app once they move, which
         // is before cutover rebinds a candidate's Worker to the project's
         // controller, so they bind the project's controller from the start.
         bindings: [
@@ -771,7 +733,13 @@ export async function uploadDeploymentWorker(input: {
               sandboxControllerWorkerName(projectId, sandboxControllers.project),
           ),
         ],
-        assetManifest,
+        // The index digest binds the snapshot to this deployment's files; only
+        // the deploy-local cache buster, whose bytes the snapshot keeps, is
+        // listed here (design doc 0107).
+        ...(assetIndexDigest ? { assetIndex: assetIndexDigest } : {}),
+        assetManifest: Object.fromEntries(
+          Object.entries(assetManifest).filter(([path]) => isDeployLocalAsset(path)),
+        ),
         appWorker: workerName,
         logProject: `user-${project.slug}`,
         customClasses: Object.fromEntries(
@@ -794,14 +762,10 @@ export async function uploadDeploymentWorker(input: {
   // Set once an attempt fails after Cloudflare may already have saved it.
   let maybeSaved = false;
   // A replay only rewrites this deployment's own script: the name is unique
-  // per deployment. Every attempt sends the same body, so a saved script with
-  // the uploaded migration tag is this upload.
+  // per deployment. Every attempt sends the same body, so a saved script is
+  // this upload.
   const savedDespiteFailure = async (fields: Record<string, unknown>) => {
-    const saved = await workerScriptSaved(
-      context.env.CF_API_TOKEN,
-      workerUploadPath,
-      durableObjectMigrations?.new_tag,
-    );
+    const saved = await workerScriptSaved(context.env.CF_API_TOKEN, workerUploadPath);
     if (saved) {
       logger.warn('worker_upload', 'saved_despite_failure', fields);
     }
@@ -817,7 +781,7 @@ export async function uploadDeploymentWorker(input: {
   // How long an attempt that reads the live release pack may send its body,
   // so that one attempt from the store still fits.
   const baseCutoff = budget.share(budget.remainingMs() - WORKER_UPLOAD_MIN_ATTEMPT_MS);
-  // A release with custom Durable Objects also keeps its modules in one pack,
+  // A release with Durable Objects also keeps its modules in one pack,
   // so each host replay takes one read (design doc 0098). Attempts write it
   // until one stores it. The pack is only a cache: a write that fails or
   // stalls drops it without failing the attempt.
@@ -1028,8 +992,8 @@ export async function uploadDeploymentWorker(input: {
         return undefined;
       }
       // A replay of a saved upload fails: the assets completion token is
-      // single-use and the migration tag has already moved. A 5xx here ends
-      // the last attempt, which may itself have been saved.
+      // single-use. A 5xx here ends the last attempt, which may itself have
+      // been saved.
       const code = maybeSaved ? savedUploadReplayCode(cfBody) : undefined;
       if (
         (cfResponse.status >= 500 || code !== undefined) &&

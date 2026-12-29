@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { Props } from "./deferred.server.ts";
+  import type { Props } from './deferred.server.ts';
 
   let { title, stats, createdAt }: Props = $props();
 </script>
@@ -12,6 +12,10 @@
   {:else if stats.error}
     <div data-testid="deferred-error">Error: {stats.error.message}</div>
   {:else}
-    <div data-testid="deferred-resolved">Count: {stats.value.count}<span data-testid="deferred-date">{stats.value.date.toISOString()}</span></div>
+    <div data-testid="deferred-resolved">
+      Count: {stats.value.count}<span data-testid="deferred-date">
+        {stats.value.date.toISOString()}
+      </span>
+    </div>
   {/if}
 </div>

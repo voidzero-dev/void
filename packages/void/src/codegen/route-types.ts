@@ -283,6 +283,12 @@ export function generateRouteTypes(
     // Projects resolve void/routes to this generated declaration through their
     // tsconfig paths, so keep the standalone helper's declarations here as well.
     '  export type RoutePath = keyof RoutePathMap & string;',
+    '  type MiddlewarePath<P> = Exclude<P, `${string}[...${string}` | `${string}{.+}${string}` | `${string}*${string}`>;',
+    '  type MiddlewarePrefix<P extends string> = P extends `/${infer Segment}/${infer Rest}`',
+    '    ? `/${Segment}` | `/${Segment}${MiddlewarePrefix<`/${Rest}`>}`',
+    '    : P extends "/" ? "" : P;',
+    '  type MiddlewareScope = MiddlewarePath<RoutePath> | `${MiddlewarePath<MiddlewarePrefix<RoutePath>>}/**` | "/**";',
+    '  export type MiddlewarePaths = readonly [MiddlewareScope, ...Array<MiddlewareScope>];',
     '  export type RouteQueryValue = string | number | boolean | null | undefined;',
     '  export type RouteQuery = Record<string, RouteQueryValue | ReadonlyArray<RouteQueryValue>>;',
     // A page's exported `query` schema, or never when it exports none.
@@ -319,6 +325,11 @@ export function generateRouteTypes(
     // Links shared by two environments can use only keys accepted by both. A
     // required key missing from one schema makes the pair incompatible.
     '  type RequiredQueryKeys<T> = { [K in keyof T]-?: {} extends Pick<T, K> ? never : K }[keyof T];',
+    // Keep required keys as never so a variable or spread cannot supply them as defaults.
+    '  type OptionalQueryKeys<T> = Exclude<keyof T, RequiredQueryKeys<T>>;',
+    '  type QueryDefaultsOf<T> = [OptionalQueryKeys<T>] extends [never]',
+    '    ? undefined',
+    '    : { [K in keyof T]?: {} extends Pick<T, K> ? T[K] : never };',
     '  type SharedPageQueryFields<A, B, K extends keyof A & keyof B = keyof A & keyof B> =',
     '    [Exclude<RequiredQueryKeys<A>, keyof B> | Exclude<RequiredQueryKeys<B>, keyof A>] extends [never]',
     '      ? [K] extends [never] ? Record<string, never> : Pick<A & B, K> & { [Key in K]?: A[Key] & B[Key] }',
@@ -356,6 +367,8 @@ export function generateRouteTypes(
     '  export type RouteOptions<P extends RoutePath> = {',
     '    hash?: string | undefined;',
     "    query?: RouteQueryOptionsForPath<P>['query'] | undefined;",
+    '    /** Keys the schema lets you omit, whose value equals the given default and stays out of the URL. */',
+    '    queryDefaults?: QueryDefaultsOf<PageQueryInput<P>> | undefined;',
     '  } & RouteQueryOptions<P> & ([RoutePathMap[P]] extends [never]',
     '    ? { params?: undefined }',
     '    : { params: { [K in RoutePathMap[P] & string]: string | number } });',

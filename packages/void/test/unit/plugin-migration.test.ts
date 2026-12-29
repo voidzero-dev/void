@@ -355,6 +355,40 @@ describe('migrationPlugin with destructive migrations', () => {
     ).toBe(true);
   });
 
+  it('applies no migrations when a pending file would delete rows of a related table', async () => {
+    const root = await createProjectRoot();
+    const migrationsDir = join(root, 'db', 'migrations');
+    await writeFile(
+      join(migrationsDir, '002_create_posts.sql'),
+      'CREATE TABLE posts (id INTEGER PRIMARY KEY, user_id INTEGER REFERENCES users(id) ON DELETE CASCADE);',
+    );
+    await runConfigureServer(migrationPlugin(root, 'sqlite'));
+    const dbPath = getMiniflareDatabasePath(join(root, '.void'), 'local');
+    const seed = new DatabaseSync(dbPath);
+    seed.exec("INSERT INTO users (name) VALUES ('a'); INSERT INTO posts (user_id) VALUES (1);");
+    seed.close();
+    await writeFile(
+      join(migrationsDir, '003_rebuild_users.sql'),
+      `-- void:allow-destructive
+CREATE TABLE new_users (id INTEGER PRIMARY KEY, name TEXT DEFAULT 'x');
+INSERT INTO new_users SELECT * FROM users;
+DROP TABLE users;
+ALTER TABLE new_users RENAME TO users;`,
+    );
+
+    const lines = await captureConsoleLog(() =>
+      runConfigureServer(migrationPlugin(root, 'sqlite')),
+    );
+
+    const db = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      expect(db.prepare('SELECT COUNT(*) AS count FROM posts').get()).toEqual({ count: 1 });
+    } finally {
+      db.close();
+    }
+    expect(lines.some((line) => line.includes('003_rebuild_users.sql drops users'))).toBe(true);
+  });
+
   it('runs no MySQL migration or Better Auth step when a pending file is destructive without the pragma', async () => {
     const root = await createProjectRoot();
     await writeFile(join(root, 'db', 'migrations', '001_create_users.sql'), 'DELETE FROM users;');

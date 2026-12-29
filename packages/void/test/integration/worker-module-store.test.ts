@@ -93,7 +93,7 @@ async function deploy(
     projectId: fake.projectId,
     manifest,
     assetManifest: {},
-    assetFiles: new Map(),
+    assetPaths: new Map(),
     needed: [],
     preflightUsed: false,
     workerFiles: files,
