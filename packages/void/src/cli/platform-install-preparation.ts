@@ -18,6 +18,7 @@ import {
   mergePlatformAccessCredentials,
   isPlatformAuthenticationPreparationKey,
 } from './platform-access-setup.ts';
+import type { InstallationAccessCredentials } from './platform-access-setup.ts';
 import { PlatformAppAccessCredentialError } from './platform-app-access.ts';
 import { PlatformCloudflareApiError } from './platform-cloudflare.ts';
 import { verifyPlatformDeploymentExecutionDrain } from './platform-installer-health.ts';
@@ -137,7 +138,7 @@ type InstallationAccessState = Pick<PlatformInstallRunState, 'plan' | 'secrets'>
 
 function installationAccessCredentials(
   state: InstallationAccessState,
-): ReturnType<typeof mergePlatformAccessCredentials> | undefined {
+): InstallationAccessCredentials | undefined {
   if (!state.secrets.accessCredentialsJson) {
     return undefined;
   }
@@ -161,17 +162,16 @@ function installationAccessCredentials(
 
 /**
  * Uses the saved Access credentials of the API and the proxy in the requests of this process.
- * Returns the origins that use a saved one, and not an entry in VOID_ACCESS_CREDENTIALS.
+ * Keep a saved service token available if Access rejects the user's sign-in during preflight.
  */
 export function activateInstallationAccessCredentials(
   state: InstallationAccessState,
-): ReadonlyArray<string> {
+): InstallationAccessCredentials | undefined {
   const merged = installationAccessCredentials(state);
-  if (!merged) {
-    return [];
+  if (merged) {
+    process.env.VOID_ACCESS_CREDENTIALS = merged.credentials;
   }
-  process.env.VOID_ACCESS_CREDENTIALS = merged.credentials;
-  return merged.savedOrigins;
+  return merged;
 }
 
 export async function preflightInstallationAuthentication(

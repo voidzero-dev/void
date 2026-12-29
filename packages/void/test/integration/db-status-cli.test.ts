@@ -145,6 +145,35 @@ describe('void db status', { timeout: 90_000 }, () => {
     expect(await readFiles(shared)).toEqual(before);
   });
 
+  it('explains how to remove the last auth tables after moving auth to a dev route', async () => {
+    await mkdir(join(root, 'routes'));
+    const route = join(root, 'routes/account.ts');
+    await writeFile(
+      route,
+      "import { defineHandler } from 'void';\nimport { requireAuth } from 'void/auth';\nexport const GET = defineHandler(async (c) => c.json(requireAuth(c)));\n",
+    );
+    expect((await runVoid('db', 'generate')).status).toBe(0);
+    await rename(route, join(root, 'routes/account.dev.ts'));
+    const result = await runVoid('db', 'generate');
+    expect(result.status).toBe(1);
+    expect(result.output).toContain('export {}');
+    await writeFile(join(root, 'db/schema.ts'), 'export {};\n');
+    expect((await runVoid('db', 'status')).status).toBe(1);
+    await waitForNextMigrationName();
+    const generated = await runVoid('db', 'generate');
+    expect(generated.status, generated.output).toBe(0);
+    const drop = Object.entries(await readMigrations()).find(
+      ([file, sql]) => file.endsWith('.sql') && sql.includes('DROP TABLE'),
+    );
+    if (!drop) {
+      throw new Error('Expected a migration that drops the auth tables.');
+    }
+    expect((await runVoid('db', 'status')).output).toContain('-- void:allow-destructive');
+    await writeFile(drop[0], `-- void:allow-destructive\n${drop[1]}`);
+    const status = await runVoid('db', 'status');
+    expect(status.status, status.output).toBe(0);
+  });
+
   it('leaves out auth that only a development route uses, as a deploy does', async () => {
     await mkdir(join(root, 'routes'));
     await writeFile(

@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNull } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, not, or, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { apiError, apiErrorSentence } from '../api-error.ts';
@@ -129,21 +129,24 @@ app.get('/:projectId/tokens', async (context) => {
   if (!project) {
     return projectNotFound(context);
   }
-  const rows = await context
-    .get('db')
+  const db = context.get('db');
+  const visible = and(
+    eq(projectCredentials.project_id, project.id),
+    inArray(projectCredentials.kind, knowsSecretsTokens(context) ? PROJECT_TOKEN_KINDS : ['ci']),
+  );
+  // Owners need the ID of every active token to renew or revoke it. Limit only the history.
+  const active = sql`(${projectCredentials.revoked_at} IS NULL AND ${projectCredentials.expires_at} > now())`;
+  const history = db
+    .select({ id: projectCredentials.id })
+    .from(projectCredentials)
+    .where(and(visible, not(active)))
+    .orderBy(desc(projectCredentials.created_at), desc(projectCredentials.id))
+    .limit(100);
+  const rows = await db
     .select()
     .from(projectCredentials)
-    .where(
-      and(
-        eq(projectCredentials.project_id, project.id),
-        inArray(
-          projectCredentials.kind,
-          knowsSecretsTokens(context) ? PROJECT_TOKEN_KINDS : ['ci'],
-        ),
-      ),
-    )
-    .orderBy(desc(projectCredentials.created_at))
-    .limit(100);
+    .where(and(visible, or(active, inArray(projectCredentials.id, history))))
+    .orderBy(desc(projectCredentials.created_at), desc(projectCredentials.id));
   return context.json(rows.map(publicCredential));
 });
 

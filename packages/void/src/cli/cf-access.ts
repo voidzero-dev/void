@@ -13,7 +13,7 @@ const serviceTokenHint = (origin: string) =>
   `or set VOID_ACCESS_CREDENTIALS with an entry for ${origin}. See ${COMPANY_ACCESS_GUIDE}`;
 const keyringTokens = new Map<string, string | null>();
 
-function usableToken(token: string): boolean {
+export function usableToken(token: string): boolean {
   try {
     const payload = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8')) as {
       exp?: unknown;

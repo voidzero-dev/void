@@ -320,10 +320,11 @@ export class LiveClientSubscriptions {
     if (this.held.get(subscription.id) === subscription) {
       return { state: 'live', missed: subscription.missed };
     }
+    if (subscription.error && connection.hidden) {
+      return PAUSED;
+    }
     if (this.waiting.has(subscription) && subscription.error && this.retry) {
-      return connection.hidden
-        ? PAUSED
-        : { state: 'retrying', error: subscription.error, retryAt: this.retry.at };
+      return { state: 'retrying', error: subscription.error, retryAt: this.retry.at };
     }
     if (connection.retry) {
       const error = toSubscriptionError(connection.retry.error);
@@ -371,7 +372,12 @@ export class LiveClientSubscriptions {
         !this.waiting.has(subscription) &&
         !this.removing.has(subscription)
       ) {
-        (subscription.error ? retries : added).push(subscription);
+        if (!subscription.error) {
+          added.push(subscription);
+        } else if (!this.connection.hidden) {
+          // The tab can become hidden after the timer fires but before this retry gets a turn.
+          retries.push(subscription);
+        }
       }
     }
     const leaveOutRetries = added.length > 0 && retries.length > 0 && !this.retriesFirst;

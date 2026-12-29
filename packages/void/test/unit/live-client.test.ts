@@ -1330,6 +1330,29 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
     const firstWith = (requests: Array<Array<string>>, topic: string) =>
       requests.findIndex((topics) => topics.includes(topic)) + 1;
 
+    it('pauses a deferred retry if the tab becomes hidden before its turn', async () => {
+      const page = new FakeDocument();
+      vi.stubGlobal('document', page);
+      const requests = await openBusy(
+        100,
+        ({ topic }, request) => (topic === 'feed' && request === 1 ? 'TOPIC_FULL' : null),
+        (live, request) => {
+          if (request === 3) {
+            page.setVisibility('hidden');
+          } else if (request === 4) {
+            page.setVisibility('visible');
+          }
+          subscribe(live, 'panel', `panel:${request}`);
+        },
+        (live) => {
+          subscribe(live, 'feed', 'feed');
+          subscribe(live, 'panel', 'panel:0');
+        },
+      );
+      expect(requests[3]).toEqual(['panel:3']);
+      expect(requests.slice(4, 6).flat()).toContain('feed');
+    });
+
     it('leaves a retry that is due out of one request only', async () => {
       const requests = await openBusy(
         100,

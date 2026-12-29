@@ -90,8 +90,10 @@ For each address, the commands use the first of these that they find:
 4. The sign-in in the cache of `cloudflared`.
 5. A new sign-in in the browser. This needs a terminal.
 
-While Access protection that Void set up is on, the saved service token comes before
-`VOID_ACCESS_CREDENTIALS`.
+While Access protection that Void set up is on, Void uses the saved service token for
+the API and proxy and skips the sign-in check before maintenance. If your company
+separately protects the email gateway or dispatch Worker, set `VOID_ACCESS_CREDENTIALS`
+for that address before running the command.
 
 If a saved sign-in is expired or Access rejects it, the commands use the next one. If Access
 rejects a service token, they stop. If that was the saved one, set `VOID_ACCESS_CREDENTIALS` with
