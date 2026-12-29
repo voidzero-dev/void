@@ -13,6 +13,7 @@ import { createRequire } from 'node:module';
 import type { Writable } from 'node:stream';
 import { setImmediate } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
+import { isD1Bookmark } from '@void/deploy-cloudflare/api';
 import { escape } from 'minimatch';
 import { basename, dirname, extname, join, relative, resolve } from 'pathslash';
 import type { QueryResult } from 'pg';
@@ -53,7 +54,12 @@ import {
   PlatformSignInCancelledError,
   retryWithAccessSignIn,
 } from './cf-access.ts';
-import { PlatformApiError, PlatformClient, isPlatformBusyError } from './client.ts';
+import {
+  PlatformApiError,
+  PlatformClient,
+  isPlatformBusyError,
+  parsePlatformErrorBody,
+} from './client.ts';
 import type { DbArgs } from './db-args.ts';
 import {
   formatStatementResults,
@@ -88,11 +94,16 @@ import {
   formatCount,
   formatUrl,
   getErrorMessage,
+  note,
   pc,
+  printCommand,
+  printNextStep,
   printSuccess,
   unwrappedOutput,
 } from './output.ts';
 import { readDeploymentPlatform, readProjectConfig } from './project.ts';
+import { getRequestedProjectSlug, requireProjectBySlug } from './resolve-project.ts';
+import { printRestorePoint, projectRestoreCommand } from './restore-point.ts';
 import { drizzleKitBin } from './yarn-pnp.ts';
 
 const DEFAULT_SEED_FILES = [...SCRIPT_EXTENSIONS, 'sql'].map((ext) => `db/seed.${ext}`);
@@ -1723,6 +1734,7 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
       }
       const {
         applyCloudflareD1Migrations,
+        readCloudflareD1Bookmark,
         readCloudflareD1Migrations,
         resolveCloudflareD1Context,
       } = await import('./cloudflare-operations.ts');
@@ -1763,6 +1775,16 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
       if (!applySet.ok) {
         throw new Error(applySet.reason);
       }
+      let bookmark: string;
+      try {
+        bookmark = await readCloudflareD1Bookmark(context);
+      } catch (error) {
+        throw new Error(
+          `db: Could not save a D1 restore point, so no migration was applied. Try again once Cloudflare can be reached. ${getErrorMessage(error)}`,
+          { cause: error },
+        );
+      }
+      printRestorePoint('migrations', `void db restore --bookmark=${bookmark}`);
       await applyCloudflareD1Migrations(context);
       const remoteAfter = new Set(await readCloudflareD1Migrations(context));
       const unapplied = rawMigrations.filter((migration) => !remoteAfter.has(migration.name));
@@ -1801,8 +1823,10 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
     // This is required — if we can't determine what's already applied, we must
     // abort rather than risk validating (and rejecting) already-applied migrations.
     let remoteApplied: Set<string>;
+    let binding: string | undefined;
     try {
       const status = await client.getMigrationStatus(config.projectId, dialect);
+      binding = status.database;
       remoteApplied = new Set(status.applied.map((m) => m.name));
     } catch (err) {
       if (isPlatformBusyError(err)) {
@@ -1831,7 +1855,38 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
       });
     }
 
-    const result = await client.applyRemoteMigrations(config.projectId, pendingMigrations);
+    const canRestore = await client.supports('databaseRestore').catch(() => false);
+    const requestedAt = platformTime(client);
+    let result: Awaited<ReturnType<PlatformClient['applyRemoteMigrations']>>;
+    try {
+      result = await client.applyRemoteMigrations(
+        config.projectId,
+        pendingMigrations,
+        [...remoteApplied],
+        binding,
+      );
+    } catch (error) {
+      // Earlier migrations of the batch may have been applied.
+      printMigrationRestorePoint(readErrorBookmark(error, 'restorePoint'), config.slug);
+      if (saysWhatHappened(error)) {
+        throw error;
+      }
+      if (canRestore) {
+        note(
+          'The command below undoes the migrations. It discards every later write, and can discard those from the second before the migrations.',
+          'The migrations may have been applied',
+        );
+        printCommand(
+          `To undo them in ${binding ? `D1 database ${binding}` : 'the D1 database'}`,
+          `void db restore --project=${config.slug} --timestamp=${requestedAt}`,
+        );
+      }
+      throw new Error(
+        `db: The platform did not confirm the migrations, so it may have applied them: ${withoutPeriod(getErrorMessage(error))}. Run \`void db status\` before you run it again.`,
+        { cause: error },
+      );
+    }
+    printMigrationRestorePoint(result.restorePoint, config.slug);
 
     if (!result.ok) {
       throw new Error(
@@ -1926,42 +1981,221 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
   }
 }
 
+/** Name the bookmark that a migration of a project's deployed D1 database saved first. */
+function printMigrationRestorePoint(bookmark: string | undefined, projectSlug: string): void {
+  if (isD1Bookmark(bookmark)) {
+    printRestorePoint('migrations', projectRestoreCommand(projectSlug, bookmark));
+  }
+}
+
+/** The bookmark that the platform added to an error answer. */
+function readErrorBookmark(
+  error: unknown,
+  field: 'restorePoint' | 'previousBookmark',
+): string | undefined {
+  const bookmark =
+    error instanceof PlatformApiError ? parsePlatformErrorBody(error.body)?.[field] : undefined;
+  return isD1Bookmark(bookmark) ? bookmark : undefined;
+}
+
+/** Now, by the clock that Cloudflare reads a restore time with. This computer's may be wrong. */
+function platformTime(client: PlatformClient): string {
+  return new Date(Date.now() + client.clockSkewMs).toISOString();
+}
+
+/** Server errors whose message says whether the database changed. */
+const DATABASE_OUTCOME_CODES = new Set<string | undefined>([
+  'migration_failed',
+  'platform_busy',
+  'platform_disabled',
+  'restore_point_failed',
+  'restore_unconfirmed',
+  'restored_database_unreadable',
+]);
+
+/** Whether a failed migration or restore says what happened. Any other error can follow it. */
+function saysWhatHappened(error: unknown): boolean {
+  return (
+    error instanceof PlatformApiError &&
+    (error.status < 500 || DATABASE_OUTCOME_CODES.has(error.code))
+  );
+}
+
+/** The deployed D1 database that `void db restore` changes. */
+type RestorableDatabase = {
+  /** As prompts and errors name it. */
+  label: string;
+  /** Goes in a `void db restore` that must reach the same database. */
+  restoreFlags: string;
+  /** Goes in a `void deploy` that must reach the same database. */
+  deployFlags: string;
+  /** Whether `void db status` reads this database. */
+  hasStatus: boolean;
+  restore: (target: { bookmark: string } | { timestamp: string }) => Promise<{
+    previousBookmark: string | undefined;
+    /** The migrations the restored database has. */
+    readApplied: () => Promise<ReadonlyArray<string>>;
+  }>;
+};
+
+async function openCloudflareRestore(
+  root: string,
+  savedOnCloudflare: boolean,
+): Promise<RestorableDatabase> {
+  const { readCloudflareD1Migrations, resolveCloudflareD1Context, restoreCloudflareD1Database } =
+    await import('./cloudflare-operations.ts');
+  const binding = configuredD1Binding(root);
+  const context = resolveCloudflareD1Context(root, binding);
+  const label = `D1 database ${context.migrateToken} (${binding})`;
+  // `--platform cloudflare` always reaches this database; the bare commands follow the saved
+  // platform.
+  const flags = savedOnCloudflare ? '' : ' --platform cloudflare';
+  return {
+    label,
+    restoreFlags: flags,
+    deployFlags: flags,
+    hasStatus: savedOnCloudflare,
+    restore: async (target) => ({
+      previousBookmark: await restoreCloudflareD1Database(context, target),
+      readApplied: () => readCloudflareD1Migrations(context),
+    }),
+  };
+}
+
+/** For a message that goes on after it. The platform's messages end in a period, Cloudflare's don't. */
+function withoutPeriod(message: string): string {
+  return message.replace(/\.$/, '');
+}
+
+/**
+ * The binding of the D1 database that a restore changes, if the project has one. A database that
+ * can't be read may need the restore, so the platform names it in that error too. Any other error
+ * stops the restore: the user could not know which database they confirm.
+ */
+async function readRestoreBinding(
+  client: PlatformClient,
+  projectId: string,
+): Promise<string | undefined> {
+  try {
+    const { database } = await client.getMigrationStatus(projectId, 'sqlite');
+    return database;
+  } catch (error) {
+    const binding =
+      error instanceof PlatformApiError ? parsePlatformErrorBody(error.body)?.database : undefined;
+    if (binding) {
+      return binding;
+    }
+    throw saysWhatHappened(error)
+      ? error
+      : new Error(
+          `db: Nothing was restored, because the platform did not say which D1 database is live: ${withoutPeriod(getErrorMessage(error))}. Try again.`,
+          { cause: error },
+        );
+  }
+}
+
+async function openPlatformRestore(
+  root: string,
+  requestedSlug: string | null,
+  savedOnCloudflare: boolean,
+): Promise<RestorableDatabase> {
+  const linked = readProjectConfig(root);
+  const slug = requestedSlug ?? linked?.slug;
+  if (!slug) {
+    throw new Error(
+      'db: `void db restore` restores the D1 database of a deployed project, and none is linked here. ' +
+        'Link one with `void project link`, or pass `--project <slug>`. After a one-off `void deploy --platform cloudflare`, run it with `--platform cloudflare`.',
+    );
+  }
+  const token = getToken(root);
+  if (!token) {
+    throw new Error('Not logged in. Run `void account login` first.');
+  }
+  const client = new PlatformClient(token, { root });
+  await client.requireCapability(
+    'databaseRestore',
+    'db: This Void platform cannot restore a D1 database. Ask its administrator to upgrade with `void platform upgrade`.',
+  );
+  const project = linked?.slug === slug ? linked : await requireProjectBySlug(client, slug);
+  const binding = await readRestoreBinding(client, project.projectId);
+  if (!binding) {
+    throw new Error(`db: Project ${project.slug} has no D1 database to restore.`);
+  }
+  const restoreFlags = ` --project=${slug}`;
+  return {
+    label: `D1 database ${binding} of project ${project.slug}`,
+    restoreFlags,
+    // Without the platform, a checkout that is set to Cloudflare refuses `--project`.
+    deployFlags: ` --platform void${restoreFlags}`,
+    hasStatus: !savedOnCloudflare && project.projectId === linked?.projectId,
+    restore: async (target) => {
+      const requestedAt = platformTime(client);
+      const restored = await client
+        .restoreDatabase(project.projectId, target, binding)
+        .catch((error: unknown) => {
+          if (saysWhatHappened(error)) {
+            throw error;
+          }
+          note(
+            "Check the data. If the restore finished, the command below undoes it. A platform administrator can also read the exact bookmark in the project's audit log.",
+            'The restore may have finished',
+          );
+          printCommand(
+            `To undo it in D1 database ${binding}`,
+            `void db restore${restoreFlags} --timestamp=${requestedAt}`,
+          );
+          throw new Error(
+            `db: The platform did not confirm the restore, so it may have finished: ${withoutPeriod(getErrorMessage(error))}. Check the data before you run it again.`,
+            { cause: error },
+          );
+        });
+      return {
+        previousBookmark: isD1Bookmark(restored.previousBookmark)
+          ? restored.previousBookmark
+          : undefined,
+        readApplied: async () => {
+          if (!restored.applied) {
+            throw new Error(restored.migrationsError ?? 'The platform did not list them.');
+          }
+          return restored.applied;
+        },
+      };
+    },
+  };
+}
+
 async function runRestore(
   root: string,
   dialect: DatabaseDialect,
-  { target, platform: explicitPlatform, yes }: Extract<DbArgs, { action: 'restore' }>,
+  { target, platform: explicitPlatform, project, yes }: Extract<DbArgs, { action: 'restore' }>,
 ): Promise<void> {
   // `.void` is not checked in, so a fresh checkout or CI shows a direct deploy only through its
   // Cloudflare config. A one-off `deploy --platform cloudflare` keeps the saved platform, so its
   // restore command passes the platform explicitly.
   const platform = readDeploymentPlatform(root);
+  const requestedSlug = getRequestedProjectSlug({ projectSlug: project });
   const directCloudflare =
-    explicitPlatform === 'cloudflare' ||
-    platform === 'cloudflare' ||
-    (platform === null && !readProjectConfig(root) && (await hasDeployedCloudflareDatabase(root)));
+    !project &&
+    (explicitPlatform === 'cloudflare' ||
+      platform === 'cloudflare' ||
+      (platform === null &&
+        !requestedSlug &&
+        !readProjectConfig(root) &&
+        (await hasDeployedCloudflareDatabase(root))));
   if (dialect !== 'sqlite') {
     throw new Error('db: `void db restore` restores D1 databases only.');
   }
-  if (!directCloudflare) {
-    throw new Error(
-      'db: `void db restore` restores the D1 database of a direct Cloudflare deploy. ' +
-        'After a one-off `void deploy --platform cloudflare`, run it with `--platform cloudflare`.',
-    );
-  }
-  const { readCloudflareD1Migrations, resolveCloudflareD1Context, restoreCloudflareD1Database } =
-    await import('./cloudflare-operations.ts');
-  const binding = configuredD1Binding(root);
-  const context = resolveCloudflareD1Context(root, binding);
-  const database = `D1 database ${context.migrateToken} (${binding})`;
+  const database = directCloudflare
+    ? await openCloudflareRestore(root, platform === 'cloudflare')
+    : await openPlatformRestore(root, requestedSlug, platform === 'cloudflare');
+  const { label, restoreFlags, deployFlags, hasStatus } = database;
   const point = 'bookmark' in target ? `bookmark ${target.bookmark}` : target.timestamp;
   if (!yes) {
     if (!process.stdin.isTTY) {
-      throw new Error(
-        `db: Refusing to restore ${database} without confirmation. Re-run with --yes.`,
-      );
+      throw new Error(`db: Refusing to restore ${label} without confirmation. Re-run with --yes.`);
     }
     const ok = await confirm({
-      message: `This restores ${database} to ${point} and discards every write made after it. Continue?`,
+      message: `This restores ${label} to ${point} and discards every write made after it. Continue?`,
       initialValue: false,
     });
     if (isCancel(ok) || !ok) {
@@ -1970,47 +2204,62 @@ async function runRestore(
     }
   }
 
-  let previousBookmark: string | undefined;
+  const printUndo = (bookmark: string) => {
+    printNextStep(
+      `To undo this restore, run \`void db restore${restoreFlags} --bookmark=${bookmark}\`.`,
+      { wrap: false },
+    );
+  };
+  let restored: Awaited<ReturnType<RestorableDatabase['restore']>>;
   try {
-    previousBookmark = await restoreCloudflareD1Database(context, target);
+    restored = await database.restore(target);
   } catch (error) {
+    // The platform says itself when it refused, or when the restore may have finished.
+    if (
+      !directCloudflare &&
+      !(error instanceof PlatformApiError && error.code === 'restore_refused')
+    ) {
+      const undo = readErrorBookmark(error, 'previousBookmark');
+      if (undo) {
+        printUndo(undo);
+        log.info(
+          'Keep that command. If you run the restore again, the command it prints only goes back to this restore.',
+        );
+      }
+      throw error;
+    }
     throw new Error(
-      `db: Could not restore ${database} to ${point}: ${getErrorMessage(error)}\n` +
+      `db: Could not restore ${label} to ${point}: ${getErrorMessage(error)}\n` +
         'Restore points expire after 7 days on Workers Free and 30 days on Workers Paid. ' +
         'To undo an older migration, write a new migration that reverses it.',
       { cause: error },
     );
   }
-  // `--platform cloudflare` always reaches this database; the bare commands follow the saved
-  // platform.
-  const platformFlag = platform === 'cloudflare' ? '' : ' --platform cloudflare';
-  if (previousBookmark) {
-    log.info(
-      `To undo this restore, run \`void db restore${platformFlag} --bookmark=${previousBookmark}\`.`,
-    );
+  if (restored.previousBookmark) {
+    printUndo(restored.previousBookmark);
   }
   // A restore also rewinds the migration table, so the next deploy applies those files again.
   const paths = readProjectPaths(root);
   try {
-    const applied = new Set(await readCloudflareD1Migrations(context));
+    const applied = new Set(await restored.readApplied());
     const unapplied = collectMigrations(paths.migrationsDir).filter(
       (migration) => !applied.has(migration.name),
     );
     if (unapplied.length > 0) {
       log.warn(
         `The remote database does not have these migrations applied: ${unapplied.map((migration) => migration.name).join(', ')}. ` +
-          `The next \`void deploy${platformFlag}\` applies them. Fix or remove a migration that caused the problem before you deploy.`,
+          `The next \`void deploy${deployFlags}\` applies them. Fix or remove a migration that caused the problem before you deploy. If the live app fails without them, roll back or deploy a fix.`,
       );
     }
   } catch (error) {
     log.warn(
-      `Could not read the applied migrations after the restore: ${getErrorMessage(error)}. ` +
-        (platformFlag
-          ? `The next \`void deploy${platformFlag}\` applies any migration the restore rewound.`
-          : 'Run `void db status` to check them.'),
+      `Could not read the applied migrations after the restore: ${withoutPeriod(getErrorMessage(error))}. ` +
+        (hasStatus
+          ? 'Run `void db status` to check them.'
+          : `The next \`void deploy${deployFlags}\` applies any migration the restore rewound.`),
     );
   }
-  printSuccess(`Restored ${database} to ${point}.`);
+  printSuccess(`Restored ${label} to ${point}.`);
 }
 
 async function runStudio(root: string, dialect: DatabaseDialect, remote?: boolean): Promise<void> {
@@ -2410,6 +2659,7 @@ async function runRenameMigrations(root: string, dialect: DatabaseDialect): Prom
 // Void and Cloudflare bookkeeping tables. A full export skips them; app tables starting with `_` stay.
 const INTERNAL_TABLES = new Set([
   '_void_migrations',
+  '_void_migration_renames',
   '_void_migration_attempts',
   '_void_migration_lock',
   '_void_migration_fences',

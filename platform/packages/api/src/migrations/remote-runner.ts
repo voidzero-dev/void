@@ -1,6 +1,8 @@
 import { apiPath, CloudflareApiTimeoutError } from '@void/deploy-cloudflare/api';
 import { tokenizeSql } from '@void/deploy-core';
 import { platformCloudflareApi } from '../cloudflare-client.ts';
+import type { ReadBudget } from '../cloudflare-read-budget.ts';
+import type { ApiEnv } from '../env.ts';
 
 export type RemoteMigration = Readonly<{
   name: string;
@@ -31,6 +33,11 @@ export type MigrationResult = {
    */
   failed?: MigrationFailure;
 };
+
+/** A text value in SQL that D1 runs as a batch, which takes no parameters. */
+export function sqlString(value: string): string {
+  return `'${value.replaceAll("'", "''")}'`;
+}
 
 /**
  * One-time migration: rename legacy `_migrations` table to `_void_migrations`.
@@ -98,6 +105,54 @@ export async function ensureTrackingTable(
   return new Set(appliedResult.results.map((row) => row.name as string));
 }
 
+/**
+ * D1 returns "no such table" when a table is missing. Only that is an empty list. A refused, failed
+ * or timed out query isn't.
+ */
+export function isMissingTableError(error: unknown): boolean {
+  return /no such table/i.test(error instanceof Error ? error.message : String(error));
+}
+
+/**
+ * The migrations that a D1 database has. It changes nothing, unlike `ensureTrackingTable`. Pass a
+ * budget when any member can cause the read.
+ *
+ * The upgrade of a legacy `_migrations` table copies its rows to `_void_migrations` and then drops
+ * it, in separate requests. Reading `_migrations` first is safe while that happens: once it's gone,
+ * the other table has all of its rows. Its dates win too, because it's read last.
+ */
+export async function readAppliedMigrations(
+  env: Pick<ApiEnv['Bindings'], 'CF_ACCOUNT_ID' | 'CF_API_TOKEN'>,
+  databaseId: string,
+  budget?: ReadBudget,
+  timeoutMs?: number,
+): Promise<ReadonlyArray<{ name: string; applied_at: string }>> {
+  const byName = new Map<string, string>();
+  for (const table of ['_migrations', '_void_migrations'] as const) {
+    try {
+      await budget?.spend(1);
+      const { results } = await queryD1(
+        env.CF_ACCOUNT_ID,
+        env.CF_API_TOKEN,
+        databaseId,
+        { sql: `SELECT name, applied_at FROM ${table} ORDER BY name` },
+        timeoutMs,
+        budget && ((response) => budget.checkResponse(response)),
+      );
+      for (const row of results) {
+        byName.set(row.name as string, row.applied_at as string);
+      }
+    } catch (error) {
+      if (!isMissingTableError(error)) {
+        throw error;
+      }
+    }
+  }
+  return Array.from(byName, ([name, applied_at]) => ({ name, applied_at })).sort((a, b) =>
+    a.name.localeCompare(b.name),
+  );
+}
+
 export async function runRemoteMigrations(
   accountId: string,
   apiToken: string,
@@ -127,12 +182,11 @@ export async function runRemoteMigrations(
     // together to D1's transactional query batch. A plain INSERT makes a
     // stale applied-set retry roll back its SQL on the unique-name conflict.
     // The newline also terminates any trailing line comment in user SQL.
-    const name = migration.name.replaceAll("'", "''");
     const sql =
       migration.sql +
-      "\n;\nINSERT INTO _void_migrations (name, applied_at) VALUES ('" +
-      name +
-      "', '" +
+      '\n;\nINSERT INTO _void_migrations (name, applied_at) VALUES (' +
+      sqlString(migration.name) +
+      ", '" +
       new Date().toISOString() +
       "');";
     try {

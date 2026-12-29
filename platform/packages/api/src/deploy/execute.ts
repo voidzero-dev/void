@@ -61,6 +61,7 @@ import {
 import type { ApiEnv } from '../env.ts';
 import type { InvocationBudget } from '../invocation-budget.ts';
 import { checkCliVersionOrRespond } from '../middleware/cli-version.ts';
+import { databaseRestoreUnsettled, settleDatabaseRestore } from '../migrations/database-restore.ts';
 import { createDeployLogger } from '../observability/logger.ts';
 import type { DeployLogger } from '../observability/logger.ts';
 import {
@@ -100,6 +101,7 @@ import {
   ConcurrentDeployError,
   assertBoundBuildStillActive,
   SUPERSEDED_BUILD_ERROR_MESSAGE,
+  UnsettledDatabaseRestoreError,
 } from './guards.ts';
 import { runDeploymentPipeline } from './pipeline.ts';
 import { prerenderLimitError } from './prerender.ts';
@@ -1077,6 +1079,10 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
         throw new ConcurrentDeployError(unfinishedOperation.id);
       }
       const committedActiveDeploymentId = lockedProject.active_deployment_id;
+      const unsettled = await settleDatabaseRestore(tx, context.env, projectId);
+      if (unsettled) {
+        throw new UnsettledDatabaseRestoreError(unsettled);
+      }
       let activeDeploy = await getActiveDeployment(tx, projectId);
       if (activeDeploy) {
         const operation = await getDeploymentOperation(tx, activeDeploy.id);
@@ -1572,6 +1578,9 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
     }
     if (err instanceof ProjectRequiresNormalizationError) {
       return apiError(context, 409, err.code, err.message);
+    }
+    if (err instanceof UnsettledDatabaseRestoreError) {
+      return databaseRestoreUnsettled(context, err.unsettled);
     }
     if (err instanceof ConcurrentDeployError) {
       return apiError(

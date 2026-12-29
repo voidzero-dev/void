@@ -9,11 +9,6 @@ export type BuildArgs = {
 };
 
 export function toBuildArgs(input: CliInput): BuildArgs {
-  for (const name of ['output', 'project']) {
-    if ((input.values[name] as string | undefined)?.trim() === '') {
-      throw new Error(`build: --${name} requires a value.`);
-    }
-  }
   return {
     subcommand: 'logs',
     buildId: input.args.build as string | undefined,
