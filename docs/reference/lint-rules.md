@@ -79,4 +79,4 @@ The rule doesn't read JavaScript files, `node_modules`, Git submodules and linke
 - If it's Cloudflare's type, the rule reports a type that your type check accepts. The import from `void/cloudflare` gives you the same type.
 - If it's a different type with one of the names above, `vp lint --fix` replaces it with Cloudflare's. Turn the rule off, or rename the type.
 
-An open editor notices a new global type after about a second. In a large repository, that can take a few minutes.
+An open editor notices a new global type after about a second. In a large repository, it can take a minute or longer.
