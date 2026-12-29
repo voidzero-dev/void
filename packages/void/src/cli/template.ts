@@ -257,10 +257,8 @@ export function createPagesStarterTemplate(options: {
   };
 }
 
-/** What loads Void's lint rules in `lint` of a Vite config. */
-export const LINT_RULES_CONFIG = `    jsPlugins: ["void/oxlint-plugin"],
-    rules: { "void/import-cloudflare-types": "error" },
-`;
+/** The import that a Vite config needs to turn on Void's lint rules with `extends: [voidLint]`. */
+export const LINT_PRESET_IMPORT = 'import { voidLint } from "void/oxlint-plugin";';
 
 export function getViteConfig(framework: ScaffoldFramework, lintRules: boolean): string {
   const config = SCAFFOLD_FRAMEWORKS[framework];
@@ -287,9 +285,9 @@ import { defineConfig } from "vite-plus";`;
     : '';
   const lint = `  lint: {
     options: { typeAware: true, typeCheck: true },
-    extends: [cloudflare],
+    extends: [cloudflare${lintRules ? ', voidLint' : ''}],
     env: cloudflare.env,
-${lintRules ? LINT_RULES_CONFIG : ''}    ignorePatterns: [
+    ignorePatterns: [
       ...cloudflare.ignorePatterns,
       "**/dist/**",
       "**/.void/**",
@@ -304,7 +302,7 @@ ${overrides}  },
   if (framework === 'react') {
     return `${imports}
 import { voidPlugin } from "void";
-import { ${config.adapterImport} } from "${config.adapterPlugin}";
+${lintRules ? `${LINT_PRESET_IMPORT}\n` : ''}import { ${config.adapterImport} } from "${config.adapterPlugin}";
 
 export default defineConfig({
 ${lint}  plugins: [
@@ -317,7 +315,7 @@ ${lint}  plugins: [
 
   return `${imports}
 import { voidPlugin } from "void";
-import { ${config.adapterImport} } from "${config.adapterPlugin}";
+${lintRules ? `${LINT_PRESET_IMPORT}\n` : ''}import { ${config.adapterImport} } from "${config.adapterPlugin}";
 
 export default defineConfig({
 ${lint}  plugins: [voidPlugin(), ${config.adapterImport}()],

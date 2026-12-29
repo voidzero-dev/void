@@ -28,10 +28,9 @@ describe.each(['react', 'vue', 'svelte', 'solid'] as const)('%s starter toolchai
     expect(config).toContain('options: { typeAware: true, typeCheck: true }');
     // drizzle-kit writes this metadata on every `void db generate`, not as the formatter would.
     expect(config).toContain('ignorePatterns: ["db/migrations/meta/**"]');
-    expect(config).toContain('extends: [cloudflare]');
+    expect(config).toContain('extends: [cloudflare, voidLint]');
     expect(config).toContain('env: cloudflare.env');
-    expect(config).toContain('jsPlugins: ["void/oxlint-plugin"]');
-    expect(config).toContain('"void/import-cloudflare-types": "error"');
+    expect(config).toContain('import { voidLint } from "void/oxlint-plugin";');
     expect(config).toContain('...cloudflare.ignorePatterns');
     expect(config).toContain('"**/.void/**"');
   });

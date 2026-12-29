@@ -675,15 +675,15 @@ describe('init summary', () => {
         );
 
         const config = await readFile(join(root, 'vite.config.ts'), 'utf8');
-        expect(config.includes('void/oxlint-plugin')).toBe(lintRules);
-        expect(config.includes('void/import-cloudflare-types')).toBe(lintRules);
+        expect(config.includes('import { voidLint } from "void/oxlint-plugin";')).toBe(lintRules);
+        expect(config.includes('extends: [cloudflare, voidLint]')).toBe(lintRules);
         const steps = summaryMessages('→').filter((step) => String(step).includes('lint rules'));
         const reason = installs ? `void@${installs} doesn't have them` : "init didn't install Void";
         expect(steps).toEqual(lintRules ? [] : [expect.stringContaining(reason)]);
         if (!lintRules) {
           expect(steps[0]).toContain(`void@${voidPackageJson.version} has them`);
           expect(steps[0]).toContain(
-            '`jsPlugins: ["void/oxlint-plugin"], rules: { "void/import-cloudflare-types": "error" },`',
+            'add `import { voidLint } from "void/oxlint-plugin";`, and `voidLint` to `extends` in `lint`',
           );
         }
       } finally {
@@ -2863,7 +2863,7 @@ describe('isScaffoldableEmptyProject', () => {
       const reactViteConfig = await readFile(join(root, 'vite.config.ts'), 'utf8');
       expect(reactViteConfig).toContain('from "vite-plus"');
       expect(reactViteConfig).toContain('from "@cloudflare/oxlint-config/vite-plus"');
-      expect(reactViteConfig).toContain('extends: [cloudflare]');
+      expect(reactViteConfig).toContain('extends: [cloudflare, voidLint]');
       expect(reactViteConfig).toContain('env: cloudflare.env');
       expect(reactViteConfig).toContain('...cloudflare.ignorePatterns');
       expect(reactViteConfig).toContain('"**/.void/**"');

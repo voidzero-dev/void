@@ -5,24 +5,37 @@ outline: deep
 
 # Lint Rules
 
-Void ships rules for [oxlint](https://oxc.rs/docs/guide/usage/linter.html), the linter that `vp lint` runs. New apps use them by default. If your project already asks for another version of Void, `void init` checks the installed version first. If it can't, or the version is too old, it prints the lines to add. In an existing app, add them to `vite.config.ts`:
+Void ships rules for [oxlint](https://oxc.rs/docs/guide/usage/linter.html), the linter that `vp lint` runs. New apps use them by default. If your project already asks for another version of Void, `void init` checks the installed version first. If it can't, or the version is too old, it prints what to add. In an existing app, extend `voidLint` in `vite.config.ts`:
 
 ```ts
 import { defineConfig } from 'vite-plus';
 import { voidPlugin } from 'void';
+import { voidLint } from 'void/oxlint-plugin';
 
 export default defineConfig({
-  lint: {
-    jsPlugins: ['void/oxlint-plugin'],
-    rules: {
-      'void/import-cloudflare-types': 'error',
-    },
-  },
+  lint: { extends: [voidLint] },
   plugins: [voidPlugin()],
 });
 ```
 
-Run `vp lint` to see the problems, and `vp lint --fix` to fix them. If your app runs `oxlint` directly, add `jsPlugins` and `rules` to `.oxlintrc.json`.
+If your config already extends another one, add `voidLint` to the list. `voidLint` turns on the rules of the Void version that your app has installed, so an upgrade can add a rule.
+
+Run `vp lint` to see the problems, and `vp lint --fix` to fix them.
+
+To give a rule another level, or to turn it off, add it to `rules`:
+
+```ts
+export default defineConfig({
+  lint: {
+    extends: [voidLint],
+    rules: { 'void/import-cloudflare-types': 'off' },
+  },
+});
+```
+
+In a monorepo, run `vp lint` in the folder of each app. At the root, it doesn't read the `vite.config.ts` of an app.
+
+If your app runs `oxlint` directly, use the same `extends` in `oxlint.config.ts`. A `.oxlintrc.json` file can't import `voidLint`. If the apps of a monorepo use different copies of Void, run `oxlint` in each app. At the root, it stops with `Plugin name 'void' is already registered`.
 
 ## `void/import-cloudflare-types` {#import-cloudflare-types}
 

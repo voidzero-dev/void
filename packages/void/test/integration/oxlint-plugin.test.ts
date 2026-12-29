@@ -29,6 +29,7 @@ type LintRun = {
   root: string;
   /** `file: message` for each report, sorted. */
   reports: Array<string>;
+  severities: Array<string>;
   read: (file: string) => Promise<string>;
 };
 
@@ -71,7 +72,7 @@ export default defineConfig({ lint: { jsPlugins: ['void/oxlint-plugin'], categor
   }
   const { diagnostics, number_of_files } = JSON.parse(stdout.slice(start)) as {
     number_of_files: number;
-    diagnostics: Array<{ filename: string; message: string; code?: string }>;
+    diagnostics: Array<{ filename: string; message: string; severity: string }>;
   };
   if (number_of_files === 0) {
     throw new Error(`vp lint found no files.\n${stdout}${stderr}`);
@@ -79,6 +80,7 @@ export default defineConfig({ lint: { jsPlugins: ['void/oxlint-plugin'], categor
   return {
     root,
     reports: diagnostics.map(({ filename, message }) => `${filename}: ${message}`).sort(),
+    severities: diagnostics.map(({ severity }) => severity),
     read: async (file) => await readFile(join(root, file), 'utf8'),
   };
 }
@@ -336,6 +338,114 @@ const fixes: Record<string, { before: string; after?: string }> = {
   'ignored.ts': { before: `// @ts-ignore old code\n${useBucket}` },
   'unchecked.ts': { before: `// @ts-nocheck\n${useBucket}` },
 };
+
+describe('voidLint', () => {
+  const missing = "src/index.ts: Import R2Bucket from 'void/cloudflare'.";
+  const viteConfig = (lintConfig: string, setup = '') => `import { defineConfig } from 'vite-plus';
+import { voidLint } from 'void/oxlint-plugin';
+${setup}
+export default defineConfig({ lint: { ${lintConfig} } });
+`;
+
+  it('turns on the rules with one line', async () => {
+    const files = {
+      'src/index.ts': useBucket,
+      'vite.config.ts': viteConfig('extends: [voidLint]'),
+      // The type check includes only this folder.
+      'src/config.ts': viteConfig('extends: [voidLint]'),
+    };
+    const { root, reports, severities } = await lint('preset', {}, files);
+    expect(reports).toEqual([missing]);
+    expect(severities).toEqual(['error']);
+    expect(await lintInEditor(root, 'src/index.ts', [])).toEqual([
+      ["Import R2Bucket from 'void/cloudflare'."],
+    ]);
+    const { reports: left, read } = await lint('preset', {}, files, { args: ['--fix'] });
+    expect(left).toEqual([]);
+    expect(await read('src/index.ts')).toBe(bucketImport + useBucket);
+    for (const compiler of [typescript6, typescript7]) {
+      expect(await typecheck(root, compiler)).toEqual([]);
+    }
+  });
+
+  it('works next to the rules and plugins of the app', async () => {
+    const { reports } = await lint(
+      'preset-own',
+      {},
+      {
+        'src/index.ts': `${useBucket}console.log(1);\ndebugger;\n`,
+        'own-plugin.mjs':
+          "export default { meta: { name: 'own' }, rules: { all: { create: (context) => ({ DebuggerStatement: (node) => context.report({ node, message: 'Own rule' }) }) } } };\n",
+        'vite.config.ts': viteConfig(
+          "extends: [shared, voidLint], categories: { correctness: 'off' }, rules: { 'no-console': 'error' }",
+          "const shared = { jsPlugins: [{ name: 'own', specifier: import.meta.resolve('./own-plugin.mjs') }], rules: { 'own/all': 'error' } } as const;",
+        ),
+      },
+    );
+    expect(reports).toEqual([
+      missing,
+      'src/index.ts: Own rule',
+      'src/index.ts: Unexpected console statement.',
+    ]);
+  });
+
+  it('lets the app change the level of a rule', async () => {
+    const withLevel = async (level: string) =>
+      await lint(
+        `preset-${level}`,
+        {},
+        {
+          'src/index.ts': useBucket,
+          'vite.config.ts': viteConfig(
+            `extends: [voidLint], rules: { 'void/import-cloudflare-types': '${level}' }`,
+          ),
+        },
+      );
+    expect((await withLevel('warn')).severities).toEqual(['warning']);
+    expect((await withLevel('off')).reports).toEqual([]);
+  });
+
+  it('loads in a CommonJS app', async () => {
+    const { reports } = await lint(
+      'preset-commonjs',
+      {},
+      {
+        'package.json': '{}',
+        'src/index.ts': useBucket,
+        'vite.config.ts': viteConfig('extends: [voidLint]'),
+      },
+    );
+    expect(reports).toEqual([missing]);
+  });
+
+  it('finds the plugin if only one app of a monorepo has Void', async () => {
+    const folder = await mkdtemp(join(tmpdir(), 'void-lint-preset-'));
+    const app = join(folder, 'apps/web');
+    const link = async (name: string, target: string) => {
+      await mkdir(join(app, 'node_modules'), { recursive: true });
+      await symlink(target, join(app, 'node_modules', name), 'junction');
+    };
+    try {
+      await link('void', join(workspaceRoot, 'packages/void'));
+      await link('vite-plus', join(workspaceRoot, 'packages/void/node_modules/vite-plus'));
+      await mkdir(join(app, 'src'));
+      await mkdir(join(folder, '.git'));
+      await writeFile(join(folder, '.gitignore'), 'node_modules\n');
+      await writeFile(join(folder, 'package.json'), '{ "workspaces": ["apps/*"] }');
+      await writeFile(join(app, 'package.json'), '{ "type": "module" }');
+      await writeFile(join(app, 'vite.config.ts'), viteConfig('extends: [voidLint]'));
+      await writeFile(join(app, 'src/index.ts'), useBucket);
+      const { stdout } = await spawnAsync(
+        process.execPath,
+        [join(app, 'node_modules/vite-plus/bin/vp'), 'lint', '--format', 'unix', 'src'],
+        { cwd: app, encoding: 'utf8' },
+      );
+      expect(stdout).toContain("Import R2Bucket from 'void/cloudflare'.");
+    } finally {
+      await rm(folder, { recursive: true });
+    }
+  });
+});
 
 describe('void/import-cloudflare-types', () => {
   const rules = { 'void/import-cloudflare-types': 'error' };
