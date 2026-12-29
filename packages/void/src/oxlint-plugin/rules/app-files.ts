@@ -1,16 +1,16 @@
-import { existsSync, globSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'pathslash';
 
 /** It also matches a comment such as `the interface R2Bucket`. The rule then misses a type. */
 const DECLARATION = /\b(?:(?:interface|class|enum|namespace|import)\s+(\w+)|type\s+(\w+)\s*[<=])/g;
+/** `declare global { export type { Bucket as R2Bucket } }`, as `unplugin-auto-import` writes it. */
+const EXPORT_LIST = /\bexport\s+(?:type\s+)?\{[^}]*\}/g;
 /** What makes Cloudflare's types global. `wrangler types` writes the second one, often not to Git. */
 const GLOBAL_TYPES_SOURCE = /["']@cloudflare\/workers-types["'/]|worker-configuration/;
-/** The file types whose declarations count. */
-const SOURCE_FILES = '*.{ts,tsx,mts,cts,vue,svelte,astro}';
-/** A lint run reads the files once or a few times, and an editor sees a change after this time. */
-const MAX_AGE_MS = 1000;
+const SOURCE_FILE = /\.(?:[cm]?ts|tsx|vue|svelte|astro)$/;
+const CONFIG_FILE = /^(?:package|tsconfig.*)\.json$/;
 
-type WorkspaceTypes = { readAt: number; declared: ReadonlySet<string> | undefined };
+type WorkspaceTypes = { expiresAt: number; declared: ReadonlySet<string> | undefined };
 const workspaces = new Map<string, WorkspaceTypes>();
 
 export function findPackageRoot(directory: string): string | undefined {
@@ -50,35 +50,52 @@ function findWorkspaceRoot(packageRoot: string): string {
   }
 }
 
+/** What `read` returns, or nothing if a build has just removed the file, or it isn't readable. */
+function readIfPossible<Content>(read: () => Content): Content | undefined {
+  try {
+    return read();
+  } catch {
+    return undefined;
+  }
+}
+
+function findFiles(folder: string, configs: Array<string>, sources: Array<string>): void {
+  for (const entry of readIfPossible(() => readdirSync(folder, { withFileTypes: true })) ?? []) {
+    const { name } = entry;
+    const path = join(folder, name);
+    if (!entry.isDirectory()) {
+      if (CONFIG_FILE.test(name)) {
+        configs.push(path);
+      } else if (SOURCE_FILE.test(name)) {
+        sources.push(path);
+      }
+      // A folder with its own `.git` is another repository, or a worktree with another branch.
+    } else if (name !== 'node_modules' && name !== '.git' && !existsSync(join(path, '.git'))) {
+      findFiles(path, configs, sources);
+    }
+  }
+}
+
 function readDeclaredTypes(root: string): ReadonlySet<string> | undefined {
   const declared = new Set<string>();
-  // `*` skips names that start with a dot, and frameworks write declarations to such a folder.
-  const files = globSync(
-    [
-      `**/${SOURCE_FILES}`,
-      `**/.${SOURCE_FILES}`,
-      `**/.*/**/${SOURCE_FILES}`,
-      '**/{package,tsconfig*}.json',
-    ],
-    {
-      cwd: root,
-      // A folder with its own `.git` is another repository, or a worktree with another branch.
-      exclude: ({ name, parentPath }) =>
-        name === 'node_modules' || name === '.git' || existsSync(join(parentPath, name, '.git')),
-      withFileTypes: true,
-    },
-  );
-  for (const file of files) {
-    // The folder of a route can have a name such as `feed.ts`.
-    if (!file.isFile()) {
-      continue;
-    }
-    const source = readFileSync(join(file.parentPath, file.name), 'utf8');
+  const configs: Array<string> = [];
+  const sources: Array<string> = [];
+  findFiles(root, configs, sources);
+  // A config file often ends the search, before all sources are read.
+  for (const file of [...configs, ...sources]) {
+    const source = readIfPossible(() => readFileSync(file, 'utf8')) ?? '';
     if (GLOBAL_TYPES_SOURCE.test(source)) {
       return undefined;
     }
     for (const [, name, alias = ''] of source.matchAll(DECLARATION)) {
       declared.add(name ?? alias);
+    }
+    if (/\bdeclare\s+global\b/.test(source)) {
+      for (const [list] of source.matchAll(EXPORT_LIST)) {
+        for (const name of list.match(/\w+/g) ?? []) {
+          declared.add(name);
+        }
+      }
     }
   }
   return declared;
@@ -91,9 +108,13 @@ function readDeclaredTypes(root: string): ReadonlySet<string> | undefined {
 export function findDeclaredTypes(packageRoot: string): ReadonlySet<string> | undefined {
   const root = findWorkspaceRoot(packageRoot);
   let types = workspaces.get(root);
-  if (!types || Date.now() - types.readAt > MAX_AGE_MS) {
+  const start = Date.now();
+  if (!types || start > types.expiresAt) {
     const declared = readDeclaredTypes(root);
-    types = { declared, readAt: Date.now() };
+    const end = Date.now();
+    // An editor sees a change after a second. A large repository takes seconds to read, so a lint run
+    // reads it once.
+    types = { declared, expiresAt: end + Math.max(1000, 20 * (end - start)) };
     workspaces.set(root, types);
   }
   return types.declared;

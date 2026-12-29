@@ -5,7 +5,8 @@ export const TYPES_SOURCE = 'void/cloudflare';
 type ImportPosition = { offset: number; before: string; after: string };
 
 /** Comments that have to come before all code, or that apply to more than the next line. */
-const FILE_COMMENT = /^[/!]|@(?:jsx|license|file)|(?:eslint|oxlint)-(?!disable-next-line)/;
+const FILE_COMMENT =
+  /^[/!]|@(?:jsx|license|file|module|packageDocumentation)|(?:eslint|oxlint)-(?!disable-next-line)|biome-ignore-all|deno-lint-ignore-file/;
 
 /** A new line below `node`. A comment at the end of the line stays there. */
 function lineBelow(text: string, node: ESTree.Node, newline: string): ImportPosition {

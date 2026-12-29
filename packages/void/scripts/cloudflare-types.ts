@@ -41,6 +41,9 @@ const BROWSER_FORMS = new Map([
     'RequestInit',
     `Omit<globalThis.RequestInit, 'cf'> & Omit<${OWN_CLASS_PREFIX}RequestInit<Cf>, keyof globalThis.RequestInit> & { cf?: Cf | undefined }`,
   ],
+  // Cloudflare's own accept more than the app's classes do. Node's types have no global with the name.
+  ['HeadersInit', 'NonNullable<ConstructorParameters<typeof globalThis.Headers>[0]>'],
+  ['BodyInit', 'NonNullable<ConstructorParameters<typeof globalThis.Response>[0]>'],
 ]);
 /** What `drizzle-orm/d1` uses as globals. Without them, `run()` returns `any`. */
 const DRIZZLE_GLOBALS = ['D1Database', 'D1PreparedStatement', 'D1Response', 'D1Result'];
@@ -286,7 +289,9 @@ export function generateCloudflareTypes(
           ? [node.exprName]
           : node.type === 'ClassDeclaration'
             ? [node.id, node.superClass]
-            : node.type === 'TSInterfaceDeclaration' || node.type === 'VariableDeclarator'
+            : node.type === 'TSInterfaceDeclaration' ||
+                node.type === 'TSTypeAliasDeclaration' ||
+                node.type === 'VariableDeclarator'
               ? [node.id]
               : [];
       for (const name of names) {
