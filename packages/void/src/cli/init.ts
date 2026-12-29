@@ -89,6 +89,7 @@ import {
   getGeneratedViteConfigPath,
   getScaffoldTsconfigCompilerOptions,
   getViteConfig,
+  LINT_RULES_CONFIG,
   SCAFFOLD_FRAMEWORKS,
   SCAFFOLD_FRAMEWORK_OPTIONS,
   SCAFFOLD_GITIGNORE_LINES,
@@ -2238,13 +2239,19 @@ function scaffoldPagesApp(
 /**
  * Load Void's lint rules in the Vite config of a new starter. A project that already asked for
  * another Void can get a release without them, and `vp lint` fails to start on a missing plugin.
+ * Without an install, the Void that `root` finds can be the one of a parent folder.
  */
-function loadLintRules(root: string, framework: ScaffoldFramework, report: InitReport): void {
+function loadLintRules(
+  root: string,
+  framework: ScaffoldFramework,
+  didInstall: boolean,
+  report: InitReport,
+): void {
   const file = getGeneratedViteConfigPath(readPackageJson(root)?.type);
   if (readFileSync(join(root, file), 'utf8') !== getViteConfig(framework, false)) {
     return;
   }
-  const directory = findInstalledPackage('void', root);
+  const directory = didInstall ? findInstalledPackage('void', root) : undefined;
   const installed = directory ? readPackageJson(directory) : null;
   if ('./oxlint-plugin' in (asRecord(installed?.exports) ?? {})) {
     writeFileSync(join(root, file), getViteConfig(framework, true));
@@ -2252,10 +2259,10 @@ function loadLintRules(root: string, framework: ScaffoldFramework, report: InitR
   }
   const reason = installed
     ? `void@${String(installed.version)} doesn't have them`
-    : "void isn't installed yet, and an older release may not have them";
+    : "init didn't install Void, and the version that this project gets may not have them";
   report.next(
     `${file} doesn't load Void's lint rules, because ${reason}. void@${getOwnVersion()} has them. ` +
-      'To add them: https://void.cloud/reference/lint-rules',
+      `To use them, add this to \`lint\`: \`${LINT_RULES_CONFIG.trim().replaceAll(/\s+/g, ' ')}\``,
   );
 }
 
@@ -3046,6 +3053,7 @@ async function runInitSteps(root: string, report: InitReport, initArgs?: InitArg
   let scaffoldedStarterMode: Exclude<ScaffoldStarterMode, 'static'> | undefined;
   let didScaffoldStarter = false;
   let scaffoldAddedDependencies = false;
+  let didInstall = false;
   let workspaceSubpackageSkip = false;
 
   if (scaffoldStarter) {
@@ -3337,6 +3345,7 @@ async function runInitSteps(root: string, report: InitReport, initArgs?: InitArg
       ? `Run \`${manualInstall}\`, then \`${manualMigration}\` to finish setup`
       : `Run \`${manualInstall}\` to finish setup`;
     const duration = await installProjectDependencies(root, install, report);
+    didInstall = true;
     report.done(`Installed dependencies in ${formatDuration(duration)}`);
     // The workflow was written before this install, which decides its pnpm version.
     if (workflowCreated && state.packageManager === 'pnpm') {
@@ -3353,7 +3362,7 @@ async function runInitSteps(root: string, report: InitReport, initArgs?: InitArg
   }
   report.unfinished = undefined;
   if (didScaffoldStarter && scaffoldedPagesFramework) {
-    loadLintRules(root, scaffoldedPagesFramework, report);
+    loadLintRules(root, scaffoldedPagesFramework, didInstall, report);
   }
   // After every step that writes project files.
   if (didScaffoldStarter && !workspaceSubpackageSkip && initArgs?.install !== false) {

@@ -608,49 +608,86 @@ describe('init summary', () => {
   });
 
   it.each([
-    { name: 'an older release', installed: '1.0.0', lintRules: false },
-    { name: 'a release with the rules', installed: '1.99.0', lintRules: true },
-    { name: 'no install', installed: undefined, lintRules: false },
+    { name: 'an older release', installs: '1.0.0', lintRules: false },
+    { name: 'a release with the rules', installs: '1.99.0', lintRules: true },
+    {
+      name: 'an older release than the parent folder',
+      installs: '1.0.0',
+      parent: '1.99.0',
+      lintRules: false,
+    },
+    {
+      name: 'a newer release than the parent folder',
+      installs: '1.99.0',
+      parent: '1.0.0',
+      lintRules: true,
+    },
+    { name: 'no install', lintRules: false },
+    // The copy of the parent folder isn't the one that the app gets.
+    { name: 'no install below a release with the rules', parent: '1.99.0', lintRules: false },
+    {
+      name: 'an install that waits for the workspace',
+      parent: '1.99.0',
+      workspace: true,
+      lintRules: false,
+    },
   ])(
     'loads the lint rules only if the Void that the project asked for has them: $name',
-    async ({ installed, lintRules }) => {
-      const root = await mkdtemp(join(tmpdir(), 'void-init-lint-rules-'));
+    async ({ installs, parent, workspace, lintRules }) => {
+      const folder = await mkdtemp(join(tmpdir(), 'void-init-lint-rules-'));
+      const root = join(folder, 'app');
+      const install = (directory: string, version: string) => {
+        const target = join(directory, 'node_modules/void');
+        mkdirSync(target, { recursive: true });
+        const exports = {
+          '.': './index.mjs',
+          ...(version === '1.99.0' && { './oxlint-plugin': './a.mjs' }),
+        };
+        writeFileSync(
+          join(target, 'package.json'),
+          JSON.stringify({ name: 'void', version, exports }),
+        );
+      };
       try {
+        await mkdir(root);
         await writeFile(
           join(root, 'package.json'),
           JSON.stringify({ name: 'app', type: 'module', devDependencies: { void: '^1.0.0' } }),
         );
+        if (workspace) {
+          await writeFile(join(folder, 'package.json'), '{ "name": "all", "private": true }');
+          await writeFile(join(folder, 'pnpm-workspace.yaml'), "packages: ['app']\n");
+        }
+        if (parent) {
+          install(folder, parent);
+        }
         mockSpawnSync.mockImplementation((_command, args) => {
-          if (Array.isArray(args) && args[0] === 'install') {
-            const directory = join(root, 'node_modules/void');
-            mkdirSync(directory, { recursive: true });
-            writeFileSync(
-              join(directory, 'package.json'),
-              JSON.stringify({
-                name: 'void',
-                version: installed,
-                exports: { '.': './index.mjs', ...(lintRules && { './oxlint-plugin': './a.mjs' }) },
-              }),
-            );
+          if (installs && Array.isArray(args) && args[0] === 'install') {
+            install(root, installs);
           }
           return { status: 0, stdout: '', stderr: '' };
         });
         const flags = ['--framework', 'react', '--starter', 'static', '--deploy', 'none'];
 
-        await runInitCommand(root, parseInitArgs(installed ? flags : [...flags, '--no-install']));
+        await runInitCommand(
+          root,
+          parseInitArgs(installs || workspace ? flags : [...flags, '--no-install']),
+        );
 
         const config = await readFile(join(root, 'vite.config.ts'), 'utf8');
         expect(config.includes('void/oxlint-plugin')).toBe(lintRules);
         expect(config.includes('void/import-cloudflare-types')).toBe(lintRules);
         const steps = summaryMessages('→').filter((step) => String(step).includes('lint rules'));
-        expect(steps).toEqual(
-          lintRules ? [] : [expect.stringContaining(`void@${voidPackageJson.version} has them`)],
-        );
-        if (installed && !lintRules) {
-          expect(steps[0]).toContain(`void@${installed} doesn't have them`);
+        const reason = installs ? `void@${installs} doesn't have them` : "init didn't install Void";
+        expect(steps).toEqual(lintRules ? [] : [expect.stringContaining(reason)]);
+        if (!lintRules) {
+          expect(steps[0]).toContain(`void@${voidPackageJson.version} has them`);
+          expect(steps[0]).toContain(
+            '`jsPlugins: ["void/oxlint-plugin"], rules: { "void/import-cloudflare-types": "error", "void/no-shared-request-state": "warn", "void/no-server-import-in-page": "warn", "void/no-internals": "warn", },`',
+          );
         }
       } finally {
-        await rm(root, { recursive: true, force: true });
+        await rm(folder, { recursive: true, force: true });
       }
     },
   );

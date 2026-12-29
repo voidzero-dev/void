@@ -537,6 +537,90 @@ describe('void/import-cloudflare-types', () => {
     ]);
   });
 
+  it('finds a declaration however it is written', async () => {
+    const files = 'export interface Files { mine: true }\n';
+    const quiet: Record<string, string> = {
+      'type-comment': 'type R2Bucket /* storage adapter */ = { tenant: string };\n',
+      'type-comments':
+        '/*1*/ declare /*2*/ type /*3*/ R2Bucket /*4*/ < /*5*/ T /*6*/ = /*7*/ 1 /*8*/ > /*9*/ = /*10*/ { a: T };\n',
+      'type-lines': 'type R2Bucket // two\n  = // three\n  { tenant: string };\n',
+      'type-exported': "export type /* a */ R2Bucket /* b */ = import('./files.ts').Files;\n",
+      'type-generic': 'type R2Bucket<T extends { a: "=" } = { a: "=" }> = T;\n',
+      'interface-comments': 'declare /*1*/ interface /*2*/ R2Bucket /*3*/ { /*4*/ a: 1 }\n',
+      'interface-merged': 'interface R2Bucket { a: 1 }\ninterface R2Bucket { b: 2 }\n',
+      'interface-extends': 'interface /*1*/ R2Bucket extends Array<string> {}\n',
+      class: 'declare /*1*/ abstract /*2*/ class /*3*/ R2Bucket /*4*/ { a: 1 }\n',
+      enum: 'declare /*1*/ const /*2*/ enum /*3*/ R2Bucket /*4*/ { A }\n',
+      namespace: 'declare /*1*/ namespace /*2*/ R2Bucket.Files { type A = 1 }\n',
+      global:
+        'export {};\ndeclare /*1*/ global /*2*/ { /*3*/ type /*4*/ R2Bucket /*5*/ = { a: 1 } }\n',
+      'global-in-a-module':
+        "export {};\ndeclare module 'x' { global { interface /*1*/ R2Bucket { a: 1 } } }\n",
+      'global-export':
+        "export {};\ndeclare global { export /*1*/ type /*2*/ { /*3*/ Files /*4*/ as /*5*/ R2Bucket /*6*/ } from './files.ts' }\n",
+      'global-import': 'import /*1*/ R2Bucket /*2*/ = Acme.Bucket;\n',
+      library: 'export type A = 1;\nexport /*1*/ as /*2*/ namespace /*3*/ R2Bucket;\n',
+      // The rule can't tell what this file declares.
+      broken: 'type R2Bucket = { tenant: ;\n',
+    };
+    const reported: Record<string, string> = {
+      strings:
+        'export const text = [\'interface R2Bucket {}\', "type R2Bucket = 1", `class R2Bucket {}`];\n',
+      comments:
+        '// interface R2Bucket {}\n/* type R2Bucket = 1 */\n/** class R2Bucket {} */\nexport {};\n',
+      members:
+        'export const list = { type: R2BucketList, interface: 1 };\ndeclare const R2BucketList: 1;\n',
+      reexport: "export type { Files as R2Bucket } from './files.ts';\n",
+    };
+    const components: Record<string, Record<string, string>> = {
+      vue: {
+        'src/A.vue':
+          '<script setup lang="tsx">\ndeclare global { type R2Bucket /* a */ = { a: 1 } }\nconst view = <p />;\n</script>\n<template><p /></template>\n',
+      },
+      svelte: {
+        'src/A.svelte':
+          '<script lang="ts" module>\ndeclare global { type R2Bucket /* a */ = { a: 1 } }\n</script>\n<p />\n',
+      },
+      astro: {
+        'src/A.astro':
+          '---\ndeclare global { type R2Bucket /* a */ = { a: 1 } }\nif (Astro.url) return Astro.redirect("/");\n---\n<p />\n',
+      },
+      'astro-text': {
+        'src/A.astro': '---\nconst a = 1;\n---\n<p>The interface R2Bucket {a}</p>\n',
+      },
+      'vue-text': { 'src/A.vue': '<template><p>The interface R2Bucket</p></template>\n' },
+    };
+    const apps = {
+      ...Object.fromEntries(
+        Object.entries({ ...quiet, ...reported }).map(([name, source]) => [
+          name,
+          { 'src/env.ts': source },
+        ]),
+      ),
+      ...components,
+    };
+    const all: Record<string, string> = {};
+    for (const [name, app] of Object.entries(apps)) {
+      const base = {
+        '.git/HEAD': '',
+        'package.json': '{"type":"module"}',
+        'src/files.ts': files,
+        'src/index.ts': useBucket,
+      };
+      for (const [file, source] of Object.entries({ ...base, ...app })) {
+        all[`${name}/${file}`] = source;
+      }
+    }
+    const { reports, read } = await lint('declarations', rules, all, { args: ['--fix'] });
+    expect(reports.filter((report) => report.includes('R2Bucket from'))).toEqual([]);
+    const fixed = await Promise.all(
+      Object.keys(apps).map(async (name) =>
+        (await read(`${name}/src/index.ts`)) === useBucket ? [] : [name],
+      ),
+    );
+    expect(fixed.flat()).toEqual([...Object.keys(reported), 'astro-text', 'vue-text']);
+  });
+
   it('reads the workspace of an app that has no Git repository', async () => {
     const folder = await mkdtemp(join(tmpdir(), 'void-lint-'));
     const files = {
@@ -590,7 +674,12 @@ describe('void/import-cloudflare-types', () => {
 
   // TypeScript refuses the import in CommonJS with `module: Node16`.
   it('leaves the import to you in a CommonJS package', async () => {
-    const files = { 'package.json': '{}', 'src/index.ts': useBucket, 'src/module.mts': useBucket };
+    const manifest = JSON.stringify({ publishConfig: { type: 'module' } });
+    const files = {
+      'package.json': manifest,
+      'src/index.ts': useBucket,
+      'src/module.mts': useBucket,
+    };
     const { reports, read } = await lint('commonjs', rules, files, { args: ['--fix'] });
     expect(reports).toEqual(["src/index.ts: Import R2Bucket from 'void/cloudflare'."]);
     expect(await read('src/index.ts')).toBe(useBucket);

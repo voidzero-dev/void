@@ -1,10 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'pathslash';
+import { readDeclaredTypes } from './declared-types.ts';
 
-/** It also matches a comment such as `the interface R2Bucket`. The rule then misses a type. */
-const DECLARATION = /\b(?:(?:interface|class|enum|namespace|import)\s+(\w+)|type\s+(\w+)\s*[<=])/g;
-/** `declare global { export type { Bucket as R2Bucket } }`, as `unplugin-auto-import` writes it. */
-const EXPORT_LIST = /\bexport\s+(?:type\s+)?\{[^}]*\}/g;
 /** What makes Cloudflare's types global. `wrangler types` writes the second one, often not to Git. */
 const GLOBAL_TYPES_SOURCE = /["']@cloudflare\/workers-types["'/]|worker-configuration/;
 const SOURCE_FILE = /\.(?:[cm]?ts|tsx|vue|svelte|astro)$/;
@@ -80,8 +77,16 @@ function findFiles(folder: string, configs: Array<string>, sources: Array<string
   }
 }
 
-function readDeclaredTypes(root: string): ReadonlySet<string> | undefined {
-  const declared = new Set<string>();
+/**
+ * The files that mention one of `names`, which few do. It's `undefined` if a file can make Cloudflare's
+ * types global.
+ */
+function findMentions(
+  root: string,
+  names: ReadonlySet<string>,
+): Array<{ file: string; source: string; mentioned: Array<string> }> | undefined {
+  const anyName = new RegExp(String.raw`\b(?:${[...names].join('|')})\b`, 'g');
+  const mentions: Array<{ file: string; source: string; mentioned: Array<string> }> = [];
   const configs: Array<string> = [];
   const sources: Array<string> = [];
   findFiles(root, configs, sources);
@@ -91,34 +96,35 @@ function readDeclaredTypes(root: string): ReadonlySet<string> | undefined {
     if (GLOBAL_TYPES_SOURCE.test(source)) {
       return undefined;
     }
-    for (const [, name, alias = ''] of source.matchAll(DECLARATION)) {
-      declared.add(name ?? alias);
-    }
-    if (/\bdeclare\s+global\b/.test(source)) {
-      for (const [list] of source.matchAll(EXPORT_LIST)) {
-        for (const name of list.match(/\w+/g) ?? []) {
-          declared.add(name);
-        }
-      }
+    const mentioned = SOURCE_FILE.test(file) ? source.match(anyName) : null;
+    if (mentioned) {
+      mentions.push({ file, source, mentioned });
     }
   }
-  return declared;
+  return mentions;
 }
 
 /**
- * The names of all types that the package in `packageRoot` and the other packages of its repository
+ * Which of `names` the package in `packageRoot` and the other packages of its repository
  * declare. It's `undefined` if one of them can make Cloudflare's types global.
  */
-export function findDeclaredTypes(packageRoot: string): ReadonlySet<string> | undefined {
+export function findDeclaredTypes(
+  packageRoot: string,
+  names: ReadonlySet<string>,
+): ReadonlySet<string> | undefined {
   const root = findWorkspaceRoot(packageRoot);
   let types = workspaces.get(root);
   const start = Date.now();
   if (!types || start > types.expiresAt) {
-    const declared = readDeclaredTypes(root);
-    const end = Date.now();
+    const mentions = findMentions(root, names);
     // An editor sees a change after a second. A large repository takes seconds to read, so a lint run
     // reads it once.
-    types = { declared, expiresAt: end + Math.max(1000, 20 * (end - start)) };
+    const validFor = Math.max(1000, 20 * (Date.now() - start));
+    // A file with a syntax error can declare any name that it mentions.
+    const declared = mentions?.flatMap(({ file, source, mentioned }) => [
+      ...(readDeclaredTypes(file, source) ?? mentioned),
+    ]);
+    types = { declared: declared && new Set(declared), expiresAt: Date.now() + validFor };
     workspaces.set(root, types);
   }
   return types.declared;

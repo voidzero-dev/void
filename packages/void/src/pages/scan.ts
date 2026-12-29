@@ -18,9 +18,9 @@ import { DIRECTORY_MIDDLEWARE_FILES } from '../shared/convention-files.ts';
 import { ROUTE_EXTENSIONS, ROUTE_EXTENSIONS_SET } from '../shared/file-extensions.ts';
 import { analyzeModuleExports, readModuleExports } from '../shared/module-exports.ts';
 import type { ModuleExports } from '../shared/module-exports.ts';
+import { MARKDOWN_SCRIPT_RE, scriptBlocks } from '../shared/script-blocks.ts';
 import { deriveFromSource } from '../shared/source-analysis-cache.ts';
 import { mayExportAll, staticExports, staticLiteral } from '../shared/static-exports.ts';
-import { MARKDOWN_SCRIPT_RE, scriptBlocks } from './island-imports.ts';
 import { resolveNamedLayout } from './layout-resolution.ts';
 import { patternToRegex } from './manifest.ts';
 import type {

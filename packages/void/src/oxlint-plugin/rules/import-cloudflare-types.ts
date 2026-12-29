@@ -64,7 +64,8 @@ function isCommonJs(filename: string, root: string): boolean {
   return (
     filename.endsWith('.cts') ||
     (/\.tsx?$/.test(filename) &&
-      !/"type"\s*:\s*"module"/.test(readFileSync(join(root, 'package.json'), 'utf8')))
+      (JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { type?: string }).type !==
+        'module')
   );
 }
 
@@ -80,7 +81,8 @@ export const importCloudflareTypesRule: Rule = {
           return;
         }
         const root = findPackageRoot(dirname(filename));
-        const declared = root === undefined ? undefined : findDeclaredTypes(root);
+        const declared =
+          root === undefined ? undefined : findDeclaredTypes(root, readCloudflareTypeNames());
         if (root === undefined || !declared) {
           return;
         }
