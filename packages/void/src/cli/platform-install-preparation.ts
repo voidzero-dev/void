@@ -5,8 +5,10 @@ import {
   transitionInstallation,
   parsePlatformAuthenticationSetup,
 } from '@void/platform';
-import type { PlatformDeploymentManifest } from '@void/platform';
+import type { PlatformDeploymentManifest, PlatformInstallationManifest } from '@void/platform';
 import type { PlatformRuntimeManifest } from '@void/platform/installer';
+import { catchInterrupt } from './interrupt.ts';
+import { getErrorMessage } from './output.ts';
 import {
   ensurePlatformAccessHealthChecks,
   platformPublicAccessCandidates,
@@ -212,6 +214,87 @@ export async function preflightInstallationAuthentication(
   return liveAuthentication;
 }
 
+/** A command that stopped before it changed anything, so there is nothing to recover. */
+export class PlatformUnchangedError extends Error {}
+
+/**
+ * Opens admission again after a command that was killed while it waited for deployments. Only that
+ * wait saves `provisioning` while the last operation is still complete.
+ */
+export function reopenDeploymentAdmission(
+  manifest: PlatformInstallationManifest,
+  updatedAt: string,
+): PlatformInstallationManifest {
+  return manifest.status === 'provisioning' && manifest.operation?.phase === 'complete'
+    ? { ...manifest, status: 'installed', updatedAt }
+    : manifest;
+}
+
+/**
+ * For a runtime that can't finish or clean up what a deployment does: closes admission, waits for the
+ * running deployments, and then runs `check`. Its answer holds while admission is closed, because
+ * only a deployment creates what it looks for. When a step fails, or on Ctrl+C, admission opens
+ * again.
+ */
+export async function drainDeployments(
+  input: InstallationAuthenticationInput &
+    Readonly<{
+      lock: Pick<PlatformDatabaseLifecycleLock, 'checkpoint' | 'readAuthenticationState'>;
+      check: () => Promise<void>;
+      now: () => string;
+    }>,
+): Promise<void> {
+  const { state, dependencies, lock, check, now } = input;
+  const { checkpoint } = lock;
+  if (!checkpoint) {
+    throw new Error('platform: The database lifecycle lock cannot fence deployment admission.');
+  }
+  const save = async (manifest: PlatformInstallationManifest) => {
+    state.manifest = manifest;
+    writeInstallationManifest(manifest);
+    await checkpoint(manifest);
+  };
+  const before = state.manifest;
+  // The probe needs the credentials for a hostname behind Access.
+  const preview = { ...input, state: { ...state } };
+  applyInstallationAuthentication(preview, await lock.readAuthenticationState?.());
+  activateInstallationAccessCredentials(preview.state);
+  using interrupted = catchInterrupt();
+  try {
+    // Admission takes a shared row lock on this record in the transaction that creates its
+    // deployment job, and only `installed` admits one. So this update closes it before the probe
+    // counts jobs.
+    await save(
+      before.status === 'installed'
+        ? transitionInstallation(before, 'provisioning', now())
+        : before,
+    );
+    dependencies.onProgress?.('Waiting for running deployments to end');
+    await (dependencies.verifyDeploymentExecutionDrain ?? verifyPlatformDeploymentExecutionDrain)(
+      state.plan.apiUrl,
+      createPlatformHealthProbeToken(before.ownershipNonce),
+      before.id,
+      undefined,
+      { signal: interrupted.signal, onProgress: dependencies.onProgress },
+    );
+    await check();
+    interrupted.signal.throwIfAborted();
+  } catch (error) {
+    const reason = interrupted.signal.aborted
+      ? 'platform: Stopped. Nothing changed.'
+      : getErrorMessage(error);
+    try {
+      await save({ ...before, updatedAt: now() });
+    } catch (saveError) {
+      throw new PlatformUnchangedError(
+        `${reason} New deployments still fail, because the platform's record couldn't be saved: ${getErrorMessage(saveError)} Run the command again.`,
+        { cause: error },
+      );
+    }
+    throw new PlatformUnchangedError(reason, { cause: error });
+  }
+}
+
 export async function prepareInstallationAuthentication(
   input: InstallationAuthenticationInput &
     Readonly<{
@@ -220,7 +303,7 @@ export async function prepareInstallationAuthentication(
       checkedAuthentication?: PlatformLiveAuthenticationState | null;
     }>,
 ): Promise<void> {
-  const { state, releaseDatabaseLock, runtime, now, dependencies, checkedAuthentication } = input;
+  const { state, releaseDatabaseLock, now, dependencies, checkedAuthentication } = input;
   const { authenticationProtocolTransition } = input;
   const { workerSecretUpdateIntent } = state;
   const liveAuthentication =
@@ -248,25 +331,6 @@ export async function prepareInstallationAuthentication(
   if (state.manifest.status !== 'provisioning') {
     state.manifest = transitionInstallation(state.manifest, 'provisioning', now());
     writeInstallationManifest(state.manifest);
-  }
-  if (
-    runtime.deploymentExecution !== 1 &&
-    (state.manifest.deploymentExecution === 1 ||
-      dependencies.databaseRollbackSource?.manifest.deploymentExecution === 1)
-  ) {
-    // Admission takes a shared row lock on this authoritative checkpoint in the
-    // transaction that creates its deployment job. This update closes admission
-    // before the probe counts jobs, and before a Queue consumer can be removed.
-    if (!releaseDatabaseLock.checkpoint) {
-      throw new Error('platform: The database lifecycle lock cannot fence deployment admission.');
-    }
-    await releaseDatabaseLock.checkpoint(state.manifest);
-    dependencies.onProgress?.('Verifying durable deployment operations have drained');
-    await (dependencies.verifyDeploymentExecutionDrain ?? verifyPlatformDeploymentExecutionDrain)(
-      state.plan.apiUrl,
-      createPlatformHealthProbeToken(state.manifest.ownershipNonce),
-      state.manifest.id,
-    );
   }
 
   if (dependencies.prepareAuthentication) {

@@ -24,7 +24,7 @@ import {
   teardownEnv,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
-import { securityOff } from './security-fixtures.ts';
+import { createInstallationTable, securityOff } from './security-fixtures.ts';
 import {
   askPublic,
   gateZeroTrustInput,
@@ -37,6 +37,7 @@ import type { GateSetup } from './security-gate-fixtures.ts';
 let env: TestEnv;
 beforeAll(async () => {
   env = await setupEnv();
+  await createInstallationTable(env);
 });
 afterAll(teardownEnv);
 beforeEach(async () => {

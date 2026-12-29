@@ -96,7 +96,21 @@ afterEach(async () => {
 
 it('installs, upgrades, repairs, rolls back and uninstalls a platform with custom domains', async () => {
   postgres.database = await createTestPostgres();
-  const cloudflare = createFakeCloudflareAccount();
+  const recordedStatus = async () => {
+    const { rows } = await postgres.database!.query<{ status: string }>(
+      "SELECT lifecycle_manifest->>'status' AS status FROM public.__void_platform_installation",
+    );
+    return rows[0].status;
+  };
+  /** The deployments that still run when the CLI asks. */
+  const runningDeployments = vi.fn(async () => 0);
+  const cloudflare = createFakeCloudflareAccount({
+    readDeployments: async () => ({
+      // As the API does: only an installed platform admits a deployment.
+      admissionClosed: (await recordedStatus()) !== 'installed',
+      pendingDeployments: await runningDeployments(),
+    }),
+  });
   vi.stubGlobal('fetch', cloudflare.fetch);
   const secret = randomBytes(32).toString('base64');
   const environment: Record<string, string> = {
@@ -178,9 +192,13 @@ it('installs, upgrades, repairs, rolls back and uninstalls a platform with custo
   await postgres.database.exec(`
     INSERT INTO users (id, email, provider, provider_id) VALUES ('user', 'a@example.test', 'github', '1');
     INSERT INTO projects (id, user_id, slug) VALUES ('project', 'user', 'search');
-    INSERT INTO resources (id, project_id, type, cf_id, binding_name)
-      VALUES ('index', 'project', 'vectorize', 'void-index', 'VECTORS');
   `);
+  const createIndex = () =>
+    postgres.database!.exec(`
+      INSERT INTO resources (id, project_id, type, cf_id, binding_name)
+        VALUES ('index', 'project', 'vectorize', 'void-index', 'VECTORS');
+    `);
+  await createIndex();
   const deployed = cloudflare.variable(api, 'PLATFORM_VERSION');
   for (const flags of [['--plan'], []]) {
     await expect(run(...rollback, ...flags)).rejects.toThrow(
@@ -202,6 +220,45 @@ it('installs, upgrades, repairs, rolls back and uninstalls a platform with custo
   expect(cloudflare.variable(api, 'PLATFORM_VERSION')).toBe(deployed);
   await postgres.database.exec('DELETE FROM project_cleanup_jobs');
   await run(...rollback, '--plan');
+
+  // A deployment that started before the rollback, and creates its index while the rollback waits.
+  await postgres.database.exec(
+    "INSERT INTO projects (id, user_id, slug) VALUES ('project', 'user', 'search')",
+  );
+  const cannotDelete = "The chosen runtime can't delete Vectorize indexes";
+  let recordWhileWaiting: unknown;
+  runningDeployments.mockImplementationOnce(async () => {
+    const { rows } = await postgres.database!.query<{ lifecycle_manifest: unknown }>(
+      'SELECT lifecycle_manifest FROM public.__void_platform_installation',
+    );
+    recordWhileWaiting = rows[0].lifecycle_manifest;
+    await createIndex();
+    return 1;
+  });
+  await expect(run(...rollback)).rejects.toThrow(cannotDelete);
+  expect(runningDeployments).toHaveBeenCalledTimes(2);
+  expect(cloudflare.variable(api, 'PLATFORM_VERSION')).toBe(deployed);
+  expect(await recordedStatus()).toBe('installed');
+
+  // A command that was killed while it waited leaves this record. The next one admits deployments
+  // again, also when it fails.
+  await postgres.database.query(
+    'UPDATE public.__void_platform_installation SET lifecycle_manifest = $1::jsonb',
+    [JSON.stringify(recordWhileWaiting)],
+  );
+  expect(await recordedStatus()).toBe('provisioning');
+  await expect(run(...rollback)).rejects.toThrow(cannotDelete);
+  expect(await recordedStatus()).toBe('installed');
+  await postgres.database.exec('DELETE FROM resources; DELETE FROM projects;');
+
+  // Ctrl+C while it waits.
+  runningDeployments.mockImplementationOnce(async () => {
+    process.emit('SIGINT');
+    return 1;
+  });
+  await expect(run(...rollback)).rejects.toThrow('Stopped. Nothing changed.');
+  expect(cloudflare.variable(api, 'PLATFORM_VERSION')).toBe(deployed);
+  expect(await recordedStatus()).toBe('installed');
 
   postgres.silent = true;
   const warn = vi.spyOn(log, 'warn');

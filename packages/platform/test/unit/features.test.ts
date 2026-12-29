@@ -6,7 +6,8 @@ it('keeps the runtime token permissions that earlier versions exported', () => {
     runtimeTokenCheck ? [[name, runtimeTokenCheck]] : [],
   );
   expect(Object.fromEntries(permissions)).toEqual({
-    customDomains: 'Zone → SSL and Certificates → Edit on the application zone',
+    customDomains:
+      'Zone → SSL and Certificates → Edit and, unless the zone is dedicated, Zone → Workers Routes → Edit on the application zone',
     artifacts: 'Account → Artifacts → Write',
     aiSearch: 'Account → AI Search → Write',
     vectorize: 'Account → Vectorize → Write',
