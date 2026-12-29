@@ -9,6 +9,7 @@
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
+import { isFeatureOnInRecord } from '../installation-record.ts';
 import type { ProjectAuditActor } from '../project-audit.ts';
 import { ZeroTrustConfigurationError } from '../zero-trust/configuration.ts';
 import { errorMessage, ZeroTrustUnavailableError } from '../zero-trust/errors.ts';
@@ -16,7 +17,7 @@ import { reconcileProjectZeroTrustGated } from '../zero-trust/project.ts';
 import type { GatedReconciliation } from '../zero-trust/project.ts';
 import { MAX_ROUTING_KEYS_PER_RUN } from '../zero-trust/routing.ts';
 import type { RoutingBudget } from '../zero-trust/routing.ts';
-import { pokeSecurityScanScheduler, securityAuditsOn } from './enqueue.ts';
+import { pokeSecurityScanScheduler } from './enqueue.ts';
 import { SecurityApiError } from './errors.ts';
 import { securityWorkPaused } from './paused.ts';
 import { parseBypassReason, readOpenPublicRequest } from './public-gate.ts';
@@ -85,7 +86,7 @@ export async function recheckPublicRequestForScan(
   scanId: string,
 ): Promise<void> {
   // While the platform is disabled, a request stays open with no Access change.
-  if (!securityAuditsOn(env) || (await securityWorkPaused(env))) {
+  if (!(await isFeatureOnInRecord(db, env, 'securityAudits')) || (await securityWorkPaused(env))) {
     return;
   }
   const [scan] = await db
@@ -171,7 +172,7 @@ export async function reconcilePendingPublicRequests(
       )
       .catch(() => undefined);
   }
-  if (judged > 0 && securityAuditsOn(env)) {
+  if (judged > 0 && (await isFeatureOnInRecord(db, env, 'securityAudits'))) {
     await pokeSecurityScanScheduler(env);
   }
   return judged;

@@ -19,7 +19,8 @@ vi.mock('../../src/db.ts', () => ({
       where: () => query,
       limit: mocks.row,
     };
-    return { select: () => query };
+    // No installation record, so the capability below decides.
+    return { select: () => query, execute: async () => ({ rows: [] }) };
   },
 }));
 vi.mock('../../src/capabilities.ts', () => ({ getPlatformCapabilities: mocks.capability }));

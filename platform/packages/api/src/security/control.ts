@@ -10,6 +10,7 @@ import { getPlatformCapabilities } from '../capabilities.ts';
 import { createDb } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { withFeatureSettings } from '../feature-settings.ts';
+import { confirmFeatureSettings } from '../installation-record.ts';
 import {
   securityScannerIdentity,
   securityScannerTarget,
@@ -62,22 +63,23 @@ export class SecurityScanControl extends WorkerEntrypoint<
    * settings, or null when the binding props name another caller or security audits are off.
    */
   private async trustedEnv(scanId: unknown, attempt: unknown): Promise<ApiEnv['Bindings'] | null> {
-    const env = await withFeatureSettings(this.env);
-    if (!getPlatformCapabilities(env).securityAudits) {
+    const expected = securityScannerIdentity(securityScannerTarget(this.env).installationKey);
+    const props = this.ctx.props;
+    if (
+      props?.protocol !== expected.protocol ||
+      props.installation !== expected.installation ||
+      typeof scanId !== 'string' ||
+      scanId.length === 0 ||
+      scanId.length > 64 ||
+      typeof attempt !== 'number' ||
+      !Number.isSafeInteger(attempt) ||
+      attempt <= 0
+    ) {
       return null;
     }
-    const expected = securityScannerIdentity(securityScannerTarget(env).installationKey);
-    const props = this.ctx.props;
-    return props?.protocol === expected.protocol &&
-      props.installation === expected.installation &&
-      typeof scanId === 'string' &&
-      scanId.length > 0 &&
-      scanId.length <= 64 &&
-      typeof attempt === 'number' &&
-      Number.isSafeInteger(attempt) &&
-      attempt > 0
-      ? env
-      : null;
+    // The controller ends the scan when a call gets no bindings.
+    const env = await confirmFeatureSettings(await withFeatureSettings(this.env), 'securityAudits');
+    return getPlatformCapabilities(env).securityAudits ? env : null;
   }
 
   async heartbeat(scanId: string, attempt: number): Promise<ScanFence> {
