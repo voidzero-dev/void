@@ -44,7 +44,11 @@ function createProxyEnv() {
 async function connect(
   route: 'service binding' | 'HTTPS',
   proxyEnv: ReturnType<typeof createProxyEnv>['env'],
-  { upstream, oldProxy }: { upstream?: typeof fetch; oldProxy?: boolean } = {},
+  {
+    upstream,
+    oldProxy,
+    body,
+  }: { upstream?: typeof fetch; oldProxy?: boolean; body?: ReadableStream } = {},
 ) {
   vi.resetModules();
   const { envContext } = await import('../../../../../packages/void/src/runtime/env/raw.ts');
@@ -55,7 +59,10 @@ async function connect(
     requests.push({ path, body: String(init?.body) });
     // An older proxy handles the new route like any other route that it doesn't have.
     const target = oldProxy ? url.replace('toMarkdown-files', 'missing-route') : url;
-    return await worker.fetch(new Request(target, init), proxyEnv);
+    return await worker.fetch(
+      new Request(target, body ? ({ ...init, body, duplex: 'half' } as RequestInit) : init),
+      proxyEnv,
+    );
   };
   vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) =>
     typeof input === 'string' && input.startsWith('https://proxy.example.com/')
@@ -80,6 +87,7 @@ async function connect(
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -139,6 +147,110 @@ describe.each(['service binding', 'HTTPS'] as const)('files through the AI proxy
     expect(app.requests).toEqual([]);
   });
 
+  it.each([undefined, null, 5])('passes a document with the name %s on', async (name) => {
+    const { env, received } = createProxyEnv();
+    const app = await connect(route, env);
+    // A direct deployment also leaves it to Cloudflare to accept or refuse the name.
+    await app((ai) => ai.toMarkdown([{ name: name as never, blob: new Blob(['x']) }]));
+    expect(received).toEqual([{ name, mimeType: '', bytes: Uint8Array.of(120) }]);
+  });
+
+  it("reports Cloudflare's reason when it can't convert a file", async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { env, toMarkdown } = createProxyEnv();
+    toMarkdown.mockRejectedValue(new Error('Unsupported file type: bad'));
+    const app = await connect(route, env);
+    await expect(
+      app((ai) => ai.toMarkdown({ name: 'a.bad', blob: new Blob(['x']) })),
+    ).rejects.toThrow(
+      `ai: Proxy request failed with 502: '{"error":"Unsupported file type: bad"}'.`,
+    );
+  });
+
+  it("doesn't keep the encoded files while Cloudflare converts them", async () => {
+    const { env, toMarkdown } = createProxyEnv();
+    const app = await connect(route, env);
+    const parse = vi.spyOn(JSON, 'parse');
+    let held = '';
+    toMarkdown.mockImplementation(async () => {
+      held = JSON.stringify(parse.mock.results);
+      return [];
+    });
+    const blob = new Blob(['some file']);
+    await app((ai) => ai.toMarkdown([{ name: 'a.txt', blob }]));
+    await app((ai) => ai.toMarkdown({ name: 'b.txt', blob }));
+    expect(held).toContain('b.txt');
+    expect(held).not.toContain(btoa('some file'));
+  });
+
+  it('says that an upload took too long', async () => {
+    const { env } = createProxyEnv();
+    const app = await connect(route, env, { body: new ReadableStream() });
+    vi.useFakeTimers();
+    const error = app((ai) => ai.toMarkdown({ name: 'a.txt', blob: new Blob(['x']) })).catch(
+      String,
+    );
+    await vi.waitFor(() => expect(app.requests).toHaveLength(1));
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(await error).toBe(
+      'Error: ai: The files for ai.toMarkdown() took too long to reach the Void platform. Try again, or send fewer or smaller files in one call.',
+    );
+  });
+
+  it('stops reading a stream for a provider when the signal aborts', async () => {
+    const { env } = createProxyEnv();
+    const app = await connect(route, env);
+    const controller = new AbortController();
+    const cancel = vi.fn();
+    const call = app((ai) =>
+      ai.provider('openai').fetch('/audio', {
+        body: new ReadableStream({ cancel }),
+        signal: controller.signal,
+      }),
+    );
+    controller.abort(new Error('stopped'));
+    await expect(call).rejects.toThrow('stopped');
+    await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce());
+    expect(app.requests).toEqual([]);
+  });
+
+  it('stops reading a stream for a provider above the limit', async () => {
+    const { env } = createProxyEnv();
+    const app = await connect(route, env);
+    const cancel = vi.fn();
+    let chunks = 0;
+    const body = new ReadableStream({
+      pull(controller) {
+        chunks++;
+        controller.enqueue(new Uint8Array(1024 * 1024));
+        if (chunks === 12) {
+          controller.close();
+        }
+      },
+      cancel,
+    });
+    await expect(app((ai) => ai.provider('openai').fetch('/audio', { body }))).rejects.toThrow(
+      'ai: The stream for ai.provider().fetch() is too large. A Void platform takes about 6 MiB in one request.',
+    );
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(chunks).toBeLessThan(10);
+    expect(app.requests).toEqual([]);
+  });
+
+  it('checks only the model inputs that JSON sends', async () => {
+    const { env, run } = createProxyEnv();
+    const app = await connect(route, env);
+    const upload = { file: new Blob(['x']), toJSON: () => ({ id: 1 }) };
+    await app((ai) => ai.run('@cf/model', { upload }));
+    expect(run.mock.calls[0][1]).toEqual({ upload: { id: 1 } });
+
+    const circular: Record<string, unknown> = {};
+    circular.self = circular;
+    await expect(app((ai) => ai.run('@cf/model', circular))).rejects.toThrow(
+      'Converting circular structure to JSON',
+    );
+  });
+
   it('sends the bytes of a stream as a provider body', async () => {
     const { env } = createProxyEnv();
     const upstream = vi.fn<typeof fetch>(async () => Response.json({ ok: true }));
@@ -177,7 +289,7 @@ describe.each(['service binding', 'HTTPS'] as const)('files through the AI proxy
     const { env } = createProxyEnv();
     const app = await connect(route, env);
     const inputs = { audio: { body: value(), contentType: 'audio/wav' } };
-    const message = `can't take the ${type} in this call`;
+    const message = new RegExp(`can't take the ${type} in this call.* Array\\.from\\(bytes\\)`);
     await expect(app((ai) => ai.run('@cf/model', inputs))).rejects.toThrow(message);
     await expect(app((ai) => ai.stream('@cf/model', inputs))).rejects.toThrow(message);
     await expect(app((ai) => ai.image('@cf/model', { list: [value()] }))).rejects.toThrow(message);
@@ -249,7 +361,7 @@ describe.each(['service binding', 'HTTPS'] as const)('files through the AI proxy
       ai.toMarkdown({ name: 'a.txt', blob: new Blob(['private text']) }),
     ).catch(String);
     const output = JSON.stringify([error, log.map((spy) => spy.mock.calls)]);
-    expect(output).toContain('inference error');
+    expect(output).toContain('conversion failed');
     expect(output).not.toContain('private text');
     expect(output).not.toContain(btoa('private text'));
   });
@@ -258,11 +370,11 @@ describe.each(['service binding', 'HTTPS'] as const)('files through the AI proxy
 describe('/ai/toMarkdown-files', () => {
   it.each([
     ['a plain value', 'secret-value', 'invalid file'],
-    ['a file without a name', { __voidFile: true, data: 'AAAA' }, 'invalid file'],
+    ['a document without a file', { name: 'secret-value' }, 'invalid file'],
     ['a list with a plain value', ['secret-value'], 'invalid file'],
     [
       'broken base64',
-      { __voidFile: true, data: 'secret-value!', name: 'a.pdf' },
+      { name: 'a.pdf', blob: { __voidFile: true, data: 'secret-value!' } },
       'invalid file data',
     ],
   ])('refuses %s without repeating it', async (_name, inputs, error) => {

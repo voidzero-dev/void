@@ -142,13 +142,13 @@ That value never leaves the platform.
 
 ### AI
 
-| Endpoint                    | Body                                                                             | Notes                                                                                                                 |
-| --------------------------- | -------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `POST /ai/run`              | `{ model, inputs?, options?, projectId, aiToken? }`                              | Cloudflare AI binding inference                                                                                       |
-| `POST /ai/provider`         | `{ provider, path, method?, headers?, body?, providerKey, projectId, aiToken? }` | Provider-native AI Gateway call                                                                                       |
-| `POST /ai/models`           | `{ inputs?, projectId, aiToken? }`                                               | List models                                                                                                           |
-| `POST /ai/toMarkdown`       | `{ inputs?, options?, projectId, aiToken? }`                                     | `AI.toMarkdown()` without files, through the project-tagged gateway                                                   |
-| `POST /ai/toMarkdown-files` | `{ inputs, options?, projectId, aiToken? }`                                      | `AI.toMarkdown()` with files. `inputs` is one `{ __voidFile: true, name, type?, data }` with base64 `data`, or a list |
+| Endpoint                    | Body                                                                             | Notes                                                                                                                           |
+| --------------------------- | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /ai/run`              | `{ model, inputs?, options?, projectId, aiToken? }`                              | Cloudflare AI binding inference                                                                                                 |
+| `POST /ai/provider`         | `{ provider, path, method?, headers?, body?, providerKey, projectId, aiToken? }` | Provider-native AI Gateway call                                                                                                 |
+| `POST /ai/models`           | `{ inputs?, projectId, aiToken? }`                                               | List models                                                                                                                     |
+| `POST /ai/toMarkdown`       | `{ inputs?, options?, projectId, aiToken? }`                                     | `AI.toMarkdown()` without files, through the project-tagged gateway                                                             |
+| `POST /ai/toMarkdown-files` | `{ inputs, options?, projectId, aiToken? }`                                      | `AI.toMarkdown()` with files. `inputs` is one `{ name, blob: { __voidFile: true, type?, data } }` with base64 `data`, or a list |
 
 `/ai/*` also checks `ROUTING` for `ai-block:{projectId}` before forwarding.
 

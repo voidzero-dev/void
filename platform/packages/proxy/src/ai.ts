@@ -81,12 +81,14 @@ function blobFromSerializedFile(file: SerializedFileInput, defaultType?: string)
   return new Blob([base64ToBytes(file.data)], { type: file.type ?? defaultType });
 }
 
-/** What Cloudflare's `toMarkdown()` takes for a file from `void/ai`. */
-function markdownDocument(file: unknown): MarkdownDocument {
-  if (!isSerializedFileInput(file) || file.name === undefined) {
+/** A document from `void/ai`, as Cloudflare's `toMarkdown()` takes it. Drops the encoded file. */
+function takeMarkdownDocument(document: unknown) {
+  if (!isRecord(document) || !isSerializedFileInput(document.blob)) {
     throw new BadRequestError('invalid file');
   }
-  return { name: file.name, blob: blobFromSerializedFile(file) };
+  const blob = blobFromSerializedFile(document.blob);
+  document.blob = undefined;
+  return { name: document.name, blob };
 }
 
 function gatewayEndpointUrl(baseUrl: string, endpoint: string): string {
@@ -648,21 +650,21 @@ async function toMarkdown(context: Context<ProxyEnv>, files: unknown): Promise<R
     const result = await context.env.AI.toMarkdown(files, options);
     return context.json(result);
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    console.error('AI inference error:', message);
-    return context.json({ error: 'inference error' }, 502);
+    console.error('AI inference error:', messageFromThrown(err));
+    return responseFromAiError(err);
   }
 }
 
 // An older SDK sends its files here as `{}`, so only a call without files works.
 ai.post('/toMarkdown', (context) => toMarkdown(context, context.get('body').inputs));
 
-// Every input is a file from `void/ai`, one or a list, so app data can't be mistaken for one.
+// Every input is a document from `void/ai`, one or a list, so app data can't be mistaken for one.
+// The proxy serves every project, so a request must not hold its files twice while they convert.
 ai.post('/toMarkdown-files', async (context) => {
   const { inputs } = context.get('body');
   let files: unknown;
   try {
-    files = Array.isArray(inputs) ? inputs.map(markdownDocument) : markdownDocument(inputs);
+    files = Array.isArray(inputs) ? inputs.map(takeMarkdownDocument) : takeMarkdownDocument(inputs);
   } catch (err) {
     if (err instanceof BadRequestError) {
       return context.json({ error: err.message }, 400);
