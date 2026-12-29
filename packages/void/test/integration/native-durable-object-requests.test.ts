@@ -5,7 +5,7 @@
  */
 import { once } from 'node:events';
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import type { AddressInfo } from 'node:net';
+import type { AddressInfo, Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
@@ -36,11 +36,17 @@ export const outsideRequests = AsyncLocalStorage.snapshot();
 /** The app's own events, which any request can listen to and dispatch. */
 export const news = new EventTarget();
 `,
+  'src/audit.ts': `import { pgTable, text } from 'void/schema-pg';
+import { visit } from './visit.ts';
+/** A query fills in the id once it runs. */
+export const audit = pgTable('audit', { id: text('id').primaryKey().$defaultFn(() => visit.get().id) });
+`,
   'durable-objects/library.ts': `import { DurableObject } from 'cloudflare:workers';
 import { beginRequest, waitUntil } from 'void';
 import { callApp } from 'void/apps';
 import { db, sql } from 'void/db';
 import { defineDurableObject } from 'void/durable';
+import { audit } from '../src/audit.ts';
 import { visit } from '../src/visit.ts';
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -154,6 +160,20 @@ class LibraryObject extends DurableObject {
     });
   }
 
+  // Returns a query, which only runs once something awaits it.
+  async audit() {
+    const [row] = await beginRequest(() => db.insert(audit).values({}).returning());
+    return beginRequest(async () => {
+      const outer = visit.get().id;
+      const [inner] = await beginRequest(() => db.insert(audit).values({}).returning());
+      const again = await beginRequest(() => db.insert(audit).values({ id: row.id })).then(
+        () => 'stored twice',
+        (error) => error.cause.message,
+      );
+      return { ids: new Set([outer, row.id, inner.id]).size, again };
+    });
+  }
+
   async abortedSocket() {
     const controller = new AbortController();
     setTimeout(() => controller.abort(new Error('The caller gave up')), 50);
@@ -244,10 +264,16 @@ let fixture: IsolatedPlayground;
 let postgres: PGlite;
 let postgresServer: ReturnType<typeof createServer>;
 let databaseUrl: string;
+let openConnections = 0;
 
 beforeAll(async () => {
   postgres = new PGlite();
+  await postgres.exec('CREATE TABLE audit (id TEXT PRIMARY KEY)');
   postgresServer = createServer(postgres);
+  postgresServer.on('connection', (socket: Socket) => {
+    openConnections++;
+    socket.once('close', () => openConnections--);
+  });
   postgresServer.listen(0, '127.0.0.1');
   await once(postgresServer, 'listening');
   const { port } = postgresServer.address() as AddressInfo;
@@ -464,6 +490,14 @@ describe.each([
   it('answers a query in a critical section after an earlier one in the same request', async () => {
     expect(await library.call(named('sql'), 'queryThenBlock')).toBe('answered');
   }, 10_000);
+
+  it('runs a query that beginRequest() gets from its function in that request, and closes its connection', async () => {
+    expect(await library.call(named('audit'), 'audit')).toEqual({
+      ids: 3,
+      again: expect.stringContaining('duplicate key') as string,
+    });
+    await vi.waitFor(() => expect(openConnections).toBe(0), 5000);
+  });
 
   it('logs rejected waitUntil() work without failing the call', async () => {
     expect(await library.call(named('rejected'), 'rejected')).toBe('returned');

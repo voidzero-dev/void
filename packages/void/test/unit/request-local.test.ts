@@ -85,6 +85,61 @@ describe('beginRequest', () => {
     });
   });
 
+  describe('with a query that runs once something awaits it', () => {
+    /** Like a Drizzle query with `$defaultFn(() => id.get())`. */
+    const insert = (fails = false) => {
+      const run = vi.fn(async () => {
+        const row = id.get();
+        await Promise.resolve();
+        if (fails) {
+          throw new Error('duplicate key');
+        }
+        return [row, id.get()];
+      });
+      const query: PromiseLike<Array<string>> = { then: (...on) => run().then(...on) };
+      return Object.assign(query, { run });
+    };
+
+    it('runs it in the new request, once', async () => {
+      const query = insert();
+      const answer = beginRequest(() => query);
+      expect(answer).toBeInstanceOf(Promise);
+      const [first, later] = await answer;
+      expect(later).toBe(first);
+      await answer;
+      expect(query.run).toHaveBeenCalledTimes(1);
+    });
+
+    it("runs it in the new request inside another, not in that one's", async () => {
+      await beginRequest(async () => {
+        const outer = id.get();
+        const [row] = await beginRequest(() => insert());
+        expect(row).not.toBe(outer);
+      });
+    });
+
+    it('runs it in the request that Void started', async () => {
+      const [outer, started] = withRuntimeEnv({}, () => [id.get(), beginRequest(() => insert())]);
+      expect(await started).toEqual([outer, outer]);
+    });
+
+    it('rejects when it fails', async () => {
+      await expect(beginRequest(() => insert(true))).rejects.toThrow('duplicate key');
+    });
+
+    it('returns anything else as it is', () => {
+      const error = new Error('at once');
+      expect(() =>
+        beginRequest(() => {
+          throw error;
+        }),
+      ).toThrow(error);
+      const steps = { first: 'read', then: 'write' };
+      expect(beginRequest(() => steps)).toBe(steps);
+      expect(beginRequest(() => null)).toBeNull();
+    });
+  });
+
   it('leaves its background work to the test run around it', async () => {
     await expect(
       withRuntimeRequest({}, () =>

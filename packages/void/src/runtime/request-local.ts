@@ -126,16 +126,37 @@ export function requestLocal<T>(init: () => T): RequestLocal<T> {
   return local;
 }
 
+/** What `beginRequest()` returns for a function that returns `T`. */
+export type BeginRequestResult<T> = T extends PromiseLike<unknown> ? Promise<Awaited<T>> : T;
+
+/**
+ * Starts what app code returned while its request runs. A Drizzle query only runs once something
+ * calls its `then()`, and that would be the caller, in another request or none.
+ */
+function startResult<T>(result: T): BeginRequestResult<T> {
+  const { then } = (result ?? {}) as { then?: unknown };
+  return (
+    typeof then === 'function'
+      ? new Promise((resolve, reject) => {
+          (result as PromiseLike<unknown>).then(resolve, reject);
+        })
+      : result
+  ) as BeginRequestResult<T>;
+}
+
 /**
  * Runs `fn` in a request and returns what it returns. In a request that Void started, that is the
  * same request. Anywhere else, such as in a native Durable Object class, `fn` gets a new, empty one,
  * also inside another `beginRequest()` there: an object can open a WebSocket in one and begin one for
  * each message, while the first still runs.
+ *
+ * A promise, or a query that runs once it's awaited, comes back as a promise of its result, and runs
+ * in the request. Anything else comes back at once.
  */
-export function beginRequest<T>(fn: () => T): T {
+export function beginRequest<T>(fn: () => T): BeginRequestResult<T> {
   const scope = currentScope();
   if (scope && !scope.startedByApp) {
-    return fn();
+    return startResult(fn());
   }
   const api = serverApi();
   if (!api) {
@@ -144,7 +165,7 @@ export function beginRequest<T>(fn: () => T): T {
         'inside testEnv.run(). If a dependency calls it, the app may need a newer version of void.',
     );
   }
-  return api.begin(fn);
+  return api.begin(() => startResult(fn()));
 }
 
 /**
