@@ -115,12 +115,26 @@ export function readRequestResource<T>(resources: RequestResources, key: object,
 
 /** Create a value that lives for one request. Declare it once, at module scope. */
 export function requestLocal<T>(init: () => T): RequestLocal<T> {
+  return createRequestLocal(init);
+}
+
+/**
+ * @internal The request local that every copy of Void shares through `handle` on `globalThis`. The
+ * first copy creates the handle, and void 1.16 keeps its requests in a store of its own, so the
+ * `get()` of its handle finds no request here. Only use the handle as the key of the value, which is
+ * all it is in every later version too.
+ */
+export function sharedRequestLocal<T>(handle: RequestLocal<T>, init: () => T): RequestLocal<T> {
+  return createRequestLocal(init, handle);
+}
+
+function createRequestLocal<T>(init: () => T, key?: RequestLocal<T>): RequestLocal<T> {
   const local: RequestLocal<T> = {
     get() {
-      return readRequestResource(requireScope('requestLocal.get()').resources, local, init);
+      return readRequestResource(requireScope('requestLocal.get()').resources, key ?? local, init);
     },
     set(value) {
-      requireScope('requestLocal.set()').resources.set(local, value);
+      requireScope('requestLocal.set()').resources.set(key ?? local, value);
     },
   };
   return local;

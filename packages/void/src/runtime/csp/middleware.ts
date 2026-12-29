@@ -5,7 +5,7 @@
 import type { MiddlewareHandler } from 'hono';
 import { matchPage } from '../../pages/match.ts';
 import type { CloudEnv } from '../handler/index.ts';
-import { requestLocal } from '../request-local.ts';
+import { requestLocal, sharedRequestLocal } from '../request-local.ts';
 import type { RequestLocal } from '../request-local.ts';
 import { sendsStaticAssetBody } from '../routing/static-asset-marker.ts';
 import { CSP_REPORT_PATH, cspHeader, resolveCspConfig } from './policy.ts';
@@ -25,13 +25,15 @@ type CspRequestState = {
  */
 const CSP_STATE_SYMBOL: unique symbol = Symbol.for('void.cspRequestState.v1');
 const shared = globalThis as { [CSP_STATE_SYMBOL]?: CspRequestState };
+const createNonce = (): string =>
+  btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))));
+const noPolicies = (): Set<string> => new Set();
 shared[CSP_STATE_SYMBOL] ??= {
-  nonce: requestLocal(() =>
-    btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16)))),
-  ),
-  sent: requestLocal(() => new Set<string>()),
+  nonce: requestLocal(createNonce),
+  sent: requestLocal(noPolicies),
 };
-const { nonce: cspNonce, sent: sentPolicies }: CspRequestState = shared[CSP_STATE_SYMBOL];
+const cspNonce = sharedRequestLocal(shared[CSP_STATE_SYMBOL].nonce, createNonce);
+const sentPolicies = sharedRequestLocal(shared[CSP_STATE_SYMBOL].sent, noPolicies);
 
 export type CspMiddlewareOptions = {
   config: true | CspConfig;
