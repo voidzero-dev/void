@@ -25,7 +25,7 @@ export type LiveRelayHandlers = {
  * or a subscribe, or its limits for this app. Each retry would be a request that app pays for, and
  * a refusal rarely lifts within seconds, so the topic tries again on a subscribe once the refusal
  * is 30 seconds old, and on its own once it's 15 minutes old. The relay backs off only while the
- * other app is unavailable or the stream dropped.
+ * other app is unavailable, its `onSubscribe` fails or the stream dropped.
  */
 export class LiveRelay {
   private readonly client: LiveClient;
@@ -122,6 +122,10 @@ export class LiveRelay {
       this.handlers.onMissed();
     } else if (status.state === 'refused') {
       this.refuse(target, status.error.message);
+    } else if (status.state === 'retrying' && status.error.code === 'INTERNAL_ERROR') {
+      console.warn(
+        `live: relaying "${target.topic}" from app "${target.app}" failed and will be retried: ${status.error.message}`,
+      );
     }
   }
 }

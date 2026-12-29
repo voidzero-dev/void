@@ -1,6 +1,6 @@
 import { existsSync, rmSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { join } from 'pathslash';
+import { join, relative } from 'pathslash';
 import { analyzeApplicationBindings } from '../application-analysis.ts';
 import { analyzeApplication } from '../application-routing.ts';
 import { loadVoidAuthConfig, projectAuthConfigImporter } from '../auth/config.ts';
@@ -12,6 +12,7 @@ import {
 } from '../config.ts';
 import type { VoidConfig } from '../config.ts';
 import { discoverSchema } from '../drizzle/discover.ts';
+import { readProjectPaths } from '../project-paths.ts';
 import { loadLocalEnv } from '../shared/env.ts';
 import { generateAppNameTypes } from './app-name-types.ts';
 import { generateAuthTypes, syncAuthTypesFile } from './auth-types.ts';
@@ -63,10 +64,41 @@ async function generateProjectAuthSchema(
     dialect: getDatabaseDialect(config),
     authDateType: getDatabaseAuthDateType(config),
     providers: config.auth?.providers ?? null,
-    userConfig: await loadVoidAuthConfig(authConfigPath, projectAuthConfigImporter(root)),
+    userConfig: await loadVoidAuthConfig(authConfigPath, projectAuthConfigImporter(root)).catch(
+      (cause: unknown) => {
+        throw new Error(
+          `${relative(root, authConfigPath ?? root)} failed to load: ${cause instanceof Error ? cause.message : String(cause)}\nVoid runs it to find the auth tables. If it needs a variable, set that where you run this command, also in CI.`,
+          { cause },
+        );
+      },
+    ),
   };
   const env = { ...loadLocalEnv(root), ...process.env };
   return generateVoidAuthDrizzleSchema(authRuntime, env);
+}
+
+/**
+ * The generated auth tables that a deploy has. An app that uses auth only in `.dev.ts` routes
+ * deploys without them, although the dev server generated them.
+ */
+export function findDeployedAuthSchemas(root: string): Array<string> | undefined {
+  const schemaPath = join(root, '.void', AUTH_SCHEMA_FILE);
+  return existsSync(schemaPath) && isAuthDeployed(root) ? [schemaPath] : undefined;
+}
+
+function isAuthDeployed(root: string): boolean {
+  return analyzeApplicationBindings(root, { config: readConfig(root), environment: 'prod' })
+    .authEnabled;
+}
+
+/** What drizzle-kit needs to read the schema of a deploy. Keeps the files of a dev server. */
+export async function prepareDeployedSchemas(root: string): Promise<void> {
+  if (isAuthDeployed(root)) {
+    await prepareAdditionalAuthSchemas(root);
+    return;
+  }
+  const paths = readProjectPaths(root);
+  ensureDrizzleSchemaAliases(root, paths, discoverSchema(root, paths) !== null);
 }
 
 /** Drizzle Kit needs the auth tables and schema aliases, even when a framework owns the routes. */

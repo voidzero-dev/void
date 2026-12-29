@@ -48,7 +48,7 @@ describe('Cloudflare Access tokens without a keychain', () => {
     state.unavailable = true;
     const { ensurePlatformAccessToken } = await import('../../src/cli/cf-access.ts');
 
-    ensurePlatformAccessToken(origin, false, true);
+    ensurePlatformAccessToken(origin, true);
 
     expect(JSON.parse(process.env.VOID_ACCESS_CREDENTIALS ?? '{}')).toEqual({
       [origin]: { CF_ACCESS_TOKEN: token },
@@ -59,7 +59,7 @@ describe('Cloudflare Access tokens without a keychain', () => {
   it('saves the token when the keychain has no entry', async () => {
     const { ensurePlatformAccessToken } = await import('../../src/cli/cf-access.ts');
 
-    ensurePlatformAccessToken(origin, false, true);
+    ensurePlatformAccessToken(origin, true);
 
     expect(state.writes).toEqual([token]);
   });

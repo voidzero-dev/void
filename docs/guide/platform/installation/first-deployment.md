@@ -78,6 +78,83 @@ when the same admitted service-token pair is used for both origins:
 `VOID_ACCESS_ORIGIN` can scope credentials to one origin only; setting it to
 the API origin does not authorize proxy requests.
 
+## Set secrets from CI
+
+A CI job can copy a project's secrets from your secret manager to the platform.
+As the project's owner, create a token that can only set the secrets of that
+project:
+
+```sh
+void project token create --project storefront --name secrets-job --secrets --expires-in 90
+```
+
+Store the printed `VOID_TOKEN` in your secret manager. The job connects to the
+platform and sets each secret from a dotenv file. This example uses GitLab CI
+with HashiCorp Vault:
+
+```yaml [.gitlab-ci.yml]
+set-secrets:
+  image: node:24
+  resource_group: storefront-secrets # one job at a time
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE == "web"
+  id_tokens:
+    VAULT_ID_TOKEN:
+      aud: https://vault.example.com
+  secrets:
+    STOREFRONT_ENV: # a file with NAME=value lines
+      vault: storefront/production/env@kv
+      token: $VAULT_ID_TOKEN
+    VOID_TOKEN:
+      vault: storefront/void/token@kv
+      token: $VAULT_ID_TOKEN
+      file: false
+    # Only if Cloudflare Access protects the platform:
+    CF_ACCESS_CLIENT_ID:
+      vault: storefront/access/client-id@kv
+      token: $VAULT_ID_TOKEN
+      file: false
+    CF_ACCESS_CLIENT_SECRET:
+      vault: storefront/access/client-secret@kv
+      token: $VAULT_ID_TOKEN
+      file: false
+  variables:
+    VOID_API_URL: https://void-team-api.example.workers.dev
+    # Only if Cloudflare Access protects the platform:
+    VOID_ACCESS_ORIGIN: https://void-team-api.example.workers.dev
+  script:
+    - npm ci --ignore-scripts
+    - npx void connect "$VOID_API_URL" --no-login
+    - npx void secret sync "$STOREFRONT_ENV" --project storefront --yes
+```
+
+The job needs the app's checkout and packages, because `void secret sync` checks
+the values against `env.ts`. The live app gets the new values without a deploy.
+Each run updates the live app once for each secret, even if the value didn't
+change. Run the job when a secret changes, not on a schedule.
+
+The two `CF_ACCESS_` values are an Access service token. `VOID_ACCESS_ORIGIN` is
+the API URL, the only origin these commands call.
+
+The token can't read, list or delete secrets, and it can't deploy. Anyone who has
+it can overwrite every secret of the project, from anywhere that reaches the
+platform, until it expires. That includes secrets that the app's database and
+sign-in use, such as `DATABASE_URL` and `BETTER_AUTH_SECRET`, so they can take
+over the app's data and accounts. Store the token like a production password.
+
+It lasts 90 days at most, so renew it before then with
+`void project token renew <id> --expires-in 90` and store the new one. If it
+leaks, run `void project token revoke <id>` and set the secrets again.
+
+When the token has expired or been revoked, the job fails and the app keeps the
+secrets it has. While a deployment or rollback runs, the job fails with a
+conflict. Run it again when that finishes. It's safe to run again after it
+stopped halfway.
+
+A platform administrator can see which token set a secret, and who created the
+token, in the project's [audit log](../administration/projects.md#project-audit-log).
+The command shows the token only with `--json`.
+
 ## Check platform health
 
 As an administrator, verify the platform you connected to and sign in with the administrator login method selected during setup. This session is separate from the account you use to deploy apps.
