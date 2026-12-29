@@ -151,7 +151,8 @@ export default defineEnv({ LINK_SECRET: string(), VITE_TITLE: string().default('
 
         await writeFile(file('src/env.ts'), '');
         await server.restart();
-        await expectServed({ types: true });
+        // Only a new process drops the schema: Node doesn't always run a file again in the same one.
+        await expectServed(withTitle('moved'));
       } finally {
         await server.close();
       }
