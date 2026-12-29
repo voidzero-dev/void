@@ -563,6 +563,47 @@ it.each([
   },
 );
 
+// Two seconds pass before each of the two reads that follow the write.
+it(
+  'takes the read budget for each time it asks for the fallback origin',
+  { timeout: 20_000 },
+  async () => {
+    await installed();
+    // Two for the token's permissions, one before the write and one after it.
+    env.SANDBOX_CONCURRENCY_COUNTER = readBudgetNamespace({ limit: 4 }).namespace;
+    let polls = 0;
+    let isSet = false;
+    const put = vi.fn(() => {
+      isSet = true;
+      return cfSuccess({ origin: 'cname.example.app', status: 'pending_deployment' });
+    });
+    answerCloudflare = (path, method) => {
+      const isPoll = isSet && method === 'GET' && path.endsWith('/fallback_origin');
+      polls += isPoll ? 1 : 0;
+      return zoneAnswers(
+        isSet
+          ? { origin: 'cname.example.app', status: polls > 1 ? 'active' : 'pending_deployment' }
+          : null,
+        put,
+      )(path, method);
+    };
+    expect(await setFeature('custom-domains', 'on', confirmedOrigin)).toMatchObject({
+      status: 503,
+      body: { error: 'platform_busy' },
+    });
+    expect(polls).toBe(1);
+    expect(requests).toHaveLength(5);
+    expect(await savedCapabilities()).toMatchObject({ customDomains: false });
+
+    // Running it again later finds the same fallback origin.
+    env.SANDBOX_CONCURRENCY_COUNTER = readBudgetNamespace().namespace;
+    expect(await setFeature('custom-domains', 'on', confirmedOrigin)).toMatchObject({
+      status: 200,
+    });
+    expect(put).toHaveBeenCalledTimes(1);
+  },
+);
+
 it("says that custom domains are on, but don't work with another fallback origin", async () => {
   await installed({ customDomains: true });
   answerCloudflare = zoneAnswers({ origin: 'shops.example.app', status: 'active' }, () =>

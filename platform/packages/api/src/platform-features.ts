@@ -302,7 +302,6 @@ async function assertFeatureCanTurnOn(
     return;
   }
   try {
-    await budget.spend(checks.length);
     await Promise.all(checks.map((check) => checkRuntimeToken(env, budget, name, check)));
   } catch (error) {
     // Cloudflare wasn't asked, so what the last check found still holds.
@@ -359,11 +358,20 @@ function whileCustomDomainsAreOn(env: FeatureEnv, error: OperatorError): Operato
   );
 }
 
-/** The platform's own token, for the checks and setup of a feature. */
+/**
+ * The platform's own token, for the checks and setup of a feature. Each request takes the read
+ * budget when it is sent, so waiting for Cloudflare can't use what is left for deploys. Only the
+ * write that an administrator confirmed doesn't.
+ */
 export function runtimeTokenApi(env: FeatureEnv, budget: ReadBudget): CloudflareApi {
   return platformCloudflareApi(env.CF_API_TOKEN, {
     deadlineMs: 15_000,
-    fetch: async (input, init) => budget.checkResponse(await fetch(input, init)),
+    fetch: async (input, init) => {
+      if (init?.method !== 'PUT') {
+        await budget.spend(1);
+      }
+      return budget.checkResponse(await fetch(input, init));
+    },
   });
 }
 
@@ -610,7 +618,6 @@ async function withFallbackOrigin<T>(
   work: (api: CloudflareApi) => Promise<T>,
 ): Promise<T> {
   try {
-    await budget.spend(2);
     return await work(runtimeTokenApi(env, budget));
   } catch (error) {
     if (error instanceof PlatformBusyError) {

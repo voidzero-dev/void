@@ -61,7 +61,6 @@ export async function readCustomDomainSetup(
   let fallbackOrigin: FallbackOriginState = { kind: 'unknown' };
   if (saas === 'done') {
     try {
-      await budget.spend(1);
       fallbackOrigin = await readFallbackOriginState(runtimeTokenApi(env, budget), env);
     } catch (error) {
       console.error('[features] reading the fallback origin failed:', error);
@@ -98,7 +97,6 @@ async function checkSetupPermission(
 ): Promise<Readonly<{ permission: SetupCheck; saas?: SetupCheck }>> {
   const readsSaas = check.refuse !== undefined;
   try {
-    await budget.spend(1);
     await checkRuntimeToken(env, budget, 'customDomains', check);
     return { permission: 'done', ...(readsSaas ? { saas: 'done' } : {}) };
   } catch (error) {
