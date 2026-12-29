@@ -93,6 +93,7 @@ import { platformDisabled } from './platform-gate.ts';
 import { getPlatformApiUrl, getPlatformDisplayName } from './platform-identity.ts';
 import { hasInstallerProbe } from './platform-probe.ts';
 import { processPlatformQueue } from './platform-queue.ts';
+import { runDailyVersionCheck } from './platform-version-check.ts';
 import { reconcileProjectCleanupJobs, reapExpiredPreviews } from './provisioning/cleanup.ts';
 import { maintainCustomDomains } from './provisioning/custom-domain-maintenance.ts';
 import { DomainRequestLimit } from './provisioning/domain-request-limit.ts';
@@ -1061,6 +1062,13 @@ async function runScheduledMaintenance(
       fastTier.unfinished ||= result.unfinished;
     })
     .catch((error: unknown) => console.error('[scheduled] usage rollover failed:', error));
+
+  // Last, so a slow npm delays nothing else.
+  if (env.PLATFORM_INSTALLATION_ID && env.PLATFORM_VERSION) {
+    await runDailyVersionCheck(db, env.PLATFORM_VERSION).catch((error: unknown) =>
+      console.error('[scheduled] version check failed:', error),
+    );
+  }
 }
 
 export {
