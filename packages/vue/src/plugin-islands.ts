@@ -261,7 +261,7 @@ import { renderToString } from "vue/server-renderer";
 import { renderHeadToString, renderHtmlAttrs, renderBodyAttrs } from "void/pages-head";
 import { islandFrontmatterScript${appSetup ? ', requestAppSetup' : ''} } from "void/pages-server";${appSetup ? generateSsrAppSetup(appSetup) : ''}
 
-${generateComponentManifest(scan, pagesDir)}
+${generateComponentManifest(scan, pagesDir, { server: true })}
 ${mdScriptIdsCode}
 ${needsJSCode}
 

@@ -14,9 +14,19 @@ import type { PageScanResult } from './types.ts';
  * `matchRoute` takes a decoded pathname (see `decodePagePath`). `__voidMatchRoute`
  * returns the whole match (see `RouteMatch`), and `matchRoute` is its id, so
  * the router and `matchPage()` cannot disagree.
+ *
+ * A server renderer passes `server`, so that a page's modules load outside the request that first
+ * needs them.
  */
-export function generateComponentManifest(scan: PageScanResult, pagesDir: string): string {
-  const load = (filePath: string) => `() => import(${JSON.stringify(`${pagesDir}/${filePath}`)})`;
+export function generateComponentManifest(
+  scan: PageScanResult,
+  pagesDir: string,
+  options: { server?: boolean | undefined } = {},
+): string {
+  const load = (filePath: string) => {
+    const imported = `() => import(${JSON.stringify(`${pagesDir}/${filePath}`)})`;
+    return options.server ? `() => __voidLoadOutsideRequest(${imported})` : imported;
+  };
 
   // A page in a folder named "layout" (layout/index.tsx) has the id of the
   // layout file beside it (layout.tsx). No page path has a segment starting
@@ -60,6 +70,9 @@ export function generateComponentManifest(scan: PageScanResult, pagesDir: string
   }
 
   const lines: Array<string> = [];
+  if (options.server) {
+    lines.push('import { loadOutsideRequest as __voidLoadOutsideRequest } from "void/_env";');
+  }
   lines.push(
     'const components = {};',
     `const __voidLayoutChains = [${chains.join(', ')}];`,

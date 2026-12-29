@@ -90,7 +90,7 @@ import App from "@void/svelte/App.svelte";
 import { createSsrRouter, idleNavigationState } from "void/pages-client";
 import { renderPageDocument } from "void/pages-server";
 
-${generateComponentManifest(scan, pagesDir)}
+${generateComponentManifest(scan, pagesDir, { server: true })}
 
 export async function renderPage(pageObj, assetTags, requestUrl) {
   const PageComponent = (await components[pageObj.component]()).default;

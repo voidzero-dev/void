@@ -293,7 +293,7 @@ export function compileRouteTable(
 
   lines.push(
     `import { AsyncLocalStorage } from "node:async_hooks";`,
-    `import { Hono, createRoutingRuntime as __createRoutingRuntime, createHttpRouteHandler as __createHttpRouteHandler, createErrorRenderer as __createErrorRenderer, createPageGetHandler as __createPageGetHandler, createStaticNotFound as __createStaticNotFound, createPageMutationHandler as __createPageMutationHandler, createPageRouteMarker as __createPageRouteMarker, markRouteHandler as __markRouteHandler, createPagesFallback as __createPagesFallback, createModuleLoader as __createModuleLoader, createClientAssetTags as __createClientAssetTags, createManifestLoader as __createManifestLoader, createSsrFallback as __createSsrFallback, createAssetNotFound as __createAssetNotFound, buildPrerenderPath as __buildPrerenderPath, hasRuntimeCredential as __hasRuntimeCredential, scopeMiddleware as __scopeMiddleware } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
+    `import { Hono, createRoutingRuntime as __createRoutingRuntime, createHttpRouteHandler as __createHttpRouteHandler, createErrorRenderer as __createErrorRenderer, createPageGetHandler as __createPageGetHandler, createStaticNotFound as __createStaticNotFound, createPageMutationHandler as __createPageMutationHandler, createPageRouteMarker as __createPageRouteMarker, markRouteHandler as __markRouteHandler, createPagesFallback as __createPagesFallback, createModuleLoader as __createModuleLoader, loadOutsideRequest as __loadOutsideRequest, createClientAssetTags as __createClientAssetTags, createManifestLoader as __createManifestLoader, createSsrFallback as __createSsrFallback, createAssetNotFound as __createAssetNotFound, buildPrerenderPath as __buildPrerenderPath, hasRuntimeCredential as __hasRuntimeCredential, scopeMiddleware as __scopeMiddleware } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
   );
   if (pages) {
     lines.push(
@@ -701,7 +701,7 @@ export function compileRouteTable(
       `const getClientAssetTags = __createClientAssetTags(${JSON.stringify({ entryId: ssr.clientEntryRelativePath, entryUrl: '/' + ssr.clientEntryRelativePath, kind: 'ssr', dev: options.dev === true, reactRefresh: options.reactRefresh })});`,
     );
     registerNotFound(
-      `__createSsrFallback({ routing: __routingRuntime, nodeTarget: ${JSON.stringify(options.nodeTarget === true)}, assetsDir: ${JSON.stringify(options.assetsDir)}, fallbackRules: ${fallbackRulesJson}, load: () => import(${JSON.stringify(ssr.serverEntryPath)}), assets: getClientAssetTags })`,
+      `__createSsrFallback({ routing: __routingRuntime, nodeTarget: ${JSON.stringify(options.nodeTarget === true)}, assetsDir: ${JSON.stringify(options.assetsDir)}, fallbackRules: ${fallbackRulesJson}, load: () => __loadOutsideRequest(() => import(${JSON.stringify(ssr.serverEntryPath)})), assets: getClientAssetTags })`,
     );
   } else if (
     emitEdgeRules &&
@@ -751,7 +751,7 @@ export function compileRouteTable(
       const filePath = JSON.stringify(`${jobsDir}/${job.filePath}`);
       const label = JSON.stringify(relative(options.projectRoot, `${jobsDir}/${job.filePath}`));
       lines.push(
-        `  if (job${i}Crons.includes(controller.cron)) tasks.push(run(${label}, () => import(${filePath})));`,
+        `  if (job${i}Crons.includes(controller.cron)) tasks.push(run(${label}, () => __loadOutsideRequest(() => import(${filePath}))));`,
       );
     }
     lines.push(
@@ -852,7 +852,7 @@ export function compileRouteTable(
       const q = scan.queues[i];
       lines.push(
         `      case ${i}: {`,
-        `        const mod = await import(${JSON.stringify(`${queuesDir}/${q.filePath}`)});`,
+        `        const mod = await __loadOutsideRequest(() => import(${JSON.stringify(`${queuesDir}/${q.filePath}`)}));`,
         "        if (typeof mod.default !== 'function') {",
         '          throw new Error("queue handler at " + __queueLabels[__queueIndex] + " has no default export");',
         '        }',
@@ -890,13 +890,13 @@ export function compileRouteTable(
   if (emailDir && email && (email.addresses.length > 0 || email.defaultHandler)) {
     if (email.defaultHandler) {
       lines.push(
-        `const __emailDefault = () => import(${JSON.stringify(`${emailDir}/${email.defaultHandler}`)});`,
+        `const __emailDefault = () => __loadOutsideRequest(() => import(${JSON.stringify(`${emailDir}/${email.defaultHandler}`)}));`,
       );
     }
     for (let i = 0; i < email.addresses.length; i++) {
       const def = email.addresses[i];
       lines.push(
-        `const __emailAddr${i} = () => import(${JSON.stringify(`${emailDir}/${def.filePath}`)});`,
+        `const __emailAddr${i} = () => __loadOutsideRequest(() => import(${JSON.stringify(`${emailDir}/${def.filePath}`)}));`,
       );
     }
     if (email.addresses.length > 0) {
@@ -1162,7 +1162,7 @@ function compilePrerenderCollector(
   if (ssr) {
     lines.push(
       `      {`,
-      `        const mod = await import(${JSON.stringify(ssr.serverEntryPath)});`,
+      `        const mod = await __loadOutsideRequest(() => import(${JSON.stringify(ssr.serverEntryPath)}));`,
       `        if (typeof mod.getPrerenderPaths === "function") {`,
       `          const ssrPaths = await mod.getPrerenderPaths();`,
       `          if (Array.isArray(ssrPaths)) {`,
