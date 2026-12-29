@@ -2,7 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
-import { eq, lte } from 'drizzle-orm';
+import { eq, isNotNull, lte } from 'drizzle-orm';
 import {
   afterAll,
   afterEach,
@@ -1356,6 +1356,102 @@ describe('the hourly run', { timeout: 20_000 }, () => {
     expect(jobs.map(({ kind }) => kind)).toEqual(
       expect.arrayContaining(['custom-domain-route', 'custom-hostname']),
     );
+  });
+
+  it('stays ended after three failures when a request that started earlier succeeds', async () => {
+    await dueCleanups(20, 'custom-hostname');
+    await addDomains(5, { status: 'pending' });
+    const first = holdRequest();
+    let deletions = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string, init?: RequestInit) => {
+        if (!input.includes('/custom_hostnames/') || init?.method !== 'DELETE') {
+          return serveCloudflare(input, init);
+        }
+        deletions += 1;
+        if (deletions === 1) {
+          await first.hold();
+          return cfSuccess({});
+        }
+        return cfError('Unavailable', 503);
+      }),
+    );
+
+    const ended = run('0 * * * *');
+    await first.reached;
+    // The other four of the five jobs that run at once have failed.
+    await vi.waitFor(async () => {
+      const failed = await env.db
+        .select()
+        .from(projectCleanupJobs)
+        .where(isNotNull(projectCleanupJobs.last_error));
+      expect(failed.length).toBeGreaterThanOrEqual(4);
+    });
+    first.release();
+    await ended;
+    expect(hostnameCalls('GET')).toBe(0);
+  });
+
+  /** A clock that only moves when the test moves it. */
+  function stubClock() {
+    const start = Date.now();
+    let passed = 0;
+    vi.spyOn(Date, 'now').mockImplementation(() => start + passed);
+    return {
+      seconds: () => passed / 1000,
+      pass(seconds: number) {
+        passed += seconds * 1000;
+      },
+    };
+  }
+
+  it('starts no request after its minute in the middle of a slow domain', async () => {
+    await addDomains(2, { status: 'pending' });
+    const clock = stubClock();
+    const startedAt: Array<number> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string, init?: RequestInit) => {
+        startedAt.push(clock.seconds());
+        clock.pass(35);
+        return serveCloudflare(input, init);
+      }),
+    );
+
+    // One domain takes three requests: its custom hostname, the zone's routes, and the new route.
+    await run(FAST_CRON);
+    expect(startedAt).toEqual([0, 35]);
+  });
+
+  it('counts the time of cleanups that run at once only once', async () => {
+    hostname = unverified;
+    await dueCleanups(10, 'custom-hostname');
+    await addDomains(1, { status: 'pending' });
+    const clock = stubClock();
+    let waiting: Array<() => void> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string, init?: RequestInit) => {
+        if (init?.method === 'DELETE') {
+          await new Promise<void>((resolve) => {
+            waiting.push(resolve);
+            // Five jobs run at once, and all five take the same 40 seconds.
+            if (waiting.length === 5) {
+              clock.pass(40);
+              waiting.forEach((finish) => finish());
+              waiting = [];
+            }
+          });
+        }
+        return serveCloudflare(input, init);
+      }),
+    );
+
+    await run('0 * * * *');
+    expect(clock.seconds()).toBe(80);
+    expect(hostnameCalls('DELETE')).toBe(10);
+    expect(hostnameCalls('GET')).toBe(1);
   });
 
   it('ends after five minutes, and the next run goes on from there', async () => {

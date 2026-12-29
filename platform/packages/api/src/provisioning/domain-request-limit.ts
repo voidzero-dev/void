@@ -1,4 +1,4 @@
-import { CloudflareApiError } from '@void/deploy-cloudflare/api';
+import { CloudflareApiError, isDefinitiveRefusalStatus } from '@void/deploy-cloudflare/api';
 import { DEFAULT_RATE_LIMIT_SECONDS } from '../cloudflare-read-budget-store.ts';
 import { PlatformBusyError } from '../cloudflare-read-budget.ts';
 import { parseRetryAfter } from '../retry-after.ts';
@@ -22,36 +22,36 @@ const LIMITS = {
 /** Failures in a row after which nothing continues, because Cloudflare itself has a problem. */
 const FAILURES_IN_A_ROW = 3;
 
-/** Whether a failure says nothing about the next domain. */
+/** Whether Cloudflare rejected this one domain, which says nothing about the next one. */
 const concernsOneDomain = (error: unknown): boolean =>
   error instanceof CustomDomainRouteError ||
   ((error instanceof CloudflareApiError || error instanceof ZeroTrustCloudflareError) &&
-    error.status >= 400 &&
-    error.status < 500 &&
-    error.status !== 429);
+    isDefinitiveRefusalStatus(error.status));
 
 /**
  * The requests to Cloudflare that one scheduled run makes for domains. Everything in the run that
- * makes such a request shares one instance. It ends at the limit of requests or time, at the first
- * 429, or after three failures in a row that aren't about one domain. After that, each further
- * request throws a `PlatformBusyError` without reaching Cloudflare.
+ * makes such a request shares one instance. It ends at the limit of requests, at the first 429, or
+ * after three failures in a row that aren't about one domain. It also ends when its time is over,
+ * which starts with the first request. After that, each further request throws a
+ * `PlatformBusyError` without reaching Cloudflare.
  *
  * Requests to Cloudflare Access aren't counted. They use the platform's Access token, which has a
  * rate limit of its own.
  */
 export class DomainRequestLimit {
   #requests: number;
-  #ms: number;
+  #endsAt: number | undefined;
   #failures = 0;
   #rateLimit: PlatformBusyError | undefined;
   /** Pass these to every request, so that it counts. */
   readonly options: CfFetchOptions;
 
   constructor(tier: keyof typeof LIMITS) {
-    this.#requests = LIMITS[tier].requests;
-    this.#ms = LIMITS[tier].maxMs;
+    const { requests, maxMs } = LIMITS[tier];
+    this.#requests = requests;
     this.options = {
       beforeCall: async () => {
+        this.#endsAt ??= Date.now() + maxMs;
         if (this.ended) {
           throw this.#rateLimit ?? new PlatformBusyError(DEFAULT_RATE_LIMIT_SECONDS);
         }
@@ -78,36 +78,38 @@ export class DomainRequestLimit {
     return (
       this.rateLimited ||
       this.#requests === 0 ||
-      this.#ms <= 0 ||
+      (this.#endsAt !== undefined && Date.now() >= this.#endsAt) ||
       this.#failures >= FAILURES_IN_A_ROW
     );
   }
 
   /**
-   * Do the work for one domain. Its time and its failure count toward the limit. Work that needed no
-   * request says nothing about Cloudflare, so it doesn't end a row of failures.
+   * Do the work for one domain, and count its failure toward the limit. Work that needed no request
+   * says nothing about Cloudflare, so it doesn't end a row of failures.
    */
   async forDomain<T>(work: () => Promise<T>): Promise<T> {
-    const startedAt = Date.now();
     const left = this.#requests;
     try {
       const result = await work();
-      if (this.#requests < left) {
-        this.#failures = 0;
-      }
+      this.#endRowOfFailures(left);
       return result;
     } catch (error) {
       // The limit itself ended the work.
       if (!(error instanceof PlatformBusyError)) {
         if (!concernsOneDomain(error)) {
           this.#failures += 1;
-        } else if (this.#requests < left) {
-          this.#failures = 0;
+        } else {
+          this.#endRowOfFailures(left);
         }
       }
       throw error;
-    } finally {
-      this.#ms -= Date.now() - startedAt;
+    }
+  }
+
+  /** After three failures the limit has ended, also when work that started earlier succeeds. */
+  #endRowOfFailures(requestsBefore: number): void {
+    if (this.#requests < requestsBefore && this.#failures < FAILURES_IN_A_ROW) {
+      this.#failures = 0;
     }
   }
 }
