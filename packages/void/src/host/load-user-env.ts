@@ -16,10 +16,10 @@
  * Node-only (lives under `host/`). Must not be imported from anything
  * that ships in worker bundles.
  */
-import { registerHooks } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import type { AppEnvSchema } from '../runtime/env/public.ts';
 import { aliasHint } from './alias-hint.ts';
+import { registerHooks } from './register-hooks.ts';
 
 let loadCounter = 0;
 
@@ -30,6 +30,9 @@ let loadCounter = 0;
 const LAST_ENV_FILE_LOAD = Symbol.for('void.env.last-file-load');
 const loads = globalThis as typeof globalThis & { [LAST_ENV_FILE_LOAD]?: Promise<unknown> };
 
+/** What each env.ts declared, for Bun, which runs a file only once. */
+const earlierSchemas = new Map<string, AppEnvSchema>();
+
 /** Loads an app's env.ts and returns its schema, or null when it doesn't declare one. */
 export function loadAppEnvSchema(envFile: string): Promise<AppEnvSchema | null> {
   const load = Promise.resolve(loads[LAST_ENV_FILE_LOAD]).then(async () => {
@@ -38,7 +41,7 @@ export function loadAppEnvSchema(envFile: string): Promise<AppEnvSchema | null> 
     const { search } = new URL(url);
     // Node runs a file only once, so a schema in a file that env.ts imports would be declared for
     // the first load only. Load those files anew with it, but not the packages it uses.
-    const hooks = registerHooks({
+    const hooks = registerHooks?.({
       resolve(specifier, context, nextResolve) {
         const resolved = nextResolve(specifier, context);
         const again =
@@ -49,9 +52,16 @@ export function loadAppEnvSchema(envFile: string): Promise<AppEnvSchema | null> 
       },
     });
     try {
-      return await _readSchemaFrom(() => importEnvFile(envFile, url));
+      const schema = await _readSchemaFrom(() => importEnvFile(envFile, url));
+      if (hooks) {
+        return schema;
+      }
+      if (schema) {
+        earlierSchemas.set(envFile, schema);
+      }
+      return earlierSchemas.get(envFile) ?? null;
     } finally {
-      hooks.deregister();
+      hooks?.deregister();
     }
   });
   loads[LAST_ENV_FILE_LOAD] = load.catch(() => undefined);

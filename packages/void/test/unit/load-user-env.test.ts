@@ -14,6 +14,19 @@ import { loadUserEnvFile } from '../../src/host/load-user-env.ts';
  * error with a pointer to the offending specifier.
  */
 
+/** Bun's `node:module` has no `registerHooks`. Importing that name fails before any code runs. */
+const BUN_MODULE = `data:text/javascript,${encodeURIComponent(`
+import nodeModule from 'node:module';
+const { registerHooks, ...rest } = nodeModule;
+const url = 'data:text/javascript,' + encodeURIComponent(
+  'const { registerHooks, ...rest } = process.getBuiltinModule("node:module"); export default rest;'
+);
+registerHooks({
+  resolve: (specifier, context, next) =>
+    specifier === 'node:module' ? { url, shortCircuit: true } : next(specifier, context),
+});
+`)}`;
+
 const roots: Array<string> = [];
 
 async function createTempProject(): Promise<string> {
@@ -71,14 +84,20 @@ describe('loadUserEnvFile', () => {
   });
 
   // In its own process, because Vitest loads these files itself and an app's Vite config doesn't.
-  it('reads a schema from a file that env.ts imports on every load', async () => {
-    const root = await createTempProject();
-    const source = (file: string) =>
-      JSON.stringify(pathToFileURL(join(import.meta.dirname, '../../src', file)).href);
-    const script = join(root, 'load.ts');
-    await writeFile(
-      script,
-      `import { writeFileSync } from 'node:fs';
+  it.each([
+    ['Node.js', [], ['FIRST', 'SECOND', 'FIRST', 'SECOND', 'FIRST', 'EDITED', '']],
+    // A file that env.ts imports runs once there, so its first schema stays.
+    ['Bun', ['--import', BUN_MODULE], ['FIRST', 'SECOND', 'FIRST', 'SECOND', '', 'FIRST', 'FIRST']],
+  ])(
+    'reads a schema from a file that env.ts imports on every load in %s',
+    async (_name, args, expected) => {
+      const root = await createTempProject();
+      const source = (file: string) =>
+        JSON.stringify(pathToFileURL(join(import.meta.dirname, '../../src', file)).href);
+      const script = join(root, 'load.ts');
+      await writeFile(
+        script,
+        `import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadAppEnvSchema } from ${source('host/load-user-env.ts')};
 
@@ -103,19 +122,14 @@ write('first.ts', '');
 loaded.push(await load('first.ts'));
 console.log(JSON.stringify(loaded));
 `,
-    );
-    const { stdout, stderr } = await spawnAsync(process.execPath, [script], { encoding: 'utf8' });
-    expect(stderr).toBe('');
-    expect(JSON.parse(stdout)).toEqual([
-      'FIRST',
-      'SECOND',
-      'FIRST',
-      'SECOND',
-      'FIRST',
-      'EDITED',
-      '',
-    ]);
-  });
+      );
+      const { stdout, stderr } = await spawnAsync(process.execPath, [...args, script], {
+        encoding: 'utf8',
+      });
+      expect(stderr).toBe('');
+      expect(JSON.parse(stdout)).toEqual(expected);
+    },
+  );
 
   it('wraps runtime failures with the source file path', async () => {
     const root = await createTempProject();
