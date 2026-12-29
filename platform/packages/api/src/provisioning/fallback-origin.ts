@@ -152,11 +152,13 @@ export function fallbackOriginError(
   return new OperatorError(
     409,
     reason
-      ? `Cloudflare can't use ${target} as the fallback origin yet: ${reason} ${feature} Check that ${target} has a proxied DNS record, then try again.`
+      ? `Cloudflare can't use ${target} as the fallback origin yet: ${reason} ${feature} Check that ${target} has a proxied DNS record, such as an AAAA record that points to 100::, then try again.`
       : state.kind === 'failed'
         ? `Cloudflare couldn't set up ${target} as the fallback origin. ${feature} Try again.`
         : `Cloudflare is still setting up ${target} as the fallback origin. ${feature} Try again in a minute.`,
     'invalid_state',
+    // A hostname that Cloudflare refused at once isn't in what it says about the zone afterwards.
+    { fallbackOrigin: state },
   );
 }
 

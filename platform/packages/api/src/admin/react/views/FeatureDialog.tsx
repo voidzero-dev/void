@@ -36,6 +36,7 @@ import type {
   PlatformFeatureConfirmation,
   PlatformFeatureProject,
 } from '../../../platform-features.ts';
+import type { FallbackOriginState } from '../../../provisioning/fallback-origin.ts';
 import type { FeatureRowData } from '../../features-data.ts';
 import { formatNumber, formatProjectAge } from './format.ts';
 import { Notice } from './Notice.tsx';
@@ -85,8 +86,12 @@ export type FeatureRefusal = Readonly<{
   ok: false;
   error?: string;
   message: string;
-  /** The permission that Cloudflare refused the platform's token for. */
-  details?: Readonly<{ permission?: string }>;
+  details?: Readonly<{
+    /** What Cloudflare refused the platform's token for. */
+    permission?: string;
+    /** Why Cloudflare can't use the fallback origin of custom domains. */
+    fallbackOrigin?: FallbackOriginState;
+  }>;
 }>;
 type FeatureResponse<T> = Readonly<{ ok: true; body: T }> | FeatureRefusal;
 export async function postFeature<T>(name: string, body: object): Promise<FeatureResponse<T>> {

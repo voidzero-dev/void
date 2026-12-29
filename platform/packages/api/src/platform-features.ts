@@ -643,16 +643,19 @@ async function withFallbackOrigin<T>(
       throw isFeatureOn ? whileCustomDomainsAreOn(env, refusal) : refusal;
     }
     console.error('[features] reading or setting the fallback origin failed:', error);
-    const target = customDomainTarget(env);
-    const feature = customDomainsWithoutOrigin(env, isFeatureOn);
     const messages = error instanceof CloudflareApiError ? error.messages : [];
     const reason = messages.length > 0 ? toSentences(messages.map(({ message }) => message)) : null;
+    // Only an answer to the change says that it didn't happen.
+    if (
+      error instanceof CloudflareApiError &&
+      error.status < 500 &&
+      error.request?.startsWith('PUT ')
+    ) {
+      throw fallbackOriginError(env, { kind: 'failed', reason }, isFeatureOn);
+    }
     throw new OperatorError(
       502,
-      // Only an answer to the change says that it didn't happen.
-      error instanceof CloudflareApiError && error.status < 500 && error.request?.startsWith('PUT ')
-        ? `Cloudflare refused ${target} as the fallback origin${reason ? `: ${reason}` : '.'} ${feature} Try again.`
-        : `Cloudflare didn't confirm the fallback origin${reason ? `: ${reason}` : '.'} Void doesn't know if it is ${target}. ${feature} Try again.`,
+      `Cloudflare didn't confirm the fallback origin${reason ? `: ${reason}` : '.'} Void doesn't know if it is ${customDomainTarget(env)}. ${customDomainsWithoutOrigin(env, isFeatureOn)} Try again.`,
       'operator_error',
     );
   }

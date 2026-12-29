@@ -615,10 +615,61 @@ it('can turn custom domains on again after Cloudflare gave up on the fallback or
   });
   await page.goto(`${ORIGIN}/admin/features/custom-domains`);
   await lastStep().getByText('DNS records are not setup correctly. If').waitFor();
+  const step = page.locator('[aria-current="step"]');
+  await step.getByRole('heading', { name: 'Add one DNS record' }).waitFor();
+  await step.getByRole('definition').filter({ hasText: '100::' }).waitFor();
+  expect(await page.getByText('Found', { exact: true }).count()).toBe(0);
   await featureSwitch('Custom domains').click();
   await expect.poll(() => featureSwitch('Custom domains').isChecked()).toBe(true);
   expect(await page.getByLabel('Done').count()).toBe(4);
 }, 30_000);
+
+it.each([false, true])(
+  'goes back to the DNS record when Cloudflare refuses the fallback origin, with custom domains on: %s',
+  async (customDomains) => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    await installed({ customDomains });
+    // The wildcard record answers the DNS check, and Cloudflare wants a record for the hostname.
+    let hasRecord = false;
+    let isActive = false;
+    answerCloudflare = readyZone((method) => {
+      if (method === 'PUT' && !hasRecord) {
+        return cfError('The fallback origin needs a proxied DNS record.', 400, 1);
+      }
+      isActive ||= method === 'PUT';
+      return isActive
+        ? cfSuccess({ origin: 'cname.example.app', status: 'active' })
+        : cfError('Not found', 404);
+    });
+    await page.goto(`${ORIGIN}/admin/features/custom-domains`);
+    await page.getByText('Found', { exact: true }).waitFor();
+    const start = customDomains
+      ? lastStep().getByRole('button', { name: 'Set fallback origin' })
+      : featureSwitch('Custom domains');
+    await start.click();
+
+    const step = page.locator('[aria-current="step"]');
+    await step.getByRole('heading', { name: 'Add one DNS record' }).waitFor();
+    await step.getByText('Your turn').waitFor();
+    expect(await step.getByRole('definition').allTextContents()).toEqual([
+      'AAAA',
+      'cname',
+      '100::',
+      expect.stringContaining('Proxied'),
+    ]);
+    await step.getByRole('button', { name: 'Open DNS in Cloudflare' }).waitFor();
+    expect(await page.getByText('Found', { exact: true }).count()).toBe(0);
+    await lastStep().getByText('The fallback origin needs a proxied DNS record.').waitFor();
+    expect(await savedCapabilities()).toMatchObject({ customDomains });
+
+    hasRecord = true;
+    await (customDomains ? lastStep().getByRole('button', { name: 'Try again' }) : start).click();
+    await expect.poll(() => page.getByLabel('Done').count()).toBe(4);
+    expect(await savedCapabilities()).toMatchObject({ customDomains: true });
+    expect(pageErrors).toEqual([]);
+  },
+  30_000,
+);
 
 it('goes back to the token when Cloudflare refuses to set the fallback origin', async () => {
   await installed({});

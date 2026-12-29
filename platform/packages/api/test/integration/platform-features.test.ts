@@ -517,7 +517,13 @@ it.each([
     424,
     'Zone → SSL and Certificates → Edit',
   ],
-  ['an error of Cloudflare', null, () => cfError('Broken', 400, 1), 502, 'Broken'],
+  [
+    'a hostname that Cloudflare refuses',
+    null,
+    () => cfError('Needs a proxied DNS record', 400, 1),
+    409,
+    'Needs a proxied DNS record. Custom domains are still off. Check that cname.example.app has a proxied DNS record, such as an AAAA record that points to 100::, then try again.',
+  ],
 ] as const)(
   'keeps custom domains off with %s',
   async (_name, fallbackOrigin, put, status, message) => {

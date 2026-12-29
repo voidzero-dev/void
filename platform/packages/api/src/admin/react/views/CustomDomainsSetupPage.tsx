@@ -127,16 +127,24 @@ export function CustomDomainsSetupPage({ path, platformName, username }: AdminPa
     );
   }
 
-  const { zone, target, permissions, stepsDone, fallbackOrigin } = setup;
+  const { zone, target, permissions, stepsDone } = setup;
+  const refusedOrigin = refusal?.details?.fallbackOrigin;
+  const fallbackOrigin =
+    refusedOrigin && setup.fallbackOrigin.kind === 'none' ? refusedOrigin : setup.fallbackOrigin;
   // Setting the fallback origin can show that the token only has Read, which the check can't tell.
   const refusedPermission =
     refusal?.error === 'token_permission_missing' ? (refusal.details?.permission ?? null) : null;
+  // The DNS check also passes for a wildcard record, and Cloudflare can still want one for the hostname.
+  const isRecordRefused =
+    stepsDone === 3 && 'reason' in fallbackOrigin && fallbackOrigin.reason !== null;
+  /** The step that Cloudflare sends the administrator back to, after its check passed. */
+  const reopenedStep = refusedPermission ? 1 : isRecordRefused ? 3 : null;
   const stepState = (step: number) => {
     if (step === 4 && feature.on && fallbackOrigin.kind === 'active') {
       return 'done';
     }
-    if (refusedPermission && (step === 1 || step === 4)) {
-      return step === 1 ? 'now' : 'wait';
+    if (reopenedStep && (step === reopenedStep || step === 4)) {
+      return step === reopenedStep ? 'now' : 'wait';
     }
     return step <= stepsDone ? 'done' : step === stepsDone + 1 ? 'now' : 'wait';
   };
@@ -169,6 +177,7 @@ export function CustomDomainsSetupPage({ path, platformName, username }: AdminPa
         Couldn’t check
       </Badge>
     );
+  const record = isRecordRefused ? 'missing' : setup.record;
   const originNote = fallbackOriginNote({
     state: fallbackOrigin,
     isOn: feature.on,
@@ -249,13 +258,13 @@ export function CustomDomainsSetupPage({ path, platformName, username }: AdminPa
               step={3}
               state={stepState(3)}
               title="Add one DNS record"
-              status={badge(3, setup.record, 'Found')}
+              status={badge(3, record, 'Found')}
             >
               <p>
                 The address that every custom domain points to. Void doesn’t have permission to
                 change your DNS, so you add it.
               </p>
-              {setup.record !== 'done' && (
+              {record !== 'done' && (
                 <dl className="void-setup-record">
                   <div>
                     <dt>Type</dt>
@@ -279,7 +288,14 @@ export function CustomDomainsSetupPage({ path, platformName, username }: AdminPa
               )}
               {stepState(3) === 'now' && (
                 <>
-                  {setup.recordProblem && <p role="status">{setup.recordProblem}</p>}
+                  {isRecordRefused ? (
+                    <p role="status">
+                      Void found an address for {target}, but Cloudflare can’t use it yet. Check
+                      that this record exists.
+                    </p>
+                  ) : (
+                    setup.recordProblem && <p role="status">{setup.recordProblem}</p>
+                  )}
                   <div className="void-setup-actions">
                     <SetupLink href={links.dns}>Open DNS in Cloudflare</SetupLink>
                     {checkAgain}
