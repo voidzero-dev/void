@@ -6,6 +6,7 @@ import { toSlash } from 'pathslash';
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vite-plus/test';
 import type { MockInstance } from 'vite-plus/test';
 import { pathExists } from '../../../../test/path-exists.ts';
+import type { DrizzleJournal } from '../../src/migrations/collect.ts';
 
 const mockExecFileSync = vi.hoisted(() =>
   vi.fn<(...args: Array<unknown>) => string | Buffer | undefined>(),
@@ -1907,6 +1908,56 @@ describe('void db rename-migrations', () => {
     await runDbCommand(root, { action: 'rename-migrations' });
 
     expect(letters(await migrationFiles(root))).toEqual([...numbered, 'h']);
+  });
+
+  it('preserves a migration generated while waiting for the platform', async () => {
+    const root = await createLinkedCheckout();
+    const dir = join(root, 'db/migrations');
+    const journal = join(dir, 'meta/_journal.json');
+    linkProjectWithRecords(['0001_a.sql', '0002_b.sql']);
+    const tag = '20260410161500_c';
+    mockRenameMigrations.mockImplementationOnce(async () => {
+      const current = JSON.parse(await readFile(journal, 'utf8')) as DrizzleJournal;
+      current.entries.push({ ...current.entries[1], idx: 2, tag });
+      await writeFile(join(dir, tag + '.sql'), '-- c\n');
+      await writeFile(join(dir, 'meta/20260410161500_snapshot.json'), '{"id":"snap-c"}');
+      await writeFile(journal, JSON.stringify(current));
+      return { ok: true };
+    });
+
+    await runDbCommand(root, { action: 'rename-migrations' });
+    expect(JSON.parse(await readFile(journal, 'utf8')).entries).toMatchObject([
+      { tag: '20000101000001_a' },
+      { tag: '20000101000002_b' },
+      { tag },
+    ]);
+    await runDbCommand(root, { action: 'rename-migrations' });
+  });
+
+  it('refuses to move an existing INSERT ahead of its CREATE', async () => {
+    const files = {
+      '0001_setup.sql': '-- setup',
+      '0003_create.sql': 'CREATE TABLE notes (body TEXT);',
+      '20000101000002_insert.sql': "INSERT INTO notes VALUES ('hi');",
+    };
+    const root = await createRenameProjectRoot({ files, withJournal: false });
+    linkProjectWithRecords(Object.keys(files));
+
+    await expect(runDbCommand(root, { action: 'rename-migrations' })).rejects.toThrow(
+      '20000101000002_insert.sql',
+    );
+    expect(mockRenameMigrations).not.toHaveBeenCalled();
+    expect(await migrationFiles(root)).toEqual(Object.keys(files));
+  });
+
+  it('rejects an overlong destination before updating migration records', async () => {
+    const name = '0002_' + 'a'.repeat(240) + '.sql';
+    const root = await createRenameProjectRoot({ files: { [name]: '-- b' }, withJournal: false });
+    linkProjectWithRecords([name]);
+
+    await expect(runDbCommand(root, { action: 'rename-migrations' })).rejects.toThrow(/too long/i);
+    expect(mockRenameMigrations).not.toHaveBeenCalled();
+    expect(await migrationFiles(root)).toEqual([name]);
   });
 
   it('refuses a folder with a timestamp from before 2000', async () => {

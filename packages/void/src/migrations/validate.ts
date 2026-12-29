@@ -3,6 +3,7 @@ import { hasStandalonePragma, isDestructiveSql } from '@void/deploy-core';
 import type { DestructiveSqlDialect } from '@void/deploy-core';
 import { join } from 'pathslash';
 import { mergedMigrationsHint, readJournal, stripSqlExt } from './collect.ts';
+import type { DrizzleJournal } from './collect.ts';
 import { DESTRUCTIVE_PRAGMA } from './plan.ts';
 
 export type MigrationFile = {
@@ -93,7 +94,7 @@ export function assertJournalCoherence(
   collected: Array<{ name: string; sql: string }>,
   sourceRelative: (path: string) => string = (path) => path,
   renamedTag: (tag: string) => string = (tag) => tag,
-): void {
+): DrizzleJournal | undefined {
   const dir = sourceRelative('db/migrations');
   const journal = readJournal(migrationsDir, sourceRelative);
   const drizzleArtifacts = listDrizzleArtifacts(migrationsDir, sourceRelative);
@@ -202,7 +203,7 @@ export function assertJournalCoherence(
     .map((e) => `${e.tag}.sql`);
 
   if (orphans.length === 0 && missing.length === 0) {
-    return;
+    return journal;
   }
 
   const lines: Array<string> = [

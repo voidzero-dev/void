@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   readdirSync,
@@ -31,7 +32,6 @@ import {
   assertFlatMigrationLayout,
   collectMigrations,
   mergedMigrationsHint,
-  readJournal,
   stripSqlExt,
   writeJournal,
 } from '../migrations/collect.ts';
@@ -2217,13 +2217,14 @@ async function runRenameMigrations(root: string, dialect: DatabaseDialect): Prom
 
   // Refuse drift or a partial drizzle-kit state before changing anything, local or remote. An
   // earlier run that stopped after the journal left the old file names.
-  const currentMigrations = collectMigrations(migrationsDir);
-  assertJournalCoherence(
-    migrationsDir,
-    currentMigrations,
-    paths.sourceRelative,
-    timestampMigrationName,
-  );
+  const validatedJournal = () =>
+    assertJournalCoherence(
+      migrationsDir,
+      collectMigrations(migrationsDir),
+      paths.sourceRelative,
+      timestampMigrationName,
+    );
+  const journal = validatedJournal();
 
   // The bundled `migrations.js` imports each `.sql` file by name, so renaming would break it.
   if (existsSync(join(migrationsDir, 'migrations.js'))) {
@@ -2241,7 +2242,12 @@ async function runRenameMigrations(root: string, dialect: DatabaseDialect): Prom
     .sort();
 
   const oldStyleFiles = files.filter((f) => /^\d{1,4}_/.test(f));
-  if (oldStyleFiles.length === 0) {
+  const renames = oldStyleFiles.map((from): MigrationRename => ({
+    from,
+    to: timestampMigrationName(from),
+  }));
+  const last = renames.at(-1);
+  if (!last) {
     log.info('No migrations with numeric prefixes found. Nothing to rename.');
 
     return;
@@ -2270,10 +2276,6 @@ async function runRenameMigrations(root: string, dialect: DatabaseDialect): Prom
     );
   }
 
-  const renames = oldStyleFiles.map((from): MigrationRename => ({
-    from,
-    to: timestampMigrationName(from),
-  }));
   const earlier = files.find((file) => /^[01]\d{13}_/.test(file));
   if (earlier) {
     throw new Error(
@@ -2282,7 +2284,6 @@ async function runRenameMigrations(root: string, dialect: DatabaseDialect): Prom
   }
 
   const metaDir = join(migrationsDir, 'meta');
-  const journal = readJournal(migrationsDir, paths.sourceRelative);
   const snapshotPathFor = (tag: string): string =>
     join(metaDir, `${snapshotPrefix(tag)}_snapshot.json`);
 
@@ -2311,12 +2312,32 @@ async function runRenameMigrations(root: string, dialect: DatabaseDialect): Prom
       );
     }
   }
+  // Windows can report an overlong path component as missing instead of ENAMETOOLONG.
+  if (process.platform === 'win32') {
+    const overlong = renames.find(({ to }) => to.length > 255);
+    if (overlong) {
+      throw new Error(`db: Cannot rename ${overlong.from} because its new filename is too long.`);
+    }
+  }
+  // Unlike existsSync, lstat reports an invalid destination (e.g. ENAMETOOLONG) before we
+  // update either database. A dangling symlink is also an existing destination.
   const conflict = [...snapshotMoves, ...fileMoves].find(
-    ({ from, to }) => existsSync(from) && existsSync(to),
+    ({ from, to }) => existsSync(from) && lstatSync(to, { throwIfNoEntry: false }),
   );
   if (conflict) {
     throw new Error(
       `db: Cannot rename ${relative(root, conflict.from)}, because ${relative(root, conflict.to)} already exists. Delete one of them, then run \`void db rename-migrations\` again.`,
+    );
+  }
+
+  // An interrupted run may have already moved a prefix of the files. A timestamp between
+  // the remaining destinations, however, would change the order on a fresh database.
+  const interleaved = files.find(
+    (file) => /^\d{14}_/.test(file) && file > renames[0].to && file < last.to,
+  );
+  if (interleaved) {
+    throw new Error(
+      `db: Cannot rename migrations because ${dir}/${interleaved} would run between renamed migrations. Keep the current file names.`,
     );
   }
 
@@ -2360,12 +2381,14 @@ async function runRenameMigrations(root: string, dialect: DatabaseDialect): Prom
       await renameRecords();
     });
 
+    // Another command may have generated a migration while we waited for the platform.
+    const current = validatedJournal();
     snapshotMoves.forEach(moveMigrationFile);
-    if (journal) {
+    if (current) {
       const tags = new Map(renames.map(({ from, to }) => [stripSqlExt(from), stripSqlExt(to)]));
       writeJournal(migrationsDir, {
-        ...journal,
-        entries: journal.entries.map((entry) => ({
+        ...current,
+        entries: current.entries.map((entry) => ({
           ...entry,
           tag: tags.get(entry.tag) ?? entry.tag,
         })),
