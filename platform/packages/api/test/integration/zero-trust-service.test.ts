@@ -27,6 +27,8 @@ import {
   disablePlatformZeroTrust,
   reconcilePlatformZeroTrust,
 } from '../../src/zero-trust/installation.ts';
+// oxlint-disable-next-line import/no-namespace -- The test replaces or spies on members of the module object.
+import * as zeroTrustLock from '../../src/zero-trust/lock.ts';
 import {
   cleanupProjectZeroTrust,
   initializeNewProjectZeroTrust,
@@ -36,6 +38,8 @@ import {
   setProjectZeroTrustProtection,
 } from '../../src/zero-trust/project.ts';
 import { resolveProjectZeroTrustRouting } from '../../src/zero-trust/routing.ts';
+// oxlint-disable-next-line import/no-namespace -- The test replaces or spies on members of the module object.
+import * as zeroTrustState from '../../src/zero-trust/state.ts';
 import { getProjectZeroTrustState } from '../../src/zero-trust/state.ts';
 import { zeroTrustStatus } from '../../src/zero-trust/status.ts';
 import {
@@ -64,6 +68,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 function platformBindings(): ApiEnv['Bindings'] {
@@ -540,6 +545,78 @@ describe('project Zero Trust reconciliation', () => {
     await expect(resolveProjectZeroTrustRouting(env.db, project.id)).resolves.toMatchObject({
       audiences: expect.arrayContaining([{ hostname, audience: replacement.aud }]),
     });
+  });
+
+  it('blocks routing when the transaction that replaces a Managed OAuth application dies', async () => {
+    const owner = await createTestUser(env.db, 'zero-trust-oauth-evicted-owner');
+    const cloudflare = accessApi();
+    const hostname = 'zero-trust-oauth-evicted.apps.example.com';
+    let evict = false;
+    vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+      const response = await cloudflare.fetcher(input, init);
+      if (evict && init?.method === 'POST' && String(init.body).includes(hostname)) {
+        evict = false;
+        vi.spyOn(zeroTrustState, 'markProjectError').mockRejectedValueOnce(
+          new Error('worker evicted'),
+        );
+        throw new Error('connection reset');
+      }
+      return response;
+    });
+    const bindings = platformBindings();
+    await configurePlatformZeroTrust(bindings, env.db, PROTECTED_CONFIGURATION);
+    const project = await createTestProject(env.db, owner.id, 'zero-trust-oauth-evicted');
+    await initializeNewProjectZeroTrust(bindings, env.db, project.id);
+    const enabled = await setProjectZeroTrustManagedOAuth(bindings, env.db, project.id, true);
+    cloudflare.applications.delete(enabled.protected_application_id!);
+
+    evict = true;
+    await expect(reconcileProjectZeroTrust(bindings, env.db, project.id)).rejects.toThrow(
+      'worker evicted',
+    );
+    await expect(resolveProjectZeroTrustRouting(env.db, project.id)).rejects.toThrow(
+      'still reconciling',
+    );
+
+    const repaired = await reconcileProjectZeroTrust(bindings, env.db, project.id);
+    const [replacement] = [...cloudflare.applications.values()].filter(
+      (app) => app.domain === hostname,
+    );
+    expect(repaired).toMatchObject({
+      status: 'ready',
+      last_error: null,
+      protected_application_platform_pending: false,
+      protected_application_audience: replacement.aud,
+    });
+  });
+
+  it('settles when Managed OAuth is turned off while its replacement waits for the flag', async () => {
+    const owner = await createTestUser(env.db, 'zero-trust-oauth-race-owner');
+    const cloudflare = accessApi();
+    vi.stubGlobal('fetch', cloudflare.fetcher);
+    const bindings = platformBindings();
+    await configurePlatformZeroTrust(bindings, env.db, PROTECTED_CONFIGURATION);
+    const project = await createTestProject(env.db, owner.id, 'zero-trust-oauth-race');
+    await initializeNewProjectZeroTrust(bindings, env.db, project.id);
+    const enabled = await setProjectZeroTrustManagedOAuth(bindings, env.db, project.id, true);
+    cloudflare.applications.delete(enabled.protected_application_id!);
+    const lock = zeroTrustLock.withProjectZeroTrustLock;
+    let calls = 0;
+    // The third lock commits the flag, after the first reconcile asked for it.
+    vi.spyOn(zeroTrustLock, 'withProjectZeroTrustLock').mockImplementation(async (...args) => {
+      if (++calls === 3) {
+        await setProjectZeroTrustManagedOAuth(bindings, env.db, project.id, false);
+      }
+      return lock(...args);
+    });
+
+    await expect(reconcileProjectZeroTrust(bindings, env.db, project.id)).resolves.toMatchObject({
+      status: 'ready',
+      managed_oauth: false,
+      protected_application_platform_pending: false,
+    });
+    const routing = await resolveProjectZeroTrustRouting(env.db, project.id);
+    expect(routing?.audiences.map((entry) => entry.hostname)).toEqual(['*.apps.example.com']);
   });
 
   it('refuses Managed OAuth while protection is still being applied', async () => {

@@ -12,6 +12,7 @@ import {
   userActor,
 } from '../project-audit.ts';
 import type { ProjectAuditActor } from '../project-audit.ts';
+import { subdomainsDomainLimitMessage } from '../project-subdomains.ts';
 import type { projectZeroTrust } from '../schema.ts';
 import { pokeSecurityScanScheduler } from '../security/enqueue.ts';
 import {
@@ -35,7 +36,11 @@ import { bypassPolicy, reusablePolicyReferences } from './cloudflare.ts';
 import { readZeroTrustConfigurationStrict } from './configuration.ts';
 import type { ManagedAccessApplication, ZeroTrustConfiguration } from './configuration.ts';
 import { ZeroTrustUnavailableError } from './errors.ts';
-import { lockZeroTrustConfiguration, withProjectZeroTrustLock } from './lock.ts';
+import {
+  lockZeroTrustConfiguration,
+  UnrecordedRollback,
+  withProjectZeroTrustLock,
+} from './lock.ts';
 import type { RecordProjectErrors } from './lock.ts';
 import {
   publishProjectZeroTrustRoutingLocked,
@@ -508,14 +513,14 @@ async function reconcileProjectZeroTrustLocked(
         },
         projectApplicationReference(row, 'protected'),
         {
-          // A replacement has a new audience. Committed if its response is lost, so routing waits.
-          beforeCreate: platformHostnames.length
-            ? async () => {
-                await updateProjectState(lockedDb, projectId, {
-                  protected_application_platform_pending: true,
-                });
-              }
-            : undefined,
+          // A replacement has a new audience, so routing must wait until it is saved. The flag
+          // has to be committed before the create; the caller does that and runs this again.
+          beforeCreate:
+            platformHostnames.length && !row.protected_application_platform_pending
+              ? async () => {
+                  throw new ReplacementCheckpointNeeded();
+                }
+              : undefined,
         },
       );
       await updateProjectState(lockedDb, projectId, {
@@ -576,6 +581,9 @@ export type GatedReconciliation = Readonly<{
   skipped: string | null;
 }>;
 
+/** A Managed OAuth application must be created again, and its pending flag isn't committed yet. */
+class ReplacementCheckpointNeeded extends UnrecordedRollback {}
+
 /** Checkpoint, then reconcile; the gate (when `options.gate` is set) decides in the checkpoint. */
 export async function reconcileProjectZeroTrustGated(
   env: ApiEnv['Bindings'],
@@ -601,9 +609,28 @@ export async function reconcileProjectZeroTrustGated(
     budget.exhausted = true;
     return { row: checkpointed.row, ...outcome };
   }
-  const row = await withProjectZeroTrustLock(db, projectId, (lockedDb, recordErrors) =>
-    reconcileProjectZeroTrustLocked(env, lockedDb, projectId, recordErrors, options),
-  );
+  const reconcile = () =>
+    withProjectZeroTrustLock(db, projectId, (lockedDb, recordErrors) =>
+      reconcileProjectZeroTrustLocked(env, lockedDb, projectId, recordErrors, options),
+    );
+  let row: ProjectZeroTrust;
+  try {
+    row = await reconcile();
+  } catch (error) {
+    if (!(error instanceof ReplacementCheckpointNeeded)) {
+      throw error;
+    }
+    // Commit the pending flag on its own, so an interrupted create can't roll it back.
+    await withProjectZeroTrustLock(db, projectId, async (lockedDb) => {
+      const current = await getProjectZeroTrustState(lockedDb, projectId);
+      if (current?.desired_protected && current.managed_oauth) {
+        await updateProjectState(lockedDb, projectId, {
+          protected_application_platform_pending: true,
+        });
+      }
+    });
+    row = await reconcile();
+  }
   return { row, ...outcome };
 }
 
@@ -838,6 +865,18 @@ async function protectProjectSubdomains(
     throw new ZeroTrustUnavailableError('The Access application for the project is not ready.');
   }
   const { custom, subdomains } = await projectDestinations(env, lockedDb, project, true, { next });
+  // A restore must still finish, so it leaves the application to the hourly repair instead.
+  const refuse = async (message: string) => {
+    if (!restoring) {
+      throw new ZeroTrustUnavailableError(message);
+    }
+    await markProjectCustomDomainsChanged(lockedDb, project.id);
+  };
+  // Managed OAuth may have been turned on since the deploy was admitted.
+  const tooMany = await subdomainsDomainLimitMessage(lockedDb, project);
+  if (tooMany) {
+    return refuse(tooMany);
+  }
   const client = await clientForConfiguration(env, configuration);
   const missing = new Error('The Managed OAuth application is missing.');
   let application: ManagedAccessApplication;
@@ -868,14 +907,10 @@ async function protectProjectSubdomains(
       throw error;
     }
     // A replacement has a new audience this switch can't keep if the answer is lost, so the
-    // reconciliation creates it behind the pending flag. A restore must still finish.
-    if (!restoring) {
-      throw new ZeroTrustUnavailableError(
-        'The Managed OAuth application is missing. Run `void project zero-trust reconcile`, then deploy again.',
-      );
-    }
-    await markProjectCustomDomainsChanged(lockedDb, project.id);
-    return;
+    // reconciliation creates it behind the pending flag.
+    return refuse(
+      'The Managed OAuth application is missing. Run `void project zero-trust reconcile`, then deploy again.',
+    );
   }
   await updateProjectState(lockedDb, project.id, {
     protected_application_id: application.id,

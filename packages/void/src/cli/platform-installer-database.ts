@@ -1233,7 +1233,12 @@ async function claimPlatformDatabaseConnection(
 /** Runtime protocols whose removal the platform database must allow before a rollback. */
 export type PlatformRollbackGuardedProtocol = Extract<
   PlatformRuntimeProtocol,
-  'flagship' | 'managedWorkflows' | 'projectLimits' | 'sandboxSnapshotLimits' | 'sandboxSizeLimit'
+  | 'flagship'
+  | 'managedWorkflows'
+  | 'projectLimits'
+  | 'sandboxSnapshotLimits'
+  | 'sandboxSizeLimit'
+  | 'managedOAuth'
 >;
 
 /**
@@ -1276,6 +1281,14 @@ const PLATFORM_ROLLBACK_GUARDS: Readonly<
     AS in_use`,
     refusal:
       'platform: A plan on this installation limits the Sandbox size, and the rollback runtime would ignore the limit. Choose a rollback runtime that supports it, or first set `sandboxMaxInstanceType` back to `standard-4` on every plan with `void platform config plans set <plan-id> --file <file>`.',
+  },
+  // Older runtimes route a Managed OAuth project's own hostnames with the shared audience.
+  managedOAuth: {
+    inUse: `SELECT EXISTS (SELECT 1 FROM project_zero_trust
+      WHERE managed_oauth OR protected_application_platform_pending OR protected_application_platform_hostnames IS NOT NULL)
+    AS in_use`,
+    refusal:
+      'platform: Projects on this installation use Managed OAuth, which the rollback runtime does not support. Choose a runtime that supports it, or first run `void project zero-trust disable-oauth` on each of them and wait for `void project zero-trust status` to show them ready.',
   },
 };
 

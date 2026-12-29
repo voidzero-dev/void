@@ -92,7 +92,7 @@ Only a protected project can turn it on. Making the project public turns it off 
 - A client without a token gets a 401 that starts the OAuth flow, instead of a sign-in page. Cloudflare Access answers `/.well-known/oauth-authorization-server` on these hostnames, so don't turn it on for an app that serves its own OAuth metadata.
 - The app receives the same identity headers, but `Void-Access-Audience` changes to the project application's AUD. Apps that use the [`cloudflareAccess()` plugin](/guide/auth#cloudflare-access) must set `audience` to it instead of the shared and custom domain AUDs.
 
-Deploys wait while the switch is in progress. Installation administrators have no separate command for it.
+Deploys wait while the switch is in progress. Installation administrators have no separate command for it. While any project uses Managed OAuth, or is still turning it off, Void refuses a [rollback](../installation/maintenance.md#upgrade-the-platform) to a runtime from before it.
 
 ## Approve Public Projects
 
