@@ -365,13 +365,56 @@ describe('the admin page of a separate project domain', () => {
     expect(await shown()).toEqual({ details: [], custom: '—', certificate: false });
   }, 60_000);
 
+  it('shows the domain as it is now after another page was open', async () => {
+    const { page, section, answerWith } = await openProject();
+    const visitOwner = async () => {
+      await page.locator('a[href^="/admin/users/"]').first().click();
+      await page.waitForURL('**/admin/users/*');
+      await page.goBack();
+      await section.waitFor();
+    };
+    answerWith('router');
+    await review(page);
+    await section.getByRole('button', { name: 'Assign domain' }).click();
+    await section.getByText('active', { exact: true }).waitFor();
+    await visitOwner();
+    expect(await section.getByText('active', { exact: true }).count()).toBe(1);
+
+    await section.getByRole('button', { name: 'Remove domain' }).click();
+    await section.getByRole('group').getByRole('button', { name: 'Remove domain' }).click();
+    await section.getByText(`${OWN} was removed`).waitFor();
+    await visitOwner();
+    expect(await section.getByRole('button', { name: 'Review' }).count()).toBe(1);
+    expect(await page.getByRole('row', { name: 'Project Domain' }).count()).toBe(0);
+  }, 60_000);
+
+  it('says that the old subdomains are redirected while the setup runs again', async () => {
+    const { page, section, answerWith } = await openProject();
+    answerWith('router');
+    await review(page);
+    await section.getByRole('button', { name: 'Assign domain' }).click();
+    await section.getByText('active', { exact: true }).waitFor();
+    const [row] = await env.db.select().from(domains);
+    await env.db.update(domains).set({ zone_setup: { ...row.zone_setup!, step: 'access' } });
+    await page.reload();
+
+    await section.getByRole('button', { name: 'Continue' }).waitFor();
+
+    expect((await section.getByRole('term').allTextContents()).map((term) => term.trim())).toEqual([
+      'Subdomains',
+      'Redirects',
+      'Active since',
+    ]);
+    expect(await section.getByText('enabled', { exact: true }).count()).toBe(1);
+  }, 60_000);
+
   it('returns the ID of the audit entry with each change', async () => {
     const { page, section, answerWith } = await openProject();
     const entries: Record<string, string | undefined> = {};
     page.on('response', (response) => {
-      const [, change] = new URL(response.url()).pathname.match(/\/domain(\/\w+)?$/) ?? [];
-      if (response.request().method() === 'POST') {
-        entries[change ?? '/assign'] = response.headers()['x-void-audit-id'];
+      const change = new URL(response.url()).pathname.match(/\/domain(\/\w+)?$/);
+      if (change && response.request().method() === 'POST') {
+        entries[change[1] ?? '/assign'] = response.headers()['x-void-audit-id'];
       }
     });
     answerWith('router');
@@ -875,6 +918,8 @@ describe('the admin page of a separate project domain', () => {
           await env.db.update(domains).set({ zone_setup: other.setup });
         };
         if (name === 'Review') {
+          // The page loads its data once more after it opens, and would show the domain then.
+          await page.waitForLoadState('networkidle');
           await assignInAnotherTab();
           await review(page);
         } else {

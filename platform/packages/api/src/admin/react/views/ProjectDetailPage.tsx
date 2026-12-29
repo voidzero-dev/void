@@ -2,10 +2,12 @@
 
 import { Button } from '@nkzw/design';
 import { Link } from '@void/react';
-import { useState } from 'react';
-import { useRequest, useView } from 'react-fate';
+import { useCallback } from 'react';
+import { useFateClient, useRefetch, useRequest, useView } from 'react-fate';
+import type { ProjectDomainStatus } from '../../../project-domain.ts';
 import { ProjectDetailView, projectDetailRequest, pageMode } from '../../fate/views.ts';
 import type { AdminPageProps } from '../page-utils.ts';
+import { useResettableState } from '../use-resettable-state.ts';
 import { AdminTable } from './AdminTable.tsx';
 import { BuildTable } from './BuildTable.tsx';
 import { DeploymentTable } from './DeploymentTable.tsx';
@@ -23,7 +25,7 @@ export function ProjectDetailPage({ path, platformName, username }: AdminPagePro
     mode: pageMode.detail,
   });
   const pageData = useView(ProjectDetailView, ref);
-  if (!pageData) {
+  if (!pageData || !ref) {
     throw new Error('Project data is unavailable.');
   }
   const {
@@ -43,7 +45,22 @@ export function ProjectDetailPage({ path, platformName, username }: AdminPagePro
     deployUrl,
     tz,
   } = pageData;
-  const [projectDomain, setProjectDomain] = useState(loadedProjectDomain);
+  const [projectDomain, setProjectDomain] = useResettableState(loadedProjectDomain);
+  const fate = useFateClient();
+  const refetch = useRefetch(projectDetailRequest(path));
+  /**
+   * Show the domain after a change, and load the project again. Otherwise the next visit to this page
+   * shows the earlier domain from the cache. A response from before the change is ignored.
+   */
+  const changeProjectDomain = useCallback(
+    (domain: ProjectDomainStatus | null) => {
+      setProjectDomain(domain);
+      fate.invalidate([ref]);
+      // If this fails, the next visit loads the project.
+      refetch().catch(() => {});
+    },
+    [fate, ref, refetch, setProjectDomain],
+  );
   return (
     <Layout platformName={platformName} title={project.slug} username={username}>
       <SectionStack>
@@ -184,7 +201,7 @@ export function ProjectDetailPage({ path, platformName, username }: AdminPagePro
       <ProjectDomainSection
         projectId={project.id}
         domain={projectDomain}
-        onDomainChange={setProjectDomain}
+        onDomainChange={changeProjectDomain}
         tz={tz}
       />
 

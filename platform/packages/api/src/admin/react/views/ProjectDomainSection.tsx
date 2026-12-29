@@ -662,14 +662,14 @@ export function ProjectDomainSection({
           <dl className="void-admin-domain-facts">
             <Fact icon={<Globe size={15} aria-hidden="true" />} label="Subdomains">
               <code>*.{domain.hostname}</code>
-              {active && domain.state.subdomains && (
+              {domain.setup.activatedAt && domain.state.subdomains && (
                 <StatusBadge label="enabled" variant="success" />
               )}
               {!domain.state.subdomains && <StatusBadge label="disabled" variant="neutral" />}
             </Fact>
             {domain.oldSubdomains && domain.state.subdomains && (
               <SubdomainRedirect
-                label={active ? 'Redirects' : 'Redirects once active'}
+                label={domain.setup.activatedAt ? 'Redirects' : 'Redirects once active'}
                 oldSubdomains={domain.oldSubdomains}
                 hostname={domain.hostname}
               />
