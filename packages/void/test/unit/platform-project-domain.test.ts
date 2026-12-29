@@ -742,6 +742,20 @@ describe('void platform domain remove', () => {
   });
 });
 
+describe('a repeated option', () => {
+  it.each([
+    ['add', '--project', 'staging', 'production'],
+    ['add', '--connection', 'staging', 'production'],
+    ['add', '--timeout', '10', '20'],
+    ['remove', '--connection', 'staging', 'production'],
+    ['remove', '--timeout', '10', '20'],
+  ])('is refused by %s %s', (command, option, first, second) => {
+    expect(() =>
+      parseOperatorArgs(['domain', command, DOMAIN, option, first, option, second]),
+    ).toThrow(`${option}`);
+  });
+});
+
 describe('void domain with a separate project domain', () => {
   it.each([
     { subdomains: true, listed: ` including *.${DOMAIN}`, status: `Subdomains: *.${DOMAIN}` },

@@ -1258,30 +1258,37 @@ export const platformOperatorCommands: Record<PlatformOperatorGroup, CliCommand>
     Object.entries(operatorGroups).map(([name, group]) => [name, refuseRepeatedOptions(group)]),
   ) as Record<PlatformOperatorGroup, CliCommand>;
 
-/** `void platform domain add` and `remove`, beside `domain set`, which works on the installation. */
+/**
+ * `void platform domain add` and `remove`, beside `domain set`, which works on the installation.
+ * Any repeated option is refused.
+ */
 export const projectDomainCommands: Record<'add' | 'remove', CliCommand> = {
-  add: defineCommand({
-    description: 'Assign a separate domain to a project',
-    summary:
-      'Serve a project and its subdomains on a separate domain. Shows the changes first. Run it again to continue an unfinished setup.',
-    args: ['<domain>'],
-    options: {
-      project: {
-        type: 'string',
-        value: '<name>',
-        description: 'The project to assign the domain to (required)',
+  add: refuseRepeatedOptions(
+    defineCommand({
+      description: 'Assign a separate domain to a project',
+      summary:
+        'Serve a project and its subdomains on a separate domain. Shows the changes first. Run it again to continue an unfinished setup.',
+      args: ['<domain>'],
+      options: {
+        project: {
+          type: 'string',
+          value: '<name>',
+          description: 'The project to assign the domain to (required)',
+        },
+        ...OPERATOR_OPTIONS,
+        ...OPERATOR_CHANGE_OPTIONS,
       },
-      ...OPERATOR_OPTIONS,
-      ...OPERATOR_CHANGE_OPTIONS,
-    },
-    run: runOperator,
-  }),
-  remove: defineCommand({
-    description: 'Remove the separate domain of a project',
-    summary:
-      'Stop serving a project on its separate domain, then delete the DNS records and Workers routes. The domain stays in the Cloudflare account.',
-    args: ['<domain>'],
-    options: { ...OPERATOR_OPTIONS, ...OPERATOR_CHANGE_OPTIONS },
-    run: runOperator,
-  }),
+      run: runOperator,
+    }),
+  ),
+  remove: refuseRepeatedOptions(
+    defineCommand({
+      description: 'Remove the separate domain of a project',
+      summary:
+        'Stop serving a project on its separate domain, then delete the DNS records and Workers routes. The domain stays in the Cloudflare account.',
+      args: ['<domain>'],
+      options: { ...OPERATOR_OPTIONS, ...OPERATOR_CHANGE_OPTIONS },
+      run: runOperator,
+    }),
+  ),
 };
