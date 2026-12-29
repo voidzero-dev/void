@@ -269,6 +269,19 @@ export const action = defineHandler(async () => {});
       });
     });
 
+    it('recovers after a link that leaves the visitor on the page', async () => {
+      await withPage(async (page) => {
+        await page.clock.install();
+        await openWaitingPage(page);
+        answer = (path) => (path === '/other' ? { status: 204 } : 'new');
+        await page.getByRole('link', { name: 'Other' }).click({ noWaitAfter: true });
+        await expect.poll(() => documents.slice(3)).toEqual(['GET /other']);
+        await page.clock.fastForward(15_000);
+        await expectInteractive(page, 'new');
+        expect(page.url()).toBe(base + '/');
+      });
+    });
+
     it('keeps text typed into a page that waits for its scripts', async () => {
       await withPage(async (page) => {
         await openWaitingPage(page);

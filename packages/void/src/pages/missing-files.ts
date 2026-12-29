@@ -24,7 +24,8 @@ declare global {
  * report a missing preload, which can come after the `import()` of the same file fails.
  *
  * Only a 404 counts as missing. Reloads would add to the load of a server that returns a 5xx. A
- * visitor who typed something, or is already leaving through a link or a form, keeps the page.
+ * visitor who typed something or sent a form keeps the page. `beforeunload` only postpones the
+ * reload: a download, a `mailto:` link or Back can leave the visitor on this page.
  *
  * The delays add up to about 95 seconds. Cloudflare documents "a few seconds" for a deploy to
  * reach every location, and versions have been seen to mix for 30 to 90.
@@ -36,7 +37,14 @@ export function missingFilesScript(directory: string): string {
   const files = '${files}';
   let failed = false;
   let stopped = false;
+  let leftAt = 0;
   let reload;
+  const reloadPage = () => {
+    if (stopped) return;
+    const wait = leftAt + 15000 - Date.now();
+    if (wait > 0) setTimeout(reloadPage, wait);
+    else location.reload();
+  };
   const start = async () => {
     try {
       const responses = await Promise.all(
@@ -48,16 +56,17 @@ export function missingFilesScript(directory: string): string {
       const count = last && Date.now() - last.at < 60000 ? last.count : 0;
       if (count > 10) return false;
       sessionStorage.setItem(key, JSON.stringify({ count: count + 1, at: Date.now() }));
-      setTimeout(() => stopped || location.reload(), Math.min(250 * 2 ** count, 16000));
+      setTimeout(reloadPage, Math.min(250 * 2 ** count, 16000));
       return true;
     } catch {
       return false;
     }
   };
   window.__voidReloadForMissingFiles = () => (reload ??= start());
-  for (const type of ['input', 'submit', 'beforeunload']) {
+  for (const type of ['input', 'submit']) {
     addEventListener(type, () => { stopped = true; }, true);
   }
+  addEventListener('beforeunload', () => { leftAt = Date.now(); });
   addEventListener('error', ({ target }) => {
     if (target.matches?.(files)) {
       failed = true;
