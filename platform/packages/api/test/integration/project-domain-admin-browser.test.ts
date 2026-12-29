@@ -308,6 +308,24 @@ describe('the admin page of a separate project domain', () => {
     // state: removed
   }, 60_000);
 
+  it('says to add the domain to the account when the platform finds no zone for it', async () => {
+    const { page, section, zone } = await openProject();
+    const answer = zone.answer.bind(zone);
+    zone.answer = (url, init) =>
+      url.pathname.endsWith('/zones')
+        ? Response.json({ success: true, errors: [], result: [] })
+        : answer(url, init);
+    await review(page);
+    const refusal = section.getByRole('alert');
+    await refusal.waitFor();
+    expect(await refusal.textContent()).toMatch(
+      /^Domain not found.* is not an active domain in the platform's Cloudflare account.* Add the domain to the account\./,
+    );
+    expect(await refusal.textContent()).not.toContain('is missing these permissions');
+    expect(await refusal.getByRole('listitem').allTextContents()).toContain('DNS Write');
+    // state: zone
+  }, 60_000);
+
   it('fails the HTTPS check if the subdomains redirect to the domain', async () => {
     // Chromium doesn't route the request after a redirect, so a real server has to stand in for the
     // domain.
