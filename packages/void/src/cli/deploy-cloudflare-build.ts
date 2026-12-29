@@ -52,7 +52,7 @@ import { prepareCloudflareFrameworkArtifact } from './deploy-cloudflare-static.t
 import { log } from './deploy-helpers.ts';
 import {
   validateAuthMigrationSchema,
-  assertRemoteMigrationsDeployable,
+  validateDeployMigrations,
   checkWranglerMigrationApplySet,
 } from './deploy-migrations.ts';
 import { formatBytes, withDeployStep } from './deploy-progress.ts';
@@ -371,7 +371,7 @@ export async function buildCloudflareWorker(input: {
     // The managed deploy's gates (schema drift, journal coherence, destructive SQL) run even with
     // no migrations, since a schema without migrations is drift too.
     try {
-      assertRemoteMigrationsDeployable(root, dialect, migrationsDir, migrations);
+      validateDeployMigrations(root, dialect, migrations);
     } catch (err) {
       log.error(getErrorMessage(err));
       return exit(1);

@@ -34,7 +34,7 @@ export const dbCommand: CliCommand = defineCommand({
       run: runDb,
     }),
     status: defineCommand({
-      description: 'Show migration status (local and remote)',
+      description: 'Check migrations as deploy does, and show which are applied',
       run: runDb,
     }),
     reset: defineCommand({

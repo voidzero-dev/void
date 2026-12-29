@@ -5,9 +5,11 @@ import { Minimatch } from 'minimatch';
 import { dirname, join, normalize, resolve } from 'pathslash';
 import type { VoidAuthMigrationSchema } from '../auth/drizzle.ts';
 import type { DatabaseDialect } from '../config.ts';
+import { classifyMigration } from '../migrations/plan.ts';
 import { assertPendingMigrationsKeepRows } from '../migrations/row-loss.ts';
 import { openMigrationValidationDatabase } from '../migrations/sqlite-validation.ts';
 import { assertJournalCoherence, validateMigrations } from '../migrations/validate.ts';
+import type { MigrationFile } from '../migrations/validate.ts';
 import { readProjectPaths } from '../project-paths.ts';
 import { isCleanCloudflareExit } from './cloudflare-child-report.ts';
 import { hasDeploySchemaDrift, getDeploySchemaDriftMessage } from './deploy-drift.ts';
@@ -385,22 +387,33 @@ export function formatCloudflareDriftMessage(
 }
 
 /**
- * Run the managed deploy's migration checks (schema drift, journal coherence, destructive
- * statements without a pragma). Throws instead of exiting, so the caller handles the failure.
+ * The checks every deploy and `void db status` make on the migration files. Throws with the fix.
+ * Returns the migrations with their destructive flags, or undefined when there are none.
+ *
+ * The journal comes first. drizzle-kit doesn't read the SQL files, so if one has no entry there,
+ * `void db generate` would write its change a second time.
  */
-export function assertRemoteMigrationsDeployable(
+export function validateDeployMigrations(
   root: string,
   dialect: DatabaseDialect,
-  migrationsDir: string,
   migrations: Array<{ name: string; sql: string }>,
-): void {
+): Array<MigrationFile> | undefined {
+  const { migrationsDir, sourceRelative } = readProjectPaths(root);
+  assertJournalCoherence(migrationsDir, migrations, sourceRelative);
   if (hasDeploySchemaDrift(root, dialect)) {
     throw new Error(getDeploySchemaDriftMessage(root));
   }
-  assertJournalCoherence(migrationsDir, migrations, readProjectPaths(root).sourceRelative);
-  if (migrations.length > 0) {
-    validateMigrations(migrations, dialect);
+  if (migrations.length === 0) {
+    return undefined;
   }
+  const validated = validateMigrations(migrations, dialect);
+  if (dialect === 'sqlite') {
+    // The build plans how D1 runs each file, and fails for one that it can't plan.
+    for (const migration of migrations) {
+      classifyMigration(migration);
+    }
+  }
+  return validated;
 }
 
 /**

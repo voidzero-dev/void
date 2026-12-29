@@ -60,6 +60,128 @@ export const slow = defineLiveStream({
 });
 `,
     );
+    // Its checks need a service that a PUT to the route turns on or off: one topic answers 503
+    // without it, one throws, and the 'hangs' ones time out. A PUT answers how many of those ran at
+    // the same time.
+    await write(
+      'src/checked.ts',
+      `import { defineLiveStream } from 'void/live';
+export const service = { up: false, hanging: 0, mostHanging: 0 };
+export const checked = defineLiveStream({
+  id: 'checked',
+  allowAnonymousControl: true,
+  async onSubscribe({ topic }) {
+    if (service.up || topic.startsWith('open')) return;
+    if (topic.startsWith('hangs')) {
+      service.hanging += 1;
+      service.mostHanging = Math.max(service.mostHanging, service.hanging);
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      service.hanging -= 1;
+      throw new Error('timed out');
+    }
+    if (topic === 'throws') throw new Error('service detail');
+    return new Response('service detail', { status: 503 });
+  },
+});
+`,
+    );
+    // What each topic's check returns or throws. The topics of one request share a rejected
+    // permission lookup, as with a request cache.
+    await write(
+      'src/decided.ts',
+      `import { HTTPException } from 'hono/http-exception';
+import { defineLiveStream, forwardLiveStream } from 'void/live';
+const lookups = new WeakMap();
+function lookup(request, status) {
+  const cached = lookups.get(request) ?? {};
+  lookups.set(request, cached);
+  return (cached[status] ??= Promise.reject(
+    new HTTPException(status, { res: new Response('Ask an editor') }),
+  ));
+}
+const wrapped = new WeakMap();
+async function decide(request, topic) {
+  if (topic.startsWith('wraps-')) {
+    if (!wrapped.has(request)) wrapped.set(request, new Response('Ask an editor'));
+    throw new HTTPException(Number(topic.slice(6)), { res: wrapped.get(request) });
+  }
+  if (topic.startsWith('shared-')) await lookup(request, Number(topic.slice(7, 10)));
+  if (topic === 'json') {
+    throw Object.assign(new Error('denied'), { status: 403, getResponse: () => ({ reason: 'denied' }) });
+  }
+  if (topic === 'broken') {
+    throw Object.assign(new Error('denied'), {
+      status: 403,
+      getResponse() { throw new Error('no response'); },
+    });
+  }
+  if (topic === 'read') {
+    const res = new Response('Ask an editor');
+    await res.text();
+    throw new HTTPException(403, { res });
+  }
+  if (topic === 'returned') return new HTTPException(403);
+  if (topic === 'false') return false;
+}
+export const decided = defineLiveStream({
+  id: 'decided',
+  allowAnonymousControl: true,
+  onSubscribe: ({ request, topic }) => decide(request, topic),
+});
+/** Answers with the topics that reached the other app. */
+export const forwarded = (request) =>
+  forwardLiveStream(request, {
+    authorize: (topic) => decide(request, topic),
+    async fetch(upstream) {
+      const { connectionId, operations } = await upstream.json();
+      const results = operations.map(({ id }) => ({ ok: true, kind: 'subscribe', id }));
+      return Response.json({ accepted: true, connectionId, results });
+    },
+  });
+// Two topics fit in one request, and each 'down' one takes a while to fail.
+export const crowded = defineLiveStream({
+  id: 'crowded',
+  allowAnonymousControl: true,
+  limits: { maxOperationsPerControlRequest: 2 },
+  async onSubscribe({ topic }) {
+    if (topic === 'open') return;
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    return new Response(null, { status: 503 });
+  },
+});
+`,
+    );
+    await write(
+      'routes/api/decided.ts',
+      `import { defineHandler } from 'void';
+import { decided, forwarded } from '../../src/decided.ts';
+export const GET = defineHandler((c) => decided.connect(c));
+export const POST = defineHandler((c) => decided.control(c));
+export const PUT = defineHandler((c) => forwarded(new Request(c.req.raw, { method: 'POST' })));
+`,
+    );
+    await write(
+      'routes/api/crowded.ts',
+      `import { defineHandler } from 'void';
+import { crowded } from '../../src/decided.ts';
+export const GET = defineHandler((c) => crowded.connect(c));
+export const POST = defineHandler((c) => crowded.control(c));
+`,
+    );
+    await write(
+      'routes/api/checked.ts',
+      `import { defineHandler } from 'void';
+import { checked, service } from '../../src/checked.ts';
+export const GET = defineHandler((c) => checked.connect(c));
+export const POST = defineHandler((c) => checked.control(c));
+export const PUT = defineHandler(async (c) => {
+  const up = c.req.query('up');
+  if (up) service.up = up === 'true';
+  else await checked.publish('unavailable', { n: Number(c.req.query('n')) });
+  return c.text(String(service.mostHanging));
+});
+`,
+    );
     await write(
       'routes/api/slow.ts',
       `import { defineHandler } from 'void';
@@ -355,8 +477,252 @@ export const DELETE = defineHandler(async (c) => {
     await within(first.subscribe({ id: 'three', topic: 'z' }), 'subscribing to the freed topic');
   }, 30_000);
 
+  const unavailable = 'live: checking this topic failed with status 503.';
+  describe.each([
+    ['defineLiveStream()', 'POST'],
+    ['forwardLiveStream()', 'PUT'],
+  ])('%s', (_name, method) => {
+    it.each([
+      ['getResponse() returns an object', ['json'], 'INTERNAL_ERROR', 'live: internal error.'],
+      ['getResponse() throws', ['broken'], 'INTERNAL_ERROR', 'live: internal error.'],
+      ['an HTTPException is returned', ['returned'], 'INTERNAL_ERROR', 'live: internal error.'],
+      ['false is returned', ['false'], 'INTERNAL_ERROR', 'live: internal error.'],
+      // The text is gone, so the client gets the default message.
+      ['the response was read', ['read'], 'FORBIDDEN', 'Forbidden'],
+      ['two share a 403', ['shared-403:a', 'shared-403:b'], 'FORBIDDEN', 'Ask an editor'],
+      ['two share a 503', ['shared-503:a', 'shared-503:b'], 'INTERNAL_ERROR', unavailable],
+    ])('subscribes only to the healthy topic when %s', async (_case, topics, code, message) => {
+      const url = `${base}/api/decided`;
+      const connectionId = `connection-${crypto.randomUUID()}`;
+      const connection = await fetch(`${url}?connectionId=${connectionId}`);
+      onTestFinished(() => connection.body!.cancel());
+      const response = await fetch(url, {
+        method,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          connectionId,
+          operations: [...topics, 'open'].map((topic) => ({ kind: 'subscribe', id: topic, topic })),
+        }),
+      });
+      expect(await response.json()).toMatchObject({
+        accepted: true,
+        results: [
+          ...topics.map((id) => ({ ok: false, id, error: { code, message } })),
+          { ok: true, id: 'open' },
+        ],
+      });
+    });
+  });
+
+  it.each([
+    ['defineLiveStream()', 'POST', [403, 503]],
+    ['defineLiveStream()', 'POST', [503, 403]],
+    ['forwardLiveStream()', 'PUT', [403, 503]],
+    ['forwardLiveStream()', 'PUT', [503, 403]],
+  ])(
+    'keeps the status of each exception around one response in %s %s: %j',
+    async (_name, method, statuses) => {
+      const response = await fetch(`${base}/api/decided`, {
+        method,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          connectionId: `connection-${crypto.randomUUID()}`,
+          operations: statuses.map((status) => ({
+            kind: 'subscribe',
+            id: String(status),
+            topic: `wraps-${status}`,
+          })),
+        }),
+      });
+      expect(await response.json()).toMatchObject({
+        results: statuses.map((status) => ({
+          id: String(status),
+          error:
+            status === 403
+              ? { code: 'FORBIDDEN', message: 'Ask an editor' }
+              : { code: 'INTERNAL_ERROR', message: unavailable },
+        })),
+      });
+    },
+  );
+
+  it('subscribes to a topic while the checks of more topics than two requests hold fail', async () => {
+    const url = new URL(`${base}/api/crowded`);
+    const requests: Array<Array<string>> = [];
+    const client = connectLiveStream(url, {
+      eventSource: FetchEventSource,
+      // Shorter than a failing request, so a retry is due before the next request goes out.
+      retryDelay: 1,
+      releaseHiddenAfter: false,
+      fetch: async (input, init) => {
+        const { operations } = JSON.parse(String(init?.body)) as {
+          operations: Array<{ topic: string }>;
+        };
+        requests.push(operations.map(({ topic }) => topic));
+        return await fetch(input, init);
+      },
+    });
+    onTestFinished(() => client.close());
+    for (const id of ['down:0', 'down:1', 'down:2', 'down:3', 'down:4', 'down:5']) {
+      client.subscribe({ id, topic: id }).catch(() => {});
+    }
+    await within(client.subscribe({ id: 'open', topic: 'open' }), 'the healthy topic');
+    await vi.waitFor(() => expect(requests.length).toBeGreaterThan(6), 10_000);
+    const failing = [
+      ['down:0', 'down:1'],
+      ['down:2', 'down:3'],
+      ['down:4', 'down:5'],
+    ];
+    expect(requests.slice(0, 7)).toEqual([
+      ...failing,
+      // Left out of the third request, so they have their turn first.
+      failing[0],
+      ['open'],
+      failing[1],
+      failing[2],
+    ]);
+  }, 30_000);
+
   // The server answers the first subscribe, but the answer is held and its signal ignored, like a
   // stalled proxy. Once the stream drops, that answer must not hold back restoring on the next one.
+  it('retries topics whose check failed until it passes, without disturbing another topic', async () => {
+    const url = new URL(`${base}/api/checked`);
+    await fetch(`${url}?up=false`, { method: 'PUT' });
+    let streams = 0;
+    const client = connectLiveStream(url, {
+      eventSource: class extends FetchEventSource {
+        constructor(source: string) {
+          super(source);
+          streams += 1;
+        }
+      },
+      retryDelay: 50,
+      releaseHiddenAfter: false,
+      fetch,
+    });
+    onTestFinished(() => client.close());
+    const statuses: Record<string, Array<LiveSubscriptionStatus>> = {};
+    const subscribe = (topic: string) => {
+      const seen: Array<LiveSubscriptionStatus> = (statuses[topic] = []);
+      return client.subscribe({ id: topic, topic, onStatus: (status) => seen.push(status) });
+    };
+    const failing = Promise.all([subscribe('unavailable'), subscribe('throws')]);
+    await within(subscribe('open'), 'the topic whose check passes');
+    for (const topic of ['unavailable', 'throws']) {
+      expect(statuses[topic].at(-1)).toMatchObject({
+        state: 'retrying',
+        error: {
+          code: 'INTERNAL_ERROR',
+          message:
+            topic === 'throws'
+              ? 'live: internal error.'
+              : 'live: checking this topic failed with status 503.',
+        },
+      });
+    }
+
+    await fetch(`${url}?up=true`, { method: 'PUT' });
+    await within(failing, 'the topics whose check failed');
+    expect(statuses.unavailable.at(-1)).toEqual({ state: 'live', missed: false });
+    expect(statuses.open.map(({ state }) => state)).toEqual(['connecting', 'live']);
+    expect(streams).toBe(1);
+  }, 30_000);
+
+  it('brings a live topic back, and says it missed events, when its check fails on a reconnect', async () => {
+    const url = new URL(`${base}/api/checked`);
+    const put = (query: string) => fetch(`${url}?${query}`, { method: 'PUT' });
+    await put('up=true');
+    const sources: Array<FetchEventSource> = [];
+    const client = connectLiveStream(url, {
+      eventSource: class extends FetchEventSource {
+        constructor(source: string) {
+          super(source);
+          sources.push(this);
+        }
+      },
+      retryDelay: 50,
+      releaseHiddenAfter: false,
+      fetch,
+    });
+    onTestFinished(() => client.close());
+    const statuses: Array<LiveSubscriptionStatus> = [];
+    const received: Array<unknown> = [];
+    await within(
+      client.subscribe({
+        id: 'card',
+        topic: 'unavailable',
+        onEvent: (event) => received.push(event.data),
+        onStatus: (status) => statuses.push(status),
+      }),
+      'the first subscribe',
+    );
+    await put('n=1');
+    await vi.waitFor(() => expect(received).toEqual([{ n: 1 }]));
+
+    await put('up=false');
+    sources[0].dispatchEvent(new Event('error'));
+    await vi.waitFor(
+      () =>
+        expect(statuses.at(-1)).toMatchObject({
+          state: 'retrying',
+          error: { code: 'INTERNAL_ERROR' },
+        }),
+      5000,
+    );
+    await put('n=2');
+    await put('up=true');
+    // The page reads again, as after any reconnect that missed something.
+    await vi.waitFor(() => expect(statuses.at(-1)).toEqual({ state: 'live', missed: true }), 5000);
+    await put('n=3');
+    await vi.waitFor(() => expect(received).toEqual([{ n: 1 }, { n: 3 }]));
+    expect(statuses.some(({ state }) => state === 'refused')).toBe(false);
+    expect(sources).toHaveLength(2);
+  }, 30_000);
+
+  it('restores a topic, and takes a new one, while the checks of ten others time out', async () => {
+    const url = new URL(`${base}/api/checked`);
+    await fetch(`${url}?up=true`, { method: 'PUT' });
+    const sources: Array<FetchEventSource> = [];
+    const requests: Array<string> = [];
+    const client = connectLiveStream(url, {
+      eventSource: class extends FetchEventSource {
+        constructor(source: string) {
+          super(source);
+          sources.push(this);
+        }
+      },
+      retryDelay: 50,
+      releaseHiddenAfter: false,
+      fetch: async (input, init) => {
+        requests.push(String(init?.body));
+        return await fetch(input, init);
+      },
+    });
+    onTestFinished(() => client.close());
+    const last = new Map<string, LiveSubscriptionStatus>();
+    const subscribe = (topic: string) =>
+      client.subscribe({ id: topic, topic, onStatus: (status) => last.set(topic, status) });
+    const hanging = Array.from({ length: 10 }, (_, index) => `hangs:${index}`);
+    await within(Promise.all([...hanging, 'open'].map(subscribe)), 'the first subscribes');
+
+    await fetch(`${url}?up=false`, { method: 'PUT' });
+    sources[0].dispatchEvent(new Event('error'));
+    expect(last.get('open')?.state).not.toBe('live');
+    // The first request on the new stream has every topic. The slow checks run at the same time, so
+    // it takes as long as one of them. This counts instead of timing, for a busy machine.
+    const restore = requests.length;
+    await vi.waitFor(() => expect(last.get('open')?.state).toBe('live'), 20_000);
+    expect(requests[restore]).toContain('"open"');
+    expect(await (await fetch(`${url}?up=false`, { method: 'PUT' })).text()).toBe('10');
+    // A new topic waits for the request that's out, if any, and goes in the next one.
+    const before = requests.length;
+    await within(subscribe('open:new'), 'a new topic', 20_000);
+    expect(requests.findIndex((body) => body.includes('"open:new"'))).toBe(before);
+    expect(requests.filter((body) => body.includes('"open:new"'))).toHaveLength(1);
+    expect(hanging.map((topic) => last.get(topic)?.state)).not.toContain('live');
+    expect(sources).toHaveLength(2);
+  }, 60_000);
+
   it('restores on a new stream without waiting for an answer the dropped stream still owes', async () => {
     const url = new URL(`${base}/api/swap`);
     const sources: Array<FetchEventSource> = [];
@@ -548,14 +914,14 @@ export const DELETE = defineHandler(async (c) => {
   );
 });
 
-/** Rejects with `label` if the promise takes more than five seconds. */
-async function within<Value>(promise: Promise<Value>, label: string): Promise<Value> {
+/** Rejects with `label` if the promise takes longer than `limit` milliseconds. */
+async function within<Value>(promise: Promise<Value>, label: string, limit = 5000): Promise<Value> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
       promise,
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`${label} took over 5 s`)), 5000);
+        timer = setTimeout(() => reject(new Error(`${label} took over ${limit} ms`)), limit);
       }),
     ]);
   } finally {

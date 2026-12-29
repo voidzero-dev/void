@@ -9,11 +9,10 @@ import {
 // Access challenge fails the way it does for a CLI that has none.
 vi.mock('../../src/cli/cf-access.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/cli/cf-access.ts')>()),
-  ensurePlatformAccessToken: vi.fn((_apiUrl: string, challenged?: boolean) => {
-    if (challenged) {
-      throw new Error('platform: Cloudflare Access authentication is required.');
-    }
-  }),
+  ensurePlatformAccessToken: vi.fn(),
+  retryWithAccessSignIn: vi.fn(() =>
+    Promise.reject(new Error('platform: Cloudflare Access requires a sign-in.')),
+  ),
 }));
 
 // Version checks are cached per process and base URL, so each test uses its own origin.

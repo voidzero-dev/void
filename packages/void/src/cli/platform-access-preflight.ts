@@ -1,6 +1,7 @@
 import { parsePlatformAccessProtection } from '@void/platform';
 import type { PlatformAccessProtection, PlatformInstallationManifest } from '@void/platform';
 import { cfAccessHeaders } from '../shared/cf-access.ts';
+import { discardResponse } from './discard-response.ts';
 import { log } from './output.ts';
 import {
   inspectPlatformAccess,
@@ -16,6 +17,7 @@ import {
   platformAccessResourceInventory,
 } from './platform-access-setup.ts';
 import { PlatformCloudflareClient } from './platform-cloudflare.ts';
+import { requestBeforeSignIn, signInIfNeeded } from './platform-discovery.ts';
 import type { PlatformInstallPlan } from './platform-plan.ts';
 
 type CloudflareReader = Partial<
@@ -24,6 +26,29 @@ type CloudflareReader = Partial<
     'request' | 'apiBaseUrl' | 'listWorkerDomains' | 'listWorkerServiceRoutes'
   >
 >;
+
+const fetchIgnoringFailure: typeof fetch = (input, init) =>
+  fetch(input, init).catch(() => Response.error());
+
+/**
+ * Signs in to an Access application that Void did not create, if one protects an address of the
+ * health check. The first response of each address decides that. Throws if one rejects a service
+ * token. Other failures are ignored: the platform can be down or have a missing Worker.
+ * `savedTokenOrigins` use the service token saved with the installation.
+ */
+export async function signInToCompanyAccess(
+  urls: ReadonlyArray<string>,
+  savedTokenOrigins: ReadonlyArray<string>,
+): Promise<void> {
+  // A sign-in blocks the process, so wait for every response before the first one.
+  const responses = await Promise.all(
+    urls.map((url) => requestBeforeSignIn(url, fetchIgnoringFailure, savedTokenOrigins)),
+  );
+  for (const first of responses) {
+    const response = await signInIfNeeded(first, fetchIgnoringFailure);
+    discardResponse(response);
+  }
+}
 
 /** Recheck live protection without invoking any provisioning or configuration write. */
 export async function verifyInstalledPlatformAccessProtection(input: {
