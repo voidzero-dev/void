@@ -1,6 +1,5 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative } from 'pathslash';
-import { isPathInside } from '../path-inside.ts';
 import { writeFileAtomic } from '../shared/atomic-write.ts';
 import type { FrameworkPreset } from './preset.ts';
 
@@ -30,21 +29,26 @@ export function recordBuildOutputDirs(root: string, dirs: BuildOutputDirs): void
 }
 
 /** Where a build puts its files when the Vite config doesn't move them. */
-function defaultBuildOutputDirs(root: string): BuildOutputDirs {
-  const distDir = join(root, 'dist');
-  const serverDirs = ['ssr', 'rsc', 'server'].map((name) => join(distDir, name));
-  return {
-    serverDir: serverDirs.find((dir) => existsSync(dir)) ?? serverDirs[0],
-    clientDir: join(distDir, 'client'),
-  };
-}
+const defaultServerDirs = (root: string): Array<string> =>
+  ['ssr', 'rsc', 'server'].map((name) => join(root, 'dist', name));
 
-function hasFileNewerThan(directory: string, time: number): boolean {
+const defaultClientDir = (root: string): string => join(root, 'dist/client');
+
+/** Whether a folder has a file newer than `time`, apart from the folders in `skipped`. */
+function hasFileNewerThan(
+  directory: string,
+  time: number,
+  skipped: ReadonlyArray<string>,
+): boolean {
   return (
+    !skipped.includes(directory) &&
     existsSync(directory) &&
-    readdirSync(directory, { recursive: true, withFileTypes: true }).some(
-      (entry) => entry.isFile() && statSync(join(entry.parentPath, entry.name)).mtimeMs > time,
-    )
+    readdirSync(directory, { withFileTypes: true }).some((entry) => {
+      const path = join(directory, entry.name);
+      return entry.isDirectory()
+        ? hasFileNewerThan(path, time, skipped)
+        : entry.isFile() && statSync(path).mtimeMs > time;
+    })
   );
 }
 
@@ -54,9 +58,12 @@ function hasFileNewerThan(directory: string, time: number): boolean {
  */
 export function readBuildOutputDirs(root: string): BuildOutputDirs {
   const path = recordPath(root);
-  const defaults = defaultBuildOutputDirs(root);
+  const serverDirs = defaultServerDirs(root);
   if (!existsSync(path)) {
-    return defaults;
+    return {
+      serverDir: serverDirs.find((dir) => existsSync(dir)) ?? serverDirs[0],
+      clientDir: defaultClientDir(root),
+    };
   }
   let dirs: BuildOutputDirs;
   try {
@@ -70,11 +77,16 @@ export function readBuildOutputDirs(root: string): BuildOutputDirs {
   }
   // An older version of Void, or another tool, builds without writing a record.
   const recordedAt = statSync(path).mtimeMs;
-  for (const name of ['serverDir', 'clientDir'] as const) {
-    // `build.outDir: 'dist/client'` puts the files in `dist/client/client/`.
-    const isMoved = !isPathInside(defaults[name], dirs[name]);
-    if (isMoved && hasFileNewerThan(defaults[name], recordedAt)) {
-      const [recorded, newer] = [dirs[name], defaults[name]].map((dir) => relative(root, dir));
+  // `build.outDir: 'dist/client'` puts the recorded folders in `dist/client/`, where a default build
+  // puts its files.
+  const recordedDirs = [dirs.serverDir, dirs.clientDir];
+  const defaults = [
+    ...serverDirs.map((dir) => [dirs.serverDir, dir]),
+    [dirs.clientDir, defaultClientDir(root)],
+  ];
+  for (const pair of defaults) {
+    if (hasFileNewerThan(pair[1], recordedAt, recordedDirs)) {
+      const [recorded, newer] = pair.map((dir) => relative(root, dir));
       throw new Error(
         `Two folders have a build of this app: ${recorded}/, where ${relative(root, path)} says the last one is, and ${newer}/, which is newer. Build the app again. To use ${newer}/ without a build, delete ${relative(root, path)}.`,
       );

@@ -180,6 +180,39 @@ describe('resolveBuildOutputDirs', () => {
     expect(resolveBuildOutputDirs(root)).toEqual(dirs);
   });
 
+  it.each([
+    { outDir: 'dist/client', newer: 'dist/client' },
+    { outDir: 'dist/ssr', newer: 'dist/ssr' },
+    // Another tool can use one of the other names for the server.
+    { outDir: 'dist', newer: 'dist/server' },
+  ])(
+    'stops when $newer has a newer build around the one recorded for outDir $outDir',
+    async ({ outDir, newer }) => {
+      const root = await projectWith(`${outDir}/ssr`, `${outDir}/client`, newer);
+      const dirs = { serverDir: `${root}/${outDir}/ssr`, clientDir: `${root}/${outDir}/client` };
+      await writeFile(join(dirs.serverDir, 'index.js'), 'recorded');
+      await writeFile(join(dirs.clientDir, 'index.html'), 'recorded');
+      recordBuildOutputDirs(root, dirs);
+      expect(resolveBuildOutputDirs(root)).toEqual(dirs);
+
+      // Built by a version of Void that knows neither `outDir` nor the record.
+      await mkdir(join(root, newer, 'assets'));
+      const asset = join(root, newer, 'assets/app.js');
+      await writeFile(asset, 'newer');
+      const later = Date.now() / 1000 + 60;
+      await utimes(asset, later, later);
+      const message = `and ${newer}/, which is newer`;
+      expect(() => resolveBuildOutputDirs(root)).toThrow(message);
+
+      // That build can also have emptied the folder first.
+      if (outDir === newer) {
+        await rm(dirs.serverDir, { recursive: true });
+        await rm(dirs.clientDir, { recursive: true });
+        expect(() => resolveBuildOutputDirs(root)).toThrow(message);
+      }
+    },
+  );
+
   it.each(['', '{"serverDir":"dist/s', '{}'])('names a damaged record: %j', async (record) => {
     const root = await projectWith('dist/ssr', '.void');
     await writeFile(join(root, '.void/build-output.json'), record);
