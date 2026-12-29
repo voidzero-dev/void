@@ -312,15 +312,15 @@ async function domainInput(context: Context<ApiEnv, '/:id/*'>) {
   return { body, project: context.req.param('id'), hostname: hostname.trim().toLowerCase() };
 }
 
-app.get('/:id/domain', (context) =>
-  respondToDomainSection(context, async () => {
-    const db = context.get('db');
-    const project = await getProject(db, context.req.param('id'));
-    return context.json({
-      result: project ? await projectDomainStatus(context.env, db, project) : null,
-    });
-  }),
-);
+async function currentDomain(context: Context<ApiEnv, '/:id/*'>): Promise<Response> {
+  const db = context.get('db');
+  const project = await getProject(db, context.req.param('id'));
+  return context.json({
+    result: project ? await projectDomainStatus(context.env, db, project) : null,
+  });
+}
+
+app.get('/:id/domain', (context) => respondToDomainSection(context, () => currentDomain(context)));
 app.post('/:id/domain/plan', (context) =>
   respondToDomainSection(context, async () => {
     const { project, hostname } = await domainInput(context);
@@ -355,9 +355,8 @@ app.post('/:id/domain/continue', (context) =>
     const { body, hostname } = await domainInput(context);
     const assignment = stringField(body, 'assignment');
     const responses = projectDomainCheckResponses(body);
-    const continueSetup = () =>
-      continueProjectDomain(context.env, context.get('db'), hostname, assignment, responses);
-    // An open page repeats the HTTPS check. Only the check that completes the setup is a change.
+    // An open page repeats the HTTPS check. Only the check that completes the setup is a change. If the
+    // setup started again meanwhile, the check is out of date, and the page only gets the current step.
     if (
       responses &&
       !(await projectDomainPassesCheck(
@@ -368,12 +367,12 @@ app.post('/:id/domain/continue', (context) =>
         responses,
       ))
     ) {
-      return context.json({ result: await continueSetup() });
+      return currentDomain(context);
     }
     return auditedDomainChange(
       context,
       operatorAuditIntent(`project-domains/${hostname}/continue`),
-      continueSetup,
+      () => continueProjectDomain(context.env, context.get('db'), hostname, assignment, responses),
     );
   }),
 );

@@ -746,20 +746,26 @@ describe('the admin page of a separate project domain', () => {
     60_000,
   );
 
-  it('checks again after a check that found another setup step', async () => {
-    const { page, section, answerWith } = await openProject();
+  it('changes nothing with a check of a setup that started again', async () => {
+    const { zone, page, section, answerWith } = await openProject();
     await page.clock.install();
     await assign(page);
-    // The setup starts again in another tab, so the next request runs its DNS step.
+    // The setup starts again in another tab, and its DNS step has to create a record again.
     const [row] = await env.db.select().from(domains);
     await env.db.update(domains).set({ zone_setup: { ...row.zone_setup!, step: 'dns' } });
+    zone.records.pop();
+    const writes = zone.writes.length;
+    const entries = await env.db.select().from(operatorEvents);
     answerWith('router');
-    const response = page.waitForResponse('**/domain/continue');
     await page.clock.runFor(15_000);
-    await response;
-    await section.getByText('checking', { exact: true }).waitFor();
 
-    await page.clock.runFor(15_000);
+    const goOn = section.getByRole('button', { name: 'Continue' });
+    await goOn.waitFor();
+    expect(zone.writes).toHaveLength(writes);
+    expect(await env.db.select().from(operatorEvents)).toHaveLength(entries.length);
+    expect(await env.db.select().from(domains)).toMatchObject([{ zone_setup: { step: 'dns' } }]);
+
+    await goOn.click();
 
     await section.getByText('active', { exact: true }).waitFor();
   }, 60_000);
