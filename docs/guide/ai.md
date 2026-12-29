@@ -134,7 +134,7 @@ A team platform accepts up to 8 MiB of JSON in one AI call. How much of a file f
 | Base64           | `ai.toMarkdown()`, files and streams in `ai.provider().fetch()`, base64 strings in model input | about 6 MiB |
 | Array of numbers | Model input                                                                                    | about 2 MiB |
 
-In `void dev`, a call to a linked platform also fails if its upload takes longer than 60 seconds or stops for five.
+In `vp dev`, a call to a linked platform also fails if its upload takes longer than 60 seconds or stops for five.
 
 ## Calling the Binding Directly
 
