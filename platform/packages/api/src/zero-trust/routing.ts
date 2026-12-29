@@ -338,6 +338,8 @@ export async function publishProjectRoutesLocked(
   options: Readonly<{
     budget: { remaining: number };
     cursor: string | null;
+    /** Publish only the project's own route and that of this domain. */
+    hostname?: string;
     /** Gets every route in place of Workers KV. */
     write?: (published: string, current: string | null) => void;
   }>,
@@ -371,6 +373,7 @@ export async function publishProjectRoutesLocked(
       and(
         eq(domains.project_id, project.id),
         cursor === null ? undefined : gt(domains.hostname, cursor),
+        options.hostname === undefined ? undefined : eq(domains.hostname, options.hostname),
       ),
     )
     .orderBy(domains.hostname)
@@ -462,17 +465,19 @@ export async function publishProjectRoutesLocked(
   return projectDomains.length <= domainBudget ? null : (page.at(-1)?.hostname ?? cursor ?? '');
 }
 
-/** Whether every route of the project already has what `publishProjectRoutesLocked` would write. */
+/** Whether the routes already have what `publishProjectRoutesLocked` would write. */
 export async function projectRoutesAreCurrent(
   env: Pick<ApiEnv['Bindings'], 'ROUTING'>,
   db: Db,
   project: RoutedProject,
   protection: ProjectZeroTrustRouting | null,
+  { hostname }: Readonly<{ hostname?: string }> = {},
 ): Promise<boolean> {
   let current = true;
   await publishProjectRoutesLocked(env, db, project, protection, {
     budget: { remaining: Number.MAX_SAFE_INTEGER - 1 },
     cursor: null,
+    hostname,
     write(published, existing) {
       current &&=
         existing !== null &&

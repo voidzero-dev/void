@@ -52,7 +52,11 @@ import { getLegacyProjectWorkerName, getProjectDeploymentWorkerName } from '../n
 import { requireProjectCapability } from '../project-access.ts';
 import { recordProjectAuditEvent, SYSTEM_ACTOR } from '../project-audit.ts';
 import type { ProjectAuditActor } from '../project-audit.ts';
-import { deleteProjectDomainTraffic, projectDomainCleanupJob } from '../project-domain-traffic.ts';
+import {
+  deleteProjectDomainTraffic,
+  lockProjectWithDomain,
+  projectDomainCleanupJob,
+} from '../project-domain-traffic.ts';
 import { cleanUpRemovedProjectDomain } from '../project-domain.ts';
 import {
   deleteProjectIngress,
@@ -234,20 +238,6 @@ const DOMAIN_CLEANUP_JOB_KINDS: ReadonlySet<string> = new Set([
 const forDomain = <T>(limit: DomainRequestLimit | undefined, work: () => Promise<T>): Promise<T> =>
   limit ? limit.forDomain(work) : work();
 
-/**
- * A project's address can belong to another project by the time that a deletion gets to it, when two
- * deletions of the same project run. The route says whose it is.
- */
-async function isRouteOfAnotherProject(
-  env: ApiEnv['Bindings'],
-  { payload: { key, routeOf } }: ProjectCleanupJobInput,
-): Promise<boolean> {
-  const route = routeOf ? await env.ROUTING.get(key) : null;
-  // Routes of the first Void versions don't say it.
-  const { projectId = routeOf } = JSON.parse(route ?? '{}') as { projectId?: string };
-  return projectId !== routeOf;
-}
-
 const jobZone = (job: ProjectCleanupJobInput) => ({
   id: jobValue(job, 'zoneId'),
   name: jobValue(job, 'hostname'),
@@ -311,9 +301,7 @@ async function executeCleanupJob(
       await deleteProjectAssets(env.STATIC_ASSETS_R2, jobValue(job, 'projectId'));
       return;
     case 'routing-key':
-      if (!(await isRouteOfAnotherProject(env, job))) {
-        await env.ROUTING.delete(jobValue(job, 'key'));
-      }
+      await env.ROUTING.delete(jobValue(job, 'key'));
       return;
     case 'routing-put':
       await env.ROUTING.put(jobValue(job, 'key'), jobValue(job, 'value'));
@@ -658,6 +646,26 @@ function parseDeploymentManifest(raw: string | null): DeployManifest | null {
 }
 
 /**
+ * Delete the routes of a project that is being deleted. Its slug and hostnames belong to it as long as
+ * its row exists, and the lock keeps the row. When two deletions of the project run, the later one can
+ * get here after another project got a hostname. It finds no row then, and deletes nothing.
+ */
+async function deleteProjectRoutes(
+  env: ApiEnv['Bindings'],
+  db: Db,
+  projectId: string,
+): Promise<void> {
+  const projectDomain = await getProjectDomain(db, projectId);
+  await db.transaction(async (tx) => {
+    const project = await lockProjectWithDomain(tx, projectId, projectDomain?.hostname);
+    if (project) {
+      const keys = projectRouteKeys(project, await getDomainsByProjectId(tx, projectId));
+      await mapPool(keys, (key) => env.ROUTING.delete(key), { concurrency: CLEANUP_JOBS_AT_ONCE });
+    }
+  });
+}
+
+/**
  * Deployment Workers one teardown attempt deletes itself. The rest go to the
  * scheduled cleanup runner, which handles 50 jobs per run.
  */
@@ -718,18 +726,13 @@ async function cleanupBestEffortResources(
   // reserved for a safe retry: a later project with the same slug must never be
   // touched by this project's scheduled retry.
   const legacyWorkerName = getLegacyProjectWorkerName(project.slug);
-  const reusableNames = await runCleanupBatch(context.env, context.get('db'), [
-    workerJob(legacyWorkerName),
-    ...projectRouteKeys(project, projectDomains).map((key) =>
-      cleanupJob(projectId, 'routing-key', key, { key, routeOf: projectId }),
-    ),
-  ]);
-  if (reusableNames.failed.some((job) => job.payload.name === legacyWorkerName)) {
+  const legacyWorker = await runCleanupBatch(context.env, db, [workerJob(legacyWorkerName)]);
+  if (legacyWorker.failed.length > 0) {
     throw new Error('Could not remove the legacy project Worker; retry project deletion.');
   }
-  if (reusableNames.failed.length > 0) {
-    throw new Error('Could not remove project routing; retry project deletion.');
-  }
+  await deleteProjectRoutes(context.env, db, projectId).catch((error: unknown) => {
+    throw new Error('Could not remove project routing; retry project deletion.', { cause: error });
+  });
 
   // Deployment Worker names embed the deployment id, which is never reused, so
   // their deletion can safely outlive the project. Delete a bounded number here,

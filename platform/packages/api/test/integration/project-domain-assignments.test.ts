@@ -83,15 +83,13 @@ describe('work for an assignment that ended', () => {
         await endOrWait(later);
       };
       if (stops === 'route') {
-        for (const method of ['get', 'delete'] as const) {
-          const run = env.ROUTING[method].bind(env.ROUTING) as (key: string) => Promise<never>;
-          vi.spyOn(env.ROUTING, method).mockImplementation(async (key: unknown) => {
-            if (key === `domain:${OWN}` && !later) {
-              await stop();
-            }
-            return run(String(key));
-          });
-        }
+        const remove = env.ROUTING.delete.bind(env.ROUTING);
+        vi.spyOn(env.ROUTING, 'delete').mockImplementation(async (key) => {
+          if (key === `domain:${OWN}` && !later) {
+            await stop();
+          }
+          await remove(key);
+        });
       } else {
         fixture.zone.interruptAt = 'delete';
         fixture.zone.interrupt = stop;
@@ -105,6 +103,35 @@ describe('work for an assignment that ended', () => {
       expect(await fixture.route(`domain:${OWN}`)).toMatchObject({ projectId: docs.id });
     },
   );
+
+  it('does not redirect to the domain of a project that is being deleted', async () => {
+    const fixture = await platform({ zeroTrust: false });
+    const docs = await createTestProject(env.db, fixture.user.id, 'docs');
+    await fixture.deploy(true);
+    const route = await fixture.route();
+    const assignment = await fixture.assign('previews', { confirms: false });
+    let confirmed: ReturnType<typeof fixture.confirmAssignment> | undefined;
+    const remove = env.ROUTING.delete.bind(env.ROUTING);
+    vi.spyOn(env.ROUTING, 'delete').mockImplementation(async (key) => {
+      if (key === 'previews') {
+        // The domain's route is deleted, and the project's own route still exists.
+        await vi.waitFor(async () => expect(await fixture.route(`domain:${OWN}`)).toBeNull());
+        confirmed = fixture.confirmAssignment(assignment, RESPONSES);
+        await endOrWait(confirmed);
+      }
+      await remove(key);
+    });
+
+    expect((await fixture.deleteProject()).status).toBe(200);
+
+    expect((await confirmed)?.status).toBeGreaterThanOrEqual(400);
+    expect(await fixture.route(`domain:${OWN}`)).toBeNull();
+    // Another project can have the domain now.
+    await env.ROUTING.put('docs', JSON.stringify({ ...route, projectId: docs.id }));
+    await fixture.assign('docs');
+    expect(await fixture.route(`domain:${OWN}`)).toMatchObject({ projectId: docs.id });
+    expect(traffic(fixture)).toEqual(COMPLETE);
+  });
 
   // PGlite runs one transaction at a time, so only PostgreSQL shows a missing lock or a deadlock.
   it.runIf(Boolean(process.env.VOID_TEST_DATABASE_URL)).each(['remove', 'deleteProject'] as const)(
@@ -486,6 +513,21 @@ describe('the domains of one Access application', () => {
       });
     },
   );
+
+  it('do not delay the route of a separate domain', async () => {
+    const fixture = await platform();
+    await fixture.deploy(true);
+    // One run writes at most 300 routes: the project's own, and these.
+    await fill(fixture.project.id, 299, 'active');
+
+    await fixture.assign('previews', { confirms: false });
+
+    expect(await fixture.row()).toMatchObject({ zone_setup: { step: 'https' } });
+    expect(await fixture.route(`domain:${OWN}`)).toMatchObject({
+      projectId: fixture.project.id,
+      projectDomain: { hostname: OWN, subdomains: true },
+    });
+  });
 
   it('do not limit a public project that Access lists no domains for', async () => {
     const fixture = await platform();

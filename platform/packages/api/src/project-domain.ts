@@ -31,7 +31,7 @@ import {
   findProjectDomainZone,
   finishProjectDomainTraffic,
   inspectProjectDomainTraffic,
-  lockProjectDomainTraffic,
+  lockProjectWithDomain,
   PROJECT_DOMAIN_PERMISSIONS,
   projectDomainTrafficIsReady,
   requireProjectDomainPermissions,
@@ -202,6 +202,57 @@ async function requireAvailableDomain(
     );
   }
   return null;
+}
+
+function projectIsBeingDeleted({ slug }: Project): ProjectDomainError {
+  return new ProjectDomainError(409, 'project_deleting', `${slug} is being deleted.`);
+}
+
+/**
+ * Change something for a domain while nobody can remove it or delete its project. `work` doesn't run
+ * when that has already started. It runs again when Workers KV fails, because KV takes one write a
+ * second per key and the caller may have just written the same routes.
+ */
+async function changeAssignment(
+  db: Db,
+  { id, hostname, project_id: projectId }: Domain,
+  work: (tx: Db, project: Project, setup: ProjectDomainSetup) => Promise<void>,
+): Promise<void> {
+  await retry(
+    () =>
+      db.transaction(async (tx) => {
+        const project = await lockProjectWithDomain(tx, projectId, hostname);
+        const setup = (await getDomain(tx, id))?.zone_setup;
+        if (!project || !setup) {
+          throw removedDuringStep(hostname);
+        }
+        if (project.status === 'deleting') {
+          throw projectIsBeingDeleted(project);
+        }
+        await lockZeroTrustConfiguration(tx, 'shared');
+        await work(tx, project, setup);
+      }),
+    { delays: [1100], retryOn: (error) => !(error instanceof ProjectDomainError) },
+  );
+}
+
+/**
+ * Publish the domain's route and that of its project, unless both are current. Access writes the
+ * routes of a project with many domains over several hours, and the domain can't wait for that: its
+ * next steps send traffic to it.
+ */
+async function publishProjectDomain(
+  env: ApiEnv['Bindings'],
+  db: Db,
+  domain: Domain,
+): Promise<void> {
+  const { hostname } = domain;
+  await changeAssignment(db, domain, async (tx, project) => {
+    const routing = await resolveProjectZeroTrustRoutingForPublication(tx, project.id);
+    if (!(await projectRoutesAreCurrent(env, tx, project, routing, { hostname }))) {
+      await publishProjectRoutesLocked(env, tx, project, routing, { ...everyRoute(), hostname });
+    }
+  });
 }
 
 /** Until Access and every route match the domain's row, the hourly repair owns the project. */
@@ -428,14 +479,14 @@ export async function addProjectDomain(
     return { zone: visible, creates: traffic.creates };
   });
   return db.transaction(async (tx) => {
-    if (input.expected) {
-      // Waits until a deletion for an earlier assignment is done.
-      await lockProjectDomainTraffic(tx, hostname);
-    }
-    await tx.execute(sql`SELECT id FROM projects WHERE id = ${found.id} FOR UPDATE`);
-    const project = await getProject(tx, found.id);
+    // An assignment waits until a deletion for an earlier one is done. A plan changes nothing.
+    const project = await lockProjectWithDomain(
+      tx,
+      found.id,
+      input.expected ? hostname : undefined,
+    );
     if (!project || project.status === 'deleting') {
-      throw new ProjectDomainError(409, 'project_deleting', `${found.slug} is being deleted.`);
+      throw projectIsBeingDeleted(found);
     }
     if (project.preview_client_id) {
       throw new ProjectDomainError(
@@ -588,6 +639,7 @@ async function runSetupStep(
   try {
     if (step === 'access') {
       await settleProjectDomains(env, db, domain.project_id);
+      await publishProjectDomain(env, db, domain);
     } else {
       await createProjectDomainTraffic(env, db, domain, requests);
     }
@@ -664,38 +716,27 @@ async function requirePlatformResponses(
 async function activateProjectDomain(
   env: ApiEnv['Bindings'],
   db: Db,
-  { id, project_id: projectId }: Domain,
+  domain: Domain,
 ): Promise<void> {
-  await retry(
-    () =>
-      db.transaction(async (tx) => {
-        await tx.execute(sql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
-        const project = await getProject(tx, projectId);
-        const setup = (await getDomain(tx, id))?.zone_setup;
-        if (!project || !setup) {
-          throw new ProjectDomainError(404, 'domain_not_found', 'The domain was removed.');
-        }
-        if (setup.step !== 'https') {
-          return;
-        }
-        await lockZeroTrustConfiguration(tx, 'shared');
-        await requireSettledProject(tx, project);
-        await saveSetup(tx, id, {
-          step: 'done',
-          error: null,
-          activatedAt: new Date().toISOString(),
-        });
-        await stopServingPlatformSubdomains(tx, project);
-        await publishProjectRoutesLocked(
-          env,
-          tx,
-          project,
-          await resolveProjectZeroTrustRoutingForPublication(tx, projectId),
-          everyRoute(),
-        );
-      }),
-    { delays: [1100], retryOn: (error) => !(error instanceof ProjectDomainError) },
-  );
+  await changeAssignment(db, domain, async (tx, project, setup) => {
+    if (setup.step !== 'https') {
+      return;
+    }
+    await requireSettledProject(tx, project);
+    await saveSetup(tx, domain.id, {
+      step: 'done',
+      error: null,
+      activatedAt: new Date().toISOString(),
+    });
+    await stopServingPlatformSubdomains(tx, project);
+    await publishProjectRoutesLocked(
+      env,
+      tx,
+      project,
+      await resolveProjectZeroTrustRoutingForPublication(tx, project.id),
+      everyRoute(),
+    );
+  });
 }
 
 /**
@@ -916,8 +957,7 @@ async function closeProjectDomain(
   actorUserId: string | null,
 ): Promise<ProjectDomainRemovalPlan & Readonly<{ projectIsDeleting: boolean }>> {
   return db.transaction(async (tx) => {
-    await tx.execute(sql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
-    const project = await getProject(tx, projectId);
+    const project = await lockProjectWithDomain(tx, projectId, hostname);
     const domain = await getDomain(tx, id);
     if (!project || !domain) {
       throw changedSinceReview(hostname);
