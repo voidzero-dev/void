@@ -161,8 +161,8 @@ export function createAssetFallback(
       return response;
     }
     if (viteBase !== undefined && !new URL(url).pathname.startsWith(viteBase)) {
-      // Vite's answer says where the app is.
-      return asset;
+      // Vite has these pages only below its base, and its answer says so. The app has its own.
+      return options.serveSpaFallback || options.notFoundPages?.length ? asset : response;
     }
     const assets = viteBase === undefined ? env.ASSETS : belowBase(env.ASSETS, viteBase);
     const page = await fetchMissingPathPage(assets, missingRequest, response, options);
