@@ -84,6 +84,7 @@ There's no flag to set. When the dashboard's request comes from a person Void ve
 - crons, queues, Workflows and rooms or other Durable Objects;
 - calls made 60 seconds or more after the person's request began, such as late `waitUntil()` work or a response that's still streaming;
 - a dashboard that signs people in some other way, such as GitHub through Better Auth;
+- in an app that uses `void/auth`, a `POST` or other write, or a WebSocket connection, from another origin that isn't in [`trustedOrigins`](./auth.md#customization);
 - a request that is itself a call from another app. Calls for a person don't chain: if the inbox calls a third app while it handles the dashboard's call, that call goes as the inbox alone.
 
 The 60 seconds are the same on a Void platform, on [native Cloudflare](#native-cloudflare) and in `void dev`. When work for a person takes longer, split it up and have the page send a new request for each part. Every request from the person starts a new 60 seconds.
