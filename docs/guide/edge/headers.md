@@ -47,6 +47,8 @@ c.header('Cache-Control', 'private'); // stays private
 
 This doesn't apply to a framework app on a Void platform. Some frameworks send `no-store` for every page, and a rule is then the way to cache them.
 
+On a platform that hasn't been upgraded, a rule still replaces the policy of your app. The same goes for an app that was deployed with an earlier CLI, until you deploy it again.
+
 ### Caching of a missing URL
 
 - When nothing answers a URL, the answer gets `Cache-Control: no-store`, even if a rule sets another policy. Your next deploy can add what is missing.
