@@ -26,7 +26,7 @@ Run `vp lint` to see the problems, and `vp lint --fix` to fix them. If your app 
 
 ## `void/import-cloudflare-types` {#import-cloudflare-types}
 
-Reports a Cloudflare type that is used without an import. `vp lint --fix` adds the import, except in scripts and CommonJS packages.
+Reports a Cloudflare type that is used without an import. `vp lint --fix` adds the import in most files.
 
 ```ts
 // Wrong: Cannot find name 'KVNamespace'.
@@ -72,4 +72,11 @@ The rule reports nothing in these cases:
 - The file has a comment such as `@ts-expect-error`, `@ts-ignore` or `@ts-nocheck`. An import could fix the error that the comment expects.
 - Another part of a Vue or Svelte component mentions the type. The rule checks one script block at a time.
 
-The rule reads your repository from the highest folder with a `package.json`. Without a Git repository, it starts at the folder of your workspace, which has a `pnpm-workspace.yaml` or a `package.json` with `workspaces`. Without a workspace, it only reads the package of the file. It doesn't look in `node_modules`, Git submodules or JavaScript files. If an installed package makes Cloudflare's types global, the rule reports a type that your type check accepts. The import from `void/cloudflare` gives you the same type. If one of these places declares a different global type with one of the names above, turn the rule off or rename the type. The import would replace it.
+To find these files, the rule reads your repository from the highest folder with a `package.json`. Without a Git repository, it reads your workspace, which has a `pnpm-workspace.yaml` or a `package.json` with `workspaces`. Without a workspace, it reads only the package of the file.
+
+The rule doesn't read JavaScript files, `node_modules`, Git submodules and linked folders. A global type from one of these is unknown to the rule:
+
+- If it's Cloudflare's type, the rule reports a type that your type check accepts. The import from `void/cloudflare` gives you the same type.
+- If it's a different type with one of the names above, `vp lint --fix` replaces it with Cloudflare's. Turn the rule off, or rename the type.
+
+An open editor notices a new global type after about a second. In a large repository, that can take a few minutes.
