@@ -244,11 +244,13 @@ For a one-off Cloudflare deployment, add `--platform cloudflare` to restore, rol
 
 For linked Void platform projects, rename migrations from numeric prefixes (`0001_name.sql`) to timestamps and update local and remote migration records. Sign in and run `void project link` first.
 
-The new timestamps start at `20000101000000`, so these migrations run before the ones you generate later. They don't show when a migration was created.
+The new timestamps are on `2000-01-01`, so these migrations run before the ones you generate later. They don't show when a migration was created. The new name depends only on the old one. For example, `0001_name.sql` always becomes `20000101000001_name.sql`.
 
-The command renames the files first, then the records in the local database, then the records on the platform. If a step fails or you press Ctrl+C, it undoes the local steps. It never undoes the rename on the platform, because someone may have made it from another checkout.
+The command renames the records on the platform first, then the records in the local database, then the files. If the platform refuses, for example because you don't have access, nothing changes.
 
-If the platform doesn't answer, it may have renamed the records. Run the command again before you deploy or migrate from this checkout. Otherwise migrations that are already applied can run again. The second run uses the same names and finishes the rename.
+If the command stops after that, run it again before you deploy or migrate from this checkout. Otherwise migrations that are already applied can run again. This also applies if you press Ctrl+C or the platform doesn't answer. The second run finishes the rename.
+
+Commit the renamed files. If another checkout uses the same database, pull them there, or run the command there too, before you migrate from it.
 
 For direct Cloudflare deployments, keep existing filenames. New migrations use timestamps and run after them.
 

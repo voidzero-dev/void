@@ -2612,12 +2612,11 @@ export class PlatformClient {
   async renameMigrations(
     projectId: string,
     renames: Array<{ from: string; to: string }>,
-    options: { signal?: AbortSignal } = {},
   ): Promise<{ ok: boolean }> {
     return this.json(
       `${this.baseUrl}/projects/${projectId}/migrations/rename`,
       'Failed to rename remote migrations',
-      { method: 'POST', body: { renames }, permission: 'configure', ...options },
+      { method: 'POST', body: { renames }, permission: 'configure' },
     );
   }
 

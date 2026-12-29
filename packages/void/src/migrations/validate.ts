@@ -84,11 +84,15 @@ export function listDrizzleArtifacts(
  *
  * `sourceRelative` (`ProjectPaths.sourceRelative`) adds the configured
  * `sourceDir` to the paths in error messages.
+ *
+ * `renamedTag` gives the tag that a file will have after a rename. The journal can list it before
+ * the file has its new name.
  */
 export function assertJournalCoherence(
   migrationsDir: string,
   collected: Array<{ name: string; sql: string }>,
   sourceRelative: (path: string) => string = (path) => path,
+  renamedTag: (tag: string) => string = (tag) => tag,
 ): void {
   const dir = sourceRelative('db/migrations');
   const journal = readJournal(migrationsDir, sourceRelative);
@@ -186,12 +190,13 @@ export function assertJournalCoherence(
   }
 
   const journalTags = new Set(journal.entries.map((e) => e.tag));
-  const collectedTags = new Set(collected.map((m) => stripSqlExt(m.name)));
+  const listedTag = ({ name }: { name: string }): string => {
+    const tag = stripSqlExt(name);
+    return journalTags.has(tag) ? tag : renamedTag(tag);
+  };
+  const collectedTags = new Set(collected.map(listedTag));
 
-  const orphans = collected.flatMap((m) => {
-    const name = m.name;
-    return !journalTags.has(stripSqlExt(name)) ? [name] : [];
-  });
+  const orphans = collected.flatMap((m) => (journalTags.has(listedTag(m)) ? [] : [m.name]));
   const missing = journal.entries
     .filter((e) => !collectedTags.has(e.tag))
     .map((e) => `${e.tag}.sql`);
