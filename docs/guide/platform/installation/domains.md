@@ -282,7 +282,7 @@ You can't assign, activate or remove a domain during a deploy or rollback of the
 
 Platform upgrades keep the domain.
 
-You can go back to a platform version without this feature while projects have a separate domain. If you removed one, wait up to 75 minutes first. The rollback fails until Void has checked that nothing is left of the domain, which the older version can't do. If you can't wait, [do the check yourself](./uninstall.md#custom-domain-route-jobs).
+You can go back to a platform version without this feature while projects have a separate domain. If you removed one shortly before, some of its DNS records or Workers routes can be left, and the older version doesn't delete them. The rollback and its `--plan` show a warning when that is possible.
 
 On the older version, the subdomains of an active domain return 404. The old subdomains are no longer redirected. The domain itself keeps working, with the protection of the project.
 

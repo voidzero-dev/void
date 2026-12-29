@@ -124,6 +124,7 @@ import {
   assertPlatformProjectsGone,
   checkPurgeResourcesCredentials,
   describePurgeResourcesPlan,
+  domainsLeftByRollback,
   isPlatformTailWorker,
   isPurgeResourcesCandidate,
   isPurgedAccessResource,
@@ -438,7 +439,18 @@ export async function runInstalledPlatformCommand(
           })
         : operatorClient;
     const databaseUrl = resolvePlatformInstallDatabaseUrl(recovery, manifest);
+    // A plan holds no lifecycle lock, so it opens its own read-only connection.
+    const readPendingCleanup = databaseLock
+      ? databaseLock.readPendingCleanup
+      : () => readPendingProjectCleanup(databaseUrl, manifest.id, manifest.ownershipNonce);
 
+    // Without `assertRollbackSafe`, a plan couldn't reach the database.
+    if (args.subcommand === 'rollback' && runtime && assertRollbackSafe) {
+      const left = domainsLeftByRollback(runtime.manifest, (await readPendingCleanup?.()) ?? []);
+      if (left) {
+        log.warn(left);
+      }
+    }
     if (args.subcommand === 'disable') {
       await disablePlatform(client, manifest, args.plan, {
         checkpoint: databaseLock?.checkpoint,
@@ -463,9 +475,7 @@ export async function runInstalledPlatformCommand(
         readProjects: databaseLock
           ? databaseLock.readProjects
           : () => readPlatformProjectSlugs(databaseUrl, manifest.id, manifest.ownershipNonce),
-        readPendingCleanup: databaseLock
-          ? databaseLock.readPendingCleanup
-          : () => readPendingProjectCleanup(databaseUrl, manifest.id, manifest.ownershipNonce),
+        readPendingCleanup,
         credential: { source: operatorCredential.source, aiGatewayToken: !!gatewayToken },
         deleteSecurityScanner: (current) => deletePlatformSecurityScanner(client, current),
         ...(apiUrl && appAccessSetupToken

@@ -64,6 +64,7 @@ export async function maintainCustomDomains(
   }>,
 ): Promise<void> {
   const { requests } = options;
+  requests.startStep();
   const tier = options.recent ? 'fast' : 'hourly';
   const routes = new RouterRoutes(env, env.CF_ZONE_ID, requests.options);
   const pending = options.recent ?? (await getPendingDomains(db));

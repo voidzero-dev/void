@@ -2,7 +2,9 @@ import {
   apiPath,
   CloudflareApiError,
   isDefinitiveRefusalStatus,
+  listZoneWorkerRoutes,
 } from '@void/deploy-cloudflare/api';
+import type { CloudflareApi, CloudflareApiRequestInit } from '@void/deploy-cloudflare/api';
 import { platformCloudflareApi } from '../cloudflare-client.ts';
 import { PlatformBusyError } from '../cloudflare-read-budget.ts';
 import type { ApiEnv } from '../env.ts';
@@ -75,10 +77,10 @@ export class RouterRoutes {
   }
 
   #routes(): Promise<Map<string, WorkerRoute>> {
-    this.#list ??= this.#request<ReadonlyArray<WorkerRoute>>(
-      'GET',
-      apiPath`/zones/${this.#zoneId}/workers/routes`,
-    )
+    this.#list ??= listZoneWorkerRoutes<WorkerRoute>(async (path, query) => {
+      await this.#requests.beforeCall?.();
+      return this.#api.requestEnvelope('GET', path, { query, ...this.#inspected });
+    }, this.#zoneId)
       .then((routes) => new Map(routes.map((route) => [route.pattern, route])))
       .catch((error: unknown) => {
         if (!(error instanceof CloudflareApiError && isDefinitiveRefusalStatus(error.status))) {
@@ -180,9 +182,15 @@ export class RouterRoutes {
 
   async #request<T>(method: 'GET' | 'POST' | 'DELETE', path: string, json?: object): Promise<T> {
     await this.#requests.beforeCall?.();
-    return platformCloudflareApi(this.#env.CF_API_TOKEN).request<T>(method, path, {
-      ...(json ? { json } : {}),
-      ...(this.#requests.checkResponse ? { inspectResponse: this.#requests.checkResponse } : {}),
-    });
+    return this.#api.request<T>(method, path, { ...(json ? { json } : {}), ...this.#inspected });
+  }
+
+  get #api(): CloudflareApi {
+    return platformCloudflareApi(this.#env.CF_API_TOKEN);
+  }
+
+  get #inspected(): Pick<CloudflareApiRequestInit, 'inspectResponse'> {
+    const { checkResponse } = this.#requests;
+    return checkResponse ? { inspectResponse: checkResponse } : {};
   }
 }

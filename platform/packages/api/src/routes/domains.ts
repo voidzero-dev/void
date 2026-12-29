@@ -469,6 +469,11 @@ const app = new Hono<ApiEnv>()
       if (lockedAccess instanceof Response) {
         return lockedAccess;
       }
+      // Another request can have deleted the domain since it was read above. Its hostname, and the
+      // routing entry of the hostname, can belong to another project now.
+      if (!(await getDomain(tx, domain.id))) {
+        return domainNotFound(context);
+      }
       await deleteCustomHostname(
         context.env.CF_ZONE_ID,
         context.env.CF_API_TOKEN,
@@ -508,7 +513,7 @@ const app = new Hono<ApiEnv>()
     ).catch((err: unknown) => {
       console.warn(`[domains] could not delete the Workers route of ${domain.hostname}:`, err);
       warnings.push(
-        'The domain was deleted, but not its Workers route. The platform tries again within an hour.',
+        'The domain was deleted, but not its Workers route. The platform tries again within 75 minutes.',
       );
     });
     await reconcileProjectZeroTrustDomains(context.env, context.get('db'), projectId).catch(
