@@ -1,11 +1,16 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { dirname, join } from 'pathslash';
+import { parse, visit } from 'jsonc-parser';
+import { dirname, join, relative, resolve } from 'pathslash';
 import { readDeclaredTypes } from './declared-types.ts';
 
 /** What makes Cloudflare's types global. `wrangler types` writes the second one, often not to Git. */
-const GLOBAL_TYPES_SOURCE = /["']@cloudflare\/workers-types["'/]|worker-configuration/;
+const GLOBAL_TYPES_SOURCE = /["'/]@cloudflare\/workers-types["'/]|worker-configuration/;
 const SOURCE_FILE = /\.(?:[cm]?ts|tsx|vue|svelte|astro)$/;
 const CONFIG_FILE = /^(?:package|tsconfig.*)\.json$/;
+const TSCONFIG_FILE = /\/tsconfig[^/]*\.json$/;
+/** Void writes `.void`. Its older versions wrote a reference to all of Cloudflare's types there. */
+const SKIPPED_FOLDER = /^(?:node_modules|\.git|\.void)$/;
+const PARENT_IMPORT = /\b(?:from|import|require|path)\s*[=(]?\s*["'](\.\.\/[^"'\n]+)["']/g;
 
 type WorkspaceTypes = { expiresAt: number; declared: ReadonlySet<string> | undefined };
 const workspaces = new Map<string, WorkspaceTypes>();
@@ -16,6 +21,17 @@ export function findPackageRoot(directory: string): string | undefined {
   }
   const parent = dirname(directory);
   return parent === directory ? undefined : findPackageRoot(parent);
+}
+
+type AppManifest = {
+  type?: string;
+  dependencies?: Record<string, string>;
+  devDependencies?: Record<string, string>;
+};
+
+/** The `package.json` in `packageRoot`. An editor can have saved it with a syntax error. */
+export function readManifest(packageRoot: string): AppManifest {
+  return (parse(readFileSync(join(packageRoot, 'package.json'), 'utf8')) ?? {}) as AppManifest;
 }
 
 /** A pnpm workspace doesn't need a `package.json` at its root. */
@@ -71,15 +87,33 @@ function findFiles(folder: string, configs: Array<string>, sources: Array<string
         sources.push(path);
       }
       // A folder with its own `.git` is another repository, or a worktree with another branch.
-    } else if (name !== 'node_modules' && name !== '.git' && !existsSync(join(path, '.git'))) {
+    } else if (!SKIPPED_FOLDER.test(name) && !existsSync(join(path, '.git'))) {
       findFiles(path, configs, sources);
     }
   }
 }
 
 /**
- * The files that mention one of `names`, which few do. It's `undefined` if a file can make Cloudflare's
- * types global.
+ * Whether a tsconfig names a path outside `root`, or a source file imports or references one. The app
+ * can then get global types from a file that the rule doesn't read.
+ */
+function usesFilesOutside(root: string, file: string, source: string): boolean {
+  const paths: Array<string> = [];
+  if (TSCONFIG_FILE.test(file)) {
+    visit(source, {
+      onLiteralValue(value: unknown) {
+        paths.push(String(value).replace(/^\$\{configDir\}\//, ''));
+      },
+    });
+  } else if (SOURCE_FILE.test(file)) {
+    paths.push(...Array.from(source.matchAll(PARENT_IMPORT), ([, path = '']) => path));
+  }
+  return paths.some((path) => /^\.\.(?:\/|$)/.test(relative(root, resolve(dirname(file), path))));
+}
+
+/**
+ * The files that mention one of `names`, which few do. It's `undefined` if the app can have global types
+ * that these files don't declare.
  */
 function findMentions(
   root: string,
@@ -93,7 +127,7 @@ function findMentions(
   // A config file often ends the search, before all sources are read.
   for (const file of [...configs, ...sources]) {
     const source = readIfPossible(() => readFileSync(file, 'utf8')) ?? '';
-    if (GLOBAL_TYPES_SOURCE.test(source)) {
+    if (GLOBAL_TYPES_SOURCE.test(source) || usesFilesOutside(root, file, source)) {
       return undefined;
     }
     const mentioned = SOURCE_FILE.test(file) ? source.match(anyName) : null;
@@ -106,7 +140,7 @@ function findMentions(
 
 /**
  * Which of `names` the package in `packageRoot` and the other packages of its repository
- * declare. It's `undefined` if one of them can make Cloudflare's types global.
+ * declare. It's `undefined` if they can have other global types, such as all of Cloudflare's.
  */
 export function findDeclaredTypes(
   packageRoot: string,

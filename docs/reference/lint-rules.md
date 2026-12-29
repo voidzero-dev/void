@@ -5,7 +5,7 @@ outline: deep
 
 # Lint Rules
 
-Void ships rules for [oxlint](https://oxc.rs/docs/guide/usage/linter.html), the linter that `vp lint` runs. New apps use them by default. If your project already asks for another version of Void, `void init` adds them only after it has installed a version that has them. If not, it prints the lines to add later. In an existing app, add them to `vite.config.ts`:
+Void ships rules for [oxlint](https://oxc.rs/docs/guide/usage/linter.html), the linter that `vp lint` runs. New apps use them by default. If your project already asks for another version of Void, `void init` checks the installed version first. If it can't, or the version is too old, it prints the lines to add. In an existing app, add them to `vite.config.ts`:
 
 ```ts
 import { defineConfig } from 'vite-plus';
@@ -68,13 +68,15 @@ import type { KVNamespace } from 'void/cloudflare' with { 'resolution-mode': 'im
 The rule reports nothing in these cases:
 
 - A TypeScript, Vue, Svelte or Astro file of your repository declares a type with that name. The output of `wrangler types` does. If the file has a syntax error, the rule can't read it, and every name in it counts as declared.
-- A `package.json`, `tsconfig.json` or TypeScript file of your repository mentions `@cloudflare/workers-types` or `worker-configuration`, the file that `wrangler types` writes. Cloudflare's types can then be global. In a monorepo, one package that mentions it turns the rule off in all packages.
+- A `package.json`, `tsconfig.json` or TypeScript file of your repository mentions `@cloudflare/workers-types` or `worker-configuration`, the file that `wrangler types` writes. Cloudflare's types can then be global. In a monorepo, one package that mentions it turns the rule off in all packages. The rule doesn't read `.void/`, because Void 1.21 mentions these types there.
+- A `tsconfig.json` names a path outside the folder that the rule reads, such as `"include": ["src", "../shared"]`, or a source file imports a file from there. That file could declare the type.
+- The type is inside `declare module 'package'`. The package can have its own type with that name.
 - The file has a comment such as `@ts-expect-error`, `@ts-ignore` or `@ts-nocheck`. An import could fix the error that the comment expects.
 - Another part of a Vue or Svelte component mentions the type. The rule checks one script block at a time.
 
 To find these files, the rule reads your repository from the highest folder with a `package.json` or a `pnpm-workspace.yaml`. Without a Git repository, it reads your workspace, which has a `pnpm-workspace.yaml` or a `package.json` with `workspaces`. Without a workspace, it reads only the package of the file.
 
-The rule doesn't read JavaScript files, `node_modules`, Git submodules and linked folders. A global type from one of these is unknown to the rule:
+The rule doesn't read JavaScript files, `.void/`, `node_modules`, Git submodules and linked folders. A global type from one of these is unknown to the rule:
 
 - If it's Cloudflare's type, the rule reports a type that your type check accepts. The import from `void/cloudflare` gives you the same type.
 - If it's a different type with one of the names above, `vp lint --fix` replaces it with Cloudflare's. Turn the rule off, or rename the type.

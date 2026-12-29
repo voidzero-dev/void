@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs';
-import { dirname, join } from 'pathslash';
+import { dirname } from 'pathslash';
 import type { Context, ESTree, Rule, SourceCode } from 'vite-plus/lint/plugins';
 import { addTypeImport, TYPES_SOURCE } from './add-type-import.ts';
-import { findDeclaredTypes, findPackageRoot, readOtherParts } from './app-files.ts';
+import { findDeclaredTypes, findPackageRoot, readManifest, readOtherParts } from './app-files.ts';
 
 /** With one of these, TypeScript may not report the missing type, or expect the error. */
 const CHECK_COMMENT = /@(?:ts|vue)-(?:expect-error|ignore|nocheck)/;
@@ -33,6 +33,16 @@ function readCloudflareTypeNames(): ReadonlySet<string> {
   return cloudflareTypeNames;
 }
 
+/** Whether `node` is in `declare module 'package'`, where a name can be a type of that package. */
+function isInModuleDeclaration(node: ESTree.Node): boolean {
+  for (let parent = node.parent; parent; parent = parent.parent) {
+    if (parent.type === 'TSModuleDeclaration' && parent.id.type === 'Literal') {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** The first use of each Cloudflare type that the file neither imports nor declares, by name. */
 function findMissingTypes({ scopeManager }: SourceCode): Map<string, ESTree.Node> {
   const { globalScope } = scopeManager;
@@ -42,7 +52,13 @@ function findMissingTypes({ scopeManager }: SourceCode): Map<string, ESTree.Node
   for (const reference of (globalScope?.through ?? []) as Array<TypeReference>) {
     const { identifier } = reference;
     const { name } = identifier;
-    if (isTypeOnly(reference) && names.has(name) && !declared?.has(name) && !missing.has(name)) {
+    if (
+      isTypeOnly(reference) &&
+      names.has(name) &&
+      !declared?.has(name) &&
+      !missing.has(name) &&
+      !isInModuleDeclaration(identifier)
+    ) {
       missing.set(name, identifier);
     }
   }
@@ -75,10 +91,7 @@ function isModule(filename: string, { ast }: SourceCode): boolean {
 /** Whether TypeScript can refuse the import: with `"module": "Node16"`, it does in CommonJS. */
 function isCommonJs(filename: string, root: string): boolean {
   return (
-    filename.endsWith('.cts') ||
-    (/\.tsx?$/.test(filename) &&
-      (JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { type?: string }).type !==
-        'module')
+    filename.endsWith('.cts') || (/\.tsx?$/.test(filename) && readManifest(root).type !== 'module')
   );
 }
 

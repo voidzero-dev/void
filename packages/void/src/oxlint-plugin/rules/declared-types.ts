@@ -11,26 +11,33 @@ function isNode(value: unknown): value is AstNode {
   return typeof value === 'object' && value !== null && 'type' in value;
 }
 
-/** Adds the name of each type that `node` declares, in any scope. */
-function addDeclaredTypes(node: AstNode, inGlobal: boolean, declared: Set<string>): void {
-  let name: unknown;
-  if (DECLARATION.test(node.type)) {
-    name = node.id;
-    // `namespace R2Bucket.Files`
-    while (isNode(name) && name.type === 'TSQualifiedName') {
-      name = name.left;
+/**
+ * Adds the name of each type that `program` declares, in any scope. A generated file can have more
+ * levels than a recursive function can enter.
+ */
+function addDeclaredTypes(program: AstNode, declared: Set<string>): void {
+  const pending = [{ node: program, inGlobal: false }];
+  for (let next = pending.pop(); next; next = pending.pop()) {
+    const { node, inGlobal } = next;
+    let name: unknown;
+    if (DECLARATION.test(node.type)) {
+      name = node.id;
+      // `namespace R2Bucket.Files`
+      while (isNode(name) && name.type === 'TSQualifiedName') {
+        name = name.left;
+      }
+    } else if (node.type === 'ExportSpecifier' && inGlobal) {
+      // `declare global { export type { Bucket as R2Bucket } }`, as `unplugin-auto-import` writes it.
+      name = node.exported;
     }
-  } else if (node.type === 'ExportSpecifier' && inGlobal) {
-    // `declare global { export type { Bucket as R2Bucket } }`, as `unplugin-auto-import` writes it.
-    name = node.exported;
-  }
-  if (isNode(name) && isIdentifier(name)) {
-    declared.add(name.name);
-  }
-  const isGlobal = inGlobal || (node.type === 'TSModuleDeclaration' && node.kind === 'global');
-  for (const child of Object.values(node).flat()) {
-    if (isNode(child)) {
-      addDeclaredTypes(child, isGlobal, declared);
+    if (isNode(name) && isIdentifier(name)) {
+      declared.add(name.name);
+    }
+    const isGlobal = inGlobal || (node.type === 'TSModuleDeclaration' && node.kind === 'global');
+    for (const child of Object.values(node).flat()) {
+      if (isNode(child)) {
+        pending.push({ node: child, inGlobal: isGlobal });
+      }
     }
   }
 }
@@ -49,7 +56,7 @@ export function readDeclaredTypes(file: string, source: string): ReadonlySet<str
     if (errors.length > 0 && program.body.length === 0) {
       return undefined;
     }
-    addDeclaredTypes(asAstProgram(program), false, declared);
+    addDeclaredTypes(asAstProgram(program), declared);
   }
   return declared;
 }

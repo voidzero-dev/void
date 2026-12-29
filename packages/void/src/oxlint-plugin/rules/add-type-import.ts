@@ -6,7 +6,7 @@ type ImportPosition = { offset: number; before: string; after: string };
 
 /** Comments that have to come before all code, or that apply to more than the next line. */
 const FILE_COMMENT =
-  /^[/!]|@(?:jsx|license|file|module|packageDocumentation)|(?:eslint|oxlint)-(?!disable-next-line)|biome-ignore-all|deno-lint-ignore-file/;
+  /^[/!]|@(?:jsx|license|file|module|packageDocumentation)|(?:eslint|oxlint)-(?!disable-next-line)|biome-ignore-all|deno-lint-ignore-file|@(?:jest|vitest)-|\bcopyright\b|SPDX-|\bdo not (?:edit|modify)\b|@generated\b/i;
 
 /** A new line below `node`. A comment at the end of the line stays there. */
 function lineBelow(text: string, node: ESTree.Node, newline: string): ImportPosition {
