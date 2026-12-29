@@ -79,7 +79,7 @@ async function start(
 
 /** Added to each failure, because the plugin relies on how two other packages work inside. */
 const UPSTREAM =
-  'If this broke with an update of Vite or @cloudflare/vite-plugin, see src/plugin-dev-subdomains.ts: ' +
+  'If this broke with an update of Vite or @cloudflare/vite-plugin, see src/plugin-dev-requests.ts: ' +
   'the Cloudflare plugin has to compare req.url with its rules and send req.originalUrl, and both have ' +
   "to find Vite's sockets by the exact text of Sec-WebSocket-Protocol.";
 
@@ -193,7 +193,7 @@ describe('subdomains in dev', () => {
         subdomains: true,
         redirects: { '/old': '/new' },
         rewrites: { '/@vite/*': '/rewritten' },
-        headers: { '/@*': ['X-Rule: yes'], '/*.txt': ['X-Rule: yes'] },
+        headers: { '/src/*': ['X-Rule: yes'], '/*.txt': ['X-Rule: yes'] },
       },
       {
         'middleware/02.seen.ts': `import { defineMiddleware } from 'void';

@@ -73,8 +73,8 @@ export default defineConfig({
   return fixture;
 }
 
-/** Opens a page on a subdomain and collects what the browser reports as an error. */
-async function openTab(base: string, path: string) {
+/** Opens a page, on a subdomain by default, and collects what the browser reports as an error. */
+async function openTab(base: string, path: string, hostname = 'x7k2.localhost') {
   const tab = await browser.newPage();
   onTestFinished(() => tab.close());
   const failures: Array<string> = [];
@@ -84,7 +84,7 @@ async function openTab(base: string, path: string) {
     }
   });
   const url = new URL(path, base);
-  url.hostname = 'x7k2.localhost';
+  url.hostname = hostname;
   await tab.goto(url.href, { waitUntil: 'networkidle' });
   return { tab, failures };
 }
@@ -149,13 +149,19 @@ describe('a catch-all page on a subdomain in dev', () => {
   ])('hot reloads with server: %s', { timeout: 120_000 }, (server) => checkPage('react', server));
 });
 
-describe('a sign-in check on a subdomain in dev', () => {
-  it('redirects a page to a login page that hydrates', { timeout: 120_000 }, async () => {
-    const fixture = await createFixture('react');
-    await mkdir(join(fixture.root, 'middleware'));
-    await writeFile(
-      join(fixture.root, 'middleware/01.sign-in.ts'),
-      `import { defineMiddleware } from 'void';
+describe('a sign-in check in dev', () => {
+  it.each([
+    ['a page beside it', {}],
+    ['a page that matches every path', { 'pages/[...slug].tsx': PAGES.react.source('Any') }],
+  ])(
+    'redirects to a login page that hydrates, with %s',
+    { timeout: 120_000 },
+    async (_name, files) => {
+      const fixture = await createFixture('react');
+      await mkdir(join(fixture.root, 'middleware'));
+      await writeFile(
+        join(fixture.root, 'middleware/01.sign-in.ts'),
+        `import { defineMiddleware } from 'void';
 
 export const paths = ['/**', '!/assets/**'];
 
@@ -163,19 +169,41 @@ export default defineMiddleware((c, next) =>
   c.req.path === '/login' ? next() : c.redirect('/login'),
 );
 `,
-    );
-    await writeFile(join(fixture.root, 'pages/login.tsx'), PAGES.react.source('Sign in'));
-    const { base, child } = await startServer(
-      (port) => spawnFixtureServer(fixture.root, 'dev', port),
-      60_000,
-    );
-    onTestFinished(() => killChild(child));
+      );
+      // Middleware for a folder that has the login page's module, but not for the module.
+      await writeFile(
+        join(fixture.root, 'middleware/02.reports.ts'),
+        `import { defineMiddleware } from 'void';
 
-    const { tab, failures } = await openTab(base, '/');
-    expect(new URL(tab.url()).pathname).toBe('/login');
-    const button = tab.getByRole('button', { name: 'Sign in' });
-    await button.click({ timeout: 10_000 });
-    await expect.poll(() => button.textContent()).toBe('Sign in 1');
-    expect(failures).toEqual([]);
-  });
+export const paths = ['/pages/reports/**'];
+
+export default defineMiddleware((c) => c.text('no reports', 403));
+`,
+      );
+      await writeFile(join(fixture.root, 'pages/login.css'), 'button { color: rgb(1, 2, 3); }\n');
+      for (const [file, source] of Object.entries({
+        ...files,
+        'pages/login.tsx': `import './login.css';\n${PAGES.react.source('Sign in')}`,
+      })) {
+        await writeFile(join(fixture.root, file), source);
+      }
+      const { base, child } = await startServer(
+        (port) => spawnFixtureServer(fixture.root, 'dev', port),
+        60_000,
+      );
+      onTestFinished(() => killChild(child));
+
+      for (const host of ['localhost', 'x7k2.localhost']) {
+        const { tab, failures } = await openTab(base, '/', host);
+        expect(new URL(tab.url()).pathname).toBe('/login');
+        const button = tab.getByRole('button', { name: 'Sign in' });
+        await button.click({ timeout: 10_000 });
+        await expect.poll(() => button.textContent()).toBe('Sign in 1');
+        expect(await button.evaluate((element) => getComputedStyle(element).color)).toBe(
+          'rgb(1, 2, 3)',
+        );
+        expect(failures).toEqual([]);
+      }
+    },
+  );
 });

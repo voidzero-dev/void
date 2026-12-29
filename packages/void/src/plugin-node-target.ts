@@ -2,15 +2,15 @@ import { existsSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { pathToFileURL } from 'node:url';
-import { matchLiteralPattern, replaceNotFound, requestsMissingPage } from '@void/edge';
+import { replaceNotFound, requestsMissingPage } from '@void/edge';
 import { dirname, join, relative, resolve } from 'pathslash';
 import { isFileServingAllowed } from 'vite';
 import type { Plugin } from 'vite';
 import { recordBuildOutputDirs } from './cli/build-output-dir.ts';
 import { findVoidDependentPackages } from './installed-packages.ts';
 import { isViteModule } from './plugin-dev-config.ts';
+import { isViteUrl } from './plugin-dev-requests.ts';
 import type { RoutingPluginApi } from './plugin-routing.ts';
-import { DEV_ASSET_ROUTING_EXCLUSIONS } from './plugin-worker-environment.ts';
 import { PRECOMPRESSED_ASSET_DIR, precompressAssets } from './precompress-assets.ts';
 import { readProjectPaths } from './project-paths.ts';
 import type { AssetBinding } from './runtime/env/bindings.ts';
@@ -33,9 +33,6 @@ const CF_ONLY_IMPORTS: Array<string> = [
 const CF_ONLY_REGEX = new RegExp(
   `^(${CF_ONLY_IMPORTS.map((s) => s.replace('/', String.raw`\/`)).join('|')})$`,
 );
-
-/** What Vite answers itself on both dev servers. Other paths that start with `/@` are the app's. */
-const VITE_PATHS = DEV_ASSET_ROUTING_EXCLUSIONS.map((rule) => rule.slice(1));
 
 type NodeTarget = 'node' | 'bun' | 'deno';
 type HonoApp = {
@@ -62,10 +59,7 @@ function honoMiddleware(
           : `http://${req.headers.host || 'localhost'}${req.url}`,
       );
       const path = url.pathname;
-      if (
-        path.startsWith('/__') ||
-        VITE_PATHS.some((pattern) => matchLiteralPattern(pattern, path))
-      ) {
+      if (path.startsWith('/__') || isViteUrl(path)) {
         next();
         return;
       }

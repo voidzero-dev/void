@@ -31,7 +31,7 @@ const MAX_WORKER_RULE_LENGTH = 100;
 const MAX_HEADER_LINE_LENGTH = 2000;
 
 /** Whether Cloudflare accepts these `run_worker_first` rules. It refuses to start with others. */
-export const fitsRunWorkerFirst = (rules: ReadonlyArray<string>): boolean =>
+const fitsRunWorkerFirst = (rules: ReadonlyArray<string>): boolean =>
   rules.length <= MAX_RULES && rules.every((rule) => rule.length <= MAX_WORKER_RULE_LENGTH);
 
 /** Void's own endpoints, and the build's records, which aren't for visitors. */

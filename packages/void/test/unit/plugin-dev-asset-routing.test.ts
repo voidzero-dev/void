@@ -1,11 +1,10 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { normalizePath } from 'vite';
 import type { Plugin } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { savePlatformConnection } from '../../src/cli/platform-registry.ts';
-import { resolveDevSourceRoutingExclusions } from '../../src/plugin-worker-environment.ts';
 import { getHookHandler } from '../helpers/vite-hooks.ts';
 
 type MockCloudflarePluginConfig = {
@@ -229,10 +228,11 @@ const viteInternals = [
 ];
 
 /** The dev exclusions that let a directory's source modules skip the Worker. */
-const sourceModules = (...directories: Array<string>) =>
-  directories.flatMap((name) =>
-    ['ts', 'tsx', 'jsx', 'vue', 'svelte'].map((extension) => `!/${name}/*.${extension}`),
-  );
+const devRules = [
+  ...viteInternals,
+  ...['ts', 'tsx', 'jsx', 'vue', 'svelte'].map((extension) => `!/*.${extension}`),
+  '/**',
+];
 
 describe('voidPlugin dev asset routing', () => {
   async function runEnvConfig(root: string): Promise<void> {
@@ -358,7 +358,10 @@ describe('voidPlugin dev asset routing', () => {
     root: string,
     resolved: Record<string, unknown> = {},
     configEnv: import('vite').ConfigEnv = { command: 'serve', mode: 'development' },
-    { envSchema = false }: { envSchema?: boolean } = {},
+    {
+      envSchema = false,
+      viteConfig = {},
+    }: { envSchema?: boolean; viteConfig?: import('vite').UserConfig } = {},
   ): Promise<Record<string, unknown>> {
     vi.spyOn(process, 'cwd').mockReturnValue(root);
 
@@ -378,7 +381,7 @@ describe('voidPlugin dev asset routing', () => {
     const config = getHookHandler<
       (config: import('vite').UserConfig, env: import('vite').ConfigEnv) => void
     >(envPlugin?.config);
-    config({}, configEnv);
+    config(viteConfig, configEnv);
 
     const cloudflarePlugin = plugins.find(
       (plugin): plugin is MockCloudflarePlugin => plugin.name === 'mock:cloudflare',
@@ -403,119 +406,20 @@ describe('voidPlugin dev asset routing', () => {
     const root = await createPagesProjectRoot();
     const assets = await resolveVoidPluginAssets(root);
 
-    expect(assets?.run_worker_first).toEqual([...viteInternals, ...sourceModules('pages'), '/**']);
+    expect(assets?.run_worker_first).toEqual(devRules);
     expect(assets?.not_found_handling).toBe('none');
   });
 
-  it('lets source modules in each top-level directory bypass the worker unless a route or rule can match one', async () => {
+  it('keeps app modules on the worker without a dev server that can send them there', async () => {
     const root = await createPagesProjectRoot();
-    await writeFile(
-      join(root, 'void.json'),
-      JSON.stringify({
-        worker: { compatibility_date: '2026-02-24' },
-        routing: {
-          redirects: { '/components/old': '/' },
-          headers: {
-            '/workers/*': ['Cross-Origin-Embedder-Policy: require-corp'],
-            '/*.html': ['Cache-Control: no-cache'],
-          },
-        },
-      }),
-    );
-    await mkdir(join(root, 'pages/docs'), { recursive: true });
-    await writeFile(join(root, 'pages/docs/index.tsx'), 'export default () => null;');
-    await mkdir(join(root, 'routes/api'), { recursive: true });
-    await writeFile(
-      join(root, 'routes/api/[name].ts'),
-      'export const GET = () => Response.json({});',
-    );
-    for (const directory of [
-      'src',
-      'components',
-      'workers',
-      'docs',
-      'api',
-      'public',
-      '.cache',
-      '__generated',
-      'node_modules',
-      'two words',
-    ]) {
-      await mkdir(join(root, directory), { recursive: true });
-    }
-    const assets = await resolveVoidPluginAssets(root);
+    const { assets } = await resolveCloudflareConfig(root, {}, undefined, {
+      viteConfig: { server: { middlewareMode: true } },
+    });
 
-    expect(assets?.run_worker_first).toEqual([
+    expect((assets as { run_worker_first?: Array<string> }).run_worker_first).toEqual([
       ...viteInternals,
-      ...sourceModules('components', 'docs', 'pages', 'routes', 'src'),
       '/**',
     ]);
-  });
-
-  it('keeps the auth endpoints on the worker', async () => {
-    const root = await createAuthOnlyProjectRoot();
-    await mkdir(join(root, 'pages'));
-    await writeFile(join(root, 'pages/index.tsx'), 'export default () => null;');
-    await mkdir(join(root, 'api'));
-    await mkdir(join(root, 'src'));
-    const assets = await resolveVoidPluginAssets(root);
-
-    expect(assets?.run_worker_first).toEqual([
-      ...viteInternals,
-      ...sourceModules('pages', 'src'),
-      '/**',
-    ]);
-  });
-
-  it.each([
-    ['a page with two parameters', 'pages/[team]/[project].tsx'],
-    ['a catch-all route', 'routes/[...path].ts'],
-  ])('keeps every directory on the worker for %s', async (_, file) => {
-    const root = await createPagesProjectRoot();
-    await mkdir(join(root, 'src'));
-    await mkdir(join(root, dirname(file)), { recursive: true });
-    await writeFile(
-      join(root, file),
-      file.endsWith('.tsx')
-        ? 'export default () => null;'
-        : "export const GET = () => new Response('');",
-    );
-    const assets = await resolveVoidPluginAssets(root);
-
-    expect(assets?.run_worker_first).toEqual([...viteInternals, '/**']);
-  });
-
-  // Middleware runs for every path the worker sees, so only source module URLs skip it: the
-  // middleware still answers `/src/protected`.
-  it('lets source modules bypass the worker when global middleware runs', async () => {
-    const root = await createPagesProjectRoot();
-    await mkdir(join(root, 'src'));
-    await mkdir(join(root, 'middleware'));
-    await writeFile(
-      join(root, 'middleware/auth.ts'),
-      "import { defineMiddleware } from 'void'; export default defineMiddleware((c) => c.text('blocked', 403));",
-    );
-
-    const assets = await resolveVoidPluginAssets(root);
-    expect(assets?.run_worker_first).toEqual([
-      ...viteInternals,
-      ...sourceModules('middleware', 'pages', 'src'),
-      '/**',
-    ]);
-  });
-
-  // A custom SSR entry sends a path with an extension to the assets binding and never renders it.
-  it('lets source modules bypass the worker with a custom SSR entry', async () => {
-    const root = await createProjectRoot();
-    await mkdir(join(root, 'src'));
-    await writeFile(
-      join(root, 'src/main.ssr.tsx'),
-      'export function render() { return new Response(null); }',
-    );
-    await writeFile(join(root, 'src/main.client.tsx'), 'export {};');
-
-    const assets = await resolveVoidPluginAssets(root);
-    expect(assets?.run_worker_first).toEqual([...viteInternals, ...sourceModules('src'), '/**']);
   });
 
   it('leaves the build alone', async () => {
@@ -810,96 +714,6 @@ describe('voidPlugin dev asset routing', () => {
     const assets = await resolveVoidPluginAssets(root);
 
     expect(assets?.not_found_handling).toBe('none');
-    expect(assets?.run_worker_first).toEqual([...viteInternals, ...sourceModules('routes'), '/**']);
-  });
-});
-
-describe('resolveDevSourceRoutingExclusions', () => {
-  it('keeps a directory on the worker only when a claim starts with its name', () => {
-    expect(
-      resolveDevSourceRoutingExclusions(
-        ['src', 'docs', 'lib'],
-        ['/', '/docs/:slug', '/src.json', '/lib-old/*'],
-      ),
-    ).toEqual(sourceModules('lib', 'src'));
-  });
-
-  it('pairs each source extension with a directory and leaves other paths on the worker', () => {
-    // The Cloudflare plugin's dev matcher: `*` matches anything, the rest literally.
-    const rules = resolveDevSourceRoutingExclusions(['src'], []).map(
-      (rule) =>
-        new RegExp(
-          '^' +
-            rule
-              .slice(1)
-              .split('*')
-              .map((part) => part.replaceAll('.', String.raw`\.`))
-              .join('.*') +
-            '$',
-        ),
-    );
-    const skipsWorker = (path: string) => rules.some((rule) => rule.test(path));
-
-    for (const path of ['/src/main.tsx', '/src/lib/util.ts', '/src/App.vue', '/src/Card.svelte']) {
-      expect(skipsWorker(path), path).toBe(true);
-    }
-    for (const path of [
-      '/src/protected',
-      '/src/data.json',
-      '/src/styles.css',
-      '/src/legacy.js',
-      '/src/guide.md',
-      '/video/segment.ts',
-      '/main.tsx',
-    ]) {
-      expect(skipsWorker(path), path).toBe(false);
-    }
-  });
-
-  // Each pattern with the directories whose modules go to the worker because of it.
-  it.each<[pattern: string, kept: Array<string>]>([
-    // One segment can't match a path under a directory.
-    ['/', []],
-    ['/src', []],
-    ['/src/', []],
-    ['/:slug', []],
-    ['/[id].json', []],
-    ['/~[user]', []],
-    ['/~:name', []],
-    ['/src/:file', ['src']],
-    // The last segment is text that no source module ends in.
-    ['/:user/followers', []],
-    ['/[locale]/about/', []],
-    ['/src/about', []],
-    ['/:user/data.json', []],
-    ['/*/followers', []],
-    ['/:path{.+}/followers', []],
-    // Text before the parameter: only directories that start with it.
-    ['/~:name/posts', []],
-    ['/~[user]/:post', []],
-    ['/@:name/:post', []],
-    ['/s[rest]/:file', ['src', 'styles']],
-    ['/s:rest/:file', ['src', 'styles']],
-    ['/s*', ['src', 'styles']],
-    ['/lib:rest*', ['lib', 'lib-old']],
-    // These can match any directory.
-    ['/:team/:project', ['lib', 'lib-old', 'src', 'styles']],
-    ['/:my-team/:project', ['lib', 'lib-old', 'src', 'styles']],
-    ['/[repo].git/:file', ['lib', 'lib-old', 'src', 'styles']],
-    ['/*', ['lib', 'lib-old', 'src', 'styles']],
-    ['/:path*', ['lib', 'lib-old', 'src', 'styles']],
-    ['/:path{.+}', ['lib', 'lib-old', 'src', 'styles']],
-    ['/[...path]', ['lib', 'lib-old', 'src', 'styles']],
-    ['/%73rc/:file', ['lib', 'lib-old', 'src', 'styles']],
-    ['/:user/file.ts', ['lib', 'lib-old', 'src', 'styles']],
-    ['/:user/:path{a/b}', ['lib', 'lib-old', 'src', 'styles']],
-    // A rule in `public/_headers` doesn't need a slash in front.
-    ['*', ['lib', 'lib-old', 'src', 'styles']],
-    ['*.ts', ['lib', 'lib-old', 'src', 'styles']],
-  ])('%s keeps %j on the worker', (pattern, kept) => {
-    const directories = ['lib', 'lib-old', 'src', 'styles'];
-    expect(resolveDevSourceRoutingExclusions(directories, ['/', pattern])).toEqual(
-      sourceModules(...directories.filter((name) => !kept.includes(name))),
-    );
+    expect(assets?.run_worker_first).toEqual(devRules);
   });
 });

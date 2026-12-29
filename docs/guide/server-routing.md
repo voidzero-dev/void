@@ -296,20 +296,23 @@ Without `paths`, middleware runs for every request, including each script, style
 
 Cron jobs, queue batches and Void's other `/__void` endpoints don't go through global middleware or your routes, so a sign-in redirect or a catch-all route can't answer them. To log or time a job, [do it in the handler](./jobs.md#logging-and-timing).
 
-In development on `localhost`, Vite serves its own files and your source modules, such as `/src/main.tsx`, without running middleware. On a [subdomain](./edge/subdomains.md#answer-a-name), middleware runs for them too. Source modules are `.ts`, `.tsx`, `.jsx`, `.vue` and `.svelte` files in a folder of your project. Every other request runs middleware, including those for pages, API routes, and `.js`, `.css`, `.json` and `.mts` files.
+In development on `localhost`, Vite serves its own files and your source modules, such as `/src/main.tsx`, without running middleware. On a [subdomain](./edge/subdomains.md#answer-a-name), middleware runs for them too. Source modules are `.ts`, `.tsx`, `.jsx`, `.vue` and `.svelte` files in a folder of your project. Every other request runs middleware, including those for pages, API routes, public files, and `.js`, `.css`, `.json` and `.mts` files.
 
-If a page with many modules loads slowly in development, a route may be sending every module through your middleware. That happens when a route, redirect, rewrite, header rule or the `paths` of a middleware file (other than `/**`) can match a source module:
+Two things change that for a middleware file with `paths`:
+
+- If it leaves out the folder for the build's files, it skips everything that a page loads from your source folders, such as `/pages/login.css`. A build puts those files in that folder.
+- If it names a path, such as `/src/admin/**`, it runs for the source modules there. `/**` doesn't count as naming one.
+
+If a page with many modules loads slowly in development, a route may be sending every module through your middleware. That happens when a route, page, redirect, rewrite or header rule matches the URL of a source module:
 
 | Route                                   | Source modules that run your middleware      |
 | --------------------------------------- | -------------------------------------------- |
 | `/:team/:project`                       | All of them. It matches `/src/main.tsx`      |
-| `/src/:file`                            | The ones in `/src`                           |
+| `/src/:file`                            | The ones directly in `/src`                  |
 | `/:slug`, `/~:name`, `/:user/followers` | None. They can't match a source module       |
 | `/t/:team/:project`                     | None, unless your source is in a folder `/t` |
 
 To speed the page up, start the route with fixed text, as `/t/:team/:project` does.
-
-A public file that ends like a source module does the same for its folder. With `public/media/part.ts`, the modules in `/media` run your middleware, because middleware always runs for public files.
 
 Use `basicAuth()` for a temporary site gate. Void's reserved `/__void` endpoints remain accessible for deployment and development tooling. Read credentials through callbacks:
 
