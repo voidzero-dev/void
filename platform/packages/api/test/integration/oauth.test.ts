@@ -35,6 +35,7 @@ import type { ApiEnv } from '../../src/env.ts';
 import app from '../../src/index.ts';
 import { setPlatformSetting } from '../../src/platform-settings.ts';
 import { reapExpiredPreviews } from '../../src/provisioning/cleanup.ts';
+import { DomainRequestLimit } from '../../src/provisioning/domain-request-limit.ts';
 import {
   emailDestinations,
   oauthClients,
@@ -413,7 +414,11 @@ describe('registered OAuth applications', () => {
       .set({ preview_expires_at: '2000-01-01T00:00:00Z' })
       .where(eq(projects.id, ids[0]));
     delete env.PLATFORM_CAPABILITIES;
-    await reapExpiredPreviews(env.db, env as unknown as ApiEnv['Bindings']);
+    await reapExpiredPreviews(
+      env.db,
+      env as unknown as ApiEnv['Bindings'],
+      new DomainRequestLimit('hourly'),
+    );
     expect(deleted).toEqual([apps[0].id]);
     expect(await getProjectResources(env.db, ids[0])).toEqual([]);
     expect(await getProjectResources(env.db, ids[1])).toEqual([

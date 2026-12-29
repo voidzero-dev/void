@@ -843,8 +843,12 @@ export type DomainStatusResponse = DomainResponse & {
   cname_target: string;
   ssl_status: string;
   verification_errors?: Array<string>;
+  /** What stops the certificate from being issued or renewed. A live domain can have these too. */
+  certificate_errors?: Array<string>;
   cf_status?: string;
   awaiting_deployment?: boolean;
+  /** Why the platform couldn't create the domain's Workers route. */
+  route_problem?: string;
 };
 
 export type GithubInstallation = {
@@ -2665,17 +2669,11 @@ export class PlatformClient {
   async renameMigrations(
     projectId: string,
     renames: Array<{ from: string; to: string }>,
-    /** The binding that the answer to an earlier rename named, to undo it in the same database. */
-    database?: string,
-  ): Promise<{
-    ok: boolean;
-    /** The binding of the D1 database that has the renames. Missing from an older platform. */
-    database?: string;
-  }> {
+  ): Promise<{ ok: boolean }> {
     return this.json(
       `${this.baseUrl}/projects/${projectId}/migrations/rename`,
       'Failed to rename remote migrations',
-      { method: 'POST', body: { renames, database }, permission: 'configure' },
+      { method: 'POST', body: { renames }, permission: 'configure' },
     );
   }
 
@@ -2705,7 +2703,10 @@ export class PlatformClient {
     }
   }
 
-  async removeDomain(projectId: string, domainId: string): Promise<{ ok: boolean }> {
+  async removeDomain(
+    projectId: string,
+    domainId: string,
+  ): Promise<{ ok: boolean; warnings?: Array<string> }> {
     return this.json(
       `${this.baseUrl}/projects/${projectId}/domains/${domainId}`,
       'Failed to remove domain',
