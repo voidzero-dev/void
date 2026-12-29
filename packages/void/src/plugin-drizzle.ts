@@ -196,38 +196,49 @@ function getConnectionString() {
 // maxIdle below connectionLimit, and that timer runs until the pool ends: workerd rejects it in
 // global scope, and nothing ends Void's pools. Time each connection from its release instead,
 // which runs in the request that ran the query.
+// Returns a function that closes them now, or once the query that uses them ends.
 function closeIdleConnections(pool, idleTimeout) {
-  const timers = new WeakMap();
+  const timers = new Map();
+  const keep = (connection) => {
+    clearTimeout(timers.get(connection));
+    timers.delete(connection);
+  };
+  const close = (connection) => {
+    keep(connection);
+    connection.destroy();
+  };
   pool.on("release", (connection) => {
-    const timer = setTimeout(() => connection.destroy(), idleTimeout);
+    const timer = setTimeout(close, idleTimeout, connection);
     // A Node script that ends its pool exits without waiting for this timer.
     timer.unref?.();
     timers.set(connection, timer);
   });
-  pool.on("acquire", (connection) => clearTimeout(timers.get(connection)));
-  return pool;
+  pool.on("acquire", keep);
+  return () => {
+    idleTimeout = 0;
+    [...timers.keys()].forEach(close);
+  };
 }
 
 function createPools(idleTimeout = 1000) {
-  const pool = closeIdleConnections(
-    drizzle({
-      connection: {
-        uri: getConnectionString(),
-        connectionLimit: 1,
-        // Workers forbid eval, which mysql2 uses to build its row parsers.
-        disableEval: true,
-      },
-    }).$client,
-    idleTimeout,
-  );
-  return { pool, promisePool: pool.promise() };
+  const pool = drizzle({
+    connection: {
+      uri: getConnectionString(),
+      connectionLimit: 1,
+      // Workers forbid eval, which mysql2 uses to build its row parsers.
+      disableEval: true,
+    },
+  }).$client;
+  return { pool, promisePool: pool.promise(), close: closeIdleConnections(pool, idleTimeout) };
 }
+
+const closePools = (pools) => pools.close();
 
 function getPools() {
   // Framework entries that Void does not own run outside its request scope:
   // they get a client for each use, never one shared across requests.
   // Nothing uses that client again, so its connection doesn't wait for another query.
-  return getRuntimeRequestResource(_requestResourceKey, createPools, () => createPools(0));
+  return getRuntimeRequestResource(_requestResourceKey, createPools, () => createPools(0), closePools);
 }
 ${REQUEST_POOL_PROXY}
 const promiseClient = requestPool(() => getPools().promisePool);
@@ -241,7 +252,7 @@ export const db = new Proxy({}, {
   get(_, prop) {
     // drizzle reports a query's errors as "Failed query", so build the request's pool here:
     // a missing connection string then throws its own message. Outside a request, build none.
-    getRuntimeRequestResource(_requestResourceKey, createPools, () => undefined);
+    getRuntimeRequestResource(_requestResourceKey, createPools, () => undefined, closePools);
     instance ??= drizzle({ client${mysqlDrizzleConfig} });
     const value = Reflect.get(instance, prop);
     return typeof value === "function" ? value.bind(instance) : value;
@@ -286,11 +297,16 @@ function createPool(options) {
   }).$client;
 }
 
+// Not pool.end(), which would leave a query that still waits for the connection without an answer.
+function closePool(pool) {
+  if (pool.totalCount > 0) pool.connect((_, client) => client?.release(true));
+}
+
 function getPool() {
   // Framework entries that Void does not own run outside its request scope:
   // they get a client for each use, never one shared across requests.
   // Nothing uses that client again, so its connection doesn't wait for another query.
-  return getRuntimeRequestResource(_requestResourceKey, createPool, () => createPool({ maxUses: 1 }));
+  return getRuntimeRequestResource(_requestResourceKey, createPool, () => createPool({ maxUses: 1 }), closePool);
 }
 ${REQUEST_POOL_PROXY}
 let instance;
@@ -299,7 +315,7 @@ export const db = new Proxy({}, {
   get(_, prop) {
     // drizzle reports a query's errors as "Failed query", so build the request's pool here:
     // a missing connection string then throws its own message. Outside a request, build none.
-    getRuntimeRequestResource(_requestResourceKey, createPool, () => undefined);
+    getRuntimeRequestResource(_requestResourceKey, createPool, () => undefined, closePool);
     instance ??= drizzle({ client: requestPool(getPool)${drizzleOptionKeys} });
     const value = Reflect.get(instance, prop);
     return typeof value === "function" ? value.bind(instance) : value;

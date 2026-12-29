@@ -18,6 +18,7 @@ const packages = join(import.meta.dirname, '../../..');
 
 type Seen = { user: string | null; name: string; begun: string };
 type Called = { before: Seen; inner: Seen; after: Seen };
+type Sent = { inner?: { text: string | null; by: Seen }; error?: string; seen: Array<Seen> };
 
 const see = `{
   user: signedIn(),
@@ -84,6 +85,51 @@ export const GET = defineHandler(() => new Response(new ReadableStream({
     controller.close();
   },
 }, { highWaterMark: 0 })));
+`,
+  'routes/upload.ts': `import { defineHandler } from 'void';
+import { see } from '../src/who.ts';
+export const POST = defineHandler(async (c) => {
+  if (c.req.query('stop') === undefined) return { text: await c.req.raw.text(), by: see() };
+  const parts = c.req.raw.body.getReader();
+  await parts.read();
+  await parts.cancel('enough');
+  return { text: null, by: see() };
+});
+`,
+  // Uploads a body that runs code of this route while `/upload` reads it.
+  'routes/send.ts': `import { defineHandler } from 'void';
+import { fetch } from 'void/client';
+import { see } from '../src/who.ts';
+const encode = (value) => new TextEncoder().encode(value);
+export const POST = defineHandler(async (c) => {
+  const { kind, path, headers } = await c.req.json();
+  const seen = [];
+  async function* generate() {
+    try {
+      for (const part of ['1', '2']) {
+        seen.push(see());
+        yield encode(part);
+      }
+    } finally {
+      seen.push(see());
+    }
+  }
+  const stream = () => new ReadableStream({
+    pull(controller) {
+      seen.push(see());
+      if (seen.length < 3) return controller.enqueue(encode(String(seen.length)));
+      if (kind === 'broken') throw new Error('upload broke off');
+      controller.close();
+    },
+    cancel() { seen.push(see()); },
+  }, { highWaterMark: 0 });
+  const body = kind === 'generator' ? generate() : stream();
+  try {
+    return { inner: await fetch(path, { method: 'POST', body, headers, retry: 0 }), seen };
+  } catch (error) {
+    return { error: String(error), seen };
+  }
+});
 `,
   'routes/early.ts': `import { defineHandler } from 'void';
 import { who } from '../src/who.ts';
@@ -304,6 +350,34 @@ describe.each(targets)('$target', ({ node, start }) => {
       }
     },
   );
+
+  it('reads the body that a call uploads as the visitor, whoever the call is for', async () => {
+    const send = async (kind: string, path: string): Promise<Sent> => {
+      const response = await app.fetch('/send', {
+        method: 'POST',
+        headers: { ...headersOf('ada'), 'content-type': 'application/json', origin: app.origin },
+        body: JSON.stringify({ kind, path, headers: headersOf('bob') }),
+      });
+      const text = await response.text();
+      expect(response.status, text).toBe(200);
+      return JSON.parse(text) as Sent;
+    };
+    const ada = seen('ada');
+    const by = seen('bob');
+    for (const kind of ['stream', 'generator']) {
+      expect(await send(kind, '/upload'), kind).toEqual({
+        inner: { text: '12', by },
+        seen: [ada, ada, ada],
+      });
+      expect(await send(kind, '/upload?stop'), kind).toEqual({
+        inner: { text: null, by },
+        seen: [ada, ada],
+      });
+    }
+    const broken = await send('broken', '/upload');
+    expect(broken.error).toBeTruthy();
+    expect(broken.seen).toEqual([ada, ada, ada]);
+  });
 
   it('keeps two visitors apart who call as each other at the same time', async () => {
     const [ada, bob] = await Promise.all([

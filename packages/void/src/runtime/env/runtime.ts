@@ -28,11 +28,14 @@ export { onWorkerd };
  * `outsideScope`. It also applies in a request that `beginRequest()` started, whose code may enter a
  * Durable Object's critical section: a query there on a connection opened before it never gets its
  * answer.
+ *
+ * `close` runs when a call of the app to itself ends that opened the resource.
  */
 export function getRuntimeRequestResource<T>(
   key: object,
   initialize: () => T,
   outsideScope?: () => T,
+  close?: (resource: T) => void,
 ): T {
   const scope = getRequestScope();
   if (outsideScope && (!scope || scope.startedByApp)) {
@@ -41,7 +44,18 @@ export function getRuntimeRequestResource<T>(
   if (!scope) {
     throw new Error('env: Request-scoped resource is unavailable outside a runtime handler.');
   }
-  return readRequestResource(scope.shared?.connections ?? scope.resources, key, initialize);
+  const owner = scope.shared?.connections ?? scope;
+  return readRequestResource(owner.resources, key, () => {
+    const resource = initialize();
+    if (close) {
+      owner.connectionClosers?.push(() => {
+        // Code that still runs after the call opens a new one.
+        owner.resources.delete(key);
+        close(resource);
+      });
+    }
+    return resource;
+  });
 }
 
 /**

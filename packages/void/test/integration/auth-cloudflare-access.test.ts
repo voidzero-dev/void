@@ -160,6 +160,20 @@ export const POST = GET;
 `;
   await write('routes/index.ts', 'export const GET = () => new Response("ok");\n');
   await write('routes/me.ts', route);
+  // Calls `/me` with the headers it's sent, and reports who is signed in there and here.
+  await write(
+    'routes/call-me.ts',
+    `import { defineHandler } from 'void';
+import { getUser } from 'void/auth';
+import { fetch } from 'void/client';
+const signedIn = () => getUser()?.email ?? null;
+export const POST = defineHandler(async (c) => {
+  const before = signedIn();
+  const { email } = await fetch('/me', { headers: await c.req.json() });
+  return { before, inner: email, after: signedIn() };
+});
+`,
+  );
   await write(
     'routes/identity.ts',
     `import { defineHandler, getAccessIdentity } from 'void';
@@ -398,6 +412,41 @@ function describeApp(mode: 'dev' | 'production') {
       expect(body.email).toBe('person@example.test');
       expect(response.headers.getSetCookie()).toEqual([]);
       expect(jar.sessionToken()).toBe(session);
+    });
+
+    it('signs a call of the app to itself in as the visitor, or as the user of its own token', async () => {
+      const call = async (visitor: Record<string, string>, own: Record<string, string>) => {
+        const response = await fetch(`${server.base}/call-me`, {
+          method: 'POST',
+          headers: { ...visitor, 'content-type': 'application/json', origin: server.base },
+          body: JSON.stringify(own),
+        });
+        const text = await response.text();
+        expect(response.status, `${text}\n${server.output().slice(-3000)}`).toBe(200);
+        return JSON.parse(text) as unknown;
+      };
+      // Signed in already, so that counting starts no session.
+      const headers = {
+        'cf-access-jwt-assertion': await sign(),
+        cookie: (await signIn()).header(),
+      };
+      const count = async () =>
+        (await fetch(`${server.base}/session-count`, { headers })).json<number>();
+      const ada = { 'cf-access-jwt-assertion': await sign({ email: 'ada@example.test' }) };
+      const bob = { 'cf-access-jwt-assertion': await sign({ email: 'bob@example.test' }) };
+      const before = await count();
+      expect(await call(ada, {})).toEqual({
+        before: 'ada@example.test',
+        inner: 'ada@example.test',
+        after: 'ada@example.test',
+      });
+      // The call goes on with the session that the visitor's first request started.
+      expect(await count()).toBe(before + 1);
+      expect(await call(ada, bob)).toEqual({
+        before: 'ada@example.test',
+        inner: 'bob@example.test',
+        after: 'ada@example.test',
+      });
     });
 
     it('ends the session when the token has expired', async () => {
@@ -878,6 +927,19 @@ describe('a production build behind Void platform dispatch', () => {
     jar.apply(signedIn);
     expect(await signedIn.json()).toEqual({ email: 'person@example.test', name: 'Person Example' });
     expect(jar.sessionToken()).toBeDefined();
+  });
+
+  it('signs a call of the app to itself in as the visitor', async () => {
+    const response = await fetch(`${server.base}/call-me`, {
+      method: 'POST',
+      headers: { ...dispatched, 'content-type': 'application/json', origin: server.base },
+      body: '{}',
+    });
+    expect(await response.json()).toEqual({
+      before: 'person@example.test',
+      inner: 'person@example.test',
+      after: 'person@example.test',
+    });
   });
 
   it("cloudflareAccess() refuses an identity verified for an audience the app doesn't accept", async () => {

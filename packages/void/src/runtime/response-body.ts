@@ -30,13 +30,15 @@ function readParts(body: ReadableStream<unknown>) {
 /**
  * `response` with its body read inside the current request, whoever reads it. A stream's `pull()` or
  * an async generator runs in the request of its reader, and would find another user there, or none.
+ * `onEnd` runs once the body was read or cancelled or has failed, or now if there's none to wait for.
  *
- * Leaves partial compressed files untouched, because workerd would try to decompress an incomplete
- * stream on read.
+ * A partial compressed file is the exception. It still runs in the request of its reader, because
+ * workerd would try to decompress an incomplete stream on read.
  */
-export function readBodyInRequest(response: Response): Response {
+export function readBodyInRequest(response: Response, onEnd?: () => void): Response {
   const { body } = response;
   if (!body || response.webSocket) {
+    onEnd?.();
     return response;
   }
   const encoding = response.headers.get('content-encoding');
@@ -45,6 +47,7 @@ export function readBodyInRequest(response: Response): Response {
     encoding.toLowerCase() !== 'identity' &&
     (response.status === 206 || response.headers.has('content-range'))
   ) {
+    onEnd?.();
     return response;
   }
   // A stream can have an expected length and still run user code in pull().
@@ -60,14 +63,21 @@ export function readBodyInRequest(response: Response): Response {
         : {}),
       pull: (controller) =>
         inRequest(async () => {
-          const { done, value } = await parts.read();
-          if (done) {
+          let part;
+          try {
+            part = await parts.read();
+          } catch (error) {
+            onEnd?.();
+            throw error;
+          }
+          if (part.done) {
             controller.close();
+            onEnd?.();
           } else {
-            controller.enqueue(value);
+            controller.enqueue(part.value);
           }
         }),
-      cancel: (reason) => inRequest(() => parts.cancel(reason)),
+      cancel: (reason) => inRequest(() => parts.cancel(reason).finally(onEnd)),
     },
     { highWaterMark: 0 },
   );

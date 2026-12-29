@@ -20,6 +20,7 @@ import type {
   RequestScopeView,
   RequestServerApi,
 } from './request-local.ts';
+import { readBodyInRequest } from './response-body.ts';
 import { isPrerender } from './routing/prerender-context.ts';
 
 /**
@@ -35,7 +36,13 @@ export type RuntimeRequestScope = RequestScopeView & {
    * Where a call of the app to itself (`openLocalRequest()`) finds what it shares with its caller.
    * Missing in any other request, which keeps both in `resources`.
    */
-  shared?: { d1Sessions: RequestResources; connections: RequestResources };
+  shared?: { d1Sessions: RequestResources; connections: RuntimeRequestScope };
+  /**
+   * Closes the database connections that this request opened. Only a call of the app to itself has
+   * it: many can run in one invocation, and workerd allows few connections at once. The connections
+   * of any other request close after a second without a query.
+   */
+  connectionClosers?: Array<() => void>;
   /**
    * Void handles the whole request, including D1 bookmarks, so `void/db` may read D1
    * through one replica-capable session for it. A framework's request reads the primary.
@@ -151,12 +158,18 @@ export function openRequest<T>(fn: () => T, sharesD1Session: boolean, host?: Wai
  * @internal Run `fn` as the request of a call the app makes to itself with `fetch` from
  * `void/client`. It has its own signed-in user and request locals. It still shares the caller's D1
  * session, so each reads what the other wrote, and the caller waits for its `waitUntil()` work.
- * `sameUser` says that it has the caller's credentials. Then it shares the database connection too.
- * Otherwise it opens its own, because an app can keep the user in a connection's settings.
+ *
+ * An app can keep the user in a connection's settings, so it uses the caller's database connection
+ * only with `sharesConnection`. Otherwise it has its own, which closes when the call has ended: its
+ * response was read, and its `waitUntil()` work is done.
  */
-export function openLocalRequest<T>(fn: () => T, sameUser: boolean): T {
+export async function openLocalRequest(
+  fn: () => Promise<Response>,
+  sharesConnection: boolean,
+): Promise<Response> {
   const caller = getRequestScope();
   const scope = createScope(true, caller);
+  const closers: Array<() => void> = (scope.connectionClosers = []);
   if (caller?.onBackgroundError) {
     scope.onBackgroundError = caller.onBackgroundError;
   }
@@ -165,10 +178,24 @@ export function openLocalRequest<T>(fn: () => T, sameUser: boolean): T {
     scope.sharesD1Session = caller.sharesD1Session;
     scope.shared = {
       d1Sessions: caller.shared?.d1Sessions ?? caller.resources,
-      connections: sameUser ? (caller.shared?.connections ?? caller.resources) : scope.resources,
+      connections: sharesConnection ? (caller.shared?.connections ?? caller) : scope,
     };
   }
-  return requestScopeStorage.run(scope, fn);
+  const end = () => {
+    void settleBackground(scope).then(() => {
+      for (const close of closers) {
+        close();
+      }
+    });
+  };
+  return requestScopeStorage.run(scope, async () => {
+    try {
+      return readBodyInRequest(await fn(), end);
+    } catch (error) {
+      end();
+      throw error;
+    }
+  });
 }
 
 /**
