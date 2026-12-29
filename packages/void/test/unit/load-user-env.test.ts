@@ -85,9 +85,17 @@ describe('loadUserEnvFile', () => {
 
   // In its own process, because Vitest loads these files itself and an app's Vite config doesn't.
   it.each([
-    ['Node.js', [], ['FIRST', 'SECOND', 'FIRST', 'SECOND', 'FIRST', 'EDITED', '']],
-    // A file that env.ts imports runs once there, so its first schema stays.
-    ['Bun', ['--import', BUN_MODULE], ['FIRST', 'SECOND', 'FIRST', 'SECOND', '', 'FIRST', 'FIRST']],
+    [
+      'Node.js',
+      [],
+      ['PACKAGED', 'PACKAGED', 'FIRST', 'SECOND', 'FIRST', 'SECOND', 'FIRST', 'EDITED', ''],
+    ],
+    // A file that env.ts imports runs once there. Its first schema stays, or the last one of any file.
+    [
+      'Bun',
+      ['--import', BUN_MODULE],
+      ['PACKAGED', 'PACKAGED', 'FIRST', 'SECOND', 'FIRST', 'SECOND', 'SECOND', 'FIRST', 'FIRST'],
+    ],
   ])(
     'reads a schema from a file that env.ts imports on every load in %s',
     async (_name, args, expected) => {
@@ -97,7 +105,7 @@ describe('loadUserEnvFile', () => {
       const script = join(root, 'load.ts');
       await writeFile(
         script,
-        `import { writeFileSync } from 'node:fs';
+        `import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadAppEnvSchema } from ${source('host/load-user-env.ts')};
 
@@ -108,12 +116,21 @@ const declare = (file, key) =>
 const load = async (file) =>
   Object.keys((await loadAppEnvSchema(join(import.meta.dirname, file))) ?? {}).join();
 
+// The Vite config can use the package first. Node runs no TypeScript in node_modules.
+const folder = join(import.meta.dirname, 'node_modules/shared-env');
+mkdirSync(folder, { recursive: true });
+write('node_modules/shared-env/package.json', '{ "type": "module", "exports": "./index.js" }');
+declare('node_modules/shared-env/index.js', 'PACKAGED');
+write('packaged.ts', "export * from 'shared-env';");
+await import('shared-env');
+const loaded = [await load('packaged.ts'), await load('packaged.ts')];
+
 declare('schema.ts', 'FIRST');
 write('first.ts', "export * from './schema.ts';");
 declare('second.ts', 'SECOND');
 // Another app of the workspace that uses the same file.
 write('same.ts', "import './schema.ts';");
-const loaded = [await load('first.ts'), await load('second.ts')];
+loaded.push(await load('first.ts'), await load('second.ts'));
 // A restarted dev server and each environment of a build load the file again.
 loaded.push(...(await Promise.all([load('first.ts'), load('second.ts'), load('same.ts')])));
 declare('schema.ts', 'EDITED');

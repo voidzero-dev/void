@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { normalizePath } from 'vite';
 import type { Plugin } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
@@ -568,7 +569,17 @@ describe('voidPlugin dev asset routing', () => {
 
   it('passes schema-declared shell values to the dev Worker without copying unrelated shell values', async () => {
     const root = await createProjectRoot();
-    await writeFile(join(root, 'env.ts'), 'export default {};\n');
+    const envModule = join(import.meta.dirname, '../../src/runtime/env/public.ts');
+    await writeFile(
+      join(root, 'env.ts'),
+      `import { defineEnv, string } from ${JSON.stringify(pathToFileURL(envModule).href)};
+export default defineEnv({
+  VOID_TEST_TOKEN: string(),
+  VOID_TEST_FILE_ONLY: string(),
+  VOID_TEST_SHELL_ONLY: string(),
+});
+`,
+    );
     await writeFile(
       join(root, '.env'),
       'VOID_TEST_TOKEN=from-file\nVOID_TEST_FILE_ONLY=local\nVOID_TEST_UNDECLARED=from-file\n',
@@ -577,14 +588,6 @@ describe('voidPlugin dev asset routing', () => {
     vi.stubEnv('VOID_TEST_SHELL_ONLY', 'shell-only');
     vi.stubEnv('VOID_TEST_UNDECLARED', 'from-shell');
     vi.stubEnv('VOID_TEST_UNRELATED', 'must-stay-out');
-
-    const { defineEnv } = await import('../../src/runtime/env/public.ts');
-    const { string } = await import('../../src/runtime/env/helpers.ts');
-    defineEnv({
-      VOID_TEST_TOKEN: string(),
-      VOID_TEST_FILE_ONLY: string(),
-      VOID_TEST_SHELL_ONLY: string(),
-    });
 
     const config = await resolveCloudflareConfig(root, {}, undefined, { envSchema: true });
     expect(config.vars).toMatchObject({

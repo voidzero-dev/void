@@ -36,36 +36,46 @@ const earlierSchemas = new Map<string, AppEnvSchema>();
 /** Loads an app's env.ts and returns its schema, or null when it doesn't declare one. */
 export function loadAppEnvSchema(envFile: string): Promise<AppEnvSchema | null> {
   const load = Promise.resolve(loads[LAST_ENV_FILE_LOAD]).then(async () => {
-    const { _readSchemaFrom } = await import('../runtime/env/public.ts');
-    const url = envFileUrl(envFile);
-    const { search } = new URL(url);
-    // Node runs a file only once, so a schema in a file that env.ts imports would be declared for
-    // the first load only. Load those files anew with it, but not the packages it uses.
-    const hooks = registerHooks?.({
-      resolve(specifier, context, nextResolve) {
-        const resolved = nextResolve(specifier, context);
-        const again =
-          context.parentURL?.endsWith(search) &&
-          resolved.url.startsWith('file:') &&
-          !resolved.url.includes('/node_modules/');
-        return again ? { ...resolved, url: resolved.url + search } : resolved;
-      },
-    });
-    try {
-      const schema = await _readSchemaFrom(() => importEnvFile(envFile, url));
-      if (hooks) {
-        return schema;
-      }
-      if (schema) {
-        earlierSchemas.set(envFile, schema);
-      }
-      return earlierSchemas.get(envFile) ?? null;
-    } finally {
-      hooks?.deregister();
+    const { _getRegisteredSchema, _readSchemaFrom } = await import('../runtime/env/public.ts');
+    const schema =
+      (await _readSchemaFrom(() => runAnew(envFile, (url) => !url.includes('/node_modules/')))) ??
+      // It can be in a package that the Vite config or an earlier load of env.ts already ran.
+      (await _readSchemaFrom(() => runAnew(envFile, () => true)));
+    if (registerHooks) {
+      return schema;
     }
+    if (schema) {
+      earlierSchemas.set(envFile, schema);
+    }
+    // Another file can have run the one that declares it. With several apps it may be another app's.
+    return earlierSchemas.get(envFile) ?? _getRegisteredSchema();
   });
   loads[LAST_ENV_FILE_LOAD] = load.catch(() => undefined);
   return load;
+}
+
+/**
+ * Runs env.ts again, with the files it imports that `isIncluded` accepts. Node runs a file only once,
+ * so a schema in one of those files would be declared for the first load only.
+ */
+async function runAnew(envFile: string, isIncluded: (url: string) => boolean): Promise<void> {
+  const url = envFileUrl(envFile);
+  const { search } = new URL(url);
+  const hooks = registerHooks?.({
+    resolve(specifier, context, nextResolve) {
+      const resolved = nextResolve(specifier, context);
+      const again =
+        context.parentURL?.endsWith(search) &&
+        resolved.url.startsWith('file:') &&
+        isIncluded(resolved.url);
+      return again ? { ...resolved, url: resolved.url + search } : resolved;
+    },
+  });
+  try {
+    await importEnvFile(envFile, url);
+  } finally {
+    hooks?.deregister();
+  }
 }
 
 /** Runs env.ts, which registers its schema. For a process with one app, such as the CLI. */
