@@ -145,6 +145,37 @@ export function createBareVoidRedirectPlugin(): Plugin {
   };
 }
 
+const OWN_ENTRY_HANDLER_ID = '\0void:own-entry-handler';
+
+/**
+ * Load the app's `void/_env` with the handler helpers (`void` and `void/handler`) in an app that
+ * keeps its own Worker entry. In every other app the entry that Void generates loads it, and
+ * `beginRequest()` and `waitUntil()` outside a request need it. A Worker that doesn't import the
+ * helpers stays as it is. For one without `AsyncLocalStorage`, which can't load `void/_env` or run a
+ * request, use {@link createBareVoidRedirectPlugin}.
+ */
+export function createOwnEntryHandlerPlugin(): Plugin {
+  return {
+    name: 'void:own-entry-handler',
+    resolveId: {
+      order: 'pre',
+      filter: { id: /^void(?:\/handler)?$/ },
+      handler() {
+        return this.environment.config.consumer === 'client' ? undefined : OWN_ENTRY_HANDLER_ID;
+      },
+    },
+    load: {
+      filter: { id: /^\0void:own-entry-handler$/ },
+      handler() {
+        const [env, helpers] = ['#self/_env', '#self/handler'].map((specifier) =>
+          JSON.stringify(fileURLToPath(import.meta.resolve(specifier))),
+        );
+        return `import ${env};\nexport * from ${helpers};`;
+      },
+    },
+  };
+}
+
 /**
  * Make Hono's compress() do nothing in workerd. The runtime compresses each response by its
  * Content-Encoding header, so a body that compress() already compressed would be compressed
