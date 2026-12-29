@@ -448,6 +448,12 @@ it('finishes a change whose publication was lost, when it runs again or at the n
 it.each([
   ['installed', 'upgrade', 'deploying', 'during an upgrade'],
   ['failed', 'rollback', 'failed', 'void platform status'],
+  [
+    'provisioning',
+    'upgrade',
+    'complete',
+    'A rollback stopped while it waited for deployments, so new deployments fail. Run `void platform repair`.',
+  ],
 ] as const)(
   'is read-only while a platform with the status %s runs %s',
   async (status, action, phase, message) => {

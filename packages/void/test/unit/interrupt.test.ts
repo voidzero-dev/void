@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
 import { describe, expect, it } from 'vite-plus/test';
-import { catchInterrupt } from '../../src/cli/interrupt.ts';
+import { catchInterrupt, catchStop } from '../../src/cli/interrupt.ts';
 
 const INTERRUPT_MODULE = new URL('../../src/cli/interrupt.ts', import.meta.url).href;
 
@@ -46,6 +46,45 @@ describe('catchInterrupt', () => {
     expect(done.signal.aborted).toBe(false);
     held[Symbol.dispose]();
   });
+
+  it('leaves no listener behind after work that every signal stops', () => {
+    const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
+    const before = signals.map((signal) => process.listeners(signal));
+    const stop = catchStop();
+    expect(signals.map((signal) => process.listenerCount(signal))).toEqual(
+      before.map(({ length }) => length + 1),
+    );
+    stop[Symbol.dispose]();
+    expect(signals.map((signal) => process.listeners(signal))).toEqual(before);
+  });
+
+  it.skipIf(process.platform === 'win32').each(['SIGTERM', 'SIGHUP'] as const)(
+    'lets %s end work that only Ctrl+C cancels',
+    async (signal) => {
+      const child = spawn(
+        process.execPath,
+        [
+          '--input-type=module',
+          '--eval',
+          `
+            const { catchInterrupt } = await import(${JSON.stringify(INTERRUPT_MODULE)});
+            catchInterrupt();
+            setInterval(() => {}, 1000);
+            console.log('ready');
+          `,
+        ],
+        { stdio: ['ignore', 'pipe', 'inherit'] },
+      );
+      const exited = once(child, 'exit');
+      try {
+        await once(createInterface({ input: child.stdout }), 'line');
+        child.kill(signal);
+        expect(await exited).toEqual([null, signal]);
+      } finally {
+        child.kill('SIGKILL');
+      }
+    },
+  );
 
   it.skipIf(process.platform === 'win32')(
     'cancels work on the first Ctrl+C and lets a second one end the process',

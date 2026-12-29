@@ -120,6 +120,8 @@ export {
   setInstallationDesiredState,
   setInstallationEndpoints,
   transitionInstallation,
+  isWaitingForDeployments,
+  stoppedRollbackMessage,
   type InstallationResource,
   type InstallationResourceKind,
   type InstallationStatus,

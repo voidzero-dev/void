@@ -206,6 +206,47 @@ it('omits empty operation details when no installation checkpoint is configured'
   expect(html).not.toContain('Detailed progress is available');
 });
 
+it('says what to run after a rollback was killed while it waited for deployments', async () => {
+  manifest = {
+    ...manifest,
+    status: 'provisioning',
+    operation: { ...manifest.operation!, action: 'upgrade', phase: 'complete' },
+  };
+  await save();
+  const read = async () => ({
+    status: await (await request('/admin/status.json', admin.adminJwt, {}, '')).json(),
+    html: await (await request('/admin/status', admin.adminJwt, {}, '')).text(),
+  });
+  const stopped = await read();
+  expect(stopped.status).toMatchObject({
+    checkpoint: { rollbackWait: 'stopped' },
+    repairMessage:
+      'A rollback stopped while it waited for deployments, so new deployments fail. Run `void platform repair`.',
+  });
+  expect(stopped.html).toContain('Stopped, new deployments fail');
+  expect(stopped.html).toContain('<code>void platform repair</code>');
+  expect(stopped.html).not.toContain('Operation complete');
+
+  // The rollback still runs and holds the lifecycle lock, which these tests' one connection can't
+  // take twice.
+  await env.db.execute(sql`CREATE FUNCTION public.pg_try_advisory_xact_lock(bigint) RETURNS boolean
+    LANGUAGE sql AS 'SELECT false'`);
+  await env.db.execute(sql`SET search_path TO public, pg_catalog`);
+  try {
+    const running = await read();
+    expect(running.status).toMatchObject({
+      checkpoint: { rollbackWait: 'running' },
+      repairMessage: null,
+    });
+    expect(running.html).toContain('Waiting for deployments to end');
+    expect(running.html).toContain('Keep the CLI command running');
+    expect(running.html).not.toContain('void platform repair');
+  } finally {
+    await env.db.execute(sql`RESET search_path`);
+    await env.db.execute(sql`DROP FUNCTION public.pg_try_advisory_xact_lock(bigint)`);
+  }
+});
+
 it('shows installation failure even when the last recorded operation completed', async () => {
   manifest = {
     ...manifest,
