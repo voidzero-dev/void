@@ -74,7 +74,7 @@ Anyone can make up a name, so answer 404 for the ones you don't know. On a publi
 
 On `void dev`, open `http://x7k2.localhost:5173`. It reaches the app without any setup. With `routing.subdomains`, requests for a subdomain go to your middleware, as they do once deployed. That includes `/src/main.tsx`, `/@vite/client` and WebSockets. [Redirect rules](./redirects.md) come before middleware, and paths under `/__void/` and `/cdn-cgi/` never reach it.
 
-When your middleware calls `next()`, your app answers as it does on `localhost`. Vite's URLs and your source modules get Vite's files, even if a route such as `/*` or a page such as `pages/[...slug].tsx` matches them. [Header rules](./headers.md) such as `/*` apply to these files too. To show another dev server on a subdomain, forward requests to it from middleware, not from a route.
+When your middleware calls `next()`, your app answers as it does on `localhost`. Vite's URLs and the modules that a page imports get Vite's files, even if a route such as `/*` or a page such as `pages/[...slug].tsx` matches them. [Header rules](./headers.md) such as `/*` apply to these files too. To show another dev server on a subdomain, forward requests to it from middleware, not from a route.
 
 Your middleware also runs for every source module there. A small page can run it 40 times, so pages load more slowly on a subdomain than on `localhost`.
 

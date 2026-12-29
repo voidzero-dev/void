@@ -303,9 +303,9 @@ The `paths` of a middleware file can change which of these files run it:
 - With `['/**', '!/assets/**']`, it skips the files that a page loads from your source folders, such as `/pages/login.css`. A build puts those files in `/assets`. It still runs for a file whose URL a redirect or rewrite matches.
 - With a path of its own, such as `/src/admin/**`, it runs for the source modules there. `/**` alone doesn't do that.
 
-If your own server runs Vite in [middleware mode](https://vite.dev/guide/ssr#setting-up-the-dev-server), `paths` don't change this on Cloudflare. Source modules never run middleware there, and a route can't answer a URL that ends like one, such as `/files/main.ts`. A sign-in check also runs for the login page's `.css` and `.json` files.
+If your own server runs Vite in [middleware mode](https://vite.dev/guide/ssr#setting-up-the-dev-server), `paths` don't change this on Cloudflare. Source modules never run middleware there, and a route can't answer a URL that ends like one, such as `/files/main.ts`. A sign-in check also runs for the login page's images and its `.css`, `.json` and `.mts` files.
 
-If a page with many modules loads slowly in development, a route may be sending every module through your middleware. That happens when a route, page, redirect, rewrite or header rule matches the URL of a source module:
+If a page with many modules loads slowly in development, a route may be sending every module through your middleware. That happens when a route, page, fallback, redirect, rewrite or header rule matches the URL of a source module:
 
 | Route                                   | Source modules that run your middleware                    |
 | --------------------------------------- | ---------------------------------------------------------- |
@@ -314,7 +314,16 @@ If a page with many modules loads slowly in development, a route may be sending 
 | `/:slug`, `/~:name`, `/:user/followers` | None. They can't match a source module                     |
 | `/t/:team/:project`                     | None, unless your source is in a folder `/t`               |
 
-To speed the page up, start the route with fixed text, as `/t/:team/:project` does.
+To speed the page up, start the route with fixed text, as `/t/:team/:project` does. A fallback for `/*` matches every module.
+
+A route and a file in your project can have the same path, such as `routes/docs/[...path].ts` and `docs/guide.md`. In development, they share the URL like this:
+
+| Request                                                | Answer    |
+| ------------------------------------------------------ | --------- |
+| An `import`, a `<script type="module">` or a worker    | The file  |
+| `fetch()`, an image, a stylesheet or any other request | The route |
+
+A page such as `pages/[...slug].tsx` only answers when the browser opens a page. Every other request gets the file. If you open the app from another computer on plain HTTP, the browser doesn't say what it loads. Then the route also answers an `import`, except for `.ts`, `.tsx`, `.jsx`, `.vue` and `.svelte` files.
 
 Use `basicAuth()` for a temporary site gate. Void's reserved `/__void` endpoints remain accessible for deployment and development tooling. Read credentials through callbacks:
 
