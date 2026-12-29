@@ -77,11 +77,14 @@ export {
 export {
   compileHeaderPattern,
   compilePattern,
+  headerPatternMatcher,
   matchHeaderPattern,
   matchLiteralPattern,
   matchPattern,
   matchPatternCaptures,
   matchSegmentPattern,
+  patternMatcher,
+  segmentPatternMatcher,
   substituteParams,
   type CompiledPattern,
 } from './pattern.ts';
