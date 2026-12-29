@@ -16,7 +16,6 @@ const RUNTIME_CHECK =
   /\b(?:typeof|globalThis|self|window|document|navigator|localStorage|process|vitest)\b/;
 /** Also a part of a name, such as `onServer` or `inBrowser`, because an app can name its own check. */
 const RUNTIME_NAME = /server|browser|client|ssr|canUseDOM|isWorker|isNode/i;
-const IMPORT_PATH = /\b(?:from|import)\s*(["'])[^"'\n]*\1/g;
 /** The placeholders of these work in the browser, so that a page can check for the error. */
 const BROWSER_ERRORS = new Set(['SandboxLimitError', 'SandboxUnavailableError']);
 
@@ -86,7 +85,7 @@ function isBrowserPage(file: string): boolean {
   );
 }
 
-/** Whether the code can check where it runs with `text`: a name, a string or a whole component. */
+/** Whether the code can check where it runs with `text`: a name, a string or a template. */
 function checksRuntime(text: string): boolean {
   return RUNTIME_CHECK.test(text) || RUNTIME_NAME.test(text);
 }
@@ -160,13 +159,9 @@ export const noServerImportInPageRule: Rule = {
         if (imports.length === 0 || canCheckRuntime || !isBrowserPage(file)) {
           return;
         }
-        // The rule sees no tree of a template, so any word in the component can be a check.
-        if (/\.(?:vue|svelte)$/.test(file)) {
-          const { text } = context.sourceCode;
-          const component = text + readOtherParts(context.filename, text);
-          if (checksRuntime(component.replaceAll(IMPORT_PATH, ''))) {
-            return;
-          }
+        // The rule sees no tree of a template, so any word in it can be a check.
+        if (checksRuntime(readOtherParts(context.filename, context.sourceCode.text))) {
+          return;
         }
         const page = basename(file).replace(/\.\w+$/, '');
         for (const source of imports) {

@@ -970,6 +970,9 @@ describe('void/no-server-import-in-page', () => {
         "import { kv } from 'void/kv';\nimport { runtime } from '../src/env';\nexport const theme = runtime() === 'server' ? kv.get('theme') : null;\n",
       'pages/template-guard.vue':
         "<script setup>\nimport { kv } from 'void/kv';\nconst load = () => kv.get('theme');\n</script>\n<template><p>Don't {{ $isServer ? load() : '' }}</p></template>\n",
+      // A word before quoted text doesn't make it an import.
+      'pages/quoted-guard.vue':
+        "<script setup>\nimport { kv } from 'void/kv';\nconst load = () => kv.get('theme');\n</script>\n<template><p>A theme from \"{{ $isServer ? load() : 0 }}\"</p></template>\n",
       'pages/template-guard.svelte':
         "<script>\nimport { kv } from 'void/kv';\nconst load = () => kv.get('theme');\n</script>\n<p>Don't {import.meta.env['SSR'] ? load() : ''}</p>\n",
       // The page scanner skips these.
