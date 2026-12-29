@@ -311,6 +311,26 @@ describe('routingPlugin', () => {
     );
   });
 
+  it('counts only what answers GET as the route of a URL in dev', async () => {
+    const root = await createTempRoot();
+    for (const [file, source] of Object.entries({
+      'docs/[name].ts': 'export const GET = () => new Response();\n',
+      'any/[name].ts': 'export default () => new Response();\n',
+      'uploads/[name].ts': 'export const POST = () => new Response();\n',
+      'live/[room].ws.ts': 'export default {};\n',
+    })) {
+      await mkdir(dirname(join(root, 'routes', file)), { recursive: true });
+      await writeFile(join(root, 'routes', file), source);
+    }
+    const plugin = createRoutingPlugin(root, { isAuthEnabled: () => false });
+    resolveConfig(plugin, 'serve');
+    await startDevServer(plugin);
+    const { isRoute, isRouted } = plugin.api.devAppPaths();
+    const paths = ['/docs/a.svg', '/any/a.svg', '/uploads/a.svg', '/live/a.svg'];
+    expect(paths.map(isRoute)).toEqual([true, true, false, false]);
+    expect(paths.map(isRouted)).toEqual([true, true, true, true]);
+  });
+
   it('enables the worker SPA fallback for auth-only apps', async () => {
     const root = await createTempRoot();
     await writeFile(join(root, 'void.json'), JSON.stringify({ auth: { providers: ['email'] } }));

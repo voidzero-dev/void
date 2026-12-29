@@ -15,6 +15,7 @@ import { namedPathMatcher } from '../../src/runtime/routing/vite-module.ts';
 let root: string;
 let server: ViteDevServer;
 const FILES = [
+  'LICENSE',
   'main.ts',
   'pages/login.tsx',
   'pages/login.css',
@@ -152,6 +153,7 @@ describe('who a request in dev is for', () => {
         expect(await receive(app, url, headers), url).toBe('app');
       }
     }
+    expect(await receive(app, '/LICENSE?raw', module)).toBe('module');
     expect(await receive(app, '/main.ts', plain)).toBe('module');
     expect(await receive(app, '/pages/login.css', plain)).toBe('app');
     for (const url of ['/styles/made-up.css', '/docs/v1.2', '/draft.txt', '/src/%00.ts']) {
@@ -171,6 +173,9 @@ describe('who a request in dev is for', () => {
       }
       expect(await receive(app, url, document), url).toBe('app');
     }
+    // Only an import says that a URL without an extension is no page.
+    expect(await receive(app, '/LICENSE?raw', module)).toBe('module');
+    expect(await receive(app, '/LICENSE', document)).toBe('app');
     for (const url of [
       '/pages/none.tsx',
       '/account',
@@ -187,6 +192,17 @@ describe('who a request in dev is for', () => {
         expect(await receive(app, url, headers), url).toBe('app');
       }
     }
+  });
+
+  it('is the app for a Host that has more than a hostname and a port', async () => {
+    for (const host of [
+      'localhost/src/main.ts?',
+      'localhost/src/main.ts#',
+      String.raw`localhost\src/main.ts?`,
+    ]) {
+      expect(await receive(appWith(), '/draft.txt', { host }), host).toBe('app');
+    }
+    expect(await receive(appWith(), '/src/main.ts', { host: 'a@localhost' })).toBe('app');
   });
 
   it('is the app where a redirect matches', async () => {

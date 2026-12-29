@@ -472,6 +472,7 @@ export const paths = ['/**', '!/assets/**'];
 export default defineMiddleware((c) => c.text('sign in', 401));
 `,
       'public/src/hello.ts': 'a public file',
+      'public/secret.txt': 'a public file',
       // Vite has no list of the public files once there is a link.
       'private/twin.json': '"a public file"',
       'media/part.ts': 'export {};\n',
@@ -481,6 +482,9 @@ export default defineMiddleware((c) => c.text('sign in', 401));
     const server = await startDevServer(root);
     try {
       expect(await textOf(server, '/src/greeting.ts', { host: 'localhost' })).toContain('hello');
+      for (const host of ['localhost', 'localhost:5173/src/greeting.ts?']) {
+        expect(await textOf(server, '/secret.txt', { host }), host).not.toContain('public');
+      }
       for (const path of [
         '/src/hello.ts',
         '/src//../src/hello.ts',

@@ -1,4 +1,5 @@
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { get } from 'node:http';
 import { dirname, join } from 'node:path';
 import type spawn from 'cross-spawn';
 import { chromium } from 'playwright';
@@ -78,6 +79,22 @@ export default defineMiddleware(async (c, next) => {
 `,
 };
 
+/** `fetch()` sets `Sec-Fetch-Mode` itself. */
+function getAs(
+  url: string,
+  kind: string,
+  mode: string,
+): Promise<{ status: number | undefined; text: string }> {
+  return new Promise((resolve, reject) => {
+    get(url, { headers: { 'Sec-Fetch-Dest': kind, 'Sec-Fetch-Mode': mode } }, (response) => {
+      let text = '';
+      response.setEncoding('utf8');
+      response.on('data', (chunk: string) => (text += chunk));
+      response.on('end', () => resolve({ status: response.statusCode, text }));
+    }).on('error', reject);
+  });
+}
+
 /** `platform` is the build that `void deploy` uploads to a Void platform. */
 const targets = ['cloudflare', 'platform', 'node'] as const;
 
@@ -137,6 +154,9 @@ export default defineConfig({
       ...sources,
       // Vite adds this extension when it looks for a file at `/docs/v1.2`.
       'docs/v1.2.json': '{}\n',
+      'routes/uploads/[name].ts': "export const POST = (c) => c.text('saved');\n",
+      'uploads/logo.svg': '<svg xmlns="http://www.w3.org/2000/svg"/>\n',
+      NOTICE: 'free to use\n',
       // A page that is itself in the assets folder.
       [`pages/${assets}/notes/[file].tsx`]: page('Note'),
       [`pages/${assets}/notes/[file].server.ts`]: sources['pages/[...slug].server.ts'],
@@ -378,6 +398,18 @@ export default defineConfig({
         expect(response.status, asked).toBe(200);
         expect(await response.text(), asked).toContain('<button>Docs');
       }
+    }
+  });
+
+  it('serves files that a page loads beside a route that only answers POST', async () => {
+    for (const { base } of servers.filter(({ mode }) => mode === 'dev')) {
+      const logo = `${base}/uploads/logo.svg`;
+      const image = await fetch(logo, { headers: { 'Sec-Fetch-Dest': 'image' } });
+      expect(image.headers.get('Content-Type')).toBe('image/svg+xml');
+      expect(await (await fetch(logo, { method: 'POST' })).text()).toBe('saved');
+      // `import notice from '../NOTICE?raw'`, whose URL has no extension.
+      const { status, text } = await getAs(`${base}/NOTICE?import&raw`, 'script', 'cors');
+      expect([status, text]).toEqual([200, expect.stringContaining('export default "free to use')]);
     }
   });
 
