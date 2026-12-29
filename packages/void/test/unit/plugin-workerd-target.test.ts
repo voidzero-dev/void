@@ -279,6 +279,15 @@ describe('findWorkerdOutputDirectoryProblems', () => {
       return root;
     }
 
+    /** Makes `link` in the output of the app at `root` a link to the directory `target`. */
+    async function linkTo(root: string, link: string, target: string): Promise<void> {
+      const path = join(root, '.void/workerd', link);
+      await mkdir(join(root, target), { recursive: true });
+      await mkdir(dirname(path), { recursive: true });
+      // A junction needs no privilege on Windows.
+      await symlink(join(root, target), path, 'junction');
+    }
+
     const refused = (path: string): Array<unknown> => [
       expect.stringContaining(
         `The output directory of the "void_worker" environment (${JSON.stringify(path)}) overlaps the workerd build or its persistent data directory.`,
@@ -344,47 +353,90 @@ describe('findWorkerdOutputDirectoryProblems', () => {
       });
     });
 
-    // The data can be on another volume through a link at any place on the way to it. When the
-    // directory of an earlier workerd is a link, the command that workerd prints to move the data
-    // moves the link, to `.cloudflare/state/workerd/v1`.
+    // workerd keeps the data of the app next to `worker/` and `assets/`. Any part of it can be on
+    // another volume through a link.
     describe.each([
-      '.cloudflare',
-      '.cloudflare/state',
-      '.cloudflare/state/workerd',
-      '.cloudflare/state/workerd/v1',
-      '.wrangler',
-      '.wrangler/state',
-      '.wrangler/state/workerd',
-    ])('with persisted state through a link at %s', (link) => {
-      /** An app whose link leads to the directory `target`, below its root. */
-      async function createLinkedApp(target: string): Promise<string> {
-        const root = await createApp(false);
-        const path = join(root, '.void/workerd', link);
-        await mkdir(join(root, target), { recursive: true });
-        await mkdir(dirname(path), { recursive: true });
-        // A junction needs no privilege on Windows.
-        await symlink(join(root, target), path, 'junction');
-        return root;
-      }
-
+      ['all data', '.cloudflare'],
+      ['the data of an earlier workerd', '.wrangler/state/workerd'],
+      // The command that workerd prints to move that data moves the link itself.
+      ['the data that was moved from there', '.cloudflare/state/workerd/v1'],
+      ['the data of one Durable Object class', '.cloudflare/state/workerd/v1/app-Counter'],
+      ['the files of R2', '.cloudflare/state/workerd/v1/r2/blobs'],
+      ['the data of a workerd that keeps it elsewhere', '.state/v2'],
+    ])('with %s through a link at %s', (_title, link) => {
       it('refuses the volume, a directory that holds it and one in it', async () => {
-        const root = await createLinkedApp('volumes/app');
+        const root = await createApp(false);
+        await linkTo(root, link, 'volumes/app');
         for (const path of ['volumes/app', 'volumes', 'volumes/app/dist']) {
-          expect(findWorkerdOutputDirectoryProblems(root, directory(path)), path).toEqual(
-            refused(path),
-          );
+          expect(findWorkerdOutputDirectoryProblems(root, directory(path)), path).toEqual([
+            `output: The output directory of the "void_worker" environment ("${path}") overlaps .void/workerd/${link}, where workerd keeps data of the app. Set another directory as build.outDir or environments.void_worker.build.outDir in the Vite config.`,
+          ]);
         }
         for (const path of ['dist', 'volumes/other']) {
           expect(findWorkerdOutputDirectoryProblems(root, directory(path)), path).toEqual([]);
         }
       });
 
-      it('refuses state in the generated assets', async () => {
-        const root = await createLinkedApp('.void/workerd/assets/volume');
-        expect(findWorkerdOutputDirectoryProblems(root, directory('dist'))).toEqual([
-          `output: workerd's ${link} data directory overlaps .void/workerd/assets, which every build replaces. Keep the data in a separate directory.`,
-        ]);
-      });
+      it.each(['.void/workerd/worker', '.void/workerd/assets', '.cloudflare/output'])(
+        'refuses a volume in %s, which every build replaces',
+        async (replaced) => {
+          const root = await createApp(false);
+          await linkTo(root, link, `${replaced}/volume`);
+          expect(findWorkerdOutputDirectoryProblems(root, directory('dist'))).toEqual([
+            `output: .void/workerd/${link} overlaps ${replaced}, which every build replaces. Keep the data of the app in a separate directory.`,
+          ]);
+        },
+      );
+    });
+
+    it('follows a link in the volume that another link leads to', async () => {
+      const root = await createApp(false);
+      await linkTo(root, '.cloudflare', 'volumes/app');
+      await linkTo(root, '.cloudflare/state/workerd/v1/r2', 'volumes/files');
+      expect(findWorkerdOutputDirectoryProblems(root, directory('volumes/files'))).toEqual([
+        expect.stringContaining('overlaps .void/workerd/.cloudflare/state/workerd/v1/r2, where'),
+      ]);
+      expect(findWorkerdOutputDirectoryProblems(root, directory('volumes/other'))).toEqual([]);
+    });
+
+    it('accepts links that lead back to the data, and one that leads nowhere', async () => {
+      const root = await createApp();
+      await linkTo(root, '.cloudflare/state/again', '.void/workerd/.cloudflare');
+      await linkTo(root, '.cloudflare/state/gone', 'volumes/gone');
+      await rm(join(root, 'volumes'), { recursive: true });
+      expect(findWorkerdOutputDirectoryProblems(root, directory('dist'))).toEqual([]);
+    });
+
+    it.each(['worker', 'assets', 'wrangler.json'])(
+      'accepts a link at %s, which a build replaces',
+      async (replaced) => {
+        const root = await createApp();
+        await linkTo(root, replaced, 'dist/client');
+        expect(findWorkerdOutputDirectoryProblems(root, directory('dist/client'))).toEqual([]);
+      },
+    );
+
+    it('refuses an output of the target in the output of Cloudflare', async () => {
+      const root = await createApp(false);
+      await mkdir(join(root, '.cloudflare/output/app'), { recursive: true });
+      await symlink(join(root, '.cloudflare/output/app'), join(root, '.void/workerd'), 'junction');
+      expect(findWorkerdOutputDirectoryProblems(root, directory('dist'))).toEqual([
+        'output: .void/workerd overlaps .cloudflare/output, which every build replaces. Keep the data of the app in a separate directory.',
+      ]);
+    });
+
+    // Creating a link to a file needs a privilege on Windows.
+    it.skipIf(process.platform === 'win32')('refuses the directory of a linked file', async () => {
+      const root = await createApp();
+      await mkdir(join(root, 'volumes'));
+      await writeFile(join(root, 'volumes/one.sqlite'), 'stored data');
+      await symlink(
+        join(root, 'volumes/one.sqlite'),
+        join(root, '.void/workerd/.cloudflare/state/one.sqlite'),
+      );
+      expect(findWorkerdOutputDirectoryProblems(root, directory('volumes'))).toEqual([
+        expect.stringContaining('overlaps .void/workerd/.cloudflare/state/one.sqlite, where'),
+      ]);
     });
 
     // The default volumes of macOS and Windows take names that differ in case for one name, and

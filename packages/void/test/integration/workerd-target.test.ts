@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
-import { lstat, readFile, readdir, rename, rm, symlink } from 'node:fs/promises';
+import { lstat, mkdir, readFile, readdir, rename, rm, symlink } from 'node:fs/promises';
 import { request } from 'node:http';
 import { createRequire } from 'node:module';
-import { join } from 'node:path';
+import { dirname, join, relative, sep } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { createIsolatedPlayground, killChild } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground, StartedServer } from '../../../../test/integration-helpers.ts';
@@ -566,6 +566,8 @@ describe('target workerd with an output directory that its build would overwrite
     directory: string;
     /** The option below `build` that names the directory: `outDir`, unless it is given. */
     setting?: string;
+    /** The link in `.void/workerd/` that leads to the directory, when it is elsewhere. */
+    link?: string;
     /** Changes the app before the build, which already has the data of an earlier run. */
     prepare?: (root: string) => Promise<void>;
   };
@@ -603,24 +605,29 @@ describe('target workerd with an output directory that its build would overwrite
             },
           ] satisfies [string, Overwrite],
         ]),
-    // A link at any place on the way to the data can lead to another volume: of the data that
-    // workerd reads now, and of the data that an earlier version left.
-    ...['.cloudflare', '.cloudflare/state/workerd/v1', '.wrangler', '.wrangler/state/workerd'].map(
-      (link): [string, Overwrite] => [
-        `the external directory where workerd keeps its data through a link at ${link}`,
-        {
-          settings: "environments: { client: { build: { outDir: 'state-volume' } } },",
-          environment: 'client',
-          directory: 'state-volume',
-          async prepare(root) {
-            const data = join(root, '.void/workerd', link);
-            const volume = join(root, 'state-volume');
-            await rename(data, volume);
-            await symlink(volume, data, 'junction');
-          },
+    // A link at any place can lead to another volume: with all the data that workerd reads now, with
+    // that of one Durable Object class, and with the data that an earlier version left.
+    ...[
+      '.cloudflare',
+      '.cloudflare/state/workerd/v1',
+      '.cloudflare/state/workerd/v1/app-CounterDurableObject',
+      '.wrangler',
+      '.wrangler/state/workerd',
+    ].map((link): [string, Overwrite] => [
+      `the external directory where workerd keeps its data through a link at ${link}`,
+      {
+        settings: "environments: { client: { build: { outDir: 'state-volume' } } },",
+        environment: 'client',
+        directory: 'state-volume',
+        link,
+        async prepare(root) {
+          const data = join(root, '.void/workerd', link);
+          const volume = join(root, 'state-volume');
+          await rename(data, volume);
+          await symlink(volume, data, 'junction');
         },
-      ],
-    ),
+      },
+    ]),
     // On many volumes a name in another case names the same directory.
     [
       'the data of the app, under a name in another case',
@@ -655,13 +662,13 @@ describe('target workerd with an output directory that its build would overwrite
     ],
   ])(
     'fails the build before it writes anything, for %s',
-    async (_title, { settings, environment, directory, setting = 'outDir', prepare }) => {
+    async (_title, { settings, environment, directory, setting = 'outDir', link, prepare }) => {
       const playground = await createIsolatedPlayground(ROOT, 'playground/workerd-app');
       try {
         // What workerd keeps of an app that ran before, what an earlier version of it kept, and
         // the build that it ran.
         const kept = [
-          '.void/workerd/.cloudflare/state/workerd/v1/kv/data.sqlite',
+          '.void/workerd/.cloudflare/state/workerd/v1/app-CounterDurableObject/metadata.sqlite',
           '.void/workerd/.wrangler/state/workerd/kv/data.sqlite',
           '.void/workerd/worker/index.js',
         ];
@@ -677,8 +684,11 @@ describe('target workerd with an output directory that its build would overwrite
 
         const built = await build(playground.root);
         expect(built.status, built.output).not.toBe(0);
+        const place = link
+          ? `.void/workerd/${link}, where workerd keeps data of the app`
+          : 'the workerd build or its persistent data directory';
         expect(built.output).toContain(
-          `output: The output directory of the "${environment}" environment ("${directory}") overlaps the workerd build or its persistent data directory. Set another directory as build.${setting} or environments.${environment}.build.${setting} in the Vite config.`,
+          `output: The output directory of the "${environment}" environment ("${directory}") overlaps ${place}. Set another directory as build.${setting} or environments.${environment}.build.${setting} in the Vite config.`,
         );
         for (const path of kept) {
           expect(await readFile(join(playground.root, path), 'utf8'), path).toBe('kept');
@@ -691,6 +701,68 @@ describe('target workerd with an output directory that its build would overwrite
       }
     },
   );
+});
+
+describe('target workerd with data of the app that a link leads to in another directory', () => {
+  /** What every build empties, wherever the Vite config puts the output of its environments. */
+  const replaced = ['.void/workerd/worker', '.void/workerd/assets', '.cloudflare/output'];
+
+  /** The data of one Durable Object class, in the directory `volume` of the app at `root`. */
+  async function linkData(root: string, volume: string, name: string): Promise<string> {
+    const link = `.void/workerd/.cloudflare/state/workerd/v1/${name}`;
+    await write(root, `${volume}/metadata.sqlite`, 'kept');
+    await mkdir(dirname(join(root, link)), { recursive: true });
+    await symlink(join(root, volume), join(root, link), 'junction');
+    return link;
+  }
+
+  const readData = (root: string, volume: string) =>
+    readFile(join(root, volume, 'metadata.sqlite'), 'utf8').catch(() => 'lost');
+
+  it.each(replaced)('fails the build before it empties %s', async (directory) => {
+    const playground = await createIsolatedPlayground(ROOT, 'playground/workerd-app');
+    try {
+      const volume = `${directory}/volume`;
+      const link = await linkData(playground.root, volume, 'app-CounterDurableObject');
+      const built = await build(playground.root);
+      expect(built.status, built.output).not.toBe(0);
+      expect(built.output).toContain(
+        `output: ${link} overlaps ${directory}, which every build replaces. Keep the data of the app in a separate directory.`,
+      );
+      expect(await readData(playground.root, volume)).toBe('kept');
+    } finally {
+      await playground.cleanup();
+    }
+  });
+
+  // The Cloudflare plugin decides which directories a build empties besides these. When it begins
+  // to empty another one, the guard has to name that one too.
+  it('leaves the data alone in every other directory of the app', async () => {
+    const playground = await createIsolatedPlayground(ROOT, 'playground/workerd-app');
+    try {
+      const { root } = playground;
+      const first = await build(root);
+      expect(first.status, first.output).toBe(0);
+      const others = ['node_modules', 'dist/client', 'dist/ssr', ...replaced];
+      const directories = (await readdir(root, { recursive: true, withFileTypes: true }))
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => relative(root, join(entry.parentPath, entry.name)).split(sep).join('/'))
+        .filter((path) => !others.some((other) => `${path}/`.startsWith(`${other}/`)));
+      expect(directories).toEqual(expect.arrayContaining(['.cloudflare', '.void/workerd', 'dist']));
+      const volumes = ['.', ...directories].map((path, index) => `${path}/volume-${index}`);
+      for (const [index, volume] of volumes.entries()) {
+        await linkData(root, volume, `app-${index}`);
+      }
+
+      const again = await build(root);
+      expect(again.status, again.output).toBe(0);
+      for (const volume of volumes) {
+        expect(await readData(root, volume), volume).toBe('kept');
+      }
+    } finally {
+      await playground.cleanup();
+    }
+  });
 });
 
 describe('an app without target workerd', () => {

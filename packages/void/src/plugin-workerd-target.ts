@@ -8,6 +8,8 @@ import {
   rmSync,
   statSync,
 } from 'node:fs';
+import type { Dirent } from 'node:fs';
+import { BUILD_OUTPUT_ROOT } from '@cloudflare/build-output-utils';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'pathslash';
 import type { Plugin, ResolvedConfig, ViteBuilder } from 'vite';
 import type { DatabaseDialect, VoidConfig } from './config.ts';
@@ -137,21 +139,56 @@ function overlap(first: string, second: string): boolean {
   return ones.some((one) => others.some((other) => holds(one, other) || holds(other, one)));
 }
 
+/** What each build replaces in `.void/workerd/` (`writeWorkerdOutput`). */
+const WORKERD_BUILD_FILES = [WORKERD_WORKER_DIR, WORKERD_ASSETS_DIR, 'wrangler.json'];
+
+/** The entries of the directory at `path`: none when it is gone, or when nobody can read it. */
+function directoryEntries(path: string): Array<Dirent> {
+  try {
+    return readdirSync(path, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+}
+
 /**
- * The directories in `.void/workerd/` where workerd keeps the data of the app, and those on the
- * way to them: each can be a link to a volume elsewhere. Earlier versions of workerd, such as
- * 1.20261210.1, use `.wrangler/`. A later one leaves that data there until somebody moves it, with
- * a command that moves a link as it is.
+ * What a build must leave alone in the directory `output` of the target, as paths in it: the
+ * directory itself (`''`), and each link in it.
+ *
+ * All that lies next to the files of a build counts as data of the app, whatever its name: workerd
+ * keeps the data in `.cloudflare/`, and earlier versions, such as 1.20261210.1, in `.wrangler/`.
+ * Any part of it can be on a volume elsewhere through a link, such as the directory of one Durable
+ * Object class, and that volume can have links too.
+ *
+ * A link comes before this reads the directory that it leads to, so a caller can stop at one that
+ * leads to a directory with the whole app in it.
  */
-const WORKERD_DATA_DIRS = [
-  '.cloudflare',
-  '.cloudflare/state',
-  '.cloudflare/state/workerd',
-  '.cloudflare/state/workerd/v1',
-  '.wrangler',
-  '.wrangler/state',
-  '.wrangler/state/workerd',
-];
+function* keptPaths(output: string): Generator<string> {
+  yield '';
+  const read = new Set<string>();
+  const directories = [''];
+  // The list grows while the loop reads it.
+  for (const directory of directories) {
+    const path = storedPath(join(output, directory));
+    // A link can lead back to a directory that was read already.
+    if (read.has(path)) {
+      continue;
+    }
+    read.add(path);
+    for (const entry of directoryEntries(path)) {
+      const kept = join(directory, entry.name);
+      if (WORKERD_BUILD_FILES.includes(kept)) {
+        continue;
+      }
+      if (entry.isSymbolicLink()) {
+        yield kept;
+      }
+      if (entry.isSymbolicLink() || entry.isDirectory()) {
+        directories.push(kept);
+      }
+    }
+  }
+}
 
 /** The option of the Vite config that names an output directory, when `build.outDir` does not. */
 const ROLLDOWN_OUTPUT_DIRECTORY = 'rolldownOptions.output.dir';
@@ -219,33 +256,46 @@ export function viteOutputDirectories(
  * replaces `worker/` and `assets/` in `.void/workerd/`. An output directory that holds
  * `.void/workerd/` or lies in it would lose the data that workerd keeps there, or the Worker
  * that was just built. That is also so for one that reaches the directory through a link, or
- * under a name in another case (`overlap`), and for a volume elsewhere that a link in the
- * directory leads to (`WORKERD_DATA_DIRS`).
+ * under a name in another case (`overlap`).
+ *
+ * Data that a link in `.void/workerd/` leads to (`keptPaths`) is lost in the same way, wherever
+ * a build empties a directory: also in the two that it replaces, and in the output of Cloudflare.
+ * The messages name the first link with such a problem.
  */
 export function findWorkerdOutputDirectoryProblems(
   root: string,
   directories: ReadonlyArray<WorkerdOutputDirectory>,
 ): Array<string> {
   const output = join(root, WORKERD_OUTPUT_DIR);
-  for (const data of WORKERD_DATA_DIRS) {
-    const managed = [WORKERD_WORKER_DIR, WORKERD_ASSETS_DIR].find((name) =>
-      overlap(join(output, data), join(output, name)),
+  const own = WORKERD_BUILD_FILES.map((name) => join(WORKERD_OUTPUT_DIR, name));
+  for (const kept of keptPaths(output)) {
+    const path = join(output, kept);
+    const name = join(WORKERD_OUTPUT_DIR, kept);
+    // The directory of the target itself holds its own files of the build.
+    const replaced = [BUILD_OUTPUT_ROOT, ...(kept === '' ? [] : own)].find((directory) =>
+      overlap(path, join(root, directory)),
     );
-    if (managed) {
+    if (replaced) {
       return [
-        `output: workerd's ${data} data directory overlaps ${WORKERD_OUTPUT_DIR}/${managed}, which every build replaces. Keep the data in a separate directory.`,
+        `output: ${name} overlaps ${replaced}, which every build replaces. Keep the data of the app in a separate directory.`,
       ];
     }
+    const place =
+      kept === ''
+        ? 'the workerd build or its persistent data directory'
+        : `${name}, where workerd keeps data of the app`;
+    const problems = directories.flatMap(({ environment, directory, setting = 'outDir' }) =>
+      overlap(path, resolve(root, directory))
+        ? [
+            `output: The output directory of the ${JSON.stringify(environment)} environment (${JSON.stringify(directory === '' ? '.' : directory)}) overlaps ${place}. Set another directory as build.${setting} or environments.${environment}.build.${setting} in the Vite config.`,
+          ]
+        : [],
+    );
+    if (problems.length > 0) {
+      return problems;
+    }
   }
-  const kept = [output, ...WORKERD_DATA_DIRS.map((data) => join(output, data))];
-  return directories.flatMap(({ environment, directory, setting = 'outDir' }) => {
-    const path = resolve(root, directory);
-    return kept.some((one) => overlap(one, path))
-      ? [
-          `output: The output directory of the ${JSON.stringify(environment)} environment (${JSON.stringify(directory === '' ? '.' : directory)}) overlaps the workerd build or its persistent data directory. Set another directory as build.${setting} or environments.${environment}.build.${setting} in the Vite config.`,
-        ]
-      : [];
-  });
+  return [];
 }
 
 /**
