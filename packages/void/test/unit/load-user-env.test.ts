@@ -164,11 +164,7 @@ console.log(JSON.stringify(loaded));
     },
   );
 
-  it.each([
-    ['Node.js', [], 'SHARED_EDITED'],
-    // Bun itself reads the edited file. Node without import hooks doesn't.
-    ['Bun', ['--import', BUN_MODULE], 'SHARED'],
-  ])('reads a schema from CommonJS files on every load in %s', async (_name, args, sharedEdit) => {
+  it('reads a schema from CommonJS files and packages, which Node runs once', async () => {
     const root = await createTempProject();
     const source = (file: string) =>
       JSON.stringify(pathToFileURL(join(import.meta.dirname, '../../src', file)).href);
@@ -177,9 +173,12 @@ console.log(JSON.stringify(loaded));
     await writeFile(
       script,
       `import { mkdirSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
+import { setTimeout } from 'node:timers/promises';
 import { loadAppEnvSchema } from ${source('host/load-user-env.ts')};
 
+const require = createRequire(import.meta.url);
 const write = (file, text) => {
   mkdirSync(dirname(join(import.meta.dirname, file)), { recursive: true });
   writeFileSync(join(import.meta.dirname, file), text);
@@ -187,58 +186,63 @@ const write = (file, text) => {
 const declare = (file, key) =>
   write(file, 'const { defineEnv, string } = require(' + ${JSON.stringify(publicEnv)} + ');' +
     'module.exports = defineEnv({ ' + key + ': string() });');
-const load = async (file) =>
-  Object.keys((await loadAppEnvSchema(join(import.meta.dirname, file))) ?? {}).join();
+const load = (file) =>
+  loadAppEnvSchema(join(import.meta.dirname, file)).then(
+    (schema) => Object.keys(schema).join(),
+    (error) => (error.message.includes("didn't call defineEnv()") ? 'no defineEnv' : error.message),
+  );
 
 write('package.json', '{ "type": "commonjs" }');
+// The Vite config can use the file first.
 declare('first/env.js', 'FIRST');
-declare('second/env.js', 'SECOND');
+require('./first/env.js');
 declare('shared/schema.js', 'SHARED');
-// Two apps, and a file for each that only passes the schema on.
-write('third/env.js', "module.exports = require('../shared/schema.js');");
-write('fourth/env.js', "module.exports = require('../shared/schema.js');");
-write('node_modules/packaged/index.js', "module.exports = require('./schema.js');");
-declare('node_modules/packaged/schema.js', 'PACKAGED');
-write('fifth/env.js', "require('packaged');");
-// Node never runs this one again.
-write('shared/schema.mjs', "import { defineEnv, string } from " +
-  JSON.stringify(${source('runtime/env/public.ts')}) + "; defineEnv({ ES_MODULE: string() });");
-write('sixth/env.js', "require('../shared/schema.mjs');");
-// Node's import hooks don't see this one.
-declare('seventh/schema.js', 'CREATE_REQUIRE');
-write('seventh/env.mjs', "import { createRequire } from 'node:module';" +
-  "export default createRequire(import.meta.url)('./schema.js');");
-
-const apps = ['first', 'second', 'third', 'fourth', 'fifth', 'sixth'].map((app) => app + '/env.js');
-apps.push('seventh/env.mjs');
+write('second/env.mjs', "export { default } from '../shared/schema.js';");
+write('node_modules/packaged/package.json', '{ "type": "module", "exports": "./index.js" }');
+write('node_modules/packaged/index.js', "import { defineEnv, string } from " +
+  JSON.stringify(${source('runtime/env/public.ts')}) + "; defineEnv({ PACKAGED: string() });");
+write('third/env.mjs', "import 'packaged';");
+const apps = ['first/env.js', 'second/env.mjs', 'third/env.mjs'];
 const loaded = [];
-for (const file of [...apps, ...apps, 'third/env.js']) {
+for (const file of [...apps, ...apps]) {
   loaded.push(await load(file));
 }
 declare('first/env.js', 'EDITED');
-declare('shared/schema.js', 'SHARED_EDITED');
-declare('seventh/schema.js', 'CREATE_REQUIRE_EDITED');
-for (const file of ['first/env.js', 'third/env.js', 'fourth/env.js', 'seventh/env.mjs', 'second/env.js']) {
+// Two apps that use the schema of an app above.
+write('fourth/env.mjs', "export { default } from '../shared/schema.js';");
+write('fifth/env.mjs', "import 'packaged';");
+for (const file of ['first/env.js', 'fourth/env.mjs', 'fifth/env.mjs']) {
   loaded.push(await load(file));
 }
+
+// A Vite plugin of another app, which starts while this app's env.ts runs.
+write('plugin.js', 'module.exports = {};');
+write('slow/env.mjs', "import { setTimeout } from 'node:timers/promises';" +
+  "import { defineEnv } from " + JSON.stringify(${source('runtime/env/public.ts')}) + ";" +
+  "globalThis.isSlowEnvRunning = true; await setTimeout(50); defineEnv({});");
+const slow = load('slow/env.mjs');
+while (!globalThis.isSlowEnvRunning) {
+  await setTimeout(1);
+}
+const plugin = require('./plugin.js');
+await slow;
+await load('slow/env.mjs');
+loaded.push(require('./plugin.js') === plugin);
 console.log(JSON.stringify(loaded));
 `,
     );
-    const { stdout, stderr } = await spawnAsync(process.execPath, [...args, script], {
-      encoding: 'utf8',
-    });
+    const { stdout, stderr } = await spawnAsync(process.execPath, [script], { encoding: 'utf8' });
     expect(stderr).toBe('');
-    const first = [
+    const first = ['FIRST', 'SHARED', 'PACKAGED'];
+    expect(JSON.parse(stdout)).toEqual([
+      ...first,
+      ...first,
+      // As without other apps: an edit shows once the process starts again.
       'FIRST',
-      'SECOND',
-      'SHARED',
-      'SHARED',
-      'PACKAGED',
-      'ES_MODULE',
-      'CREATE_REQUIRE',
-    ];
-    const edited = ['EDITED', sharedEdit, sharedEdit, 'CREATE_REQUIRE_EDITED', 'SECOND'];
-    expect(JSON.parse(stdout)).toEqual([...first, ...first, 'SHARED', ...edited]);
+      'no defineEnv',
+      'no defineEnv',
+      true,
+    ]);
   });
 
   it("fails instead of using another app's schema", async () => {

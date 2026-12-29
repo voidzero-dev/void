@@ -16,8 +16,7 @@
  * Node-only (lives under `host/`). Must not be imported from anything
  * that ships in worker bundles.
  */
-import { createRequire } from 'node:module';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import type { AppEnvSchema } from '../runtime/env/public.ts';
 import { aliasHint } from './alias-hint.ts';
 import { registerHooks } from './register-hooks.ts';
@@ -47,22 +46,16 @@ const schemas = (shared[ENV_FILE_SCHEMAS] ??= new Map<string, AppEnvSchema>());
 export function loadAppEnvSchema(envFile: string): Promise<AppEnvSchema | null> {
   const load = Promise.resolve(shared[LAST_ENV_FILE_LOAD]).then(async () => {
     const { _getRegisteredSchema, _readSchemaFrom } = await import('../runtime/env/public.ts');
-    let schema =
-      (await _readSchemaFrom(() => runAnew(envFile, (url) => !url.includes('/node_modules/')))) ??
-      schemas.get(envFile) ??
-      // It can be in a package that the Vite config or another app's env.ts already ran.
-      (await _readSchemaFrom(() => runAnew(envFile, () => true)));
+    const declared = (await _readSchemaFrom(() => runAnew(envFile))) ?? schemas.get(envFile);
+    // The Vite config can have run the file that declares it.
+    const schema = declared ?? _getRegisteredSchema();
     if (!schema) {
-      // The Vite config can have run the file that declares it.
-      schema = _getRegisteredSchema();
-      if (!schema) {
-        return null;
-      }
-      if ([...schemas.values()].includes(schema)) {
-        throw new Error(
-          `env: '${envFile}' didn't call defineEnv(), and another app in this process did. Call defineEnv() in this file itself. If the app has no variables, call defineEnv({}).`,
-        );
-      }
+      return null;
+    }
+    if (!declared && [...schemas.values()].includes(schema)) {
+      throw new Error(
+        `env: '${envFile}' didn't call defineEnv(), and another app in this process did. Call defineEnv() in this file itself. If the app has no variables, call defineEnv({}).`,
+      );
     }
     schemas.set(envFile, schema);
     return schema;
@@ -71,53 +64,27 @@ export function loadAppEnvSchema(envFile: string): Promise<AppEnvSchema | null> 
   return load;
 }
 
-const require = createRequire(import.meta.url);
-
-/** The CommonJS files that env.ts files loaded. Node keeps them by path, so a new URL doesn't rerun them. */
-const commonJsFiles = new Set<string>();
-
 /**
- * Runs env.ts again, with the files it loads that `isIncluded` accepts. Node runs a file only once, so
- * a second app that uses the same schema file would declare nothing. An ES module that a CommonJS file
- * requires can't run again.
+ * Runs env.ts again, with the app's ES modules that it imports. Node runs a file only once, so a second
+ * app that uses the same schema file would declare nothing. CommonJS files and packages don't run again.
  */
-async function runAnew(envFile: string, isIncluded: (url: string) => boolean): Promise<void> {
+async function runAnew(envFile: string): Promise<void> {
   const url = envFileUrl(envFile);
   const { search } = new URL(url);
-  for (const path of commonJsFiles) {
-    if (isIncluded(pathToFileURL(path).href)) {
-      delete require.cache[path];
-    }
-  }
-  const earlier = new Set(Object.keys(require.cache));
   const hooks = registerHooks?.({
     resolve(specifier, context, nextResolve) {
       const resolved = nextResolve(specifier, context);
-      const isEnvFile = resolved.url.endsWith(search);
-      const again =
-        (isEnvFile || context.parentURL?.endsWith(search)) &&
+      return context.parentURL?.endsWith(search) &&
         resolved.url.startsWith('file:') &&
-        isIncluded(resolved.url);
-      if (!again) {
-        return resolved;
-      }
-      const path = fileURLToPath(resolved.url);
-      if (commonJsFiles.has(path)) {
-        // `import()` doesn't run `schema.cjs` again for `module.exports = require('./schema.cjs')`.
-        require(path);
-      }
-      return isEnvFile ? resolved : { ...resolved, url: resolved.url + search };
+        !resolved.url.includes('/node_modules/')
+        ? { ...resolved, url: resolved.url + search }
+        : resolved;
     },
   });
   try {
     await importEnvFile(envFile, url);
   } finally {
     hooks?.deregister();
-    for (const path of Object.keys(require.cache)) {
-      if (!earlier.has(path)) {
-        commonJsFiles.add(path);
-      }
-    }
   }
 }
 
