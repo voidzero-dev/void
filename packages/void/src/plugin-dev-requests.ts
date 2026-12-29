@@ -242,8 +242,8 @@ export function devRequestsPlugin(options: {
         const isOwnClient = (protocol: string, authority: string, url = '/'): boolean => {
           if (protocol === 'vite-hmr') {
             // Vite puts a token of this server in the client that it serves.
-            const { searchParams } = new URL(url, 'http://localhost');
-            if (searchParams.get('token') === config.webSocketToken) {
+            const token = URL.parse(url, 'http://localhost')?.searchParams.get('token');
+            if (token === config.webSocketToken) {
               ownPages.add(authority);
             } else {
               ownPages.delete(authority);
