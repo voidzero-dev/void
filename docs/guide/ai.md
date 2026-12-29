@@ -119,7 +119,7 @@ const audio = [...new Uint8Array(await c.req.arrayBuffer())];
 const result = await ai.run('@cf/openai/whisper', { audio });
 ```
 
-On a direct deployment, some models also take `{ body: stream, contentType }`. A team platform sends every call through AI Gateway, which doesn't accept streams, so `ai.run()`, `ai.stream()` and `ai.image()` throw a `TypeError` for a stream, `FormData`, `Blob`, `ArrayBuffer` or `DataView` there. A request to a team platform can be up to 8 MiB of JSON, and base64 makes a file a third larger.
+On a direct deployment, some models also take `{ body: stream, contentType }`. A team platform sends every call through AI Gateway, which doesn't accept streams, so `ai.run()`, `ai.stream()` and `ai.image()` throw a `TypeError` for a stream, `FormData`, `Blob`, `ArrayBuffer` or `DataView` there. A request to a team platform can be up to 8 MiB of JSON. A file is a third larger as base64 and up to four times its size as an array of byte values, so about 6 MiB fits as base64 and about 2 MiB as an array.
 
 ## Calling the Binding Directly
 
