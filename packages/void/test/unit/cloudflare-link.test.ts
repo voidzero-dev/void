@@ -11,6 +11,7 @@ import {
   recordCloudflareCandidate,
 } from '../../src/cli/cloudflare-link.ts';
 import { readDeploymentPlatform } from '../../src/cli/project.ts';
+import { syncFrameworkCompatibility } from '../../src/cli/wrangler.ts';
 import { materializeCloudflareConfig } from '../../src/cloudflare-config.ts';
 import { renderDeploySeedConfig } from '../../src/config-write.ts';
 
@@ -193,6 +194,38 @@ describe('verified existing Worker link', () => {
     expect(readDeploymentPlatform(root)).toBeNull();
     expect(readCloudflareLink(root)).toBeNull();
     expect(await readFile(deps.configPath, 'utf8')).toBe(config);
+  });
+  it('reconciles tracked framework flags before validating a link', async () => {
+    const deps = options();
+    await rm(deps.configPath);
+    await writeFile(
+      join(root, 'void.config.ts'),
+      `export default { cloudflare: { name: 'site' }, worker: { compatibility_flags: ['nodejs_compat'] } };\n`,
+    );
+    syncFrameworkCompatibility(root, {
+      compatibilityDate: '2026-02-24',
+      workerFlags: ['nodejs_compat'],
+      cloudflareFlags: [],
+      requiredFlags: ['nodejs_als'],
+    });
+    await writeFile(
+      join(root, 'void.config.ts'),
+      `export default { cloudflare: { name: 'site' } };\n`,
+    );
+    deps.configPath = materializeCloudflareConfig(root);
+    deps.readExistingWorker.mockResolvedValue({
+      ...worker,
+      runtime: {
+        compatibility_date: '2026-02-24',
+        compatibility_flags: ['nodejs_als'],
+      },
+    });
+
+    await prepareExistingCloudflareDeploy(deps);
+
+    expect(JSON.parse(await readFile(deps.configPath, 'utf8')).compatibility_flags).toEqual([
+      'nodejs_als',
+    ]);
   });
   it.each([
     ['legacy', '__VOID_VERSION_METADATA'],

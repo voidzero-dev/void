@@ -963,12 +963,20 @@ export function syncFrameworkCompatibility(
         ),
       ]),
     ];
+    const keepEmptyArray =
+      options.cloudflareFlags !== undefined || options.workerFlags !== undefined;
+    const removed = new Set(removeFlags);
+    const resultingFlags = [
+      ...existingFlags.filter((flag) => !removed.has(flag)),
+      ...addFlags.filter((flag) => !existingFlags.includes(flag) || removed.has(flag)),
+    ];
     const result = writeProvisionedWranglerConfig(root, {
       ...(options.compatibilityDate !== undefined
         ? { setCompatibilityDate: options.compatibilityDate }
         : {}),
       removeCompatibilityFlags: removeFlags,
       compatibilityFlags: addFlags,
+      dropEmptyCompatibilityFlags: !keepEmptyArray && resultingFlags.length === 0,
     });
     const trackingChanged = !isDeepStrictEqual(previousFrameworkFlags, nextFrameworkFlags);
     if (trackingChanged) {
@@ -1021,6 +1029,8 @@ export type ProvisionedWranglerPatch = {
   compatibilityFlags?: Array<string>;
   /** Compatibility flags to remove without touching other flags. */
   removeCompatibilityFlags?: Array<string>;
+  /** Remove `compatibility_flags` when it becomes empty. */
+  dropEmptyCompatibilityFlags?: boolean;
   /** Fills `migrations_dir` on the existing `d1_databases[]` entry with this binding. */
   d1MigrationsDir?: { binding: string; dir: string };
   /**
@@ -1246,6 +1256,21 @@ export function writeProvisionedWranglerConfig(
     for (let index = flags.length - 1; index >= 0; index--) {
       if (remove.has(flags[index])) {
         text = removeArrayElement(text, ['compatibility_flags', index], { formattingOptions });
+      }
+    }
+  }
+  if (patch.dropEmptyCompatibilityFlags) {
+    const currentFlags = parseJsonc(text).compatibility_flags;
+    if (Array.isArray(currentFlags) && currentFlags.length === 0) {
+      const root = parseTree(text, undefined, { allowTrailingComma: true });
+      const node = root ? findNodeAtLocation(root, ['compatibility_flags']) : undefined;
+      const property = node?.parent;
+      const propertyText =
+        property?.type === 'property'
+          ? text.slice(property.offset, property.offset + property.length)
+          : '';
+      if (extractCommentTokens(propertyText).length === 0) {
+        text = removeMember(text, ['compatibility_flags'], { formattingOptions });
       }
     }
   }

@@ -205,7 +205,7 @@ export function createFrameworkPlugins(input: {
       compatibilityDate: compat.compatibilityDate,
       workerFlags: config.worker?.compatibility_flags,
       cloudflareFlags: config.cloudflare?.compatibility_flags,
-      requiredFlags: command === 'serve' ? ['nodejs_als'] : [],
+      requiredFlags: command === 'serve' || detected.name !== 'nuxt' ? ['nodejs_als'] : [],
     });
     if (synced) {
       voidLog('Synced compatibility settings to Cloudflare config');

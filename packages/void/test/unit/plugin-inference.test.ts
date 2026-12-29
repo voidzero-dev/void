@@ -848,7 +848,7 @@ describe('detectFramework', () => {
     const root = await createTempRoot();
     await writeFile(
       join(root, 'package.json'),
-      JSON.stringify({ dependencies: { astro: '^5.0.0' } }),
+      JSON.stringify({ dependencies: { nuxt: '^4.0.0' } }),
     );
     await writeFile(
       join(root, 'void.config.ts'),
@@ -876,6 +876,41 @@ describe('detectFramework', () => {
       expect(JSON.parse(await readFile(join(root, '.void-wrangler.jsonc'), 'utf8'))).toEqual({
         compatibility_date: '2026-03-24',
         compatibility_flags: ['nodejs_compat'],
+      });
+    } finally {
+      cwd.mockRestore();
+    }
+  });
+
+  it('adds nodejs_als during an Astro build with no explicit flags', async () => {
+    const root = await createTempRoot();
+    await writeFile(
+      join(root, 'package.json'),
+      JSON.stringify({ dependencies: { astro: '^5.0.0' } }),
+    );
+    await writeFile(
+      join(root, 'void.config.ts'),
+      `export default {
+  worker: { compatibility_date: '2026-03-24' },
+};
+`,
+    );
+    const cwd = vi.spyOn(process, 'cwd').mockReturnValue(root);
+
+    try {
+      const plugins = voidPlugin();
+      const compatPlugin = plugins.find((plugin) => plugin.name === 'void:wrangler-compat');
+      const config = getHookHandler(compatPlugin?.config);
+
+      await config.call(
+        {} as ThisParameterType<typeof config>,
+        {},
+        { command: 'build', mode: 'production' },
+      );
+
+      expect(JSON.parse(await readFile(join(root, '.void-wrangler.jsonc'), 'utf8'))).toEqual({
+        compatibility_date: '2026-03-24',
+        compatibility_flags: ['nodejs_als'],
       });
     } finally {
       cwd.mockRestore();

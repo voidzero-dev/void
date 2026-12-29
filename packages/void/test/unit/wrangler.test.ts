@@ -569,6 +569,55 @@ describe('syncFrameworkCompatibility', () => {
     ]);
   });
 
+  it('drops synthetic compatibility_flags when the last worker flag goes away', async () => {
+    await setup(
+      'void.config.ts',
+      `export default {
+  worker: { compatibility_flags: ['nodejs_compat'] },
+};
+`,
+    );
+    syncFrameworkCompatibility(tmpDir, {
+      compatibilityDate: '2026-03-24',
+      workerFlags: ['nodejs_compat'],
+      cloudflareFlags: [],
+      requiredFlags: [],
+    });
+    expect(parseJsoncRaw(await readRaw('.void-wrangler.jsonc')).compatibility_flags).toEqual([
+      'nodejs_compat',
+    ]);
+
+    await writeFile(join(tmpDir, 'void.config.ts'), `export default {};\n`);
+    syncFrameworkCompatibility(tmpDir, {
+      compatibilityDate: '2026-03-24',
+      workerFlags: undefined,
+      cloudflareFlags: undefined,
+      requiredFlags: [],
+    });
+
+    expect(
+      parseJsoncRaw(await readRaw('.void-wrangler.jsonc')).compatibility_flags,
+    ).toBeUndefined();
+    expect(JSON.parse(await readRaw('void.lock.json')).frameworkCompatibilityFlags).toBeUndefined();
+  });
+
+  it('keeps an explicitly authored empty compatibility_flags array', async () => {
+    await setup(
+      'void.config.ts',
+      `export default {
+  cloudflare: { compatibility_flags: [] },
+};
+`,
+    );
+    syncFrameworkCompatibility(tmpDir, {
+      compatibilityDate: '2026-03-24',
+      workerFlags: undefined,
+      cloudflareFlags: [],
+      requiredFlags: [],
+    });
+    expect(parseJsoncRaw(await readRaw('.void-wrangler.jsonc')).compatibility_flags).toEqual([]);
+  });
+
   it('preserves imported flags from a linked Worker', async () => {
     await setup('void.config.ts', `export default { cloudflare: { name: 'app' } };`);
     const source = { name: 'app' };

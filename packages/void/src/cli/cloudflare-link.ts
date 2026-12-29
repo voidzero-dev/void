@@ -14,12 +14,14 @@ import type { ParseError } from 'jsonc-parser';
 import { basename, join } from 'pathslash';
 import { materializeCloudflareConfig, persistCloudflareConfig } from '../cloudflare-config.ts';
 import { isUnchangedDeploySeed } from '../config-write.ts';
+import { readConfig } from '../config.ts';
 import { WRANGLER_CONFIG_FILES } from '../shared/wrangler-config-files.ts';
 import { isVersionIdChain } from './cloudflare-candidate.ts';
 import type { RunDeployOptions } from './deploy.ts';
 import { discoverFrameworkWranglerFiles } from './framework-config-migrate.ts';
 import { confirm, isCancel, log } from './interactive-prompts.ts';
 import { readDeploymentPlatform, writeDeploymentPlatform } from './project.ts';
+import { syncFrameworkCompatibility } from './wrangler.ts';
 
 const LINK_FILE = '.void/cloudflare-link.json';
 export type CloudflareLink = {
@@ -148,6 +150,13 @@ export async function prepareExistingCloudflareDeploy(options: {
   if (!options.reuse && !pending) {
     return null;
   }
+  const voidConfig = readConfig(options.root);
+  syncFrameworkCompatibility(options.root, {
+    workerFlags: voidConfig.worker?.compatibility_flags,
+    cloudflareFlags: voidConfig.cloudflare?.compatibility_flags,
+    requiredFlags: [],
+    onlyWhenTracked: true,
+  });
   const text = readFileSync(options.configPath, 'utf8');
   const config = parse(text) as Record<string, unknown> | null | undefined;
   if (
