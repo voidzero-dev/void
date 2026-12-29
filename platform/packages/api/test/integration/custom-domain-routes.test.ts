@@ -17,6 +17,7 @@ import {
 import { runDomainCommand } from '../../../../../packages/void/src/cli/domain.ts';
 import { savePlatformConnection } from '../../../../../packages/void/src/cli/platform-registry.ts';
 import type { ApiEnv } from '../../src/env.ts';
+import { FAST_MAINTENANCE_KEY } from '../../src/fast-maintenance.ts';
 import app, { FAST_CRON, scheduled } from '../../src/index.ts';
 import { domains, projectCleanupJobs, projects, users } from '../../src/schema.ts';
 import { configurePlatformZeroTrust } from '../../src/zero-trust/installation.ts';
@@ -635,7 +636,7 @@ describe('removing the route', () => {
     answerRoutes = (method) => (method === 'DELETE' ? cfError('Unavailable', 503) : undefined);
 
     expect((await remove(body.id)).warnings).toEqual([
-      'The domain was deleted, but not its Workers route. The platform tries again within an hour.',
+      'The domain was deleted, but not its Workers route. The platform will retry automatically.',
     ]);
     await makeJobsDue();
     await run(FAST_CRON);
@@ -1166,6 +1167,39 @@ describe('the hourly run', { timeout: 20_000 }, () => {
     expect(read.size).toBe(160);
   });
 
+  // Cloudflare's documentation has no pages for this list.
+  it('reads the other pages when Cloudflare splits the list of routes', async () => {
+    await addDomains(2, { status: 'active' });
+    const rows = await env.db.select().from(domains);
+    const listed = rows.map(({ hostname: name }, index) => ({
+      id: `listed-${index}`,
+      pattern: `${name}/*`,
+      script: ROUTER,
+    }));
+    const pages: Array<string> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string, init?: RequestInit) => {
+        const { pathname, search, searchParams } = new URL(input);
+        if (!pathname.endsWith('/workers/routes') || init?.method !== 'GET') {
+          return serveCloudflare(input, init);
+        }
+        pages.push(search);
+        const page = Number(searchParams.get('page') ?? 1);
+        return Response.json({
+          success: true,
+          errors: [],
+          result: [listed[page - 1]],
+          result_info: { page, per_page: 1, total_pages: 2 },
+        });
+      }),
+    );
+
+    await run('0 * * * *');
+    expect(pages).toEqual(['', '?page=2']);
+    expect(routeCalls.POST).toBeUndefined();
+  });
+
   it('stops at the first rate limit', async () => {
     await addDomains(200, { status: 'pending', created_at: eightDaysAgo() });
     answerRoutes = (method) => (method === 'POST' ? cfError('Slow down', 429) : undefined);
@@ -1262,6 +1296,25 @@ describe('the hourly run', { timeout: 20_000 }, () => {
     routes.push(...names.map((name) => ({ id: name, pattern: `${name}/*`, script: ROUTER })));
   }
 
+  it('keeps the fast tier idle when a full batch finishes the last route check', async () => {
+    await dueCleanups(50, 'custom-domain-route');
+    await env.ROUTING.delete(FAST_MAINTENANCE_KEY);
+
+    await run('0 * * * *');
+    expect(await env.db.select().from(projectCleanupJobs)).toHaveLength(0);
+    expect(await env.ROUTING.get(FAST_MAINTENANCE_KEY)).toBeNull();
+  });
+
+  it('continues a backlog of route checks on the next fast tick on an idle platform', async () => {
+    await dueCleanups(51, 'custom-domain-route');
+    await env.ROUTING.delete(FAST_MAINTENANCE_KEY);
+
+    await run('0 * * * *');
+    expect(await env.db.select().from(projectCleanupJobs)).toHaveLength(1);
+    await run(FAST_CRON);
+    expect(await env.db.select().from(projectCleanupJobs)).toHaveLength(0);
+  });
+
   it.each(['DELETE', 'PATCH'])(
     'stops when Cloudflare fails three times to %s a custom hostname',
     async (method) => {
@@ -1310,28 +1363,59 @@ describe('the hourly run', { timeout: 20_000 }, () => {
     expect(hostnameCalls('GET')).toBeGreaterThan(50);
   });
 
-  it.each<['custom-domain-route' | 'custom-hostname', number]>([
-    ['custom-domain-route', 429],
-    ['custom-domain-route', 503],
-    ['custom-hostname', 429],
-    ['custom-hostname', 503],
-  ])('does nothing more for domains after a cleanup (%s) got a %i', async (kind, code) => {
-    await dueCleanups(20, kind);
-    await addDomains(5, { status: 'pending' });
-    if (kind === 'custom-hostname') {
-      answerHostnames('DELETE', () => cfError('Failed', code));
-    } else {
-      answerRoutes = (method) => (method === 'DELETE' ? cfError('Failed', code) : undefined);
-    }
-
-    await run('0 * * * *');
-    expect(hostnameCalls('GET')).toBe(0);
-    // Five jobs run at once. The others were not started, so the next run can take them.
-    const due = await env.db
+  const dueJobs = () =>
+    env.db
       .select()
       .from(projectCleanupJobs)
       .where(lte(projectCleanupJobs.next_attempt_at, new Date().toISOString()));
-    expect(due.length).toBeGreaterThanOrEqual(10);
+
+  it.each(['custom-domain-route', 'custom-hostname'] as const)(
+    'does nothing more for domains after a cleanup (%s) got a 429',
+    async (kind) => {
+      await dueCleanups(20, kind);
+      await addDomains(5, { status: 'pending' });
+      if (kind === 'custom-hostname') {
+        answerHostnames('DELETE', () => cfError('Slow down', 429));
+      } else {
+        answerRoutes = (method) => (method === 'DELETE' ? cfError('Slow down', 429) : undefined);
+      }
+
+      await run('0 * * * *');
+      expect(hostnameCalls('GET')).toBe(0);
+      // Five jobs run at once. The others were not started, so the next run can take them.
+      expect((await dueJobs()).length).toBeGreaterThanOrEqual(10);
+    },
+  );
+
+  describe.each(['0 * * * *', FAST_CRON])('in a run at %s', (cron) => {
+    it.each<['custom-domain-route' | 'custom-hostname', 408 | 500 | 'timeout']>([
+      ['custom-domain-route', 408],
+      ['custom-domain-route', 500],
+      ['custom-domain-route', 'timeout'],
+      ['custom-hostname', 408],
+      ['custom-hostname', 500],
+      ['custom-hostname', 'timeout'],
+    ])('activates verified domains when every cleanup (%s) fails (%s)', async (kind, failure) => {
+      await dueCleanups(20, kind);
+      await addDomains(5, { status: 'pending', created_at: new Date().toISOString() });
+      const fail = () => {
+        if (failure === 'timeout') {
+          throw new DOMException('The request timed out', 'TimeoutError');
+        }
+        return cfError('Failed', failure);
+      };
+      if (kind === 'custom-hostname') {
+        answerHostnames('DELETE', fail);
+      } else {
+        answerRoutes = (method) => (method === 'DELETE' ? fail() : undefined);
+      }
+
+      await run(cron);
+      const rows = await env.db.select().from(domains);
+      expect(rows.map(({ status }) => status)).toEqual(Array(5).fill('active'));
+      // The cleanups themselves still end after three failures in a row.
+      expect((await dueJobs()).length).toBeGreaterThanOrEqual(10);
+    });
   });
 
   it('does nothing more for domains after the deletion of an expired preview got a 429', async () => {
@@ -1361,9 +1445,8 @@ describe('the hourly run', { timeout: 20_000 }, () => {
     );
   });
 
-  it('stays ended after three failures when a request that started earlier succeeds', async () => {
+  it('starts no other cleanup after three failures when one that started earlier succeeds', async () => {
     await dueCleanups(20, 'custom-hostname');
-    await addDomains(5, { status: 'pending' });
     const first = holdRequest();
     let deletions = 0;
     vi.stubGlobal(
@@ -1393,7 +1476,7 @@ describe('the hourly run', { timeout: 20_000 }, () => {
     });
     first.release();
     await ended;
-    expect(hostnameCalls('GET')).toBe(0);
+    expect((await dueJobs()).length).toBeGreaterThanOrEqual(10);
   });
 
   /** A clock that only moves when the test moves it. */

@@ -129,6 +129,7 @@ import { commandArgument } from './platform-setup.ts';
 import {
   assertPlatformProjectsGone,
   checkPurgeResourcesCredentials,
+  CUSTOM_DOMAIN_ROUTE_JOB,
   describePurgeResourcesPlan,
   isPlatformTailWorker,
   isPurgeResourcesCandidate,
@@ -445,7 +446,24 @@ export async function runInstalledPlatformCommand(
           })
         : operatorClient;
     const databaseUrl = resolvePlatformInstallDatabaseUrl(recovery, manifest);
+    // A plan holds no lifecycle lock, so it opens its own read-only connection.
+    const readPendingCleanup = databaseLock
+      ? databaseLock.readPendingCleanup
+      : () => readPendingProjectCleanup(databaseUrl, manifest.id, manifest.ownershipNonce);
 
+    if (
+      args.subcommand === 'rollback' &&
+      runtime?.manifest.customDomainRoutes !== 1 &&
+      // Missing when a plan can't reach the database.
+      assertRollbackSafe
+    ) {
+      const left = (await readPendingCleanup?.()) ?? [];
+      if (left.some(({ kind }) => kind === CUSTOM_DOMAIN_ROUTE_JOB)) {
+        log.warn(
+          "Removed custom domains can still have Workers routes in your zone. The older version doesn't delete them. The next upgrade does, and so does `void platform uninstall --purge-resources`.",
+        );
+      }
+    }
     if (args.subcommand === 'disable') {
       await disablePlatform(client, manifest, args.plan, {
         checkpoint: databaseLock?.checkpoint,
@@ -470,9 +488,7 @@ export async function runInstalledPlatformCommand(
         readProjects: databaseLock
           ? databaseLock.readProjects
           : () => readPlatformProjectSlugs(databaseUrl, manifest.id, manifest.ownershipNonce),
-        readPendingCleanup: databaseLock
-          ? databaseLock.readPendingCleanup
-          : () => readPendingProjectCleanup(databaseUrl, manifest.id, manifest.ownershipNonce),
+        readPendingCleanup,
         credential: { source: operatorCredential.source, aiGatewayToken: !!gatewayToken },
         deleteSecurityScanner: (current) => deletePlatformSecurityScanner(client, current),
         ...(apiUrl && appAccessSetupToken

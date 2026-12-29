@@ -679,25 +679,26 @@ describe('uninstall --purge-resources', () => {
       `1. worker-custom-domain: api.example.com (domain-1) -> ${names.apiWorker}`,
       `1. worker-route: *.apps.example.com/* (route-1) -> ${names.dispatchWorker}`,
       `1. worker-route: *.apps.example.com (route-2) -> ${names.dispatchWorker}`,
-      '2. dns-record: *.apps.example.com (dns-id)',
-      `3. Access application: void-${INSTALLATION_ID}-login-0123456789abcdef (access-app)`,
-      `3. Access service-token: void-${INSTALLATION_ID}-access-probes-0123456789abcdef (access-token)`,
-      "4. queue consumers run by this installation's Workers on:",
+      `2. every other Workers route in zone example.com -> ${names.dispatchWorker}, left by custom domains`,
+      '3. dns-record: *.apps.example.com (dns-id)',
+      `4. Access application: void-${INSTALLATION_ID}-login-0123456789abcdef (access-app)`,
+      `4. Access service-token: void-${INSTALLATION_ID}-access-probes-0123456789abcdef (access-token)`,
+      "5. queue consumers run by this installation's Workers on:",
       names.cronQueue,
       names.usageQueue,
-      `5. worker: ${names.emailGatewayWorker}`,
-      `5. worker: ${names.proxyWorker}`,
-      `5. worker: ${names.dispatchWorker}`,
-      `5. worker: ${names.apiWorker}, with its Durable Object data`,
-      `6. queue: ${names.cronQueue} (cron-id)`,
-      `6. queue: ${names.usageQueue} (usage-id)`,
-      `7. dispatch-namespace: ${names.dispatchNamespace} (namespace-uuid), with any application Workers still in it`,
-      `8. worker: ${names.tailWorker}, the tail Worker, after the others`,
-      `9. hyperdrive: ${names.hyperdrive} (hyperdrive-id)`,
-      `9. kv-namespace: ${names.isrCacheKv} (isr-id)`,
-      `10. r2-bucket: ${names.assetsBucket}, emptied first`,
-      `11. ai-gateway: ${names.aiGateway}`,
-      `12. kv-namespace: ${names.routingKv} (routing-id), last; it holds uninstall progress`,
+      `6. worker: ${names.emailGatewayWorker}`,
+      `6. worker: ${names.proxyWorker}`,
+      `6. worker: ${names.dispatchWorker}`,
+      `6. worker: ${names.apiWorker}, with its Durable Object data`,
+      `7. queue: ${names.cronQueue} (cron-id)`,
+      `7. queue: ${names.usageQueue} (usage-id)`,
+      `8. dispatch-namespace: ${names.dispatchNamespace} (namespace-uuid), with any application Workers still in it`,
+      `9. worker: ${names.tailWorker}, the tail Worker, after the others`,
+      `10. hyperdrive: ${names.hyperdrive} (hyperdrive-id)`,
+      `10. kv-namespace: ${names.isrCacheKv} (isr-id)`,
+      `11. r2-bucket: ${names.assetsBucket}, emptied first`,
+      `12. ai-gateway: ${names.aiGateway}`,
+      `13. kv-namespace: ${names.routingKv} (routing-id), last; it holds uninstall progress`,
       'Keep for manual cleanup:',
       'kv-namespace: customer-kv (customer-kv-id)',
       'zone: example.com (zone-id)',
@@ -720,7 +721,7 @@ describe('uninstall --purge-resources', () => {
     await persistInstallation(manifest, directories);
     const fake = cloudflare(manifest);
     const confirm = vi.fn(async () => {
-      expect(noteText('Uninstall plan')).toContain(`5. worker: ${names.apiWorker}`);
+      expect(noteText('Uninstall plan')).toContain(`6. worker: ${names.apiWorker}`);
       return false;
     });
 
@@ -987,7 +988,7 @@ describe('uninstall --purge-resources', () => {
 
     await uninstallPlatform(fake, manifest, { ...purgeResourcesArgs, plan: true }, dependencies());
     expect(noteText('Uninstall plan')).toContain(
-      `4. Email Routing rules in zone mail-zone that send mail to ${gateway}, and its catch-all rule if it does (reset to drop mail, disabled)`,
+      `5. Email Routing rules in zone mail-zone that send mail to ${gateway}, and its catch-all rule if it does (reset to drop mail, disabled)`,
     );
     expect(changes(fake)).toEqual([]);
 
@@ -1304,10 +1305,10 @@ describe('uninstall --purge-resources', () => {
       );
 
       expectInOrder(noteText('Uninstall plan'), [
-        "4. queue consumers run by this installation's Workers on:",
-        `5. workers.dev project Workers named ${prefix}*, each only if its bindings show this installation created it`,
-        `6. worker: ${names.emailGatewayWorker}`,
-        `6. worker: ${names.dispatchWorker}`,
+        "5. queue consumers run by this installation's Workers on:",
+        `6. workers.dev project Workers named ${prefix}*, each only if its bindings show this installation created it`,
+        `7. worker: ${names.emailGatewayWorker}`,
+        `7. worker: ${names.dispatchWorker}`,
       ]);
       expect(changes(fake)).toEqual([]);
       expect(fake.live.foreignWorkers.has(owned)).toBe(true);
@@ -1600,17 +1601,70 @@ describe('uninstall --purge-resources', () => {
     expect(listInstallationManifests()[0]?.status).toBe('installed');
   });
 
-  it('says how to finish the route checks that a rolled back platform never runs', async () => {
+  it('deletes the routes that custom domains left, without waiting for their jobs', async () => {
     const manifest = installedManifest();
     await persistInstallation(manifest, directories);
-    const pending = dependencies({
-      readPendingCleanup: async () => [{ kind: 'custom-domain-route', jobs: 1, lastError: null }],
-    });
-    await expect(
-      uninstallPlatform(cloudflare(manifest), manifest, purgeResourcesArgs, pending),
-    ).rejects.toThrow(
-      'It never runs after a rollback to a version that does not create these routes: upgrade the platform, or see https://void.cloud/guide/platform/installation/uninstall#custom-domain-route-jobs.',
+    const fake = cloudflare(manifest);
+    const foreign = [
+      { id: 'user-route', pattern: 'blog.example.com/*', script: 'blog' },
+      { id: 'second-route', pattern: 'shop.example.org/*', script: 'void-second-dispatch' },
+      { id: 'api-route', pattern: 'example.com/api/*', script: names.apiWorker },
+    ];
+    fake.live.routes.push(
+      { id: 'left-1', pattern: 'shop.example.net/*', script: names.dispatchWorker },
+      ...foreign,
+      { id: 'left-2', pattern: 'store.example.net/*', script: names.dispatchWorker },
     );
+    const waiting = dependencies({
+      readPendingCleanup: async () => [
+        { kind: 'custom-domain-route', jobs: 2, lastError: 'Forbidden' },
+      ],
+    });
+    await uninstallPlatform(fake, manifest, { ...purgeResourcesArgs, plan: true }, waiting);
+    expect(noteText('Uninstall plan')).toContain(
+      `2. every other Workers route in zone example.com -> ${names.dispatchWorker}, left by custom domains`,
+    );
+    expect(changes(fake)).toEqual([]);
+
+    // A run that stops here has deleted the platform's own routes already.
+    const { deleteWorkerRoute } = fake;
+    fake.deleteWorkerRoute = async (zone, id) => {
+      if (id === 'left-2') {
+        throw new PlatformCloudflareApiError('unavailable', 503);
+      }
+      return deleteWorkerRoute(zone, id);
+    };
+    await expect(uninstallPlatform(fake, manifest, purgeResourcesArgs, waiting)).rejects.toThrow(
+      'unavailable',
+    );
+    expect(fake.live.routes.map(({ id }) => id)).toEqual([
+      ...foreign.map(({ id }) => id),
+      'left-2',
+    ]);
+    expect(deletes(fake)).not.toContain(`DELETE worker ${names.dispatchWorker}`);
+
+    fake.deleteWorkerRoute = deleteWorkerRoute;
+    await uninstallPlatform(fake, listInstallationManifests()[0], purgeResourcesArgs, waiting);
+    expect(fake.live.routes).toEqual(foreign);
+    expect(listInstallationManifests()[0]?.status).toBe('uninstalled');
+  });
+
+  it('keeps the routes of custom domains when a project was created during the uninstall', async () => {
+    const manifest = installedManifest();
+    await persistInstallation(manifest, directories);
+    const fake = cloudflare(manifest);
+    fake.live.routes.push({
+      id: 'new',
+      pattern: 'shop.example.net/*',
+      script: names.dispatchWorker,
+    });
+    const created = dependencies({
+      readProjects: async () => (deletes(fake).length > 0 ? ['shop'] : []),
+    });
+    await expect(uninstallPlatform(fake, manifest, purgeResourcesArgs, created)).rejects.toThrow(
+      'Stopped before deleting the Workers routes of custom domains',
+    );
+    expect(fake.live.routes.map(({ id }) => id)).toContain('new');
   });
 
   it('refuses before any change while deleted projects still have cleanup jobs, in the plan too', async () => {

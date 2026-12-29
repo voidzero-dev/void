@@ -1,4 +1,6 @@
 import { apiPath } from './client.ts';
+import type { CloudflareApiQuery } from './client.ts';
+import type { CloudflareEnvelope } from './envelope.ts';
 import { CloudflareApiError } from './errors.ts';
 
 /**
@@ -23,4 +25,36 @@ export async function assertWorkerRoutesWritable(
     }
     throw error;
   }
+}
+
+/**
+ * Every Workers route of a zone. Cloudflare's documentation has no pages for this list, so the first
+ * request doesn't ask for one. If the response says that there are more pages, this reads them too:
+ * a missing route would look like one that somebody deleted.
+ *
+ * `readPage` sends the GET request, so the CLI and the platform API can use their own client.
+ */
+export async function listZoneWorkerRoutes<Route>(
+  readPage: (
+    path: string,
+    query: CloudflareApiQuery,
+  ) => Promise<CloudflareEnvelope<ReadonlyArray<Route>>>,
+  zoneId: string,
+): Promise<Array<Route>> {
+  const path = apiPath`/zones/${zoneId}/workers/routes`;
+  const routes: Array<Route> = [];
+  let query: CloudflareApiQuery | undefined = {};
+  for (let page = 1; query; page += 1) {
+    const { result, result_info: info }: CloudflareEnvelope<ReadonlyArray<Route>> = await readPage(
+      path,
+      query,
+    );
+    routes.push(...result);
+    if (info?.cursor) {
+      query = { cursor: info.cursor };
+    } else {
+      query = page < (info?.total_pages ?? 1) ? { page: page + 1 } : undefined;
+    }
+  }
+  return routes;
 }

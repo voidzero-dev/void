@@ -25,6 +25,7 @@ export {
   type CloudflarePaginationInit,
 } from './client.ts';
 export { hasActiveCertificateForHostname } from './certificates.ts';
+export { isD1Bookmark, parseRestoreTime } from './d1-bookmark.ts';
 export {
   cloudflareResponseError,
   readCloudflareEnvelope,
@@ -42,7 +43,7 @@ export {
 } from './errors.ts';
 export type { CloudflareApiResult } from './schema.ts';
 export { runCloudflareUploads } from './upload-pool.ts';
-export { assertWorkerRoutesWritable } from './worker-routes.ts';
+export { assertWorkerRoutesWritable, listZoneWorkerRoutes } from './worker-routes.ts';
 export {
   addVectorizeMetadataIndexes,
   createVectorizeIndex,

@@ -90,7 +90,7 @@ async function deploy(
   } as unknown as SpinnerResult;
   await streamDirectR2Deploy({
     client: new PlatformClient('fake-token', { apiUrl: fake.url }),
-    projectId: fake.projectId,
+    project: { projectId: fake.projectId, slug: 'module-store' },
     manifest,
     assetManifest: {},
     assetPaths: new Map(),

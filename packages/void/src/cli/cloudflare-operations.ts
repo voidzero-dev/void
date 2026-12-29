@@ -329,6 +329,16 @@ export async function readCloudflareD1Migrations(
   }
 }
 
+/** The bookmark to restore the D1 database to its state from right now. */
+export async function readCloudflareD1Bookmark(context: CloudflareD1Context): Promise<string> {
+  const result = await run(context.operation, {
+    type: 'd1.time-travel.bookmark',
+    database: context.migrateToken,
+    configPath: context.operation.configPath,
+  });
+  return (result.data as { bookmark: string }).bookmark;
+}
+
 export async function applyCloudflareD1Migrations(context: CloudflareD1Context): Promise<void> {
   await run(
     context.operation,

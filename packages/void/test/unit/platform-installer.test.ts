@@ -6366,29 +6366,6 @@ describe('platform installer', () => {
     expect(deployWorker).not.toHaveBeenCalled();
   });
 
-  it('checks for route cleanups before a rollback to a runtime that never runs them', async () => {
-    const { secrets, upgradedPlan, upgradeClient, upgraded } = await upgradedPlatform();
-    const current = resolvePlatformRuntime(getPlatformRuntimeDirectory());
-    const guard = vi.fn().mockRejectedValue(new Error('route cleanups left'));
-    const deployWorker = vi.fn();
-    const { customDomainRoutes: _routes, ...withoutRoutes } = current.manifest;
-    await expect(
-      installPlatform(upgradedPlan, secrets, upgraded.manifest, {
-        acquireDatabaseLifecycleLock: async () =>
-          Object.assign(async () => {}, { assertRollbackSafe: guard }),
-        claimDatabase,
-        client: upgradeClient,
-        databaseRollbackSource: current,
-        deployWorker,
-        operation: 'rollback',
-        revalidateBeforeWorkerDeploy: async () => {},
-        runtime: { ...current, manifest: withoutRoutes, manifestSha256: 'f'.repeat(64) },
-      }),
-    ).rejects.toThrow('route cleanups left');
-    expect(guard).toHaveBeenCalledExactlyOnceWith(['customDomainRoutes']);
-    expect(deployWorker).not.toHaveBeenCalled();
-  });
-
   it('rolls the database schema back and forward from recorded manifests', async () => {
     const { secrets, upgradedPlan, upgradeClient, upgraded } = await upgradedPlatform();
     const currentRuntime = resolvePlatformRuntime(getPlatformRuntimeDirectory());
