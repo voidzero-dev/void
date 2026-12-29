@@ -68,7 +68,6 @@ import type { StandardSchemaV1 } from '../../src/standard-schema.ts';
 const NO_FILES = {
   answers: () => false,
   isBuildFile: () => false,
-  isPageResource: () => false,
 };
 
 const context = { waitUntil() {}, passThroughOnException() {}, props: {} };

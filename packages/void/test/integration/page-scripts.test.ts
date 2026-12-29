@@ -272,6 +272,37 @@ export default defineConfig({
     await response.text();
   });
 
+  it('tells middleware that a page answers a URL with an extension', async () => {
+    for (const { mode, base } of servers) {
+      const ask = (path: string, kind: string) =>
+        fetch(`${base}/${path}`, {
+          headers: { 'X-Signed-Out': '1', 'Sec-Fetch-Dest': kind },
+          redirect: 'manual',
+        });
+      for (const [path, kind] of [
+        ['docs/v1.2', 'empty'],
+        ['og/ada.png', 'image'],
+        ['og/ada.js', 'script'],
+      ]) {
+        const page = await ask(path, kind);
+        await page.text();
+        expect([page.status, page.headers.get('Location')], `${mode}: ${path}`).toEqual([
+          302,
+          '/login',
+        ]);
+      }
+      const file = await ask('robots.txt', 'empty');
+      expect([file.status, await file.text()], mode).toEqual([200, 'public file']);
+      if (mode === 'dev') {
+        for (const path of ['src/step.js', 'src/button.css']) {
+          const module = await ask(path, 'script');
+          expect(module.headers.get('Content-Type'), path).toContain('text/javascript');
+          await module.text();
+        }
+      }
+    }
+  });
+
   it('lets a page answer an image tag when no file has the URL', async () => {
     // The queries are the ones that Vite gives a meaning, which don't say that there is a file.
     const queries = [

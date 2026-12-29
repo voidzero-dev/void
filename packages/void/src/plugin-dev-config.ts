@@ -39,16 +39,21 @@ export function isVitestServer(config: {
 
 /**
  * The ID of the module or file that Vite has at a URL, also of one that a plugin makes up and no file
- * has. A query such as `?import` doesn't say so: a page can answer that URL too.
+ * has. A query such as `?import` doesn't say so: a page can answer that URL too. Vite has them only below
+ * its `base`, and knows them without it.
  */
 export async function findViteModule(
   server: ViteDevServer,
   url: string,
 ): Promise<string | undefined> {
   const { moduleGraph, pluginContainer } = server.environments.client;
+  const { base } = server.config;
+  if (!url.startsWith(base)) {
+    return undefined;
+  }
   try {
     // As Vite asks its plugins, without the timestamp of a hot update.
-    const id = decodeURI(url)
+    const id = decodeURI(url.slice(base.length - 1))
       .replace(/\bt=\d{13}&?/, '')
       .replace(/[?&]$/, '');
     const found = (await moduleGraph.getModuleByUrl(id)) ?? (await pluginContainer.resolveId(id));

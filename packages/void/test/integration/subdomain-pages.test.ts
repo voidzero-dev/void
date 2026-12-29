@@ -150,13 +150,58 @@ describe('a catch-all page on a subdomain in dev', () => {
   ])('hot reloads with server: %s', { timeout: 120_000 }, (server) => checkPage('react', server));
 });
 
+it("starts an index.html app below Vite's base in dev", { timeout: 120_000 }, async () => {
+  const fixture = await createFixture('react');
+  // The playground's own pages and routes.
+  for (const path of ['db', 'pages', 'routes', 'src/live.ts']) {
+    await rm(join(fixture.root, path), { recursive: true });
+  }
+  for (const [file, source] of Object.entries({
+    'index.html': '<button></button><script type="module" src="/src/main.ts"></script>\n',
+    'src/data.json': '{ "label": "Count" }\n',
+    'src/note.txt': 'from text',
+    'src/main.css': 'button { color: rgb(1, 2, 3); }\n',
+    'src/main.ts': `import data from './data.json';
+import note from './note.txt?raw';
+import './main.css';
+const button = document.querySelector('button')!;
+let count = 0;
+const show = () => (button.textContent = \`\${data.label} \${note} \${count++}\`);
+button.onclick = show;
+show();
+`,
+    'vite.config.ts': `import { voidPlugin } from 'void';
+export default { base: '/app/', plugins: [voidPlugin()] };
+`,
+  })) {
+    await writeFile(join(fixture.root, file), source);
+  }
+  const { base, child } = await startServer(
+    (port) => spawnFixtureServer(fixture.root, 'dev', port),
+    60_000,
+  );
+  onTestFinished(() => killChild(child));
+  for (const host of ['localhost', 'x7k2.localhost']) {
+    for (const path of ['/app/', '/app/deep/link']) {
+      const { tab, failures } = await openTab(base, path, host);
+      const button = tab.getByRole('button');
+      await button.click({ timeout: 10_000 });
+      await expect.poll(() => button.textContent()).toBe('Count from text 1');
+      expect(await button.evaluate((element) => getComputedStyle(element).color), host).toBe(
+        'rgb(1, 2, 3)',
+      );
+      expect(failures, host + path).toEqual([]);
+    }
+  }
+});
+
 describe('a sign-in check in dev', () => {
   it.each([
     ['a page beside it', {}],
     ['a page that matches every path', { 'pages/[...slug].tsx': PAGES.react.source('Any') }],
     ['Node.js as its target', { 'void.config.ts': renderVoidConfig({ target: 'node' }) }],
   ])(
-    'redirects to a login page that hydrates, with %s',
+    'redirects to a login page that hydrates, also when it is reloaded, with %s',
     { timeout: 120_000 },
     async (_name, files) => {
       const fixture = await createFixture('react');
@@ -205,13 +250,19 @@ export default defineMiddleware((c) => c.text('no reports', 403));
       for (const host of hosts) {
         const { tab, failures } = await openTab(base, '/', host);
         expect(new URL(tab.url()).pathname).toBe('/login');
-        const button = tab.getByRole('button', { name: 'Sign in' });
-        await button.click({ timeout: 10_000 });
-        await expect.poll(() => button.textContent()).toBe('Sign in 1');
-        expect(await button.evaluate((element) => getComputedStyle(element).color)).toBe(
-          'rgb(1, 2, 3)',
-        );
-        expect(failures).toEqual([]);
+        const checkLogin = async () => {
+          const button = tab.getByRole('button', { name: 'Sign in' });
+          await button.click({ timeout: 10_000 });
+          await expect.poll(() => button.textContent()).toBe('Sign in 1');
+          expect(await button.evaluate((element) => getComputedStyle(element).color)).toBe(
+            'rgb(1, 2, 3)',
+          );
+          expect(failures).toEqual([]);
+        };
+        await checkLogin();
+        // The browser then asks whether the modules that it has are still the same.
+        await tab.reload({ waitUntil: 'networkidle' });
+        await checkLogin();
       }
     },
   );

@@ -317,7 +317,8 @@ export function nodeTargetPlugin(
           const hasModule = async () => {
             const id = await findViteModule(server, pathname + search);
             // For an import of `/docs/v1.2`, Vite also finds `docs/v1.2.json`. No other request gets it.
-            const isLonger = ['.', '/'].some((next) => id?.includes(pathname + next));
+            const path = pathname.slice(base.length - 1);
+            const isLonger = ['.', '/'].some((next) => id?.includes(path + next));
             return id !== undefined && (isImport || !isLonger);
           };
           const inVite = new Response(null, { status: 404, statusText: FILE_IN_VITE });
