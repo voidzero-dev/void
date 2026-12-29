@@ -728,6 +728,63 @@ export const apiSinglePage: FileRoutingTable = {
   },
   cases: [{ path: '/api/hello', status: 200, body: 'route hello' }, ...shellCases],
 };
+const viteConfigBelowBase = `import { voidPlugin } from 'void';
+export default { base: '/app/', plugins: [voidPlugin()] };
+`;
+/** Every case is for `vp dev`: Vite moves the whole app below its `base` there. */
+const belowBase = (body: string, status: number): Array<FileRoutingCase> => [
+  ...['/app/deep/link', '/app/docs/x', '/app/u/john.doe'].map((path) => ({
+    path,
+    init: opened,
+    status,
+    body,
+    cache: 'no-store',
+  })),
+  { path: '/app/deep/link', init: { method: 'HEAD' }, status },
+  { path: '/', init: opened, status: 302, location: '/app/' },
+  { path: '/?q=1', init: opened, status: 302, location: '/app/?q=1' },
+  { path: '/index.html', init: opened, status: 302, location: '/app/' },
+  // Vite's modules, which another module or the page imports.
+  ...['a.json?import', 'a.json', 'a.svg?import', 'a.svg?url', 'a.md?raw'].map((file) => ({
+    path: `/app/src/${file}`,
+    init: asked('script'),
+    status: 200,
+    body: 'export default',
+  })),
+  { path: '/app/src/a.json', init: asked('empty'), status: 200, body: '{"a":1}' },
+  { path: '/app/src/gone.js', init: asked('script'), status: 404, lacks: '<' },
+];
+const importedFiles = { 'src/a.json': '{"a":1}', 'src/a.svg': '<svg/>', 'src/a.md': '# a' };
+export const shellBelowBase: FileRoutingTable = {
+  app: {
+    files: { ...singlePage.app.files, ...importedFiles, 'vite.config.ts': viteConfigBelowBase },
+    routing: { fallbacks: { '/app/old/*': '/index.html' } },
+  },
+  cases: [
+    ...belowBase('shell', 200),
+    { path: '/app/', init: opened, status: 200, body: 'shell' },
+    { path: '/app/index.html', init: opened, status: 200, body: 'shell' },
+    { path: '/app/old/x', init: opened, status: 200, body: 'shell' },
+    { path: '/deep/link', init: opened, status: 404, body: 'did you mean to visit' },
+    { path: '/app/robots.txt', status: 200, body: 'file robots' },
+    { path: '/api/hello', status: 200, body: 'route hello' },
+  ],
+};
+export const notFoundPageBelowBase: FileRoutingTable = {
+  app: {
+    files: {
+      ...api,
+      ...importedFiles,
+      'public/404.html': 'closest root',
+      'vite.config.ts': viteConfigBelowBase,
+    },
+    routing: { notFound: '404-page' },
+  },
+  cases: [
+    ...belowBase('closest root', 404),
+    { path: '/app/', init: opened, status: 404, body: 'closest root' },
+  ],
+};
 export const withPages: FileRoutingTable = {
   app: {
     files: {

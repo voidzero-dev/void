@@ -33,7 +33,7 @@ import { createCspApp } from '../fixtures/csp-page-app.ts';
 // Collapsed self-host deployment id (baked as a compile-time literal on the real
 // worker). Every key in this suite is scoped by the shared v3 protocol.
 /** An app without files. */
-const NO_FILES = { answers: () => false, isPageResource: () => false };
+const NO_FILES = { answers: () => false };
 
 const DPL = '11111111-1111-4111-8111-111111111111';
 const HOST = 'app.void.app';

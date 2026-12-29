@@ -24,7 +24,7 @@ import { executeComposedHandler, getHandlerComposition } from '../handler/compos
 import type { CloudContext } from '../handler/index.ts';
 import type { RoutingContext, RoutingRule, RoutingRuntime } from './index.ts';
 import { FILE_IN_VITE } from './page-resource.ts';
-import type { isModuleImport, isPageResource } from './page-resource.ts';
+import type { isModuleImport } from './page-resource.ts';
 import { markServedFile, markStaticAsset } from './static-asset-marker.ts';
 import { fetchStaticAsset, isWebSocketUpgrade } from './worker.ts';
 import type { RuntimeEnvironment } from './worker.ts';
@@ -107,8 +107,12 @@ export function sendRoutedFile(
 }
 
 export type AppFiles = Readonly<{
-  /** In dev, whether a page loads a file that only Vite knows, such as an image. */
-  isPageResource: (request: Request) => boolean;
+  /** In dev, the files and modules that no list has. */
+  vite?: Readonly<{
+    /** Whether a page loads this URL, so that Vite may have it. A page of the app can have it too. */
+    mayHave: (request: Request) => boolean;
+    has: (request: Request, assets: AssetBinding) => Promise<boolean>;
+  }>;
   /** The file's answer, or undefined when the app has to answer after all. */
   fetchFile: (c: Context, routing: RoutingRuntime) => Promise<Response | undefined>;
   /** Whether a file, or a missing file of the build, answers this request before any route or page. */
@@ -133,11 +137,11 @@ const readsFile = ({ method }: Request): boolean => method === 'GET' || method =
 
 /**
  * Decides which requests are for files, from the build's list alone. In dev the list has the names
- * in `public/`, and `dev` tells which requests can be for the app's own modules.
+ * in `public/`, and `dev` tells which requests can be for a module of the app.
  */
 export function createAppFiles(
   list: AppFileList,
-  dev?: Readonly<{ isModuleImport: typeof isModuleImport; isPageResource: typeof isPageResource }>,
+  dev?: Readonly<{ isModuleImport: typeof isModuleImport }>,
 ): AppFiles {
   const { buildFolder, htmlHandling } = list;
   const routed = new Set(list.routed);
@@ -227,7 +231,6 @@ export function createAppFiles(
   };
   return {
     answers,
-    isPageResource: (request) => dev?.isPageResource(request) === true,
     fetchFile,
     isBuildFile,
     isRouted,

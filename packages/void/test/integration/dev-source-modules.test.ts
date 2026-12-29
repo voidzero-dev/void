@@ -15,7 +15,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
   await Promise.all(
     roots.splice(0).map(async (root) => {
-      await rm(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     }),
   );
 });

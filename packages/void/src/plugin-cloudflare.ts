@@ -416,8 +416,13 @@ export function cloudflare(options: {
       // This runs after the Cloudflare plugin has sent the browser's requests to the Worker, so it
       // sees the files that the Worker asks for. With a query such as `?import`, or for a script tag,
       // Vite answers for a file that doesn't exist, which a page may have.
+      const { base } = server.config;
       server.middlewares.use((req, _res, next) => {
         const { url = '/' } = req;
+        if (base !== '/' && url === `${base}index.html`) {
+          // The Cloudflare plugin renders it from the original URL, and doesn't know the base.
+          req.originalUrl = '/';
+        }
         if (!VITE_QUERY.test(url) && req.headers['sec-fetch-dest'] !== 'script') {
           next();
           return;

@@ -33,7 +33,8 @@ const FILES = {
   ),
   'middleware/02.sign-in.ts': middleware(
     ['/**', '!/assets/**'],
-    "if (c.req.header('x-check') === 'all' && c.req.path !== '/login') return c.redirect('/login');",
+    `const check = c.req.header('x-check');
+  if ((check === 'all' || (check === 'scoped' && c.isPageRequest())) && c.req.path !== '/login') return c.redirect('/login');`,
   ),
   'middleware/03.blocked.ts': middleware(
     ['/**', '!/assets/main.js'],
@@ -124,7 +125,7 @@ async function startApp(
       await server.close();
       cwd.mockRestore();
       vi.unstubAllEnvs();
-      await rm(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     },
     ask: (
       path: string,
@@ -185,21 +186,26 @@ describe.each(['cloudflare', 'node'] as const)("Vite's modules in dev with targe
   const hostnames = target === 'node' ? ['localhost'] : ['localhost', 'x7k2.localhost'];
 
   it.each(hostnames)('are no page requests on %s', async (hostname) => {
-    const asked = { check: 'pages', hostname };
-    for (const path of ['/pages/login.tsx', '/@vite/client', '/src/main.ts']) {
-      expect(await app.ask(path, 'module', asked), path).toMatchObject(A_MODULE);
-    }
-    const style = await app.ask('/pages/login.css', 'style', asked);
-    expect(style).toMatchObject({ status: 200, type: expect.stringContaining('text/css') });
-    const other = await app.ask('/other', 'document', asked);
-    expect(other).toMatchObject({ status: 302, location: '/login' });
-    // `c.isPageRequest()` says no for an import, so a page can't answer it either.
-    for (const kind of ['module', 'worker'] as const) {
-      const imported = await app.ask('/other', kind, asked);
-      expect(imported, kind).toMatchObject({
-        status: 404,
-        text: expect.not.stringContaining('the page'),
-      });
+    for (const check of ['pages', 'scoped']) {
+      const asked = { check, hostname };
+      for (const path of ['/pages/login.tsx', '/@vite/client', '/src/main.ts']) {
+        expect(await app.ask(path, 'module', asked), path).toMatchObject(A_MODULE);
+      }
+      const style = await app.ask('/pages/login.css', 'style', asked);
+      expect(style).toMatchObject({ status: 200, type: expect.stringContaining('text/css') });
+      // A page answers these, so it has to be a page request, however the browser asks.
+      for (const kind of ['module', 'worker', 'style', 'image', 'fetch', 'document'] as const) {
+        for (const path of ['/other', '/other/picture.js']) {
+          expect(await app.ask(path, kind, { hostname }), `${kind} ${path}`).toMatchObject(
+            THE_PAGE,
+          );
+          const answer = await app.ask(path, kind, asked);
+          expect(answer, `${check} ${kind} ${path}`).toMatchObject({
+            status: 302,
+            location: '/login',
+          });
+        }
+      }
     }
   });
 
@@ -316,10 +322,29 @@ describe.each(['cloudflare', 'node'] as const)(
     });
 
     it("load below Vite's base", async () => {
-      const files = { 'pages/[...slug].tsx': page, 'src/main.ts': FILES['src/main.ts'] };
+      const files = {
+        'pages/[...slug].tsx': page,
+        'src/main.ts': FILES['src/main.ts'],
+        'src/data.json': '{ "data": "the module" }\n',
+        'docs/v1.2.json': '{}\n',
+      };
       const based = await startApp(target, files, { base: '/app/' });
       try {
-        expect(await based.ask('/app/src/main.ts', 'module')).toMatchObject(THE_MODULE);
+        for (const hostname of target === 'node'
+          ? ['localhost']
+          : ['localhost', 'x7k2.localhost']) {
+          for (const path of [
+            '/app/src/main.ts',
+            '/app/src/main.ts?import&raw',
+            '/app/src/data.json?import',
+            '/app/src/data.json',
+          ]) {
+            const asked = `${hostname} ${path}`;
+            expect(await based.ask(path, 'module', { hostname }), asked).toMatchObject(THE_MODULE);
+          }
+          expect(await based.ask('/app/guide', 'document', { hostname })).toMatchObject(THE_PAGE);
+          expect(await based.ask('/app/docs/v1.2', 'fetch', { hostname })).toMatchObject(THE_PAGE);
+        }
       } finally {
         await based.close();
       }
