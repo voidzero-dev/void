@@ -15,6 +15,7 @@ import type {
   CloudflarePaginationInit,
 } from '@void/deploy-cloudflare/api';
 import { withCloudflareCliHeaders } from './cloudflare-request-headers.ts';
+import { discardResponse } from './discard-response.ts';
 import { formatUrl } from './output.ts';
 import {
   describePlatformCredential,
@@ -1227,7 +1228,7 @@ export class PlatformCloudflareClient {
         rawBody: { body: value, contentType: 'application/json' },
       }),
     );
-    await response.body?.cancel();
+    discardResponse(response);
   }
 
   getR2Object(accountId: string, bucketName: string, key: string): Promise<string | null> {
@@ -1427,7 +1428,7 @@ export class PlatformCloudflareClient {
       const response = await this.#platformErrors('DELETE', path, () =>
         this.#api.requestResponse('DELETE', path),
       );
-      await response.body?.cancel();
+      discardResponse(response);
     } catch (error) {
       if (error instanceof PlatformCloudflareApiError && error.status === 404) {
         return;

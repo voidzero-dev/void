@@ -369,6 +369,12 @@ function ssgWithBackendMessage(ssgDep: string, backendSources: Array<string>): s
     '    { "inference": { "appType": "void", "build": "<ssg> build && vite build" } }',
     '    ...and in vite.config.ts add voidPlugin() plus `publicDir: "<ssg output dir>"`,',
     '    so the generated site is copied into the client build alongside the worker.',
+    ...(ssgDep === 'vitepress'
+      ? [
+          '    If your VitePress source directory is the project root, also set',
+          '    `vite: { configFile: false }` in your VitePress config.',
+        ]
+      : []),
   ].join('\n');
 }
 

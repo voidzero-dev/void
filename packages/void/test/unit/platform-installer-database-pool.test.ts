@@ -2,11 +2,13 @@ import { once } from 'node:events';
 import type { EventEmitter } from 'node:events';
 import { createServer } from 'node:net';
 import type { AddressInfo, Server, Socket } from 'node:net';
-import { afterEach, expect, it } from 'vite-plus/test';
+import { afterEach, expect, it, vi } from 'vite-plus/test';
 import { Buffer } from '../../src/cli/node-buffer.ts';
 import {
   claimPlatformDatabase,
   createPlatformDatabasePool,
+  PLAN_DATABASE_TIMEOUTS,
+  PlatformDatabaseUnreachableError,
   readPlatformDatabaseLifecycleManifest,
 } from '../../src/cli/platform-installer-database.ts';
 
@@ -21,7 +23,7 @@ type PostgresServerBehavior = (
   sql: string,
   socket: Socket,
   queryIndex: number,
-) => PostgresAnswer | 'drop';
+) => PostgresAnswer | 'drop' | 'hang' | Readonly<{ error: string }>;
 
 const servers: Array<Server> = [];
 
@@ -82,7 +84,10 @@ function answer(result: PostgresAnswer, sql: string): Buffer {
 }
 
 /** Start a server and return a database URL for it. Each connection gets its own query count. */
-async function postgres(behavior: PostgresServerBehavior): Promise<string> {
+async function postgres(
+  behavior: PostgresServerBehavior,
+  signIn: () => boolean = () => true,
+): Promise<string> {
   const server = createServer((socket) => {
     let buffered = Buffer.alloc(0);
     let started = false;
@@ -97,6 +102,9 @@ async function postgres(behavior: PostgresServerBehavior): Promise<string> {
           }
           buffered = buffered.subarray(buffered.readInt32BE(0));
           started = true;
+          if (!signIn()) {
+            continue;
+          }
           socket.write(Buffer.concat([message('R', int32(0)), ready()]));
           continue;
         }
@@ -119,6 +127,14 @@ async function postgres(behavior: PostgresServerBehavior): Promise<string> {
         if (result === 'drop') {
           socket.destroy();
           return;
+        }
+        if (result === 'hang') {
+          return;
+        }
+        if (result !== 'empty' && 'error' in result) {
+          const fields = `SERROR\0C42501\0M${result.error}\0\0`;
+          socket.write(Buffer.concat([message('E', Buffer.from(fields)), ready()]));
+          continue;
         }
         socket.write(answer(result, sql));
       }
@@ -176,5 +192,105 @@ it('reports a connection dropped before the answer as the read failing', async (
     new Error(
       'platform: Could not read the PostgreSQL lifecycle checkpoint: Connection terminated unexpectedly',
     ),
+  );
+});
+
+const readForPlan = (url: string) =>
+  readPlatformDatabaseLifecycleManifest(url, 'install', 'nonce', PLAN_DATABASE_TIMEOUTS).then(
+    () => {
+      throw new Error('expected a rejection');
+    },
+    (error: unknown) => error,
+  );
+
+it.each([
+  {
+    server: 'never answers',
+    signIn: false,
+    reason: 'Connection terminated due to connection timeout',
+  },
+  { server: 'stops answering after the sign-in', signIn: true, reason: 'Query read timeout' },
+  {
+    server: 'has a longer URL timeout',
+    signIn: true,
+    reason: 'Query read timeout',
+    timeout: 60_000,
+  },
+  {
+    server: 'has a shorter URL timeout',
+    signIn: true,
+    reason: 'Query read timeout',
+    timeout: 2000,
+  },
+  { server: 'disables the URL timeout', signIn: true, reason: 'Query read timeout', timeout: 0 },
+])('stops waiting for a server that $server', async ({ signIn, reason, timeout }) => {
+  let markWaiting = () => {};
+  const waiting = new Promise<void>((resolve) => {
+    markWaiting = resolve;
+  });
+  const url = await postgres(
+    () => {
+      markWaiting();
+      return 'hang';
+    },
+    () => {
+      if (!signIn) {
+        markWaiting();
+      }
+      return signIn;
+    },
+  );
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const read = readForPlan(timeout === undefined ? url : `${url}?query_timeout=${timeout}`);
+    await waiting;
+    await vi.advanceTimersByTimeAsync(Math.min(timeout || 10_000, 10_000));
+    const error = await Promise.race([read, 'still waiting']);
+    // Let the server close even if the URL overrode the plan deadline.
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(error).toBeInstanceOf(PlatformDatabaseUnreachableError);
+    expect(error).toHaveProperty(
+      'message',
+      `platform: Could not read the PostgreSQL lifecycle checkpoint: ${reason}`,
+    );
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('says that no database URL is recorded instead of trying localhost', async () => {
+  const error = await readForPlan('');
+  expect(error).toBeInstanceOf(PlatformDatabaseUnreachableError);
+  expect(error).toHaveProperty(
+    'message',
+    'platform: The installation database URL is not recorded on this computer.',
+  );
+});
+
+it('tells a refused connection from an error that the server sends', async () => {
+  const url = await postgres(() => ({ error: 'permission denied' }));
+  const refused = await readForPlan(url.replace(/:\d+\//, ':1/'));
+  expect(refused).toBeInstanceOf(PlatformDatabaseUnreachableError);
+  expect(refused).toHaveProperty('message', expect.stringContaining('ECONNREFUSED'));
+
+  const denied = await readForPlan(url);
+  expect(denied).not.toBeInstanceOf(PlatformDatabaseUnreachableError);
+  expect(denied).toHaveProperty(
+    'message',
+    'platform: Could not read the PostgreSQL lifecycle checkpoint: permission denied',
+  );
+});
+
+it('does not take another installation’s database for an unreachable one', async () => {
+  const url = await postgres((sql) => ({
+    column: sql.includes('to_regclass') ? 'relation' : 'installation_id',
+    type: 'text',
+    value: 'another-install',
+  }));
+  const error = await readForPlan(url);
+  expect(error).not.toBeInstanceOf(PlatformDatabaseUnreachableError);
+  expect(error).toHaveProperty(
+    'message',
+    expect.stringContaining('ownership claim does not match'),
   );
 });
