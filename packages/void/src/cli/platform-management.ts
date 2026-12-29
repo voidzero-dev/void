@@ -414,19 +414,17 @@ export async function runInstalledPlatformCommand(
       if (!runtime || !rollbackSourceRuntime) {
         throw new Error('platform: Both runtimes are required to check rollback compatibility.');
       }
-      const removed = removedRollbackProtocols(runtime.manifest, [
-        manifest,
-        rollbackSourceRuntime.manifest,
-      ]);
-      // Before the features that are on: turning one off doesn't delete what projects have of it.
+      // First, so that nobody deletes projects for a rollback that can never happen.
+      assertPlatformRollbackCompatibility(manifest, runtime, rollbackSourceRuntime);
       if (assertRollbackSafe) {
-        await assertRollbackSafe(removed);
+        await assertRollbackSafe(
+          removedRollbackProtocols(runtime.manifest, [manifest, rollbackSourceRuntime.manifest]),
+        );
       } else {
         log.warn(
-          "This plan doesn't check whether projects have resources that only the installed version can delete. The rollback checks it.",
+          "This plan doesn't check whether the platform has something that only the installed version can handle. The rollback checks it.",
         );
       }
-      assertPlatformRollbackCompatibility(manifest, runtime, rollbackSourceRuntime);
     }
     // `void platform config auth protection` changes the database, not the installation record.
     const withLiveAuthentication = async (deployment: PlatformDeploymentManifest) => {
