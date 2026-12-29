@@ -146,6 +146,38 @@ async function serializeDocument(document: unknown): Promise<SerializedFileInput
   return serializeFile(blob, name);
 }
 
+/** The first value in a model's inputs that JSON would turn into `{}`. */
+function binaryInputType(value: unknown): string | undefined {
+  if (typeof value !== 'object' || value === null || ArrayBuffer.isView(value)) {
+    return value instanceof DataView ? 'DataView' : undefined;
+  }
+  for (const type of [Blob, ArrayBuffer, ReadableStream, FormData]) {
+    if (value instanceof type) {
+      return type.name;
+    }
+  }
+  for (const entry of Array.isArray(value) ? value : Object.values(value)) {
+    const type = binaryInputType(entry);
+    if (type) {
+      return type;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Cloudflare's binding takes a file only as a stream or `FormData`, and not through an AI Gateway.
+ * A platform always uses its gateway, so a model there gets JSON and nothing else.
+ */
+function assertJsonInputs(inputs: unknown): void {
+  const type = binaryInputType(inputs);
+  if (type) {
+    throw new TypeError(
+      `ai: A model on a Void platform can't take the ${type} in this call, because Cloudflare's AI Gateway passes only JSON to models. If the model accepts it, send the file as a base64 string or an array of byte values.`,
+    );
+  }
+}
+
 async function serializeProviderBody(body: unknown): Promise<SerializedProviderBody> {
   if (body === undefined || body === null) {
     return { type: 'none' };
@@ -440,6 +472,7 @@ function makeProxyBackend(send: ProxySend, runtimeEnv: RuntimeEnv): AiBackend {
 
   return {
     async run(model, inputs, options) {
+      assertJsonInputs(inputs);
       const res = await proxyFetch('run', { model, inputs, options });
       if (hasStreamFlag(inputs) && inputs.stream) {
         return res.body;
@@ -447,6 +480,7 @@ function makeProxyBackend(send: ProxySend, runtimeEnv: RuntimeEnv): AiBackend {
       return readProxyResult(res);
     },
     async image(model, inputs, options) {
+      assertJsonInputs(inputs);
       return proxyFetch('run', { model, inputs, options: imageRunOptions(options) });
     },
     async providerFetch(provider, path, init, options) {

@@ -161,6 +161,24 @@ describe.each(['service binding', 'HTTPS'] as const)('files through the AI proxy
     expect(toMarkdown).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['Blob', () => new Blob(['x'])],
+    ['Blob', () => new File(['x'], 'x.wav')],
+    ['ArrayBuffer', () => new ArrayBuffer(1)],
+    ['DataView', () => new DataView(new ArrayBuffer(1))],
+    ['ReadableStream', () => new Blob(['x']).stream()],
+    ['FormData', () => new FormData()],
+  ])('refuses a %s in model inputs instead of sending {}', async (type, value) => {
+    const { env } = createProxyEnv();
+    const app = await connect(route, env);
+    const inputs = { audio: { body: value(), contentType: 'audio/wav' } };
+    const message = `can't take the ${type} in this call`;
+    await expect(app((ai) => ai.run('@cf/model', inputs))).rejects.toThrow(message);
+    await expect(app((ai) => ai.stream('@cf/model', inputs))).rejects.toThrow(message);
+    await expect(app((ai) => ai.image('@cf/model', { list: [value()] }))).rejects.toThrow(message);
+    expect(app.requests).toEqual([]);
+  });
+
   it('accepts files up to the request limit and names the limit above it', async () => {
     const { env, received } = createProxyEnv();
     const app = await connect(route, env);

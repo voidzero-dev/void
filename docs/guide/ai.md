@@ -110,6 +110,17 @@ Bytes that aren't in a `Blob`, such as an `ArrayBuffer` or `Uint8Array`, throw a
 
 On a team platform, the files in one call can be about 6 MiB together. Converting files there needs an upgraded platform. On an older one, `ai.toMarkdown()` throws an error that asks for `void platform upgrade`.
 
+## Files as Model Input
+
+Models that read audio or images take them as a base64 string or an array of byte values. The model's page in the [Workers AI catalog](https://developers.cloudflare.com/workers-ai/models/) shows which one:
+
+```ts
+const audio = [...new Uint8Array(await c.req.arrayBuffer())];
+const result = await ai.run('@cf/openai/whisper', { audio });
+```
+
+On a direct deployment, some models also take `{ body: stream, contentType }`. A team platform sends every call through AI Gateway, which doesn't accept streams, so `ai.run()`, `ai.stream()` and `ai.image()` throw a `TypeError` for a stream, `FormData`, `Blob`, `ArrayBuffer` or `DataView` there. A request to a team platform can be up to 8 MiB of JSON, and base64 makes a file a third larger.
+
 ## Calling the Binding Directly
 
 A library that expects a Workers AI binding, or code that calls one itself, can name it in `cloudflare.ai`:
