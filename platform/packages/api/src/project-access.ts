@@ -35,7 +35,7 @@ export const PROJECT_PERMISSION_MESSAGES = {
     'Deleting stored data requires the admin or owner role. Ask a project admin or owner.',
   delete: 'Only the project owner can delete this project. Ask the owner to delete it.',
   tokens:
-    'Only the project owner can manage deploy tokens. Ask the owner to create or manage a token.',
+    'Only the project owner can manage project tokens. Ask the owner to create or manage a token.',
   'database-url':
     'Only the project owner can view the database connection URL. Ask the owner to share the connection details you need.',
   'email-alias': 'Only the project owner can set the project email alias. Ask the owner to set it.',

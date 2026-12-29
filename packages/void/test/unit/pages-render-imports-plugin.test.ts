@@ -133,19 +133,22 @@ const Chart = lazy(() => import('./Chart.tsx'));
     expect(code).toBeUndefined();
   });
 
-  it('leaves factories without exactly one app import() alone', async () => {
+  it('lists no modules for a factory without exactly one app import()', async () => {
     const code = await transform(
       plugin,
       `import { lazy } from 'react';
 import { load } from './load.ts';
 const Chart = lazy(() => load('./Chart.tsx'));
+const Glob = lazy(charts['./Chart.tsx']);
 const Map = lazy(() => import(\`./\${name}.tsx\`));
 const Package = lazy(() => import('some-package'));
 const Either = lazy(() => (wide ? import('./Wide.tsx') : import('./Narrow.tsx')));
 const OrPackage = lazy(() => (wide ? import('./Wide.tsx') : import('some-package')));
 `,
     );
-    expect(code).toBeUndefined();
+    expect(code).toContain("const Glob = __voidRecordLazy(lazy, charts['./Chart.tsx']);");
+    expect(code?.match(/= __voidRecordLazy\(lazy, /g)).toHaveLength(6);
+    expect(code).not.toContain('["');
   });
 
   it('leaves a module alone that declares its own binding with the name', async () => {

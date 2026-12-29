@@ -1,4 +1,9 @@
-import { currentRequestResources, requestLocal } from '../runtime/request-local.ts';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import {
+  currentRequestResources,
+  requestLocal,
+  sharedRequestLocal,
+} from '../runtime/request-local.ts';
 import type { RequestLocal } from '../runtime/request-local.ts';
 
 /**
@@ -38,9 +43,46 @@ renderImportsGlobal[RENDER_MODULES_SYMBOL] ??= requestLocal<RenderModules | unde
   () => undefined,
 );
 renderImportsGlobal[IMPORTED_MODULES_SYMBOL] ??= { loaded: new Set(), inFlight: new Map() };
-const renderModulesLocal: RequestLocal<RenderModules | undefined> =
-  renderImportsGlobal[RENDER_MODULES_SYMBOL];
+const renderModulesLocal = sharedRequestLocal(
+  renderImportsGlobal[RENDER_MODULES_SYMBOL],
+  () => undefined,
+);
 const importedModules: ImportedModules = renderImportsGlobal[IMPORTED_MODULES_SYMBOL];
+
+/**
+ * The modules that an import() or a lazy component loaded, whose stylesheets a page links. Empty
+ * until it has loaded.
+ */
+export type LazyImports = { modules: ReadonlyArray<string> };
+
+/**
+ * What the running lazy component factory asked for, in order: a place for each import() and each
+ * lazy component it preloads. Shared like the state above.
+ */
+const LAZY_FACTORY_SYMBOL: unique symbol = Symbol.for('void.pageLazyFactory.v1');
+const lazyFactoryGlobal = globalThis as {
+  [LAZY_FACTORY_SYMBOL]?: AsyncLocalStorage<Array<LazyImports>>;
+};
+const lazyFactory = (lazyFactoryGlobal[LAZY_FACTORY_SYMBOL] ??= new AsyncLocalStorage());
+
+/**
+ * Takes the next place in the running factory and fills it once `loaded` succeeds, so what loads
+ * at the same time keeps its order and what fails leaves nothing behind.
+ */
+function placeInFactory(imports: LazyImports, loaded: Promise<unknown>): void {
+  const places = lazyFactory.getStore();
+  if (!places) {
+    return;
+  }
+  const place: LazyImports = { modules: [] };
+  places.push(place);
+  loaded.then(
+    () => {
+      place.modules = imports.modules;
+    },
+    () => {},
+  );
+}
 
 function currentRenderModules(): RenderModules | undefined {
   return currentRequestResources() ? renderModulesLocal.get() : undefined;
@@ -65,11 +107,39 @@ export function recordRenderImport<T>(module: string, loaded: Promise<T>): Promi
     const settled = () => importedModules.inFlight.delete(module);
     loaded.then(settled, settled);
   }
+  placeInFactory({ modules: [module] }, loaded);
   const modules = currentRenderModules();
   if (modules) {
     note(modules, module);
     modules.loading.push(loaded);
   }
+  return loaded;
+}
+
+/**
+ * @internal Runs a lazy component's factory and keeps the modules it loaded, for as long as the
+ * framework keeps the component. A run that fails keeps none, and neither does anything that
+ * fails or finishes after the factory. An inline fallback can succeed without loading any modules.
+ * Its empty list must replace Solid's initial hint before a parent records the preload.
+ */
+export function recordLazyFactory<T>(imports: LazyImports, factory: () => Promise<T>): Promise<T> {
+  const places: Array<LazyImports> = [];
+  const loaded = lazyFactory.run(places, factory);
+  loaded.then(
+    () => {
+      imports.modules = [...new Set(places.flatMap((place) => place.modules))];
+    },
+    () => {},
+  );
+  return loaded;
+}
+
+/**
+ * @internal Gives a preloaded lazy component a place in the factory that preloads it, which may
+ * render the loaded component as its own. Returns the same promise.
+ */
+export function recordLazyPreload<T>(imports: LazyImports, loaded: Promise<T>): Promise<T> {
+  placeInFactory(imports, loaded);
   return loaded;
 }
 

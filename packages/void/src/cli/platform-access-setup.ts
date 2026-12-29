@@ -2,6 +2,7 @@ import { stripVTControlCharacters } from 'node:util';
 import { isPlatformAccessEmailDomain } from '@void/platform';
 import type { PlatformInstallationManifest } from '@void/platform';
 import { cfAccessHeaders } from '../shared/cf-access.ts';
+import { usableToken } from './cf-access.ts';
 import { confirm, log, multiselect, password, select, text } from './interactive-prompts.ts';
 import { note, pc } from './output.ts';
 import {
@@ -415,20 +416,47 @@ function secretReference(name: string): string {
 export function activatePlatformAccessCredentials(
   encoded: string | undefined,
   origins: ReadonlyArray<string>,
+  protectedByAccess: boolean,
 ): void {
   if (encoded) {
-    process.env.VOID_ACCESS_CREDENTIALS = mergePlatformAccessCredentials(encoded, origins);
+    process.env.VOID_ACCESS_CREDENTIALS = mergePlatformAccessCredentials(
+      encoded,
+      origins,
+      protectedByAccess,
+    ).credentials;
   }
 }
 
+export type InstallationAccessCredentials = {
+  credentials: string;
+  savedOrigins: ReadonlyArray<string>;
+  fallbacks: ReadonlyMap<string, unknown>;
+};
+
+/**
+ * Adds the saved credentials to VOID_ACCESS_CREDENTIALS. If an origin has both, the saved one wins
+ * while Void's own Access protection is on, or is being set up. With protection off, the user's
+ * entry wins: the saved token is left over, and Access may no longer accept it.
+ * `savedOrigins` are the origins that use the saved one.
+ */
 export function mergePlatformAccessCredentials(
   encoded: string,
   origins: ReadonlyArray<string>,
-): string {
+  protectedByAccess: boolean,
+): InstallationAccessCredentials {
   const entries: unknown = JSON.parse(encoded);
   if (!entries || typeof entries !== 'object' || Array.isArray(entries)) {
     throw new Error('platform: Invalid saved Access credentials.');
   }
+  const current: unknown = process.env.VOID_ACCESS_CREDENTIALS
+    ? JSON.parse(process.env.VOID_ACCESS_CREDENTIALS)
+    : {};
+  if (!current || typeof current !== 'object' || Array.isArray(current)) {
+    throw new Error('platform: VOID_ACCESS_CREDENTIALS must contain an origin-keyed object.');
+  }
+  const credentials = current as Record<string, unknown>;
+  const savedOrigins: Array<string> = [];
+  const fallbacks = new Map<string, unknown>();
   const allowed = new Set(origins.map((origin) => new URL(origin).origin));
   for (const [origin, value] of Object.entries(entries as Record<string, unknown>)) {
     if (!allowed.has(origin) || !value || typeof value !== 'object' || Array.isArray(value)) {
@@ -443,14 +471,21 @@ export function mergePlatformAccessCredentials(
     if (!Object.keys(headers).length) {
       throw new Error('platform: Saved Access credentials are incomplete.');
     }
+    if (!protectedByAccess && Object.hasOwn(current, origin)) {
+      const token = cfAccessHeaders(process.env, origin)['cf-access-token'];
+      // Never replace an explicit service token. A fresh sign-in gets the first attempt.
+      if (!token || !headers['CF-Access-Client-Id']) {
+        continue;
+      }
+      if (usableToken(token)) {
+        fallbacks.set(origin, value);
+        continue;
+      }
+    }
+    credentials[origin] = value;
+    savedOrigins.push(origin);
   }
-  const current: unknown = process.env.VOID_ACCESS_CREDENTIALS
-    ? JSON.parse(process.env.VOID_ACCESS_CREDENTIALS)
-    : {};
-  if (!current || typeof current !== 'object' || Array.isArray(current)) {
-    throw new Error('platform: VOID_ACCESS_CREDENTIALS must contain an origin-keyed object.');
-  }
-  return JSON.stringify({ ...current, ...entries });
+  return { credentials: JSON.stringify(credentials), savedOrigins, fallbacks };
 }
 
 export async function preparePlatformAccessSetup(input: {
@@ -800,11 +835,11 @@ export async function preparePlatformAccessSetup(input: {
   if (result.credentials) {
     const accessCredentialsJson = JSON.stringify(result.credentials);
     input.save({ accessCredentialsJson });
-    activatePlatformAccessCredentials(accessCredentialsJson, [
-      input.plan.apiUrl,
-      input.plan.proxyUrl,
-      ...(input.additionalOrigins ?? []),
-    ]);
+    activatePlatformAccessCredentials(
+      accessCredentialsJson,
+      [input.plan.apiUrl, input.plan.proxyUrl, ...(input.additionalOrigins ?? [])],
+      true,
+    );
   }
   return result;
 }

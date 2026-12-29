@@ -10,11 +10,12 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join, dirname, relative } from 'pathslash';
+import { findDeployedAuthSchemas } from '../codegen/prepare.ts';
 import { readConfig, getDatabaseDialect } from '../config.ts';
 import type { DatabaseDialect } from '../config.ts';
 import { PLACEHOLDER_DB_URL, writeDrizzleConfig } from '../drizzle/config.ts';
 import { snapshotDrizzleOutputs } from '../drizzle/generate.ts';
-import { collectMigrations, readJournal } from '../migrations/collect.ts';
+import { collectMigrations, mergedMigrationsHint, readJournal } from '../migrations/collect.ts';
 import { assertJournalCoherence } from '../migrations/validate.ts';
 import { readProjectPaths, resolveProjectPaths } from '../project-paths.ts';
 import { hasOwnKey } from '../shared/has-own-key.ts';
@@ -625,13 +626,11 @@ function runMigration(root: string, name: string): void {
           `Generating a new custom migration now would append a snapshot in the wrong dialect. Revert void.config.ts's \`database\` field to ${journalDialect}, or drop ${dir}/ and regenerate from scratch.`,
       );
     }
-    const authSchemaPath = join(root, '.void', 'better-auth-schema.ts');
-    const additionalSchemas = existsSync(authSchemaPath) ? [authSchemaPath] : undefined;
     const configPath = writeDrizzleConfig(
       root,
       PLACEHOLDER_DB_URL[journalDialect],
       journalDialect,
-      { additionalSchemas },
+      { additionalSchemas: findDeployedAuthSchemas(root) },
     );
 
     const result = spawnSync(
@@ -662,9 +661,12 @@ function runMigration(root: string, name: string): void {
     const newSqlFile = readdirSync(migrationsDir)
       .filter((f) => f.endsWith('.sql'))
       .find((f) => !sqlFilesBefore.has(f));
-    if (newSqlFile) {
-      log.step(`Created ${dir}/${newSqlFile}`);
+    if (!newSqlFile) {
+      throw new Error(
+        `drizzle-kit wrote no migration:\n${result.stdout.trim()}\n\n${mergedMigrationsHint(dir)}`,
+      );
     }
+    log.step(`Created ${dir}/${newSqlFile}`);
 
     printSuccess('Migration created and journal updated.');
     return;

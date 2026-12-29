@@ -1,10 +1,11 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import {
   createPlatformInstallationManifest,
   recordInstallationStep,
   transitionInstallation,
 } from '@void/platform';
 import type { PlatformInstallationManifest } from '@void/platform';
+import type { PlatformRuntime } from '@void/platform/installer';
 import type { PlatformInstallPlan } from './platform-plan.ts';
 import { writeInstallationManifest, writePendingInstallationSecrets } from './platform-registry.ts';
 
@@ -69,12 +70,32 @@ export function savePlatformSetupDraft(
   return manifest;
 }
 
-export function completePlatformSetupDraft(
+/**
+ * Records that an install is no longer only saved credentials, and which runtime it installs.
+ * Another version may have saved the credentials, or tried to install before.
+ */
+export function startPlatformInstall(
   manifest: PlatformInstallationManifest,
+  runtime: PlatformRuntime,
 ): PlatformInstallationManifest {
   const now = new Date().toISOString();
+  const { platformVersion } = runtime.manifest;
   const completed = recordInstallationStep(
-    manifest,
+    {
+      ...manifest,
+      platformVersion,
+      operation: {
+        id: randomUUID(),
+        action: 'install',
+        fromVersion: null,
+        toVersion: platformVersion,
+        runtimeManifestSha256: runtime.manifestSha256,
+        runtimeSource: runtime.source,
+        phase: 'preparing',
+        startedAt: now,
+        updatedAt: now,
+      },
+    },
     { key: COMPLETED, completedAt: now, resultHash: manifest.id },
     now,
   );

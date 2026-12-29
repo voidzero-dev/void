@@ -2,7 +2,7 @@ import { existsSync, readdirSync } from 'node:fs';
 import { hasStandalonePragma, isDestructiveSql } from '@void/deploy-core';
 import type { DestructiveSqlDialect } from '@void/deploy-core';
 import { join } from 'pathslash';
-import { readJournal, stripSqlExt } from './collect.ts';
+import { mergedMigrationsHint, readJournal, stripSqlExt } from './collect.ts';
 import { DESTRUCTIVE_PRAGMA } from './plan.ts';
 
 export type MigrationFile = {
@@ -106,6 +106,8 @@ export function assertJournalCoherence(
           ...drizzleArtifacts.map((p) => `  - ${p}`),
           '',
           'This is a partial drizzle-kit state. Restore _journal.json from version control, or delete the orphaned metadata files above if you intended to revert to hand-written migrations.',
+          '',
+          mergedMigrationsHint(dir),
         ].join('\n'),
       );
     }
@@ -218,5 +220,6 @@ export function assertJournalCoherence(
     }
     lines.push('', 'Restore the missing file(s) from version control, or regenerate migrations.');
   }
+  lines.push('', mergedMigrationsHint(dir));
   throw new Error(lines.join('\n'));
 }

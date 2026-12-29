@@ -309,7 +309,7 @@ interface RequestLocal<T> {
 
 ## `beginRequest(fn)` {#beginrequest-fn}
 
-Runs `fn` in a [request](../../guide/request-state.md) and returns what it returns. Use it where Void starts no request, such as in a native Durable Object class, so that `requestLocal()` works. See [Background work and request state](../../guide/durable-state.md#native-requests).
+Runs `fn` in a [request](../../guide/request-state.md) and returns what it returns. If that is a database query, `beginRequest()` runs it in the request and returns a promise of its result. Use it where Void starts no request, such as in a native Durable Object class, so that `requestLocal()` works. See [Background work and request state](../../guide/durable-state.md#native-requests).
 
 | Where you call it                                                                                                   | What it does                 |
 | ------------------------------------------------------------------------------------------------------------------- | ---------------------------- |
@@ -339,7 +339,7 @@ export async function onTimer() {
 **Signature:**
 
 ```ts
-function beginRequest<T>(fn: () => T): T;
+function beginRequest<T>(fn: () => T): T extends PromiseLike<unknown> ? Promise<Awaited<T>> : T;
 ```
 
 ## `waitUntil(promise)` {#waituntil-promise}

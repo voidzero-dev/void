@@ -1,4 +1,8 @@
-import { currentRequestResources, requestLocal } from '../runtime/request-local.ts';
+import {
+  currentRequestResources,
+  requestLocal,
+  sharedRequestLocal,
+} from '../runtime/request-local.ts';
 import type { RequestLocal } from '../runtime/request-local.ts';
 
 /**
@@ -10,7 +14,7 @@ import type { RequestLocal } from '../runtime/request-local.ts';
 const PAGE_NONCE_SYMBOL: unique symbol = Symbol.for('void.pageNonce.v2');
 const shared = globalThis as { [PAGE_NONCE_SYMBOL]?: RequestLocal<string | undefined> };
 shared[PAGE_NONCE_SYMBOL] ??= requestLocal<string | undefined>(() => undefined);
-const pageNonceLocal: RequestLocal<string | undefined> = shared[PAGE_NONCE_SYMBOL];
+const pageNonceLocal = sharedRequestLocal(shared[PAGE_NONCE_SYMBOL], () => undefined);
 
 /**
  * @internal Record the nonce the page renders with, for `useNonce()` on the server. A

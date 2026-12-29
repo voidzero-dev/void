@@ -124,15 +124,47 @@ export function readRequestResource<T>(resources: RequestResources, key: object,
 
 /** Create a value that lives for one request. Declare it once, at module scope. */
 export function requestLocal<T>(init: () => T): RequestLocal<T> {
+  return createRequestLocal(init);
+}
+
+/**
+ * @internal The request local that every copy of Void shares through `handle` on `globalThis`. The
+ * first copy creates the handle, and void 1.16 keeps its requests in a store of its own, so the
+ * `get()` of its handle finds no request here. Only use the handle as the key of the value, which is
+ * all it is in every later version too.
+ */
+export function sharedRequestLocal<T>(handle: RequestLocal<T>, init: () => T): RequestLocal<T> {
+  return createRequestLocal(init, handle);
+}
+
+function createRequestLocal<T>(init: () => T, key?: RequestLocal<T>): RequestLocal<T> {
   const local: RequestLocal<T> = {
     get() {
-      return readRequestResource(requireScope('requestLocal.get()').resources, local, init);
+      return readRequestResource(requireScope('requestLocal.get()').resources, key ?? local, init);
     },
     set(value) {
-      requireScope('requestLocal.set()').resources.set(local, value);
+      requireScope('requestLocal.set()').resources.set(key ?? local, value);
     },
   };
   return local;
+}
+
+/** What `beginRequest()` returns for a function that returns `T`. */
+export type BeginRequestResult<T> = T extends PromiseLike<unknown> ? Promise<Awaited<T>> : T;
+
+/**
+ * Starts what app code returned while its request runs. A Drizzle query only runs once something
+ * calls its `then()`, and that would be the caller, in another request or none.
+ */
+function startResult<T>(result: T): BeginRequestResult<T> {
+  const { then } = (result ?? {}) as { then?: unknown };
+  return (
+    typeof then === 'function'
+      ? new Promise((resolve, reject) => {
+          (result as PromiseLike<unknown>).then(resolve, reject);
+        })
+      : result
+  ) as BeginRequestResult<T>;
 }
 
 /**
@@ -140,11 +172,14 @@ export function requestLocal<T>(init: () => T): RequestLocal<T> {
  * same request. Anywhere else, such as in a native Durable Object class, `fn` gets a new, empty one,
  * also inside another `beginRequest()` there: an object can open a WebSocket in one and begin one for
  * each message, while the first still runs.
+ *
+ * A promise, or a query that runs once it's awaited, comes back as a promise of its result, and runs
+ * in the request. Anything else comes back at once.
  */
-export function beginRequest<T>(fn: () => T): T {
+export function beginRequest<T>(fn: () => T): BeginRequestResult<T> {
   const scope = currentScope();
   if (scope && !scope.startedByApp) {
-    return fn();
+    return startResult(fn());
   }
   const api = serverApi();
   if (!api) {
@@ -153,7 +188,7 @@ export function beginRequest<T>(fn: () => T): T {
         'inside testEnv.run(). If a dependency calls it, the app may need a newer version of void.',
     );
   }
-  return api.begin(fn);
+  return api.begin(() => startResult(fn()));
 }
 
 /**

@@ -99,7 +99,11 @@ async function resolveSecretBackend(root: string, args: SecretArgs): Promise<Sec
   const client = new PlatformClient(token, { root });
   const requestedProjectName = getRequestedProjectSlug({ projectSlug: args.projectName });
   let projectId: string;
-  if (requestedProjectName) {
+  const setsSecrets = args.action === 'put' || args.action === 'sync';
+  if (requestedProjectName && client.hasProjectToken && setsSecrets) {
+    // A token that can only set secrets can't look up the project's ID.
+    projectId = requestedProjectName;
+  } else if (requestedProjectName) {
     const projects = await client.listProjects();
     const config = resolveProjectBySlug(projects, requestedProjectName);
     if (!config) {

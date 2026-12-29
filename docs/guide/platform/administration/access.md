@@ -236,7 +236,7 @@ other grant, signing in through another login is refused with a prompt to use
 the company login, and nothing is revoked. Someone who leaves the required
 groups is refused at their next sign-in through the company login. When nothing
 admits the account any more, Void refuses the login and ends all of the account's sessions, including CLI
-logins and connected-app access. Project deploy tokens the account created are
+logins and connected-app access. Project tokens the account created are
 revoked too.
 
 Before you save a policy change or remove a grant that would refuse existing
@@ -254,7 +254,7 @@ working until they sign in again or the sessions expire. To end them right
 away, sign the user out everywhere with
 [`void platform user sign-out <id>`](../../../reference/cli/platform-users.md) or
 **Sessions** on their page in the admin dashboard. Signing out leaves the
-project deploy tokens they created working. To cut someone off completely,
+project tokens they created working. To cut someone off completely,
 [suspend the account](../../../reference/cli/platform-users.md), which also
 refuses those tokens, or have a project owner revoke each token with
 [`void project token revoke`](../../../reference/cli/project.md).

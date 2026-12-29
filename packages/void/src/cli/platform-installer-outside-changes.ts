@@ -277,7 +277,7 @@ export async function reviewPlatformWorkerOutsideChanges(
         `platform: ${formatPlatformWorkerOutsideChanges(changes)}`,
         NO_WORKER_CHANGED,
         'This command replaces their configuration with the Void configuration. It can ask for your approval only in a terminal.',
-        `Run this command once in a terminal to review them:\n${input.command}`,
+        `Run this command once in a terminal to review them:\n\`${input.command}\``,
       ].join('\n'),
     );
   }

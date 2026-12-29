@@ -16,9 +16,10 @@ type StepCallback<T> = (context: WorkflowStepContext) => Promise<T>;
 // request scope: a D1 session belongs to the step attempt that opened it. The Workflow's own
 // `ctx` keeps their `waitUntil()` work alive.
 function scopedStep(step: WorkflowStep, env: RuntimeEnv, host: WaitUntilHost): WorkflowStep {
-  function scoped<Input, Output>(callback: (input: Input) => Output) {
+  function scoped<Input, Output>(callback: (input: Input) => Output | Promise<Output>) {
     return typeof callback === 'function'
-      ? (input: Input) => withRuntimeEnv(env, () => callback(input), host)
+      ? // Await inside the request: a step can return a query, which runs once it's awaited.
+        (input: Input) => withRuntimeEnv(env, async (): Promise<Output> => callback(input), host)
       : callback;
   }
 
