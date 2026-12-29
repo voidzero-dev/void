@@ -14,6 +14,7 @@ import type {
 import { PlatformCloudflareApiError } from './platform-cloudflare.ts';
 import type { CloudflareWorkerBinding, PlatformCloudflareClient } from './platform-cloudflare.ts';
 import { PLATFORM_WORKERS_PERMISSION } from './platform-credential-label.ts';
+import { listedProjects } from './platform-installer-database.ts';
 import { platformTrafficAttachmentWorker } from './platform-traffic.ts';
 import { readPlatformDatabase } from './platform-zero-trust-uninstall.ts';
 
@@ -644,8 +645,6 @@ export async function checkPurgeResourcesCredentials(
   }
 }
 
-const LISTED_PROJECTS = 20;
-
 /** The refusal when --purge-resources cannot read what it checks, such as the project list. */
 function purgeResourcesDatabaseRefusal(subject: string): (reason: string) => string {
   return (reason) =>
@@ -680,10 +679,7 @@ export async function assertPlatformProjectsGone(
         `platform: Refusing --purge-resources while the platform still has ${slugs.length === 1 ? '1 project' : `${slugs.length} projects`}.`,
         "--purge-resources deletes the platform, and only the running platform can delete each project's Workers, storage, and domains.",
         'Delete each project first with `void project delete <name>`, then retry:',
-        ...slugs.slice(0, LISTED_PROJECTS).map((slug) => `  ${slug}`),
-        ...(slugs.length > LISTED_PROJECTS
-          ? [`  …and ${slugs.length - LISTED_PROJECTS} more`]
-          : []),
+        ...listedProjects(slugs),
       ].join('\n'),
     );
   }

@@ -41,7 +41,7 @@ import {
   assertVoidCreatedHyperdriveTrustsDatabase,
   claimPlatformDatabase,
   assertPlatformRuntimeSafety,
-  PLATFORM_ROLLBACK_GUARDED_PROTOCOLS,
+  removedRollbackProtocols,
 } from './platform-installer-database.ts';
 import {
   platformHealthCheckUrls,
@@ -422,16 +422,13 @@ export async function installPlatform(
   const checkResourceCompatibility = async (
     lock: Pick<PlatformDatabaseLifecycleLock, 'assertRollbackSafe'>,
   ) => {
-    // An older CLI can drop the Sandbox size marker when saving a checkpoint.
-    // Check the catalog on existing databases even when the marker is gone.
-    const checkSandboxSize = hadPriorWorkers || !!existing?.databaseSchemaDigest;
-    const removed = PLATFORM_ROLLBACK_GUARDED_PROTOCOLS.filter(
-      (protocol) =>
-        runtime[protocol] !== 1 &&
-        ((protocol === 'sandboxSizeLimit' && checkSandboxSize) ||
-          state.manifest[protocol] === 1 ||
-          dependencies.databaseRollbackSource?.manifest[protocol] === 1),
-    );
+    if (!hadPriorWorkers && !existing?.databaseSchemaDigest) {
+      return;
+    }
+    const removed = removedRollbackProtocols(runtime, [
+      state.manifest,
+      dependencies.databaseRollbackSource?.manifest,
+    ]);
     if (removed.length === 0) {
       return;
     }
@@ -1245,6 +1242,8 @@ export {
 export { recordResource } from './platform-installer-resources.ts';
 
 export {
+  assertPlatformRollbackSafe,
+  removedRollbackProtocols,
   PLAN_DATABASE_TIMEOUTS,
   PlatformDatabaseUnreachableError,
   platformDatabaseClientUrl,

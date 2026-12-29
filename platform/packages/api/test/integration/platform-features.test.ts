@@ -18,6 +18,7 @@ import app, { FAST_CRON, scheduled } from '../../src/index.ts';
 import { featureOperatorRoutes } from '../../src/operator/feature-routes.ts';
 import { resolvePlan, writePlanCatalog } from '../../src/plans.ts';
 import { readPlatformFeatureProjects } from '../../src/platform-features.ts';
+import { processPlatformQueue } from '../../src/platform-queue.ts';
 import { SandboxControl } from '../../src/sandbox-control.ts';
 import {
   deployments,
@@ -28,8 +29,11 @@ import {
   securityScans,
   platformSettings,
 } from '../../src/schema.ts';
+import { SecurityScanControl } from '../../src/security/control.ts';
 import { securityLocalTreeKey } from '../../src/security/local-check.ts';
 import { securityRawOutputPrefix } from '../../src/security/maintenance.ts';
+import { SecurityScanScheduler } from '../../src/security/scheduler.ts';
+import { memoryDurableStorage } from '../helpers/memory-storage.ts';
 import {
   cfError,
   cfSuccess,
@@ -74,7 +78,7 @@ let userJwt: string;
 let userId: string;
 /** Paths of the requests to Cloudflare. */
 let requests: Array<string>;
-let answerCloudflare: (path: string, method: string) => Promise<Response> | Response;
+let answerCloudflare: (path: string, method: string, body: string) => Promise<Response> | Response;
 
 function installation(capabilities: Partial<PlatformCapabilities>): PlatformInstallationManifest {
   const deployment = createPlatformDeploymentManifest({
@@ -236,14 +240,14 @@ async function liveProject(slug: string, manifest: object) {
   return { project, deployment };
 }
 
-/** Deploys a static page through the API, as a user does. */
-async function deployPage(): Promise<void> {
+/** Asks the API to deploy a static page, as the CLI does. */
+async function requestPageDeploy(manifest: object): Promise<Response> {
   const project = await createTestProject(env.db, userId, 'web');
   const hash = 'a'.repeat(32);
   const page = new TextEncoder().encode('<h1>Hello</h1>');
   await stageUploadedAsset(env, project.id, hash, page);
-  const deployed = await fetchApi(`/projects/${project.id}/deploy`, userJwt, {
-    manifest: { version: 3, assetManifestVersion: 2, bindings: {}, type: 'static' },
+  return fetchApi(`/projects/${project.id}/deploy`, userJwt, {
+    manifest: { version: 3, assetManifestVersion: 2, bindings: {}, type: 'static', ...manifest },
     assetManifest: {
       '/index.html': { blake3: hash, md5: 'b'.repeat(32), size: page.byteLength },
     },
@@ -251,7 +255,10 @@ async function deployPage(): Promise<void> {
     commit: null,
     preflight: null,
   });
-  await deployed.text();
+}
+
+async function deployPage(): Promise<void> {
+  await (await requestPageDeploy({})).text();
   expect(await env.db.select().from(deployments)).toMatchObject([{ status: 'live' }]);
 }
 
@@ -306,7 +313,11 @@ beforeEach(async () => {
     const request = new Request(input, init);
     const { pathname } = new URL(request.url);
     requests.push(pathname);
-    return answerCloudflare(pathname, request.method);
+    return answerCloudflare(
+      pathname,
+      request.method,
+      typeof init?.body === 'string' ? init.body : '',
+    );
   });
 });
 afterEach(() => {
@@ -375,6 +386,33 @@ it.each([
     expect(await savedCapabilities()).toMatchObject({ images: true });
   },
 );
+
+it('counts images when no project that uses them now had one before this month', async () => {
+  await installed({ images: true });
+  const { project } = await liveProject('web', { bindings: { images: 'IMAGES' } });
+  // Its live version no longer uses images. It made all the earlier ones.
+  const { project: former } = await liveProject('gallery', { bindings: {} });
+  const made = [
+    { project: former.id, earlier: true, images: 900 },
+    { project: project.id, earlier: false, images: 12 },
+  ];
+  answerCloudflare = (path, _method, sql) => {
+    if (!path.endsWith('/analytics_engine/sql')) {
+      return cfSuccess([]);
+    }
+    const asked = made.filter((row) => !sql.includes('blob1 IN') || sql.includes(row.project));
+    return Response.json({
+      data: asked.map((row) => ({
+        project_id: row.project,
+        images: row.earlier ? 0 : row.images,
+        earlier: row.earlier ? row.images : 0,
+      })),
+    });
+  };
+  expect((await setFeature('images', 'off', { dryRun: true })).body.projects).toMatchObject([
+    { slug: 'web', images: 12 },
+  ]);
+});
 
 it.each([
   [403, 424, 'token_permission_missing', 'Add Account → Pipelines → Write to it.'],
@@ -1140,8 +1178,8 @@ it('lists the projects that security audits scan, and the ones with a scan left'
   expect(await slugs()).toEqual(['docs']);
 });
 
-it('stops new sandboxes when they are turned off, and keeps running ones', async () => {
-  await installed({ sandbox: true });
+/** A live app with a Sandbox. `connect` is a call from its controller, in another isolate. */
+async function sandboxApp() {
   const { project, deployment } = await liveProject('agent', {
     bindings: {},
     sandbox: { runtime: { protocol: 1 } },
@@ -1176,7 +1214,12 @@ it('stops new sandboxes when they are turned off, and keeps running ones', async
       },
     });
   };
-  const run = { instance: 'instance', generation: 'run' };
+  return { project, connect, run: { instance: 'instance', generation: 'run' } };
+}
+
+it('stops new sandboxes when they are turned off, and keeps running ones', async () => {
+  await installed({ sandbox: true });
+  const { project, connect, run } = await sandboxApp();
   expect(await connect().reserve(run)).toEqual({ ok: true });
   expect(
     await setFeature('sandbox', 'off', { confirmed: { projects: [project.id] } }),
@@ -1187,6 +1230,74 @@ it('stops new sandboxes when they are turned off, and keeps running ones', async
   const refused = { ok: false, reason: 'unavailable' };
   expect(await control.reserve(run)).toEqual(refused);
   expect(await control.started({ ...run, reused: false })).toEqual(refused);
+});
+
+it("starts a sandbox when this isolate doesn't have Sandboxes on yet", async () => {
+  await installed({});
+  await saveRecord(installation({ sandbox: true }));
+  const { connect, run } = await sandboxApp();
+  expect(await connect().reserve(run)).toEqual({ ok: true });
+  expect(await connect().started({ ...run, reused: false })).toEqual({ ok: true });
+});
+
+it.each([
+  ['continues', 'on yet', { sandbox: true, securityAudits: true }],
+  ['ends', 'on, and neither does the platform', { sandbox: true }],
+])("%s a scan when this isolate doesn't have security audits %s", async (_, _state, saved) => {
+  await installed({ sandbox: true });
+  await saveRecord(installation(saved));
+  await saveSecurityPolicy(env, { mode: 'all' });
+  const { project, deployment } = await liveProject('web', { bindings: {} });
+  await insertRunningScan(env, 'running', project.id, deployment.id);
+  const props = { protocol: 1, installation: INSTALLATION_ID };
+  const on = 'securityAudits' in saved;
+
+  const control = new SecurityScanControl({ props } as never, env as never);
+  Object.assign(control, { ctx: { props }, env });
+  expect(await control.heartbeat('running', 1)).toMatchObject({ ok: on });
+
+  await insertSecurityScan(env, project.id, deployment.id, {
+    id: 'queued',
+    status: 'queued',
+    first_queued_at: new Date().toISOString(),
+    finished_at: null,
+  });
+  const { storage, alarm } = memoryDurableStorage();
+  const scheduler = new SecurityScanScheduler({ storage } as never, env as never);
+  Object.assign(scheduler, { ctx: { storage }, env });
+  await scheduler.alarm();
+  expect(alarm.at !== null).toBe(on);
+});
+
+it("runs an accepted deploy when this isolate doesn't have a feature it uses on yet", async () => {
+  await installed({});
+  await saveRecord(installation({ media: true }));
+  Object.assign(env, { DEPLOYMENTS_QUEUE: { send: async () => {} } });
+  // The isolate that accepts the deploy has the setting.
+  const accepting = serializePlatformCapabilities(
+    installation({ media: true }).deployment.capabilities,
+  );
+  const cached = env;
+  env = { ...env, PLATFORM_CAPABILITIES: accepting, ROUTING: new MemoryKVNamespace() as never };
+  const accepted = await requestPageDeploy({ version: 14, bindings: { media: 'MEDIA' } });
+  await accepted.body?.cancel();
+  env = cached;
+  const ack = vi.fn();
+  await processPlatformQueue(
+    {
+      queue: 'void-deployments',
+      messages: [
+        {
+          body: { deploymentId: accepted.headers.get('x-void-deployment-id') },
+          ack,
+          retry: vi.fn(),
+        },
+      ],
+    } as never,
+    env as never,
+  );
+  expect(ack).toHaveBeenCalledOnce();
+  expect(await env.db.select().from(deployments)).toMatchObject([{ status: 'live' }]);
 });
 
 it('says what to turn off before security audits', async () => {
@@ -1525,6 +1636,23 @@ it('asks before it resumes scans with the saved mode', async () => {
   expect(await setFeature('security-audits', 'on', { dryRun: true })).toMatchObject({
     body: { changed: false, work: [] },
   });
+});
+
+it('asks before it starts the parts of a feature again that are saved as on', async () => {
+  await installed({ ai: false, webSearch: true });
+  const confirmed = await previewFeature('ai', 'on');
+  expect(confirmed.work).toEqual(['starts Web Search again, which is saved as on']);
+  expect(await setFeature('ai', 'on', { confirmed: { ...confirmed, work: [] } })).toMatchObject({
+    status: 409,
+    body: { message: expect.stringContaining('this now also starts Web Search again') },
+  });
+  expect(await savedCapabilities()).toMatchObject({ ai: false });
+
+  // It can be turned off before AI is turned on.
+  expect(await setFeature('web-search', 'off')).toMatchObject({ body: { changed: true } });
+  expect((await previewFeature('ai', 'on')).work).toEqual([]);
+  expect(await setFeature('ai', 'on')).toMatchObject({ status: 200 });
+  expect(await savedCapabilities()).toMatchObject({ ai: true, webSearch: false });
 });
 
 it('still cleans up earlier scans after security audits are turned off', async () => {

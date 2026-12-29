@@ -331,9 +331,21 @@ function TurnOnFacts({ feature, work }: { feature: FeatureRowData; work: Readonl
 }
 
 function TurnOffFacts({ feature, count }: { feature: FeatureRowData; count: number }) {
-  const { title, whenOff } = feature;
+  const { title, needs, whenOff } = feature;
   if (!whenOff) {
     return null;
+  }
+  if (needs) {
+    return (
+      <>
+        <FeatureFact kind="allowed">
+          {title} doesn’t work now, because {needs.title} is off.
+        </FeatureFact>
+        <FeatureFact kind="stops">
+          <b>It stays off</b> when you turn on {needs.title}.
+        </FeatureFact>
+      </>
+    );
   }
   const { applies, stops, because, keeps } = whenOff;
   if (applies === 'now') {

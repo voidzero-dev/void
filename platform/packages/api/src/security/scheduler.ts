@@ -7,6 +7,7 @@ import { createDb } from '../db.ts';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { withFeatureSettings } from '../feature-settings.ts';
+import { confirmFeatureSettings } from '../installation-record.ts';
 import { securityScannerNames, securityScannerTarget } from '../provisioning/security-scanner.ts';
 import type { StartResult, StartScanRequest } from '../security-scanner-controller-runtime.ts';
 import { errorMessage } from '../zero-trust/errors.ts';
@@ -556,7 +557,8 @@ export class SecurityScanScheduler extends DurableObject<ApiEnv['Bindings']> {
   }
 
   async alarm(): Promise<void> {
-    const env = await withFeatureSettings(this.env);
+    // Without another alarm, the queue waits for the hourly maintenance.
+    const env = await confirmFeatureSettings(await withFeatureSettings(this.env), 'securityAudits');
     if (!getPlatformCapabilities(env).securityAudits) {
       return;
     }

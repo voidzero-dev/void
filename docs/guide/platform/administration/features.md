@@ -81,7 +81,7 @@ Turning a feature off deletes nothing. When it applies depends on the feature:
 | At the next deploy or rollback that uses it | `ai-search`, `vectorize`, `media`, `analytics-engine`, `pipelines`, `artifacts`, `dynamic-workers` |
 | To new domains only                         | `custom-domains`                                                                                   |
 
-With `ai` off, `web-search` doesn't work either. You also can't deploy an app that uses AI, or roll back to a version that does. AI Search can still use a gateway.
+With `ai` off, `web-search` doesn't work either. Its own setting stays saved, so turning `ai` on starts it again, and the page and the command say so before they apply it. To keep it off, turn `web-search` off first. You also can't deploy an app that uses AI, or roll back to a version that does. AI Search can still use a gateway.
 
 With `sandbox` off, no new sandbox starts. Running sandboxes continue, and snapshots stay.
 
@@ -99,6 +99,7 @@ Features also can't change after a newer CLI saved settings that the platform's 
 
 - **Upgrade with a current CLI.** A CLI from before `void platform feature` turns Sandboxes on again when it upgrades a platform. With security audits off, uninstalling with CLI 1.21.1 leaves the scanner in the Cloudflare account. The current CLI removes it.
 - **Roll back to a version that lacks a feature.** The rollback stops and says which feature to turn off first. `void platform rollback --plan` does too.
+- **Projects that have something of that feature block the rollback too, also when it's off.** This applies to Vectorize and AI Search indexes, Basin Pipelines, Artifacts repositories and feature flags, because the older version can't delete them. The error lists the projects. Delete each with `void project delete <name>`, wait a few minutes until the platform has deleted what they had, and roll back again. If you want to keep the projects, stay on a version that supports the feature.
 - **Don't roll platform Workers back in the Cloudflare dashboard.** A version from before this setting uses the features it was deployed with. Use `void platform rollback`.
 
 If a platform is too old for `void platform feature`, the command says how to upgrade it.

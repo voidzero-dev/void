@@ -1,10 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import {
   parsePlatformInstallationManifest,
+  PLATFORM_FEATURES,
   recordInstallationStep,
   parsePlatformAccessProtection,
 } from '@void/platform';
-import type { PlatformInstallationManifest, PlatformLoginKind } from '@void/platform';
+import type {
+  PlatformCapabilityName,
+  PlatformInstallationManifest,
+  PlatformLoginKind,
+} from '@void/platform';
 import type {
   PlatformRuntimeDatabaseManifest,
   PlatformRuntimeManifest,
@@ -1233,28 +1238,64 @@ async function claimPlatformDatabaseConnection(
 /** Runtime protocols whose removal the platform database must allow before a rollback. */
 export type PlatformRollbackGuardedProtocol = Extract<
   PlatformRuntimeProtocol,
-  'flagship' | 'managedWorkflows' | 'projectLimits' | 'sandboxSnapshotLimits' | 'sandboxSizeLimit'
+  | 'flagship'
+  | 'managedWorkflows'
+  | 'projectLimits'
+  | 'sandboxSnapshotLimits'
+  | 'sandboxSizeLimit'
+  | 'cloudflareArtifacts'
+  | 'aiSearch'
+  | 'vectorize'
+  | 'pipelines'
 >;
 
 /**
- * What a runtime without the protocol cannot handle: rows an `inUse` query finds, or plan
- * limits a saved catalog sets. Older runtimes require exactly their own plan limit keys.
+ * What a runtime without the protocol cannot handle: rows an `inUse` query finds, plan limits a
+ * saved catalog sets, or the `resource` that projects have of a feature, which only a runtime with
+ * the protocol can delete. Older runtimes require exactly their own plan limit keys.
+ *
+ * `always` checks the database whenever the runtime lacks the protocol. Otherwise it's only checked
+ * when the installation record or the installed runtime has the protocol.
  */
 type PlatformRollbackGuard =
-  | Readonly<{ inUse: string; refusal: string }>
-  | Readonly<{ planLimits: ReadonlyArray<keyof PlanLimits> }>;
+  | Readonly<{ inUse: string; refusal: string; always?: true }>
+  | Readonly<{ planLimits: ReadonlyArray<keyof PlanLimits>; always?: undefined }>
+  | Readonly<{
+      feature: PlatformCapabilityName;
+      /** The `type` in the `resources` table, and in the `cf-resource` jobs that delete it. */
+      resource: string;
+      /** What the resources are, such as `Vectorize indexes`. */
+      title: string;
+      /** The other kinds of cleanup job that only a runtime with the protocol runs. */
+      jobs?: ReadonlyArray<string>;
+      always: true;
+    }>;
 
 const PLATFORM_ROLLBACK_GUARDS: Readonly<
   Record<PlatformRollbackGuardedProtocol, PlatformRollbackGuard>
 > = {
-  flagship: {
-    inUse: `SELECT
-    EXISTS (SELECT 1 FROM resources WHERE type='flagship')
-    OR EXISTS (SELECT 1 FROM project_cleanup_jobs WHERE kind='cf-resource' AND payload->>'type'='flagship')
-    AS in_use`,
-    refusal:
-      'platform: This installation has feature flag resources or pending cleanup jobs. Choose a runtime that supports feature flags.',
+  flagship: { feature: 'flagship', resource: 'flagship', title: 'feature flags', always: true },
+  cloudflareArtifacts: {
+    feature: 'artifacts',
+    resource: 'artifacts',
+    title: 'Artifacts repositories',
+    jobs: ['artifacts-namespace', 'artifacts-tokens'],
+    always: true,
   },
+  aiSearch: {
+    feature: 'aiSearch',
+    resource: 'ai-search',
+    title: 'AI Search indexes',
+    jobs: ['ai-search-namespace'],
+    always: true,
+  },
+  vectorize: {
+    feature: 'vectorize',
+    resource: 'vectorize',
+    title: 'Vectorize indexes',
+    always: true,
+  },
+  pipelines: { feature: 'pipelines', resource: 'pipeline', title: 'Basin Pipelines', always: true },
   // Older runtimes cannot run an existing Workflow, clean up its owner, or parse a catalog
   // saved with Workflow limits.
   managedWorkflows: {
@@ -1269,8 +1310,10 @@ const PLATFORM_ROLLBACK_GUARDS: Readonly<
   },
   projectLimits: { planLimits: planLimitsIntroducedBy(['projectLimits']) },
   sandboxSnapshotLimits: { planLimits: planLimitsIntroducedBy(['sandboxSnapshotLimits']) },
-  // Older runtimes read a catalog with a Sandbox size limit, but don't apply it.
+  // Older runtimes read a catalog with a Sandbox size limit, but don't apply it. An older CLI can
+  // drop the marker when it saves the installation record.
   sandboxSizeLimit: {
+    always: true,
     inUse: `SELECT EXISTS (SELECT 1 FROM platform_settings, LATERAL jsonb_array_elements(value->'plans') plan
       WHERE key='plans:catalog' AND coalesce(plan->>'sandboxMaxInstanceType', 'standard-4') <> 'standard-4')
     AS in_use`,
@@ -1279,8 +1322,36 @@ const PLATFORM_ROLLBACK_GUARDS: Readonly<
   },
 };
 
-export const PLATFORM_ROLLBACK_GUARDED_PROTOCOLS: ReadonlyArray<PlatformRollbackGuardedProtocol> =
-  Object.keys(PLATFORM_ROLLBACK_GUARDS) as Array<PlatformRollbackGuardedProtocol>;
+/**
+ * The guarded protocols that `target` lacks and an existing platform can rely on, because
+ * `installed` has them or because nothing records that it does.
+ */
+export function removedRollbackProtocols(
+  target: Readonly<Partial<Record<PlatformRollbackGuardedProtocol, 0 | 1>>>,
+  installed: ReadonlyArray<
+    Readonly<Partial<Record<PlatformRollbackGuardedProtocol, 0 | 1>>> | undefined
+  >,
+): ReadonlyArray<PlatformRollbackGuardedProtocol> {
+  const guarded = Object.keys(PLATFORM_ROLLBACK_GUARDS) as Array<PlatformRollbackGuardedProtocol>;
+  return guarded.filter(
+    (protocol) =>
+      target[protocol] !== 1 &&
+      (PLATFORM_ROLLBACK_GUARDS[protocol].always ||
+        installed.some((record) => record?.[protocol] === 1)),
+  );
+}
+
+/** Check a rollback plan, which holds no lifecycle lock. */
+export function assertPlatformRollbackSafe(
+  databaseUrl: string,
+  installationId: string,
+  ownershipNonce: string,
+  protocols: ReadonlyArray<PlatformRollbackGuardedProtocol>,
+): Promise<void> {
+  return readClaimedPlatformDatabase(databaseUrl, installationId, ownershipNonce, (pool) =>
+    assertRollbackSafe(pool, protocols),
+  );
+}
 
 /**
  * Refuses a rollback to a runtime without `protocols` while the platform database still
@@ -1297,6 +1368,10 @@ export async function assertRollbackSafe(
       planLimits.push(...guard.planLimits);
       continue;
     }
+    if ('resource' in guard) {
+      await assertProjectResourcesGone(client, guard);
+      continue;
+    }
     const result = await client.query<{ in_use: boolean }>(guard.inUse);
     if (result.rows[0]?.in_use !== false) {
       throw new Error(guard.refusal);
@@ -1304,6 +1379,58 @@ export async function assertRollbackSafe(
   }
   if (planLimits.length > 0) {
     await assertPlanLimitsRollbackSafe(client, planLimits);
+  }
+}
+
+const LISTED_PROJECTS = 20;
+
+/** The lines that name `slugs` in an error. */
+export function listedProjects(slugs: ReadonlyArray<string>): Array<string> {
+  const lines = slugs.slice(0, LISTED_PROJECTS).map((slug) => `  ${slug}`);
+  return slugs.length > LISTED_PROJECTS
+    ? [...lines, `  …and ${slugs.length - LISTED_PROJECTS} more`]
+    : lines;
+}
+
+/**
+ * Turning a feature off keeps what projects have of it. A runtime without the feature can't delete
+ * that with a project, or finish a deletion that already started, so it would stay in the account.
+ */
+async function assertProjectResourcesGone(
+  client: QueryConnection,
+  { feature, resource, title, jobs = [] }: Extract<PlatformRollbackGuard, { resource: string }>,
+): Promise<void> {
+  const projects = await client.query<{ slug: string }>(
+    `SELECT slug FROM projects WHERE id IN (SELECT project_id FROM resources WHERE type = $1)
+     ORDER BY slug`,
+    [resource],
+  );
+  if (projects.rows.length > 0) {
+    throw new Error(
+      [
+        `platform: The chosen runtime can't delete ${title}, and these projects have some:`,
+        ...listedProjects(projects.rows.map(({ slug }) => slug)),
+        `They would stay in the Cloudflare account. Choose a runtime that supports ${PLATFORM_FEATURES[feature].title}, or delete each of these projects first with \`void project delete <name>\`, then try again.`,
+      ].join('\n'),
+    );
+  }
+  // An upgrade can start from a platform that is older than the table.
+  const table = await client.query<{ present: boolean }>(
+    `SELECT to_regclass('public.project_cleanup_jobs') IS NOT NULL AS "present"`,
+  );
+  if (table.rows[0]?.present !== true) {
+    return;
+  }
+  const pending = await client.query<{ jobs: number; last_error: string | null }>(
+    `SELECT count(*)::int AS jobs, max(last_error) AS last_error FROM project_cleanup_jobs
+     WHERE kind = ANY($2::text[]) OR (kind = 'cf-resource' AND payload->>'type' = $1)`,
+    [resource, [...jobs]],
+  );
+  const [{ jobs: count, last_error: lastError }] = pending.rows;
+  if (count > 0) {
+    throw new Error(
+      `platform: The platform is still deleting ${title} that projects no longer use, and the chosen runtime can't finish that. The platform usually does it within minutes. Try again then, with \`--plan\` to only check.${lastError ? ` Last error: ${lastError}` : ''}`,
+    );
   }
 }
 

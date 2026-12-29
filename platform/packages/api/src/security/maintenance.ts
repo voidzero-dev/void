@@ -12,9 +12,9 @@ import { SECURITY_ENTITLEMENT_MAX_AGE_MS } from '@void/platform/security-policy'
 import type { SecurityPolicy } from '@void/platform/security-policy';
 import { and, asc, lt, sql } from 'drizzle-orm';
 import { paginatedR2Delete } from '../assets.ts';
-import { getPlatformCapabilities } from '../capabilities.ts';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
+import { isFeatureOnInRecord } from '../installation-record.ts';
 import { deriveSecurityScanTag } from '../proxy-token.ts';
 import { queueSecurityDigest, queueSecurityStreakNotifications } from './alerts.ts';
 import { pokeSecurityScanScheduler, securityBestEffort, securityScheduler } from './enqueue.ts';
@@ -134,7 +134,7 @@ export async function runSecurityMaintenance(
   now: number,
   deps: SecurityMaintenanceDeps = realDeps(env, db),
 ): Promise<SecurityMaintenanceReport> {
-  const auditsOn = getPlatformCapabilities(env).securityAudits;
+  const auditsOn = await isFeatureOnInRecord(db, env, 'securityAudits');
   const policy = await readSecurityPolicyLenient(db);
   const reaped = await step('reaper', 0, async () => {
     const scans = await reapExpiredSecurityScans(db, now);

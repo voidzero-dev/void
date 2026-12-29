@@ -16,6 +16,7 @@ import type { SQL } from 'drizzle-orm';
 import type { DbOrTx } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { generateId } from '../id.ts';
+import { isFeatureOnInRecord } from '../installation-record.ts';
 import { ProjectAccessDeniedError, projectRoleForUser } from '../project-access.ts';
 import { recordProjectAuditEvent, SYSTEM_ACTOR } from '../project-audit.ts';
 import type { ProjectAuditAction, ProjectAuditActor } from '../project-audit.ts';
@@ -33,7 +34,7 @@ import {
 } from '../zero-trust/configuration.ts';
 import { ZeroTrustUnavailableError } from '../zero-trust/errors.ts';
 import { projectZeroTrustAvailable } from '../zero-trust/state.ts';
-import { securityAuditsOn, securityScanHoldsInputSql, securityScanInputPrefix } from './enqueue.ts';
+import { securityScanHoldsInputSql, securityScanInputPrefix } from './enqueue.ts';
 import { SecurityApiError } from './errors.ts';
 import { SECURITY_FINDINGS_CAPPED_NOTE } from './findings.ts';
 import { securityNotesLeftFilesUnread } from './input/build.ts';
@@ -732,7 +733,10 @@ export async function gateAsk(
 /** The gate's own flip: the open request `requestId` is judged again (`closed` if it is not open). */
 export async function gateFlip(
   tx: DbOrTx,
-  env: Pick<ApiEnv['Bindings'], 'PLATFORM_CAPABILITIES' | 'STATIC_ASSETS_R2'>,
+  env: Pick<
+    ApiEnv['Bindings'],
+    'PLATFORM_CAPABILITIES' | 'PLATFORM_INSTALLATION_ID' | 'STATIC_ASSETS_R2'
+  >,
   input: Readonly<{ projectId: string; requestId: string; effects: GateEffects }>,
 ): Promise<GateStep | { kind: 'closed' }> {
   const gate = await readGateState(tx);
@@ -750,7 +754,7 @@ export async function gateFlip(
       request,
       'gate_off',
       SYSTEM_ACTOR,
-      securityAuditsOn(env),
+      await isFeatureOnInRecord(tx, env, 'securityAudits'),
     );
     return { kind: 'held', request: canceled };
   }

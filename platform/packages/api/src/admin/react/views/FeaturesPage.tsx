@@ -279,8 +279,8 @@ function FeatureRow({
   setupSteps: number | null;
   check: CheckFeature;
 }) {
-  const { name, capability, title, summary, on, needs, tokenProblem, permissions, projectCount } =
-    feature;
+  const { name, capability, title, summary, on, saved, needs, tokenProblem } = feature;
+  const { permissions, projectCount } = feature;
   const NeededIcon = needs && FEATURE_ICONS[needs.capability];
   const checkAgain = (label: string) => (
     <Button
@@ -388,7 +388,7 @@ function FeatureRow({
         ) : (
           <Switch
             label={title}
-            checked={on}
+            checked={saved}
             // The one that is checked stays enabled, so it keeps the focus for after the dialog.
             disabled={readOnly || (checking !== null && checking !== name)}
             onChange={(checked) => void check(feature, checked)}
@@ -399,7 +399,13 @@ function FeatureRow({
         <div className="void-feature-note" data-tone="warning" role="status">
           <p>{message.text}</p>
         </div>
-      ) : hasSteps ? null : tokenProblem === 'missing' ? (
+      ) : hasSteps ? null : needs && saved ? (
+        <div className="void-feature-note" role="status">
+          <p>
+            Saved as on. {title} starts again when you turn on {needs.title}.
+          </p>
+        </div>
+      ) : tokenProblem === 'missing' ? (
         <div className="void-feature-note" data-tone="warning" role="status">
           <p>
             Cloudflare refused the platform’s token. Add{' '}

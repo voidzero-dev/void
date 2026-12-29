@@ -16,6 +16,7 @@ import {
   GITHUB_API_VERSION,
   getInstallationToken,
 } from '../github/installation-token.ts';
+import { isFeatureOnInRecord } from '../installation-record.ts';
 import { OperatorError } from '../operator/common.ts';
 import { getPlatformApiUrl } from '../platform-identity.ts';
 import {
@@ -559,7 +560,7 @@ export async function handleSecurityCheckRerequest(
   db: Db,
   request: SecurityCheckRerequest,
 ): Promise<SecurityCheckRerequestResult> {
-  if (!getPlatformCapabilities(env).securityAudits) {
+  if (!(await isFeatureOnInRecord(db, env, 'securityAudits'))) {
     return ignored('security audits are off');
   }
   const installationId = idText(request.installationId);

@@ -1,5 +1,9 @@
 import { isRecord } from '@void/deploy-core';
-import { parsePlatformInstallationManifest, readPlatformCapabilities } from '@void/platform';
+import {
+  parsePlatformInstallationManifest,
+  readPlatformCapabilities,
+  serializePlatformCapabilities,
+} from '@void/platform';
 import type {
   PlatformCapabilities,
   PlatformCapabilityName,
@@ -7,6 +11,7 @@ import type {
 } from '@void/platform';
 import { sql } from 'drizzle-orm';
 import { getPlatformCapabilities } from './capabilities.ts';
+import { createDb } from './db.ts';
 import type { DbOrTx } from './db.ts';
 import type { ApiEnv } from './env.ts';
 import { capabilitiesWithSettings } from './feature-settings.ts';
@@ -75,6 +80,21 @@ export async function readCapabilitiesInRecord(
   return isRecord(saved)
     ? capabilitiesWithSettings(deployed, readPlatformCapabilities(saved, 'capabilities'))
     : deployed;
+}
+
+/**
+ * `env`, with the settings in the record when its copy has `name` off. Work that ends for good when a
+ * feature is off, or that nothing tries again, asks this first: right after a feature is turned on,
+ * the copy still has it off for a minute.
+ */
+export async function confirmFeatureSettings<
+  T extends InstallationRecordEnv & Pick<ApiEnv['Bindings'], 'HYPERDRIVE'>,
+>(env: T, name: PlatformCapabilityName): Promise<T> {
+  if (!env.PLATFORM_INSTALLATION_ID || getPlatformCapabilities(env)[name]) {
+    return env;
+  }
+  const saved = await readCapabilitiesInRecord(createDb(env.HYPERDRIVE.connectionString), env);
+  return { ...env, PLATFORM_CAPABILITIES: serializePlatformCapabilities(saved) };
 }
 
 export async function isFeatureOnInRecord(
