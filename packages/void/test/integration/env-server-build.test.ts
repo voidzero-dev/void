@@ -124,6 +124,15 @@ await render({});`,
       'an ES module that env.js requires',
       { 'env.js': "require('./schema.mjs');\n", 'schema.mjs': ES_SCHEMA },
     ],
+    [
+      'a file that env.ts loads through createRequire()',
+      {
+        'env.ts': `import { createRequire } from 'node:module';
+export default createRequire(import.meta.url)('./schema.cjs');
+`,
+        'schema.cjs': COMMONJS_SCHEMA,
+      },
+    ],
   ])(
     'rejects a server value in browser code with a CommonJS schema in %s',
     { timeout: 60_000 },

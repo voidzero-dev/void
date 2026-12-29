@@ -89,13 +89,24 @@ describe('loadUserEnvFile', () => {
     [
       'Node.js',
       [],
-      ['PACKAGED', 'PACKAGED', 'FIRST', 'SECOND', 'FIRST', 'SECOND', 'FIRST', 'EDITED', ''],
+      ['PACKAGED', 'PACKAGED', 'FIRST', 'SECOND', 'FIRST', 'SECOND', 'FIRST', 'EDITED', 'EDITED'],
     ],
-    // A file that env.ts imports runs once there. Its first schema stays, or the last one of any file.
+    // Bun itself runs the files again. Node without import hooks can't, so an edit doesn't show and a
+    // second app that uses the file fails.
     [
       'Bun',
       ['--import', BUN_MODULE],
-      ['PACKAGED', 'PACKAGED', 'FIRST', 'SECOND', 'FIRST', 'SECOND', 'SECOND', 'FIRST', 'FIRST'],
+      [
+        'PACKAGED',
+        'PACKAGED',
+        'FIRST',
+        'SECOND',
+        'FIRST',
+        'SECOND',
+        'no defineEnv',
+        'FIRST',
+        'FIRST',
+      ],
     ],
   ])(
     'reads a schema from a file that env.ts imports on every load in %s',
@@ -114,8 +125,11 @@ const write = (file, text) => writeFileSync(join(import.meta.dirname, file), tex
 const declare = (file, key) =>
   write(file, 'import { defineEnv, string } from ${source('runtime/env/public.ts')};' +
     'export const env = defineEnv({ ' + key + ': string() });');
-const load = async (file) =>
-  Object.keys((await loadAppEnvSchema(join(import.meta.dirname, file))) ?? {}).join();
+const load = (file) =>
+  loadAppEnvSchema(join(import.meta.dirname, file)).then(
+    (schema) => Object.keys(schema).join(),
+    (error) => (error.message.includes("didn't call defineEnv()") ? 'no defineEnv' : error.message),
+  );
 
 // The Vite config can use the package first. Node runs no TypeScript in node_modules.
 const folder = join(import.meta.dirname, 'node_modules/shared-env');
@@ -136,6 +150,7 @@ loaded.push(await load('first.ts'), await load('second.ts'));
 loaded.push(...(await Promise.all([load('first.ts'), load('second.ts'), load('same.ts')])));
 declare('schema.ts', 'EDITED');
 loaded.push(await load('first.ts'));
+// This looks the same as a file that didn't run again, so the schema stays.
 write('first.ts', '');
 loaded.push(await load('first.ts'));
 console.log(JSON.stringify(loaded));
@@ -150,9 +165,10 @@ console.log(JSON.stringify(loaded));
   );
 
   it.each([
-    ['Node.js', []],
-    ['Bun', ['--import', BUN_MODULE]],
-  ])('reads a schema from CommonJS files on every load in %s', async (_name, args) => {
+    ['Node.js', [], 'SHARED_EDITED'],
+    // Bun itself reads the edited file. Node without import hooks doesn't.
+    ['Bun', ['--import', BUN_MODULE], 'SHARED'],
+  ])('reads a schema from CommonJS files on every load in %s', async (_name, args, sharedEdit) => {
     const root = await createTempProject();
     const source = (file: string) =>
       JSON.stringify(pathToFileURL(join(import.meta.dirname, '../../src', file)).href);
@@ -188,16 +204,22 @@ write('fifth/env.js', "require('packaged');");
 write('shared/schema.mjs', "import { defineEnv, string } from " +
   JSON.stringify(${source('runtime/env/public.ts')}) + "; defineEnv({ ES_MODULE: string() });");
 write('sixth/env.js', "require('../shared/schema.mjs');");
+// Node's import hooks don't see this one.
+declare('seventh/schema.js', 'CREATE_REQUIRE');
+write('seventh/env.mjs', "import { createRequire } from 'node:module';" +
+  "export default createRequire(import.meta.url)('./schema.js');");
 
-const apps = ['first', 'second', 'third', 'fourth', 'fifth', 'sixth'];
+const apps = ['first', 'second', 'third', 'fourth', 'fifth', 'sixth'].map((app) => app + '/env.js');
+apps.push('seventh/env.mjs');
 const loaded = [];
-for (const app of [...apps, ...apps, 'third']) {
-  loaded.push(await load(app + '/env.js'));
+for (const file of [...apps, ...apps, 'third/env.js']) {
+  loaded.push(await load(file));
 }
 declare('first/env.js', 'EDITED');
 declare('shared/schema.js', 'SHARED_EDITED');
-for (const app of ['first', 'third', 'fourth', 'second']) {
-  loaded.push(await load(app + '/env.js'));
+declare('seventh/schema.js', 'CREATE_REQUIRE_EDITED');
+for (const file of ['first/env.js', 'third/env.js', 'fourth/env.js', 'seventh/env.mjs', 'second/env.js']) {
+  loaded.push(await load(file));
 }
 console.log(JSON.stringify(loaded));
 `,
@@ -206,9 +228,57 @@ console.log(JSON.stringify(loaded));
       encoding: 'utf8',
     });
     expect(stderr).toBe('');
-    const first = ['FIRST', 'SECOND', 'SHARED', 'SHARED', 'PACKAGED', 'ES_MODULE'];
-    const edited = ['EDITED', 'SHARED_EDITED', 'SHARED_EDITED', 'SECOND'];
+    const first = [
+      'FIRST',
+      'SECOND',
+      'SHARED',
+      'SHARED',
+      'PACKAGED',
+      'ES_MODULE',
+      'CREATE_REQUIRE',
+    ];
+    const edited = ['EDITED', sharedEdit, sharedEdit, 'CREATE_REQUIRE_EDITED', 'SECOND'];
     expect(JSON.parse(stdout)).toEqual([...first, ...first, 'SHARED', ...edited]);
+  });
+
+  it("fails instead of using another app's schema", async () => {
+    const root = await createTempProject();
+    const source = (file: string) =>
+      JSON.stringify(pathToFileURL(join(import.meta.dirname, '../../src', file)).href);
+    const script = join(root, 'load.mjs');
+    await writeFile(
+      script,
+      `import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { loadAppEnvSchema } from ${source('host/load-user-env.ts')};
+
+const load = (name, text) => {
+  const file = join(import.meta.dirname, name);
+  writeFileSync(file, text);
+  return loadAppEnvSchema(file).then(
+    (schema) => schema && Object.keys(schema).join(),
+    (error) => error.message.replace(file, name),
+  );
+};
+const declare = (keys) => 'import { defineEnv, string } from ' +
+  JSON.stringify(${source('runtime/env/public.ts')}) + '; defineEnv({' + keys + '});';
+console.log(JSON.stringify([
+  await load('without.ts', ''),
+  await load('first.ts', declare('FIRST: string()')),
+  await load('without.ts', ''),
+  await load('empty.ts', declare('')),
+  await load('without.ts', declare('')),
+]));
+`,
+    );
+    const { stdout } = await spawnAsync(process.execPath, [script], { encoding: 'utf8' });
+    expect(JSON.parse(stdout)).toEqual([
+      null,
+      'FIRST',
+      "env: 'without.ts' didn't call defineEnv(), and another app in this process did. Call defineEnv() in this file itself. If the app has no variables, call defineEnv({}).",
+      '',
+      '',
+    ]);
   });
 
   it('wraps runtime failures with the source file path', async () => {
