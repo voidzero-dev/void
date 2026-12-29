@@ -89,6 +89,8 @@ export type PlatformLifecycleOperation = Readonly<{
   fromVersion: string | null;
   toVersion: string;
   runtimeManifestSha256?: string;
+  /** Missing when a CLI up to 1.21 saved the operation. */
+  runtimeSource?: 'custom' | 'package';
   phase:
     | 'preparing'
     | 'deploying'
@@ -137,6 +139,9 @@ export function parsePlatformLifecycleOperation(value: unknown): PlatformLifecyc
     toVersion: requiredString(value.toVersion, 'operation.toVersion'),
     ...(typeof value.runtimeManifestSha256 === 'string'
       ? { runtimeManifestSha256: value.runtimeManifestSha256 }
+      : {}),
+    ...(value.runtimeSource === 'custom' || value.runtimeSource === 'package'
+      ? { runtimeSource: value.runtimeSource }
       : {}),
     phase,
     startedAt: assertTimestamp(

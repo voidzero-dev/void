@@ -1,7 +1,7 @@
 import { parsePlatformInstallationManifest, setInstallationEndpoints } from '@void/platform';
 import type { PlatformInstallationManifest } from '@void/platform';
-import { cfAccessHeaders } from '../shared/cf-access.ts';
 import type { PlatformCloudflareClient } from './platform-cloudflare.ts';
+import { requestPlatformDiscovery } from './platform-discovery.ts';
 import { REMOTE_INSTALLATION_MANIFEST_KEY } from './platform-installer.ts';
 import {
   isPlatformManifestMonotonicExtension,
@@ -202,14 +202,7 @@ export async function verifyInstallationEndpoint(
   if (!apiUrl) {
     throw new Error(`platform: Installation ${manifest.id} has no API endpoint.`);
   }
-  const response = await fetcher(`${apiUrl}/.well-known/void-platform`, {
-    headers: {
-      Accept: 'application/json',
-      ...cfAccessHeaders(process.env, apiUrl),
-    },
-    signal: AbortSignal.timeout(15_000),
-    redirect: 'manual',
-  });
+  const response = await requestPlatformDiscovery(apiUrl, fetcher);
   if (!response.ok) {
     throw new Error(
       `platform: Installation ${manifest.id} is not reachable (HTTP ${response.status}).`,

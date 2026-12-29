@@ -123,6 +123,7 @@ If someone deletes the route of an active domain in Cloudflare, Void creates it 
 - **Reserved hostnames.** A project can't add your zone, any hostname in it, or the hostname of the platform's API, proxy, dashboard, email gateway or mail domain.
 - **Routes you created.** If you already created the route `shop.example.com/*` to the platform's router, Void uses it. Void then deletes it together with the domain. If the route goes to another Worker, Void doesn't change or delete it, and the domain stays pending until you delete the route. Void doesn't change routes for a part of the domain, such as `shop.example.com/api/*`.
 - **Limit.** Cloudflare allows 1,000 routes in a zone. When the zone has 1,000, new domains stay pending and `void domain status` shows the reason.
+- **Rejected routes.** If Cloudflare rejects a route, new domains stay pending and `void domain status` shows Cloudflare's reason. When you have fixed it, Void creates the route automatically.
 - **Dedicated zone.** Void creates no routes on a platform installed with `--dedicated-zone`. Its route `*/*` already sends every request in the zone to the router.
 
 ### Require a TXT Record in Company Zones {#verified-zones}

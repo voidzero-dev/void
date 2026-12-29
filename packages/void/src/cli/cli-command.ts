@@ -144,6 +144,19 @@ export type CliInput = {
   readonly args: { readonly [name: string]: unknown };
 };
 
+/** The arguments that give these options to a command, for a command line to print. */
+export function optionArguments(values: CliInput['values']): Array<string> {
+  return Object.entries(values).flatMap(([name, value]) =>
+    value === true
+      ? [`--${name}`]
+      : [value]
+          .flat()
+          .filter((item) => typeof item === 'string')
+          // A value that starts with a dash would read as the next option.
+          .flatMap((item) => (item.startsWith('-') ? [`--${name}=${item}`] : [`--${name}`, item])),
+  );
+}
+
 /** A command's `run` input, typed from its options and arguments. */
 type TypedCliInput<Options extends CliOptions, Args extends ReadonlyArray<string>> = Omit<
   CliInput,
