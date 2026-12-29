@@ -27,18 +27,36 @@ export default defineConfig({
 - A pattern matches the path in the URL. `about.html` answers at `/about`, so use `/about` for the page. A rule for `/about.html` or `/*.html` applies to the redirect from `/about.html`.
 - **Header values** use `Name: value` format. The value may contain colons.
 - All matching rules are merged. When multiple rules set the same header name, the **last match wins**.
-- User-defined `Cache-Control` overrides the built-in default, also for the hashed files of your build. The default still applies when no rule matches. Avoid a `Cache-Control` rule for `/*`: browsers would then ask for each script again on every visit.
-- With [authentication](../auth.md), responses to requests with cookies or credentials stay private, and auth endpoints stay uncached, in development, on direct Cloudflare deployments, and on [other runtimes](../deployment.md#other-runtimes). On a [Void platform](../deployment.md#deploy-to-a-team-platform), header rules can replace those cache settings. Keep public cache rules away from signed-in pages and `/api/auth/*`.
+- User-defined `Cache-Control` overrides the built-in default, also for the hashed files of your build. The default still applies when no rule matches. A rule can't loosen a [`no-store` or `private`](#answers-with-no-store-or-private) that your app sets. Avoid a `Cache-Control` rule for `/*`: browsers would then ask for each script again on every visit.
+- With [authentication](../auth.md), responses to requests with cookies or credentials stay private, and auth endpoints stay uncached. In a framework app on a [Void platform](../deployment.md#deploy-to-a-team-platform), header rules can replace those cache settings. Keep public cache rules away from signed-in pages and `/api/auth/*` there.
 - Rules also apply to errors, such as a `401` from middleware or a `404`.
 - When a [fallback](./rewrites.md#fallbacks) sends another page, that page's path decides which rules apply. This is the same when the page comes from the cache.
+- After [`c.rewrite()`](./rewrites.md#programmatic-rewrites-in-middleware), the rules of both paths apply. If both set the same header, the requested path wins. A `no-store` or `private` of the destination stays.
+
+### Answers with `no-store` or `private`
+
+If your page, route or middleware sends `Cache-Control: no-store` or `private`, a header rule can't make that answer public. Your code knows who the answer is for, and a rule only knows the path. A rule can still be stricter, so `no-store` replaces `private`.
+
+```ts
+// void.config.ts
+headers: { '/news/*': ['Cache-Control: public, max-age=60'] }
+
+// pages/news/[id].server.ts
+c.header('Cache-Control', 'private'); // stays private
+```
+
+This doesn't apply to a framework app on a Void platform. Some frameworks send `no-store` for every page, and a rule is then the way to cache them.
+
+On a platform that hasn't been upgraded, a rule still replaces the policy of your app. The same goes for an app that was deployed with an earlier CLI, until you deploy it again.
 
 ### Caching of a missing URL
 
 - When nothing answers a URL, the answer gets `Cache-Control: no-store`, even if a rule sets another policy. Your next deploy can add what is missing.
-- When a route of yours returns a `404`, it keeps the policy that the route or a rule sets.
-- In a framework app, a Void platform can't tell these two apart. Any `404` keeps the policy that the app or its middleware sets.
+- The same goes for `c.notFound()` in a loader, a route or middleware.
+- When a route of yours returns a `404` in another way, such as `c.text('gone', 404)`, the header rules apply to it.
+- In a framework app, a Void platform can't tell these apart. Any `404` keeps the policy that the app or its middleware sets.
 
-This is about `Cache-Control`, `CDN-Cache-Control`, `Cloudflare-CDN-Cache-Control`, `Surrogate-Control` and `Expires`.
+This section and the one before it are about `Cache-Control`, `CDN-Cache-Control`, `Cloudflare-CDN-Cache-Control`, `Surrogate-Control` and `Expires`.
 
 ## Scope
 

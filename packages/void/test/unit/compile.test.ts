@@ -294,8 +294,8 @@ function evalCompiledApp(code: string): Hono {
 }
 
 const runtimeByApp = new WeakMap<Hono, RoutingRuntime>();
-function installVoidWrappers(app: Hono): void {
-  const runtime = createRoutingRuntime(app, { nodeTarget: true, managedDispatch: true });
+function installVoidWrappers(app: Hono, managedDispatch = false): void {
+  const runtime = createRoutingRuntime(app, { nodeTarget: true, managedDispatch });
   runtimeByApp.set(app, runtime);
   app.use(runtime.contextMiddleware);
 }
@@ -538,7 +538,7 @@ describe('c.rewrite runtime wrapper', () => {
 
   it('c.isRewritten() is true when dispatch sets X-Void-Original-URL (platform edge rewrite)', async () => {
     const app = new Hono();
-    installVoidWrappers(app);
+    installVoidWrappers(app, true);
 
     app.get('/en/docs', (c) => {
       return new Response('docs-body', {
@@ -934,11 +934,40 @@ describe('default-target dev parity', () => {
     expect((await get('/missing')).status).toBe(404);
   });
 
-  it('omits redirect + header + fallback middleware from managed bundles', () => {
+  it('leaves the rules to the platform in a managed app, except after c.rewrite()', async () => {
     const code = compileWithRules({ nodeTarget: false, dev: false, managedDispatch: true });
     expect(code).not.toContain('const __routingRules =');
-    expect(code).not.toContain('const __headerRules =');
-    expect(code).not.toContain('const __fallbackRules =');
+    const app = evalCompiledApp(
+      compile({
+        managedDispatch: true,
+        headerRules: [
+          { pattern: '/*', headers: [['X-All', 'yes']] },
+          { pattern: '/shell', headers: [['Cache-Control', 'no-store']] },
+        ],
+        fallbackRules: [{ source: '/lost/*', destination: '/shell', status: 200 }],
+      }),
+    );
+    app.get('/ask/*', (c) => (c as RoutingContext).rewrite(c.req.path.slice('/ask'.length)));
+    app.get('/shell', (c) => c.text('shell'));
+    const ask = async (path: string) => {
+      const { headers, status } = await app.fetch(
+        new Request('https://app.test' + path),
+        {},
+        {} as ExecutionContext,
+      );
+      return [
+        status,
+        headers.get('X-All'),
+        headers.get('Cache-Control'),
+        headers.get('X-Void-No-Match'),
+      ];
+    };
+    expect(await ask('/shell')).toEqual([200, null, null, null]);
+    expect(await ask('/lost/a')).toEqual([404, null, 'no-store', '1']);
+    expect(await ask('/ask/shell')).toEqual([200, 'yes', 'no-store', null]);
+    expect(await ask('/ask/lost/a')).toEqual([200, 'yes', 'no-store', null]);
+    // The platform must not apply the fallbacks of the path that was asked for.
+    expect(await ask('/ask/gone')).toEqual([404, 'yes', 'no-store', null]);
   });
 
   it('keeps a header that middleware set before next() on a miss', async () => {
@@ -1639,9 +1668,27 @@ describe('typed runtime metadata wiring', () => {
     expect(production).not.toContain('"origin":"config"');
     const managed = compile({ managedDispatch: true, redirectRules: rules, fallbackRules: rules });
     expect(managed).not.toContain('const __routingRules');
-    // It only marks a miss for the router, which applies the rules and serves the files.
-    expect(managed).not.toContain('__createAssetNotFound(');
-    expect(managed).toContain('app.notFound(__routingRuntime.trackNotFound());');
+    expect(managed).not.toContain('"origin":"config"');
+    // For a path that the app rewrites to itself. The router serves the files.
+    expect(managed).toContain('hasListedFiles: true, fallbackRules: [{"source":"/old"');
+    expect(compile({ managedDispatch: true, redirectRules: rules })).toContain(
+      'app.notFound(__routingRuntime.trackNotFound());',
+    );
+  });
+  it('leaves out of a managed app the header rules that the platform decides', () => {
+    const headerRules = [
+      {
+        pattern: '/*',
+        headers: [
+          ['Set-Cookie', 'a=b'],
+          ['X-Rule', 'all'],
+        ] as Array<[string, string]>,
+      },
+    ];
+    const managed = compile({ managedDispatch: true, headerRules });
+    expect(managed).toContain('"X-Rule","all"');
+    expect(managed).not.toContain('Set-Cookie');
+    expect(compile({ headerRules })).toContain('"Set-Cookie","a=b"');
   });
   it('looks rewrite destinations up in static assets', () => {
     const rewrite = [{ source: '/', destination: '/index.html', status: 200, force: true }];

@@ -1631,11 +1631,7 @@ const dispatcher = {
         ): Promise<Response | null> => {
           const stored = clientRevalidateResponse(copy);
           // A page that answers for a path without one has its own header rules, not that path's.
-          const fallback = resolveCachedWfpFallbackPathname(pathname, routing, url.hostname);
-          const answeredPath =
-            fallback !== undefined && copy.headers.get(VoidHeader.PagePath.name) === fallback
-              ? fallback
-              : pathname;
+          const answeredPath = copy.headers.get(VoidHeader.FallbackPath.name) ?? pathname;
           try {
             const sent = anyMiddlewareMatcher(routing.pageMiddleware ?? [])(pathname)
               ? await within(dispatchDeadline(workerTimeoutMs, 'dispatch'), (signal) =>

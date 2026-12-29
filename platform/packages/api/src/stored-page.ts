@@ -139,7 +139,7 @@ export function pageToStore(
   }
   const headers = app.pageMiddleware ? storedPageHeaders(answer) : new Headers(answer.headers);
   if (fallbackFrom !== undefined) {
-    headers?.set(VoidHeader.PagePath.name, path);
+    headers?.set(VoidHeader.FallbackPath.name, path);
   }
   const page = { status: answer.status, headers };
   return headers && isSharedCacheableResponse(new Response(null, page))

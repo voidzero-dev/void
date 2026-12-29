@@ -135,6 +135,7 @@ Asserted (`Void-`):
 | `Void-Stored-Page`                                            | unchanged                  | both             | dispatch → runtime: a stored page's headers. Runtime → dispatch: used? |
 | `Void-Page-Headers`                                           | unchanged                  | both             | dispatch asks, runtime lists the page's own headers                    |
 | `Void-Page-Path`                                              | unchanged                  | both             | the page that a stored copy is of, after a rewrite in middleware       |
+| `Void-Fallback-Path`                                          | unchanged                  | both             | the page that a stored copy is of, after a fallback rule               |
 | `Void-Page-Overrides`                                         | unchanged                  | both             | the headers of middleware that the stored page replaced or removed     |
 | `x-void-shared-cache-policy`                                  | `Void-Shared-Cache-Policy` | response, stored | ISR and dispatch Cache API entries                                     |
 

@@ -1385,6 +1385,80 @@ export default defineMiddleware(async (c, next) => {
 };
 
 /** Rewrites to files, with and without middleware at the file's own URL. */
+const byRule = 'public, max-age=3600';
+/** A rule for every path, beside answers that say who may keep them, and beside `c.rewrite()`. */
+export const policies: FileRoutingTable = {
+  app: {
+    files: {
+      'middleware/01.send.ts': `import { defineMiddleware } from 'void';
+export const paths = ['/to/**', '/refused/**'];
+export default defineMiddleware((c) =>
+  c.req.path.startsWith('/to/') ? c.rewrite(c.req.path.slice('/to'.length)) : c.notFound());
+`,
+      'pages/index.tsx': page('home'),
+      'pages/post/[id].tsx': page('post'),
+      'pages/post/[id].server.ts': `export const revalidate = 60;
+export const loader = (c) => c.notFound();
+`,
+      'pages/draft/[id].tsx': page('draft'),
+      'pages/draft/[id].server.ts': 'export const loader = (c) => c.notFound();\n',
+      'pages/mine/[id].tsx': page('mine'),
+      'pages/mine/[id].server.ts': `export const revalidate = 60;
+export const loader = (c) => (c.header('Cache-Control', 'private'), {});
+`,
+      'pages/inner/[id].tsx': page('inner'),
+      'pages/stored/[id].tsx': page('stored'),
+      'pages/stored/[id].server.ts': 'export const revalidate = 60;\n',
+      'routes/item/[id].ts': `import { defineHandler } from 'void';
+export const GET = defineHandler((c) => c.notFound());
+`,
+      'routes/own/[status]/[policy].ts': `import { defineHandler } from 'void';
+const policies = { private: 'private', 'no-store': 'no-store', public: 'public, max-age=5' };
+export const GET = defineHandler((c) => {
+  const policy = policies[c.req.param('policy')];
+  return c.text('own', Number(c.req.param('status')), policy && { 'Cache-Control': policy });
+});
+`,
+    },
+    routing: {
+      headers: {
+        '/*': [`Cache-Control: ${byRule}`],
+        '/assets/*': ['Cache-Control: public, max-age=31536000, immutable'],
+        '/post/*': [`CDN-Cache-Control: ${byRule}`],
+        '/to/inner/*': [`CDN-Cache-Control: ${byRule}`],
+        '/own/202/*': ['Cache-Control: no-store'],
+        '/inner/*': ['X-Rule: inner', 'Cache-Control: no-store'],
+        '/stored/*': ['X-Rule: stored', 'Cache-Control: public, max-age=60'],
+        '/to/inner/ruled': ['X-Rule: asked'],
+      },
+      fallbacks: { '/lost/*': '/inner/lost', '/to/none/*': '/inner/none' },
+    },
+  },
+  cases: [
+    // The second visit can get a stored answer.
+    ...['/post/a', '/post/a', '/draft/a', '/item/a', '/refused/a', '/own/404/no-store'].map(
+      (path) => ({ path, status: 404, cache: 'no-store' }),
+    ),
+    { path: '/own/404/none', status: 404, body: 'own', cache: byRule },
+    { path: '/own/200/no-store', status: 200, cache: 'no-store' },
+    { path: '/own/200/private', status: 200, cache: 'private' },
+    { path: '/own/200/public', status: 200, cache: byRule },
+    { path: '/own/200/none', status: 200, cache: byRule },
+    { path: '/mine/a', status: 200, cache: 'private' },
+    { path: '/mine/a', status: 200, cache: 'private' },
+    // A rule can always be stricter.
+    { path: '/own/202/private', status: 202, cache: 'no-store' },
+    { path: '/own/202/public', status: 202, cache: 'no-store' },
+    // After `c.rewrite()`, the rules of both paths. Those of the requested one come last.
+    { path: '/to/inner/a', status: 200, body: 'page inner', rule: 'inner', cache: 'no-store' },
+    { path: '/to/inner/ruled', status: 200, rule: 'asked', cache: 'no-store' },
+    { path: '/to/stored/a', status: 200, body: 'page stored', rule: 'stored', cache: byRule },
+    { path: '/to/stored/a', status: 200, body: 'page stored', rule: 'stored', cache: byRule },
+    // Its `fallbacks` are for the path that has nothing.
+    { path: '/to/lost/a', status: 200, body: 'page inner', rule: 'inner', cache: 'no-store' },
+    { path: '/to/none/a', status: 404, rule: null, cache: 'no-store' },
+  ],
+};
 export const rewritten: FileRoutingTable = {
   app: {
     files: {

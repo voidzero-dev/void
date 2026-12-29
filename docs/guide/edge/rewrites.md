@@ -57,6 +57,8 @@ if (c.isRewritten()) return next();
 
 Keep access checks on any destination that needs them.
 
+The [header rules](./headers.md) of both paths apply. If the destination doesn't exist, its [fallbacks](#fallbacks) apply, and not those of the requested path.
+
 A destination without `?` preserves the incoming query string. `c.rewrite('/search')` keeps `?q=...`, while `c.rewrite('/search?q=all')` replaces it.
 
 Your editor suggests known routes through [`RewriteDestination`](../../reference/api/rewrites.md#rewritedestination). Enable [`routing.typedRoutes`](../../reference/config.md#routing-typedroutes) to reject strings that don't match a route. For a path you build at runtime, import `RouteUrl` from `void/routes` and use a cast, such as ``c.rewrite(`/en${c.req.path}` as RouteUrl)``.

@@ -1,40 +1,15 @@
 import { CLOUDFLARE_UNKNOWN_ASSET_TYPE } from '@void/deploy-cloudflare/api';
 import type { DeployManifest } from '@void/deploy-core';
-import { isInFolder, resolveDeployFiles, sanitizeClearSiteData } from '@void/edge';
-import type { HeaderRule } from '@void/edge';
+import { isInFolder, platformHeaderRules, resolveDeployFiles } from '@void/edge';
 import type { AssetFilePolicy } from '../asset-index-records.ts';
 import { getContentType } from '../assets.ts';
 import type { AssetManifestEntry } from '../assets.ts';
-
-/** What the platform decides about a file. The first could reach other apps on the shared domain. */
-const PLATFORM_HEADERS = new Set([
-  'set-cookie',
-  'accept-ranges',
-  'content-encoding',
-  'content-length',
-  'content-range',
-  'transfer-encoding',
-]);
 
 /** A deployment's file policies, and which one each path has. */
 export type AssetFilePolicies = Readonly<{
   policies: ReadonlyArray<AssetFilePolicy>;
   files: Readonly<Record<string, number>>;
 }>;
-
-function platformHeaderRules(rules: ReadonlyArray<HeaderRule>): Array<HeaderRule> {
-  return rules.map(({ pattern, headers }) => ({
-    pattern,
-    headers: headers.flatMap(([name, value]): Array<[string, string]> => {
-      const key = name.toLowerCase();
-      if (PLATFORM_HEADERS.has(key)) {
-        return [];
-      }
-      const safe = key === 'clear-site-data' ? sanitizeClearSiteData(value) : value;
-      return safe === null ? [] : [[name, safe]];
-    }),
-  }));
-}
 
 /**
  * Works out the headers of each file once, when it is deployed. Undefined for a deployment that keeps

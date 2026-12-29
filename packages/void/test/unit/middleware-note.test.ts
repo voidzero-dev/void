@@ -82,6 +82,13 @@ it.each([
   [{ pages: ['/catalog/:item'] }, ['/catalog/blue'], { '/catalog/red': 60 }, false],
   [{ pages: ['/docs/:rest{.+}'] }, ['/docs/api/**'], { '/docs/api/v2/*': 60 }, true],
   [{ pages: ['/:lang/about'] }, ['/en/**'], undefined, true],
+  // Only a longer path than the others have is this page's.
+  [
+    { routes: ['/:x'], pages: ['/:x/:y', '/:rest{.+}'] },
+    ['/**', '!/:a', '!/:a/:b'],
+    undefined,
+    true,
+  ],
   // Another page or route answers there.
   [{ pages: ['/catalog/blue', '/catalog/:item'] }, ['/catalog/blue'], { '*': 60 }, true],
   [{ routes: ['/api/:name'] }, ['/api/**'], undefined, false],
@@ -101,4 +108,10 @@ it.each([
       ? `middleware/01.check.ts also runs for 1 stored ${'pages' in app ? 'page' : 'route'}, and it starts the app.`
       : undefined,
   );
+});
+
+it('knows at which URLs with an extension an answer is stored', () => {
+  const [item, any] = storedIn({ pages: ['/blog/:slug', '/:rest{.+}'] });
+  expect(['/blog/a', '/blog/a.txt'].map(item.isStored)).toEqual([true, true]);
+  expect(['/docs/a/b', '/robots.txt'].map(any.isStored)).toEqual([true, false]);
 });

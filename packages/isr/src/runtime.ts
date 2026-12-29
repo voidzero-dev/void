@@ -363,7 +363,7 @@ export function jsonCacheResponse(
     },
   });
   // What a copy says about its page, for the app that sends it.
-  for (const { name } of [VoidHeader.PagePath, VoidHeader.PageOverrides]) {
+  for (const { name } of [VoidHeader.PagePath, VoidHeader.FallbackPath, VoidHeader.PageOverrides]) {
     const value = source.get(name);
     if (value !== null) {
       response.headers.set(name, value);

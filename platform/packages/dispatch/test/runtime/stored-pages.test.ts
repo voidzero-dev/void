@@ -79,11 +79,11 @@ describe('stored pages on a platform', () => {
 
   it.each([
     // A path that the page's pattern matches, and none that a sample of the pattern has.
-    [['/catalog/blue'], '1 stored page'],
+    [['/catalog/blue'], '1 stored page and 1 public file'],
     [['/catalog/:item/', '/other'], undefined],
     [['/catalog/**', '!/catalog/blue'], '1 stored page'],
     [['/catalog/**', '!/catalog/**'], undefined],
-    [['/:section/blue'], '1 stored page and 1 stored route'],
+    [['/:section/blue'], '1 stored page, 1 stored route and 1 public file'],
     [['/catalog/blue/:more'], undefined],
     [['/stamp/7'], '1 stored route'],
     // It only takes a POST.
@@ -100,6 +100,8 @@ export default (c, next) => (c.req.header('X-Name') ? next() : c.text('sign in',
           'pages/catalog/[item].tsx': 'export default () => <main>item</main>;\n',
           'pages/catalog/[item].server.ts':
             'export const revalidate = 60;\nexport const loader = () => ({});\n',
+          // Its URL is one of the page's.
+          'public/catalog/blue.html': 'file blue',
           'routes/stamp/[id].ts': 'export const GET = (c) => c.text("stamp");\n',
           'routes/order/[id].ts': 'export const POST = (c) => c.text("order");\n',
         },
@@ -132,6 +134,12 @@ export default (c, next) => (c.req.header('X-Name') ? next() : c.text('sign in',
     await rm(join(fixture.root, 'dist/ssr.middleware.json'));
     const older = await deployToFakePlatform(fixture.root, { filesFirst: true, skipBuild: true });
     expect(older.manifest).not.toHaveProperty('pageMiddleware');
+    const text = stripVTControlCharacters(older.output).replaceAll(/[\s│]+/g, ' ');
+    expect(text).toMatch(
+      /An older Void made this build, so the platform sends \d+ stored pages and \d+ stored routes without running middleware/,
+    );
+    expect(text).toContain('Run `void deploy` without `--skip-build`.');
+    expect(again.output).not.toContain('An older Void');
   }, 60_000);
 });
 

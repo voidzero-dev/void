@@ -28,6 +28,7 @@ import {
   buildFilePolicy,
   changed,
   page,
+  policies,
   prerendered,
   REVALIDATE,
   rewritten,
@@ -406,6 +407,11 @@ describe.each(['cloudflare', 'node'] as const)('pages that the build renders on 
 describe.each(['cloudflare', 'node'] as const)('rewrites to files on %s', (target) => {
   const { servers } = serveApp(target, rewritten.app);
   checkCases(servers, rewritten.cases);
+});
+
+describe.each(['cloudflare', 'node'] as const)('header rules and c.rewrite() on %s', (target) => {
+  const { servers } = serveApp(target, policies.app);
+  checkCases(servers, policies.cases);
 });
 
 describe.each(['cloudflare', 'node'] as const)('fallbacks on %s', (target) => {

@@ -43,6 +43,7 @@ export {
   type MissingPathPages,
 } from './missing-path.ts';
 export {
+  allowsHeaderRule,
   buildHeaders,
   OTHER_CACHE_POLICY_HEADERS,
   replaceCachePolicy,
@@ -70,6 +71,7 @@ export {
 export {
   applyHeaderRules,
   parseClearSiteData,
+  platformHeaderRules,
   sanitizeClearSiteData,
   type ClearSiteDataMember,
   type HeaderRule,
