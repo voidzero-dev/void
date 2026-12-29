@@ -291,18 +291,65 @@ export async function verifyPlatformSandboxDrain(
   return status.state === 'complete';
 }
 
+/** A deployment runs for at most 15 minutes. The API ends one whose Worker was lost after 18. */
+const DEPLOYMENT_DRAIN_WAIT_MS = 25 * 60_000;
+
+/**
+ * Waits until every deployment that the platform admitted has ended. Admission has to be closed
+ * before, so the answer holds until it opens again.
+ */
 export async function verifyPlatformDeploymentExecutionDrain(
   apiUrl: string,
   healthProbeToken: string,
   installationId: string,
   fetcher: typeof fetch = fetch,
+  {
+    waitMs = DEPLOYMENT_DRAIN_WAIT_MS,
+    pollMs = 2000,
+    signal,
+    onProgress,
+  }: Readonly<{
+    waitMs?: number;
+    pollMs?: number;
+    signal?: AbortSignal;
+    onProgress?: (message: string) => void;
+  }> = {},
 ): Promise<void> {
+  const endsAt = Date.now() + waitMs;
+  for (;;) {
+    const pending = await readPendingDeployments(
+      apiUrl,
+      healthProbeToken,
+      installationId,
+      fetcher,
+      signal,
+    );
+    if (pending === 0) {
+      return;
+    }
+    const running = pending === 1 ? '1 deployment' : `${pending} deployments`;
+    if (Date.now() + pollMs > endsAt) {
+      throw new Error(`platform: ${running} didn't end in time. Nothing changed. Try again later.`);
+    }
+    onProgress?.(`Waiting for ${running} to end. New ones can't start until then`);
+    await delay(pollMs, undefined, { signal });
+  }
+}
+
+/** How many admitted deployments haven't ended. Throws unless new ones are refused. */
+async function readPendingDeployments(
+  apiUrl: string,
+  healthProbeToken: string,
+  installationId: string,
+  fetcher: typeof fetch,
+  signal: AbortSignal | undefined,
+): Promise<number> {
   const response = await fetcher(`${apiUrl}/__void/platform/deployment-execution`, {
     headers: {
       'X-Void-Platform-Probe': healthProbeToken,
       ...cfAccessHeaders(process.env, apiUrl),
     },
-    signal: AbortSignal.timeout(30_000),
+    signal: AbortSignal.any([AbortSignal.timeout(30_000), ...(signal ? [signal] : [])]),
     redirect: 'manual',
   });
   if (!response.ok) {
@@ -329,11 +376,10 @@ export async function verifyPlatformDeploymentExecutionDrain(
   ) {
     throw new Error('platform: Deployment execution drain probe returned an invalid document.');
   }
-  if (!status.admissionClosed || status.pendingDeployments !== 0) {
-    throw new Error(
-      'platform: Durable deployment operations are still admitted or unfinished. Keep the current runtime and retry this command after they finish.',
-    );
+  if (!status.admissionClosed) {
+    throw new Error('platform: The platform still accepts new deployments. Try again.');
   }
+  return Number(status.pendingDeployments);
 }
 
 // The Cloudflare permission that each shared email step uses with the runtime

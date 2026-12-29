@@ -394,6 +394,8 @@ void platform rollback [id] --runtime /path/to/earlier/runtime --plan
 void platform rollback [id] --runtime /path/to/earlier/runtime
 ```
 
+**A rollback can wait for running deployments.** If the older version can't finish them or delete what they create, new deployments fail and the rollback waits up to 25 minutes for the running ones. Then it checks again whether projects have something that the older version can't delete. If the check fails, or if you press Ctrl+C while it waits, nothing changes and apps can be deployed again. If the command is killed while it waits, new deployments keep failing until you run `void platform rollback`, `repair` or `upgrade`.
+
 Use Void CLI 1.13 or later to manage an installation running a runtime with managed Workflows. Once an installation has Workflow resources or saves Workflow limits in its plan catalog, choose a rollback runtime that supports managed Workflows.
 
 Likewise, once a plan sets a [project](../administration/plans.md#project-limit) or [resource limit](../administration/plans.md#resource-limit) other than its default, such as on a copy of `standard`, Void refuses a rollback runtime from before these limits, which cannot read the plan catalog. The refusal lists each such limit with its plan's default: 20 on the built-in `standard` plan and 0 on other plans, including copies of `standard`. Choose a later runtime, or first set each limit back to its default with `void platform config plans set <plan-id> --file <file>`, or reset a built-in plan with `void platform config plans reset <plan-id>`.

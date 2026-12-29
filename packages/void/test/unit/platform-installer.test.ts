@@ -6409,12 +6409,19 @@ describe('platform installer', () => {
       },
     };
     const verifiedRollbackSchemas: Array<string> = [];
-    const checkWorkflows = vi.fn().mockResolvedValue(undefined);
+    const steps: Array<string> = [];
     const rollbackResult = await installPlatform(upgradedPlan, secrets, rollbackStartingPoint, {
       acquireDatabaseLifecycleLock: async () =>
         Object.assign(async () => {}, {
           prepareSandboxDrain: async () => sandboxDrainPreparation('complete'),
-          assertRollbackSafe: checkWorkflows,
+          assertRollbackSafe: async () => {
+            steps.push('check');
+          },
+          checkpoint: async ({ status }: PlatformInstallationManifest) => {
+            if (steps.at(-1) !== status) {
+              steps.push(status);
+            }
+          },
           verifyDatabase: async (
             _runtimeDirectory: string,
             database: PlatformRuntimeDatabaseManifest,
@@ -6428,10 +6435,14 @@ describe('platform installer', () => {
       deployWorker: async () => {},
       revalidateBeforeWorkerDeploy: async () => {},
       runtime: earlierRuntime,
+      verifyDeploymentExecutionDrain: async () => {
+        steps.push('drained');
+      },
       verifyHealth: async () => {},
     });
     expect(verifiedRollbackSchemas).toEqual([rollbackSource.manifest.database.schemaDigest]);
-    expect(checkWorkflows).toHaveBeenCalledOnce();
+    expect(steps.slice(0, 4)).toEqual(['check', 'provisioning', 'drained', 'check']);
+    expect(steps.filter((step) => step === 'check')).toHaveLength(2);
     expect(rollbackResult.manifest).toMatchObject({
       managedWorkflows: 0,
       schemaVersion: 1,
