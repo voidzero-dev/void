@@ -69,8 +69,12 @@ export function normalizeDevCssUrl(id: string, root: string): string {
   return normalized;
 }
 
+/** `transformRequest` takes module ids, so undo Vite's `/@id/` wrapping like its dev middleware. */
 function normalizeRequestUrl(url: string): string {
-  return normalizePath(url).replace(/^\/@id\/__x00__/, '\0');
+  const normalized = normalizePath(url);
+  return normalized.startsWith('/@id/')
+    ? normalized.slice('/@id/'.length).replace('__x00__', '\0')
+    : normalized;
 }
 
 function isCssRequest(url: string): boolean {
