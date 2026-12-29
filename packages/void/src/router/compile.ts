@@ -1,6 +1,6 @@
 import { fileURLToPath } from 'node:url';
 import type { AppCallGate, SandboxInstanceType } from '@void/deploy-core';
-import { EVERY_PATH, middlewarePathMatcher } from '@void/edge';
+import { EVERY_PATH, middlewarePathMatcher, platformHeaderRules } from '@void/edge';
 import { basename, relative } from 'pathslash';
 import { normalizePath } from 'vite';
 import type { VoidAuthProvider } from '../auth/providers.ts';
@@ -504,10 +504,11 @@ export function compileRouteTable(
 
   // Edge routing middleware. Every target without managed platform dispatch
   // owns routing end-to-end, including native Cloudflare production builds.
-  // Managed bundles omit it because dispatch applies the same rules first.
+  // Dispatch applies the same rules first, except to a path that the app
+  // rewrites to itself. A managed bundle has the header and fallback rules for that.
   const emitEdgeRules = !managedDispatch;
   const fallbackRulesJson = JSON.stringify(
-    emitEdgeRules && options.fallbackRules?.length
+    options.fallbackRules?.length
       ? options.dev
         ? options.fallbackRules
         : stripOriginForProd(options.fallbackRules)
@@ -533,7 +534,9 @@ export function compileRouteTable(
     );
   }
 
-  const headerRules = emitEdgeRules ? options.headerRules : undefined;
+  const headerRules = managedDispatch
+    ? platformHeaderRules(options.headerRules ?? [])
+    : options.headerRules;
   if (headerRules?.length) {
     lines.push(`const __headerRules = ${JSON.stringify(headerRules)};`);
   }
@@ -767,10 +770,10 @@ export function compileRouteTable(
       `__createSsrFallback({ routing: __routingRuntime, nodeTarget: ${JSON.stringify(options.nodeTarget === true)}, fallbackRules: ${fallbackRulesJson}, load: () => import(${JSON.stringify(ssr.serverEntryPath)}), assets: getClientAssetTags })`,
     );
   } else if (
-    emitEdgeRules &&
     (options.fallbackRules?.length ||
-      options.redirectRules?.some((rule) => rule.status === 200) ||
-      (!options.nodeTarget && options.headerRules?.length)) &&
+      (emitEdgeRules &&
+        (options.redirectRules?.some((rule) => rule.status === 200) ||
+          (!options.nodeTarget && options.headerRules?.length)))) &&
     !(
       pages &&
       (scan.pages.pages.length > 0 ||
@@ -780,7 +783,7 @@ export function compileRouteTable(
     )
   ) {
     registerNotFound(
-      `__createAssetNotFound({ routing: __routingRuntime, nodeTarget: ${JSON.stringify(options.nodeTarget === true)}, fallbackRules: ${fallbackRulesJson} })`,
+      `__createAssetNotFound({ routing: __routingRuntime, hasListedFiles: ${options.nodeTarget === true || managedDispatch}, fallbackRules: ${fallbackRulesJson} })`,
     );
   }
 

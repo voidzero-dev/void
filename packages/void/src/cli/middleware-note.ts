@@ -1,5 +1,8 @@
+import { existsSync } from 'node:fs';
 import {
   EVERY_PATH,
+  anyMiddlewareMatcher,
+  deployFileUrls,
   findSharedPaths,
   isApiPath,
   matchSegmentPattern,
@@ -7,16 +10,20 @@ import {
 } from '@void/edge';
 import type { MiddlewarePathList } from '@void/edge';
 import { resolvePageTtl } from '@void/isr/core';
+import { listPublicFiles } from '../app-files.ts';
 import { readClientBuildFiles } from '../client-asset-manifest.ts';
 import type { VoidConfig } from '../config.ts';
 import { collectPages, collectRevalidate } from '../isr-config.ts';
 import type { ScanResult } from '../router/scan.ts';
+import { listPageMiddleware } from '../shared/built-middleware.ts';
 import type { BuiltMiddleware } from '../shared/built-middleware.ts';
 
 /** A page or HTTP route with paths whose answers are stored. */
 type StoredRoute = Readonly<{
   pattern: string;
   kind: 'page' | 'route';
+  /** Whether an answer at this path is stored for it. */
+  isStored: (path: string) => boolean;
   /** Whether an answer is stored for a path that all of these patterns match too. */
   isStoredFor: (patterns: ReadonlyArray<string>, covers: (path: string) => boolean) => boolean;
 }>;
@@ -45,20 +52,27 @@ export function listStoredRoutes(
     ),
     ...pages.pages.map(({ pattern }) => ({ pattern, kind: 'page' as const })),
   ];
+  const beyondAll = '/:segment'.repeat(
+    Math.max(0, ...owners.map(({ pattern }) => pattern.split('/').length)),
+  );
   return owners.flatMap((owner) => {
     const isStored = (path: string): boolean =>
       owners.find(({ pattern }) => matchSegmentPattern(pattern, path)) === owner &&
-      // Only a rule that names a route such as `/feed.xml` stores it.
-      (owner.kind === 'page' || !/\.[^/]+$/.test(path) || ruled.route.includes(path)) &&
+      // Only a rule that names a route such as `/feed.xml` stores it. A page for any path stores none.
+      (!/\.[^/]+$/.test(path) ||
+        (owner.kind === 'page' ? !/[*{]/.test(owner.pattern) : ruled.route.includes(path))) &&
       resolvePageTtl(pageTtls, rules, perPath, path) > 0;
     const stored: StoredRoute = {
       ...owner,
+      isStored,
       isStoredFor: (patterns, covers) => {
         const isFound = (all: ReadonlyArray<string>): boolean =>
           findSharedPaths(all).some((path) => covers(path) && isStored(path));
         const shared = [owner.pattern, ...patterns];
         return (
           isFound(shared) ||
+          // Shorter paths can all belong to others.
+          isFound([...shared, beyondAll]) ||
           (findSharedPaths(shared).length > 0 &&
             ruled[owner.kind].some((rule) => isFound([...shared, rule])))
         );
@@ -167,20 +181,47 @@ export function noteMiddlewareStarts(options: {
   });
 }
 
-/** A platform from before stored pages went through the app sends them without its middleware. */
+/** Warns when the platform or the build is from before stored pages went through the app's middleware. */
 export function warnSkippedMiddleware(options: {
-  middleware: BuiltMiddleware;
+  /** Undefined when an older Void made the build. */
+  middleware: BuiltMiddleware | undefined;
   scan: Pick<ScanResult, 'pages' | 'routes'>;
   config: VoidConfig;
+  clientDir: string;
+  /** Whether the platform is new enough. */
+  runsForStoredPages: boolean;
 }): string | undefined {
-  const { files, guarded } = options.middleware;
-  const skipped = listStoredRoutes(options.scan, options.config).filter(
+  const { clientDir, config, middleware, runsForStoredPages, scan } = options;
+  if (middleware && runsForStoredPages) {
+    return undefined;
+  }
+  // An older build doesn't say what its middleware covers, nor whether a page has any.
+  const running = middleware ?? { files: [{ file: 'middleware/' }], guarded: [] };
+  const stored = listStoredRoutes(scan, config);
+  const skipped = stored.filter(
     (route) =>
-      guarded.includes(route.pattern) ||
-      files.some(({ paths = EVERY_PATH }) => coversStored(paths, route)),
+      running.guarded.includes(route.pattern) ||
+      running.files.some(({ paths = EVERY_PATH }) => coversStored(paths, route)),
   );
-  return skipped.length > 0
-    ? `deploy: This Void platform sends ${countStored(skipped).join(' and ')} without running middleware, checks included. ` +
-        'Ask its administrator to upgrade with `void platform upgrade`, or set `revalidate` to 0 for pages and routes that need a check.'
-    : undefined;
+  const covers = anyMiddlewareMatcher(listPageMiddleware(running));
+  const { fingerprinted } = readClientBuildFiles(clientDir);
+  const files = existsSync(clientDir) ? listPublicFiles(clientDir) : [];
+  const urlOf = deployFileUrls(files, config.cloudflare?.assets?.html_handling);
+  // A platform stores what the app sends at a page's path, also when that is a file.
+  const skippedFiles = files.filter((file) => {
+    const url = urlOf(file);
+    return !fingerprinted?.has(file) && covers(url) && stored.some((route) => route.isStored(url));
+  });
+  if (skipped.length + skippedFiles.length === 0) {
+    return undefined;
+  }
+  const what = new Intl.ListFormat('en-GB').format([
+    ...countStored(skipped),
+    ...(skippedFiles.length > 0 ? [count(skippedFiles.length, 'public file')] : []),
+  ]);
+  return middleware
+    ? `deploy: This Void platform sends ${what} without running middleware, checks included. ` +
+        'Ask its administrator to upgrade with `void platform upgrade`, or set `revalidate` to 0 for pages and routes that need a check, or that have files at their paths that do.'
+    : `deploy: An older Void made this build, so the platform sends ${what} without running middleware, checks included. ` +
+        'Run `void deploy` without `--skip-build`.';
 }

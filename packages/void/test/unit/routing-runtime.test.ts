@@ -1309,7 +1309,7 @@ describe('typed HTTP execution', () => {
   });
   it('merges header rules in order after recursive fallback and stops fallback cycles', async () => {
     const app = new Hono();
-    const runtime = createRoutingRuntime(app, { managedDispatch: true, dev: true });
+    const runtime = createRoutingRuntime(app, { dev: true });
     app.use(runtime.contextMiddleware);
     app.use(
       runtime.headerMiddleware([
@@ -1331,7 +1331,6 @@ describe('typed HTTP execution', () => {
     // Only the destination's rules apply, as in edge routing and platform dispatch.
     expect(response.headers.get('x-rule')).toBe('one');
     expect(response.headers.get('X-Void-Routing')).toBe('fallback[/a] -> /b (unknown)');
-    expect(response.headers.get('X-Void-No-Match')).toBe('1');
   });
 });
 

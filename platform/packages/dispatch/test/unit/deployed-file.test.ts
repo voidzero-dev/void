@@ -704,8 +704,13 @@ describe('a deployment that stores what its files are sent with', () => {
       expect((await old.get('/api/v1:health')).headers.get('Cache-Control')).toBe(
         'public, max-age=3600',
       );
+      const open = createApp({ headerRules }, () => new Response('api'));
+      expect((await open.get('/api/v12')).headers.get('Cache-Control')).toBe(
+        'public, max-age=3600',
+      );
+      // Only a later deploy keeps the policy of the app.
       const { get } = createApp({ headerRules }, answer);
-      expect((await get('/api/v12')).headers.get('Cache-Control')).toBe('public, max-age=3600');
+      expect((await get('/api/v12')).headers.get('Cache-Control')).toBe('no-store');
     });
 
     it('moves a request for a build file to HTTPS', async () => {

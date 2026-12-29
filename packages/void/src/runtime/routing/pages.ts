@@ -582,11 +582,12 @@ export function createSsrFallback(options: {
 }
 export function createAssetNotFound(options: {
   routing: RoutingRuntime;
-  nodeTarget?: boolean;
+  /** Whether nothing else has files: on Node.js, or because a platform looks for them. */
+  hasListedFiles?: boolean;
   fallbackRules?: Array<RoutingRule>;
 }): (c: Context) => Promise<Response> {
   return async (c) => {
-    if (!options.nodeTarget) {
+    if (!options.hasListedFiles) {
       const file = await fetchUnlistedFile(c, options.routing);
       if (file) {
         return file;

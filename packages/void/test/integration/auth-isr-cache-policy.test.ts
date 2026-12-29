@@ -600,13 +600,26 @@ describe('real authenticated Better Auth session cache policy', () => {
       ['changes the policy', { afterFeed: (c) => c.header('Cache-Control', 'max-age=60') }],
       [
         'applies a header rule',
-        { rules: [{ pattern: '/api/feed', headers: [['Cache-Control', 'public, max-age=600']] }] },
+        { rules: [{ pattern: '/api/feed', headers: [['Cache-Control', 'private, max-age=600']] }] },
       ],
     ])('applies no-store when the outer side of c.rewrite() %s', async (_label, outer) => {
       const { app, cookie } = await signedInApp({ 'cache-control': 'public, max-age=90' }, outer);
       const response = await app.request('https://app.test/api/feed', { headers: { cookie } }, env);
       expect(response.headers.get('cache-control')).toBe('no-store');
       await response.arrayBuffer();
+    });
+
+    it('ignores a public header rule on the outer side of c.rewrite()', async () => {
+      const rules: Array<RoutingHeaderRule> = [
+        { pattern: '/api/feed', headers: [['Cache-Control', 'public, max-age=600']] },
+      ];
+      const { app, cookie } = await signedInApp(
+        { 'cache-control': 'public, max-age=90' },
+        { rules },
+      );
+      const response = await app.request('https://app.test/api/feed', { headers: { cookie } }, env);
+      expect(response.headers.get('cache-control')).toBe('private, max-age=90');
+      await expect(response.text()).resolves.toBe('report');
     });
 
     it('applies no-store to a policy that middleware added', async () => {

@@ -122,7 +122,7 @@ type Captured = {
       alwaysUseHttps?: boolean;
       bindings?: Record<string, unknown>;
       vars?: Record<string, string>;
-      assetConfig?: { run_worker_first?: Array<string> };
+      assetConfig?: { html_handling?: string; run_worker_first?: Array<string> };
     };
   } | null;
 };
@@ -676,6 +676,12 @@ export default { plugins: [voidPlugin()], build: { manifest: false } };`,
     // The vinext-pages preset uses the same dist layout as this Void build.
     mockDetectFramework.mockReturnValue({ name: 'vinext-pages', class: 'a' });
     const root = await copyFixture('vinext-pages');
+    const wranglerPath = join(readBuildOutputDirs(root).serverDir, 'wrangler.json');
+    const wrangler = JSON.parse(await readFile(wranglerPath, 'utf8')) as { assets?: object };
+    await writeFile(
+      wranglerPath,
+      JSON.stringify({ ...wrangler, assets: { ...wrangler.assets, html_handling: 'none' } }),
+    );
     const captured = installPlatformMocks();
 
     await runDeploy(root, { skipBuild: true });
@@ -683,6 +689,9 @@ export default { plugins: [voidPlugin()], build: { manifest: false } };`,
     expect(captured.finalizeBody).not.toBeNull();
     expect(captured.finalizeBody!.manifest).toBeDefined();
     expect(captured.finalizeBody!.manifest?.pages).toBeUndefined();
+    // The framework set it for Cloudflare. A platform keeps its own default.
+    expect(captured.finalizeBody!.manifest?.assetConfig).toBeDefined();
+    expect(captured.finalizeBody!.manifest?.assetConfig).not.toHaveProperty('html_handling');
     // Every framework Worker is wrapped, so the wrapper takes credentials and answers readiness.
     expect(captured.finalizeBody!.manifest).toMatchObject({ workerReadiness: true });
   });
