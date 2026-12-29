@@ -1,6 +1,6 @@
 import { fileURLToPath } from 'node:url';
 import type { AppCallGate, SandboxInstanceType } from '@void/deploy-core';
-import { EVERY_PATH, middlewarePathMatcher, platformHeaderRules } from '@void/edge';
+import { EVERY_PATH, platformHeaderRules } from '@void/edge';
 import { basename, relative } from 'pathslash';
 import { normalizePath } from 'vite';
 import type { VoidAuthProvider } from '../auth/providers.ts';
@@ -128,8 +128,6 @@ export type CompileOptions = {
    * `x-void-dev-trigger`; every build requires the platform proxy token.
    */
   dev?: boolean;
-  /** The folder of the files that the build makes, such as `/assets/`. Read in dev. */
-  buildFolder?: string;
   /**
    * Token for local dev manual trigger endpoints (`x-void-dev-trigger`).
    * Stable for a dev-server process so tooling can print paste-ready curl
@@ -307,11 +305,6 @@ export function compileRouteTable(
   lines.push(
     `import { AsyncLocalStorage } from "node:async_hooks";`,
     `import { Hono, createRoutingRuntime as __createRoutingRuntime, createHttpRouteHandler as __createHttpRouteHandler, createErrorRenderer as __createErrorRenderer, createPageGetHandler as __createPageGetHandler, createFileOnlyHandler as __createFileOnlyHandler, createStaticNotFound as __createStaticNotFound, createPageMutationHandler as __createPageMutationHandler, createPageRouteMarker as __createPageRouteMarker, markRouteHandler as __markRouteHandler, createPagesFallback as __createPagesFallback, createModuleLoader as __createModuleLoader, createClientAssetTags as __createClientAssetTags, createManifestLoader as __createManifestLoader, createSsrFallback as __createSsrFallback, createAssetNotFound as __createAssetNotFound, buildPrerenderPath as __buildPrerenderPath, hasRuntimeCredential as __hasRuntimeCredential, scopeMiddleware as __scopeMiddleware } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
-    ...(options.dev === true
-      ? [
-          `import { exceptViteModules as __exceptViteModules, serveViteModule as __serveViteModule } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
-        ]
-      : []),
   );
   if (pages) {
     lines.push(
@@ -560,20 +553,13 @@ export function compileRouteTable(
     const handler = paths
       ? `__scopeMiddleware(middleware${i}, ${JSON.stringify(paths)})`
       : `middleware${i}`;
-    // A build turns Vite's modules into files in its folder, so middleware that leaves out the folder
-    // also leaves out the modules. Otherwise a login page couldn't load its own.
-    const leavesOutModules =
-      options.dev && paths && !middlewarePathMatcher(paths)(`${options.buildFolder ?? '/'}main.js`);
     lines.push(
-      leavesOutModules
-        ? `app.use(__exceptViteModules(${handler}, ${JSON.stringify(paths)}));`
+      options.dev && paths
+        ? `app.use(__voidFiles.exceptModules(${JSON.stringify(paths)}, ${handler}));`
         : `app.use(${handler});`,
     );
   }
   // Files answer after `middleware/` and before every route and page, on every target.
-  if (options.dev) {
-    lines.push('app.use(__serveViteModule);');
-  }
   lines.push('app.use(__voidFiles.handler(__routingRuntime));', '');
 
   // WebSocket upgrades must enter the Hono app so global auth and user
@@ -697,6 +683,10 @@ export function compileRouteTable(
     lines.push('export const VoidLiveStreamDurableObject = __createLiveDurableObject();', '');
   }
 
+  // A page only answers for a file that a page loads if Vite has none.
+  if (options.dev && pages) {
+    lines.push('app.use(__voidFiles.pageResources(__routingRuntime));', '');
+  }
   // Pages mode — generate page route handlers
   const pageNames = createIdentifierNames();
   const rootNotFound = pages && createBoundaryManifest(scan.pages).root;
@@ -2007,10 +1997,7 @@ function compileRoutingRulesMiddleware(
   lines.push(
     '// Routing rules: redirects + rewrites (applied before route handlers)',
     `const __routingRules = ${JSON.stringify(dev ? rules : stripOriginForProd(rules))};`,
-    // In dev, a rule such as `/*` leaves out Vite's own URLs, which have none on `localhost`.
-    dev
-      ? 'app.use("*", __exceptViteModules(__routingRuntime.routingMiddleware(__routingRules)));'
-      : 'app.use("*", __routingRuntime.routingMiddleware(__routingRules));',
+    'app.use("*", __routingRuntime.routingMiddleware(__routingRules));',
   );
 }
 

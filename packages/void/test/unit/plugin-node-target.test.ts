@@ -7,7 +7,6 @@ import { join } from 'node:path';
 import type { Plugin, PreviewServer, ViteBuilder, ViteDevServer } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { pathExists } from '../../../../test/path-exists.ts';
-import type { DevAppPaths } from '../../src/plugin-dev-requests.ts';
 import { nodeTargetPlugin } from '../../src/plugin-node-target.ts';
 import { serveNodeRequest } from '../../src/runtime/routing/index.ts';
 import { getHookHandler } from '../helpers/vite-hooks.ts';
@@ -26,22 +25,10 @@ afterEach(async () => {
   );
 });
 
-const NO_PATHS: DevAppPaths = {
-  publicDir: null,
-  isPublicFile: () => false,
-  isRedirected: () => false,
-  isRouted: () => false,
-  isRoute: () => false,
-  hasHeaderRule: () => false,
-  isNamedByMiddleware: () => false,
-};
-
 function servePlugin(): Plugin {
-  const plugin = nodeTargetPlugin('node', {
-    root: process.cwd(),
-    precompress: false,
-    appPaths: () => NO_PATHS,
-  }).find((p) => p.configureServer);
+  const plugin = nodeTargetPlugin('node', { root: process.cwd(), precompress: false }).find(
+    (p) => p.configureServer,
+  );
   if (!plugin) {
     throw new Error('Expected the node target serve plugin.');
   }
@@ -146,9 +133,7 @@ describe('nodeTargetPlugin build', () => {
       const root = await mkdtemp(join(tmpdir(), 'void-node-target-'));
       tempDirs.push(root);
       const assets = join(root, 'dist', 'client', 'assets');
-      const plugin = nodeTargetPlugin('node', { root, precompress, appPaths: () => NO_PATHS }).find(
-        (p) => p.buildApp,
-      );
+      const plugin = nodeTargetPlugin('node', { root, precompress }).find((p) => p.buildApp);
       const client = { config: { root, build: { outDir: 'dist/client' }, plugins: [] } };
       const builder = {
         environments: { ssr: { config: { root, build: { outDir: 'dist/ssr' } } }, client },

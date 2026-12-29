@@ -9,6 +9,7 @@ import { clientEntryRootLayout, resolveLayoutIds } from '../../src/pages/layout-
 import { generateComponentManifest } from '../../src/pages/manifest.ts';
 import {
   componentExports,
+  listPagePatternsSync,
   scanPages,
   resolveLayoutChain,
   resolveNamedLayout,
@@ -1856,6 +1857,45 @@ describe('pageFileEnvironment', () => {
       }
       expect(pages.find((page) => page.serverPath)?.serverPath).toBe('y.dev.server.ts');
     });
+  });
+});
+
+describe('listPagePatternsSync', () => {
+  beforeEach(async () => {
+    await mkdir(join(TMP, 'pages'), { recursive: true });
+  });
+
+  afterEach(async () => {
+    await rm(TMP, { recursive: true, force: true });
+  });
+
+  it('lists every pattern scanPages finds, from file names alone', async () => {
+    for (const file of [
+      'index.tsx',
+      'about.island.tsx',
+      'debug.dev.tsx',
+      'blog/[slug].vue',
+      '(marketing)/pricing.svelte',
+      'docs/[...path].jsx',
+      'notes.md',
+      'layout.tsx',
+      '_error.tsx',
+      '_layouts/wide.tsx',
+    ]) {
+      await writeFile(file, 'export default () => null;');
+    }
+    await writeFile('about.server.ts', 'export const loader = () => ({});');
+
+    const patterns = listPagePatternsSync(join(TMP, 'pages'));
+    const { pages } = await scanPages(TMP, { checkRoutes: false });
+    expect(pages.length).toBe(7);
+    for (const page of pages) {
+      expect(patterns).toContain(page.pattern);
+    }
+  });
+
+  it('returns no patterns without a pages directory', () => {
+    expect(listPagePatternsSync(join(TMP, 'missing'))).toEqual([]);
   });
 });
 

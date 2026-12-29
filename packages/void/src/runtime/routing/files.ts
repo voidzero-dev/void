@@ -5,6 +5,7 @@ import {
   FINGERPRINTED_CACHE_CONTROL,
   hasFilePath,
   isInFolder,
+  leavesOutFolder,
   matchPattern,
   matchSegmentPattern,
   PUBLIC_FILE_CACHE_CONTROL,
@@ -23,9 +24,8 @@ import type { AssetBinding } from '../env/bindings.ts';
 import { executeComposedHandler, getHandlerComposition } from '../handler/composition.ts';
 import type { CloudContext } from '../handler/index.ts';
 import type { RoutingContext, RoutingRule, RoutingRuntime } from './index.ts';
-import { FILE_IN_VITE } from './page-resource.ts';
+import { FILE_IN_VITE, isModuleImport, isPageResource } from './page-resource.ts';
 import { markServedFile, markStaticAsset } from './static-asset-marker.ts';
-import { isViteModule } from './void-header-boundary.ts';
 import { fetchStaticAsset, isWebSocketUpgrade } from './worker.ts';
 import type { RuntimeEnvironment } from './worker.ts';
 
@@ -98,6 +98,15 @@ export function sendRoutedFile(
 }
 
 export type AppFiles = Readonly<{
+  /** In dev, whether a page loads a file that only Vite knows, such as an image. */
+  isPageResource: (request: Request) => boolean;
+  /** Sends such a file, or runs the page that matches if Vite has none. Runs after the routes. */
+  pageResources: (routing: RoutingRuntime) => MiddlewareHandler;
+  /**
+   * In dev, skips middleware for a module of Vite if its `paths` leave out the build's folder. A build
+   * puts the modules there, so a sign-in check doesn't stop the scripts of the sign-in page.
+   */
+  exceptModules: (paths: MiddlewarePathList, middleware: MiddlewareHandler) => MiddlewareHandler;
   /** Whether a file, or a missing file of the build, answers this request before any route or page. */
   answers: (request: Request) => boolean;
   /**
@@ -112,6 +121,9 @@ export type AppFiles = Readonly<{
   /** Runs after `middleware/` and before every route and page. */
   handler: (routing: RoutingRuntime) => MiddlewareHandler;
 }>;
+
+const assetsOf = (c: Context): AssetBinding | undefined =>
+  (c.env as RuntimeEnvironment | undefined)?.ASSETS;
 
 const readsFile = ({ method }: Request): boolean => method === 'GET' || method === 'HEAD';
 
@@ -150,7 +162,10 @@ export function createAppFiles(list: AppFileList, options: { dev?: boolean } = {
   const answers = (request: Request): boolean => {
     const { pathname } = new URL(request.url);
     return (
-      !isWebSocketUpgrade(request) && (policy(pathname) !== undefined || isBuildFile(pathname))
+      !isWebSocketUpgrade(request) &&
+      (policy(pathname) !== undefined ||
+        isBuildFile(pathname) ||
+        (options.dev === true && isModuleImport(request)))
     );
   };
   /** The file's answer, or undefined when the app has to answer after all. */
@@ -206,15 +221,41 @@ export function createAppFiles(list: AppFileList, options: { dev?: boolean } = {
     }
     return routing.markMissingFile(c, c.text('Not Found', 404, { 'Cache-Control': 'no-store' }));
   };
+  /** Asks Vite, so that middleware runs if a route or a public file answers. */
+  const isInVite = async (c: Context): Promise<boolean> => {
+    const { url, headers } = c.req.raw;
+    const assets = assetsOf(c);
+    if (!assets || !isModuleImport(c.req.raw) || policy(new URL(url).pathname)) {
+      return false;
+    }
+    const response = await fetchStaticAsset(assets, new Request(url, { method: 'HEAD', headers }));
+    return (
+      response.statusText === FILE_IN_VITE ||
+      (response.ok && !response.headers.get('content-type')?.startsWith('text/html'))
+    );
+  };
   return {
     answers,
+    isPageResource: (request) => options.dev === true && isPageResource(request),
+    pageResources: (routing) => async (c, next) => {
+      const assets = assetsOf(c);
+      // The page sends a routed file itself, after its own middleware.
+      if (!assets || hasRoutedFile(c) || !isPageResource(c.req.raw)) {
+        return next();
+      }
+      return (await answerFile(c, routing, assets)) ?? next();
+    },
+    exceptModules: (paths, middleware) =>
+      buildFolder && paths.includes('/**') && leavesOutFolder(paths, buildFolder.path)
+        ? async (c, next) => ((await isInVite(c)) ? next() : middleware(c, next))
+        : middleware,
     isBuildFile,
     isRouted,
     policy,
     handler: (routing) => async (c, next) => {
       const request = c.req.raw;
       const { pathname } = new URL(request.url);
-      const assets = (c.env as RuntimeEnvironment | undefined)?.ASSETS;
+      const assets = assetsOf(c);
       const built = isBuildFile(pathname) && !isWebSocketUpgrade(request);
       if (!assets || !(built || answers(request))) {
         return next();
@@ -236,23 +277,6 @@ export function createAppFiles(list: AppFileList, options: { dev?: boolean } = {
     },
   };
 }
-
-/**
- * In dev, sends one of Vite's modules as it is, also when Vite has nothing there. Middleware may have
- * skipped the request, so no route, page or public file can answer it.
- */
-export const serveViteModule: MiddlewareHandler = async (c, next) => {
-  const assets = (c.env as RuntimeEnvironment | undefined)?.ASSETS;
-  if (!assets || !isViteModule(c.req.raw)) {
-    return next();
-  }
-  const response = await fetchStaticAsset(assets, fileRequest(c.req.raw, 'manual'));
-  if (response.statusText === FILE_IN_VITE) {
-    return response;
-  }
-  const { body, status, headers } = response;
-  return c.newResponse(body, { status: status as StatusCode, headers: new Headers(headers) });
-};
 
 /**
  * Answers a listed file without the app, on servers with no layer in front of it. Null when the app

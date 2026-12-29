@@ -25,13 +25,6 @@ export function readDispatchOriginalUrl(request: Request): URL | null {
 /** A credential the runtime reads: the project token, the cron secret or the dev trigger token. */
 export type RuntimeCredential = 'project' | 'cron' | 'dev';
 
-const viteModules = new WeakSet<Request>();
-/**
- * Whether the dev server sent this request for one of Vite's modules, so that Vite answers it once the
- * app's middleware has run. A rewrite, or a call that middleware makes, is another request.
- */
-export const isViteModule = (request: Request): boolean => viteModules.has(request);
-
 /** What the runtime's entry found, and the request it passes on. */
 export type VoidRuntimeEntry = {
   request: Request;
@@ -103,11 +96,7 @@ export function enterVoidRuntime(
   for (const name of [...forged, ...credentialNames]) {
     headers.delete(name);
   }
-  const passed = new Request(request, { headers });
-  if (checkVoidCredential(request.headers, VoidHeader.DevModuleAuth, options.devAuth)) {
-    viteModules.add(passed);
-  }
-  return { request: passed, credentials };
+  return { request: new Request(request, { headers }), credentials };
 }
 
 /**

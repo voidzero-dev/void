@@ -65,7 +65,11 @@ import type { RuntimeEnvironment } from '../../src/runtime/routing/worker.ts';
 import type { StandardSchemaV1 } from '../../src/standard-schema.ts';
 
 /** An app without files. */
-const NO_FILES = { answers: () => false, isBuildFile: () => false };
+const NO_FILES = {
+  answers: () => false,
+  isBuildFile: () => false,
+  isPageResource: () => false,
+};
 
 const context = { waitUntil() {}, passThroughOnException() {}, props: {} };
 const wrap = <T>(_env: RuntimeEnvironment, callback: () => T): T => callback();

@@ -210,7 +210,10 @@ export function createPageErrorHandler(
  */
 export function createPageRouteMarker(
   matchedRoutes: MatchedRoutes,
-  options: { notFoundPage: false | PagesFallbackRouting; files: Pick<AppFiles, 'answers'> },
+  options: {
+    notFoundPage: false | PagesFallbackRouting;
+    files: Pick<AppFiles, 'answers' | 'isPageResource'>;
+  },
 ): MiddlewareHandler {
   const { notFoundPage, files } = options;
   return async (c, next) => {
@@ -233,7 +236,7 @@ export function createPageRouteMarker(
       if (page === undefined) {
         const handler = answering();
         page = handler
-          ? pageHandlers.has(handler)
+          ? pageHandlers.has(handler) && !files.isPageResource(c.req.raw)
           : notFoundPage !== false && answerUnmatched(c, notFoundPage, true) === 'page';
       }
       return page;

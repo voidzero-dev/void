@@ -81,7 +81,7 @@ import { isRoutingRuleExempt } from './rule-exemption.ts';
 export { createErrorRenderer } from './errors.ts';
 import { sendRoutedFile, takeRoutedFile } from './files.ts';
 import { keepPageStore, keepRenderedPage } from './page-store.ts';
-export { createAppFiles, createFileServer, serveViteModule } from './files.ts';
+export { createAppFiles, createFileServer } from './files.ts';
 
 /**
  * @internal Run `fn` as a Node target's request, unless one is open. Node targets have no
@@ -255,11 +255,11 @@ export function createRoutingRuntime(
   };
   /**
    * Requests that this app rewrote. A platform applies header and fallback rules to every other one, and
-   * can't know the paths of these.
+   * can't know the paths of these. Their contexts too, since middleware can replace `c.req.raw`.
    */
-  const rewrittenHere = new WeakSet<Request>();
+  const rewrittenHere = new WeakSet<Request | Context>();
   const leavesRulesToPlatform = (c: Context): boolean =>
-    options.managedDispatch === true && !rewrittenHere.has(c.req.raw);
+    options.managedDispatch === true && !rewrittenHere.has(c);
   let middlewareDiagnostic = options.middlewareDiagnostic;
   const intentionalResponses = new WeakSet<Response>();
   const responseOrigins = new WeakMap<Context, WeakMap<Response, NotFoundOrigin>>();
@@ -538,6 +538,9 @@ export function createRoutingRuntime(
     const c = context as RoutingContext;
     // Middleware can replace `c.req.raw`. The server and a rewrite ask about this one.
     const received = c.req.raw;
+    if (rewrittenHere.has(received)) {
+      rewrittenHere.add(context);
+    }
     if (options.segmentParams) {
       stripSegmentParams(c, options.segmentParams);
     }
@@ -1091,7 +1094,6 @@ export {
   prerenderPathsResponse,
 } from './worker.ts';
 export { hasRuntimeCredential } from './void-header-boundary.ts';
-export { exceptViteModules } from './vite-module.ts';
 export { createClientAssetTags, createManifestLoader } from './assets.ts';
 export { createSsrFallback, createAssetNotFound } from './pages.ts';
 export { buildPrerenderPath } from './prerender-path.ts';

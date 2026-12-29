@@ -79,7 +79,7 @@ async function start(
 
 /** Added to each failure, because the plugin relies on how two other packages work inside. */
 const UPSTREAM =
-  'If this broke with an update of Vite or @cloudflare/vite-plugin, see src/plugin-dev-requests.ts: ' +
+  'If this broke with an update of Vite or @cloudflare/vite-plugin, see src/plugin-dev-subdomains.ts: ' +
   'the Cloudflare plugin has to compare req.url with its rules and send req.originalUrl, and both have ' +
   "to find Vite's sockets by the exact text of Sec-WebSocket-Protocol.";
 
@@ -145,6 +145,9 @@ function openSocket(
   });
 }
 
+/** How a browser asks for a module script or an import of one. */
+const AS_MODULE = { 'sec-fetch-dest': 'script', 'sec-fetch-mode': 'cors' };
+
 /** What a request gets, without the headers that differ for each one. */
 function exchange(
   port: number,
@@ -171,9 +174,13 @@ function exchange(
             'x-void-routing': _routing,
             ...rest
           } = response.headers;
+          // The app adds the charset to a module. Browsers read every module as UTF-8.
           // Hono writes `text/plain;charset=UTF-8` with a space when middleware also sets a header.
           if (rest['content-type']) {
-            rest['content-type'] = rest['content-type'].replace('; ', ';').toLowerCase();
+            rest['content-type'] = rest['content-type']
+              .replace('; ', ';')
+              .toLowerCase()
+              .replace('text/javascript;charset=utf-8', 'text/javascript');
           }
           resolve({ status: response.statusCode, headers: rest, text });
         });
@@ -188,13 +195,12 @@ describe('subdomains in dev', () => {
   it.each([
     ['a route that matches every path', '[...slug]'],
     ['no such route', 'guide'],
-  ])('answers every URL as on localhost, after its middleware, with %s', async (_name, route) => {
+  ])('answers as on localhost, after its middleware, with %s', async (_name, route) => {
     const { port } = await start(
       {},
       {
         subdomains: true,
         redirects: { '/old': '/new' },
-        rewrites: { '/@vite/*': '/rewritten' },
         headers: { '/src/*': ['X-Rule: yes'], '/*.txt': ['X-Rule: yes'] },
       },
       {
@@ -244,7 +250,7 @@ export default defineMiddleware(async (c, next) => {
     ];
     const requests: Array<[string, Record<string, string>]> = [
       ['GET', {}],
-      ['GET', { 'sec-fetch-dest': 'script' }],
+      ['GET', AS_MODULE],
       ['GET', { 'sec-fetch-dest': 'document', accept: 'text/html' }],
       ['GET', { range: 'bytes=0-3' }],
       ['GET', { 'if-none-match': '*' }],
@@ -264,6 +270,11 @@ export default defineMiddleware(async (c, next) => {
         const { 'x-seen-first': first, 'x-seen-last': last, ...rest } = subdomain.headers;
         if (first === 'yes' && last === 'yes') {
           passed.add(path);
+        }
+        // On `localhost` these skip the app. On a subdomain, its routes and its 404 answer what Vite doesn't.
+        const skipsApp = /^\/(?:@|node_modules\/)|^\/src\/missing\.ts/.test(path);
+        if (skipsApp && (headers !== AS_MODULE || local.status !== 200)) {
+          continue;
         }
         if (!isDeepStrictEqual({ ...subdomain, headers: rest }, local)) {
           differences.push({ asked, local, subdomain });
@@ -304,13 +315,14 @@ export default defineMiddleware((c, next) => (c.req.path === '${page}' ? next() 
         },
         { assetsDir },
       );
-      const read = async (host: string, path: string) => {
-        const { status, headers, text } = await exchange(port, `${host}:${port}`, path, 'GET', {});
+      const read = async (host: string, path: string, kind = {}) => {
+        const asked = [`${host}:${port}`, path, 'GET', kind] as const;
+        const { status, headers, text } = await exchange(port, ...asked);
         return { status, location: headers.location, text };
       };
       for (const host of ['localhost', 'team.localhost']) {
-        expect((await read(host, '/@vite/client')).text).toContain('createHotContext');
-        expect((await read(host, '/src/main.ts')).text).toContain('the app');
+        expect((await read(host, '/@vite/client', AS_MODULE)).text).toContain('createHotContext');
+        expect((await read(host, '/src/main.ts', AS_MODULE)).text).toContain('the app');
         expect(await read(host, '/login')).toMatchObject({ status: 200, text: 'sign in' });
         for (const path of ['/', '/private', '/src']) {
           expect(await read(host, path)).toMatchObject({ status: 302, location: '/login' });
@@ -318,7 +330,9 @@ export default defineMiddleware((c, next) => (c.req.path === '${page}' ? next() 
       }
       // The middleware for previews has no `paths`, so it still gets every request.
       for (const path of ['/', '/src/main.ts', '/@vite/client', `/${assetsDir}/main.js`]) {
-        expect((await read('x7k2.localhost', path)).text).toBe(`worker x7k2.localhost ${path}`);
+        expect((await read('x7k2.localhost', path, AS_MODULE)).text).toBe(
+          `worker x7k2.localhost ${path}`,
+        );
       }
       expect(await openSocket(port, `x7k2.localhost:${port}`, '/', 'vite-hmr')).toEqual({
         protocol: 'vite-hmr',
@@ -339,7 +353,8 @@ export default (c) => c.text('refused ' + c.req.path, 403);
       },
     );
     for (const path of ['/@vite/client', '/src/main.ts']) {
-      expect(await get(port, `team.localhost:${port}`, path)).toEqual({
+      const asked = [`team.localhost:${port}`, path, 'GET', AS_MODULE] as const;
+      expect(await exchange(port, ...asked)).toMatchObject({
         status: 403,
         text: `refused ${path}`,
       });

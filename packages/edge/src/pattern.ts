@@ -505,13 +505,9 @@ export const matchHeaderPattern = (pattern: string, path: string): boolean =>
  * Match a pattern against a pathname (boolean form). Malformed patterns yield
  * `false` rather than throwing (see `matchPatternCaptures`).
  */
-export const matchPattern = (pattern: string, pathname: string): boolean =>
-  patternMatcher(pattern)(pathname);
-
-/** `matchPattern` for a list of patterns, which can be longer than the cache. */
-export function patternMatcher(pattern: string): (pathname: string) => boolean {
+export function matchPattern(pattern: string, pathname: string): boolean {
   const compiled = compile(pattern);
-  return (pathname) => compiled.error === undefined && matches(compiled, pathname);
+  return compiled.error === undefined && matches(compiled, pathname);
 }
 
 const literalCache = new Map<string, Prepared>();
@@ -549,18 +545,13 @@ const segmentCache = new Map<string, Prepared>();
  * constraint keeps the single-segment meaning. Has its own cache because the
  * same source parses differently here.
  */
-export const matchSegmentPattern = (pattern: string, pathname: string): boolean =>
-  segmentPatternMatcher(pattern)(pathname);
-
-/** `matchSegmentPattern` for a list of patterns, which can be longer than the cache. */
-export function segmentPatternMatcher(pattern: string): (pathname: string) => boolean {
+export function matchSegmentPattern(pattern: string, pathname: string): boolean {
   let prepared = lruGet(segmentCache, pattern);
   if (!prepared) {
     prepared = prepare(parseSegments(pattern));
     lruSet(segmentCache, pattern, prepared);
   }
-  const parsed = prepared;
-  return (pathname) => matches(parsed, pathname);
+  return matches(prepared, pathname);
 }
 
 /**

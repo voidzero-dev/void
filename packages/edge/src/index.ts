@@ -31,6 +31,7 @@ export { decodeFilePath, encodeFilePath } from './file-path.ts';
 export {
   anyMiddlewareMatcher,
   EVERY_PATH,
+  leavesOutFolder,
   middlewarePathMatcher,
   type MiddlewarePathList,
 } from './middleware-paths.ts';
@@ -80,14 +81,11 @@ export {
 export {
   compileHeaderPattern,
   compilePattern,
-  headerPatternMatcher,
   matchHeaderPattern,
   matchLiteralPattern,
   matchPattern,
   matchPatternCaptures,
   matchSegmentPattern,
-  patternMatcher,
-  segmentPatternMatcher,
   substituteParams,
   type CompiledPattern,
 } from './pattern.ts';
