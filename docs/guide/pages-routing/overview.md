@@ -157,6 +157,8 @@ Say someone opens your blog, leaves the tab open, and follows a link after you d
 
 A deploy [takes a few seconds or more](https://developers.cloudflare.com/workers/versions-and-deployments/version-skew/) to reach all of Cloudflare's network. Until then, the HTML can come from one version and its scripts from the other, and a script can return a 404. Void keeps the server-rendered page on screen and reloads it until the scripts load, up to 11 times in about 95 seconds. During that time, links work, but the page isn't interactive.
 
+An inline script in each page does this, and it gets the nonce when your [Content Security Policy](./content-security-policy.md) has one. A policy without a nonce blocks the script, unless `script-src` lists its hash. Chrome's console error names the hash. Without the script, a page that misses a file isn't reloaded.
+
 If you cache HTML on a CDN, purge it on deploy so the fresh page can load the new build. Returning old HTML again can show an error page. Prerendered files in an [`output: "static"`](../ssg.md) app use the page’s error boundary. To handle recovery yourself on all pages, set `deployRecovery: false` in your adapter options and provide an [error boundary](./errors.md). A page whose code fails to load still [loads once as a new document](./errors.md#failed-page-loads) before the error boundary shows.
 
 ### Client-only pages
