@@ -72,7 +72,7 @@ The rule reports nothing in these cases:
 - The file has a comment such as `@ts-expect-error`, `@ts-ignore` or `@ts-nocheck`. An import could fix the error that the comment expects.
 - Another part of a Vue or Svelte component mentions the type. The rule checks one script block at a time.
 
-To find these files, the rule reads your repository from the highest folder with a `package.json`. Without a Git repository, it reads your workspace, which has a `pnpm-workspace.yaml` or a `package.json` with `workspaces`. Without a workspace, it reads only the package of the file.
+To find these files, the rule reads your repository from the highest folder with a `package.json` or a `pnpm-workspace.yaml`. Without a Git repository, it reads your workspace, which has a `pnpm-workspace.yaml` or a `package.json` with `workspaces`. Without a workspace, it reads only the package of the file.
 
 The rule doesn't read JavaScript files, `node_modules`, Git submodules and linked folders. A global type from one of these is unknown to the rule:
 

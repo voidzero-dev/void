@@ -21,15 +21,17 @@ export function findPackageRoot(directory: string): string | undefined {
   return parent === directory ? undefined : findPackageRoot(parent);
 }
 
-function isWorkspaceRoot(packageRoot: string): boolean {
+/** A pnpm workspace doesn't need a `package.json` at its root. */
+function isWorkspaceRoot(folder: string): boolean {
+  const manifest = join(folder, 'package.json');
   return (
-    existsSync(join(packageRoot, 'pnpm-workspace.yaml')) ||
-    /"workspaces"\s*:/.test(readFileSync(join(packageRoot, 'package.json'), 'utf8'))
+    existsSync(join(folder, 'pnpm-workspace.yaml')) ||
+    (existsSync(manifest) && /"workspaces"\s*:/.test(readFileSync(manifest, 'utf8')))
   );
 }
 
 /**
- * The highest folder with a `package.json` in the repository, because an app can use the types of
+ * The highest package or workspace in the repository, because an app can use the types of
  * the packages next to it. The repository itself can be a home folder with unrelated apps.
  * Without Git, only the workspace setting shows which packages belong together.
  */
@@ -37,9 +39,11 @@ function findWorkspaceRoot(packageRoot: string): string {
   let highest = packageRoot;
   let workspace = packageRoot;
   for (let folder = packageRoot; ; folder = dirname(folder)) {
-    if (existsSync(join(folder, 'package.json'))) {
+    if (isWorkspaceRoot(folder)) {
       highest = folder;
-      workspace = isWorkspaceRoot(folder) ? folder : workspace;
+      workspace = folder;
+    } else if (existsSync(join(folder, 'package.json'))) {
+      highest = folder;
     }
     if (existsSync(join(folder, '.git'))) {
       return highest;
