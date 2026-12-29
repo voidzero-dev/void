@@ -6,6 +6,7 @@ import { analyzeApplication } from '../application-routing.ts';
 import {
   hasApiRoutes as routeScanHasApiRoutes,
   hasDocumentRoutes as routeScanHasDocumentRoutes,
+  resolveAssetConfig,
 } from '../asset-routing.ts';
 import { readHashedAssetsPrefix } from '../client-asset-manifest.ts';
 import { isNodeTarget } from '../config.ts';
@@ -399,7 +400,7 @@ export async function runFullDeploy(
   const onProgress = (msg: string) => s.message(msg);
 
   const sendsFilesFirst = !isFrameworkMode && (await client.sendsFilesFirst());
-  const assetConfig = resolveDeployedAssetConfig(join(distDir, workerDirName), sendsFilesFirst, {
+  const assetInputs = {
     isSsr,
     hasPages,
     hasApiRoutes,
@@ -409,7 +410,11 @@ export async function runFullDeploy(
     authEnabled,
     liveEnabled: liveConfig !== undefined,
     notFound: voidConfig.routing?.notFound,
-  });
+  };
+  // A framework's build has settings for Cloudflare, which a platform doesn't take.
+  const assetConfig = isFrameworkMode
+    ? resolveAssetConfig(assetInputs)
+    : resolveDeployedAssetConfig(join(distDir, workerDirName), sendsFilesFirst, assetInputs);
 
   const builtMiddleware = isFrameworkMode
     ? undefined
