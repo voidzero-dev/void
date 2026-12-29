@@ -30,6 +30,7 @@ import {
   addProjectDomain,
   continueProjectDomain,
   projectDomainPassesCheck,
+  projectDomainStatus,
   removeProjectDomain,
 } from '../../project-domain.ts';
 import { deliverInvitation } from '../../routes/project-team.ts';
@@ -311,6 +312,15 @@ async function domainInput(context: Context<ApiEnv, '/:id/*'>) {
   return { body, project: context.req.param('id'), hostname: hostname.trim().toLowerCase() };
 }
 
+app.get('/:id/domain', (context) =>
+  respondToDomainSection(context, async () => {
+    const db = context.get('db');
+    const project = await getProject(db, context.req.param('id'));
+    return context.json({
+      result: project ? await projectDomainStatus(context.env, db, project) : null,
+    });
+  }),
+);
 app.post('/:id/domain/plan', (context) =>
   respondToDomainSection(context, async () => {
     const { project, hostname } = await domainInput(context);

@@ -53,11 +53,16 @@ class DomainRequestError extends Error {
   }
 }
 
-async function change<T>(projectId: string, action: string, body: object): Promise<T> {
-  const response = await fetch(`/admin/projects/${projectId}/domain${action}`, {
+const change = <T,>(projectId: string, action: string, body: object) =>
+  requestDomain<T>(projectId, action, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
     body: JSON.stringify(body),
+  });
+
+async function requestDomain<T>(projectId: string, action: string, init: RequestInit): Promise<T> {
+  const response = await fetch(`/admin/projects/${projectId}/domain${action}`, {
+    ...init,
     redirect: 'manual',
   });
   // Only the sign-in check redirects these requests.
@@ -441,24 +446,30 @@ export function ProjectDomainSection({
     }
   };
 
-  /** The project got the domain. Its setup starts with the first step. */
-  const showAssigned = (assigned: ProjectDomainPlan): ProjectDomainStatus => {
-    const status: ProjectDomainStatus = {
-      hostname: assigned.hostname,
-      oldSubdomains: assigned.oldSubdomains,
-      state: assigned.state,
-      setup: {
-        step: 'access',
-        error: null,
-        activatedAt: null,
-      },
-    };
+  const showDomain = (status: ProjectDomainStatus) => {
     setPlan(null);
     setFailure(null);
     setWait({ kind: 'unchecked' });
     setDomain(status);
     focusSection();
-    return status;
+  };
+  /**
+   * Show the plan for `hostname`. If the project already has the domain, for example from another
+   * tab, show how far its setup is instead, and return true.
+   */
+  const showPlan = async (hostname: string): Promise<boolean> => {
+    const current = await change<ProjectDomainPlan>(projectId, '/plan', { hostname });
+    const assigned =
+      current.state.assignment &&
+      (await requestDomain<ProjectDomainStatus | null>(projectId, '', {
+        headers: { Accept: 'application/json' },
+      }));
+    if (assigned) {
+      showDomain(assigned);
+      return true;
+    }
+    setPlan(current);
+    return false;
   };
 
   const review = (event: FormEvent<HTMLFormElement>) => {
@@ -467,9 +478,9 @@ export function ProjectDomainSection({
       .trim()
       .toLowerCase();
     setRemoval(null);
-    void attempt('review', async () =>
-      setPlan(await change<ProjectDomainPlan>(projectId, '/plan', { hostname })),
-    );
+    void attempt('review', async () => {
+      await showPlan(hostname);
+    });
   };
   const assign = (planned: ProjectDomainPlan) =>
     attempt('assignment', async (goOnWith) => {
@@ -481,22 +492,24 @@ export function ProjectDomainSection({
         if (errorResponseOf(error).code !== 'preview_changed') {
           throw error;
         }
-        const current = await change<ProjectDomainPlan>(projectId, '/plan', { hostname }).catch(
-          (planError: unknown) => {
-            setPlan(null);
-            throw planError;
-          },
-        );
-        // The project already has the domain, for example from a request whose response was lost.
-        if (current.state.assignment) {
-          showAssigned(current);
+        // The project can already have the domain from a request whose response was lost.
+        const assigned = await showPlan(hostname).catch((planError: unknown) => {
+          setPlan(null);
+          throw planError;
+        });
+        if (assigned) {
           return;
         }
-        // Show the current plan with the error, so it can be reviewed again.
-        setPlan(current);
+        // The current plan is shown with the error, so it can be reviewed again.
         throw error;
       }
-      const status = showAssigned(added);
+      const status: ProjectDomainStatus = {
+        hostname: added.hostname,
+        oldSubdomains: added.oldSubdomains,
+        state: added.state,
+        setup: { step: 'access', error: null, activatedAt: null },
+      };
+      showDomain(status);
       goOnWith('setup');
       await finish(status);
     });

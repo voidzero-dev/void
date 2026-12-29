@@ -839,6 +839,65 @@ describe('the admin page of a separate project domain', () => {
     await section.getByText('Cloudflare is still issuing the certificate').waitFor();
   }, 60_000);
 
+  // Another administrator assigns the domain, and its setup gets this far.
+  describe.each([
+    {
+      setup: { step: 'done', error: null, activatedAt: '2026-01-02T03:04:05.000Z' },
+      shown: ['active', 'Active since', 'Redirects'],
+      canContinue: false,
+    },
+    {
+      setup: { step: 'https', error: null, activatedAt: null },
+      shown: ['waiting for the certificate', 'Redirects once active'],
+      canContinue: false,
+    },
+    {
+      setup: { step: 'dns', error: 'Cloudflare refused.', activatedAt: null },
+      shown: ['setup failed', 'Redirects once active'],
+      canContinue: true,
+    },
+  ] as const)('a domain that another administrator assigned ($setup.step)', (other) => {
+    it.each(['Review', 'Assign domain'])(
+      'is shown as it is after "%s"',
+      async (name) => {
+        const { fixture, page, requests, section } = await openProject();
+        const assignInAnotherTab = async () => {
+          const assignment = { project: 'previews', hostname: OWN, actorUserId: null };
+          const add = (expected: Parameters<typeof addProjectDomain>[2]['expected']) =>
+            addProjectDomain(fixture.bindings, env.db, { ...assignment, expected });
+          await add((await add(null)).state);
+          await env.db.update(domains).set({ zone_setup: other.setup });
+        };
+        if (name === 'Review') {
+          await assignInAnotherTab();
+          await review(page);
+        } else {
+          await review(page);
+          const button = section.getByRole('button', { name });
+          await button.waitFor();
+          await assignInAnotherTab();
+          await button.click();
+        }
+
+        for (const text of other.shown) {
+          await section.getByText(text, { exact: true }).waitFor();
+        }
+        if (other.setup.error) {
+          expect(await section.textContent()).toContain(`Setup failed${other.setup.error}`);
+        }
+        expect(await section.getByRole('button', { name: 'Continue' }).count()).toBe(
+          other.canContinue ? 1 : 0,
+        );
+        expect(await section.getByRole('button', { name: 'Assign domain' }).count()).toBe(0);
+        // Looking at the domain runs no step of its setup.
+        expect(requests).not.toContain('/domain/continue');
+        const [row] = await env.db.select().from(domains);
+        expect(row.zone_setup).toEqual(other.setup);
+      },
+      60_000,
+    );
+  });
+
   it('says that no project has the domain when the response to the removal was lost', async () => {
     const { fixture, zone, page, section } = await openProject();
     await assign(page);
