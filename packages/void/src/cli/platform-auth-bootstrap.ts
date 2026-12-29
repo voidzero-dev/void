@@ -57,7 +57,7 @@ export async function initializeInstalledPlatformAuthentication(
   const origin = normalizePlatformApiUrl(apiUrl);
   const setup = parsePlatformAuthenticationSetup(JSON.parse(setupJson));
   if (setup.protection) {
-    ensurePlatformAccessToken(origin, false, true);
+    ensurePlatformAccessToken(origin, true);
   }
   const body = JSON.stringify(setup);
   const signature = createHmac('sha256', setupToken)

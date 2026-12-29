@@ -23,6 +23,7 @@ vi.mock('cloudflare:workers', () => ({
     }
   },
 }));
+import { SandboxConcurrencyCounter } from '../../src/sandbox-concurrency-counter.ts';
 import { SandboxService, SandboxController } from '../../src/sandbox-controller-runtime.ts';
 
 function fixture() {
@@ -136,6 +137,7 @@ describe('trusted Sandbox lifecycle', () => {
       reused: true,
       internet: false,
       instanceType: 'lite',
+      boot: { startedAt: expect.any(Number), snapshot: null },
     });
     expect(f.data.get('__voidSandboxLease')).toMatchObject({ phase: 'running' });
   });
@@ -156,12 +158,14 @@ describe('trusted Sandbox lifecycle', () => {
       reused: true,
       internet: true,
       instanceType: 'lite',
+      boot: { startedAt: expect.any(Number), snapshot: null },
     });
     expect(f.control.heartbeat).toHaveBeenCalledWith({
       instance: 'namespace-instance',
       generation: expect.any(String),
       internet: true,
       instanceType: 'lite',
+      boot: { startedAt: expect.any(Number), snapshot: null },
     });
     expect(f.container.start).toHaveBeenCalledWith(
       expect.objectContaining({ enableInternet: true }),
@@ -189,6 +193,7 @@ describe('trusted Sandbox lifecycle', () => {
       generation: expect.any(String),
       internet: false,
       instanceType: 'lite',
+      boot: { startedAt: expect.any(Number), snapshot: null },
     });
   });
   it("reports and starts at the deployment's size in numbers when the app picks none", async () => {
@@ -273,6 +278,33 @@ describe('trusted Sandbox lifecycle', () => {
       ['node', '-e', expect.any(String)],
       expect.objectContaining({ stdin: expect.any(ReadableStream) }),
     );
+  });
+  it('prepares each run for its own image, not for the default', async () => {
+    const f = fixture();
+    const node = 'cloudflare/debian-trixie';
+    Object.assign(f.env, {
+      __VOID_SANDBOX_IMAGE: f.container.images.default,
+      __VOID_SANDBOX_IMAGES: JSON.stringify({ node }),
+    });
+    await f.start();
+    expect(f.control.sandboxHelper).not.toHaveBeenCalled();
+    expect(f.container.start).toHaveBeenLastCalledWith(
+      expect.not.objectContaining({ entrypoint: expect.anything() }),
+    );
+    await f.controller.destroy();
+
+    await f.controller.configure({ image: 'node' });
+    await f.start();
+    expect(f.container.start).toHaveBeenLastCalledWith(
+      expect.objectContaining({ image: node, entrypoint: ['sleep', 'infinity'] }),
+    );
+    const installs = () => f.container.exec.mock.calls.filter(([argv]) => argv[0] === 'node');
+    expect(installs()).toHaveLength(1);
+    // After a restart, the run's image comes from its lease.
+    const resumed = new SandboxController(f.ctx as never, f.env as never);
+    await resumed.invoke('exec', [['true']]);
+    expect(installs()).toHaveLength(2);
+    expect(f.data.get('__voidSandboxLease')).toMatchObject({ phase: 'running', image: node });
   });
   it('stops before billing when helper preparation fails', async () => {
     const f = fixture();
@@ -397,6 +429,8 @@ describe('trusted Sandbox lifecycle', () => {
       phase: 'stopped',
       internet: false,
       instanceType: 'lite',
+      image: 'registry.cloudflare.com/account/sandbox@sha256:digest',
+      boot: { startedAt: expect.any(Number), snapshot: null },
       admittedAt: expect.any(Number),
     });
     await f.controller.alarm();
@@ -448,6 +482,114 @@ describe('trusted Sandbox lifecycle', () => {
       expect.objectContaining({ enableInternet: false }),
     );
   });
+  /** A sandbox that runs from `snap-a`, with a real run counter. */
+  async function runsFromSnapshot() {
+    const f = fixture();
+    const entries = new Map<string, unknown>();
+    const counter = new SandboxConcurrencyCounter(
+      {
+        storage: {
+          get: async (keys: Array<string>) =>
+            new Map(
+              keys.flatMap((key) => (entries.has(key) ? [[key, entries.get(key)] as const] : [])),
+            ),
+          put: async (key: string, value: unknown) => {
+            entries.set(key, structuredClone(value));
+          },
+        },
+      } as never,
+      {} as never,
+    );
+    const account = { projectId: 'p', userId: 'u', slug: 'project' };
+    f.control.reserve.mockImplementation(({ instance, generation }) =>
+      counter.reserve(instance, generation, 0, account),
+    );
+    f.control.started.mockImplementation(({ instance, generation, boot }) =>
+      counter.started(instance, generation, 0, boot),
+    );
+    f.control.heartbeat.mockImplementation(({ instance, generation, boot }) =>
+      counter.heartbeat(instance, generation, 0, boot),
+    );
+    const authorizeSnapshot = vi.fn().mockResolvedValue({ ok: true, image: 'image' });
+    const reserveSnapshot = vi.fn().mockResolvedValue({ ok: false, reason: 'snapshots' });
+    Object.assign(f.control, { authorizeSnapshot, reserveSnapshot });
+    await f.controller.configure({ snapshot: 'snap-a' });
+    await f.start();
+    expect(await counter.snapshotsInUse()).toEqual(['snap-a']);
+    // The Durable Object restarts, and the app asks for another snapshot.
+    const resumed = new SandboxController(f.ctx as never, f.env as never);
+    await resumed.configure({ snapshot: 'snap-b' });
+    return { f, counter, reserveSnapshot, resumed };
+  }
+  /** Adopts the running lease. The container stops meanwhile, and starts again from `snap-b`. */
+  async function restartWhileAdopting({
+    f,
+    counter,
+    resumed,
+  }: Awaited<ReturnType<typeof runsFromSnapshot>>) {
+    f.control.heartbeat.mockImplementationOnce(async ({ instance, generation, boot }) => {
+      f.container.running = false;
+      return counter.heartbeat(instance, generation, 0, boot);
+    });
+    await resumed.invoke('exec', [['true']]);
+    expect(f.container.start).toHaveBeenLastCalledWith(
+      expect.objectContaining({ containerSnapshot: { id: 'snap-b' } }),
+    );
+    expect(await counter.snapshotsInUse()).toEqual(['snap-b']);
+  }
+  it('protects the snapshot that a container restarts from while its run is adopted', async () => {
+    await restartWhileAdopting(await runsFromSnapshot());
+  });
+  it.each(['message', 'answer'])(
+    'ignores the late %s of a heartbeat from before the container restarted',
+    async (late) => {
+      const sandbox = await runsFromSnapshot();
+      const { f, counter, reserveSnapshot, resumed } = sandbox;
+      let release = () => {};
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const deliver = f.control.heartbeat.getMockImplementation() as (
+        run: unknown,
+      ) => Promise<unknown>;
+      f.control.heartbeat.mockImplementationOnce(async (run) => {
+        if (late === 'message') {
+          await held;
+          return deliver(run);
+        }
+        const answer = await deliver(run);
+        await held;
+        return answer;
+      });
+      const alarm = resumed.alarm();
+      await vi.waitFor(() => expect(f.control.heartbeat).toHaveBeenCalledOnce());
+      await restartWhileAdopting(sandbox);
+      release();
+      await alarm;
+      expect(await counter.snapshotsInUse()).toEqual(['snap-b']);
+      await resumed.alarm();
+      expect(await counter.snapshotsInUse()).toEqual(['snap-b']);
+      await expect(resumed.invoke('snapshot', [])).rejects.toThrow('VOID_SANDBOX_snapshots');
+      expect(reserveSnapshot).toHaveBeenCalledWith(expect.objectContaining({ parent: 'snap-b' }));
+    },
+  );
+  it('gives the reservation back when no answer to a commit arrives', async () => {
+    const f = fixture();
+    const commitSnapshot = vi.fn().mockRejectedValue(new Error('connection lost'));
+    Object.assign(f.control, {
+      reserveSnapshot: vi.fn().mockResolvedValue({ ok: true, reservation: 'r' }),
+      commitSnapshot,
+    });
+    const snapshot = { id: 'snap', size: 1 };
+    Object.assign(f.container, { snapshotContainer: vi.fn().mockResolvedValue(snapshot) });
+    await expect(f.controller.invoke('snapshot', [])).rejects.toThrow('connection lost');
+    // A commit that arrives after this finds no reservation, so it can't record the snapshot.
+    expect(commitSnapshot.mock.calls).toEqual([
+      [{ reservation: 'r', snapshot }],
+      [{ reservation: 'r', snapshot }],
+      [{ reservation: 'r', snapshot: null }],
+    ]);
+  });
   it('reports no internet access for a run leased before controllers reported it', async () => {
     const f = fixture();
     await f.controller.configure({ enableInternet: true });
@@ -467,6 +609,7 @@ describe('trusted Sandbox lifecycle', () => {
       generation: expect.any(String),
       internet: undefined,
       instanceType: 'lite',
+      boot: { startedAt: expect.any(Number), snapshot: null },
     });
     expect(f.container.start).toHaveBeenLastCalledWith(
       expect.objectContaining({ enableInternet: false }),

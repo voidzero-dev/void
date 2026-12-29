@@ -388,14 +388,21 @@ export function createWorkerFetch(
         env,
         async () => {
           recordRuntimeCredentials(credentials);
-          if (appCall) {
-            options.appCalls?.record(appCall);
-          }
           const userEnv = options.filterBindings(env);
-          const render = async (req: Request): Promise<Response> =>
-            options.assets(req, env, await options.app.fetch(req, userEnv, ctx), (page) =>
-              options.app.fetch(page, userEnv, ctx),
+          const render = async (req: Request): Promise<Response> => {
+            if (appCall) {
+              options.appCalls?.record(appCall);
+            }
+            const response = await options.assets(
+              req,
+              env,
+              await options.app.fetch(req, userEnv, ctx),
+              (page) => options.app.fetch(page, userEnv, ctx),
             );
+            return (
+              (appCall && options.appCalls?.keep(appCall, response, !!options.devAuth)) ?? response
+            );
+          };
           // An app call reaches only the routed app, whose route gate decides (record 0105).
           if (appCall?.incoming) {
             return render(request);
@@ -457,7 +464,7 @@ export function createWorkerFetch(
   // scope through `isPrerender()`, because user-facing `c.env` hides it.
   return async (request, env, ctx) => {
     // Before the boundary deletes the headers that say so (record 0105).
-    const entered = options.appCalls?.enter(request, env, options.devAppCall);
+    const entered = options.appCalls?.enter(request, env, options.devAppCall, !!options.devAuth);
     if (entered instanceof Response) {
       return entered;
     }

@@ -5,14 +5,12 @@ import type { VoidConfig } from '../config.ts';
 import { collectRevalidate } from '../isr-config.ts';
 import type { DetectedFramework } from '../plugin-inference.ts';
 import { buildEnv } from '../shared/untrusted-env.ts';
-import type { PlatformClient } from './client.ts';
+import type { PlatformClient, ProjectSubdomains } from './client.ts';
 import { buildOrExit, runDeployBuild } from './deploy-build.ts';
-import { assertDeploySchemaDriftFree } from './deploy-drift.ts';
 import {
   log,
   generateDeployWrapperIfNeeded,
   resolveDeployWranglerCompat,
-  validateDeployMigrations,
   assertEnvSchemaValid,
   ensureManagedHyperdrive,
   toManifestSchedulesAndQueues,
@@ -23,6 +21,7 @@ import {
   streamDirectR2Deploy,
   warnUnpublishedRouting,
 } from './deploy-managed-events.ts';
+import { validateDeployMigrations } from './deploy-migrations.ts';
 import { DeployProgress, withDeployEstimate } from './deploy-progress.ts';
 import { printDeploySecurityNotice } from './deploy-security-notice.ts';
 import { printDeploySuccess, printDeploySummary } from './deploy-summary.ts';
@@ -54,8 +53,8 @@ export async function runFrameworkDeploy(
   cliLog?: CliLogger,
   skipMigrations?: boolean,
   assertCloudflareBindingsProvided?: (manifest: DeployManifest) => void,
-  /** `*.<project>.<domain>`, when `routing.subdomains` is on. */
-  subdomains?: string,
+  /** Set when `routing.subdomains` is on. */
+  subdomains?: ProjectSubdomains,
 ): Promise<void> {
   log.info(`${detected.name} framework deploy`);
   cliLog?.info('deploy_mode', { mode: 'framework', framework: detected.name });
@@ -125,7 +124,7 @@ export async function runFrameworkDeploy(
 
   // Resolve the same application requirements consumed by build and native planning.
   const analysis = analyzeApplicationSync(root, { config: voidConfig, environment: 'prod' });
-  const { paths, bindings, authEnabled, dialect } = analysis;
+  const { bindings, authEnabled, dialect } = analysis;
 
   if (authEnabled) {
     throw new Error(
@@ -136,15 +135,8 @@ export async function runFrameworkDeploy(
     throw new Error('deploy: void/live is currently supported in Void apps only.');
   }
 
-  assertDeploySchemaDriftFree(root, dialect);
-
   // Validate migrations before the Hyperdrive check so migrations can gate provisioning.
-  const validatedMigrations = validateDeployMigrations(
-    paths.migrationsDir,
-    analysis.migrations,
-    dialect,
-    paths.sourceRelative,
-  );
+  const validatedMigrations = validateDeployMigrations(root, dialect, analysis.migrations);
 
   // The build can write env.ts or make a key required, so check the final schema before Hyperdrive
   // and the upload.
@@ -194,7 +186,10 @@ export async function runFrameworkDeploy(
 
   // Read compat settings from the original workerDir: bundleEntry() may move
   // actualWorkerDir to a temporary output without the generated wrangler.json.
-  const wranglerCompat = resolveDeployWranglerCompat(root, voidConfig, workerDir, { dialect });
+  const wranglerCompat = resolveDeployWranglerCompat(root, voidConfig, workerDir, {
+    dialect,
+    framework: true,
+  });
 
   const revalidate = collectRevalidate(voidConfig, null);
   const prerender = voidConfig.routing?.isr === false ? undefined : voidConfig.routing?.prerender;
@@ -295,6 +290,7 @@ export async function runFrameworkDeploy(
   printDeploySummary(
     {
       subdomains,
+      certificateWarning: result.certificateWarning,
       workers: result.workers,
       assets: result.assets,
       unchangedAssets: skipped,

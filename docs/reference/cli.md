@@ -51,7 +51,7 @@ Use this page as a command reference. If you are setting up a project for the fi
 | `void gen route <path>`                                    | Create an API route                                                           |
 | `void db push`                                             | Apply schema directly without migration files                                 |
 | `void db generate`                                         | Generate SQL migrations from schema changes                                   |
-| `void db status`                                           | Show local/remote migration status                                            |
+| `void db status`                                           | Check migrations as deploy does, and show which are applied                   |
 | `void db reset`                                            | Drop and re-apply all migrations                                              |
 | `void db seed`                                             | Reset + seed local database                                                   |
 | `void db execute <sql>`                                    | Run SQL against the database (--remote for deployed)                          |
@@ -2471,15 +2471,16 @@ void platform use [id]
 
 #### `void platform status` {#void-platform-status}
 
-Inspect a platform and its health.
+Inspect a platform, its health and its optional features.
 
 ```
-void platform status [id] [--check]
+void platform status [id] [--check] [--json]
 ```
 
 | Option    | Description                                                                                             |
 | --------- | ------------------------------------------------------------------------------------------------------- |
 | `--check` | Also check the saved installation in Cloudflare, such as signup grants that still name GitHub usernames |
+| `--json`  | Print structured output                                                                                 |
 
 #### `void platform discover` {#void-platform-discover}
 
@@ -2598,7 +2599,8 @@ void platform upgrade [id] [options]
 
 #### `void platform rollback` {#void-platform-rollback}
 
-Restore a compatible earlier runtime without reversing database migrations.
+Restore a compatible earlier runtime without reversing database migrations. If apps on the platform use Sandboxes, first read
+https://void.cloud/guide/platform/installation/maintenance#sandboxes
 
 ```
 void platform rollback [id] --runtime <earlier-path> [options]
@@ -2738,22 +2740,23 @@ void project list
 
 #### `void project token create` {#void-project-token-create}
 
-Create a CI deploy credential.
+Create a token that can only deploy, or only set secrets.
 
 ```
 void project token create [options]
 ```
 
-| Option                | Description                   |
-| --------------------- | ----------------------------- |
-| `--project <name>`    | Project name override         |
-| `--name <label>`      | Credential label              |
-| `--expires-in <days>` | Expiry from 1 to 90 days      |
-| `--json`              | Print machine-readable output |
+| Option                | Description                                |
+| --------------------- | ------------------------------------------ |
+| `--project <name>`    | Project name override                      |
+| `--name <label>`      | Token label                                |
+| `--secrets`           | The token can only set secrets, not deploy |
+| `--expires-in <days>` | Expiry from 1 to 90 days (default: 30)     |
+| `--json`              | Print machine-readable output              |
 
 #### `void project token list` {#void-project-token-list}
 
-List CI deploy credentials.
+List project tokens and what each can do.
 
 ```
 void project token list [--project <name>] [--json]
@@ -2766,21 +2769,21 @@ void project token list [--project <name>] [--json]
 
 #### `void project token renew` {#void-project-token-renew}
 
-Replace a credential with a new token; the old one stops working.
+Replace a token with a new one; the old one stops working.
 
 ```
 void project token renew <credential-id> [--project <name>] [--expires-in <days>] [--json]
 ```
 
-| Option                | Description                   |
-| --------------------- | ----------------------------- |
-| `--project <name>`    | Project name override         |
-| `--expires-in <days>` | Expiry from 1 to 90 days      |
-| `--json`              | Print machine-readable output |
+| Option                | Description                            |
+| --------------------- | -------------------------------------- |
+| `--project <name>`    | Project name override                  |
+| `--expires-in <days>` | Expiry from 1 to 90 days (default: 30) |
+| `--json`              | Print machine-readable output          |
 
 #### `void project token revoke` {#void-project-token-revoke}
 
-Revoke a credential now.
+Revoke a token now.
 
 ```
 void project token revoke <credential-id> [--project <name>] [--json]
@@ -3768,7 +3771,7 @@ void db generate
 
 #### `void db status` {#void-db-status}
 
-Show migration status (local and remote).
+Check migrations as deploy does, and show which are applied.
 
 ```
 void db status

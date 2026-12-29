@@ -1,5 +1,5 @@
 import { writeFileSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,6 +14,7 @@ import * as authConfig from '../../src/auth/config.ts';
 import { prepareProject } from '../../src/codegen/prepare.ts';
 import { ensureProjectTsconfig } from '../../src/codegen/project-tsconfig.ts';
 import { readConfig } from '../../src/config.ts';
+import { scanDurableObjectModules } from '../../src/durable/scan.ts';
 import { routingPlugin } from '../../src/plugin-routing.ts';
 import { readProjectPaths } from '../../src/project-paths.ts';
 import { getHookHandler } from '../helpers/vite-hooks.ts';
@@ -83,6 +84,8 @@ function fakeDevServer(
   const server = {
     config: { root: tmpdir(), server: { watch: null }, logger: { error: logError } },
     watcher: {
+      // Each test emits its own changes. With FSEvents, Void doesn't look for dropped ones.
+      options: { useFsEvents: true },
       close: async () => {},
       on(event: string, handler: (path: string) => Promise<void> | void) {
         handlers.set(event, [...(handlers.get(event) ?? []), handler]);
@@ -298,13 +301,12 @@ describe('routingPlugin', () => {
       routing: { fallbacks: { '/legacy/*': '/legacy.html' } },
     });
     resolveConfig(plugin, 'serve');
-    await runBuildStart(plugin);
+    const { emit } = await startDevServer(plugin);
 
     expect(await readFile(join(root, '.void', 'entry.ts'), 'utf8')).toContain(
       'const serveWithAssets = __createAssetFallback({"assetsDir":"assets","serveSpaFallback":true,"notFound":"none"});',
     );
 
-    const { emit } = await startDevServer(plugin);
     const routePath = join(root, 'routes', 'api', 'hello.ts');
     await mkdir(join(root, 'routes', 'api'), { recursive: true });
     await writeFile(routePath, 'export const GET = () => new Response();\n');
@@ -443,7 +445,7 @@ describe('routingPlugin', () => {
     ensureProjectTsconfig(root, true, false);
     const withAuth = createRoutingPlugin(root, { isAuthEnabled: () => true });
     resolveConfig(withAuth, 'serve');
-    await runBuildStart(withAuth);
+    await startDevServer(withAuth);
 
     expect(await pathExists(join(root, '.void', 'auth.d.ts'))).toBe(true);
     expect((await readTsconfig()).files).toEqual(['routes.d.ts', 'auth.d.ts']);
@@ -540,7 +542,7 @@ describe('routingPlugin', () => {
 
     runConfig(plugin, { command: 'serve', mode: 'development' });
     resolveConfig(plugin, 'serve');
-    await runBuildStart(plugin);
+    await startDevServer(plugin);
 
     await expect(
       load.call({ environment: { name: 'client' } }, 'virtual:void-routes'),
@@ -588,9 +590,10 @@ describe('routingPlugin', () => {
         onDevAssetRoutingPolicyChange: onPolicyChange,
       });
       resolveConfig(plugin, 'serve');
-      await runBuildStart(plugin);
       const { emit, restart } = await startDevServer(plugin);
-      restart.mockImplementation(() => runBuildStart(plugin));
+      restart.mockImplementation(async () => {
+        await startDevServer(plugin);
+      });
 
       const addedPath = join(root, 'routes', addedRoute);
       await writeFile(addedPath, routeSource);
@@ -600,6 +603,98 @@ describe('routingPlugin', () => {
       expect(restart).toHaveBeenCalledTimes(1);
     },
   );
+
+  const durableState = (initial: number) =>
+    `import { defineDurableState } from 'void/durable';\nexport default defineDurableState({ initialState: ${initial}, methods: {} });\n`;
+
+  const startDev = async (root: string) => {
+    const plugin = createRoutingPlugin(root, {
+      isAuthEnabled: () => false,
+      durableObjects: scanDurableObjectModules(root),
+    });
+    resolveConfig(plugin, 'serve');
+    await runBuildStart(plugin);
+    return startDevServer(plugin);
+  };
+
+  it.each([
+    { file: 'durable-objects/cart.ts', source: durableState },
+    {
+      file: 'routes/chat.ws.ts',
+      source: (value: number) =>
+        `import { defineWebSocket } from 'void/ws';\nexport default defineWebSocket({ value: ${value} });\n`,
+    },
+  ])('restarts dev when $file adds a class to the Worker', async ({ file, source }) => {
+    const root = await createTempRoot();
+    const path = join(root, file);
+    await mkdir(dirname(path), { recursive: true });
+
+    const before = await startDev(root);
+    await writeFile(path, source(0));
+    await before.emit('add', path);
+    expect(before.restart).toHaveBeenCalledTimes(1);
+
+    const after = await startDev(root);
+    await writeFile(path, source(1));
+    await after.emit('change', path);
+    expect(after.restart).not.toHaveBeenCalled();
+  });
+
+  it('restarts dev for new durable-objects files once each has a default export', async () => {
+    const root = await createTempRoot();
+    const path = join(root, 'durable-objects/cart.ts');
+    await mkdir(dirname(path), { recursive: true });
+    const server = await startDev(root);
+
+    await writeFile(path, '');
+    await server.emit('add', path);
+    const ready = join(root, 'durable-objects/room.ts');
+    await writeFile(ready, durableState(0));
+    await server.emit('add', ready);
+    expect(server.restart).not.toHaveBeenCalled();
+
+    await writeFile(path, "export { default } from '../src/cart.ts';\n");
+    await server.emit('change', path);
+    expect(server.restart).toHaveBeenCalledTimes(1);
+  });
+
+  it('tries again to restart dev when a durable-objects file changes after a restart failed', async () => {
+    const root = await createTempRoot();
+    const path = join(root, 'durable-objects/cart.ts');
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, durableState(0));
+    const server = await startDev(root);
+
+    await rm(path);
+    await server.emit('unlink', path);
+    expect(server.restart).toHaveBeenCalledTimes(1);
+
+    await server.emit('change', join(root, 'durable-objects/types.d.ts'));
+    const handler = join(root, 'routes/ping.ts');
+    await writeFile(handler, 'export const GET = () => new Response();\n');
+    await server.emit('add', handler);
+    expect(server.restart).toHaveBeenCalledTimes(1);
+
+    await writeFile(path, durableState(0));
+    await server.emit('add', path);
+    expect(server.restart).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the dev server when a renamed WebSocket route keeps its name', async () => {
+    const root = await createTempRoot();
+    const route = (name: string) =>
+      `import { defineWebSocket } from 'void/ws';\nexport default defineWebSocket({ name: '${name}' });\n`;
+    const path = join(root, 'routes/first.ws.ts');
+    const renamed = join(root, 'routes/zebra.ws.ts');
+    await writeFile(path, route('StableChat'));
+    await writeFile(join(root, 'routes/middle.ws.ts'), route('OtherChat'));
+    const server = await startDev(root);
+
+    await rename(path, renamed);
+    await server.emit('unlink', path);
+    await server.emit('add', renamed);
+    expect(server.restart).not.toHaveBeenCalled();
+  });
 
   it('invalidates page renderer modules before route table reloads for new pages', async () => {
     const root = await createTempRoot();
@@ -667,7 +762,6 @@ describe('routingPlugin', () => {
     const plugin = createRoutingPlugin(root, { isAuthEnabled: () => false });
     runConfig(plugin, { command: 'serve', mode: 'development' });
     resolveConfig(plugin, 'serve');
-    await runBuildStart(plugin);
     const { emit, logError } = await startDevServer(plugin, PAGE_MODULE_IDS);
     const typesPath = join(root, '.void', 'routes.d.ts');
     const before = await readFile(typesPath, 'utf8');
@@ -694,7 +788,6 @@ describe('routingPlugin', () => {
 
     const plugin = createRoutingPlugin(root, { isAuthEnabled: () => false });
     resolveConfig(plugin, 'serve');
-    await runBuildStart(plugin);
     const { emit, invalidated } = await startDevServer(plugin, PAGE_MODULE_IDS);
 
     await writeFile(pagePath, 'export default function Index() { return <h1>Updated</h1>; }');
@@ -723,7 +816,6 @@ describe('routingPlugin', () => {
 
     const plugin = createRoutingPlugin(root, { isAuthEnabled: () => false });
     resolveConfig(plugin, 'serve');
-    await runBuildStart(plugin);
     const { emit, invalidated } = await startDevServer(plugin, PAGE_MODULE_IDS);
 
     await writeFile(
@@ -763,13 +855,12 @@ describe('routingPlugin', () => {
       isAuthEnabled: () => failure === 'auth generation',
     });
     resolveConfig(plugin, 'serve');
-    await runBuildStart(plugin);
 
     const typesPath = join(root, '.void', 'routes.d.ts');
-    const previousTypes = await readFile(typesPath, 'utf8');
     const { server, emit, invalidated, logError } = await startDevServer(plugin, [
       'virtual:void-routes',
     ]);
+    const previousTypes = await readFile(typesPath, 'utf8');
 
     expect(previousTypes).not.toContain('POST: {');
 
@@ -830,7 +921,6 @@ describe('routingPlugin', () => {
 
     const plugin = createRoutingPlugin(root, { isAuthEnabled: () => false });
     resolveConfig(plugin, 'serve');
-    await runBuildStart(plugin);
     const { emit, invalidated } = await startDevServer(plugin, ['virtual:void-routes']);
 
     await writeFile(envPath, 'export default { example: true };');
@@ -850,7 +940,7 @@ describe('routingPlugin', () => {
       routing: { rewrites: { '/@:handle': '/users/:handle' } },
     });
     resolveConfig(plugin, 'serve');
-    await runBuildStart(plugin);
+    await startDevServer(plugin);
     expect(await readFile(join(root, '.void', 'routes.d.ts'), 'utf8')).toContain(
       '"/@:handle": `/@${string}`;',
     );
@@ -864,7 +954,6 @@ describe('routingPlugin', () => {
 
     const plugin = createRoutingPlugin(root, { isAuthEnabled: () => false });
     resolveConfig(plugin, 'serve');
-    await runBuildStart(plugin);
     const { server, emit, invalidated, logError } = await startDevServer(plugin, [
       'virtual:void-routes',
     ]);
@@ -894,7 +983,6 @@ describe('routingPlugin', () => {
 
     const plugin = createRoutingPlugin(root, { isAuthEnabled: () => false });
     resolveConfig(plugin, 'serve');
-    await runBuildStart(plugin);
     const { emit, invalidated } = await startDevServer(plugin, ['virtual:void-routes']);
     const typesPath = join(root, '.void', 'routes.d.ts');
     const types = await readFile(typesPath, 'utf8');
@@ -923,9 +1011,12 @@ describe('routingPlugin', () => {
     );
     const plugin = routingPlugin(root, { isAuthEnabled: () => true, getApplicationAnalysis });
     resolveConfig(plugin, 'serve');
-    const { emit, invalidated } = await startDevServer(plugin, ['virtual:void-routes']);
+    const { server, emit, invalidated } = fakeDevServer(['virtual:void-routes']);
+    const configureServer = getHookHandler(plugin.configureServer) as (
+      server: unknown,
+    ) => Promise<void>;
     if (overlap === 'another save') {
-      await runBuildStart(plugin);
+      await configureServer(server);
     }
     getApplicationAnalysis.mockClear();
 
@@ -942,7 +1033,7 @@ describe('routingPlugin', () => {
       return pause;
     });
     await writeFile(routePath, post);
-    const first = overlap === 'startup' ? runBuildStart(plugin) : emit('change', routePath);
+    const first = overlap === 'startup' ? configureServer(server) : emit('change', routePath);
     await entered;
     await writeFile(routePath, remove);
     const second = emit('change', routePath);
@@ -991,7 +1082,6 @@ describe('routingPlugin', () => {
     await writeFile(routePath, 'export const GET = () => new Response();');
     const plugin = createRoutingPlugin(root, { isAuthEnabled: () => true });
     resolveConfig(plugin, 'serve');
-    await runBuildStart(plugin);
     const { emit, invalidated } = await startDevServer(plugin, ['virtual:void-routes']);
     await writeFile(configPath, 'export default ' + JSON.stringify(config));
     await writeFile(routePath, 'export const GET = () => new Response("updated");');
@@ -1287,7 +1377,7 @@ describe('routingPlugin', () => {
     const plugin = createRoutingPlugin(root, options);
     runConfig(plugin, { command: 'serve', mode: 'development' });
     resolveConfig(plugin, 'serve');
-    await runBuildStart(plugin);
+    await startDevServer(plugin);
     const scanned = await readFile(entryPath, 'utf8');
     expect(scanned).toContain('export { PresenceWs };');
     expect(scanned).toContain('__setLiveDev(true);');
@@ -1317,7 +1407,7 @@ describe('routingPlugin', () => {
 
       runConfig(plugin, { command, mode: 'development', isPreview });
       resolveConfig(plugin, command);
-      await runBuildStart(plugin);
+      await (command === 'serve' && !isPreview ? startDevServer(plugin) : runBuildStart(plugin));
 
       const entry = await readFile(entryPath, 'utf8');
       expect(entry).toContain('__setLiveBindingName("VOID_LIVE")');
@@ -1349,7 +1439,7 @@ describe('routingPlugin', () => {
       });
       runConfig(plugin, { command, mode: 'production' });
       resolveConfig(plugin, command);
-      await runBuildStart(plugin);
+      await (command === 'serve' ? startDevServer(plugin) : runBuildStart(plugin));
 
       const entry = await readFile(join(root, '.void', 'entry.ts'), 'utf8');
       expect(entry.includes('alwaysUseHttps: true')).toBe(emitted);
@@ -1402,7 +1492,7 @@ describe('routingPlugin', () => {
       const plugin = createRoutingPlugin(root, { isAuthEnabled: () => false });
       runConfig(plugin, { command, mode: 'production' });
       resolveConfig(plugin, command);
-      await runBuildStart(plugin);
+      await (command === 'serve' ? startDevServer(plugin) : runBuildStart(plugin));
 
       const load = getHookHandler(plugin.load) as (id: string) => Promise<string | undefined>;
       const routes = await load('virtual:void-routes');

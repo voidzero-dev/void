@@ -69,6 +69,55 @@ secret manager to an object keyed by each exact API/proxy origin, with
 and stops if the gate still rejects its checks. Account-wide Default-Deny and
 deployed-application policies remain your responsibility.
 
+### Sign in to your company's Access application {#company-access}
+
+If your company put its own Access application in front of the platform,
+`void platform upgrade`, `repair`, `rollback`, and `enable` sign in to it before
+they change anything. They check each address that the health check requests after
+the deployment, and sign in if Access protects it:
+
+- the API and the proxy
+- `https://void-platform-health.<application-domain>`, or the `workers.dev` URL of the
+  dispatch Worker if the platform has no application domain
+- the email gateway, if platform email is on
+
+For each address, the commands use the first of these that they find:
+
+1. The entry for the address in `VOID_ACCESS_CREDENTIALS`.
+2. The service token that Void saved with the installation. Void saves one for the API and
+   the proxy when it sets up Access protection, and keeps it when you turn the protection off.
+3. The sign-in that Void saved on this machine.
+4. The sign-in in the cache of `cloudflared`.
+5. A new sign-in in the browser. This needs a terminal.
+
+While Access protection that Void set up is on, Void uses the saved service token for
+the API and proxy and skips the sign-in check before maintenance. If your company
+separately protects the email gateway or dispatch Worker, set `VOID_ACCESS_CREDENTIALS`
+for that address before running the command.
+
+If a saved sign-in is expired or Access rejects it, the commands use the next one. If Access
+rejects a service token, they stop. If that was the saved one, set `VOID_ACCESS_CREDENTIALS` with
+an entry for the address.
+
+Without a terminal, set `VOID_ACCESS_CREDENTIALS` with an entry for each protected address, and
+add a **Service Auth** policy for the service token to the Access application:
+
+```json
+{
+  "https://void-team-api.example.workers.dev": {
+    "CF_ACCESS_CLIENT_ID": "<service-token client ID>",
+    "CF_ACCESS_CLIENT_SECRET": "<service-token client secret>"
+  }
+}
+```
+
+If the sign-in fails, the command stops and changes nothing. A sign-in needs HTTPS. If Access
+protects an `http://` address, use its `https://` address.
+
+`void platform domain set` and `void platform install --resume` don't sign in,
+and neither do `repair` and `upgrade` if the installation's Workers were never deployed. Set
+`VOID_ACCESS_CREDENTIALS` for these commands, also in a terminal.
+
 ### Accounts with Default-Deny {#default-deny}
 
 When the account's Zero Trust organization uses Default-Deny, Cloudflare blocks
@@ -238,6 +287,24 @@ void platform upgrade [id]
 
 An upgrade validates the runtime, applies supported pending migrations, deploys the Workers, and checks their health. Existing Worker secrets are preserved.
 
+`upgrade`, `repair`, `enable` and `install --resume` install the version of Void that your CLI ships with. If the platform already runs a newer version, they fail before they change the platform, also with `--plan`:
+
+```text
+platform: This platform runs Void 1.22.0, but this CLI is 1.21.1. Run `npx void@1.22.0 platform repair example-a1b2c3d4`.
+```
+
+An unfinished install needs the version of Void that last ran it, or a newer version. With an older CLI, `install --resume` fails with a similar error. If the earlier run only saved credentials, any version can continue.
+
+Run the printed command, or update the CLI. The command repeats the options that you passed. After a rollback, or when the platform was installed with `--runtime`, the error has no command, because npm may not have that version. The same applies to an unfinished install that Void 1.21 or older ran last. Run the command again with `--runtime` and the path to that version's runtime, or use a newer CLI.
+
+To go back to an older version, use `void platform rollback`. The check doesn't apply when you pass `--runtime`.
+
+`upgrade`, `repair` and `enable` with `--plan` read the installed version from the platform's database. If they can't reach the database within 10 seconds, they show a warning and use the installation record on your computer, which can be out of date.
+
+CLI versions up to 1.21.1 don't have this check, and install their own version without a warning. Update the CLI on every computer and CI job that manages the platform.
+
+After an upgrade from a release before 1.21, Sandbox calls reject with `SandboxUnavailableError` until each app that uses Sandboxes is deployed again.
+
 If the API or email gateway still reports the previous version during rollout, Void retries that check every two seconds for up to a minute. Leave the command running while Cloudflare rolls out the new version.
 
 Install, upgrade, and repair also publish saved [AI Gateway logging](/reference/cli/platform-users#ai-gateway-logging) settings. Affected projects may show `pending` for about 2 minutes afterward, including projects returning to `inherit`. Check progress with `void platform project show <project-id>`.
@@ -262,13 +329,32 @@ An upgrade that first installs the security scan scheduler pauses traffic while 
 The first release with [random platform tokens](../administration/access.md#token-format) changes how people and CI sign in:
 
 - **Everyone signs in again once.** Logins from before [sign-in sessions](../administration/access.md#session-length) stop working. Logins from the previous release keep working until they expire, which can take up to 30 days.
-- **CI keeps deploying.** Existing project tokens keep working until they expire, within 90 days. Replace each with `void project token renew <id>` before then.
+- **CI keeps deploying.** Existing project tokens keep working until they expire, within 90 days. Replace each with `void project token renew <id>` before then. The new token lasts 30 days unless you pass `--expires-in`.
 - **The CLI must be 0.7.10 or later.** The platform refuses older versions.
 - **The upgrade needs the JWT signing key.** The proxy Worker no longer receives it; the upgrade derives the proxy's keys from it instead. On the machine that installed the platform, Void reads the key from its recovery data. Elsewhere, set `VOID_PLATFORM_JWT_SECRET`.
 - **Sign-in cookies move to the `__Host-` prefix.** People sign in to the user dashboard again, and someone partway through connecting an app signs in again. Administrator dashboard sessions from the previous release carry over. Apps can't set the prefixed cookies, so an app sharing the platform's parent domain can't sign visitors in to another account. [Sharing a domain](/guide/platform/installation/domains#adding-a-domain)
 - **Rollback stops at this release.** `void platform rollback` refuses a runtime from before it, which can't read the tokens issued since the upgrade.
 - **Upgrade the platform before recovery or protection changes.** This CLI signs `void platform recover` and Access protection changes with keys that earlier runtimes don't accept. Earlier CLIs keep working against this release.
 - **GitHub username grants become account grants.** The upgrade replaces each signup allowlist entry that names a GitHub username with an [identity entry](../administration/access.md#removing-someone-s-access) for the account that holds the username. A username GitHub can't resolve, for example after a rename or when its rate limit runs out, keeps its grant, and the next upgrade tries again. `void platform status --check` lists any that remain.
+
+#### Rolling back a platform with Sandboxes {#sandboxes}
+
+This section applies to a rollback from the release that adds [several Sandbox images](../../sandboxes.md#images) to 1.21. If you roll back further, to a release before 1.21, the Sandbox calls of all apps reject with `SandboxUnavailableError` until each app is deployed again.
+
+**Before the rollback**, ask the owners of the apps whether they list `sandbox.images` in `void.config.ts`. The platform doesn't show this. They have to save the files of their running Sandboxes: after the rollback, these are stopped within about 30 seconds, without a snapshot. Files are saved when a Sandbox with `snapshotOnIdle` stops for inactivity, or when the app calls `snapshot()`.
+
+**On 1.21:**
+
+- **Apps with one image:** starting a Sandbox from saved files or a `snapshot` rejects with `SandboxUnavailableError` until the app is deployed again. The files are kept.
+- **Apps with several images:** starting a Sandbox rejects with `SandboxUnavailableError`. Rolling back the platform leaves the app's newer controller in place, so **`destroy()` still deletes saved files**, including those from named images. Deploying or rolling back to an app with several images also fails. The rollback error says that the deployment predates managed Sandbox controllers.
+
+To use Sandboxes in an app with several images on 1.21, deploy it with one image: remove `sandbox.images` from the config and the `image` option from the `getSandbox()` calls that use one of those images.
+
+::: warning Deploying on 1.21 can delete saved files
+1.21 restores files saved with `snapshotOnIdle` only if the default image is still the one they were saved with. If the default image changed, a Sandbox starts empty after the app is deployed on 1.21, and its next idle stop deletes the saved files. Before you deploy such an app, set `sandbox.platformImage` to the previous image, or upgrade the platform again.
+:::
+
+**After upgrading again**, check [which saved files the app can restore](../../sandboxes.md#downgrading-to-1-21). Redeploy an app with several images if its project was transferred to another owner on 1.21, or if a deploy or rollback of the app failed there. Until then, `getSandbox()` can reject the named images.
 
 ::: details Migration safety, credential rotation, and rollback
 
@@ -285,7 +371,7 @@ platform.
 
 Database migrations only move forward. Void checks compatibility before upgrading and tells you if an intermediate release is needed. If deployment fails, it attempts to restore the previous Workers against the compatible database schema. Retrying does not repeat completed migrations.
 
-After a successful upgrade, you can restore a declared-compatible earlier runtime without reversing migrations:
+After a successful upgrade, you can restore a declared-compatible earlier runtime without reversing migrations. If apps on the platform use Sandboxes, see [Rolling back a platform with Sandboxes](#sandboxes) first.
 
 ```sh
 void platform rollback [id] --runtime /path/to/earlier/runtime --plan
@@ -295,8 +381,6 @@ void platform rollback [id] --runtime /path/to/earlier/runtime
 Use Void CLI 1.13 or later to manage an installation running a runtime with managed Workflows. Once an installation has Workflow resources or saves Workflow limits in its plan catalog, choose a rollback runtime that supports managed Workflows.
 
 Likewise, once a plan sets a [project](../administration/plans.md#project-limit) or [resource limit](../administration/plans.md#resource-limit) other than its default, such as on a copy of `standard`, Void refuses a rollback runtime from before these limits, which cannot read the plan catalog. The refusal lists each such limit with its plan's default: 20 on the built-in `standard` plan and 0 on other plans, including copies of `standard`. Choose a later runtime, or first set each limit back to its default with `void platform config plans set <plan-id> --file <file>`, or reset a built-in plan with `void platform config plans reset <plan-id>`.
-
-The release that adds [Sandbox sizes](../../sandboxes.md#sizes) changes how a Sandbox controller talks to the platform. After you upgrade to it, or roll back from it to an earlier one, each app's Sandboxes reject with `SandboxUnavailableError` until the app is deployed again.
 
 Releases from before per-project Sandbox controllers authorize a Sandbox controller only while the deployment that created it is live. After rolling back to one, an app whose recent deployments share their project's controller gets `SandboxUnavailableError` until it is deployed again. Its hourly cleanup also deletes that shared controller, which stops the project's running Sandboxes and forgets which snapshot each `snapshotOnIdle` Sandbox resumes from. Those snapshots still count toward the project's snapshot limits until they expire, 30 days later, or are deleted. After you upgrade again, the next deploy of each such app creates its controller again.
 
@@ -379,6 +463,8 @@ void platform discover --account <account-id> --installation <id-or-name>
 ```
 
 Discovery restores local installation records after verifying the resources belong to your platform. It also works for interrupted or disabled installations. If infrastructure is missing, run `void platform repair [id]` after discovery. If ownership cannot be verified, the command stops without changing resources.
+
+If Cloudflare Access protects the API, `discover` [signs in](#company-access) in the same way. Without a terminal, set `VOID_ACCESS_CREDENTIALS` with an entry for the API URL.
 
 After discovery, set `VOID_PLATFORM_DATABASE_URL` for migrations and administrator commands. An upgrade that preserves all deployed Workers can use their existing secrets. If you need to recreate a missing Worker, restore its original credentials from your secret manager:
 

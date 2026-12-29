@@ -82,9 +82,11 @@ export const GET = defineHandler(async (c) => {
 There's no flag to set. When the dashboard's request comes from a person Void verified through Cloudflare Access, every call made while handling it is for that person. Otherwise the call goes as the dashboard alone, and the inbox sees `getAccessIdentity()` return `null`. That's the case for:
 
 - crons, queues, Workflows and rooms or other Durable Objects;
-- calls made more than 60 seconds after the person's request began, such as late `waitUntil()` work;
+- calls made 60 seconds or more after the person's request began, such as late `waitUntil()` work or a response that's still streaming;
 - a dashboard that signs people in some other way, such as GitHub through Better Auth;
 - a request that is itself a call from another app. Calls for a person don't chain: if the inbox calls a third app while it handles the dashboard's call, that call goes as the inbox alone.
+
+The 60 seconds are the same on a Void platform, on [native Cloudflare](#native-cloudflare) and in `void dev`. When work for a person takes longer, split it up and have the page send a new request for each part. Every request from the person starts a new 60 seconds.
 
 A call for a person only needs the person to be using the dashboard right now. They don't need a session in the inbox, and they never see a sign-in prompt for it.
 
@@ -256,7 +258,7 @@ If the connection drops, the relay reconnects with the live client's backoff and
 
 ### The App Alone
 
-A subscription outlives any request, and the 60-second grant that carries a person can't cover it. So the relay always subscribes as the inbox alone, even when a person's subscribe started it, and the dashboard refuses an app subscription that carries a person.
+A call is for a person only during the [first 60 seconds](#who-the-call-is-for) of their request, and a subscription lasts much longer. So the relay always subscribes as the inbox alone, even when a person's subscribe started it, and the dashboard refuses an app subscription that carries a person.
 
 That decides what a relayed topic may carry: org-wide data, such as presence or a people directory, and per-person change signals with no content. Per-person content still goes through a call for that person: when a tab receives `changed`, it fetches again through its own request, which calls the dashboard as that person.
 
@@ -279,17 +281,19 @@ export const live = defineLiveStream({
         `/api/can-read?topic=${encodeURIComponent(record[1])}`,
       );
       if (res.ok) return;
+      // 403: the reader isn't allowed. Report anything else as a 503, so the client retries.
+      if (res.status !== 403) return new Response(null, { status: 503 });
     }
     return new Response('Forbidden', { status: 403 });
   },
 });
 ```
 
-The dashboard allows the inbox the whole type in its stream's `onSubscribe`, with `ctx.topic.startsWith('Person:')`, and answers `/api/can-read` from `getAccessIdentity()` in a route whose `allowApps` names the inbox. Allowing a type trusts the inbox with every record of it, as listing an app in `allowApps` trusts it on a route.
+The dashboard allows the inbox the whole type in its stream's `onSubscribe`, with `ctx.topic.startsWith('Person:')`, and answers `/api/can-read` from `getAccessIdentity()` in a route whose `allowApps` names the inbox. That route returns `403` when the reader isn't allowed to read the record. The inbox reports any other status as a `503`, so the browser client [retries the topic](./live.md#retry-when-onsubscribe-fails). Allowing a type trusts the inbox with every record of it, as listing an app in `allowApps` trusts it on a route.
 
 ### Revocation, Limits and Cost
 
-- **Revocation.** The dashboard closes an app subscription after 15 minutes. The relay reconnects within a second, and every reconnect goes through `callers`, `allowApps` and `onSubscribe` again. So removing the inbox from `callers` or `allowApps` takes effect within 15 minutes of the dashboard's deploy. A refusal stops the relay: the platform or the dashboard's route gate refusing the call, a `401` or `403` from the dashboard's middleware, `onConnect` or `onSubscribe`, or one of the limits below. Every retry would be a request to the dashboard, and a refusal rarely lifts within seconds, so the inbox's tabs stay subscribed and receive nothing for a while. A subscribe to the topic, such as a page load, tries again once the refusal is 30 seconds old, even when every tab left in between, and the topic tries again on its own once it's 15 minutes old, the same period as the dashboard's timed close. When the relay comes back, the tabs that stayed hear that they may have missed events. The inbox logs each refusal with what to check, and each retry. A restart of the topic's Durable Object keeps the refusal's time. While the dashboard is unavailable, the relay backs off and retries. A tab that closes without unsubscribing is noticed within 15 seconds, and the relay closes with the last one. Removing `relay` from the inbox's stream, or pointing it at another `path`, takes effect when you deploy the inbox.
+- **Revocation.** The dashboard closes an app subscription after 15 minutes. The relay reconnects within a second, and every reconnect goes through `callers`, `allowApps` and `onSubscribe` again. So removing the inbox from `callers` or `allowApps` takes effect within 15 minutes of the dashboard's deploy. A refusal stops the relay: the platform or the dashboard's route gate refusing the call, a `401` or `403` from the dashboard's middleware, `onConnect` or `onSubscribe`, or one of the limits below. Every retry would be a request to the dashboard, and a refusal rarely lifts within seconds, so the inbox's tabs stay subscribed and receive nothing for a while. A subscribe to the topic, such as a page load, tries again once the refusal is 30 seconds old, even when every tab left in between, and the topic tries again on its own once it's 15 minutes old, the same period as the dashboard's timed close. When the relay comes back, the tabs that stayed hear that they may have missed events. The inbox logs each refusal with what to check, and each retry. A restart of the topic's Durable Object keeps the refusal's time. While the dashboard is unavailable, or its `onSubscribe` throws or returns a `5xx`, the relay backs off and retries. A tab that closes without unsubscribing is noticed within 15 seconds, and the relay closes with the last one. Removing `relay` from the inbox's stream, or pointing it at another `path`, takes effect when you deploy the inbox.
 - **One calling app's subscriptions and connections.** The dashboard's stream takes at most 1,000 open subscriptions from one calling app, across all its connections, and at most 1,000 open connections. Past either, it refuses with `SUBSCRIPTION_LIMIT`: a subscribe past the subscriptions, and the stream itself past the connections, with a message that names which. The relay logs the refusal and stops, and tries again as for any refusal. One relayed topic holds one connection with one subscription, so an inbox within its subscriptions always fits its connections. A connection gives its place back when it closes, including the dashboard's close after 15 minutes, and one that went away without closing is found and dropped when the limit is reached. The dashboard checks for those at most once every 5 seconds, so a burst at the limit costs one round of checks.
 - **Durable Objects.** The relay holds an outgoing stream, so each relayed topic keeps its Durable Object in the inbox in memory, billed for duration, while any tab is subscribed. The dashboard holds one connection Durable Object per relayed topic, as it does for a browser tab.
 - **Requests.** Opening the subscription counts as two requests to the dashboard against its plan, one for the stream and one for the subscribe, and so does each reconnect, at least every 15 minutes. Events on an open subscription cost no requests.
@@ -445,7 +449,7 @@ try {
 }
 ```
 
-Calls nest at most 4 deep: an app called by an app called by an app can't call a fifth. Each call counts as a request to the inbox against its plan, and as one subrequest for the dashboard.
+Calls nest at most 4 deep: an app called by an app called by an app can't call a fifth. Calls that a response makes while it streams count too, for example in a `ReadableStream`'s `pull()` or in an async generator. Void passes partial compressed responses through unread, so calls made while streaming those responses don't count toward the limit. Each call counts as a request to the inbox against its plan, and as one subrequest for the dashboard.
 
 ## Local Development
 
@@ -460,7 +464,7 @@ cd dashboard
 VOID_APP_INBOX_URL=http://localhost:5174 VOID_PROJECT=dashboard-prod VOID_DEV_ACCESS_EMAIL=dev@example.com vp dev
 ```
 
-The inbox's dev server checks the call against its `callers` and `allowApps`, as in production, and the person is the dashboard's `VOID_DEV_ACCESS_EMAIL`. This code exists only on the dev server.
+The inbox's dev server checks the call against its `callers` and `allowApps`, as in production, and the person is the dashboard's `VOID_DEV_ACCESS_EMAIL`. As in production, calls are for that person for the first 60 seconds of a request. Crons, queues, Workflows, rooms and other Durable Objects call as the dashboard alone. This code exists only on the dev server.
 
 To leave an app unset in a deploy, use an unset variable: `apps: { inbox: { project: process.env.INBOX_PROJECT } }` builds without a target when `INBOX_PROJECT` isn't set.
 
@@ -530,7 +534,7 @@ To test a room that [other apps open](#websockets), connect as one: `t.room('/co
 
 ## Native Cloudflare
 
-With `void deploy --platform cloudflare`, `project` in `apps` and the values in `callers` are Worker names. The build gives the dashboard a service binding to the inbox Worker, and the inbox Worker checks `callers` and `allowApps` itself. The person is the one `cloudflareAccess()` verified on the dashboard's request.
+With `void deploy --platform cloudflare`, `project` in `apps` and the values in `callers` are Worker names. The build gives the dashboard a service binding to the inbox Worker, and the inbox Worker checks `callers` and `allowApps` itself. The person is the one `cloudflareAccess()` verified on the dashboard's request, for calls in the first 60 seconds of that request, as on a platform.
 
 There's no platform in between, so the inbox trusts the binding's claim of which Worker is calling, and of which person. Any Worker on the account can make that claim. On native deploys, who's calling and for whom are only as trustworthy as everyone who can deploy a Worker to that Cloudflare account.
 

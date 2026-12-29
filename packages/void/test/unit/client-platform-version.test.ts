@@ -9,11 +9,10 @@ import {
 // Access challenge fails the way it does for a CLI that has none.
 vi.mock('../../src/cli/cf-access.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/cli/cf-access.ts')>()),
-  ensurePlatformAccessToken: vi.fn((_apiUrl: string, challenged?: boolean) => {
-    if (challenged) {
-      throw new Error('platform: Cloudflare Access authentication is required.');
-    }
-  }),
+  ensurePlatformAccessToken: vi.fn(),
+  retryWithAccessSignIn: vi.fn(() =>
+    Promise.reject(new Error('platform: Cloudflare Access requires a sign-in.')),
+  ),
 }));
 
 // Version checks are cached per process and base URL, so each test uses its own origin.
@@ -120,6 +119,29 @@ describe('minimum platform version', () => {
     });
     await expect(client().requireD1ReadReplicationSupport()).rejects.toThrow(
       'Ask its administrator to upgrade with `void platform upgrade`.',
+    );
+  });
+
+  it('names the installation in the upgrade command of a refusal', async () => {
+    const answer = async (version: string) =>
+      Response.json({
+        ...(await platformDiscoveryResponse(origin, version).json<object>()),
+        installationId: 'example-a1b2c3d4',
+      });
+    fetchMock.mockImplementation(async (input: string) =>
+      isPlatformDiscoveryRequest(input) ? answer(MIN_PLATFORM_VERSION) : Response.json({}),
+    );
+    await expect(
+      client().requireCapability('aiSearch', 'Run `void platform upgrade --ai-search`.'),
+    ).rejects.toThrow('Run `void platform upgrade example-a1b2c3d4 --ai-search`.');
+    await expect(client().requireMigrationSkipSupport()).rejects.toThrow(
+      'upgrade with `void platform upgrade example-a1b2c3d4`.',
+    );
+
+    origin = `https://old-${sequence}.example.test`;
+    serve(() => answer('1.0.0'));
+    await expect(client().listProjectChoices()).rejects.toThrow(
+      'with `void platform upgrade example-a1b2c3d4`.',
     );
   });
 

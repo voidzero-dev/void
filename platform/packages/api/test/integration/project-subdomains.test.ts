@@ -11,6 +11,7 @@ import {
 } from 'vite-plus/test';
 import { computeAssetHash } from '../../src/assets.ts';
 import { getDeployment, getProject } from '../../src/db.ts';
+import { processDeploymentBatch } from '../../src/deployment-execution.ts';
 import type { ApiEnv } from '../../src/env.ts';
 import app from '../../src/index.ts';
 import { settleDeploymentForSandboxDrain } from '../../src/routes/deploy.ts';
@@ -51,6 +52,20 @@ import { saveSecurityPolicy, securityBindings } from './security-fixtures.ts';
 const OWN = 'previews.example.app';
 const NAMES = '*.previews.example.app';
 const FUTURE = new Date(Date.now() + 86_400_000).toISOString();
+const CERTIFICATE_WARNING =
+  "Cloudflare didn't let this Void platform check certificates. The project's names open only if a certificate covers *.previews.example.app. A platform administrator can check that the runtime token is valid and has SSL and Certificates: Read for the zone containing example.app, not only for the account: https://void.cloud/guide/platform/installation/domains#project-subdomains.";
+
+/** Cloudflare's answer to an invalid or deleted token. A missing permission is a 403 too. */
+const invalidToken = () =>
+  Response.json(
+    { success: false, errors: [{ code: 9109, message: 'Invalid access token' }] },
+    { status: 403 },
+  );
+const authenticationError = (status: 401 | 403) => () =>
+  Response.json(
+    { success: false, errors: [{ code: 10_000, message: 'Authentication error' }] },
+    { status },
+  );
 
 let env: TestEnv;
 
@@ -759,22 +774,6 @@ describe('refusals before anything changes', () => {
     });
   });
 
-  it('names the missing token permission', async () => {
-    const fixture = await platform({
-      certificate: () =>
-        Response.json(
-          { success: false, errors: [{ code: 10_000, message: 'Authentication error' }] },
-          { status: 403 },
-        ),
-    });
-
-    expect(await refusal(fixture)).toMatchObject({
-      status: 409,
-      error: 'certificate_check_failed',
-      message: expect.stringContaining('SSL and Certificates: Read'),
-    });
-  });
-
   it('asks to try again when Cloudflare is unavailable', async () => {
     const fixture = await platform({
       certificate: () => new Response('unavailable', { status: 502 }),
@@ -915,6 +914,135 @@ describe('refusals before anything changes', () => {
       error: 'zero_trust_not_ready',
       message: expect.stringContaining('void project zero-trust reconcile'),
     });
+  });
+});
+
+describe("a platform that Cloudflare doesn't let check certificates", () => {
+  it.each([false, true])(
+    'returns the admission warning when names reopen during a build (queued: %s)',
+    async (queued) => {
+      const fixture = await platform({ zeroTrust: false, certificate: invalidToken });
+      await fixture.deploy(true);
+      expect(await (await fixture.send('/deploy/subdomains')).json()).toEqual({ hostname: NAMES });
+      await fixture.deploy(false);
+      if (queued) {
+        Object.assign(fixture.bindings, {
+          DEPLOYMENTS_QUEUE: { send: vi.fn() },
+          PLATFORM_INSTALLATION_ID: undefined,
+        });
+      }
+      const response = await fixture.send('/deploy', fixture.deployBody(true));
+      expect(response.status).toBe(200);
+      if (queued) {
+        const body = { deploymentId: response.headers.get('x-void-deployment-id') };
+        await processDeploymentBatch(
+          {
+            queue: 'void-deployments',
+            messages: [{ body, ack: vi.fn(), retry: vi.fn() }],
+          } as unknown as MessageBatch<unknown>,
+          fixture.bindings,
+        );
+      }
+      expect((await readAllEvents(response)).at(-1)).toMatchObject({
+        event: 'done',
+        certificateWarning: CERTIFICATE_WARNING,
+      });
+    },
+  );
+
+  it.each([
+    ['a static site', 'an invalid token', false, invalidToken],
+    ['a Worker app', 'an invalid token', true, invalidToken],
+    ['a static site', 'a 403', false, authenticationError(403)],
+    ['a static site', 'a 401', false, authenticationError(401)],
+  ])('deploys %s with a warning before the build after %s', async (_app, _name, worker, answer) => {
+    const fixture = await platform({ worker, certificate: answer });
+
+    const inspected = await fixture.send('/deploy/subdomains');
+    expect(inspected.status).toBe(200);
+    expect(await inspected.json()).toEqual({
+      hostname: NAMES,
+      certificateWarning: CERTIFICATE_WARNING,
+    });
+    await fixture.deploy(true);
+    await expectSettled(fixture, true);
+  });
+
+  it('does not assume the application domain is the zone when only SITE_DOMAIN is configured', async () => {
+    const fixture = await platform({
+      zeroTrust: false,
+      certificate: invalidToken,
+      bindings: { SITE_DOMAIN: 'apps.example.app' },
+    });
+
+    expect(await (await fixture.send('/deploy/subdomains')).json()).toEqual({
+      hostname: '*.previews.apps.example.app',
+      certificateWarning: expect.stringContaining('the zone containing apps.example.app'),
+    });
+  });
+
+  it('names the zone of a nested application domain', async () => {
+    const fixture = await platform({
+      zeroTrust: false,
+      certificate: invalidToken,
+      bindings: {
+        PLATFORM_APPLICATION: JSON.stringify({
+          baseDomain: 'apps.example.app',
+          zoneName: 'example.app',
+          dedicatedZone: false,
+        }),
+      },
+    });
+
+    expect(await (await fixture.send('/deploy/subdomains')).json()).toEqual({
+      hostname: '*.previews.apps.example.app',
+      certificateWarning: expect.stringContaining('for example.app, not only'),
+    });
+  });
+
+  it('rolls back with the same warning, only when that opens the names', async () => {
+    const fixture = await platform({ certificate: invalidToken });
+    const withNames = await fixture.deploy(true);
+    const without = await fixture.deploy(false);
+    const rollback = async (deploymentId: string) => {
+      const response = await fixture.send('/rollback', { deploymentId });
+      expect(response.status).toBe(200);
+      return response.json();
+    };
+
+    expect(await rollback(withNames)).toEqual({
+      ok: true,
+      deploymentId: withNames,
+      migrationDiff: [],
+      certificateWarning: CERTIFICATE_WARNING,
+    });
+    await expectSettled(fixture, true);
+    expect(await rollback(without)).toEqual({
+      ok: true,
+      deploymentId: without,
+      migrationDiff: [],
+    });
+    await expectSettled(fixture, false);
+  });
+});
+
+describe('a Worker deploy with a token that Cloudflare refuses everywhere', () => {
+  it("fails with Cloudflare's error and leaves the live app alone", async () => {
+    const fixture = await platform({ worker: true });
+    const live = await fixture.deploy(false);
+    const access = globalThis.fetch;
+    // Access has a token of its own.
+    vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) =>
+      new URL(input instanceof Request ? input.url : input).pathname.includes('/access/')
+        ? access(input, init)
+        : invalidToken(),
+    );
+
+    expect((await fixture.send('/deploy/subdomains')).status).toBe(200);
+    await expect(fixture.deploy(true)).rejects.toThrow('Invalid access token');
+
+    expect((await fixture.live())?.id).toBe(live);
+    await expectSettled(fixture, false);
   });
 });
 

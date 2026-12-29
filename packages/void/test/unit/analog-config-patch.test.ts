@@ -214,6 +214,7 @@ it.each([
   ['a static site for Nitro', config('analog({ nitro: { static: true } })')],
   ['a root for Nitro', config("analog({ nitro: { rootDir: './backend' } })")],
   ['another output folder', config("analog({ nitro: { output: { dir: './out' } } })")],
+  ['no public files', config('analog({ nitro: { noPublicDir: true } })')],
   ['another server entry', config("analog({ nitro: { entry: './server.ts' } })")],
   ['a Nitro config to extend', config("analog({ nitro: { extends: './base' } })")],
   [

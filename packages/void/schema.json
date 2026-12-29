@@ -398,6 +398,34 @@
               "type": "string",
               "description": "Cloudflare managed registry image pinned by digest, containing the SDK 1.0 sandbox-shim. Defaults to Cloudflare’s managed Node.js image."
             },
+            "images": {
+              "type": "object",
+              "description": "Images besides the default, by the name that `getSandbox()` picks them with. An app can have up to 10 images, with the default.",
+              "propertyNames": {
+                "pattern": "^[a-z][a-z0-9-]{0,31}$",
+                "not": { "const": "default" }
+              },
+              "maxProperties": 9,
+              "additionalProperties": {
+                "type": "object",
+                "properties": {
+                  "image": {
+                    "type": "string",
+                    "description": "Dockerfile path or digest-pinned Cloudflare managed registry image for local and native Cloudflare use."
+                  },
+                  "imageBuildContext": {
+                    "type": "string",
+                    "description": "Optional Docker build context path for local development and native Cloudflare deploys."
+                  },
+                  "platformImage": {
+                    "type": "string",
+                    "description": "Cloudflare managed registry image pinned by digest, for deploys to a Void platform."
+                  }
+                },
+                "required": ["image"],
+                "additionalProperties": false
+              }
+            },
             "instanceType": {
               "description": "Size of a sandbox whose code doesn't pick one with `getSandbox()`: a Cloudflare name, or your own numbers. Defaults to lite.",
               "oneOf": [

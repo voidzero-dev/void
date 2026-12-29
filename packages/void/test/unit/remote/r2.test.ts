@@ -417,6 +417,19 @@ describe('ProxyR2Bucket', () => {
       const body = JSON.parse(String(call[1].body));
       expect(body.contentType).toBe('application/json');
     });
+
+    it('reports the R2 error of a failed put', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const r2 = connectBucket({
+        put: async () => {
+          throw new Error('put: The specified object name is not valid. (10020)');
+        },
+      });
+
+      await expect(r2.put('k'.repeat(1025), 'x')).rejects.toThrow(
+        'remote: Proxy request failed with 500: put: The specified object name is not valid. (10020)',
+      );
+    });
   });
 
   describe('delete()', () => {
@@ -441,6 +454,13 @@ describe('ProxyR2Bucket', () => {
       const call = vi.mocked(globalThis.fetch).mock.calls[0] as [string, RequestInit];
       const body = JSON.parse(String(call[1].body));
       expect(body.keys).toEqual(['a.txt', 'b.txt']);
+    });
+
+    it('resolves for an empty array without sending a request', async () => {
+      const r2 = connectBucket({ delete: async () => {} });
+
+      await expect(r2.delete([])).resolves.toBeUndefined();
+      expect(globalThis.fetch).not.toHaveBeenCalled();
     });
   });
 

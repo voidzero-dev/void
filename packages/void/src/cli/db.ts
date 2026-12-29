@@ -29,11 +29,13 @@ import type { LocalD1Target } from '../local-d1.ts';
 import {
   assertFlatMigrationLayout,
   collectMigrations,
+  mergedMigrationsHint,
   readJournal,
   stripSqlExt,
   writeJournal,
 } from '../migrations/collect.ts';
-import { assertPendingMigrationsKeepRows } from '../migrations/row-loss.ts';
+import { describeRowLoss } from '../migrations/row-loss-error.ts';
+import { assertPendingMigrationsKeepRows, findBundledRowLoss } from '../migrations/row-loss.ts';
 import type { MySqlClient } from '../migrations/runner-mysql.ts';
 import type { SqliteDatabase, SqliteStatement } from '../migrations/runner.ts';
 import { assertJournalCoherence, validateMigrations } from '../migrations/validate.ts';
@@ -45,9 +47,10 @@ import { loadLocalEnv } from '../shared/env.ts';
 import { isDeclarationFile, SCRIPT_EXTENSIONS } from '../shared/file-extensions.ts';
 import { getProxyUrl, getToken } from './auth.ts';
 import {
-  ensurePlatformAccessToken,
   ensurePlatformProxyAccess,
   isCloudflareAccessChallenge,
+  PlatformSignInCancelledError,
+  retryWithAccessSignIn,
 } from './cf-access.ts';
 import { PlatformApiError, PlatformClient, isPlatformBusyError } from './client.ts';
 import type { DbArgs } from './db-args.ts';
@@ -73,6 +76,7 @@ import {
   quoteSqlString,
 } from './db-export-sequences.ts';
 import type { SeedModuleImporter } from './db-seed-loader.ts';
+import { discardResponse } from './discard-response.ts';
 import { formatTimestamp } from './gen.ts';
 import { confirm, isCancel, outro, log, text } from './interactive-prompts.ts';
 import { KeychainUnavailableError } from './keyring.ts';
@@ -644,39 +648,43 @@ function printSqliteGenerationReport(root: string, report: SqliteGenerationRepor
 }
 
 async function runGenerate(root: string, dialect: DatabaseDialect): Promise<void> {
-  const { prepareProject } = await import('../codegen/prepare.ts');
+  const { findDeployedAuthSchemas, prepareProject } = await import('../codegen/prepare.ts');
   const { PLACEHOLDER_DB_URL, writeDrizzleConfig } = await import('../drizzle/config.ts');
 
   // Generate the auth schema, then include those tables in Drizzle Kit's schema input. This makes
   // Better Auth tables ordinary, reviewable migration SQL instead of a deploy-time
   // side effect. `prepareProject` removes a stale file when auth is no longer enabled.
   await prepareProject(root);
-  const authSchemaPath = join(root, '.void', 'better-auth-schema.ts');
-  const additionalSchemas = existsSync(authSchemaPath) ? [authSchemaPath] : undefined;
-
   const configPath = writeDrizzleConfig(root, PLACEHOLDER_DB_URL[dialect], dialect, {
-    additionalSchemas,
+    additionalSchemas: findDeployedAuthSchemas(root),
   });
+  const { migrationsDir, sourceRelative } = readProjectPaths(root);
+  const generate = () => {
+    runDrizzleKit(root, ['generate', '--config', configPath]);
+    // For snapshots it can't continue from, `generate` prints why and exits with 0. `check` finds
+    // the same problems and exits with 1.
+    try {
+      execFileSync(process.execPath, [drizzleKitBin, 'check', '--config', configPath], {
+        cwd: root,
+        stdio: 'ignore',
+      });
+    } catch (cause) {
+      const directory = sourceRelative('db/migrations');
+      throw new Error(
+        `db: Drizzle can't read or continue from the files in ${directory}/meta/, so it wrote no migration. Its message above says why.\n\n${mergedMigrationsHint(directory)}`,
+        { cause },
+      );
+    }
+  };
 
   if (dialect === 'sqlite') {
     const { generateValidatedSqliteMigrations } = await import('../drizzle/generate.ts');
     const { readSchemaSqliteTriggers } = await import('../drizzle/schema-triggers.ts');
-    const report = await generateValidatedSqliteMigrations(
-      readProjectPaths(root).migrationsDir,
-      () => runDrizzleKit(root, ['generate', '--config', configPath]),
-      {
-        declared: () => readSchemaSqliteTriggers(root),
-        generateCustom: () =>
-          runDrizzleKit(root, [
-            'generate',
-            '--config',
-            configPath,
-            '--custom',
-            '--name',
-            'triggers',
-          ]),
-      },
-    );
+    const report = await generateValidatedSqliteMigrations(migrationsDir, generate, {
+      declared: () => readSchemaSqliteTriggers(root),
+      generateCustom: () =>
+        runDrizzleKit(root, ['generate', '--config', configPath, '--custom', '--name', 'triggers']),
+    });
     printSqliteGenerationReport(root, report);
     if (report.triggers.some((change) => change.kind === 'removed')) {
       log.warn(
@@ -684,24 +692,69 @@ async function runGenerate(root: string, dialect: DatabaseDialect): Promise<void
       );
     }
   } else {
-    runDrizzleKit(root, ['generate', '--config', configPath]);
+    generate();
   }
   printSuccess('Migration generation complete.');
 }
 
 async function runStatus(root: string, dialect: DatabaseDialect): Promise<void> {
   const paths = readProjectPaths(root);
-  const migrationsDir = paths.migrationsDir;
-  const allMigrations = collectMigrations(migrationsDir);
+  const migrations = collectMigrations(paths.migrationsDir);
 
-  assertJournalCoherence(migrationsDir, allMigrations, paths.sourceRelative);
-
-  if (allMigrations.length === 0) {
+  let remoteApplied: Set<string> | null = null;
+  if (migrations.length === 0) {
     log.info(`No migration files found in ${paths.sourceRelative('db/migrations')}/`);
-
-    return;
+  } else {
+    remoteApplied = await printAppliedMigrations(root, dialect, migrations);
   }
 
+  // The deploy's own checks, so a problem shows up here and in CI before anyone deploys.
+  const { prepareDeployedSchemas } = await import('../codegen/prepare.ts');
+  const { validateDeployMigrations } = await import('./deploy-migrations.ts');
+  // A fresh checkout has no generated auth schema yet, and drizzle-kit compares it too.
+  await prepareDeployedSchemas(root);
+  validateDeployMigrations(root, dialect, migrations);
+  if (dialect !== 'sqlite') {
+    return;
+  }
+  if (remoteApplied) {
+    assertPendingMigrationsKeepRows({
+      migrations,
+      applied: remoteApplied,
+      migrationsDir: paths.migrationsDir,
+      directory: paths.sourceRelative('db/migrations'),
+    });
+    return;
+  }
+  // Deploy refuses these only while they are pending, which only the deployed database knows.
+  const losses = migrations.flatMap(({ name }, index) => {
+    const loss = findBundledRowLoss(migrations, index);
+    return loss ? [`  - ${describeRowLoss({ name, loss })}`] : [];
+  });
+  if (losses.length > 0) {
+    log.warn(
+      [
+        'These migrations would change rows in other tables:',
+        ...losses,
+        '',
+        'Deploy refuses them if they are pending on a database that has earlier migrations. Void could not read which ones the deployed database has. To find out, log in and run `void db status` in a folder linked to the deployed project.',
+        'See https://void.cloud/reference/cli/database#void-db-migrate-related-rows',
+      ].join('\n'),
+    );
+  }
+}
+
+/** Local status and the file checks work offline, so a failed remote read doesn't stop them. */
+function warnRemoteUnavailable(error: unknown): void {
+  log.warn(`Deployed migration status is unavailable: ${getErrorMessage(error)}`);
+}
+
+/** Print where each migration is applied. Returns the deployed ones, or null if unknown. */
+async function printAppliedMigrations(
+  root: string,
+  dialect: DatabaseDialect,
+  allMigrations: Array<{ name: string; sql: string }>,
+): Promise<Set<string> | null> {
   // A local database that cannot be read has an unknown status, not "pending".
   let localApplied: Array<string> | undefined;
   let localError: unknown;
@@ -720,9 +773,13 @@ async function runStatus(root: string, dialect: DatabaseDialect): Promise<void> 
       localError = error;
     }
   } else {
-    const { getAppliedMigrations } = await import('../migrations/runner.ts');
-    const { databasePath: dbPath } = getLocalD1Target(root);
-    localApplied = (await getAppliedMigrations(dbPath)).map((m) => m.name);
+    try {
+      const { getAppliedMigrations } = await import('../migrations/runner.ts');
+      const { databasePath: dbPath } = getLocalD1Target(root);
+      localApplied = (await getAppliedMigrations(dbPath)).map((m) => m.name);
+    } catch (error) {
+      localError = error;
+    }
   }
   const localSet = localApplied ? new Set(localApplied) : null;
 
@@ -751,8 +808,11 @@ async function runStatus(root: string, dialect: DatabaseDialect): Promise<void> 
           applied_at: '',
         }));
       }
-    } catch {
-      // Graceful degradation — local migration status remains useful offline.
+    } catch (error) {
+      // Before the first deploy there is nothing to read.
+      if (await hasDeployedCloudflareDatabase(root)) {
+        warnRemoteUnavailable(error);
+      }
     }
   } else {
     // Local status works offline; only a linked project reads the saved login, and a locked
@@ -775,10 +835,10 @@ async function runStatus(root: string, dialect: DatabaseDialect): Promise<void> 
         const result = await client.getMigrationStatus(config.projectId, dialect);
         remoteApplied = result.applied;
       } catch (error) {
-        // Graceful degradation: local status stays useful. A busy platform
-        // says so, so a missing remote column is not a surprise.
         if (isPlatformBusyError(error)) {
           log.warn(error.message);
+        } else {
+          warnRemoteUnavailable(error);
         }
       }
     }
@@ -787,11 +847,7 @@ async function runStatus(root: string, dialect: DatabaseDialect): Promise<void> 
   const remoteSet = remoteApplied ? new Set(remoteApplied.map((m) => m.name)) : null;
 
   if (localSet === null) {
-    const message = `Local migration status is unavailable: ${getErrorMessage(localError)}`;
-    if (remoteSet === null) {
-      throw new Error(message);
-    }
-    log.warn(message);
+    log.warn(`Local migration status is unavailable: ${getErrorMessage(localError)}`);
   }
 
   const lines: Array<string> = [];
@@ -831,6 +887,7 @@ async function runStatus(root: string, dialect: DatabaseDialect): Promise<void> 
     }
   }
   outro(parts.join(', '));
+  return remoteSet;
 }
 
 // Hyperdrive reaches only public hosts, so a loopback or socket database is never the deployed one.
@@ -1459,7 +1516,10 @@ async function runExecute(
       if (!d1Bindings.includes(configuredBinding) && d1Bindings.length === 1) {
         binding = d1Bindings[0];
       }
-    } catch {
+    } catch (error) {
+      if (error instanceof PlatformSignInCancelledError) {
+        throw error;
+      }
       // Keep the configured binding name (or 'DB' by default) if resource discovery fails.
     }
 
@@ -1493,11 +1553,14 @@ async function runExecute(
     const first = requestProxy();
     let res = await first.response;
     if (isCloudflareAccessChallenge(res) && !first.accessHeaders['CF-Access-Client-Id']) {
-      await res.body?.cancel();
-      ensurePlatformAccessToken(proxyUrl, true, false, first.accessHeaders['cf-access-token']);
-      // A verified perimeter challenge occurs before D1 executes. Retry once
+      discardResponse(res);
+      // A verified perimeter challenge occurs before D1 executes. Retry only
       // at the original proxy URL; never follow or authenticate to Location.
-      res = await requestProxy().response;
+      res = await retryWithAccessSignIn(
+        proxyUrl,
+        first.accessHeaders['cf-access-token'],
+        () => requestProxy().response,
+      );
     }
 
     if (!res.ok) {

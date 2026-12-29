@@ -22,7 +22,11 @@ import {
 import { appCallEntryPoints } from '../router/app-call-entry-points.ts';
 import { appCallGate, appCallTargets } from '../router/app-callers.ts';
 import { hasEmailHandlers } from '../router/email.ts';
-import { largeSandboxWarning, sandboxDefaultInstanceType } from '../sandbox/config.ts';
+import {
+  largeSandboxWarning,
+  sandboxDefaultInstanceType,
+  sandboxImageNames,
+} from '../sandbox/config.ts';
 import { deployedAppCalls } from '../shared/built-app-calls.ts';
 import { resolveRemoteMode } from '../shared/env.ts';
 import { workerOriginalSourcesPath } from '../shared/original-sources.ts';
@@ -31,9 +35,8 @@ import { hasWorkerReadiness } from '../shared/worker-readiness.ts';
 import { validateSsrEntry } from '../ssr/entry.ts';
 import { managedWorkflowDefinitions } from '../workflows/config.ts';
 import { resolveDistDir, resolveWorkerDirName } from './build-output-dir.ts';
-import type { PlatformClient } from './client.ts';
+import type { PlatformClient, ProjectSubdomains } from './client.ts';
 import { buildOrExit, runDeployBuild } from './deploy-build.ts';
-import { assertDeploySchemaDriftFree } from './deploy-drift.ts';
 import {
   resolveFullDeployBuildCommand,
   log,
@@ -44,7 +47,6 @@ import {
   resolveDeployWorkerMain,
   generateDeployWrapperIfNeeded,
   assertWorkerMainUploaded,
-  validateDeployMigrations,
   assertEnvSchemaValid,
   ensureManagedHyperdrive,
   toManifestSchedulesAndQueues,
@@ -55,6 +57,7 @@ import {
   warnUnpublishedRouting,
 } from './deploy-managed-events.ts';
 import { runStaticDeploy, assembleVoidManifest } from './deploy-managed-static.ts';
+import { validateDeployMigrations } from './deploy-migrations.ts';
 import { DeployProgress, withDeployEstimate } from './deploy-progress.ts';
 import { printDeploySecurityNotice } from './deploy-security-notice.ts';
 import { printDeploySuccess, printDeploySummary } from './deploy-summary.ts';
@@ -93,8 +96,8 @@ export async function runFullDeploy(
   cliLog?: CliLogger,
   skipMigrations?: boolean,
   assertCloudflareBindingsProvided?: (manifest: DeployManifest) => void,
-  /** `*.<project>.<domain>`, when `routing.subdomains` is on. */
-  subdomains?: string,
+  /** Set when `routing.subdomains` is on. */
+  subdomains?: ProjectSubdomains,
 ): Promise<void> {
   cliLog?.info('deploy_mode', {
     mode: 'full',
@@ -121,6 +124,13 @@ export async function runFullDeploy(
     await client.requireCapability(platform.capability, platform.unavailable);
   }
   if (preBuildBindings.needsSandbox) {
+    const images = sandboxImageNames(voidConfig).length;
+    if (images > 0) {
+      await client.requireCapability(
+        'sandboxImages',
+        `deploy: This Void platform runs one Sandbox image per app, and void.config.ts lists ${images + 1}. Ask its administrator to upgrade with \`void platform upgrade\`.`,
+      );
+    }
     if (typeof sandboxDefaultInstanceType(voidConfig) !== 'string') {
       await client.requireCapability(
         'sandboxSizes',
@@ -256,15 +266,8 @@ export async function runFullDeploy(
     voidConfig.routing,
   );
 
-  assertDeploySchemaDriftFree(root, dialect);
-
   // Validate migrations before the Hyperdrive check so migrations can gate provisioning.
-  const validatedMigrations = validateDeployMigrations(
-    paths.migrationsDir,
-    analysis.migrations,
-    dialect,
-    paths.sourceRelative,
-  );
+  const validatedMigrations = validateDeployMigrations(root, dialect, analysis.migrations);
 
   const rawJobs = analysis.jobs;
   const rawQueues = analysis.queues;
@@ -565,13 +568,17 @@ export async function runFullDeploy(
   printDeploySummary(
     {
       subdomains,
+      certificateWarning: result.certificateWarning,
       workers: result.workers,
       assets: result.assets,
       unchangedAssets: skipped,
       migrations: result.migrations,
       cronJobs: schedules.length,
       queues: queues.length,
-      sandboxInstanceType: sandboxConfig && sandboxDefaultInstanceType(voidConfig),
+      sandbox: sandboxConfig && {
+        images: sandboxImageNames(voidConfig),
+        instanceType: sandboxDefaultInstanceType(voidConfig),
+      },
       prerenderedPages: uniquePrerenderPaths.length,
       ssr: isSsr,
       revalidate,

@@ -116,6 +116,7 @@ import {
 } from '../provisioning/email-routing.ts';
 import { reconcileManagedResources } from '../provisioning/reconcile.ts';
 import {
+  admissionProtocol,
   isManagedSandbox,
   prepareSandboxControllerRestore,
   sandboxRedeployWarning,
@@ -156,7 +157,11 @@ import {
 } from '../zero-trust/routing.ts';
 import { publicProjectZeroTrustState } from '../zero-trust/state.ts';
 import { rollbackCfDestination } from './email.ts';
-import { projectDeleting, requireProjectRouteCapability } from './project-access.ts';
+import {
+  lockProjectForChange,
+  projectDeleting,
+  requireProjectRouteCapability,
+} from './project-access.ts';
 import { getRequestsDataset, queryAnalyticsEngine, queryProjectRequestOverview } from './usage.ts';
 
 /**
@@ -886,12 +891,13 @@ const app = new Hono<ApiEnv>()
     if (!preCheck.retained) {
       return deploymentNotRetained(context, deploymentId);
     }
+    let certificateWarning: string | undefined;
     if (preCheck.manifest) {
       const manifest = JSON.parse(preCheck.manifest) as DeployManifest;
       if (manifest.sandbox && !getPlatformCapabilities(context.env).sandbox) {
         return sandboxRollbackUnavailable(context);
       }
-      if (manifest.sandbox && (!isManagedSandbox(manifest) || preCheck.admission_protocol < 3)) {
+      if (manifest.sandbox && (!isManagedSandbox(manifest) || admissionProtocol(preCheck) < 3)) {
         return sandboxRedeployRequired(context);
       }
       if (manifest.subdomains) {
@@ -900,6 +906,7 @@ const app = new Hono<ApiEnv>()
           const { status, code, message } = inspected.refusal;
           return apiError(context, status, code, message);
         }
+        certificateWarning = inspected.certificateWarning;
       }
     }
 
@@ -1153,7 +1160,7 @@ const app = new Hono<ApiEnv>()
               throw new RollbackError(sandboxRollbackUnavailable(context));
             }
             if (manifest.sandbox) {
-              if (!isManagedSandbox(manifest) || target.admission_protocol < 3) {
+              if (!isManagedSandbox(manifest) || admissionProtocol(target) < 3) {
                 throw new RollbackError(sandboxRedeployRequired(context));
               }
               try {
@@ -1941,6 +1948,7 @@ const app = new Hono<ApiEnv>()
       ok: true,
       deploymentId,
       migrationDiff: rollbackResult.migrationDiff,
+      certificateWarning,
     });
   })
 
@@ -2973,8 +2981,7 @@ const app = new Hono<ApiEnv>()
 
   // Provision Hyperdrive for an external database project
   .post('/:id/database', projectAccess('configure'), async (context) => {
-    const access = context.get('projectAccess');
-    const { project } = access;
+    const { project } = context.get('projectAccess');
     const projectId = project.id;
     // Fast rejection; the transaction below rechecks status and capability
     // under the project lock before touching Cloudflare.
@@ -3004,13 +3011,7 @@ const app = new Hono<ApiEnv>()
     );
     try {
       const lockedResponse = await context.get('db').transaction(async (tx) => {
-        await tx.execute(drizzleSql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
-        const lockedAccess = await requireProjectRouteCapability(
-          context,
-          projectId,
-          'configure',
-          tx,
-        );
+        const lockedAccess = await lockProjectForChange(context, 'configure', tx);
         if (lockedAccess instanceof Response) {
           return lockedAccess;
         }
@@ -3050,7 +3051,7 @@ const app = new Hono<ApiEnv>()
             encrypted.ciphertext,
             encrypted.iv,
             encrypted.keyVersion,
-            userActor(context.get('user').id, access.role),
+            userActor(context.get('user').id, lockedAccess.role),
           );
           await createResource(tx, projectId, 'hyperdrive', hyperdriveId, 'HYPERDRIVE');
         } catch (error) {
@@ -3079,8 +3080,7 @@ const app = new Hono<ApiEnv>()
 
   // Update external database connection string (updates Hyperdrive config)
   .put('/:id/database-url', projectAccess('configure'), async (context) => {
-    const access = context.get('projectAccess');
-    const { project } = access;
+    const { project } = context.get('projectAccess');
     const projectId = project.id;
     // Fast rejection; the transaction below performs the authoritative check.
     if (project.status === 'deleting') {
@@ -3099,13 +3099,7 @@ const app = new Hono<ApiEnv>()
     let createdHyperdriveId: string | undefined;
     try {
       const lockedResponse = await context.get('db').transaction(async (tx) => {
-        await tx.execute(drizzleSql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
-        const lockedAccess = await requireProjectRouteCapability(
-          context,
-          projectId,
-          'configure',
-          tx,
-        );
+        const lockedAccess = await lockProjectForChange(context, 'configure', tx);
         if (lockedAccess instanceof Response) {
           return lockedAccess;
         }
@@ -3163,7 +3157,7 @@ const app = new Hono<ApiEnv>()
             encrypted.ciphertext,
             encrypted.iv,
             encrypted.keyVersion,
-            userActor(context.get('user').id, access.role),
+            userActor(context.get('user').id, lockedAccess.role),
           );
         } catch (error) {
           throw new DatabaseUrlPersistenceError(error);

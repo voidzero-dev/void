@@ -274,8 +274,8 @@ export type AllowApps = readonly CallerName[];
   It is for routes that need to know which app called, for audit and rate limits.
 - **`callApp(name, input, init?)`** returns a plain `Response`. There is no person flag. The call
   carries the person automatically when the current request has a verified person, and otherwise
-  goes as the app alone. Calls from crons, queues, or from `waitUntil()` more than 60 seconds after
-  the request began carry no person.
+  goes as the app alone. Calls from crons or queues, and calls made 60 seconds or more after the
+  request began, as from late `waitUntil()` work, carry no person. That holds on every target.
 
 The callee stays an ordinary route. The call is a plain `Request` and `Response`: JSON,
 multipart with files, binary and streamed bodies all pass through unchanged. Dispatch passes
@@ -648,7 +648,10 @@ export const live = defineLiveStream({
   dashboard no more than an open one and tabs that stayed come back within 15 minutes, told they may
   have missed events. (Changed in review: a refusal first stopped the relay until any subscribe,
   which left stayed tabs stale indefinitely and let every page load retry.) The relay backs off only
-  while the dashboard is unavailable or the stream dropped, and stops once its last tab leaves.
+  while the dashboard is unavailable, the stream dropped, or the dashboard's `onSubscribe` returned
+  a 5xx or threw an error, and stops once its last tab leaves. (Changed later: a 5xx from
+  `onSubscribe` first counted as a refusal, so a service that was temporarily down stopped the
+  relay. A 401 or 403 is a refusal whether it's returned or thrown.)
 - **What a topic relays is the stream's definition, not what it stored.** The definition reaches a
   topic with each subscribe, and the newest one wins: without `relay`, or with another `path`, the
   topic ends the old relay and forgets it. The stored row only lets a restarted topic object open the
@@ -737,10 +740,12 @@ give the same project, so removing one also works with `--skip-build`.
   `undefined` Cloudflare keys already are (`docs/reference/cloudflare-platform-support.md:36-59`).
 - **Pointing at another `void dev`.** `VOID_APP_INBOX_URL=http://localhost:5174` sends calls to the
   inbox's dev server over HTTP, with `Void-Caller-*` headers set by the caller's dev server. The
-  person is the caller's dev identity, `VOID_DEV_ACCESS_EMAIL`. The callee's dev server checks the
-  calling project against its `callers`, strips the call as dispatch does (dev servers on one host
-  share its cookies), then applies the same route gate and local-account rules as production. There
-  is
+  person is the caller's dev identity, `VOID_DEV_ACCESS_EMAIL`, on calls in the first 60 seconds of
+  an HTTP request. Crons, queues, Workflows, rooms, other Durable Objects and code at module scope
+  call as the app alone, also when a cron or queue is started through `/__void/scheduled` or
+  `/__void/queue`. The callee's dev server checks the calling project against its `callers`, strips
+  the call as dispatch does (dev servers on one host share its cookies), then applies the same route
+  gate and local-account rules as production. There is
   no dev credential. The dev person is a free-form variable, so a key would protect nothing. A
   browser can't send these headers cross-origin without a preflight that the dev server doesn't
   answer. As with `VOID_DEV_ACCESS_EMAIL`, this code is only in the dev route module, never in a
@@ -779,6 +784,10 @@ which Workers Free includes:
   `fetch`, where the route gate checks `allowApps` as on a platform.
 - There is no dispatch, so no grant. The caller's runtime sends the person it signed in itself
   through `cloudflareAccess()`, which verifies the Access token on native deploys.
+- The caller's runtime also ends that after `PERSON_GRANT_TTL_SECONDS`, as a grant does. The time
+  counts from when the request entered the app, which can be earlier than when
+  `cloudflareAccess()` verified the person. The callee doesn't check it: it trusts the Workers on
+  its account for who the person is, and so for this too.
 - **On native deploys, requirements 1 and 2 hold only as far as you trust every Worker on the
   account.** The `props` are set by the caller's own Wrangler config, so any Worker on the account
   can claim to be any caller, and claim any person. Whoever can deploy one Worker there can deploy
@@ -828,10 +837,13 @@ which Workers Free includes:
   hook calls the inbox, which signals again. Dispatch owns a depth counter. It sets
   `Void-Caller-Depth` on each delivered call (1 for a call from a browser request, cron or queue).
   The callee's runtime takes it before app code, and the SDK sends it on every app call made in
-  that request. Dispatch refuses a call past depth 4 with `refused`. A caller can drop the counter
-  only by bypassing the SDK. That protects against accidental loops, not deliberate ones, and
-  metering bounds a deliberate loop like any other traffic. Workers' own limit on nested
-  subrequests is [open](#open-questions).
+  that request. The server reads a streamed response after the handler returned, outside the
+  request's async context, so the runtime wraps that body and reads it inside the request. Calls
+  from a stream's `pull()` or an async generator then carry the counter too. It passes a partial compressed
+  response through unread because workerd can't decompress part of a file. Dispatch refuses a call
+  past depth 4 with `refused`. A caller can drop the counter only by bypassing the SDK. That protects
+  against accidental loops, not deliberate ones, and metering bounds a deliberate loop like any other
+  traffic. Workers' own limit on nested subrequests is [open](#open-questions).
 
 ### Reused project names
 

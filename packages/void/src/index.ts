@@ -33,7 +33,7 @@ import { syncAppNameTypes } from './codegen/app-name-types.ts';
 import { syncBindingTypes } from './codegen/binding-types.ts';
 import { syncTypeInProjectTsconfig } from './codegen/project-tsconfig.ts';
 import { getDatabaseCasing, readConfig, isNodeTarget, precompressesAssets } from './config.ts';
-import { resolveLocalD1Target, writeLocalD1PersistState } from './local-d1.ts';
+import { localDataMatcher, resolveLocalD1Target, writeLocalD1PersistState } from './local-d1.ts';
 import { voidLog, voidWarn } from './log.ts';
 import { pagesDevCssAssetsPlugin } from './pages/dev-css-assets.ts';
 import { pagesRenderImportsPlugin } from './pages/render-imports-plugin.ts';
@@ -79,7 +79,7 @@ import type { Framework } from './plugin-inference.ts';
 import { migrationPlugin } from './plugin-migration.ts';
 import { nodeTargetPlugin } from './plugin-node-target.ts';
 import { prerenderPlugin } from './plugin-prerender.ts';
-import { restartPlugin } from './plugin-restart.ts';
+import { configRestartPlugin, restartPlugin } from './plugin-restart.ts';
 import { routingPlugin } from './plugin-routing.ts';
 import { mergeWorkerBindings } from './plugin-worker-bindings.ts';
 import {
@@ -610,9 +610,9 @@ export function voidPlugin(options?: {
         assetRouting = resolveConfiguredAssetRoutingPolicy();
         applyAssetRoutingPolicy(assetRouting);
       }
-      // Exclude the .void cache directory from the file watcher so that
+      // Exclude the .void cache directory and the local data from the file watcher so that
       // miniflare SQLite writes don't trigger infinite HMR refreshes.
-      const ignored = ['**/.void/**'];
+      const ignored = ['**/.void/**', localDataMatcher(localD1.persistRoot)];
       if (command === 'serve') {
         const local = loadLocalEnv(root, { onWarn: (message) => voidWarn(message) });
         // Keep the dev Worker on the same values that env-schema validation
@@ -881,6 +881,7 @@ export function voidPlugin(options?: {
       createDefaultWorkerEnvironmentPlugin(),
       envPlugin,
       envSchemaPlugin(root, { onSchema: applyEnvSchema }),
+      configRestartPlugin(root),
       serverRuntimeOptimizerPlugin,
       ...cloudflareWithModuleRules(root, cloudflareOptions),
       workerMinifyPlugin,
@@ -1059,6 +1060,7 @@ export function voidPlugin(options?: {
       ]),
       createWranglerCompatPersistPlugin(root, config),
       devTriggerSecretGuardPlugin(),
+      configRestartPlugin(root),
       restartPlugin(),
       bindingWatchPlugin,
       ...(bindings.needsEmail ? [emailDevInboxPlugin({ devTriggerToken })] : []),
@@ -1176,6 +1178,7 @@ export function voidPlugin(options?: {
 
     return [
       devTriggerSecretGuardPlugin(),
+      configRestartPlugin(root),
       restartPlugin(),
       envPlugin,
       serverRuntimeOptimizerPlugin,
@@ -1350,6 +1353,7 @@ export function voidPlugin(options?: {
     createWorkerEnvironmentSanitizerPlugin([DEFAULT_WORKER_ENVIRONMENT_NAME]),
     createWranglerCompatPersistPlugin(root, config),
     devTriggerSecretGuardPlugin(),
+    configRestartPlugin(root),
     restartPlugin(),
     bindingWatchPlugin,
     ...(bindings.needsEmail ? [emailDevInboxPlugin({ devTriggerToken })] : []),

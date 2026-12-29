@@ -1,3 +1,4 @@
+import { readFileSync, statSync } from 'node:fs';
 import { normalizePath } from 'vite';
 import type { ViteDevServer } from 'vite';
 import {
@@ -16,6 +17,62 @@ type ProjectWatch = { listeners: Set<ProjectChangeListener> };
 
 const watches = new WeakMap<ViteDevServer['watcher'], ProjectWatch>();
 
+/** Vite's watcher drops changes to a file for 50 ms after it emits one. */
+const DROPPED_CHANGE_MS = 60;
+
+/** Larger files are compared by size only, so a database in the project isn't read on every write. */
+const COMPARED_FILE_BYTES = 1024 * 1024;
+
+/** Never open special files such as named pipes, where a read can block indefinitely. */
+function readFileVersion(file: string) {
+  try {
+    const stats = statSync(file);
+    if (!stats.isFile()) {
+      return undefined;
+    }
+    const contents = stats.size > COMPARED_FILE_BYTES ? '' : readFileSync(file, 'latin1');
+    return { stats, version: `${stats.size}:${contents}` };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Emits another change when a file's contents differ 60 ms after the watcher emitted one. A write
+ * that truncates the file first can emit a change for the empty file and none for the final
+ * contents. Contents are compared because a plugin can rewrite the file it was notified about, and
+ * comparing the modification time would emit a change for each rewrite.
+ */
+function droppedChanges(watcher: ViteDevServer['watcher']) {
+  const checks = new Map<string, NodeJS.Timeout>();
+  const check = (file: string): void => {
+    // FSEvents emits a change for the end of a write, more than 50 ms after the first one.
+    if (watcher.options.useFsEvents) {
+      return;
+    }
+    const reported = readFileVersion(file)?.version;
+    clearTimeout(checks.get(file));
+    const timer = setTimeout(() => {
+      checks.delete(file);
+      const current = readFileVersion(file);
+      if (current && current.version !== reported) {
+        // The watcher emits both events for every change.
+        watcher.emit('change', file, current.stats);
+        watcher.emit('all', 'change', file, current.stats);
+      }
+    }, DROPPED_CHANGE_MS);
+    timer.unref();
+    checks.set(file, timer);
+  };
+  const stop = (): void => {
+    for (const timer of checks.values()) {
+      clearTimeout(timer);
+    }
+    checks.clear();
+  };
+  return { check, stop };
+}
+
 function attach(server: ViteDevServer): ProjectWatch {
   const watch: ProjectWatch = { listeners: new Set() };
   const { watcher, config } = server;
@@ -27,6 +84,7 @@ function attach(server: ViteDevServer): ProjectWatch {
     invalidateProjectPages(normalizePath(config.root));
   };
   forget();
+  const dropped = droppedChanges(watcher);
   // Settles once every listener has; the watcher ignores it, but callers driving events can wait.
   const notify = async (change: ProjectChange): Promise<void> => {
     const pending: Array<Promise<void>> = [];
@@ -45,6 +103,9 @@ function attach(server: ViteDevServer): ProjectWatch {
   // The project's caches are updated before any listener runs, so each one reads current files.
   for (const event of ['add', 'change', 'unlink'] as const) {
     watcher.on(event, (file: string) => {
+      if (event !== 'unlink') {
+        dropped.check(file);
+      }
       const path = normalizePath(file);
       if (event !== 'change') {
         applySourceTreeEvent(event, path);
@@ -64,6 +125,7 @@ function attach(server: ViteDevServer): ProjectWatch {
   // The server closes its watcher on close and on restart; reads go back to the file system.
   const close = watcher.close.bind(watcher);
   watcher.close = () => {
+    dropped.stop();
     releaseTree();
     forget();
     return close();

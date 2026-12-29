@@ -652,7 +652,8 @@ export function compileRouteTable(
   }
   if (options.nodeTarget) {
     lines.push(
-      `export { isDirectoryDenial as __voidIsDirectoryDenial } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
+      // The name stays, so that preview also reads it from an app that an older Void built.
+      `export { isIntentionalNotFound as __voidIsDirectoryDenial } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
     );
   }
 

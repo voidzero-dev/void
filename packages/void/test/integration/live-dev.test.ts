@@ -58,8 +58,10 @@ export const PUT = defineHandler(async (c) => {
     });
 
   await waitForVersion('v1');
-  // Evaluating the edited module defines the 'feed' stream a second time.
-  await write('src/live.ts', streamModule('v2'));
+  // Evaluating the edited module defines the 'feed' stream a second time. The new source is as long
+  // as the old one and replaces it in place. A normal write empties the file first, so the dev
+  // server can update the Worker twice, and the second update drops the connection opened below.
+  await writeFile(join(fixture.root, 'src/live.ts'), streamModule('v2'), { flag: 'r+' });
   await waitForVersion('v2');
 
   const connectionId = 'connection-after-edit';

@@ -21,7 +21,7 @@ export type PlatformArgs =
   | PlatformPlansArgs
   | { subcommand: 'list' }
   | { subcommand: 'use'; selector: string }
-  | { subcommand: 'status'; selector: string; check: boolean }
+  | { subcommand: 'status'; selector: string; check: boolean; json: boolean }
   | { subcommand: 'discover'; account: string; selector: string }
   | {
       subcommand: 'domain';
@@ -34,6 +34,7 @@ export type PlatformArgs =
     }
   | (PlatformFeatureRequests & {
       subcommand: 'install';
+      givenOptions: GivenOptions;
       authConfig?: string;
       loginMethods?: Array<PlatformLoginKind>;
       accessProtection?: boolean;
@@ -60,6 +61,7 @@ export type PlatformArgs =
     })
   | (PlatformFeatureRequests & {
       subcommand: 'upgrade' | 'repair' | 'disable' | 'enable';
+      givenOptions: GivenOptions;
       /** repair only: replaces the login settings while first administrator setup is pending. */
       authConfig?: string;
       controlPlaneDomain?: string;
@@ -80,6 +82,7 @@ export type PlatformArgs =
     })
   | {
       subcommand: 'rollback';
+      givenOptions: GivenOptions;
       selector: string;
       plan: boolean;
       runtime: string;
@@ -96,6 +99,11 @@ export type PlatformArgs =
       yes: boolean;
     };
 
+/**
+ * Every option as it was typed. Printed commands repeat these, so they can't leave one out. None
+ * of them takes a secret: those come from environment variables and prompts.
+ */
+type GivenOptions = CliInput['values'];
 type PlatformRuntimeLogsChoice = 'full' | 'minimal';
 type InstalledLifecycleSubcommand = 'upgrade' | 'repair' | 'disable' | 'enable';
 
@@ -123,7 +131,10 @@ export function toPlatformArgs(input: CliInput): PlatformArgs {
     case 'use':
       return { subcommand, selector };
     case 'status':
-      return { subcommand, selector, check: input.values.check === true };
+      if (flag('check') && flag('json')) {
+        throw new Error('platform: Use either --check or --json.');
+      }
+      return { subcommand, selector, check: flag('check'), json: flag('json') };
     case 'discover':
       return {
         subcommand,
@@ -153,6 +164,7 @@ export function toPlatformArgs(input: CliInput): PlatformArgs {
       }
       return {
         subcommand,
+        givenOptions: input.values,
         selector,
         plan: flag('plan'),
         runtime,
@@ -205,6 +217,7 @@ function toInstalledLifecycleArgs(
   const storageLocation = string('storage-location');
   return {
     subcommand,
+    givenOptions: input.values,
     selector,
     plan: flag('plan'),
     runtime: string('runtime') ?? '',
@@ -291,6 +304,7 @@ function toPlatformInstallArgs(input: CliInput): Extract<PlatformArgs, { subcomm
   }
   return {
     subcommand: 'install',
+    givenOptions: input.values,
     ...(noControlPlaneDomain ? { noControlPlaneDomain: true as const } : {}),
     ...(noDedicatedZone ? { dedicatedZoneSpecified: true as const } : {}),
     ...platformFeatureArgs(input),

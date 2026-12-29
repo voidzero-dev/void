@@ -696,7 +696,12 @@ const config = defineConfig({
           // forwarded past vitest's worker env filter here too (see e2eWorkerEnv). The one
           // existing e2e file drives playground/spa, while the other SPA integration uses an
           // isolated playground-local copy so both remain safe when credentials are present.
-          env: e2eWorkerEnv,
+          env: {
+            ...e2eWorkerEnv,
+            // Servers that start at the same time can pick the same default inspector port. The
+            // one that loses answers every request with a 500.
+            VOID_INSPECTOR_PORT: 'false',
+          },
           include: integrationTestDirs.map((dir) => `${dir}/**/*.test.ts`),
           maxWorkers,
         },

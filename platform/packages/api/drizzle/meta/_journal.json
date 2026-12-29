@@ -551,8 +551,22 @@
     {
       "idx": 85,
       "version": "7",
-      "when": 1797970015583,
-      "tag": "0085_project_managed_oauth",
+      "when": 1798322532795,
+      "tag": "0085_sandbox_snapshot_chains",
+      "breakpoints": true
+    },
+    {
+      "idx": 86,
+      "version": "7",
+      "when": 1798474004415,
+      "tag": "0086_project_secrets_tokens",
+      "breakpoints": true
+    },
+    {
+      "idx": 87,
+      "version": "7",
+      "when": 1798510068159,
+      "tag": "0087_project_managed_oauth",
       "breakpoints": true
     }
   ]

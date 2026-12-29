@@ -95,7 +95,8 @@
 │  plans, or limits                                                            │
 │  void platform list                 List installed and connected platforms   │
 │  void platform use [id]             Select the default Void platform         │
-│  void platform status [id]          Inspect a platform and its health        │
+│  void platform status [id]          Inspect a platform, its health and its   │
+│  optional features                                                           │
 │  void platform discover             Recover installations from a Cloudflare  │
 │   account                                                                    │
 │  void platform domain [command]     Add an application domain to a           │
@@ -122,8 +123,7 @@
 │  void project status [name]         Show deployments for a project           │
 │  void project link [name]           Link this directory to a project         │
 │  void project list                  List your projects                       │
-│  void project token <command>       Manage project-scoped CI deploy          │
-│  credentials                                                                 │
+│  void project token <command>       Manage project tokens for CI             │
 │  void project team <command>        Manage members and project invitations   │
 │  void project zero-trust <command>  Inspect or override Cloudflare Zero      │
 │  Trust protection                                                            │
@@ -203,8 +203,8 @@
 │   without migration files                                                    │
 │  void db generate                   Generate SQL migrations from schema      │
 │  changes                                                                     │
-│  void db status                     Show migration status (local and         │
-│  remote)                                                                     │
+│  void db status                     Check migrations as deploy does, and     │
+│  show which are applied                                                      │
 │  void db reset                      Reset local DB and re-run migrations     │
 │  void db seed                       Reset local DB, run migrations, and      │
 │  seed                                                                        │
@@ -568,7 +568,8 @@ https://void.cloud
 │  plans, or limits                                                            │
 │  list                               List installed and connected platforms   │
 │  use [id]                           Select the default Void platform         │
-│  status [id]                        Inspect a platform and its health        │
+│  status [id]                        Inspect a platform, its health and its   │
+│  optional features                                                           │
 │  discover                           Recover installations from a Cloudflare  │
 │   account                                                                    │
 │  domain [command]                   Add an application domain to a           │
@@ -4153,14 +4154,15 @@ https://void.cloud
 --- stdout
 ╭─void platform status─────────────────────────────────────────────────────────╮
 │                                                                              │
-│  Inspect a platform and its health.                                          │
+│  Inspect a platform, its health and its optional features.                   │
 │                                                                              │
 │  Usage                                                                       │
-│    void platform status [id] [--check]                                       │
+│    void platform status [id] [--check] [--json]                              │
 │                                                                              │
 │  Options                                                                     │
 │  --check                            Also check the saved installation in     │
 │  Cloudflare, such as signup grants that still name GitHub usernames          │
+│  --json                             Print structured output                  │
 │                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 
@@ -4376,7 +4378,8 @@ https://void.cloud
 ╭─void platform rollback───────────────────────────────────────────────────────╮
 │                                                                              │
 │  Restore a compatible earlier runtime without reversing database             │
-│  migrations.                                                                 │
+│  migrations. If apps on the platform use Sandboxes, first read               │
+│  https://void.cloud/guide/platform/installation/maintenance#sandboxes        │
 │                                                                              │
 │  Usage                                                                       │
 │    void platform rollback [id] --runtime <earlier-path> [options]            │
@@ -4564,8 +4567,7 @@ https://void.cloud
 │  status [name]                      Show deployments for a project           │
 │  link [name]                        Link this directory to a project         │
 │  list                               List your projects                       │
-│  token <command>                    Manage project-scoped CI deploy          │
-│  credentials                                                                 │
+│  token <command>                    Manage project tokens for CI             │
 │  team <command>                     Manage members and project invitations   │
 │  zero-trust <command>               Inspect or override Cloudflare Zero      │
 │  Trust protection                                                            │
@@ -4633,17 +4635,19 @@ https://void.cloud
 --- stdout
 ╭─void project token───────────────────────────────────────────────────────────╮
 │                                                                              │
-│  Manage revocable, project-scoped credentials for CI deploys.                │
+│  Manage revocable tokens for CI that deploy one project or set its secrets.  │
 │                                                                              │
 │  Usage                                                                       │
 │    void project token <command>                                              │
 │                                                                              │
 │  Commands                                                                    │
-│  create                             Create a CI deploy credential            │
-│  list                               List CI deploy credentials               │
-│  renew <credential-id>              Replace a credential with a new token;   │
-│  the old one stops working                                                   │
-│  revoke <credential-id>             Revoke a credential now                  │
+│  create                             Create a token that can only deploy, or  │
+│   only set secrets                                                           │
+│  list                               List project tokens and what each can    │
+│  do                                                                          │
+│  renew <credential-id>              Replace a token with a new one; the old  │
+│   one stops working                                                          │
+│  revoke <credential-id>             Revoke a token now                       │
 │                                                                              │
 │  Options                                                                     │
 │  --project <name>                   Project name override                    │
@@ -4651,8 +4655,10 @@ https://void.cloud
 │                                                                              │
 │  Examples                                                                    │
 │  void project token create --name github-actions --expires-in 30 Create a    │
-│  CI deploy credential                                                        │
-│  void project token revoke <id>     Revoke a credential now                  │
+│  token that deploys from CI                                                  │
+│  void project token create --name secrets-job --secrets --expires-in 90      │
+│  Create a token that sets secrets from CI                                    │
+│  void project token revoke <id>     Revoke a token now                       │
 │                                                                              │
 │  Run `void help project token <command>` for command-specific help.          │
 │                                                                              │
@@ -4660,26 +4666,28 @@ https://void.cloud
 
 === void help project token create (exit 0)
 --- stdout
-╭─void project token create──────────────────────────────────────────╮
-│                                                                    │
-│  Create a CI deploy credential.                                    │
-│                                                                    │
-│  Usage                                                             │
-│    void project token create [options]                             │
-│                                                                    │
-│  Options                                                           │
-│  --project <name>                   Project name override          │
-│  --name <label>                     Credential label               │
-│  --expires-in <days>                Expiry from 1 to 90 days       │
-│  --json                             Print machine-readable output  │
-│                                                                    │
-╰────────────────────────────────────────────────────────────────────╯
+╭─void project token create────────────────────────────────────────────────────╮
+│                                                                              │
+│  Create a token that can only deploy, or only set secrets.                   │
+│                                                                              │
+│  Usage                                                                       │
+│    void project token create [options]                                       │
+│                                                                              │
+│  Options                                                                     │
+│  --project <name>                   Project name override                    │
+│  --name <label>                     Token label                              │
+│  --secrets                          The token can only set secrets, not      │
+│  deploy                                                                      │
+│  --expires-in <days>                Expiry from 1 to 90 days (default: 30)   │
+│  --json                             Print machine-readable output            │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
 
 === void help project token list (exit 0)
 --- stdout
 ╭─void project token list────────────────────────────────────────────╮
 │                                                                    │
-│  List CI deploy credentials.                                       │
+│  List project tokens and what each can do.                         │
 │                                                                    │
 │  Usage                                                             │
 │    void project token list [--project <name>] [--json]             │
@@ -4694,7 +4702,7 @@ https://void.cloud
 --- stdout
 ╭─void project token renew─────────────────────────────────────────────────────╮
 │                                                                              │
-│  Replace a credential with a new token; the old one stops working.           │
+│  Replace a token with a new one; the old one stops working.                  │
 │                                                                              │
 │  Usage                                                                       │
 │    void project token renew <credential-id> [--project <name>]               │
@@ -4702,7 +4710,7 @@ https://void.cloud
 │                                                                              │
 │  Options                                                                     │
 │  --project <name>                   Project name override                    │
-│  --expires-in <days>                Expiry from 1 to 90 days                 │
+│  --expires-in <days>                Expiry from 1 to 90 days (default: 30)   │
 │  --json                             Print machine-readable output            │
 │                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
@@ -4711,7 +4719,7 @@ https://void.cloud
 --- stdout
 ╭─void project token revoke──────────────────────────────────────────────────╮
 │                                                                            │
-│  Revoke a credential now.                                                  │
+│  Revoke a token now.                                                       │
 │                                                                            │
 │  Usage                                                                     │
 │    void project token revoke <credential-id> [--project <name>] [--json]   │
@@ -6285,8 +6293,8 @@ https://void.cloud
 │   without migration files                                                    │
 │  generate                           Generate SQL migrations from schema      │
 │  changes                                                                     │
-│  status                             Show migration status (local and         │
-│  remote)                                                                     │
+│  status                             Check migrations as deploy does, and     │
+│  show which are applied                                                      │
 │  reset                              Reset local DB and re-run migrations     │
 │  seed                               Reset local DB, run migrations, and      │
 │  seed                                                                        │
@@ -6331,14 +6339,14 @@ https://void.cloud
 
 === void help db status (exit 0)
 --- stdout
-╭─void db status───────────────────────────────╮
-│                                              │
-│  Show migration status (local and remote).   │
-│                                              │
-│  Usage                                       │
-│    void db status                            │
-│                                              │
-╰──────────────────────────────────────────────╯
+╭─void db status─────────────────────────────────────────────────╮
+│                                                                │
+│  Check migrations as deploy does, and show which are applied.  │
+│                                                                │
+│  Usage                                                         │
+│    void db status                                              │
+│                                                                │
+╰────────────────────────────────────────────────────────────────╯
 
 === void help db reset (exit 0)
 --- stdout

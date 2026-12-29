@@ -490,6 +490,86 @@ npm install arktype
 
 See the [CLI reference](../reference/cli/database.md#database) for connection setup, SQL execution, Studio, exports, and other commands.
 
+### Catch a missing migration in CI {#migrations-in-ci}
+
+If you change `db/schema.ts` and forget `void db generate`, `void deploy` stops. Run `void db status` in CI to find out on the pull request instead:
+
+```yaml [.github/workflows/ci.yml]
+- run: npx void db status
+```
+
+The step needs no login and no database. Pending migrations don't fail it.
+
+When the migration is missing, the step fails and tells you to run `void db generate`. Commit everything the command writes in `db/migrations/`. That includes the `meta/` folder, where Drizzle keeps a list of your migrations and a snapshot of the schema after each one.
+
+If your app has an `auth.ts`, the command runs it to find the auth tables. Set the variables that file needs in the CI step.
+
+See [`void db status`](../reference/cli/database.md#void-db-status) for every check.
+
+### Fix migrations after a merge or rebase {#merged-migrations}
+
+If you didn't merge or rebase, a file is probably missing from your commit. Go back to the checkout where you ran `void db generate` and commit everything in `db/migrations/`, including `meta/`.
+
+When two branches each added a migration, Drizzle can't continue from both. Keep the main branch's migrations and generate yours again. If you rebase or cherry-pick onto another branch, keep that branch's migrations instead.
+
+1. Resolve the conflicts in `db/schema.ts`, so it has the changes you want to keep from both sides. For a cherry-pick, add only the change you picked.
+2. Copy any SQL you wrote yourself out of your branch's migrations.
+3. Delete the `db/migrations/` folder.
+4. Restore the folder from the branch whose migrations you keep. While you merge `main` into your branch, that is:
+
+   ```sh
+   git restore --source=MERGE_HEAD -SW -- db/migrations
+   ```
+
+   In other cases, replace `MERGE_HEAD`:
+
+   | Where you are                                                        | Source                                                        |
+   | -------------------------------------------------------------------- | ------------------------------------------------------------- |
+   | A rebase, a cherry-pick or a merge into `main` stopped at a conflict | `HEAD`                                                        |
+   | You already committed the merge of `main`, or the rebase is done     | `origin/main...` after `git fetch`                            |
+   | You already committed the cherry-pick, or the merge into `main`      | the commit before it: `HEAD~1` if you committed nothing since |
+
+   The three dots after `origin/main` stand for the newest commit of `main` that your branch contains.
+
+5. Run `void db generate`.
+6. Add your own SQL back with [`void gen migration`](../reference/cli.md#void-gen-migration).
+7. Run `void db status`, then commit, or continue the rebase or cherry-pick.
+
+A rebase can stop at several commits. Follow the steps at each one. When the rebase is done, run `void db status` again. If it fails, follow the steps once more with `origin/main...` as the source.
+
+Your local database may have run the old files. Run `void db reset` to start over with the new ones.
+
+#### If a deployed database ran your old migrations {#merged-migrations-deployed}
+
+A deployed database that ran your branch's files, such as a staging database, would run the same changes again from the new file. Void can't sort that out for you. To avoid it, merge `main` into your branch before you deploy the branch to a database whose data you need.
+
+If you don't need the data, start over with an empty database. How depends on where it is:
+
+- **D1 on a Void platform:** delete the project and deploy it again. This also deletes the project's files, KV data, secrets, domains and deployments.
+
+  ```sh
+  void project delete my-app
+  void deploy --platform void --project my-app
+  ```
+
+- **D1 on your own Cloudflare account:** delete the database. `void.lock.json` contains its name.
+
+  ```sh
+  npx wrangler d1 delete my-app-db
+  ```
+
+  In `void.lock.json`, remove the database from `d1_databases` under `resolved`. If `void.config.ts` has its `database_id`, remove that too. Then deploy, which creates a new database and applies every migration. Until then, requests that use the database fail.
+
+  ```sh
+  void deploy --platform cloudflare
+  ```
+
+- **PostgreSQL or MySQL:** set `DATABASE_URL` in `.env` to the deployed database. [`void db reset`](../reference/cli/database.md#void-db-reset) then drops its tables and applies every migration. Change `.env` back afterwards.
+
+  ```sh
+  void db reset
+  ```
+
 ## Adopt an existing Drizzle PostgreSQL database {#adopt-existing-drizzle}
 
 To use Void with a PostgreSQL database that Drizzle has already migrated, record its applied migrations before your first deployment:

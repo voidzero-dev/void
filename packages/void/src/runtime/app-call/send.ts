@@ -11,10 +11,10 @@ import {
   isWebSocketUpgrade,
   setAppCallPersonHeaders,
 } from '@void/edge/app-call';
-import type { AppCallErrorCode, AppCallPerson } from '@void/edge/app-call';
+import type { AppCallErrorCode } from '@void/edge/app-call';
 import { stripAtVoidEdge } from '@void/edge/void-header-strip';
 import type { AppName } from '../../app-names.ts';
-import { DEV_ACCESS_EMAIL } from '../auth/dispatch-access.ts';
+import { devPerson } from '../auth/dispatch-access.ts';
 import { readRuntimeEnv } from '../env/current.ts';
 import { onWorkerd, waitUntil } from '../request-local.ts';
 import { readAppCallScope } from './state.ts';
@@ -62,35 +62,37 @@ function readDevTargets(): DevAppCallTargets | undefined {
   return (globalThis as { [DEV_APP_CALLS]?: DevAppCallTargets })[DEV_APP_CALLS];
 }
 
-/** The grant, while it lasts. An expired one is left off and the call goes as the app alone. */
-function liveGrant(outgoing: AppCallScope['outgoing']): string | null {
-  if (!outgoing || !('grant' in outgoing)) {
-    return null;
-  }
-  const exp = decodePersonGrant(outgoing.grant)?.grant.exp ?? 0;
-  return exp > Date.now() / 1000 ? outgoing.grant : null;
-}
-
 /**
- * The person a native or dev call states itself: the one `cloudflareAccess()` verified, or on
- * `void dev` `VOID_DEV_ACCESS_EMAIL`. A request that is itself an app call has none, so calls
- * for a person never chain.
+ * Says in `headers` who a call is for, on every target: the person whose request this is, until
+ * that request's time is up, and nobody after it. A platform's grant carries its own end. There is
+ * no `outgoing` in a request that is itself an app call, so calls for a person never chain, nor in
+ * code that runs without a person's request, such as a cron.
  */
-function statedPerson(scope: AppCallScope | undefined, dev: boolean): AppCallPerson | null {
-  if (scope?.incoming) {
-    return null;
+function setCallPerson(
+  headers: Headers,
+  outgoing: AppCallScope['outgoing'] | undefined,
+  dev: boolean,
+): void {
+  if (!outgoing) {
+    return;
   }
-  if (scope?.outgoing && 'person' in scope.outgoing) {
-    return scope.outgoing.person;
+  if ('grant' in outgoing) {
+    const exp = decodePersonGrant(outgoing.grant)?.grant.exp ?? 0;
+    if (exp > Date.now() / 1000) {
+      headers.set(VoidHeader.PersonAuth.name, outgoing.grant);
+    }
+    return;
   }
-  const email = dev ? (globalThis as { [DEV_ACCESS_EMAIL]?: unknown })[DEV_ACCESS_EMAIL] : null;
-  return typeof email === 'string' ? { email, name: null, sub: null } : null;
+  const person = outgoing.person ?? (dev ? devPerson() : null);
+  if (person && (outgoing.endsAt ?? Number.POSITIVE_INFINITY) > Date.now()) {
+    setAppCallPersonHeaders(headers, person);
+  }
 }
 
 /**
  * Who a call goes as. `request` carries the person on the current request when Void verified one,
- * as `callApp()` does. `app` never carries a person, even inside a person's request, as the live
- * relay's subscriptions must not.
+ * for the request's first 60 seconds, as `callApp()` does. `app` never carries a person, even
+ * inside a person's request, as the live relay's subscriptions must not.
  */
 export type AppCallIdentity = 'request' | 'app';
 
@@ -164,17 +166,9 @@ export async function sendAppCall(
   // Only the SDK says who the call is for.
   stripAtVoidEdge(request.headers, 'request');
   const scope = readAppCallScope();
-  if (socket) {
-    identity = 'app';
-  }
   request.headers.set(VoidHeader.CallerDepth.name, String(scope?.incoming?.depth ?? 0));
-  const grant = identity === 'request' ? liveGrant(scope?.outgoing ?? null) : null;
-  if (grant) {
-    request.headers.set(VoidHeader.PersonAuth.name, grant);
-  }
-  const stated = identity === 'request' && !grant ? statedPerson(scope, dev !== undefined) : null;
-  if (stated) {
-    setAppCallPersonHeaders(request.headers, stated);
+  if (identity === 'request' && !socket) {
+    setCallPerson(request.headers, scope?.outgoing, dev !== undefined);
   }
   if (dev) {
     request.headers.set(VoidHeader.CallerProject.name, dev.project);
