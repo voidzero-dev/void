@@ -204,8 +204,8 @@
 │   without migration files                                                    │
 │  void db generate                   Generate SQL migrations from schema      │
 │  changes                                                                     │
-│  void db status                     Show migration status (local and         │
-│  remote)                                                                     │
+│  void db status                     Check migrations as deploy does, and     │
+│  show which are applied                                                      │
 │  void db reset                      Reset local DB and re-run migrations     │
 │  void db seed                       Reset local DB, run migrations, and      │
 │  seed                                                                        │
@@ -6255,8 +6255,8 @@ https://void.cloud
 │   without migration files                                                    │
 │  generate                           Generate SQL migrations from schema      │
 │  changes                                                                     │
-│  status                             Show migration status (local and         │
-│  remote)                                                                     │
+│  status                             Check migrations as deploy does, and     │
+│  show which are applied                                                      │
 │  reset                              Reset local DB and re-run migrations     │
 │  seed                               Reset local DB, run migrations, and      │
 │  seed                                                                        │
@@ -6301,14 +6301,14 @@ https://void.cloud
 
 === void help db status (exit 0)
 --- stdout
-╭─void db status───────────────────────────────╮
-│                                              │
-│  Show migration status (local and remote).   │
-│                                              │
-│  Usage                                       │
-│    void db status                            │
-│                                              │
-╰──────────────────────────────────────────────╯
+╭─void db status─────────────────────────────────────────────────╮
+│                                                                │
+│  Check migrations as deploy does, and show which are applied.  │
+│                                                                │
+│  Usage                                                         │
+│    void db status                                              │
+│                                                                │
+╰────────────────────────────────────────────────────────────────╯
 
 === void help db reset (exit 0)
 --- stdout

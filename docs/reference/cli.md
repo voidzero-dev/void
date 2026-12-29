@@ -51,7 +51,7 @@ Use this page as a command reference. If you are setting up a project for the fi
 | `void gen route <path>`                                    | Create an API route                                                           |
 | `void db push`                                             | Apply schema directly without migration files                                 |
 | `void db generate`                                         | Generate SQL migrations from schema changes                                   |
-| `void db status`                                           | Show local/remote migration status                                            |
+| `void db status`                                           | Check migrations as deploy does, and show which are applied                   |
 | `void db reset`                                            | Drop and re-apply all migrations                                              |
 | `void db seed`                                             | Reset + seed local database                                                   |
 | `void db execute <sql>`                                    | Run SQL against the database (--remote for deployed)                          |
@@ -3744,7 +3744,7 @@ void db generate
 
 #### `void db status` {#void-db-status}
 
-Show migration status (local and remote).
+Check migrations as deploy does, and show which are applied.
 
 ```
 void db status
