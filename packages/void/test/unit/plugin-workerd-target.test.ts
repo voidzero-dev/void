@@ -1,5 +1,15 @@
 import { EventEmitter } from 'node:events';
-import { lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import {
+  chmod,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
@@ -279,13 +289,12 @@ describe('findWorkerdOutputDirectoryProblems', () => {
       return root;
     }
 
-    /** Makes `link` in the output of the app at `root` a link to the directory `target`. */
+    /** Makes `link` a link to the directory `target`, both in the app at `root`. */
     async function linkTo(root: string, link: string, target: string): Promise<void> {
-      const path = join(root, '.void/workerd', link);
       await mkdir(join(root, target), { recursive: true });
-      await mkdir(dirname(path), { recursive: true });
+      await mkdir(dirname(join(root, link)), { recursive: true });
       // A junction needs no privilege on Windows.
-      await symlink(join(root, target), path, 'junction');
+      await symlink(join(root, target), join(root, link), 'junction');
     }
 
     const refused = (path: string): Array<unknown> => [
@@ -366,7 +375,7 @@ describe('findWorkerdOutputDirectoryProblems', () => {
     ])('with %s through a link at %s', (_title, link) => {
       it('refuses the volume, a directory that holds it and one in it', async () => {
         const root = await createApp(false);
-        await linkTo(root, link, 'volumes/app');
+        await linkTo(root, `.void/workerd/${link}`, 'volumes/app');
         for (const path of ['volumes/app', 'volumes', 'volumes/app/dist']) {
           expect(findWorkerdOutputDirectoryProblems(root, directory(path)), path).toEqual([
             `output: The output directory of the "void_worker" environment ("${path}") overlaps .void/workerd/${link}, where workerd keeps data of the app. Set another directory as build.outDir or environments.void_worker.build.outDir in the Vite config.`,
@@ -381,7 +390,7 @@ describe('findWorkerdOutputDirectoryProblems', () => {
         'refuses a volume in %s, which every build replaces',
         async (replaced) => {
           const root = await createApp(false);
-          await linkTo(root, link, `${replaced}/volume`);
+          await linkTo(root, `.void/workerd/${link}`, `${replaced}/volume`);
           expect(findWorkerdOutputDirectoryProblems(root, directory('dist'))).toEqual([
             `output: .void/workerd/${link} overlaps ${replaced}, which every build replaces. Keep the data of the app in a separate directory.`,
           ]);
@@ -391,8 +400,8 @@ describe('findWorkerdOutputDirectoryProblems', () => {
 
     it('follows a link in the volume that another link leads to', async () => {
       const root = await createApp(false);
-      await linkTo(root, '.cloudflare', 'volumes/app');
-      await linkTo(root, '.cloudflare/state/workerd/v1/r2', 'volumes/files');
+      await linkTo(root, '.void/workerd/.cloudflare', 'volumes/app');
+      await linkTo(root, '.void/workerd/.cloudflare/state/workerd/v1/r2', 'volumes/files');
       expect(findWorkerdOutputDirectoryProblems(root, directory('volumes/files'))).toEqual([
         expect.stringContaining('overlaps .void/workerd/.cloudflare/state/workerd/v1/r2, where'),
       ]);
@@ -401,8 +410,8 @@ describe('findWorkerdOutputDirectoryProblems', () => {
 
     it('accepts links that lead back to the data, and one that leads nowhere', async () => {
       const root = await createApp();
-      await linkTo(root, '.cloudflare/state/again', '.void/workerd/.cloudflare');
-      await linkTo(root, '.cloudflare/state/gone', 'volumes/gone');
+      await linkTo(root, '.void/workerd/.cloudflare/state/again', '.void/workerd/.cloudflare');
+      await linkTo(root, '.void/workerd/.cloudflare/state/gone', 'volumes/gone');
       await rm(join(root, 'volumes'), { recursive: true });
       expect(findWorkerdOutputDirectoryProblems(root, directory('dist'))).toEqual([]);
     });
@@ -411,7 +420,7 @@ describe('findWorkerdOutputDirectoryProblems', () => {
       'accepts a link at %s, which a build replaces',
       async (replaced) => {
         const root = await createApp();
-        await linkTo(root, replaced, 'dist/client');
+        await linkTo(root, `.void/workerd/${replaced}`, 'dist/client');
         expect(findWorkerdOutputDirectoryProblems(root, directory('dist/client'))).toEqual([]);
       },
     );
@@ -424,6 +433,144 @@ describe('findWorkerdOutputDirectoryProblems', () => {
         'output: .void/workerd overlaps .cloudflare/output, which every build replaces. Keep the data of the app in a separate directory.',
       ]);
     });
+
+    // The data is in `volumes/app`, where no build removes it. An app that reaches it through a link
+    // that a build removes does not start any more.
+    describe.each([
+      ['a link that leads to another link', 'volumes/app', ''],
+      ['a link through a directory that is a link', 'volumes', '/app'],
+    ])('with data behind %s', (_title, target, rest) => {
+      const link = '.void/workerd/.cloudflare/state/one';
+
+      it.each([
+        ['dist/client', `overlaps ${link}, where workerd keeps data of the app.`],
+        ...['.void/workerd/worker', '.void/workerd/assets', '.cloudflare/output'].map((path) => [
+          path,
+          `${link} overlaps ${path}, which every build replaces.`,
+        ]),
+      ])('refuses the second one in %s, which a build empties', async (path, message) => {
+        const root = await createApp();
+        await linkTo(root, `${path}/next`, target);
+        await linkTo(root, link, `${path}/next${rest}`);
+        expect(findWorkerdOutputDirectoryProblems(root, directory('dist/client'))).toEqual([
+          expect.stringContaining(message),
+        ]);
+      });
+
+      it('accepts the second one in a directory that no build empties', async () => {
+        const root = await createApp();
+        await linkTo(root, 'dist/next', target);
+        await linkTo(root, link, `dist/next${rest}`);
+        expect(findWorkerdOutputDirectoryProblems(root, directory('dist/client'))).toEqual([]);
+      });
+    });
+
+    it('refuses an output directory with a link on the way to a volume that is not mounted', async () => {
+      const root = await createApp();
+      await linkTo(root, 'dist/client/next', 'volumes/app');
+      await linkTo(root, '.void/workerd/.cloudflare/state/one', 'dist/client/next');
+      await rm(join(root, 'volumes'), { recursive: true });
+      expect(findWorkerdOutputDirectoryProblems(root, directory('dist/client'))).toHaveLength(1);
+      expect(findWorkerdOutputDirectoryProblems(root, directory('dist/ssr'))).toEqual([]);
+    });
+
+    it('refuses an output directory with a link on the way to .void', async () => {
+      const root = await createApp(false);
+      await rm(join(root, '.void'), { recursive: true });
+      await linkTo(root, 'dist/client/void', 'elsewhere');
+      await linkTo(root, '.void', 'dist/client/void');
+      expect(findWorkerdOutputDirectoryProblems(root, directory('dist/client'))).toEqual(
+        refused('dist/client'),
+      );
+      expect(findWorkerdOutputDirectoryProblems(root, directory('dist/ssr'))).toEqual([]);
+    });
+
+    // A volume can take the two forms of a letter with an accent for one name, as macOS does.
+    it('refuses the volume under a name in the other Unicode form', async () => {
+      const root = await createApp();
+      await linkTo(root, '.void/workerd/.cloudflare/state/one', 'volumes/caf\u00e9');
+      expect(findWorkerdOutputDirectoryProblems(root, directory('volumes/cafe\u0301'))).toEqual([
+        expect.stringContaining('overlaps .void/workerd/.cloudflare/state/one, where'),
+      ]);
+    });
+
+    // Windows makes a relative link only with a privilege, and takes `..` out of a path as text.
+    describe.skipIf(process.platform === 'win32')('with a relative link', () => {
+      /** An app with `target`, a path from its root, as the text of a link among the data. */
+      async function createLinkedApp(target: string): Promise<string> {
+        const root = await createApp();
+        await mkdir(join(root, 'volumes/app'), { recursive: true });
+        await symlink(`../../../../${target}`, join(root, '.void/workerd/.cloudflare/state/one'));
+        return root;
+      }
+
+      it('refuses the volume', async () => {
+        const root = await createLinkedApp('volumes/app');
+        expect(findWorkerdOutputDirectoryProblems(root, directory('volumes'))).toHaveLength(1);
+        expect(findWorkerdOutputDirectoryProblems(root, directory('dist/client'))).toEqual([]);
+      });
+
+      it('refuses a directory that the link passes on the way to the volume', async () => {
+        const root = await createLinkedApp('dist/client/sub/../../../volumes/app');
+        await mkdir(join(root, 'dist/client/sub'), { recursive: true });
+        expect(findWorkerdOutputDirectoryProblems(root, directory('dist/client'))).toHaveLength(1);
+        expect(findWorkerdOutputDirectoryProblems(root, directory('dist/ssr'))).toEqual([]);
+      });
+
+      it('takes .. after a link from where that link leads', async () => {
+        const root = await createLinkedApp('other/../app');
+        await linkTo(root, 'other', 'volumes/other');
+        expect(findWorkerdOutputDirectoryProblems(root, directory('volumes/app'))).toHaveLength(1);
+        expect(findWorkerdOutputDirectoryProblems(root, directory('app'))).toEqual([]);
+      });
+
+      // The file system does not get to the second name: the first one is no directory.
+      it.each(['missing', 'file'])('accepts a link to %s/.. and back to itself', async (name) => {
+        const root = await createLinkedApp(`${name}/../.void/workerd/.cloudflare/state/one`);
+        await writeFile(join(root, 'file'), '');
+        expect(findWorkerdOutputDirectoryProblems(root, directory('dist'))).toEqual([]);
+      });
+
+      it('refuses the build while a link leads back to itself', async () => {
+        const root = await createLinkedApp('.void/workerd/.cloudflare/state/one');
+        expect(findWorkerdOutputDirectoryProblems(root, directory('dist'))).toEqual([
+          expect.stringMatching(/^output: Cannot tell .*: ELOOP: .*\/state\/one'\./),
+        ]);
+      });
+    });
+
+    // workerd uses a directory that it cannot list: it knows the names in it. Root lists them all.
+    describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+      'with a directory that the build cannot list',
+      () => {
+        it.each([
+          ['the output', '.void/workerd', 0o311, "scandir '.*/.void/workerd'"],
+          ['a part of the data', '.void/workerd/.cloudflare', 0o311, "scandir '.*/.cloudflare'"],
+          ['a linked volume', 'volumes/app', 0o311, "scandir '.*/volumes/app'"],
+          // The error names the link that leads through the directory.
+          ['the way to a volume', 'volumes', 0o600, "stat '.*/.cloudflare/state/one'"],
+        ])('refuses the build until it can read %s', async (_title, path, mode, failure) => {
+          const root = await createApp();
+          await linkTo(root, '.void/workerd/.cloudflare/state/one', 'volumes/app');
+          await chmod(join(root, path), mode);
+          let problems: Array<string>;
+          try {
+            problems = findWorkerdOutputDirectoryProblems(root, directory('dist'));
+          } finally {
+            await chmod(join(root, path), 0o755);
+          }
+          expect(problems).toEqual([
+            expect.stringMatching(
+              new RegExp(
+                `^output: Cannot tell whether the build would remove data of the app in .void/workerd: EACCES: permission denied, ${failure}. Make this path readable for the user who builds\\. If it is not part of the data, keep the data in a directory of its own\\.$`,
+              ),
+            ),
+          ]);
+          // As the message says.
+          expect(findWorkerdOutputDirectoryProblems(root, directory('dist'))).toEqual([]);
+        });
+      },
+    );
 
     // Creating a link to a file needs a privilege on Windows.
     it.skipIf(process.platform === 'win32')('refuses the directory of a linked file', async () => {

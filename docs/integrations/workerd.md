@@ -67,7 +67,7 @@ Each build replaces `wrangler.json`, `worker/`, and `assets/`. As in a [deployme
 
 workerd keeps your app's data in `.void/workerd/.cloudflare/`: Durable Objects, KV, R2, the messages that wait in a queue, and the instances of your Workflows. A build leaves this directory alone, so the data is still there after you rebuild and start workerd again. Delete the directory to start with no data.
 
-To keep the data elsewhere, add `--data-dir <directory>`. Choose a directory outside `dist/`, `.cloudflare/`, and `.void/`: a build empties directories there, and it only looks for data that `.void/workerd/` holds or links to.
+To keep the data elsewhere, add `--data-dir <directory>`. A build empties directories in `.void/`, `.cloudflare/`, and each [`build.outDir`](https://vite.dev/config/build-options#build-outdir) of your Vite config (`dist/` by default), so choose a directory outside these. The build cannot warn you: it only looks for data that `.void/workerd/` holds or links to.
 
 The data stays with your app when you rename the app or add [`cloudflare`](../reference/config.md#cloudflare) settings to `void.config.ts`, such as the ID of a KV namespace.
 

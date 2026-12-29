@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { lstat, mkdir, readFile, readdir, rename, rm, symlink } from 'node:fs/promises';
+import { chmod, lstat, mkdir, readFile, readdir, rename, rm, symlink } from 'node:fs/promises';
 import { request } from 'node:http';
 import { createRequire } from 'node:module';
 import { dirname, join, relative, sep } from 'node:path';
@@ -734,6 +734,47 @@ describe('target workerd with data of the app that a link leads to in another di
       await playground.cleanup();
     }
   });
+
+  it('fails the build before it removes a link on the way to the data', async () => {
+    const playground = await createIsolatedPlayground(ROOT, 'playground/workerd-app');
+    try {
+      const { root } = playground;
+      await mkdir(join(root, 'state-volume'));
+      await mkdir(join(root, 'dist/client'), { recursive: true });
+      await symlink(join(root, 'state-volume'), join(root, 'dist/client/next'), 'junction');
+      const link = await linkData(root, 'dist/client/next', 'app-CounterDurableObject');
+      const built = await build(root);
+      expect(built.status, built.output).not.toBe(0);
+      expect(built.output).toContain(
+        `The output directory of the "client" environment ("dist/client") overlaps ${link}, where workerd keeps data of the app.`,
+      );
+      expect(await readData(root, link)).toBe('kept');
+    } finally {
+      await playground.cleanup();
+    }
+  });
+
+  // workerd itself does not list the directory: it knows the names in it. Root can list it.
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'fails the build when it cannot list a directory of the data',
+    async () => {
+      const playground = await createIsolatedPlayground(ROOT, 'playground/workerd-app');
+      const directory = join(playground.root, '.void/workerd/.cloudflare/state');
+      try {
+        const link = await linkData(playground.root, 'dist/client/volume', 'app-One');
+        await chmod(directory, 0o311);
+        const built = await build(playground.root);
+        expect(built.status, built.output).not.toBe(0);
+        expect(built.output).toMatch(
+          /output: Cannot tell .* EACCES: permission denied, scandir '.*\/\.cloudflare\/state'\./,
+        );
+        expect(await readData(playground.root, link)).toBe('kept');
+      } finally {
+        await chmod(directory, 0o755);
+        await playground.cleanup();
+      }
+    },
+  );
 
   // The Cloudflare plugin decides which directories a build empties besides these. When it begins
   // to empty another one, the guard has to name that one too.

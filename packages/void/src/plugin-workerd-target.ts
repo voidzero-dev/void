@@ -1,16 +1,17 @@
 import {
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
-  realpathSync,
+  readlinkSync,
   rmSync,
   statSync,
 } from 'node:fs';
-import type { Dirent } from 'node:fs';
+import type { Stats } from 'node:fs';
 import { BUILD_OUTPUT_ROOT } from '@cloudflare/build-output-utils';
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'pathslash';
+import { isAbsolute, join, parse, relative, resolve, toSlash } from 'pathslash';
 import type { Plugin, ResolvedConfig, ViteBuilder } from 'vite';
 import type { DatabaseDialect, VoidConfig } from './config.ts';
 import { voidLog, voidWarn } from './log.ts';
@@ -88,72 +89,84 @@ function unavailable(subject: string, plural = false): string {
 }
 
 /**
- * True when `path` is `directory`, or lies in it. Compares the names as they are written, without
- * regard to the case of their letters. A volume can take names that differ only in case for one
- * name, as the default volumes of macOS and Windows do, and no path tells whether its volume
- * does. `realpath` spells a name as it is stored on macOS, and as it is written on Linux, where a
- * directory of a macOS host that is mounted in a container is such a volume. A directory that
- * does not exist yet has no stored name at all. So `.void/WORKERD` counts as `.void/workerd`
- * everywhere, also on a volume where it is another directory.
+ * True when `path` is `directory`, or lies in it. Compares the names without regard to the case of
+ * their letters, and to the Unicode form (NFC or NFD) of a letter with an accent. A volume can take
+ * names that differ only in these for one name, as the default volume of macOS does, and no path
+ * tells whether its volume does. So `.void/WORKERD` counts as `.void/workerd` everywhere, also on
+ * a volume where it is another directory.
  */
 function holds(directory: string, path: string): boolean {
-  const child = relative(directory.toLowerCase(), path.toLowerCase());
+  const [from, to] = [directory, path].map((name) => name.normalize().toLowerCase());
+  const child = relative(from, to);
   return child !== '..' && !child.startsWith('../') && !isAbsolute(child);
 }
 
 /**
- * Where `path` is in the file system: links on the way are followed. Only what exists has such a
- * path, so the end of `path` that does not exist yet stays as it is written.
+ * What `read` gives, or `undefined` when the file that it reads does not exist. Any other error,
+ * such as a missing permission, does not tell what is there, so the caller gets it.
  */
-function storedPath(path: string): string {
-  const missing: Array<string> = [];
-  let existing = resolve(path);
-  while (true) {
-    try {
-      // On macOS the system call also spells each name as the volume stores it, so a name in
-      // the other Unicode form (NFC or NFD), which is the same name there, compares equal.
-      // `realpathSync` itself keeps each name as it is given.
-      return join(realpathSync.native(existing), ...missing);
-    } catch {
-      const parent = dirname(existing);
-      if (parent === existing) {
-        return resolve(path);
-      }
-      missing.unshift(basename(existing));
-      existing = parent;
+function ifExists<T>(read: () => T): T | undefined {
+  try {
+    return read();
+  } catch (error) {
+    const { code } = error as NodeJS.ErrnoException;
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
+/** The way of the file system along a path: every place that it goes through, and where it ends. */
+type Way = { places: Array<string>; end: string };
+
+/**
+ * The way along `path`, which starts in the directory `from` unless it is absolute. Its places are
+ * each directory and each link, the link itself ahead of the places that it leads through. Once one
+ * of them is gone the path leads nowhere, also when its end is still there, and `realpath` tells no
+ * more than the end.
+ *
+ * This goes as the file system does: `..` after a link goes up from where the link leads, and what
+ * comes after a name that is no directory leads nowhere. The rest then stays as it is written, such
+ * as an output directory before the first build, or a volume that is not mounted.
+ */
+function wayAlong(path: string, from = ''): Way {
+  const places: Array<string> = [];
+  const names: Array<string> = [];
+  let end = from;
+  const follow = (next: string): void => {
+    const { root } = parse(next);
+    end = resolve(end, root);
+    names.unshift(...next.slice(root.length).split('/'));
+  };
+  follow(path);
+  let isDirectory = true;
+  for (let name = names.shift(); name !== undefined; name = names.shift()) {
+    const place = join(end, name);
+    places.push(place);
+    const found: Stats | undefined = isDirectory ? ifExists(() => lstatSync(place)) : undefined;
+    if (found?.isSymbolicLink()) {
+      // Throws for a link that leads back to itself, which this would follow forever.
+      ifExists(() => statSync(place));
+      follow(toSlash(readlinkSync(place)));
+    } else {
+      end = place;
+      isDirectory = found?.isDirectory() ?? false;
     }
   }
+  return { places, end };
 }
+
+/** What each build replaces in `.void/workerd/` (`writeWorkerdOutput`), by its path in the app. */
+const WORKERD_BUILD_FILES = [WORKERD_WORKER_DIR, WORKERD_ASSETS_DIR, 'wrangler.json'].map((name) =>
+  join(WORKERD_OUTPUT_DIR, name),
+);
+
+/** A path in the app that a build must leave alone, with the way along it. */
+type KeptPath = Way & { path: string };
 
 /**
- * True when one of the two directories is the other, or lies in it. Each is compared as it is
- * written and as the file system has it (`storedPath`): a path through a link to `.void` can
- * name the directory that `.void/workerd` names. The written path counts too, since removing a
- * directory removes a link in it, with the path that led through the link. A name in another
- * case counts as the same name (`holds`).
- */
-function overlap(first: string, second: string): boolean {
-  const [ones, others] = [first, second].map((path) => [
-    ...new Set([resolve(path), storedPath(path)]),
-  ]);
-  return ones.some((one) => others.some((other) => holds(one, other) || holds(other, one)));
-}
-
-/** What each build replaces in `.void/workerd/` (`writeWorkerdOutput`). */
-const WORKERD_BUILD_FILES = [WORKERD_WORKER_DIR, WORKERD_ASSETS_DIR, 'wrangler.json'];
-
-/** The entries of the directory at `path`: none when it is gone, or when nobody can read it. */
-function directoryEntries(path: string): Array<Dirent> {
-  try {
-    return readdirSync(path, { withFileTypes: true });
-  } catch {
-    return [];
-  }
-}
-
-/**
- * What a build must leave alone in the directory `output` of the target, as paths in it: the
- * directory itself (`''`), and each link in it.
+ * What a build must leave alone in the app at `root`: `.void/workerd/` itself, and each link in it.
  *
  * All that lies next to the files of a build counts as data of the app, whatever its name: workerd
  * keeps the data in `.cloudflare/`, and earlier versions, such as 1.20261210.1, in `.wrangler/`.
@@ -163,29 +176,32 @@ function directoryEntries(path: string): Array<Dirent> {
  * A link comes before this reads the directory that it leads to, so a caller can stop at one that
  * leads to a directory with the whole app in it.
  */
-function* keptPaths(output: string): Generator<string> {
-  yield '';
+function* keptPaths(root: string): Generator<KeptPath> {
+  const output = { path: WORKERD_OUTPUT_DIR, ...wayAlong(join(root, WORKERD_OUTPUT_DIR)) };
+  yield output;
   const read = new Set<string>();
-  const directories = [''];
+  const directories: Array<KeptPath> = [output];
   // The list grows while the loop reads it.
-  for (const directory of directories) {
-    const path = storedPath(join(output, directory));
+  for (const { path, end } of directories) {
     // A link can lead back to a directory that was read already.
-    if (read.has(path)) {
+    if (read.has(end)) {
       continue;
     }
-    read.add(path);
-    for (const entry of directoryEntries(path)) {
-      const kept = join(directory, entry.name);
-      if (WORKERD_BUILD_FILES.includes(kept)) {
+    read.add(end);
+    for (const entry of ifExists(() => readdirSync(end, { withFileTypes: true })) ?? []) {
+      const isLink = entry.isSymbolicLink();
+      // Most entries are files, which lead nowhere.
+      if (!isLink && !entry.isDirectory()) {
         continue;
       }
-      if (entry.isSymbolicLink()) {
-        yield kept;
+      const found = { path: join(path, entry.name), ...wayAlong(entry.name, end) };
+      if (WORKERD_BUILD_FILES.includes(found.path)) {
+        continue;
       }
-      if (entry.isSymbolicLink() || entry.isDirectory()) {
-        directories.push(kept);
+      if (isLink) {
+        yield found;
       }
+      directories.push(found);
     }
   }
 }
@@ -252,50 +268,53 @@ export function viteOutputDirectories(
  * Why a build cannot write `.void/workerd/` in the app at `root` next to the output of the Vite
  * environments, one message each. A build empties the output directory of each environment and
  * fills it again: Vite does for the directories that it writes itself (`viteOutputDirectories`),
- * and the Cloudflare build for those that it copies its environments to. This target then
- * replaces `worker/` and `assets/` in `.void/workerd/`. An output directory that holds
- * `.void/workerd/` or lies in it would lose the data that workerd keeps there, or the Worker
- * that was just built. That is also so for one that reaches the directory through a link, or
- * under a name in another case (`overlap`).
+ * and the Cloudflare build for those that it copies its environments to. A build also replaces the
+ * output of Cloudflare, and its own files in `.void/workerd/`.
  *
- * Data that a link in `.void/workerd/` leads to (`keptPaths`) is lost in the same way, wherever
- * a build empties a directory: also in the two that it replaces, and in the output of Cloudflare.
- * The messages name the first link with such a problem.
+ * None of these directories may hold data that workerd keeps for the app (`keptPaths`), lie in it,
+ * or hold a place on the way to it (`wayAlong`): the build would remove the data, or leave an app
+ * that no longer finds it. The messages name the first path with such a problem. A build that
+ * cannot read what is there does not go on either.
  */
 export function findWorkerdOutputDirectoryProblems(
   root: string,
   directories: ReadonlyArray<WorkerdOutputDirectory>,
 ): Array<string> {
-  const output = join(root, WORKERD_OUTPUT_DIR);
-  const own = WORKERD_BUILD_FILES.map((name) => join(WORKERD_OUTPUT_DIR, name));
-  for (const kept of keptPaths(output)) {
-    const path = join(output, kept);
-    const name = join(WORKERD_OUTPUT_DIR, kept);
-    // The directory of the target itself holds its own files of the build.
-    const replaced = [BUILD_OUTPUT_ROOT, ...(kept === '' ? [] : own)].find((directory) =>
-      overlap(path, join(root, directory)),
-    );
-    if (replaced) {
-      return [
-        `output: ${name} overlaps ${replaced}, which every build replaces. Keep the data of the app in a separate directory.`,
-      ];
-    }
-    const place =
-      kept === ''
+  try {
+    for (const { path, places, end } of keptPaths(root)) {
+      /** Whether a build that empties `directory` removes something in `path`, or on the way there. */
+      const removes = (directory: string): boolean => {
+        const emptied = wayAlong(resolve(root, directory)).end;
+        return holds(end, emptied) || places.some((place) => holds(emptied, place));
+      };
+      const isOutput = path === WORKERD_OUTPUT_DIR;
+      // The directory of the target itself holds its own files of the build.
+      const replaced = [BUILD_OUTPUT_ROOT, ...(isOutput ? [] : WORKERD_BUILD_FILES)].find(removes);
+      if (replaced) {
+        return [
+          `output: ${path} overlaps ${replaced}, which every build replaces. Keep the data of the app in a separate directory.`,
+        ];
+      }
+      const place = isOutput
         ? 'the workerd build or its persistent data directory'
-        : `${name}, where workerd keeps data of the app`;
-    const problems = directories.flatMap(({ environment, directory, setting = 'outDir' }) =>
-      overlap(path, resolve(root, directory))
-        ? [
-            `output: The output directory of the ${JSON.stringify(environment)} environment (${JSON.stringify(directory === '' ? '.' : directory)}) overlaps ${place}. Set another directory as build.${setting} or environments.${environment}.build.${setting} in the Vite config.`,
-          ]
-        : [],
-    );
-    if (problems.length > 0) {
-      return problems;
+        : `${path}, where workerd keeps data of the app`;
+      const problems = directories.flatMap(({ environment, directory, setting = 'outDir' }) =>
+        removes(directory)
+          ? [
+              `output: The output directory of the ${JSON.stringify(environment)} environment (${JSON.stringify(directory === '' ? '.' : directory)}) overlaps ${place}. Set another directory as build.${setting} or environments.${environment}.build.${setting} in the Vite config.`,
+            ]
+          : [],
+      );
+      if (problems.length > 0) {
+        return problems;
+      }
     }
+    return [];
+  } catch (error) {
+    return [
+      `output: Cannot tell whether the build would remove data of the app in ${WORKERD_OUTPUT_DIR}: ${(error as Error).message}. Make this path readable for the user who builds. If it is not part of the data, keep the data in a directory of its own.`,
+    ];
   }
-  return [];
 }
 
 /**
