@@ -297,29 +297,17 @@ describe('routingPlugin', () => {
     );
   });
 
-  it('applies routing rules to the worker entry and the dev asset policy', async () => {
+  it('applies routing rules to the worker entry', async () => {
     const root = await createTempRoot();
-    const onPolicyChange = vi.fn(() => false);
     const plugin = createRoutingPlugin(root, {
       isAuthEnabled: () => false,
-      onDevAssetRoutingPolicyChange: onPolicyChange,
       routing: { fallbacks: { '/legacy/*': '/legacy.html' } },
     });
     resolveConfig(plugin, 'serve');
-    const { emit } = await startDevServer(plugin);
+    await startDevServer(plugin);
 
     expect(await readFile(join(root, '.void', 'entry.ts'), 'utf8')).toContain(
       'const serveWithAssets = __createAssetFallback({ ...{"serveSpaFallback":true,"notFound":"none"}, notFoundPages: __voidFileList.notFoundPages });',
-    );
-
-    const routePath = join(root, 'routes', 'api', 'hello.ts');
-    await mkdir(join(root, 'routes', 'api'), { recursive: true });
-    await writeFile(routePath, 'export const GET = () => new Response();\n');
-    await emit('add', routePath);
-    expect(onPolicyChange).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        assetConfig: { not_found_handling: 'none', run_worker_first: ['/**'] },
-      }),
     );
   });
 
@@ -556,44 +544,6 @@ describe('routingPlugin', () => {
       load.call({ environment: { name: 'void_worker' } }, 'virtual:void-routes'),
     ).resolves.toContain('secret-dev-token');
   });
-
-  it.each([
-    {
-      change: 'a structural route change',
-      initialRoute: 'api.ts',
-      addedRoute: 'dashboard.ts',
-      policy: {
-        assetConfig: expect.objectContaining({ not_found_handling: 'none' }),
-      },
-    },
-  ])(
-    'restarts dev when $change changes the asset routing policy',
-    async ({ initialRoute, addedRoute, policy }) => {
-      const root = await createTempRoot();
-      const routeSource = 'export const GET = () => new Response();\n';
-      if (initialRoute) {
-        await writeFile(join(root, 'routes', initialRoute), routeSource);
-      }
-
-      const onPolicyChange = vi.fn(() => true);
-      const plugin = createRoutingPlugin(root, {
-        isAuthEnabled: () => false,
-        onDevAssetRoutingPolicyChange: onPolicyChange,
-      });
-      resolveConfig(plugin, 'serve');
-      const { emit, restart } = await startDevServer(plugin);
-      restart.mockImplementation(async () => {
-        await startDevServer(plugin);
-      });
-
-      const addedPath = join(root, 'routes', addedRoute);
-      await writeFile(addedPath, routeSource);
-      await emit('add', addedPath);
-
-      expect(onPolicyChange).toHaveBeenCalledWith(expect.objectContaining(policy));
-      expect(restart).toHaveBeenCalledTimes(1);
-    },
-  );
 
   const durableState = (initial: number) =>
     `import { defineDurableState } from 'void/durable';\nexport default defineDurableState({ initialState: ${initial}, methods: {} });\n`;
@@ -1287,18 +1237,13 @@ describe('routingPlugin', () => {
     await writeFile(join(root, 'void.json'), JSON.stringify({ sourceDir: 'src' }));
     await mkdir(join(root, 'src', 'routes'), { recursive: true });
 
-    const onPolicyChange = vi.fn(() => false);
-    const plugin = createRoutingPlugin(root, {
-      isAuthEnabled: () => false,
-      onDevAssetRoutingPolicyChange: onPolicyChange,
-    });
+    const plugin = createRoutingPlugin(root, { isAuthEnabled: () => false });
     const { emit, invalidated } = await startDevServer(plugin, ['virtual:void-routes']);
 
     const routePath = join(root, 'src', 'routes', 'api.ts');
     await writeFile(routePath, 'export const GET = () => new Response("ok");\n');
     await emit('add', routePath);
 
-    expect(onPolicyChange).toHaveBeenCalled();
     expect(invalidated).toEqual(['virtual:void-routes']);
     expect(await readFile(join(root, '.void', 'routes.d.ts'), 'utf8')).toContain(
       '../src/routes/api.ts',

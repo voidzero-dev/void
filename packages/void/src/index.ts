@@ -10,7 +10,6 @@ import {
   hasDocumentRoutes as routeScanHasDocumentRoutes,
   resolveAssetRoutingPolicy,
 } from './asset-routing.ts';
-import type { AssetRoutingPolicy } from './asset-routing.ts';
 import { usesWorkerEntry } from './cli/preset.ts';
 import { readDeploymentPlatform } from './cli/project.ts';
 import {
@@ -336,7 +335,7 @@ export function voidPlugin(options?: {
   // DO resolve to `VOID_LIVE` under `vite dev` and `VOID_LIVE_2` under
   // `vite build` for the same project. Consumers that emit config rather than
   // reserve names re-filter by `routeEnvironment` (see `mergeBindings` and
-  // `resolveConfiguredAssetRoutingPolicy`).
+  // `applyAssetRoutingPolicy`).
   const websocketRoutes = framework ? [] : application.allWebsockets;
   const durableObjects = application.durableObjects;
   if (detected && durableObjects.length > 0) {
@@ -438,7 +437,6 @@ export function voidPlugin(options?: {
     };
   }
   let envSchemaFacts: EnvSchemaFacts | undefined;
-  let assetRouting: AssetRoutingPolicy;
   if (config.worker?.vars) {
     workerConfig.vars = { ...config.worker.vars };
   }
@@ -597,8 +595,7 @@ export function voidPlugin(options?: {
       // `ssrEntry` is declared (TDZ) and must leave `workerConfig.assets` unset.
       if (!framework && !standalone && !isNodeTarget(config.target)) {
         managedCloudflareBuild = command === 'build' && Boolean(process.env.VOID_DEPLOY_PROJECT_ID);
-        assetRouting = resolveConfiguredAssetRoutingPolicy();
-        applyAssetRoutingPolicy(assetRouting);
+        applyAssetRoutingPolicy();
       }
       // Exclude the .void cache directory and the local data from the file watcher so that
       // miniflare SQLite writes don't trigger infinite HMR refreshes.
@@ -1213,12 +1210,12 @@ export function voidPlugin(options?: {
   /** Whether this is a dev server whose Worker gets every request that isn't for Vite. */
   let isDevWorkerFirst = false;
 
-  function resolveConfiguredAssetRoutingPolicy(): AssetRoutingPolicy {
+  function applyAssetRoutingPolicy(): void {
     const routePatterns = application.routes;
     const environmentWebsocketRoutes = websocketRoutes.filter((route) =>
       isRouteEnabledForEnvironment(route, routeEnvironment),
     );
-    return resolveAssetRoutingPolicy({
+    const { assetConfig } = resolveAssetRoutingPolicy({
       isSsr: Boolean(ssrEntry),
       hasPages,
       hasApiRoutes:
@@ -1233,25 +1230,16 @@ export function voidPlugin(options?: {
       notFound: config.routing?.notFound,
       native: !managedCloudflareBuild,
     });
+    workerConfig.assets = { binding: 'ASSETS', ...assetConfig };
   }
 
   // Provisional: `routeEnvironment` is still its `prod` default here, because no
   // `config` hook has run yet. `envPlugin.config` recomputes this before any
   // consumer reads it — `mergeBindings` runs inside the Cloudflare plugin's own
-  // `config` hook, which Vite sorts after `envPlugin`'s. It is assigned here so
-  // `assetRouting` is never read while unassigned.
-  assetRouting = resolveConfiguredAssetRoutingPolicy();
+  // `config` hook, which Vite sorts after `envPlugin`'s.
+  applyAssetRoutingPolicy();
 
   workerConfig.main = join(root, '.void', 'entry.ts');
-
-  function applyAssetRoutingPolicy(policy: AssetRoutingPolicy): void {
-    workerConfig.assets = {
-      binding: 'ASSETS',
-      ...policy.assetConfig,
-    };
-  }
-
-  applyAssetRoutingPolicy(assetRouting);
 
   const routes = routingPlugin(root, {
     getApplicationAnalysis,
