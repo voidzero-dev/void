@@ -23,6 +23,8 @@ const MODULES_FILE = 'cloudflare-modules.d.ts';
 const MERGED_INTERFACE = 'Disposable';
 const MODULES_NAMESPACE = 'CloudflareWorkersModule';
 const OWN_CLASS_PREFIX = 'Cloudflare_';
+/** The only class that takes a map of its events. */
+const EVENT_CLASS = 'EventTarget';
 /**
  * What these are in an app that has the browser's types: the browser's, so that a value of the app
  * fits, with what only Cloudflare has.
@@ -292,10 +294,11 @@ export function generateCloudflareTypes(
           edits.push({ start: name.start, end: name.start, text: OWN_CLASS_PREFIX });
         }
       }
-      // An event map names the app's `Event`, which isn't what Cloudflare's own class takes.
+      // An event map names the app's `Event`, which isn't what Cloudflare's own class takes. Streams
+      // keep their type arguments.
       if (
         isSyntaxNode(node.superTypeArguments) &&
-        shared.has(leftmostName(node.superClass) ?? '')
+        identifierName(node.superClass) === EVENT_CLASS
       ) {
         edits.push({
           start: node.superTypeArguments.start,

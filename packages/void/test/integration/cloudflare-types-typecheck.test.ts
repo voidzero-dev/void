@@ -426,6 +426,30 @@ export const same = (a: Cloudflare.Response, b: Cloudflare.ReadableStream, c: Cl
 export const back = (a: Response, b: ReadableStream, c: Blob): [Cloudflare.Response, Cloudflare.ReadableStream, Cloudflare.Blob] => [a, b, c];
 `;
 
+/** Classes that only Cloudflare has, which extend a stream that browsers have too. */
+const streamTypesCode = `
+import type { DigestStream, FixedLengthStream, IdentityTransformStream } from 'void/cloudflare';
+export const write = async (fixed: FixedLengthStream, digest: DigestStream, identity: IdentityTransformStream) => {
+  const bytes = new Uint8Array(1);
+  await fixed.writable.getWriter().write(bytes);
+  // @ts-expect-error bytes, not a string
+  await fixed.writable.getWriter().write('abc');
+  await digest.getWriter().write(bytes);
+  // @ts-expect-error bytes, not a string
+  await digest.getWriter().write('abc');
+  await identity.writable.getWriter().write(bytes);
+  // @ts-expect-error bytes, not a string
+  await identity.writable.getWriter().write('abc');
+};
+export const read = (fixed: FixedLengthStream, identity: IdentityTransformStream): Array<ReadableStream<Uint8Array>> => [fixed.readable, identity.readable];
+// @ts-expect-error a stream of bytes
+export const wrongFixed = (fixed: FixedLengthStream): ReadableStream<string> => fixed.readable;
+// @ts-expect-error a stream of bytes
+export const wrongIdentity = (identity: IdentityTransformStream): ReadableStream<string> => identity.readable;
+export const pipe = (body: ReadableStream<Uint8Array>, identity: IdentityTransformStream, digest: DigestStream) =>
+  [new Response(body.pipeThrough(identity)), body.pipeTo(digest)];
+`;
+
 const bindings = generateBindingTypes({
   cloudflare: { services: [{ binding: 'JOBS_API' }] },
 })!;
@@ -581,7 +605,7 @@ describe("Cloudflare's types in an app", () => {
           setup,
           await typecheck(
             `shared-types-${version}-${setup}`,
-            { 'app.ts': sharedTypesCode },
+            { 'app.ts': sharedTypesCode, 'streams.ts': streamTypesCode },
             options,
             compiler,
           ),
