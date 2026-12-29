@@ -100,7 +100,7 @@ A page whose content depends on the visitor shouldn't be cached at all, so set i
 
 On a Void platform, a cached page is sent without starting your app if no middleware covers it. If middleware covers the page, your app starts for every visitor. To keep pages fast, export [`paths`](../server-routing.md#global-middleware) from each middleware file and leave out what it doesn't need. `void deploy` prints how many cached pages and built files your middleware covers.
 
-A Void platform that hasn't been upgraded still sends cached pages without running middleware. `void deploy` warns about it. Ask its administrator to run `void platform upgrade`, or set `revalidate = 0` on pages that need a check.
+A Void platform that hasn't been upgraded still sends cached pages without running middleware. `void deploy` warns about it. Ask its administrator to run `void platform upgrade`, or set `revalidate` to `0` for pages and routes that need a check.
 
 If middleware replaces the page's body, a Void platform can't store the page, and it renders each time. Middleware that only reads the body, as in `await c.res.clone().text()`, doesn't prevent that. A direct Cloudflare deployment stores the page before middleware changes it. On a platform, a page behind a [fallback rule](./rewrites.md#fallbacks) isn't cached if middleware covers the requested path or the destination.
 

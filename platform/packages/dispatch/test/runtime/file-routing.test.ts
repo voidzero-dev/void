@@ -8,6 +8,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import {
   apiSinglePage,
   buildFilePolicy,
+  buildFolders,
+  checkBuildFolder,
   checked,
   checkFileRouting,
   checkStableNames,
@@ -169,6 +171,25 @@ describe.each(stableNames)('stable URLs of fingerprinted files in %s', (_kind, a
   it('are checked on every visit, unless they have the fingerprint or a header rule', async () => {
     const scripts = await readdir(join(fixture.root, 'dist/client/assets'));
     await checkStableNames(scripts, deployed);
+  });
+});
+
+describe.each(buildFolders)('the folder of the build on a platform: %s', (_name, table) => {
+  let fixture: IsolatedPlayground;
+  let deployed: DeployedApp;
+
+  beforeAll(async () => {
+    fixture = await writeFileRoutingApp('cloudflare', table.app);
+    deployed = await startDeployedApp(fixture.root);
+  }, 180_000);
+  afterAll(async () => {
+    await deployed?.stop();
+    await fixture?.cleanup();
+  });
+
+  it('runs the check of a route in the folder, and gives missing files no page', async () => {
+    const files = Object.keys(deployed.sent.assetManifest).map((path) => path.slice(1));
+    await checkBuildFolder(table, files, deployed);
   });
 });
 

@@ -1,9 +1,9 @@
 import {
   anyMiddlewareMatcher,
   decodeFilePath,
+  deployFileRedirects,
   deployFileUrls,
   encodeFilePath,
-  findDeployFile,
   matchPattern,
   middlewarePathMatcher,
   PUBLIC_FILE_CACHE_CONTROL,
@@ -108,6 +108,8 @@ function urlSpellings(url: string): Array<string> {
 
 /** The URL path of a file. See `deployFileUrls()`. */
 type FileUrl = (path: string) => string;
+/** The other URLs of a file. See `deployFileRedirects()`. */
+type FileRedirects = (path: string) => Array<string>;
 
 /** Every spelling of each file, which only runs the app for a few more paths: `/about*`. */
 function routedFileRules(files: ReadonlyArray<string>, urlOf: FileUrl): Array<string> {
@@ -126,17 +128,18 @@ function routedFolderRules(
   files: ReadonlyArray<string>,
   buildFolder: string | undefined,
   urlOf: FileUrl,
+  redirectsOf: FileRedirects,
 ): Array<string> {
-  const folders = files.map((path): Array<string> => {
-    const folder = path.slice(0, path.indexOf('/', 1) + 1);
-    const holdsScripts = buildFolder?.startsWith(folder) === true;
-    return folder === '' || holdsScripts
-      ? path === '/index.html'
-        ? ['/', '/index*']
-        : urlSpellings(urlOf(path))
-      : urlSpellings(encodeFilePath(folder)).map((rule) => `${rule}*`);
+  const rules = files.flatMap((path): Array<string> => {
+    const folder = encodeFilePath(path.slice(0, path.indexOf('/', 1) + 1));
+    if (folder === '' || buildFolder?.startsWith(folder)) {
+      return routedFileRules([path], urlOf);
+    }
+    // `/docs` and `/docs.html` lead into the folder.
+    const outside = [urlOf(path), ...redirectsOf(path)].filter((url) => !url.startsWith(folder));
+    return [...urlSpellings(folder).map((rule) => `${rule}*`), ...outside.flatMap(urlSpellings)];
   });
-  return [...new Set(folders.flat())];
+  return [...new Set(rules)];
 }
 
 const isFolder = (entry: string): boolean => entry.endsWith('/**');
@@ -301,47 +304,21 @@ const urlsOf = (list: DeployFileList, urlOf: FileUrl): ListedUrls =>
   }));
 
 /**
- * The rules' own paths that redirect to a file, such as `/docs` for `docs/index.html`. The redirect
- * gets the headers of a rule that names it.
+ * The URLs that redirect to a file, with the headers that rules give each of them and not those of the
+ * file: a page can take the file's place in a later deploy, so no browser may keep the redirect.
  */
-function redirectedUrls(
-  files: ReadonlyArray<Readonly<{ path: string }>>,
-  rules: ReadonlyArray<HeaderRule>,
-  htmlHandling: AssetConfig['html_handling'],
-): ListedUrls {
-  const names = Object.fromEntries(files.map(({ path }) => [path, 0]));
-  const paths = rules.flatMap(({ pattern }) => {
-    const path = decodeFilePath(pattern);
-    const match =
-      !/[*:]/.test(pattern) && findDeployFile(names, encodeFilePath(path), htmlHandling);
-    return match && 'redirect' in match ? [path] : [];
-  });
-  const listed = [...new Set(paths)].map((path) => ({ path, fingerprinted: false }));
-  return urlsOf(resolveDeployFiles(listed, rules, 'none'), encodeFilePath);
-}
-
-/**
- * The names that redirect to a page's file, such as `/about.html` and `/docs`. A page can take the
- * file's place in a later deploy, so no browser may keep such a redirect.
- */
-function pageRedirects(
-  files: ReadonlyArray<Readonly<{ path: string }>>,
-  htmlHandling: AssetConfig['html_handling'],
-): Array<string> {
-  const names = Object.fromEntries(files.map(({ path }) => [path, 0]));
-  return files.flatMap(({ path }) => {
-    const page = path.replace(/(?:\/index)?\.html$/, '');
-    const others = path.endsWith('.html') ? [path, page, `${page}/`, `${page}/index`] : [];
-    return others.filter((name) => {
-      const url = encodeFilePath(name);
-      const match = url !== '' && findDeployFile(names, url, htmlHandling);
-      return match && 'redirect' in match;
-    });
-  });
-}
-
-const cacheControl = (policy: FilePolicy): string | undefined =>
-  new Map(policy).get('cache-control');
+const redirectUrls = (
+  redirects: ReadonlyArray<string>,
+  headerRules: ReadonlyArray<HeaderRule>,
+): ListedUrls =>
+  urlsOf(
+    resolveDeployFiles(
+      redirects.map((url) => ({ path: decodeFilePath(url), fingerprinted: false })),
+      headerRules,
+      'none',
+    ),
+    encodeFilePath,
+  );
 
 const renderHeader = ([name, value]: readonly [string, string]): string => `  ${name}: ${value}`;
 
@@ -352,32 +329,6 @@ function needsAppForHeaders({ url, policy }: ListedUrls[number]): boolean {
     // Cloudflare reads every `*` in a rule as a wildcard, and refuses one with two.
     (url.includes('*') && JSON.stringify(policy) !== JSON.stringify(DEFAULT_POLICY))
   );
-}
-
-/** The rules for every file, which must not make a browser keep a redirect to a page's file. */
-function planRulesForFiles(
-  urls: ListedUrls,
-  redirects: ReadonlyArray<string>,
-  headerRules: ReadonlyArray<HeaderRule>,
-): Array<HeadersFileRule> | null {
-  const rules = planHeaderRules(urls);
-  const list = (names: ReadonlyArray<string>): ListedUrls =>
-    urlsOf(
-      resolveDeployFiles(
-        names.map((path) => ({ path, fingerprinted: false })),
-        headerRules,
-        'none',
-      ),
-      encodeFilePath,
-    );
-  const sent = (url: string) => cacheControl(cloudflareHeaders(rules ?? [], url));
-  const kept = redirects.filter((name) => {
-    const policy = sent(encodeFilePath(name));
-    return policy !== undefined && policy !== PUBLIC_FILE_CACHE_CONTROL;
-  });
-  // A rule of the app may say so for that name.
-  const isWrong = list(kept).some(({ url, policy }) => sent(url) !== cacheControl(policy));
-  return isWrong ? planHeaderRules([...urls, ...list(redirects)]) : rules;
 }
 
 /** The headers of every URL as Cloudflare rules, or null when 100 rules can't say them. */
@@ -398,6 +349,34 @@ function planHeaderRules(urls: ListedUrls): Array<HeadersFileRule> | null {
   // Checks the answers and not the steps: a name with `:` or `*` can't have a rule of its own.
   return rules.length <= MAX_RULES &&
     files.every(({ url, policy }) => JSON.stringify(cloudflareHeaders(rules, url)) === keys[policy])
+    ? rules
+    : null;
+}
+
+const cacheControl = (policy: FilePolicy): string | undefined =>
+  new Map(policy).get('cache-control');
+
+/**
+ * The rules for files and for the redirects to them. When 100 rules can't say both, a redirect can have
+ * other headers of a rule for its folder, but it never gets a file's year in the cache.
+ */
+function planRulesWithRedirects(
+  files: ListedUrls,
+  redirects: ListedUrls,
+): Array<HeadersFileRule> | null {
+  // The redirect from a file's plain name has the file's headers, unless that needs too many rules.
+  const spelled = [...files, ...redirects].flatMap((entry) =>
+    urlSpellings(entry.url).map((url) => ({ ...entry, url })),
+  );
+  const exact = planHeaderRules(spelled) ?? planHeaderRules([...files, ...redirects]);
+  if (exact) {
+    return exact;
+  }
+  const rules = planHeaderRules(files);
+  return rules &&
+    redirects.every(
+      ({ url, policy }) => cacheControl(cloudflareHeaders(rules, url)) === cacheControl(policy),
+    )
     ? rules
     : null;
 }
@@ -449,41 +428,39 @@ export function planCloudflareFiles(options: {
 }): CloudflareFilePlan {
   const { files, headerRules, htmlHandling, middleware, appFirst, httpFolder } = options;
   const { buildFolder } = options;
-  const urlOf = deployFileUrls(
-    files.map(({ path }) => path),
-    htmlHandling,
-  );
+  const paths = files.map(({ path }) => path);
+  const urlOf = deployFileUrls(paths, htmlHandling);
+  const redirectsOf = deployFileRedirects(paths, htmlHandling);
   // Cloudflare can leave paths out too, but then a missing file there never reaches the app and gets
   // the headers of its folder. So a list with `!` becomes the files that it covers. Any other path
   // starts the app anyway.
   const lists = middleware.filter(leavesOut);
   const covers = anyMiddlewareMatcher(lists);
+  const covered = files.map(({ path }) => ({
+    path,
+    isRouted: covers(urlOf(path)),
+    // Cloudflare would answer these before the app when only they are covered.
+    redirects: redirectsOf(path).filter(covers),
+  }));
   const routed = [
     ...(options.routed ?? []),
-    ...files.flatMap(({ path }) => {
-      const url = urlOf(path);
-      // `/docs` leads to `/docs/`, so middleware for either decides about the page's file.
-      return [url, url.replace(/(.)\/$/, '$1')].some(covers) ? [path] : [];
-    }),
+    ...covered.flatMap(({ isRouted, path }) => (isRouted ? [path] : [])),
   ];
+  const onlyRedirects = covered.filter(
+    ({ isRouted, redirects }) => !isRouted && redirects.length > 0,
+  );
   const earlier = buildFolder ? earlierFileRules(lists, buildFolder) : [];
-  const urls = [
-    ...urlsOf(resolveDeployFiles(files, headerRules, htmlHandling), urlOf),
-    ...redirectedUrls(files, headerRules, htmlHandling),
-  ];
+  const urls = urlsOf(resolveDeployFiles(files, headerRules, htmlHandling), urlOf);
   const unsayable = urls.filter(needsAppForHeaders);
-  const named = new Set(urls.map(({ url }) => url));
-  const sayable = urls.filter((entry) => !unsayable.includes(entry));
-  const redirects = pageRedirects(files, htmlHandling).filter(
-    (name) => !named.has(encodeFilePath(name)),
+  const redirects = redirectUrls(
+    files.flatMap(({ path }) => redirectsOf(path)),
+    headerRules,
   );
-  // The redirect from a file's plain name has the file's headers, unless that needs too many rules.
-  const spelled = sayable.flatMap((entry) =>
-    urlSpellings(entry.url).map((url) => ({ ...entry, url })),
+  const rules = planRulesWithRedirects(
+    urls.filter((entry) => !unsayable.includes(entry)),
+    // A redirect works without a header that Cloudflare can't send, so it doesn't need the app.
+    redirects.filter((entry) => !needsAppForHeaders(entry)),
   );
-  const rules =
-    planRulesForFiles(spelled, redirects, headerRules) ??
-    planRulesForFiles(sayable, redirects, headerRules);
   const plan = (routedUrls: Array<string>) =>
     planAppFirstPaths({
       middleware: [
@@ -495,7 +472,18 @@ export function planCloudflareFiles(options: {
       headerUrls: unsayable.length > MAX_RULES ? ['/*'] : unsayable.map(({ url }) => url),
     });
   const appFirstPaths =
-    plan(routedFileRules(routed, urlOf)) ?? plan(routedFolderRules(routed, buildFolder, urlOf));
+    plan([
+      ...routedFileRules(routed, urlOf),
+      ...onlyRedirects.flatMap(({ redirects }) => redirects.flatMap(urlSpellings)),
+    ]) ??
+    plan(
+      routedFolderRules(
+        [...routed, ...onlyRedirects.map(({ path }) => path)],
+        buildFolder,
+        urlOf,
+        redirectsOf,
+      ),
+    );
   const headers = (rules ?? []).map(renderHeadersRule).join('');
   const longHeaders =
     unsayable.length > 0

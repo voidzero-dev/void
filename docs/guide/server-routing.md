@@ -291,6 +291,7 @@ Without `paths`, middleware runs for every request, including each script, style
 
 - Leave out the build's whole folder. With only a part of it, such as `!/assets/open/**`, middleware doesn't run for the files there, but every script in `/assets/` still starts your app.
 - An entry is an exact path or a folder ending in `/**`, with or without `!`. The order doesn't matter, and `!` always wins within a file. Other middleware files aren't affected.
+- For `public/about.html`, `/about` is the path of the file. `/about/` and `/about.html` are other paths, and they redirect to `/about`. So with `['/**', '!/about']`, middleware still runs for the redirects.
 - Leaving out a folder makes it public if this file is your sign-in check. That's fine for scripts of a public page, but it also covers anything you put in `public/assets/`.
 - A URL that could be read in more than one way, such as one with a doubled or an encoded slash, still runs the middleware.
 

@@ -325,6 +325,7 @@ export const GET = defineHandler((c) => c.html('<main>render ' + crypto.randomUU
     ...page('docs/[...slug]', 60, 'signedIn, () => ({ id: crypto.randomUUID() })'),
     'public/docs/logo.txt': 'file logo',
     ...page('plain'),
+    ...page('brief', 1),
     ...page('quiet/[id]', 1),
     ...page('closing/[id]', 1),
     ...page('away/[id]'),
@@ -367,9 +368,28 @@ export const GET = defineHandler(signedIn, (c) => c.html('<main>render ' + crypt
       '/greeted/*': 60,
       '/members/*': 60,
       '/any/*': 60,
+      '/short/*': 1,
+      '/nothing/*': 60,
+      '/kept-out/*': 60,
+    },
+    headers: {
+      '/plain': ['X-Rule: page'],
+      '/brief': ['X-Rule: page'],
+      '/any/*': ['X-Rule: asked'],
+      '/short/*': ['X-Rule: asked'],
+      '/alias': ['X-Rule: asked'],
+      '/named/alias': ['X-Rule: page'],
+      '/nothing/*': ['X-Rule: page', 'Cache-Control: public, max-age=60'],
+      '/kept-out/*': ['X-Rule: asked'],
     },
     rewrites: { '/alias': '/named/alias', '/ruled/*': '/response/:splat' },
-    fallbacks: { '/greeted/*': '/plain', '/members/*': '/member', '/any/*': '/plain' },
+    fallbacks: {
+      '/greeted/*': '/plain',
+      '/members/*': '/member',
+      '/any/*': '/plain',
+      '/short/*': '/brief',
+      '/kept-out/*': '/nothing/b',
+    },
   },
   // Only a local Worker needs the binding named. A deploy adds it.
   cloudflare: { kv_namespaces: [{ binding: 'ISR_CACHE', id: 'a'.repeat(32) }] },
@@ -675,6 +695,43 @@ export function checkStoredPages(findServer: () => FileRoutingServer): void {
     for (let visit = 0; visit < 3; visit++) {
       const open = await get('/any/a');
       expect([open.status, open.render !== undefined]).toEqual([200, true]);
+    }
+  });
+
+  /** The rules of the path that answers, however often a visitor asks and wherever the page is. */
+  it.each(['/any/ruled', '/alias', '/plain', '/short/ruled'])(
+    'has the headers of the rules for the page at %s on every visit',
+    async (path) => {
+      const stores: Array<string | null> = [];
+      for (let visit = 0; visit < 4; visit++) {
+        const { headers, status, store } = await get(path);
+        stores.push(store);
+        expect([status, headers.get('X-Rule')], `${visit} ${store}`).toEqual([200, 'page']);
+        await wait(path.startsWith('/short') ? 700 : 100);
+      }
+      const data = await get(path, undefined, {
+        headers: { 'X-VoidPages': 'true', 'X-VoidPages-Version': '2' },
+      });
+      expect([data.status, data.headers.get('X-Rule')], `data ${data.store}`).toEqual([
+        200,
+        'page',
+      ]);
+      // Only a platform stores the page of a fallback rule.
+      if (path === '/alias' || path === '/plain') {
+        expect(stores).toContain('HIT');
+      }
+    },
+  );
+
+  // A rule for the path can't keep a 404 that a later deploy may fill.
+  it.each(['/nothing/a', '/kept-out/a'])('lets no cache keep the 404 of %s', async (path) => {
+    for (let visit = 0; visit < 3; visit++) {
+      const { headers, status } = await get(path);
+      expect([status, headers.get('Cache-Control'), headers.get('X-Rule')]).toEqual([
+        404,
+        'no-store',
+        'page',
+      ]);
     }
   });
 

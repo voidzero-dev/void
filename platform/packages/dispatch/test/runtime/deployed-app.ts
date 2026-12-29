@@ -177,7 +177,10 @@ export async function startDeployedApp(
             binding: 'ASSETS',
             run_worker_first: manifest.assetConfig?.run_worker_first,
             routerConfig: { has_user_worker: true },
-            assetConfig: { not_found_handling: manifest.assetConfig?.not_found_handling },
+            assetConfig: {
+              not_found_handling: manifest.assetConfig?.not_found_handling,
+              html_handling: manifest.assetConfig?.html_handling,
+            },
           },
         },
       ],

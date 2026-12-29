@@ -20,12 +20,16 @@ const publicFile = (path: string): AppFile => ({
   path,
   source: `public${path}`,
   fingerprinted: false,
+  built: false,
 });
 const builtFile = (path: string): AppFile => ({
   path,
   source: `dist/client${path}`,
   fingerprinted: true,
+  built: true,
 });
+/** A file that the bundler wrote with a name that never changes. */
+const stableFile = (path: string): AppFile => ({ ...builtFile(path), fingerprinted: false });
 const owner = (pattern: string, source: string): FileOwner => ({
   pattern,
   source,
@@ -113,7 +117,19 @@ describe('createAppFileList', () => {
     ['the root', ['/a-1.js', '/js/b-2.js'], undefined],
     ['no script', ['/fonts/c-3.woff2'], undefined],
   ])('finds the folder of a build with scripts in %s', (_name, paths, folder) => {
-    expect(findBuildFolder([...paths.map(builtFile), publicFile('/x/y.js')])).toBe(folder);
+    const others = [publicFile('/x/y.js'), stableFile('/sw.js')];
+    expect(findBuildFolder([...paths.map(builtFile), ...others])).toBe(folder);
+  });
+
+  it.each([
+    ['assets', ['/assets/a.js', '/sw.js'], '/assets/'],
+    ['static/js', ['/static/js/pages/a.js'], '/static/js/'],
+    // Rollup's names put the scripts elsewhere.
+    ['assets', ['/js/a.js', '/js/lazy/b.js'], '/js/'],
+    ['assets', ['/a.js'], undefined],
+    ['', ['/a.js'], undefined],
+  ])('finds %j as the folder of scripts without a hash', (assetsDir, paths, folder) => {
+    expect(findBuildFolder(paths.map(stableFile), assetsDir)).toBe(folder);
   });
 
   it("names the build's folder and both spellings of the routes inside it", () => {
@@ -264,18 +280,43 @@ describe('files that a route or page also matches', () => {
     expect(routedFiles(files, [owner('/:slug{.+}', 'x')])).toBeUndefined();
   });
 
+  it('lists the files of the build only for a route in their folder', () => {
+    const files = [
+      builtFile('/js/a-1.js'),
+      stableFile('/js/b.js'),
+      publicFile('/js/c.js'),
+      builtFile('/fonts/d-2.woff2'),
+    ];
+    const routed = (pattern: string) =>
+      createAppFileList({
+        files,
+        buildFolder: '/js/',
+        owners: [checked(pattern)],
+        headerRules: [],
+        revalidated: () => false,
+        omitFingerprinted: true,
+      }).routed;
+    expect(routed('/js/:name')).toEqual(['/js/a-1.js', '/js/b.js', '/js/c.js']);
+    expect(routed('/:path{.+}')).toEqual(['/js/c.js']);
+    expect(routed('/fonts/:name')).toBeUndefined();
+  });
+
   it('names the routes whose check it cannot see, once each', () => {
     const files = ['/private/a.txt', '/private/b.txt', '/open/a.txt'].map(publicFile);
     const wrapped = {
       ...owner('/private/:name', 'routes/private/[name].ts'),
       ownMiddleware: 'unknown' as const,
     };
-    expect(findUncheckedFiles(files, [wrapped, checked('/open/:name')])).toEqual([
+    expect(findUncheckedFiles(files, [wrapped, checked('/open/:name')], '/assets/')).toEqual([
       expect.stringMatching(
         /^public\/private\/a\.txt and 1 more are sent before the handler of routes\/private\/\[name\]\.ts/,
       ),
     ]);
-    expect(findUncheckedFiles([builtFile('/private/x-1.js')], [wrapped])).toEqual([]);
+    const outer = { ...wrapped, pattern: '/:path{.+}' };
+    expect(findUncheckedFiles([builtFile('/private/x-1.js')], [outer], '/private/')).toEqual([]);
+    expect(findUncheckedFiles([builtFile('/private/x-1.js')], [wrapped], '/private/')).toHaveLength(
+      1,
+    );
   });
 
   it('asks only the one that answers a GET there', () => {

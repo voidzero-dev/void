@@ -323,7 +323,7 @@ async function answerMissing(
   if (rule?.type === 'rewrite') {
     return { fallback: rule };
   }
-  const page = requestsMissingPage(request)
+  const page = requestsMissingPage(request, pathname)
     ? await findMissingPathPage(index, routing, pathname)
     : null;
   if (!page) {

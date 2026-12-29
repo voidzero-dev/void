@@ -167,7 +167,7 @@ const BRACKET_SEGMENT = /^([^[\]/]*)\[(?!\.\.\.)[^[\]/]+\]([^[\]/]*)$/;
  * `routing.revalidate` / page syntax: `:name` params are whole segments, and a
  * `[name]` param can have fixed text around it in its segment.
  */
-function parseSegments(source: string): Array<Token> {
+export function parseSegments(source: string): Array<Token> {
   const tokens: Array<Token> = [];
   const segments = source.split('/');
   for (let k = 0; k < segments.length; k++) {

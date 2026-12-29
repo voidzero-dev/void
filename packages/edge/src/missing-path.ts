@@ -27,12 +27,15 @@ export const isApiPath = (path: string): boolean => path === '/api' || path.star
 
 /**
  * Whether a request that nothing answers gets the app's page for that. Below `/api`, only someone who
- * opens the URL in a browser does.
+ * opens the URL in a browser does. `pathname` is where a rewrite led, when the request still has the
+ * URL from before it.
  */
-export const requestsMissingPage = (request: Request): boolean =>
+export const requestsMissingPage = (
+  request: Request,
+  pathname: string = new URL(request.url).pathname,
+): boolean =>
   requestsPage(request) &&
-  (!isApiPath(new URL(request.url).pathname) ||
-    request.headers.get('accept')?.includes('text/html') === true);
+  (!isApiPath(pathname) || request.headers.get('accept')?.includes('text/html') === true);
 
 /** The files that answer a path nothing else answers. */
 export type MissingPathPages = Readonly<{

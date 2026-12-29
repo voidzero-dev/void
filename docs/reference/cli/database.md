@@ -58,11 +58,13 @@ Show applied and pending migrations locally and on the saved deployment target, 
 The command exits with status 1 and says what to do when:
 
 - the SQL files in `db/migrations/` don't match the list in `meta/_journal.json`
-- your schema, including Void-managed auth tables, has a change without a migration. Auth that only [`.dev.ts` routes](../structure.md) use doesn't count, because they aren't deployed. If an older CLI generated a migration with those auth tables, `void db generate` writes one that drops them
+- your schema, including Void-managed auth tables, has a change without a migration. Auth that only [`.dev.ts` routes](../structure.md) use doesn't count, because they aren't deployed.
 - [two merged branches both added a migration](../../guide/database.md#merged-migrations)
 - a migration is destructive and doesn't have `-- void:allow-destructive` on its own line
 - a D1 migration can't be built, because it has statement breakpoints but no SQL statements, or controls the transaction itself, for example with `BEGIN` or `COMMIT`
 - a migration pending on the deployed D1 database [would delete related rows](#void-db-migrate-related-rows)
+
+If an older CLI generated tables for development-only auth, run `void db generate` to remove them. If those were your only tables and you have no schema file, first create `db/schema.ts` containing `export {};`. This tells Drizzle the deployed schema is empty. Review every `DROP TABLE`. Only if you intend to delete those tables and their data, add `-- void:allow-destructive` on its own line in the generated SQL file. Run `void db status` again.
 
 Pending migrations alone exit with status 0. The checks work for D1, PostgreSQL, and MySQL. They need no login and no database, so you can [run them in CI](../../guide/database.md#migrations-in-ci). They don't change your migrations. If your app has an `auth.ts`, the command runs it, so set the variables that file reads.
 
