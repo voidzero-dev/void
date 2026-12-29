@@ -539,6 +539,54 @@ describe('a deployment that starts during the cleanup of a removed domain', () =
   );
 });
 
+describe('a domain that is assigned and removed while a deployment starts', () => {
+  it.each(['deploy', 'rollback'] as const)(
+    'does not let a %s skip the certificate of the old subdomains',
+    { timeout: 60_000 },
+    async (how) => {
+      const fixture = await platform({ zeroTrust: false, worker: true });
+      let refused = 0;
+      for (let at = 0; ; at += 1) {
+        fixture.answerCertificates(() => undefined as unknown as Response);
+        const target = await fixture.deploy(true);
+        await fixture.deploy(true);
+        fixture.answerCertificates(() => Response.json({ success: true, result: [] }));
+        expect(await fixture.live()).toMatchObject({ platform_subdomains: true });
+
+        let ended = false;
+        const reached = await interruptTransaction(
+          at,
+          async () => {
+            await fixture.assign('previews').then(
+              () => fixture.remove(),
+              // The deployment has started already, so this waits for it.
+              (error: unknown) => expect(String(error)).toContain('deployment_in_progress'),
+            );
+            ended = !(await fixture.route())?.subdomains;
+          },
+          () =>
+            (how === 'deploy' ? fixture.deploy(true) : fixture.rollback(target)).catch(
+              (error: unknown) => {
+                // It started before the change, or after it.
+                expect(String(error)).toMatch(
+                  /changed while this was starting|No certificate covers/,
+                );
+                refused += 1;
+              },
+            ),
+        );
+
+        // Nobody checked the certificate again, so they are only served if they always were.
+        expect((await fixture.route())?.subdomains === true).toBe(!ended);
+        if (!reached) {
+          expect(refused).toBeGreaterThan(0);
+          return;
+        }
+      }
+    },
+  );
+});
+
 describe('a deployment that did not finish', () => {
   it('does not decide where the next one has its subdomains', async () => {
     const fixture = await platform({ zeroTrust: false });
