@@ -24,11 +24,6 @@ function withCallerBody(init: RequestInit | undefined): RequestInit | undefined 
   });
 }
 
-/** The names of the headers that a call has and its visitor doesn't, or with another value. */
-function changedHeaders(headers: Headers, visitor: Headers | undefined): Array<string> {
-  return [...headers.keys()].filter((name) => headers.get(name) !== visitor?.get(name));
-}
-
 /** Signs a call's `headers` in as its `visitor`, where the call has no credentials of its own. */
 function forwardSignIn(visitor: Request, headers: Headers): void {
   const session = requestSessionCookies.get(visitor);
@@ -68,13 +63,13 @@ export function createServerFetch<Context extends { request: Request }>(
     }
 
     const request = new Request(url, withCallerBody(init));
-    const changed = changedHeaders(request.headers, store?.request.headers);
-    // A room or job has no request to compare with, so a call from it is for nobody.
+    const caller = readAuthState();
+    // A room or job has no request to pass on, so a call from it is for nobody.
     const sameUser =
-      !changed.some(isSignInHeader) && (store !== undefined || !readAuthState()?.user);
-    // An app can sign a user in by any header.
-    const sharesConnection =
-      sameUser && changed.every((name) => name === 'accept' || name === 'content-type');
+      (store !== undefined || !caller?.user) &&
+      [...request.headers].every(
+        ([name, value]) => !isSignInHeader(name) || store?.request.headers.get(name) === value,
+      );
     if (store) {
       forwardSignIn(store.request, request.headers);
     }
@@ -85,7 +80,7 @@ export function createServerFetch<Context extends { request: Request }>(
       }
       return dispatch(request, store);
     };
-    const call = () => openLocalRequest(respond, sharesConnection);
+    const call = () => openLocalRequest(respond);
 
     // app.fetch() does not observe cancellation itself. Race dispatch against the
     // signal supplied by ofetch (including its timeout), and forward it to handlers.

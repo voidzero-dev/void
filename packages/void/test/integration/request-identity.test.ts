@@ -26,6 +26,48 @@ const see = `{
   begun: beginRequest(() => who.get().name),
 }`;
 
+/** A native Durable Object class that reads D1 and calls a route that does, in no request of Void's. */
+const shelf = {
+  'src/sessions.ts': `import { env } from 'cloudflare:workers';
+/** Where each D1 session of the app started. */
+export const starts = [];
+export function record() {
+  const database = Object.getPrototypeOf(env.DB);
+  const { withSession } = database;
+  database.withSession = function (start) {
+    starts.push(start);
+    return withSession.call(this, start);
+  };
+}
+`,
+  'routes/books.ts': `import { defineHandler } from 'void';
+import { db, sql } from 'void/db';
+export const GET = defineHandler(async () => (await db.all(sql\`select 1 as book\`)).length);
+`,
+  'durable-objects/shelf.ts': `import { DurableObject } from 'cloudflare:workers';
+import { beginRequest } from 'void';
+import { fetch } from 'void/client';
+import { db, sql } from 'void/db';
+import { defineDurableObject } from 'void/durable';
+import { record, starts } from '../src/sessions.ts';
+class ShelfObject extends DurableObject {
+  async look() {
+    record();
+    await db.run(sql\`select 1\`);
+    await fetch('/books');
+    await beginRequest(() => fetch('/books'));
+    return [...new Set(starts)];
+  }
+}
+export const Shelf = defineDurableObject({ class: ShelfObject });
+export default Shelf;
+`,
+  'routes/shelf.ts': `import { defineHandler } from 'void';
+import { Shelf } from '../durable-objects/shelf.ts';
+export const GET = defineHandler(() => Shelf.get('one').look());
+`,
+};
+
 const files = (node: boolean): Record<string, string> => ({
   'package.json': JSON.stringify({ name: 'request-identity', type: 'module' }),
   'vite.config.ts': `import { voidReact } from '@void/react/plugin';
@@ -140,6 +182,7 @@ export const GET = defineHandler(() => first);
 import { tops } from '../src/who.ts';
 export const GET = defineHandler(() => tops);
 `,
+  ...(node ? {} : shelf),
   'pages/layout.tsx': `import { atTop } from '../src/who.ts';
 atTop('layout');
 export default ({ children }) => <main>{children}</main>;
@@ -348,6 +391,13 @@ describe.each(targets)('$target', ({ node, start }) => {
           after: own,
         });
       }
+    },
+  );
+
+  it.skipIf(node)(
+    'reads the D1 primary in a route that a native Durable Object class calls, as the class does',
+    async () => {
+      expect(await get('/shelf', 'ada')).toEqual(['first-primary']);
     },
   );
 

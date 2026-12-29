@@ -111,7 +111,9 @@ export default defineRender(async (c, assetTags) => {
 });
 ```
 
-Server-side calls to your app run as the visitor. They forward the incoming request's `cookie` and `authorization` headers, and the `cf-access-jwt-assertion` header of [Cloudflare Access](./auth.md#cloudflare-access). Explicit headers take precedence. For an external `baseURL`, supply authentication headers explicitly.
+Server-side calls that a request makes to your app run as its visitor. They forward the incoming request's `cookie` and `authorization` headers, the `cf-access-jwt-assertion` header of [Cloudflare Access](./auth.md#cloudflare-access), and the `void-access-*` headers that a Void platform adds for a [visitor it verified](./platform/administration/zero-trust.md#what-your-app-receives). Explicit headers take precedence. For an external `baseURL`, supply authentication headers explicitly.
+
+A [WebSocket room](./websockets.md), cron job or queue consumer has no request to forward, so its calls run without a user unless you set the headers.
 
 Each call is a [request](./request-state.md#what-counts-as-a-request) of its own, also when it runs for the same visitor. It has its own `requestLocal()` values, and `getUser()` returns the user of the headers it was sent with. In the code that made the call, both stay as they were:
 
@@ -132,6 +134,6 @@ export const GET = defineHandler(async () => {
 
 To give a route a value from the caller, send it in the request. The call uses the same D1 session as its caller, and work that it passes to `waitUntil()` keeps running as long as the caller's own.
 
-With PostgreSQL or MySQL, a call also uses its caller's connection, unless you set a header other than `Accept` or `Content-Type`. It then opens its own, which closes when the call ends.
+With PostgreSQL or MySQL, each call that queries opens its own database connection, even inside `db.transaction()`, and closes it when the call ends. It doesn't see what an open transaction of its caller wrote. A call that doesn't query opens none.
 
-If your middleware keeps the user in the connection's settings, set it inside a transaction: `set_config('app.user_id', id, true)` in PostgreSQL. Otherwise a call can change the setting for its caller. That happens when middleware lets the visitor act as another user by a header of your own, because calls don't forward that header and run as the visitor.
+Opening a connection takes a few round trips to the database, so call a shared function instead of a route where that matters. A Worker can have [six connections open at once](https://developers.cloudflare.com/workers/platform/limits/#simultaneous-open-connections). Further calls wait for one to close. Don't make calls inside a transaction that make calls inside a transaction themselves: once six wait for each other, none can finish.

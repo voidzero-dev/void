@@ -44,7 +44,7 @@ export interface DbSessionAccess {
 function inSharedSession<T>(key: object, initialize: () => T, outsideScope: () => T): T {
   const scope = getRequestScope();
   return scope?.sharesD1Session
-    ? readRequestResource(scope.shared?.d1Sessions ?? scope.resources, key, initialize)
+    ? readRequestResource(scope.d1Sessions ?? scope.resources, key, initialize)
     : outsideScope();
 }
 

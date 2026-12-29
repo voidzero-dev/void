@@ -44,13 +44,12 @@ export function getRuntimeRequestResource<T>(
   if (!scope) {
     throw new Error('env: Request-scoped resource is unavailable outside a runtime handler.');
   }
-  const owner = scope.shared?.connections ?? scope;
-  return readRequestResource(owner.resources, key, () => {
+  return readRequestResource(scope.resources, key, () => {
     const resource = initialize();
     if (close) {
-      owner.connectionClosers?.push(() => {
+      scope.connectionClosers?.push(() => {
         // Code that still runs after the call opens a new one.
-        owner.resources.delete(key);
+        scope.resources.delete(key);
         close(resource);
       });
     }

@@ -3,7 +3,6 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { describe, expect, it, vi } from 'vite-plus/test';
 import { readAppCallScope, recordAppCallScope } from '../../src/runtime/app-call/state.ts';
 import type { AppCallScope } from '../../src/runtime/app-call/state.ts';
-import { withAuthState } from '../../src/runtime/auth/state.ts';
 import { createServerFetch } from '../../src/runtime/client/fetch-server.ts';
 import { createD1SessionAccess } from '../../src/runtime/db/session.ts';
 import {
@@ -61,64 +60,28 @@ describe('a call of the app to itself', () => {
     );
   });
 
-  it("shares the caller's database connection unless it has other credentials", async () => {
+  it("never uses its caller's database connection, whatever its headers say", async () => {
     const used: Array<unknown> = [];
     const { fetch, visit } = callingItself(() => void used.push(connection(), connection()));
     await withRuntimeEnv({}, () =>
       visit(async () => {
-        // The first query may be in the call, and its caller goes on with that connection.
+        // The first query may be in the call.
         await fetch('/');
-        const own = connection();
+        const callers = connection();
+        await fetch('/');
         await fetch('/', { headers: { ...visitor } });
-        expect(used).toEqual([own, own, own, own]);
-        expect(used.every((value) => value === own)).toBe(true);
-        for (const name of signIns) {
-          used.length = 0;
-          await fetch('/', { headers: { [name]: 'bob' } });
-          expect(used[0]).toBe(used[1]);
-          expect(used[0], name).not.toBe(own);
+        await fetch('/', other);
+        // Each call keeps to one connection.
+        for (const call of [0, 2, 4, 6]) {
+          expect(used[call]).toBe(used[call + 1]);
         }
+        expect(new Set([...used, callers]).size).toBe(5);
+        expect(connection()).toBe(callers);
       }),
     );
-  });
-
-  it("shares it only while the call sends the visitor's headers, or what fetch adds", async () => {
-    const used: Array<unknown> = [];
-    const { fetch, visit } = callingItself(() => void used.push(connection()), {
-      ...visitor,
-      'x-tenant': 'one',
-    });
-    await withRuntimeEnv({}, () =>
-      visit(async () => {
-        const own = connection();
-        await fetch('/', { method: 'POST', body: { a: 1 }, headers: { accept: 'text/plain' } });
-        await fetch('/', { headers: { 'x-tenant': 'one' } });
-        expect(used.every((value) => value === own)).toBe(true);
-        // An app can sign a user in by any header.
-        for (const name of ['x-api-key', 'x-tenant']) {
-          used.length = 0;
-          await fetch('/', { headers: { [name]: 'bob' } });
-          expect(used[0]).not.toBe(own);
-        }
-      }),
-    );
-  });
-
-  it("doesn't share it with a signed-in user who has no request, as in a WebSocket room", async () => {
-    const used: Array<unknown> = [];
-    const { fetch } = callingItself(() => void used.push(connection()));
-    const ada = { user: { id: 'ada' } as never, state: null };
-    await withRuntimeEnv({}, async () => {
-      const own = connection();
-      await fetch('/');
-      expect(used[0]).toBe(own);
-      await withAuthState(ada, () => fetch('/'));
-      expect(used[1]).not.toBe(own);
-    });
   });
 
   describe('its own database connection', () => {
-    const own = { headers: { authorization: 'bob' } };
     const settle = () =>
       new Promise((resolve) => {
         setTimeout(resolve, 1);
@@ -146,16 +109,13 @@ describe('a call of the app to itself', () => {
         visit(async () => {
           const callers = connection();
           for (let call = 1; call <= 20; call++) {
-            await fetch('/', own);
+            await fetch('/');
             await settle();
             expect(closed).toHaveLength(call);
           }
-          await Promise.all(Array.from({ length: 20 }, () => fetch('/', own)));
+          await Promise.all(Array.from({ length: 20 }, () => fetch('/')));
           await settle();
           expect(new Set(closed).size).toBe(40);
-          await fetch('/');
-          await settle();
-          expect(closed).toHaveLength(40);
           expect(closed).not.toContain(callers);
         }),
       );
@@ -166,7 +126,7 @@ describe('a call of the app to itself', () => {
       const { fetch, visit } = callingItself(() => text(['a', 'b']));
       await withRuntimeEnv({}, () =>
         visit(async () => {
-          const read = ((await fetch('/', own)) as ReadableStream<Uint8Array>).getReader();
+          const read = ((await fetch('/')) as ReadableStream<Uint8Array>).getReader();
           await read.read();
           await settle();
           expect(closed).toHaveLength(0);
@@ -175,7 +135,7 @@ describe('a call of the app to itself', () => {
           await settle();
           expect(closed).toHaveLength(1);
 
-          const cancelled = ((await fetch('/', own)) as ReadableStream<Uint8Array>).getReader();
+          const cancelled = ((await fetch('/')) as ReadableStream<Uint8Array>).getReader();
           await cancelled.read();
           await cancelled.cancel();
           await settle();
@@ -207,14 +167,14 @@ describe('a call of the app to itself', () => {
       });
       await withRuntimeEnv({}, () =>
         visit(async () => {
-          await expect(fetch('/throws', { ...own, retry: 0 })).rejects.toThrow('no answer');
+          await expect(fetch('/throws', { retry: 0 })).rejects.toThrow('no answer');
           await settle();
           expect(closed).toHaveLength(1);
-          await expect(fetch('/breaks', { ...own, retry: 0 })).rejects.toThrow('broke off');
+          await expect(fetch('/breaks', { retry: 0 })).rejects.toThrow('broke off');
           await settle();
           expect(closed).toHaveLength(2);
           const signal = AbortSignal.timeout(2);
-          await expect(fetch('/late', { ...own, retry: 0, signal })).rejects.toThrow('timeout');
+          await expect(fetch('/late', { retry: 0, signal })).rejects.toThrow('timeout');
           await vi.waitFor(() => expect(closed).toHaveLength(3));
         }),
       );
@@ -233,7 +193,7 @@ describe('a call of the app to itself', () => {
       });
       await withRuntimeEnv({}, () =>
         visit(async () => {
-          await fetch('/', own);
+          await fetch('/');
           await settle();
           expect(closed).toHaveLength(0);
           finish();

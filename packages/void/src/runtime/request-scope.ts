@@ -33,10 +33,10 @@ export type WaitUntilHost = {
 
 export type RuntimeRequestScope = RequestScopeView & {
   /**
-   * Where a call of the app to itself (`openLocalRequest()`) finds what it shares with its caller.
-   * Missing in any other request, which keeps both in `resources`.
+   * Where a call of the app to itself (`openLocalRequest()`) finds the D1 session of its caller. Any
+   * other request keeps its own in `resources`.
    */
-  shared?: { d1Sessions: RequestResources; connections: RuntimeRequestScope };
+  d1Sessions?: RequestResources;
   /**
    * Closes the database connections that this request opened. Only a call of the app to itself has
    * it: many can run in one invocation, and workerd allows few connections at once. The connections
@@ -165,27 +165,19 @@ export function openRequest<T>(fn: () => T, sharesD1Session: boolean, host?: Wai
  * `void/client`. It has its own signed-in user and request locals. It still shares the caller's D1
  * session, so each reads what the other wrote, and the caller waits for its `waitUntil()` work.
  *
- * An app can keep the user in a connection's settings, so it uses the caller's database connection
- * only with `sharesConnection`. Otherwise it has its own, which closes when the call has ended: its
- * response was read, and its `waitUntil()` work is done.
+ * An app can keep the user in a database connection's settings, so the call never uses its caller's
+ * connection. Its own closes when the call has ended: its response was read, and its `waitUntil()`
+ * work is done.
  */
-export async function openLocalRequest(
-  fn: () => Promise<Response>,
-  sharesConnection: boolean,
-): Promise<Response> {
+export async function openLocalRequest(fn: () => Promise<Response>): Promise<Response> {
   const caller = getRequestScope();
-  const scope = createScope(true, caller);
+  const scope = createScope(caller?.sharesD1Session ?? false, caller);
   const closers: Array<() => void> = (scope.connectionClosers = []);
-  if (caller?.onBackgroundError) {
-    scope.onBackgroundError = caller.onBackgroundError;
-  }
-  // A request that `beginRequest()` started shares no connections, not even with itself.
-  if (caller && !caller.startedByApp) {
-    scope.sharesD1Session = caller.sharesD1Session;
-    scope.shared = {
-      d1Sessions: caller.shared?.d1Sessions ?? caller.resources,
-      connections: sharesConnection ? (caller.shared?.connections ?? caller) : scope,
-    };
+  if (caller) {
+    scope.d1Sessions = caller.d1Sessions ?? caller.resources;
+    if (caller.onBackgroundError) {
+      scope.onBackgroundError = caller.onBackgroundError;
+    }
   }
   const end = () => {
     void settleBackground(scope).then(() => {

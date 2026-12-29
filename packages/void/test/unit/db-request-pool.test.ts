@@ -237,83 +237,76 @@ describe.each(['postgresql', 'mysql'] as const)('void/db %s across requests', (d
     );
     const visit = <T>(caller: () => Promise<T>) =>
       request(() => requestContext.run({ request: new Request('http://localhost/') }, caller));
-    return { fetch, state, visit };
+    return { db, users, fetch, state, visit };
   }
 
   // Well below the second after which any unused connection closes.
   const expectOpen = (count: number) =>
     vi.waitFor(() => expect(openConnections()).toBe(count), { timeout: 400, interval: 5 });
 
-  it('shares its connection with calls of the app to itself', async () => {
-    const { fetch, state, visit } = await loadCallingItself((_path, query) => query());
+  it('gives a call of the app to itself a connection, which closes when the call ends', async () => {
+    const { fetch, state, visit } = await loadCallingItself(async (path, query) => {
+      if (path === '/waits') {
+        waitUntil(Promise.resolve(query()));
+        return 'waits';
+      }
+      const rows = await query();
+      if (path === '/fails') {
+        throw new Error('no answer');
+      }
+      if (path === '/streams') {
+        return new Response(
+          new ReadableStream(
+            {
+              async pull(controller) {
+                controller.enqueue(new TextEncoder().encode(JSON.stringify(await query())));
+              },
+            },
+            { highWaterMark: 0 },
+          ),
+          { headers: { 'content-type': 'text/event-stream' } },
+        );
+      }
+      return rows;
+    });
     await expectOpen(0);
     await visit(async () => {
-      for (let call = 0; call < 20; call++) {
+      for (let call = 1; call <= 20; call++) {
         expect(await fetch('/')).toEqual(USERS);
+        await expectOpen(0);
       }
-      await Promise.all(Array.from({ length: 20 }, () => fetch('/')));
-      expect(openConnections()).toBe(1);
-    });
-    expect(state.pools).toHaveLength(1);
-  });
+      expect(state.pools).toHaveLength(20);
 
-  it.each(['authorization', 'x-api-key'])(
-    'closes the connection of a call with its own %s header when the call ends',
-    async (header) => {
-      const own = { headers: { [header]: 'service' }, retry: 0 };
-      const { fetch, state, visit } = await loadCallingItself(async (path, query) => {
-        if (path === '/waits') {
-          waitUntil(Promise.resolve(query()));
-          return 'waits';
-        }
-        const rows = await query();
-        if (path === '/fails') {
-          throw new Error('no answer');
-        }
-        if (path === '/streams') {
-          return new Response(
-            new ReadableStream(
-              {
-                async pull(controller) {
-                  controller.enqueue(new TextEncoder().encode(JSON.stringify(await query())));
-                },
-              },
-              { highWaterMark: 0 },
-            ),
-            { headers: { 'content-type': 'text/event-stream' } },
-          );
-        }
-        return rows;
-      });
+      const all = await Promise.all(Array.from({ length: 20 }, () => fetch('/')));
+      expect(all).toEqual(Array.from({ length: 20 }, () => USERS));
       await expectOpen(0);
-      await visit(async () => {
-        for (let call = 1; call <= 20; call++) {
-          expect(await fetch('/', own)).toEqual(USERS);
-          await expectOpen(0);
-        }
-        expect(state.pools).toHaveLength(20);
 
-        const all = await Promise.all(Array.from({ length: 20 }, () => fetch('/', own)));
-        expect(all).toEqual(Array.from({ length: 20 }, () => USERS));
-        await expectOpen(0);
+      await expect(fetch('/fails', { retry: 0 })).rejects.toThrow('no answer');
+      await expectOpen(0);
 
-        await expect(fetch('/fails', own)).rejects.toThrow('no answer');
-        await expectOpen(0);
+      expect(await fetch('/waits')).toBe('waits');
+      await expectOpen(0);
 
-        expect(await fetch('/waits', own)).toBe('waits');
-        await expectOpen(0);
+      const body = (await fetch('/streams')) as ReadableStream<Uint8Array>;
+      const reader = body.getReader();
+      const first = await reader.read();
+      expect(JSON.parse(new TextDecoder().decode(first.value))).toEqual(USERS);
+      expect(openConnections()).toBe(1);
+      await reader.cancel();
+      await expectOpen(0);
+    });
+  }, 15_000);
 
-        const body = (await fetch('/streams', own)) as ReadableStream<Uint8Array>;
-        const reader = body.getReader();
-        const first = await reader.read();
-        expect(JSON.parse(new TextDecoder().decode(first.value))).toEqual(USERS);
-        expect(openConnections()).toBe(1);
-        await reader.cancel();
-        await expectOpen(0);
-      });
-    },
-    15_000,
-  );
+  it('answers a call of the app to itself in a transaction', async () => {
+    const { db, users, fetch, state, visit } = await loadCallingItself((_path, query) => query());
+    await visit(() =>
+      db.transaction(async (tx) => {
+        expect(await fetch('/', { retry: 0 })).toEqual(USERS);
+        expect(await tx.select().from(users)).toEqual(USERS);
+      }),
+    );
+    expect(state.pools).toHaveLength(2);
+  });
 
   it('builds one pool for a transaction outside a request scope', async () => {
     const { db, users, state, endPools } = await loadDb(dialect, url);
