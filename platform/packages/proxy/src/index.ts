@@ -27,6 +27,7 @@ import {
   requestBodyMaxBytes,
   RequestBodyError,
   requestFilesMaxBytes,
+  VERIFIED_REQUEST_BODY_DEADLINE_MS,
 } from './request-body.ts';
 import { revalidate } from './revalidate.ts';
 import type { ProxyBody, ProxyEnv } from './types.ts';
@@ -199,7 +200,11 @@ app.post('/*', async (context, next) => {
     // Five MiB of MIME expands to about seven MiB of base64, plus JSON metadata.
     const maxBytes =
       path === '/email' || path.startsWith('/email/') ? 8 * 1024 * 1024 : requestBodyMaxBytes(path);
-    body = await readRequestJson(context.req.raw, maxBytes);
+    body = await readRequestJson(
+      context.req.raw,
+      maxBytes,
+      bearer ? VERIFIED_REQUEST_BODY_DEADLINE_MS : undefined,
+    );
   } catch (error) {
     if (path !== '/email' && !path.startsWith('/email/') && error instanceof RequestBodyError) {
       const maxFileBytes = error.status === 413 ? requestFilesMaxBytes(path) : undefined;
