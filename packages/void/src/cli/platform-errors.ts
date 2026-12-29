@@ -18,6 +18,7 @@ type PlatformErrorPayload = {
   /** The binding of a D1 database that could not be read, so that a saved list was used. */
   unreadDatabase?: string;
   missingMigrations?: Array<string>;
+  destructiveMigrations?: Array<string>;
 };
 
 /**
@@ -132,6 +133,10 @@ export function parsePlatformErrorBody(body: string): PlatformErrorPayload | nul
     const { missingMigrations } = parsed as Record<string, unknown>;
     if (Array.isArray(missingMigrations)) {
       result.missingMigrations = missingMigrations.map(String);
+    }
+    const { destructiveMigrations } = parsed as Record<string, unknown>;
+    if (Array.isArray(destructiveMigrations)) {
+      result.destructiveMigrations = destructiveMigrations.map(String);
     }
     return result;
   } catch {

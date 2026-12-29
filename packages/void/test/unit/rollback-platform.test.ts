@@ -291,6 +291,46 @@ describe('void project rollback on the Void platform', () => {
     });
   });
 
+  it('rolls back a second time, over migrations that the live deployment does not list', async () => {
+    // An earlier rollback from `newest` made `middle` live. The platform still counts c.sql.
+    mockListDeployments.mockResolvedValue({
+      activeDeploymentId: 'middle',
+      deployments: [
+        ['newest', ['a.sql', 'b.sql', 'c.sql']],
+        ['middle', ['a.sql', 'b.sql']],
+        ['old', ['a.sql']],
+      ].map(([id, applied]) => ({
+        id,
+        status: 'live',
+        retained: true,
+        applied_migrations: JSON.stringify(applied),
+      })),
+    });
+    mockRollback
+      .mockRejectedValueOnce(
+        new PlatformApiError(
+          'Rollback failed',
+          400,
+          JSON.stringify({
+            error: 'destructive_rollback',
+            message: 'Rollback is destructive.',
+            destructiveMigrations: ['b.sql', 'c.sql'],
+          }),
+        ),
+      )
+      .mockResolvedValueOnce({ ok: true });
+
+    await runRollbackCommand('/app', 'old');
+
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(messages()).toContain('c.sql');
+    expect(mockRollback.mock.calls.map((call): unknown => call[2])).toEqual([
+      { allowDestructive: ['b.sql'] },
+      { allowDestructive: ['b.sql', 'c.sql'] },
+    ]);
+    expect(output.printSuccess).toHaveBeenCalledWith('Rolled back to old.');
+  });
+
   it('stops the spinner once and fails when the rollback request fails', async () => {
     mockRollback.mockRejectedValueOnce(new Error('Rollback failed: 500'));
 

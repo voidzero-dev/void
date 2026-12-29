@@ -40,7 +40,7 @@ Void waits up to 30 minutes for uploads, migrations and SQL imports, and 10 minu
 void db generate
 ```
 
-Review and commit the SQL, then deploy again. Rollback does not reverse database migrations. See [Database](./database.md) for the local workflow.
+Review and commit the SQL, then deploy again. To catch this before a deploy, [run `void db status` in CI](./database.md#migrations-in-ci). Rollback does not reverse database migrations. See [Database](./database.md) for the local workflow.
 
 If you run migrations in a separate release step, or a preview shares your database, deploy without applying SQL migrations:
 

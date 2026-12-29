@@ -83,11 +83,13 @@ export async function runRollbackCommand(
   const targetMigrations: Array<string> = target.applied_migrations
     ? (JSON.parse(target.applied_migrations) as Array<string>)
     : [];
-  const migrationDiff = currentMigrations.filter((m) => !targetMigrations.includes(m));
+  let migrationDiff = currentMigrations.filter((m) => !targetMigrations.includes(m));
   if (target.unread_database) {
     warnSavedMigrations(target.unread_database);
   }
-  await confirmUnrevertedMigrations(migrationDiff, 'deployment', ` --project=${linked.slug}`);
+  const confirmDiff = () =>
+    confirmUnrevertedMigrations(migrationDiff, 'deployment', ` --project=${linked.slug}`);
+  await confirmDiff();
 
   let allowMissingMigrations: Array<string> | undefined;
   let result: Awaited<ReturnType<PlatformClient['rollback']>> | undefined;
@@ -103,21 +105,28 @@ export async function runRollbackCommand(
       });
       s.stop('Rollback complete.');
     } catch (err) {
-      const { missingMigrations: missing, unreadDatabase } =
-        (err instanceof PlatformApiError &&
-          err.code === 'rollback_migrations_unconfirmed' &&
-          parsePlatformErrorBody(err.body)) ||
-        {};
-      if (!missing) {
+      const failure = err instanceof PlatformApiError ? err : undefined;
+      const payload = failure && parsePlatformErrorBody(failure.body);
+      if (failure?.code === 'destructive_rollback' && payload?.destructiveMigrations) {
+        // After an earlier rollback, the platform still counts the migrations of the newer
+        // deployment. The live one doesn't list them. Ask about the platform's list instead.
+        s.stop('The platform has another list of applied migrations.');
+        migrationDiff = payload.destructiveMigrations;
+        await confirmDiff();
+      } else if (
+        failure?.code === 'rollback_migrations_unconfirmed' &&
+        payload?.missingMigrations
+      ) {
+        s.stop('The database may not match this deployment.');
+        if (payload.unreadDatabase && !target.unread_database) {
+          warnSavedMigrations(payload.unreadDatabase);
+        }
+        await confirmMissingMigrations(payload.missingMigrations);
+        allowMissingMigrations = payload.missingMigrations;
+      } else {
         s.stop('Rollback failed.');
         throw err;
       }
-      s.stop('The database may not match this deployment.');
-      if (unreadDatabase && !target.unread_database) {
-        warnSavedMigrations(unreadDatabase);
-      }
-      await confirmMissingMigrations(missing);
-      allowMissingMigrations = missing;
     }
   }
 

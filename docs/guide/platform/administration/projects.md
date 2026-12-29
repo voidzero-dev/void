@@ -45,7 +45,7 @@ The audit log stays after the project is deleted, so you can still find out who 
 | ------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------- |
 | Invitations, joining, leaving, role changes and member removals                      | The member and, where it applies, the roles                                                               |
 | The project transferred to another owner                                             | The new and the previous owner                                                                            |
-| A secret set or deleted                                                              | The secret's name                                                                                         |
+| A secret set or deleted                                                              | The secret's name, and the project token that set it, if one did                                          |
 | The database URL set                                                                 | That it changed                                                                                           |
 | The D1 database restored                                                             | The bookmark or time it was restored to, the bookmark that undoes it, and whether Cloudflare confirmed it |
 | An unused Durable Object class deleted                                               | The class, and the deployments that can no longer be rolled back to                                       |
@@ -55,7 +55,7 @@ The audit log stays after the project is deleted, so you can still find out who 
 | A request to make the project public, and its outcome                                | The request and the state it reached                                                                      |
 | The project deleted                                                                  | Who deleted it                                                                                            |
 
-Secret values and database URLs are never recorded.
+Secret values and database URLs are never recorded. To see the details of each change, such as the token that set a secret, use `--json`. When a project token set a secret, the entry's user is the one who created the token.
 
 ### Platform Administrators
 
@@ -120,7 +120,7 @@ void platform project owner <project-id> <new-owner-user-id> --yes
 
 The preview shows both owners, their plans and suspension state, blockers, and the changes to routing and usage counters. If the new owner already owns as many projects as their plan's [project limit](./plans.md#project-limit) allows, the preview lists that as a blocker and the transfer is refused. A private preview counts against the owner's ten previews instead. Wait for active rollbacks and builds to finish. For an ordinary active deployment, wait or use `void platform deployment cancel <id>`; rollback deployments cannot be canceled. A Sandbox controller from a deployment made before the platform's per-project controllers also blocks transfer until its cleanup completes, even if no Sandbox container is running; the preview identifies that deployment. The project's own Sandbox controller doesn't block: the transfer moves it to the new owner, which restarts the project's running Sandboxes, and releases the previous owner's Sandbox capacity. If that step fails, the transfer reports an incomplete convergence; retry the transfer.
 
-After the transfer, the former owner becomes a project administrator. Existing project-scoped CI deploy credentials are revoked; create replacements as the new owner. The new owner's plan and limits apply immediately. Its AI logging default normally applies within 2 minutes, unless the project has its own setting.
+After the transfer, the former owner becomes a project administrator. Existing project tokens are revoked; create replacements as the new owner. The new owner's plan and limits apply immediately. Its AI logging default normally applies within 2 minutes, unless the project has its own setting.
 
 Earlier usage stays with the former owner; later usage counts toward the new owner's limits. If the command reports an incomplete transfer, inspect the project and operator event log before retrying it.
 

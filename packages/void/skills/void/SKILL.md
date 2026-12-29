@@ -84,6 +84,8 @@ Choose the relevant page under that docs root.
 - To undo a bad migration on a deployed D1 database, read "void db restore" in
   `reference/cli/database.md`. It discards every write made after the point it restores, so ask the
   user first.
+- After a schema change, run `void db generate`, then `void db status`. It exits with status 1 when
+  deploy would refuse the migration files. See `reference/cli/database.md#void-db-status`.
 - For a Durable Object class change on Cloudflare, follow `guide/durable-state.md#deploy-a-class-migration`.
   Leave `cloudflare.durable_objects.code_update_strategy` in place. Void skips it on atomic deploys and applies it again on staged deploys.
 - Find the command group in `reference/cli.md` and read its page for syntax and target.
