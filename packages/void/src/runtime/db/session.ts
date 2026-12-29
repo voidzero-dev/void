@@ -1,5 +1,6 @@
 import type { DrizzleD1Database } from 'drizzle-orm/d1';
-import { getRuntimeRequestResource, requireRuntimeBinding } from '../env/runtime.ts';
+import { requireRuntimeBinding } from '../env/runtime.ts';
+import { readRequestResource } from '../request-local.ts';
 import { getRequestScope } from '../request-scope.ts';
 
 export type DbSessionStart = D1SessionConstraint | { bookmark: D1SessionBookmark };
@@ -41,8 +42,9 @@ export interface DbSessionAccess {
  * read as if they had none.
  */
 function inSharedSession<T>(key: object, initialize: () => T, outsideScope: () => T): T {
-  return getRequestScope()?.sharesD1Session
-    ? getRuntimeRequestResource(key, initialize)
+  const scope = getRequestScope();
+  return scope?.sharesD1Session
+    ? readRequestResource(scope.shared?.d1Sessions ?? scope.resources, key, initialize)
     : outsideScope();
 }
 

@@ -40,7 +40,7 @@ export function getRuntimeRequestResource<T>(
   if (!scope) {
     throw new Error('env: Request-scoped resource is unavailable outside a runtime handler.');
   }
-  return readRequestResource(scope.resources, key, initialize);
+  return readRequestResource(scope.shared?.connections ?? scope.resources, key, initialize);
 }
 
 /**

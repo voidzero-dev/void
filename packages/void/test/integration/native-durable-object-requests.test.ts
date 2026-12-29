@@ -39,6 +39,7 @@ export const news = new EventTarget();
   'durable-objects/library.ts': `import { DurableObject } from 'cloudflare:workers';
 import { beginRequest, waitUntil } from 'void';
 import { callApp } from 'void/apps';
+import { fetch as fetchRoute } from 'void/client';
 import { db, sql } from 'void/db';
 import { defineDurableObject } from 'void/durable';
 import { visit } from '../src/visit.ts';
@@ -88,6 +89,15 @@ class LibraryObject extends DurableObject {
       const outer = visit.get().id;
       const inner = await beginRequest(async () => visit.get().id);
       return { ownRequest: inner !== outer, outerKept: visit.get().id === outer };
+    });
+  }
+  /** Calls a route of the app, whose own beginRequest() uses that route's request. */
+  async callRoute() {
+    const alone = await fetchRoute('/library?call=route');
+    return beginRequest(async () => {
+      const { id } = visit.get();
+      const inside = await fetchRoute('/library?call=route');
+      return { alone: alone.route, inside: inside.route, kept: visit.get().id === id };
     });
   }
   hasNavigator() { return typeof navigator !== 'undefined'; }
@@ -173,11 +183,11 @@ import { Library } from '../durable-objects/library.ts';
 import { news, outsideRequests, visit } from '../src/visit.ts';
 export const GET = defineHandler(async (c) => {
   const { name, call, with: argument } = c.req.query();
-  const library = Library.get(name);
+  const library = Library.get(name ?? '');
   if (call === 'route') {
     const { id } = visit.get();
     const read = () => beginRequest(() => visit.get().id === id);
-    return c.json({ route: read(), outside: outsideRequests(read) });
+    return c.json({ route: read(), ...(name && { outside: outsideRequests(read) }) });
   }
   if (call === 'listen') {
     const { id } = visit.get();
@@ -446,6 +456,14 @@ describe.each([
       // workerd delivers a WebSocket message outside the async context the listener was added in.
       listener: false,
       timer: true,
+    });
+  });
+
+  it('gives a route that the class calls its own request', async () => {
+    expect(await library.call(named('caller'), 'callRoute')).toEqual({
+      alone: true,
+      inside: true,
+      kept: true,
     });
   });
 

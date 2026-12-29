@@ -14,7 +14,12 @@ import {
   REQUEST_SERVER_API_SYMBOL,
   waitUntilOutsideRequestError,
 } from './request-local.ts';
-import type { RequestLocal, RequestScopeView, RequestServerApi } from './request-local.ts';
+import type {
+  RequestLocal,
+  RequestResources,
+  RequestScopeView,
+  RequestServerApi,
+} from './request-local.ts';
 import { isPrerender } from './routing/prerender-context.ts';
 
 /**
@@ -26,6 +31,11 @@ export type WaitUntilHost = {
 };
 
 export type RuntimeRequestScope = RequestScopeView & {
+  /**
+   * Where a call of the app to itself (`openLocalRequest()`) finds what it shares with its caller.
+   * Missing in any other request, which keeps both in `resources`.
+   */
+  shared?: { d1Sessions: RequestResources; connections: RequestResources };
   /**
    * Void handles the whole request, including D1 bookmarks, so `void/db` may read D1
    * through one replica-capable session for it. A framework's request reads the primary.
@@ -135,6 +145,30 @@ export function openRequest<T>(fn: () => T, sharesD1Session: boolean, host?: Wai
     }) as T;
   }
   return result;
+}
+
+/**
+ * @internal Run `fn` as the request of a call the app makes to itself with `fetch` from
+ * `void/client`. It has its own signed-in user and request locals. It still shares the caller's D1
+ * session, so each reads what the other wrote, and the caller waits for its `waitUntil()` work.
+ * `sameUser` says that it has the caller's credentials. Then it shares the database connection too.
+ * Otherwise it opens its own, because an app can keep the user in a connection's settings.
+ */
+export function openLocalRequest<T>(fn: () => T, sameUser: boolean): T {
+  const caller = getRequestScope();
+  const scope = createScope(true, caller);
+  if (caller?.onBackgroundError) {
+    scope.onBackgroundError = caller.onBackgroundError;
+  }
+  // A request that `beginRequest()` started shares no connections, not even with itself.
+  if (caller && !caller.startedByApp) {
+    scope.sharesD1Session = caller.sharesD1Session;
+    scope.shared = {
+      d1Sessions: caller.shared?.d1Sessions ?? caller.resources,
+      connections: sameUser ? (caller.shared?.connections ?? caller.resources) : scope.resources,
+    };
+  }
+  return requestScopeStorage.run(scope, fn);
 }
 
 /**
