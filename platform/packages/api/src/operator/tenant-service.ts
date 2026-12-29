@@ -33,7 +33,7 @@ import {
   deleteUser,
   getCommittedDeployment,
   getDomainsByProjectId,
-  getRoutedDeployment,
+  getActiveDeployment,
   shownDomain,
   getProject,
   getProjectBuilds,
@@ -821,7 +821,7 @@ async function republishProjectOwnerState(
     // While a deployment goes live, some routes can be for it and others for the one before.
     const queues = [
       await getCommittedDeployment(tx, project),
-      await getRoutedDeployment(tx, project),
+      await getActiveDeployment(tx, project.id),
     ].flatMap((deployment) =>
       deployment?.manifest
         ? ((JSON.parse(deployment.manifest) as DeployManifest).queues ?? [])
