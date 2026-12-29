@@ -304,7 +304,7 @@ async function assertFeatureCanTurnOn(
 }
 
 async function saveTokenProblem(
-  db: Db,
+  db: DbOrTx,
   name: PlatformCapabilityName,
   problem: FeatureTokenProblem | null,
 ): Promise<void> {
@@ -546,10 +546,6 @@ export async function changePlatformFeature(
     await assertFeatureCanTurnOn(db, env, budget, saved.manifest, change.name);
     saved = await savePlatformFeature(db, env, change, confirmed, { tokenChecked: true });
   }
-  if (saved.result === 'changed' && !change.on) {
-    // A check from before it was on says nothing about the token now.
-    await saveTokenProblem(db, change.name, null);
-  }
   const published = await publishPlatformFeatures(db, env, { always: true }).catch(
     (error: unknown) => {
       console.error('[features] publishing the settings failed:', error);
@@ -628,6 +624,11 @@ async function savePlatformFeature(
       )
       WHERE singleton = true
     `);
+    if (!on) {
+      // A check from before it was on says nothing about the token now. In this transaction, because
+      // nothing may fail between saving a setting and publishing it.
+      await saveTokenProblem(tx, name, null);
+    }
     return { result: 'changed', manifest };
   });
 }

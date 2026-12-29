@@ -22,6 +22,7 @@ import {
   projects,
   sandboxDrainCheckpoints,
   securityScans,
+  platformSettings,
 } from '../../src/schema.ts';
 import { securityLocalTreeKey } from '../../src/security/local-check.ts';
 import { securityRawOutputPrefix } from '../../src/security/maintenance.ts';
@@ -380,6 +381,35 @@ it('says that Cloudflare for SaaS is off instead of naming a permission', async 
     body: { message: expect.stringContaining("Cloudflare for SaaS isn't on") },
   });
   expect(await savedCapabilities()).toMatchObject({ customDomains: false });
+});
+
+it('turns nothing off when it fails to clear what the last token check found', async () => {
+  await installed({ images: true });
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  await env.db
+    .insert(platformSettings)
+    .values({ key: 'featureTokenProblem.images', value: 'missing' });
+  await env.db.execute(sql`
+    CREATE FUNCTION fail_delete() RETURNS trigger LANGUAGE plpgsql
+      AS $$ BEGIN RAISE EXCEPTION 'delete failed'; END $$`);
+  await env.db.execute(sql`
+    CREATE TRIGGER fail_delete BEFORE DELETE ON platform_settings
+      FOR EACH ROW EXECUTE FUNCTION fail_delete()`);
+  try {
+    expect(await setFeature('images', 'off')).toMatchObject({ status: 500 });
+  } finally {
+    await env.db.execute(sql`DROP FUNCTION fail_delete() CASCADE`);
+  }
+  // The setting and the Workers still agree.
+  expect(await savedCapabilities()).toMatchObject({ images: true });
+  expect(await publishedCapabilities()).toMatchObject({ images: true });
+
+  expect(await setFeature('images', 'off')).toMatchObject({
+    status: 200,
+    body: { changed: true, published: true },
+  });
+  expect(await publishedCapabilities()).toMatchObject({ images: false });
+  expect(await env.db.select().from(platformSettings)).toEqual([]);
 });
 
 it('finishes a change whose publication was lost, when it runs again or at the next cron', async () => {
