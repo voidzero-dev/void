@@ -1,11 +1,14 @@
-import { mkdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { dirname, join } from 'node:path';
 import { createServer } from 'vite';
 import type { Plugin, UserConfig } from 'vite';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vite-plus/test';
-import { createPackageFixtureDir } from '../../../../test/integration-helpers.ts';
+import {
+  createPackageFixtureDir,
+  linkFixtureDependencies,
+} from '../../../../test/integration-helpers.ts';
 import { voidReact } from '../../../react/src/plugin.ts';
 import { voidPlugin } from '../../src/index.ts';
 
@@ -59,10 +62,6 @@ export default defineMiddleware(async (c, next) => {
   'replaced/style.css': 'p { color: red }\n',
   'shared/main.ts': "export const main = 'the module';\n",
   'routes/shared/[name].ts': route('the route'),
-  'routes/videos/my videos/[file].ts': route('the video'),
-  'videos/main.ts': 'export {};\n',
-  'routes/wild/[name]/[...].ts': route('the wildcard'),
-  'wild/main.ts': 'export {};\n',
   'routes/api/secret.js.ts': route('the secret'),
   'public/notice': 'the notice',
   'public/private/secret.js': 'the secret',
@@ -78,6 +77,8 @@ const KINDS = {
   image: { accept: 'image/*', 'sec-fetch-dest': 'image', 'sec-fetch-mode': 'no-cors' },
   fetch: { accept: '*/*', 'sec-fetch-dest': 'empty', 'sec-fetch-mode': 'cors' },
   document: { accept: 'text/html', 'sec-fetch-dest': 'document', 'sec-fetch-mode': 'navigate' },
+  /** A client that isn't a browser. */
+  plain: { accept: '*/*' },
 };
 type Kind = keyof typeof KINDS;
 
@@ -103,7 +104,8 @@ async function startApp(
     await writeFile(join(root, file), source);
   }
   const modules = join(packageRoot, '../../playground/react-pages/node_modules');
-  await symlink(modules, join(root, 'node_modules'), 'junction');
+  await mkdir(join(root, 'node_modules'));
+  await linkFixtureDependencies(modules, join(root, 'node_modules'), []);
   vi.stubEnv('VOID_INSPECTOR_PORT', 'false');
   const cwd = vi.spyOn(process, 'cwd').mockReturnValue(root);
   const server = await createServer({
@@ -223,13 +225,6 @@ describe.each(['cloudflare', 'node'] as const)("Vite's modules in dev with targe
     expect(await app.ask('/blocked/main.ts', 'module')).toMatchObject(blocked);
   });
 
-  it('leave a route the URLs that only it matches', async () => {
-    const video = await app.ask('/videos/my%20videos/clip.ts', 'fetch');
-    expect(video).toMatchObject({ status: 200, text: 'the video' });
-    const wildcard = await app.ask('/wild/clip.ts', 'fetch');
-    expect(wildcard).toMatchObject({ status: 200, text: 'the wildcard' });
-  });
-
   it('load as Vite resolves them beside a catch-all page', async () => {
     for (const path of ['/src/main.ts', '/src/main.js', '/src/main', '/src/.generated/client.ts']) {
       expect(await app.ask(path, 'module'), path).toMatchObject(THE_MODULE);
@@ -266,26 +261,51 @@ describe.each(['cloudflare', 'node'] as const)("Vite's modules in dev with targe
       }
     }
   });
-
-  it("load below Vite's base", async () => {
-    const files = { 'pages/[...slug].tsx': page, 'src/main.ts': FILES['src/main.ts'] };
-    const based = await startApp(target, files, { base: '/app/' });
-    try {
-      expect(await based.ask('/app/src/main.ts', 'module')).toMatchObject(THE_MODULE);
-    } finally {
-      await based.close();
-    }
-  });
-
-  it('leave a page the redirect to its trailing slash', async () => {
-    const files = { 'pages/src/[name].tsx': page, 'src/main.ts': FILES['src/main.ts'] };
-    const slashed = await startApp(target, files, {}, { trailingSlash: true });
-    try {
-      const answer = await slashed.ask('/src/missing.ts', 'document');
-      expect(answer).toMatchObject({ status: 301, location: '/src/missing.ts/' });
-      expect(await slashed.ask('/src/missing.ts/', 'document')).toMatchObject(THE_PAGE);
-    } finally {
-      await slashed.close();
-    }
-  });
 });
+
+// After the tests above: the Cloudflare plugin has one runtime for each process, so closing a server
+// stops the others.
+describe.each(['cloudflare', 'node'] as const)(
+  "Vite's modules in another app with target %s",
+  (target) => {
+    it('leave a route the URLs that only it matches', async () => {
+      // No page or route matches every path here, which would send each request to the app.
+      const routed = await startApp(target, {
+        'routes/videos/my videos/[file].ts': route('the video'),
+        'videos/main.ts': 'export {};\n',
+        'routes/wild/[name]/[...].ts': route('the wildcard'),
+        'wild/main.ts': 'export {};\n',
+      });
+      try {
+        const video = await routed.ask('/videos/my%20videos/clip.ts', 'plain');
+        expect(video).toMatchObject({ status: 200, text: 'the video' });
+        const wildcard = await routed.ask('/wild/clip.ts', 'plain');
+        expect(wildcard).toMatchObject({ status: 200, text: 'the wildcard' });
+      } finally {
+        await routed.close();
+      }
+    });
+
+    it("load below Vite's base", async () => {
+      const files = { 'pages/[...slug].tsx': page, 'src/main.ts': FILES['src/main.ts'] };
+      const based = await startApp(target, files, { base: '/app/' });
+      try {
+        expect(await based.ask('/app/src/main.ts', 'module')).toMatchObject(THE_MODULE);
+      } finally {
+        await based.close();
+      }
+    });
+
+    it('leave a page the redirect to its trailing slash', async () => {
+      const files = { 'pages/src/[name].tsx': page, 'src/main.ts': FILES['src/main.ts'] };
+      const slashed = await startApp(target, files, {}, { trailingSlash: true });
+      try {
+        const answer = await slashed.ask('/src/missing.ts', 'document');
+        expect(answer).toMatchObject({ status: 301, location: '/src/missing.ts/' });
+        expect(await slashed.ask('/src/missing.ts/', 'document')).toMatchObject(THE_PAGE);
+      } finally {
+        await slashed.close();
+      }
+    });
+  },
+);
