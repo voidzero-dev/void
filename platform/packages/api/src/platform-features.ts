@@ -383,6 +383,7 @@ export async function previewPlatformFeature(
     await db.transaction((tx) => assertPublicGateOff(tx));
   }
   const { application, displayName } = manifest.deployment;
+  const { projects, work } = await readFeatureImpact(db, manifest, { name, on });
   return {
     current: wasOn ? 'on' : 'off',
     changed,
@@ -394,7 +395,9 @@ export async function previewPlatformFeature(
         ),
       ),
     ],
-    ...(await readFeatureImpact(db, manifest, { name, on })),
+    projects,
+    // What starts with the feature isn't left to do when it is on already.
+    work: changed ? work : [],
   };
 }
 

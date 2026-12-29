@@ -970,6 +970,10 @@ it('asks before it resumes scans with the saved mode', async () => {
     },
   });
   expect(await setFeature('security-audits', 'on', { confirmed })).toMatchObject({ status: 200 });
+  // Nothing is left to confirm when they are on.
+  expect(await setFeature('security-audits', 'on', { dryRun: true })).toMatchObject({
+    body: { changed: false, work: [] },
+  });
 });
 
 it('still cleans up earlier scans after security audits are turned off', async () => {
