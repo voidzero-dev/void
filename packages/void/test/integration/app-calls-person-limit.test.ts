@@ -114,6 +114,17 @@ export const GET = defineHandler(async (c) => {
   return c.json({ person: await whoIsAsking() });
 });
 `,
+  // Who is signed in, who a call is for, and who a call from the app's call to itself is for.
+  'routes/ask.ts': `import { defineHandler } from 'void';
+import { getUser } from 'void/auth';
+import { fetch } from 'void/client';
+import { whoIsAsking } from '../src/ask';
+export const POST = defineHandler(async () => ({
+  user: getUser()?.email ?? null,
+  person: await whoIsAsking(),
+  inner: (await fetch('/call')).person,
+}));
+`,
   // One call as the stream opens and one a minute later, on the same request.
   'routes/stream.ts': `import { defineHandler } from 'void';
 import { whoIsAsking } from '../src/ask';
@@ -439,6 +450,16 @@ describe('a call for a person on a native deploy', () => {
       expect(await response.json()).toEqual([PERSON, PERSON]);
     },
   );
+
+  it('is for the user that the request is signed in as', async () => {
+    const ask = async (origin: string) => {
+      const { headers } = await signedIn();
+      const init = { method: 'POST', headers: { ...headers, origin } };
+      return (await dashboard('/ask', init)).json();
+    };
+    expect(await ask(dashboardUrl.origin)).toEqual({ user: PERSON, person: PERSON, inner: PERSON });
+    expect(await ask('https://other.example')).toEqual({ user: null, person: null, inner: null });
+  });
 
   it('counts from when the request entered, not from when the person was verified', async () => {
     const late = async () => ({ headers: { 'x-late-token': await accessToken() } });

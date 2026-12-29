@@ -3,6 +3,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { describe, expect, it, vi } from 'vite-plus/test';
 import { readAppCallScope, recordAppCallScope } from '../../src/runtime/app-call/state.ts';
 import type { AppCallScope } from '../../src/runtime/app-call/state.ts';
+import { withAuthState } from '../../src/runtime/auth/state.ts';
 import { createServerFetch } from '../../src/runtime/client/fetch-server.ts';
 import { createD1SessionAccess } from '../../src/runtime/db/session.ts';
 import {
@@ -229,6 +230,29 @@ describe('a call of the app to itself', () => {
         'cf-access-jwt-assertion': 'bob',
       });
     });
+  });
+
+  it('has only the Authorization header of a request whose cookies and Access identity do not count', async () => {
+    const scope: AppCallScope = { incoming: null, outgoing: { grant: 'for-ada' } };
+    const { fetch, visit } = callingItself(
+      ({ headers }) => [[...headers.keys()], readAppCallScope()?.outgoing],
+      {
+        cookie: 'session=ada',
+        authorization: 'ada',
+        'cf-access-jwt-assertion': 'ada',
+        'void-access-email': 'ada@example.test',
+      },
+    );
+    await withRuntimeEnv({}, () =>
+      visit(() =>
+        withAuthState({ user: null, state: null, ignoresVisitor: true }, async () => {
+          recordAppCallScope(scope);
+          expect(await fetch('/')).toEqual([['authorization'], null]);
+          // What the call brings itself still counts.
+          expect(await fetch('/', other)).toEqual([['authorization', 'cookie'], null]);
+        }),
+      ),
+    );
   });
 
   it("reads a streamed request body in the caller's request", async () => {

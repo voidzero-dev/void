@@ -113,7 +113,7 @@ export default defineRender(async (c, assetTags) => {
 
 Server-side calls that a request makes to your app run as its visitor. They forward the incoming request's `cookie` and `authorization` headers, the `cf-access-jwt-assertion` header of [Cloudflare Access](./auth.md#cloudflare-access), and the `void-access-*` headers that a Void platform adds for a [visitor it verified](./platform/administration/zero-trust.md#what-your-app-receives). Explicit headers take precedence. For an external `baseURL`, supply authentication headers explicitly.
 
-A [WebSocket room](./websockets.md), cron job or queue consumer has no request to forward, so its calls run without a user unless you set the headers.
+A call has no more rights than the request that made it. A [WebSocket room](./websockets.md), cron job or queue consumer has no request to forward, so its calls run without a user unless you set the headers.
 
 Each call is a [request](./request-state.md#what-counts-as-a-request) of its own, also when it runs for the same visitor. It has its own `requestLocal()` values, and `getUser()` returns the user of the headers it was sent with. In the code that made the call, both stay as they were:
 

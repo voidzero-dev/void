@@ -1,9 +1,17 @@
-import { requestLocal, sharedRequestLocal } from '../request-local.ts';
+import { currentRequestResources, requestLocal, sharedRequestLocal } from '../request-local.ts';
 import type { RequestLocal } from '../request-local.ts';
-import { peekRequestLocal } from '../request-scope.ts';
 import type { AuthState, AuthUser } from './index.ts';
 
-export type AuthContextStore = { user: AuthUser | null; state: AuthState | null };
+export type AuthContextStore = {
+  user: AuthUser | null;
+  state: AuthState | null;
+  /**
+   * Whether Void's auth decided that the request's cookies and Access identity sign nobody in. What
+   * the request does, such as calling another route or app, must not use them either. Its
+   * `Authorization` header counts as it always does.
+   */
+  ignoresVisitor?: boolean;
+};
 
 const signedOut = (): AuthContextStore => ({ user: null, state: null });
 
@@ -21,7 +29,7 @@ const authState = sharedRequestLocal(shared[AUTH_STATE_SYMBOL], signedOut);
 
 /** The current request's auth state, or `undefined` outside a request. */
 export function readAuthState(): AuthContextStore | undefined {
-  return peekRequestLocal(authState);
+  return currentRequestResources() ? authState.get() : undefined;
 }
 
 /** Set `store` as this request's signed-in user, then run `fn`. Throws outside a request. */

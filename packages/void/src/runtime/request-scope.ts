@@ -14,12 +14,7 @@ import {
   REQUEST_SERVER_API_SYMBOL,
   waitUntilOutsideRequestError,
 } from './request-local.ts';
-import type {
-  RequestLocal,
-  RequestResources,
-  RequestScopeView,
-  RequestServerApi,
-} from './request-local.ts';
+import type { RequestResources, RequestScopeView, RequestServerApi } from './request-local.ts';
 import { readBodyInRequest } from './response-body.ts';
 import { isPrerender } from './routing/prerender-context.ts';
 
@@ -86,11 +81,6 @@ function trackBackgroundWork(scope: RuntimeRequestScope, promise: Promise<unknow
   scope.background.add(work);
   void work.then(() => scope.background.delete(work));
   keeper.waitUntil?.(work);
-}
-
-/** @internal Read a local without throwing outside a request. */
-export function peekRequestLocal<T>(local: RequestLocal<T>): T | undefined {
-  return requestScopeStorage.getStore() ? local.get() : undefined;
 }
 
 /** @internal The current scope, if any. */

@@ -394,6 +394,27 @@ describe.each(targets)('$target', ({ node, start }) => {
     },
   );
 
+  // Only Void's auth on Cloudflare signs in with cookies.
+  it.skipIf(node)('runs a call for the user that the request is signed in as', async () => {
+    const send = async (origin: string): Promise<Called> => {
+      const response = await app.fetch('/call', {
+        method: 'POST',
+        headers: { ...headersOf('ada'), 'content-type': 'application/json', origin },
+        body: JSON.stringify({ path: '/me', headers: {} }),
+      });
+      return response.json<Called>();
+    };
+    const ada = seen('ada');
+    expect(await send(app.origin)).toEqual({ before: ada, inner: ada, after: ada });
+    // The app reads its Authorization header itself.
+    const nobody = { ...ada, user: null };
+    expect(await send('https://other.example')).toEqual({
+      before: nobody,
+      inner: nobody,
+      after: nobody,
+    });
+  });
+
   it.skipIf(node)(
     'reads the D1 primary in a route that a native Durable Object class calls, as the class does',
     async () => {

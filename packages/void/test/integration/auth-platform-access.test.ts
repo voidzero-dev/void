@@ -57,6 +57,18 @@ export const GET = defineHandler((c) => {
 });
 `,
   );
+  // Who is signed in here, and in a call of the app to itself.
+  await write(
+    'routes/call-me.ts',
+    `import { defineHandler } from 'void';
+import { getUser } from 'void/auth';
+import { fetch } from 'void/client';
+export const POST = defineHandler(async () => {
+  const inner = await fetch('/me', { retry: 0 }).then(({ email }) => email, ({ status }) => status);
+  return { here: getUser()?.email ?? null, inner };
+});
+`,
+  );
   if (ownAuth) {
     // Auth of its own: the defaults, with email and password sign-in.
     await write(
@@ -277,6 +289,19 @@ describe('Access sign-in on a Void platform, with no auth.ts (production)', () =
     // `auth.getSession()` in the browser asks this endpoint.
     const session = await get('/api/auth/get-session', jar, dispatched('Person@Example.test'));
     expect(await session.json()).toMatchObject({ user: { email: 'person@example.test' } });
+  });
+
+  it('signs a call of the app to itself in as its caller', async () => {
+    const call = async (origin: string) => {
+      const response = await fetch(`${app.server.base}/call-me`, {
+        method: 'POST',
+        headers: { ...dispatched('person@example.test'), origin },
+      });
+      return response.json<unknown>();
+    };
+    const person = 'person@example.test';
+    expect(await call(app.server.base)).toEqual({ here: person, inner: person });
+    expect(await call('https://other.example')).toEqual({ here: null, inner: 401 });
   });
 
   it('names a user from the email when the token has no name', async () => {

@@ -658,15 +658,9 @@ function mergeAuthCookies(
  * trusts, following Better Auth's own origin check for its endpoints. The
  * request is not rejected; it is resolved without a user.
  */
-async function sessionHeaders(
-  request: Request,
-  auth: ReturnType<typeof betterAuth>,
-): Promise<Headers> {
+function sessionHeaders(request: Request, trusted: boolean): Headers {
   const headers = lookupHeaders(request);
-  if (
-    !headers.has('cookie') ||
-    (await isTrustedRequestOrigin(request, auth.options, auth.$context))
-  ) {
+  if (trusted || !headers.has('cookie')) {
     return headers;
   }
 
@@ -841,8 +835,9 @@ export function createVoidAuthRuntime(
   ): Promise<AuthState | null> {
     return authPasses.run({ request, cookies: null }, async () => {
       const auth = await createVoidAuth(request, env, runtime, database);
+      const trusted = await isTrustedRequestOrigin(request, auth.options, auth.$context);
       const result = await auth.api.getSession({
-        headers: await sessionHeaders(request, auth),
+        headers: sessionHeaders(request, trusted),
         asResponse: false,
         returnHeaders: true,
       });
@@ -862,7 +857,7 @@ export function createVoidAuthRuntime(
     if (c.req.path.startsWith('/__')) {
       c.set('user', null);
       c.set('session', null);
-      return next();
+      return withAuthState({ user: null, state: null, ignoresVisitor: true }, next);
     }
 
     const pass: VoidAuthPass = { request: c.req.raw, cookies: null };
@@ -880,8 +875,9 @@ export function createVoidAuthRuntime(
     const auth = await createVoidAuth(c.req.raw, c.env as VoidAuthEnv, runtime, database);
     c.set('__voidAuth', auth);
 
+    const trusted = await isTrustedRequestOrigin(c.req.raw, auth.options, auth.$context);
     const result = await auth.api.getSession({
-      headers: await sessionHeaders(c.req.raw, auth),
+      headers: sessionHeaders(c.req.raw, trusted),
       asResponse: false,
       returnHeaders: true,
     });
@@ -910,15 +906,12 @@ export function createVoidAuthRuntime(
     // The session lookup's own cookies are already in `result.headers`.
     const forwardedCookies: Array<string> = [];
     pass.cookies = forwardedCookies;
-    await withAuthState({ user: state?.user ?? null, state }, next);
+    await withAuthState({ user: state?.user ?? null, state, ignoresVisitor: !trusted }, next);
 
     // `auth.api.*` calls skip Better Auth's origin check, so a cross-site form
     // post must not sign the browser in or out through an app route.
     let forwarded = forwardedCookies;
-    if (
-      forwarded.length > 0 &&
-      !(await isTrustedRequestOrigin(c.req.raw, auth.options, auth.$context))
-    ) {
+    if (forwarded.length > 0 && !trusted) {
       console.warn(
         `auth: Did not send cookies set by auth.api calls on a ${c.req.method} request from ${c.req.header('origin')}. Add this origin to auth trustedOrigins if it should change the session.`,
       );

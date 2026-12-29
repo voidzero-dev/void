@@ -25,7 +25,14 @@ function withCallerBody(init: RequestInit | undefined): RequestInit | undefined 
 }
 
 /** Signs a call's `headers` in as its `visitor`, where the call has no credentials of its own. */
-function forwardSignIn(visitor: Request, headers: Headers): void {
+function forwardSignIn(visitor: Request, headers: Headers, ignoresVisitor = false): void {
+  if (ignoresVisitor) {
+    const authorization = visitor.headers.get('authorization');
+    if (authorization !== null && !headers.has('authorization')) {
+      headers.set('authorization', authorization);
+    }
+    return;
+  }
   const session = requestSessionCookies.get(visitor);
   if (session && !headers.has('cookie')) {
     headers.set('cookie', withSessionCookie(visitor.headers.get('cookie'), session));
@@ -66,12 +73,13 @@ export function createServerFetch<Context extends { request: Request }>(
     const caller = readAuthState();
     // A room or job has no request to pass on, so a call from it is for nobody.
     const sameUser =
+      !caller?.ignoresVisitor &&
       (store !== undefined || !caller?.user) &&
       [...request.headers].every(
         ([name, value]) => !isSignInHeader(name) || store?.request.headers.get(name) === value,
       );
     if (store) {
-      forwardSignIn(store.request, request.headers);
+      forwardSignIn(store.request, request.headers, caller?.ignoresVisitor);
     }
     const appCall = readAppCallScope();
     const respond = async () => {

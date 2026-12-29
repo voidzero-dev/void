@@ -160,7 +160,7 @@ export const POST = GET;
 `;
   await write('routes/index.ts', 'export const GET = () => new Response("ok");\n');
   await write('routes/me.ts', route);
-  // Calls `/me` with the headers it's sent, and reports who is signed in there and here.
+  // Calls `/me` with the method and headers it's sent, and reports who is signed in there and here.
   await write(
     'routes/call-me.ts',
     `import { defineHandler } from 'void';
@@ -169,7 +169,8 @@ import { fetch } from 'void/client';
 const signedIn = () => getUser()?.email ?? null;
 export const POST = defineHandler(async (c) => {
   const before = signedIn();
-  const { email } = await fetch('/me', { headers: await c.req.json() });
+  const { method, ...headers } = await c.req.json();
+  const { email } = await fetch('/me', { method, headers });
   return { before, inner: email, after: signedIn() };
 });
 `,
@@ -213,19 +214,23 @@ export default defineWebSocket({
 });
 `,
   );
-  // Adds the Worker's user to a `?whoami` answer from a room.
+  // Adds the Worker's user to a `?whoami` answer from a room, and with `?whoami=call` who its call
+  // of `/me` signs in.
   await write(
     'middleware/02.whoami.ts',
     `import { defineMiddleware } from 'void';
 import { getUser } from 'void/auth';
+import { fetch } from 'void/client';
 export default defineMiddleware(async (c, next) => {
   if (c.req.query('whoami') === undefined) {
     return next();
   }
   const worker = getUser()?.email ?? '';
+  const called = c.req.query('whoami') === 'call' ? await fetch('/me') : null;
   await next();
   c.res = new Response(c.res.body, c.res);
   c.res.headers.set('x-worker-user', worker);
+  if (called) c.res.headers.set('x-called-user', called.email ?? 'nobody');
 });
 `,
   );
@@ -449,6 +454,45 @@ function describeApp(mode: 'dev' | 'production') {
       });
     });
 
+    // On `void dev`, `devUser` signs in for any request without a token.
+    const withoutToken = mode === 'dev' ? DEV_EMAIL : null;
+
+    it('gives a call of the app to itself no more rights than the request that made it', async () => {
+      const jar = await signIn();
+      const call = async (origin: string, own: Record<string, string>) => {
+        const response = await fetch(`${server.base}/call-me`, {
+          method: 'POST',
+          headers: {
+            'cf-access-jwt-assertion': await sign(),
+            cookie: jar.header(),
+            'content-type': 'application/json',
+            origin,
+          },
+          body: JSON.stringify(own),
+        });
+        return response.json<unknown>();
+      };
+      const person = 'person@example.test';
+      for (const method of ['GET', 'POST']) {
+        expect(await call(server.base, { method })).toEqual({
+          before: person,
+          inner: person,
+          after: person,
+        });
+        expect(await call('https://other.example', { method })).toEqual({
+          before: null,
+          inner: withoutToken,
+          after: null,
+        });
+      }
+      const bob = { 'cf-access-jwt-assertion': await sign({ email: 'bob@example.test' }) };
+      expect(await call('https://other.example', bob)).toEqual({
+        before: null,
+        inner: 'bob@example.test',
+        after: null,
+      });
+    });
+
     it('ends the session when the token has expired', async () => {
       const jar = await signIn();
       const now = Math.floor(Date.now() / 1000);
@@ -666,6 +710,15 @@ function describeApp(mode: 'dev' | 'production') {
         expect((await upgrade('/socket', token, { origin })).status).toBe(401);
         expect(await whoami(token, { origin })).toEqual({ worker: null, room: null, cookies: [] });
         expect(await sessionCount()).toBe(before);
+      });
+
+      it("gives the Worker's calls of the app to itself the same user as the upgrade", async () => {
+        const token = await sign();
+        const jar = await signInTo('/me', token);
+        const called = async (origin: string) =>
+          (await upgrade('/socket?whoami=call', token, { jar, origin })).headers['x-called-user'];
+        expect(await called(server.base)).toBe('person@example.test');
+        expect(await called('https://other.example')).toBe(withoutToken ?? 'nobody');
       });
 
       it('neither replaces a session nor connects the token’s user from an untrusted origin', async () => {
@@ -929,17 +982,23 @@ describe('a production build behind Void platform dispatch', () => {
     expect(jar.sessionToken()).toBeDefined();
   });
 
-  it('signs a call of the app to itself in as the visitor', async () => {
-    const response = await fetch(`${server.base}/call-me`, {
-      method: 'POST',
-      headers: { ...dispatched, 'content-type': 'application/json', origin: server.base },
-      body: '{}',
-    });
-    expect(await response.json()).toEqual({
-      before: 'person@example.test',
-      inner: 'person@example.test',
-      after: 'person@example.test',
-    });
+  it('signs a call of the app to itself in as its caller', async () => {
+    const call = async (origin: string, method: string) => {
+      const response = await fetch(`${server.base}/call-me`, {
+        method: 'POST',
+        headers: { ...dispatched, 'content-type': 'application/json', origin },
+        body: JSON.stringify({ method }),
+      });
+      return response.json<unknown>();
+    };
+    for (const method of ['GET', 'POST']) {
+      for (const [origin, email] of [
+        [server.base, 'person@example.test'],
+        ['https://other.example', null],
+      ] as const) {
+        expect(await call(origin, method)).toEqual({ before: email, inner: email, after: email });
+      }
+    }
   });
 
   it("cloudflareAccess() refuses an identity verified for an audience the app doesn't accept", async () => {
