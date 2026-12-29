@@ -19,6 +19,13 @@ const repository = join(import.meta.dirname, '../../../..');
 const TEXT = 'compressible '.repeat(200);
 const page = `export default function Page() { return <p>${TEXT}</p>; }\n`;
 
+const fixed = [
+  ['fixed-body', 'Object.seal(response.body);'],
+  ['fixed-frozen-body', 'Object.freeze(response.body);'],
+  ['fixed-response', 'Object.seal(response);'],
+  ['fixed-frozen-response', 'Object.freeze(response);'],
+] as const;
+
 const FILES = {
   'middleware/01.compress.ts':
     "import { compress } from 'hono/compress';\nexport default compress();\n",
@@ -26,7 +33,7 @@ const FILES = {
 export default defineMiddleware(async (c, next) => {
   const { path } = c.req;
   if (path.startsWith('/code/')) return c.rewrite(path.slice(5));
-  if (path === '/open') c.set('csp', false);
+  if (path === '/open' || path.startsWith('/fixed-')) c.set('csp', false);
   if (path === '/stored' && c.req.header('x-embed')) c.set('csp', false);
   await next();
   if (path === '/open-late') c.set('csp', false);
@@ -41,6 +48,18 @@ export default defineMiddleware(async (c, next) => {
   'routes/response.ts': `export const GET = () =>
   new Response('<p>${TEXT}</p>', { headers: { 'content-type': 'text/html' } });
 `,
+  // Nothing can add a property to these.
+  ...Object.fromEntries(
+    fixed.map(([name, code]) => [
+      `routes/${name}.ts`,
+      `export const GET = (c) => {
+  const response = c.html('<p>${TEXT}</p>');
+  ${code}
+  return response;
+};
+`,
+    ]),
+  ),
   'routes/prepared.ts': `const prepared = new Response('<p>prepared</p>', { headers: { 'content-type': 'text/html' } });
 export const GET = () => prepared;
 `,
@@ -59,6 +78,10 @@ const ANSWERS = {
   data: { status: 200, policy: false },
   broken: { status: 500, policy: true },
   note: { status: 200, policy: false },
+  'fixed-body': { status: 200, policy: false },
+  'fixed-frozen-body': { status: 200, policy: false },
+  'fixed-response': { status: 200, policy: false },
+  'fixed-frozen-response': { status: 200, policy: false },
   missing: { status: 404, policy: true },
 };
 const names = Object.keys(ANSWERS) as Array<keyof typeof ANSWERS>;
@@ -150,23 +173,25 @@ describe.each(['node', 'cloudflare'] as const)('csp on a %s build', (target) => 
   it('gives HEAD the headers of GET, on every way to each kind of answer', async () => {
     const base = await serveBuild(target);
     const wrong: Array<unknown> = [];
+    // `@hono/node-server` can't read the headers of a sealed response, with or without Void.
+    const asked = names.filter((name) => target !== 'node' || !/^fixed-.*response$/.test(name));
     for (const prefix of PREFIXES) {
-      for (const name of names) {
+      for (const name of asked) {
         for (const encoding of ['identity', 'gzip']) {
           const headers = { accept: 'text/html', 'accept-encoding': encoding };
           const get = await ask(`${base}${prefix}/${name}`, 'GET', headers);
           const head = await ask(`${base}${prefix}/${name}`, 'HEAD', headers);
           const { status, policy } = ANSWERS[name];
-          const asked = `${prefix}/${name} ${encoding}`;
+          const visit = `${prefix}/${name} ${encoding}`;
           const hasPolicy = get.headers['content-security-policy'] !== undefined;
           if (get.status !== status || hasPolicy !== policy) {
-            wrong.push({ asked, status: get.status, hasPolicy });
+            wrong.push({ visit, status: get.status, hasPolicy });
           }
           if (
             JSON.stringify(Object.entries(head).flat()) !==
             JSON.stringify(Object.entries(get).flat())
           ) {
-            wrong.push({ asked, get, head });
+            wrong.push({ visit, get, head });
           }
         }
       }

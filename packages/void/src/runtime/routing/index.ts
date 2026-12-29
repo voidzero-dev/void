@@ -280,7 +280,7 @@ export function createRoutingRuntime(
     }
     bodies.set(body, origin);
     // Compression can transform the same body into a new stream.
-    if (Object.isExtensible(body) && !trackedCopies.has(body)) {
+    if (!trackedCopies.has(body)) {
       trackedCopies.add(body);
       onPipeThrough(body, (piped) => {
         const current = responseContext.getStore();

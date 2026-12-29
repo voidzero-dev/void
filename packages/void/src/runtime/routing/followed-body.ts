@@ -9,11 +9,17 @@ const compressedBodies = new WeakMap<ReadableStream, ReadableStream>();
 /** Whether a body is a followed one that went through a `CompressionStream`. */
 export const isCompressedBody = (body: ReadableStream): boolean => compressedBodies.has(body);
 
-/** Calls `act` with the stream that a body is piped into, as Hono's `compress()` does. */
+/**
+ * Calls `act` with the stream that a body is piped into, as Hono's `compress()` does. Not for a body
+ * that the app sealed or froze, which takes no hook.
+ */
 export function onPipeThrough(
   body: ReadableStream,
   act: (piped: ReadableStream, through: unknown) => void,
 ): void {
+  if (!Object.isExtensible(body)) {
+    return;
+  }
   // oxlint-disable-next-line typescript/unbound-method -- Call the original with its receiver.
   const { pipeThrough } = body;
   Object.defineProperty(body, 'pipeThrough', {
