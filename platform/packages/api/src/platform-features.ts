@@ -291,17 +291,22 @@ async function readFeatureImpact(
   { name, on }: PlatformFeatureChange,
 ): Promise<PlatformFeatureImpact> {
   const projects = (await readPlatformFeatureProjects(db, deployment)).get(name) ?? [];
-  if (name !== 'securityAudits' || !on) {
+  if (!on) {
     return { projects, work: [] };
   }
-  const { mode } = await readSecurityPolicyLenient(db);
-  return {
-    projects,
-    work:
-      mode === 'disabled'
-        ? []
-        : [`starts scanning again with the saved mode, ${SECURITY_MODE_LABELS[mode]}`],
-  };
+  const parts = PLATFORM_SWITCH_FEATURES.filter(
+    (part) => PLATFORM_FEATURES[part].partOf === name && deployment.capabilities[part],
+  );
+  const work = parts.map(
+    (part) => `starts ${PLATFORM_FEATURES[part].title} again, which is saved as on`,
+  );
+  if (name === 'securityAudits') {
+    const { mode } = await readSecurityPolicyLenient(db);
+    if (mode !== 'disabled') {
+      work.push(`starts scanning again with the saved mode, ${SECURITY_MODE_LABELS[mode]}`);
+    }
+  }
+  return { projects, work };
 }
 
 function isTextList(list: unknown): list is Array<string> {

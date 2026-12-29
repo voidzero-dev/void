@@ -1056,6 +1056,23 @@ it('asks before it resumes scans with the saved mode', async () => {
   });
 });
 
+it('asks before it starts the parts of a feature again that are saved as on', async () => {
+  await installed({ ai: false, webSearch: true });
+  const confirmed = await previewFeature('ai', 'on');
+  expect(confirmed.work).toEqual(['starts Web Search again, which is saved as on']);
+  expect(await setFeature('ai', 'on', { confirmed: { ...confirmed, work: [] } })).toMatchObject({
+    status: 409,
+    body: { message: expect.stringContaining('this now also starts Web Search again') },
+  });
+  expect(await savedCapabilities()).toMatchObject({ ai: false });
+
+  // It can be turned off before AI is turned on.
+  expect(await setFeature('web-search', 'off')).toMatchObject({ body: { changed: true } });
+  expect((await previewFeature('ai', 'on')).work).toEqual([]);
+  expect(await setFeature('ai', 'on')).toMatchObject({ status: 200 });
+  expect(await savedCapabilities()).toMatchObject({ ai: true, webSearch: false });
+});
+
 it('still cleans up earlier scans after security audits are turned off', async () => {
   await installed({ sandbox: true, securityAudits: true });
   await saveSecurityPolicy(env, { mode: 'all', entitlement: freshEntitlement() });
