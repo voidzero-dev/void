@@ -117,7 +117,7 @@ export const upload = defineHandler(async (c) => {
 const workerCode = `
 import { DurableObject, WorkerEntrypoint, env } from 'cloudflare:workers';
 import { EmailMessage } from 'cloudflare:email';
-import type { D1Database, DurableObjectNamespace, Fetcher } from 'void/cloudflare';
+import type { D1Database, DurableObjectNamespace, Fetcher, IncomingRequestCfProperties } from 'void/cloudflare';
 import { createDb, db, getBookmark, sql } from 'void/db';
 import { drizzle } from 'drizzle-orm/d1';
 
@@ -155,9 +155,16 @@ void directResult.missing;
 // @ts-expect-error a string is not a database
 drizzle('nope');
 
+type RequestCf = NonNullable<Request['cf']>;
+// A request to another server has options in cf, and an incoming one has metadata.
+export const outgoing: RequestCf = { cacheTtl: 30 };
+export const incoming = (metadata: IncomingRequestCfProperties): RequestCf => metadata;
 export const country = (request: Request) => request.cf?.country;
-// @ts-expect-error the country is typed, not any
+// @ts-expect-error the country is unknown, not any
 export const wrongCountry = (request: Request): number | undefined => request.cf?.country;
+// @ts-expect-error cf is typed, not any
+export const wrongCf = (request: Request): string | undefined => request.cf;
+export const rebuild = (request: Request) => new Request(request, { cf: { cacheTtl: 30 } });
 export const cached = fetch('https://example.com', { cf: { cacheTtl: 60 } });
 // @ts-expect-error the options are typed, not any
 export const wrong = fetch('https://example.com', { cf: { cacheTtl: 'long' } });
@@ -172,7 +179,7 @@ import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
 import * as Sandbox from '@cloudflare/sandbox';
 import { D1PreparedQuery, SQLiteD1Session } from 'drizzle-orm/d1';
 import { defineHandler, defineQueue } from 'void';
-import type { Container, D1Database, DurableObjectNamespace, DurableObjectState, ExportedHandler, Fetcher, MessageBatch, Queue, RequestInit as WorkerRequestInit } from 'void/cloudflare';
+import type { CfProperties, Container, D1Database, DurableObjectNamespace, DurableObjectState, ExportedHandler, Fetcher, IncomingRequestCfProperties, MessageBatch, Queue, RequestInit as WorkerRequestInit } from 'void/cloudflare';
 import { DirectoryBackup, DirectoryBackupGateway, Files, S3Gateway, S3Mount } from 'void/sandbox';
 
 // Service bindings
@@ -190,6 +197,16 @@ export const forward = defineHandler(async (c) => {
   await c.env.JOBS_API.fetch('https://example.com', { missing: true });
   // @ts-expect-error not a cache mode
   await c.env.JOBS_API.fetch('https://example.com', { cache: 'sometimes' });
+  // A route has the same cf as every other request.
+  const cf: CfProperties | undefined = c.req.raw.cf;
+  // @ts-expect-error cf is typed, not any
+  void (c.req.raw.cf satisfies string | undefined);
+  await fetch('https://example.com', { cf });
+  const metadata = c.req.raw.cf as IncomingRequestCfProperties | undefined;
+  const country: string | undefined = metadata?.country;
+  // @ts-expect-error the country is typed
+  void (metadata?.country satisfies number | undefined);
+  void country;
   const response = await c.env.JOBS_API.fetch(c.req.raw);
   // @ts-expect-error the response is typed
   void response.missing;
@@ -409,6 +426,30 @@ export const same = (a: Cloudflare.Response, b: Cloudflare.ReadableStream, c: Cl
 export const back = (a: Response, b: ReadableStream, c: Blob): [Cloudflare.Response, Cloudflare.ReadableStream, Cloudflare.Blob] => [a, b, c];
 `;
 
+/** Classes that only Cloudflare has, which extend a stream that browsers have too. */
+const streamTypesCode = `
+import type { DigestStream, FixedLengthStream, IdentityTransformStream } from 'void/cloudflare';
+export const write = async (fixed: FixedLengthStream, digest: DigestStream, identity: IdentityTransformStream) => {
+  const bytes = new Uint8Array(1);
+  await fixed.writable.getWriter().write(bytes);
+  // @ts-expect-error bytes, not a string
+  await fixed.writable.getWriter().write('abc');
+  await digest.getWriter().write(bytes);
+  // @ts-expect-error bytes, not a string
+  await digest.getWriter().write('abc');
+  await identity.writable.getWriter().write(bytes);
+  // @ts-expect-error bytes, not a string
+  await identity.writable.getWriter().write('abc');
+};
+export const read = (fixed: FixedLengthStream, identity: IdentityTransformStream): Array<ReadableStream<Uint8Array>> => [fixed.readable, identity.readable];
+// @ts-expect-error a stream of bytes
+export const wrongFixed = (fixed: FixedLengthStream): ReadableStream<string> => fixed.readable;
+// @ts-expect-error a stream of bytes
+export const wrongIdentity = (identity: IdentityTransformStream): ReadableStream<string> => identity.readable;
+export const pipe = (body: ReadableStream<Uint8Array>, identity: IdentityTransformStream, digest: DigestStream) =>
+  [new Response(body.pipeThrough(identity)), body.pipeTo(digest)];
+`;
+
 const bindings = generateBindingTypes({
   cloudflare: { services: [{ binding: 'JOBS_API' }] },
 })!;
@@ -555,13 +596,16 @@ describe("Cloudflare's types in an app", () => {
         browser: {},
         'browser-and-node': { types: ['void/env', node] },
         node: { lib: ['ES2022'], types: ['void/env', node] },
+        'browser-and-cloudflare': {
+          types: ['void/env', join(workspaceRoot, 'node_modules/@cloudflare/workers-types')],
+        },
       };
       const results = await Promise.all(
         Object.entries(setups).map(async ([setup, options]) => [
           setup,
           await typecheck(
             `shared-types-${version}-${setup}`,
-            { 'app.ts': sharedTypesCode },
+            { 'app.ts': sharedTypesCode, 'streams.ts': streamTypesCode },
             options,
             compiler,
           ),
@@ -571,6 +615,7 @@ describe("Cloudflare's types in an app", () => {
         browser: [],
         'browser-and-node': [],
         node: [],
+        'browser-and-cloudflare': [],
       });
     },
   );

@@ -31,8 +31,16 @@ const mockGetResources = vi.fn<() => Promise<Array<{ type: string; binding_name:
   Promise.resolve([]),
 );
 const mockGetDatabaseUrl = vi.fn<() => Promise<{ url: string }>>();
-const mockEnsurePlatformAccessToken =
-  vi.fn<typeof import('../../src/cli/cf-access.ts').ensurePlatformAccessToken>();
+const mockCloudflared = vi.fn<(command: string, args: Array<string>) => unknown>();
+
+vi.mock('node:child_process', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('node:child_process')>()),
+  spawnSync: (command: string, args: Array<string>) => mockCloudflared(command, args),
+}));
+vi.mock('../../src/cli/keyring', () => ({
+  readKeyringPassword: () => null,
+  writeKeyringPassword: () => true,
+}));
 
 vi.mock('../../src/cli/auth', () => ({
   getProxyUrl: () => mockGetProxyUrl(),
@@ -68,8 +76,6 @@ vi.mock('../../src/cli/client', () => ({
 vi.mock('../../src/cli/cf-access', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/cli/cf-access.ts')>()),
   ensurePlatformProxyAccess: vi.fn(),
-  ensurePlatformAccessToken: (...args: Parameters<typeof mockEnsurePlatformAccessToken>) =>
-    mockEnsurePlatformAccessToken(...args),
 }));
 
 const mockPgConnect = vi.fn<() => Promise<void>>(() => Promise.resolve());
@@ -173,7 +179,7 @@ describe('void db execute --remote (D1)', () => {
     mockReadProjectConfig.mockReturnValue({ projectId: 'proj-abc', slug: 'test-proj' });
     mockGetProxyUrl.mockReturnValue('https://proxy.void.cloud');
     mockGetResources.mockResolvedValue([]);
-    mockEnsurePlatformAccessToken.mockReset();
+    mockCloudflared.mockReset();
     mockConfirm.mockResolvedValue(true);
     mockIsCancel.mockImplementation((v) => typeof v === 'symbol');
 
@@ -335,56 +341,69 @@ describe('void db execute --remote (D1)', () => {
     expect(headers['CF-Access-Client-Id']).not.toBe('api-id');
   });
 
-  it('renews a verified Access challenge and retries D1 once at the original proxy', async () => {
+  it('signs in after a verified Access challenge and retries D1 only at the original proxy', async () => {
     const root = await createProjectRoot();
     const proxyOrigin = 'https://proxy.example.com';
+    const token = (minutes: number) =>
+      `e30.${Buffer.from(JSON.stringify({ exp: Date.now() / 1000 + minutes * 60 })).toString('base64url')}.sig`;
+    const [saved, cached, fromBrowser] = [token(10), token(20), token(30)];
     mockGetProxyUrl.mockReturnValue(proxyOrigin);
     vi.stubEnv(
       'VOID_ACCESS_CREDENTIALS',
-      JSON.stringify({ [proxyOrigin]: { CF_ACCESS_TOKEN: 'stale-user-token' } }),
+      JSON.stringify({ [proxyOrigin]: { CF_ACCESS_TOKEN: saved } }),
     );
-    mockEnsurePlatformAccessToken.mockImplementation(() => {
-      vi.stubEnv(
-        'VOID_ACCESS_CREDENTIALS',
-        JSON.stringify({ [proxyOrigin]: { CF_ACCESS_TOKEN: 'fresh-user-token' } }),
-      );
+    // `cloudflared` prints a cached token that Access rejects too, until a sign-in in the browser.
+    let printed = cached;
+    mockCloudflared.mockImplementation((_command, args) => {
+      if (args[1] === 'login') {
+        printed = fromBrowser;
+      }
+      return { status: 0, stdout: printed };
     });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const terminals = [process.stdin, process.stdout].map(
+      (stream) => [stream, stream.isTTY] as const,
+    );
+    const setTerminal = (stream: object, value: boolean) =>
+      Object.defineProperty(stream, 'isTTY', { configurable: true, value });
     const challengeLocation =
       'https://team.cloudflareaccess.com/cdn-cgi/access/login/proxy.example.com';
-    fetchMock
-      .mockResolvedValueOnce(
-        new Response(null, { status: 302, headers: { Location: challengeLocation } }),
-      )
-      .mockResolvedValueOnce(jsonResponse({ results: [], success: true }));
-
-    await runDbCommand(root, { action: 'execute', command: 'SELECT 1', remote: true });
-
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
-      `${proxyOrigin}/d1/query`,
-      `${proxyOrigin}/d1/query`,
-    ]);
-    expect(fetchMock.mock.calls.some(([url]) => url === challengeLocation)).toBe(false);
-    expect(mockEnsurePlatformAccessToken).toHaveBeenCalledWith(
-      proxyOrigin,
-      true,
-      false,
-      'stale-user-token',
+    fetchMock.mockImplementation(async (_url, init) =>
+      new Headers(init?.headers).get('cf-access-token') === fromBrowser
+        ? jsonResponse({ results: [], success: true })
+        : new Response(null, { status: 302, headers: { Location: challengeLocation } }),
     );
-    const firstHeaders = (fetchMock.mock.calls[0][1] as RequestInit).headers as Record<
-      string,
-      string
-    >;
-    const secondHeaders = (fetchMock.mock.calls[1][1] as RequestInit).headers as Record<
-      string,
-      string
-    >;
-    expect(firstHeaders['cf-access-token']).toBe('stale-user-token');
-    expect(secondHeaders['cf-access-token']).toBe('fresh-user-token');
-    expect(fetchMock.mock.calls.map(([, init]) => (init as RequestInit).redirect)).toEqual([
-      'manual',
-      'manual',
-    ]);
+
+    try {
+      for (const [stream] of terminals) {
+        setTerminal(stream, true);
+      }
+      await runDbCommand(root, { action: 'execute', command: 'SELECT 1', remote: true });
+
+      const sent = fetchMock.mock.calls.map(([url, init]) => ({
+        url,
+        redirect: init?.redirect,
+        token: new Headers(init?.headers).get('cf-access-token'),
+      }));
+      expect(sent).toEqual(
+        [saved, cached, fromBrowser].map((value) => ({
+          url: `${proxyOrigin}/d1/query`,
+          redirect: 'manual',
+          token: value,
+        })),
+      );
+      expect(mockCloudflared.mock.calls.map(([, args]) => args[1])).toEqual([
+        'token',
+        'token',
+        'login',
+        'token',
+      ]);
+    } finally {
+      for (const [stream, value] of terminals) {
+        setTerminal(stream, value);
+      }
+      fetchMock.mockReset();
+    }
   });
 
   it('does not retry a proxy Access challenge for scoped CI service credentials', async () => {
@@ -414,7 +433,7 @@ describe('void db execute --remote (D1)', () => {
     ).rejects.toThrow('db: Proxy request failed with 302');
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(mockEnsurePlatformAccessToken).not.toHaveBeenCalled();
+    expect(mockCloudflared).not.toHaveBeenCalled();
   });
 
   it('uses the D1 binding name from getResources when available', async () => {

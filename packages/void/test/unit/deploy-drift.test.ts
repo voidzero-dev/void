@@ -36,7 +36,7 @@ describe('hasDeploySchemaDrift', { timeout: driftTestTimeout }, () => {
 
     expect(hasDeploySchemaDrift(root, 'sqlite')).toBe(false);
     expect(await snapshotDir(join(root, 'db', 'migrations'))).toEqual(before);
-    expect(await pathExists(join(root, '.void', 'deploy-drift-check'))).toBe(false);
+    expect(await driftCheckDirs(root)).toEqual([]);
   });
 
   it('returns true for schema drift without mutating db/migrations', async () => {
@@ -51,7 +51,7 @@ describe('hasDeploySchemaDrift', { timeout: driftTestTimeout }, () => {
 
     expect(hasDeploySchemaDrift(root, 'sqlite')).toBe(true);
     expect(await snapshotDir(migrationsDir)).toEqual(before);
-    expect(await pathExists(join(root, '.void', 'deploy-drift-check'))).toBe(false);
+    expect(await driftCheckDirs(root)).toEqual([]);
     expect(getDeploySchemaDriftMessage(root)).toContain(
       'Run `void db generate`, review the generated migration',
     );
@@ -64,7 +64,7 @@ describe('hasDeploySchemaDrift', { timeout: driftTestTimeout }, () => {
     await generateMigrations(root, { includeAuth: true });
 
     expect(hasDeploySchemaDrift(root, 'sqlite')).toBe(false);
-    expect(await pathExists(join(root, '.void', 'deploy-drift-check'))).toBe(false);
+    expect(await driftCheckDirs(root)).toEqual([]);
   });
 
   it.each([
@@ -114,6 +114,7 @@ describe('hasDeploySchemaDrift', { timeout: driftTestTimeout }, () => {
     const root = await createTempApp();
     const outDir = join(root, '.void');
     await mkdir(outDir, { recursive: true });
+    await writeFile(join(root, 'void.json'), JSON.stringify({ auth: {} }));
     const generated = generateVoidAuthDrizzleSchema({
       dialect: 'sqlite',
       providers: ['email'],
@@ -197,12 +198,13 @@ describe('hasDeploySchemaDrift', { timeout: driftTestTimeout }, () => {
     await writeFile(
       join(root, 'db', 'schema.ts'),
       [
-        'import { existsSync, readdirSync, writeFileSync } from "node:fs";',
+        'import { readdirSync, writeFileSync } from "node:fs";',
         'import { sqliteTable, text } from "drizzle-orm/sqlite-core";',
         '',
-        `const dir = ${JSON.stringify(join(root, '.void', 'deploy-drift-check'))};`,
-        'if (existsSync(dir)) {',
-        '  const files = readdirSync(dir, { recursive: true, withFileTypes: true })',
+        `const outDir = ${JSON.stringify(join(root, '.void'))};`,
+        'const dir = readdirSync(outDir).find((name) => name.startsWith("drift-check-"));',
+        'if (dir) {',
+        '  const files = readdirSync(`${outDir}/${dir}`, { recursive: true, withFileTypes: true })',
         '    .filter((entry) => entry.isFile())',
         '    .map((entry) => entry.name);',
         `  writeFileSync(${JSON.stringify(listingFile)}, JSON.stringify(files));`,
@@ -256,7 +258,8 @@ describe('hasDeploySchemaDrift', { timeout: driftTestTimeout }, () => {
 
     const message = getDeploySchemaDriftMessage(root);
     expect(message).toBe(
-      'Missing Drizzle metadata in db/migrations/.\nSee https://void.cloud/guide/database#hand-written-migrations',
+      'Missing Drizzle metadata in db/migrations/.\nSee https://void.cloud/guide/database#hand-written-migrations\n' +
+        "If you merged or rebased a branch, or didn't commit everything in db/migrations/, follow https://void.cloud/guide/database#merged-migrations first.",
     );
   });
 
@@ -284,9 +287,9 @@ describe('hasDeploySchemaDrift', { timeout: driftTestTimeout }, () => {
       await chmod(unreadable, 0o000);
 
       expect(() => hasDeploySchemaDrift(root, 'sqlite')).toThrow(
-        'Failed to check Drizzle schema drift during deploy.',
+        'Failed to check Drizzle schema drift.',
       );
-      expect(await pathExists(join(root, '.void', 'deploy-drift-check'))).toBe(false);
+      expect(await driftCheckDirs(root)).toEqual([]);
     },
   );
 
@@ -303,11 +306,16 @@ describe('hasDeploySchemaDrift', { timeout: driftTestTimeout }, () => {
     );
 
     expect(() => hasDeploySchemaDrift(root, 'sqlite')).toThrow(
-      'Failed to check Drizzle schema drift during deploy.',
+      'Failed to check Drizzle schema drift.',
     );
-    expect(await pathExists(join(root, '.void', 'deploy-drift-check'))).toBe(false);
+    expect(await driftCheckDirs(root)).toEqual([]);
   });
 });
+
+async function driftCheckDirs(root: string): Promise<Array<string>> {
+  const names = await readdir(join(root, '.void'));
+  return names.filter((name) => name.startsWith('drift-check-'));
+}
 
 async function createTempApp(): Promise<string> {
   const root = await mkdtemp(
@@ -346,6 +354,7 @@ async function writeAuthSchema(
 ): Promise<void> {
   const outDir = join(root, '.void');
   await mkdir(outDir, { recursive: true });
+  await writeFile(join(root, 'void.json'), JSON.stringify({ auth: {} }));
   const extraColumn = options?.includeDisplayName ? '  displayName: text("display_name"),\n' : '';
   await writeFile(
     join(outDir, 'better-auth-schema.ts'),

@@ -44,6 +44,8 @@ void secret sync /secure/path/production.env
 
 Pass `--yes` to skip confirmation in scripts and CI.
 
+In CI on a Void platform, use a [project token that can only set secrets](../../guide/platform/installation/first-deployment.md#set-secrets-from-ci). `void secret put` accepts it too.
+
 Existing remote secrets absent from the file are kept. Every entry must be a server key declared in `env.ts`, and its value must pass validation.
 
 ## `void secret delete` {#void-secret-delete}

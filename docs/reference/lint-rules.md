@@ -5,7 +5,7 @@ outline: deep
 
 # Lint Rules
 
-Void ships rules for [oxlint](https://oxc.rs/docs/guide/usage/linter.html), the linter that `vp lint` runs. New apps use them by default. In an existing app, add them to `vite.config.ts`:
+Void ships rules for [oxlint](https://oxc.rs/docs/guide/usage/linter.html), the linter that `vp lint` runs. New apps use them by default. If your project already has an older Void without the rules, `void init` leaves them out and tells you which version has them. In an existing app, add them to `vite.config.ts`:
 
 ```ts
 import { defineConfig } from 'vite-plus';
@@ -60,7 +60,7 @@ interface AppBindings {
 }
 ```
 
-The rule also reports the type without fixing it if the file uses the same name as a value, such as `instanceof R2Bucket`. The import would hide the value.
+The rule also reports the type without fixing it if the file uses the same name as a value, such as `instanceof R2Bucket` or `export default R2Bucket`. The import would hide the value.
 
 It doesn't fix CommonJS either: a `.cts` file, or a `.ts` or `.tsx` file if `package.json` doesn't have `"type": "module"`. Add the import yourself. With `"moduleResolution": "Bundler"`, write the same import as above. With `"module": "Node16"`, TypeScript only accepts it there with an attribute:
 
@@ -75,7 +75,7 @@ The rule reports nothing in these cases:
 - The file has a comment such as `@ts-expect-error`, `@ts-ignore` or `@ts-nocheck`. An import could fix the error that the comment expects.
 - Another part of a Vue or Svelte component mentions the type. The rule checks one script block at a time.
 
-To find these files, the rule reads your repository from the highest folder with a `package.json`. Without a Git repository, it reads your workspace, which has a `pnpm-workspace.yaml` or a `package.json` with `workspaces`. Without a workspace, it reads only the package of the file.
+To find these files, the rule reads your repository from the highest folder with a `package.json` or a `pnpm-workspace.yaml`. Without a Git repository, it reads your workspace, which has a `pnpm-workspace.yaml` or a `package.json` with `workspaces`. Without a workspace, it reads only the package of the file.
 
 The rule doesn't read JavaScript files, `node_modules`, Git submodules and linked folders. A global type from one of these is unknown to the rule:
 

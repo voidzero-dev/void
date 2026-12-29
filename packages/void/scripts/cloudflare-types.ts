@@ -31,6 +31,8 @@ const CLOUDFLARE_NAME =
 const MERGED_INTERFACE = 'Disposable';
 const MODULES_NAMESPACE = 'CloudflareWorkersModule';
 const OWN_CLASS_PREFIX = 'Cloudflare_';
+/** The only class that takes a map of its events. */
+const EVENT_CLASS = 'EventTarget';
 /**
  * What these are in an app that has the browser's types: the browser's, so that a value of the app
  * fits, with what only Cloudflare has.
@@ -300,10 +302,11 @@ export function generateCloudflareTypes(
           edits.push({ start: name.start, end: name.start, text: OWN_CLASS_PREFIX });
         }
       }
-      // An event map names the app's `Event`, which isn't what Cloudflare's own class takes.
+      // An event map names the app's `Event`, which isn't what Cloudflare's own class takes. Streams
+      // keep their type arguments.
       if (
         isSyntaxNode(node.superTypeArguments) &&
-        shared.has(leftmostName(node.superClass) ?? '')
+        identifierName(node.superClass) === EVENT_CLASS
       ) {
         edits.push({
           start: node.superTypeArguments.start,
@@ -377,7 +380,8 @@ export function generateCloudflareTypes(
       'declare global {',
       '  namespace Cloudflare { interface Env {} interface GlobalProps {} }',
       // Browsers have none of these names, so declaring them doesn't change the browser's types.
-      '  interface Request { readonly cf?: IncomingRequestCfProperties | undefined }',
+      // Any request, also one that the app creates. `ExportedHandler` narrows it to an incoming one.
+      '  interface Request { readonly cf?: CfProperties | undefined }',
       // A request is also a valid init, so this takes the `cf` of a request too.
       '  interface RequestInit { cf?: CfProperties | undefined }',
       ...DRIZZLE_GLOBALS.map((name) => {

@@ -545,11 +545,14 @@ describe('void/import-cloudflare-types', () => {
       'pnpm/package.json': '{}',
       'pnpm/pnpm-workspace.yaml': 'packages: [app]\n',
       'pnpm/types/env.d.ts': 'interface R2Bucket { mine: true }\n',
+      // pnpm doesn't need a `package.json` at the root of a workspace.
+      'bare/pnpm-workspace.yaml': 'packages: [app]\n',
+      'bare/types/env.d.ts': 'interface R2Bucket { mine: true }\n',
       // A home folder can have a `package.json` that has nothing to do with the app.
       'home/package.json': '{}',
       'home/types/env.d.ts': 'interface R2Bucket { mine: true }\n',
     };
-    const apps = ['npm', 'pnpm', 'home'];
+    const apps = ['npm', 'pnpm', 'bare', 'home'];
     try {
       for (const app of apps) {
         await mkdir(join(folder, app, 'app/src'), { recursive: true });
@@ -564,9 +567,24 @@ describe('void/import-cloudflare-types', () => {
       const written = await Promise.all(
         apps.map(async (app) => await readFile(join(folder, app, 'app/src/index.ts'), 'utf8')),
       );
-      expect(written).toEqual([useBucket, useBucket, bucketImport + useBucket]);
+      expect(written).toEqual([useBucket, useBucket, useBucket, bucketImport + useBucket]);
     } finally {
       await rm(folder, { recursive: true });
+    }
+  });
+
+  it('keeps a value that the file exports', async () => {
+    const files = {
+      'src/globals.d.ts': 'declare const R2Bucket: { binding: string };\n',
+      'src/value.ts': 'export default R2Bucket;\n',
+      'src/both.ts': 'export default R2Bucket;\nexport const f = (bucket: R2Bucket) => bucket;\n',
+      // The value is in the same file.
+      'src/own.ts': 'declare global { const R2Bucket: 1 }\nexport default R2Bucket;\n',
+    };
+    const { reports, read } = await lint('values', rules, files, { args: ['--fix'] });
+    expect(reports).toEqual(["src/both.ts: Import R2Bucket from 'void/cloudflare'."]);
+    for (const [file, source] of Object.entries(files)) {
+      expect(await read(file)).toBe(source);
     }
   });
 

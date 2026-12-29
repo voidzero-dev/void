@@ -53,7 +53,7 @@ const VITE_PLUS_HINT = expect.stringMatching(
 
 const voidPackageJson = JSON.parse(
   await readFile(join(import.meta.dirname, '../../package.json'), 'utf8'),
-) as { peerDependencies: { vite: string } };
+) as { version: string; peerDependencies: { vite: string } };
 
 type Prompts = typeof import('@voidzero-dev/vite-plus-prompts');
 type PromptAnswer<T> = T | symbol | undefined | Promise<T | symbol | undefined>;
@@ -606,6 +606,54 @@ describe('init summary', () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+
+  it.each([
+    { name: 'an older release', installed: '1.0.0', lintRules: false },
+    { name: 'a release with the rules', installed: '1.99.0', lintRules: true },
+    { name: 'no install', installed: undefined, lintRules: false },
+  ])(
+    'loads the lint rules only if the Void that the project asked for has them: $name',
+    async ({ installed, lintRules }) => {
+      const root = await mkdtemp(join(tmpdir(), 'void-init-lint-rules-'));
+      try {
+        await writeFile(
+          join(root, 'package.json'),
+          JSON.stringify({ name: 'app', type: 'module', devDependencies: { void: '^1.0.0' } }),
+        );
+        mockSpawnSync.mockImplementation((_command, args) => {
+          if (Array.isArray(args) && args[0] === 'install') {
+            const directory = join(root, 'node_modules/void');
+            mkdirSync(directory, { recursive: true });
+            writeFileSync(
+              join(directory, 'package.json'),
+              JSON.stringify({
+                name: 'void',
+                version: installed,
+                exports: { '.': './index.mjs', ...(lintRules && { './oxlint-plugin': './a.mjs' }) },
+              }),
+            );
+          }
+          return { status: 0, stdout: '', stderr: '' };
+        });
+        const flags = ['--framework', 'react', '--starter', 'static', '--deploy', 'none'];
+
+        await runInitCommand(root, parseInitArgs(installed ? flags : [...flags, '--no-install']));
+
+        const config = await readFile(join(root, 'vite.config.ts'), 'utf8');
+        expect(config.includes('void/oxlint-plugin')).toBe(lintRules);
+        expect(config.includes('void/import-cloudflare-types')).toBe(lintRules);
+        const steps = summaryMessages('→').filter((step) => String(step).includes('lint rules'));
+        expect(steps).toEqual(
+          lintRules ? [] : [expect.stringContaining(`void@${voidPackageJson.version} has them`)],
+        );
+        if (installed && !lintRules) {
+          expect(steps[0]).toContain(`void@${installed} doesn't have them`);
+        }
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('keeps the output of the install and of drizzle-kit off the terminal', async () => {
     const root = await mkdtemp(join(tmpdir(), 'void-init-summary-quiet-'));

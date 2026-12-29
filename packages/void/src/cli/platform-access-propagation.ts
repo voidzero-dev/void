@@ -1,4 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises';
+import { discardResponse } from './discard-response.ts';
 
 const ACCESS_PROPAGATION_RETRIES = 30;
 const ACCESS_PROPAGATION_DELAY_MS = 2000;
@@ -56,7 +57,7 @@ export async function requestWithAccessPropagation(
       onProgress?.('Waiting for Cloudflare Access rules to propagate…');
     }
     budget.retries++;
-    await response.body?.cancel();
+    discardResponse(response);
     await delay(ACCESS_PROPAGATION_DELAY_MS, undefined, { signal });
   }
   return request();
