@@ -53,6 +53,7 @@ import type { FeatureEventData, FeatureRowData } from '../../features-data.ts';
 import type { AdminPageProps } from '../page-utils.ts';
 import { AdminCard } from './AdminCard.tsx';
 import { formatEventAge, formatNumber, formatProjectAge } from './format.ts';
+import { InlineCode } from './InlineCode.tsx';
 import { Layout } from './Layout.tsx';
 import { Notice } from './Notice.tsx';
 import { PageStack } from './PageStack.tsx';
@@ -238,7 +239,9 @@ export function FeaturesPage({ path, platformName, username }: AdminPageProps) {
             )}
           </div>
         </header>
-        {readOnlyReason && <Notice status="info" title={readOnlyReason} />}
+        {readOnlyReason && (
+          <Notice status="info" title={<InlineCode>{readOnlyReason}</InlineCode>} />
+        )}
         <div className="void-features-columns">
           <div>
             {group('ai')}
@@ -339,7 +342,7 @@ function FeatureRow({
   tokensUrl: string;
   check: CheckFeature;
 }) {
-  const { name, capability, title, summary, on, saved, needs, tokenProblem } = feature;
+  const { name, capability, title, summary, on, saved, needs, planNote, tokenProblem } = feature;
   const { permissions, projectCount } = feature;
   const NeededIcon = needs && FEATURE_ICONS[needs.capability];
   const checkAgain = (label: string) => (
@@ -430,7 +433,9 @@ function FeatureRow({
       </div>
       {message?.name === name ? (
         <div className="void-feature-note" data-tone="warning" role="status">
-          <p>{message.text}</p>
+          <p>
+            <InlineCode>{message.text}</InlineCode>
+          </p>
         </div>
       ) : needs && saved ? (
         <div className="void-feature-note" role="status">
@@ -444,7 +449,7 @@ function FeatureRow({
             Cloudflare refused the platform’s token. Add{' '}
             <b>{[...checked, ...unchecked].join(' and ')}</b> to it.{' '}
             {unchecked.length > 0 && `Void can’t check ${permissionNames(unchecked)}. `}
-            The token’s value stays the same.
+            The token’s value stays the same.{planNote && ` ${planNote}`}
           </p>
           <span>
             <Button
@@ -691,7 +696,7 @@ function FeatureDialog({
             />
           </label>
         )}
-        {error && <Notice role="alert" status="error" title={error} />}
+        {error && <Notice role="alert" status="error" title={<InlineCode>{error}</InlineCode>} />}
       </form>
     </Dialog>
   );

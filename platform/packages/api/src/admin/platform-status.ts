@@ -1,4 +1,4 @@
-import { parsePlatformInstallationManifest } from '@void/platform';
+import { parsePlatformInstallationManifest, stoppedRollbackMessage } from '@void/platform';
 import type {
   InstallationStatus,
   PlatformInstallationManifest,
@@ -7,6 +7,7 @@ import type {
 import { sql } from 'drizzle-orm';
 import type { Context } from 'hono';
 import type { ApiEnv } from '../env.ts';
+import { readRollbackWait } from '../installation-record.ts';
 
 export type PlatformStatusSnapshot = Readonly<{
   checkedAt: string;
@@ -18,7 +19,11 @@ export type PlatformStatusSnapshot = Readonly<{
     platformVersion: string;
     updatedAt: string;
     operation: PlatformLifecycleOperation | null;
+    /** A rollback that hasn't saved an operation yet. */
+    rollbackWait: 'running' | 'stopped' | null;
   }> | null;
+  /** What to do when a rollback was killed while it waited for deployments. */
+  repairMessage: string | null;
 }>;
 
 /**
@@ -64,6 +69,7 @@ export async function readPlatformStatus(
       platformVersion: manifest.platformVersion,
       updatedAt: manifest.updatedAt,
       operation: manifest.operation ?? null,
+      rollbackWait: await readRollbackWait(context.get('db'), manifest.id),
     };
   }
   return {
@@ -71,5 +77,6 @@ export async function readPlatformStatus(
     platformVersion: runningPlatformVersion(context),
     traffic: context.get('platformTrafficPaused') ? 'paused' : 'enabled',
     checkpoint,
+    repairMessage: checkpoint?.rollbackWait === 'stopped' ? stoppedRollbackMessage() : null,
   };
 }

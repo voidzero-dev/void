@@ -8,6 +8,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { PlatformStatusSnapshot } from '../../platform-status.ts';
 import type { PlatformVersionStatus } from '../../platform-upgrade.ts';
 import { formatDateTime } from './format.ts';
+import { InlineCode } from './InlineCode.tsx';
 import { Layout } from './Layout.tsx';
 import { NewVersionNotice } from './NewVersionNotice.tsx';
 import { PageStack } from './PageStack.tsx';
@@ -156,9 +157,11 @@ export function PlatformStatusPage({
   };
 
   const operation = current?.checkpoint?.operation;
+  const rollbackWait = current?.checkpoint?.rollbackWait;
   const waiting =
     operation?.phase === 'waiting-for-dns' || operation?.phase === 'waiting-for-sandbox-drain';
   const failed =
+    rollbackWait === 'stopped' ||
     operation?.phase === 'failed' ||
     (current?.checkpoint?.status === 'failed' && (!operation || operation.phase === 'complete'));
   const needsAttention = failed || waiting;
@@ -167,24 +170,30 @@ export function PlatformStatusPage({
     : current.traffic === 'paused'
       ? 'Traffic paused'
       : 'Traffic enabled';
-  const phaseLabel = failed
-    ? 'Operation needs attention'
-    : operation
-      ? (PHASE_LABELS[operation.phase] ?? 'Operation in progress')
-      : current?.checkpoint
-        ? `Installation ${current.checkpoint.status}`
-        : 'Installation status unavailable';
+  const phaseLabel = rollbackWait
+    ? rollbackWait === 'stopped'
+      ? 'Stopped, new deployments fail'
+      : 'Waiting for deployments to end'
+    : failed
+      ? 'Operation needs attention'
+      : operation
+        ? (PHASE_LABELS[operation.phase] ?? 'Operation in progress')
+        : current?.checkpoint
+          ? `Installation ${current.checkpoint.status}`
+          : 'Installation status unavailable';
   const actionLabel = operation ? (ACTION_LABELS[operation.action] ?? 'Operation') : 'Installation';
   const lifecycleState: StatusCardState = failed
     ? 'error'
     : waiting
       ? 'waiting'
-      : operation?.phase === 'complete' ||
-          (!operation && current?.checkpoint?.status === 'installed')
-        ? 'healthy'
-        : operation || current?.checkpoint
-          ? 'loading'
-          : 'unavailable';
+      : rollbackWait
+        ? 'loading'
+        : operation?.phase === 'complete' ||
+            (!operation && current?.checkpoint?.status === 'installed')
+          ? 'healthy'
+          : operation || current?.checkpoint
+            ? 'loading'
+            : 'unavailable';
   const state: StatusCardState =
     connection !== 'current'
       ? 'unavailable'
@@ -257,7 +266,9 @@ export function PlatformStatusPage({
                   <LifecycleIcon size={16} />
                 </span>
                 <span>
-                  <span className="void-platform-status-summary-label">{actionLabel}</span>
+                  <span className="void-platform-status-summary-label">
+                    {rollbackWait ? ACTION_LABELS.rollback : actionLabel}
+                  </span>
                   <strong>{phaseLabel}</strong>
                 </span>
               </li>
@@ -345,12 +356,14 @@ export function PlatformStatusPage({
                     <dd>{formatDateTime(current.checkpoint.updatedAt)}</dd>
                   </dl>
                 )}
-                {operation && !needsAttention && operation.phase !== 'complete' && (
-                  <p>
-                    Keep the CLI command running until it finishes. Refreshing this page won’t
-                    interrupt it.
-                  </p>
-                )}
+                {operation &&
+                  !needsAttention &&
+                  (operation.phase !== 'complete' || rollbackWait) && (
+                    <p>
+                      Keep the CLI command running until it finishes. Refreshing this page won’t
+                      interrupt it.
+                    </p>
+                  )}
               </SectionStack>
             )}
 
@@ -377,18 +390,28 @@ export function PlatformStatusPage({
               aria-labelledby="platform-recovery-heading"
             >
               <h3 id="platform-recovery-heading">Next step</h3>
-              <p>
-                {operation?.phase === 'waiting-for-dns'
-                  ? 'Wait for the zone to become active, then rerun the lifecycle command.'
-                  : operation?.phase === 'waiting-for-sandbox-drain'
-                    ? 'Complete the remaining Sandbox drain work using the CLI, then rerun the lifecycle command. Traffic stays paused until the cutover is verified.'
-                    : 'Review the CLI error and saved installation state. Resolve the error before resuming the same lifecycle command.'}
-              </p>
-              <p>
-                Use the recovery commands printed by the CLI and keep the same runtime files
-                {operation?.action === 'rollback' ? ', including the rollback source runtime' : ''}.
-                Reloading this page does not resume an operation.
-              </p>
+              {current?.repairMessage ? (
+                <p>
+                  <InlineCode>{current.repairMessage}</InlineCode>
+                </p>
+              ) : (
+                <>
+                  <p>
+                    {operation?.phase === 'waiting-for-dns'
+                      ? 'Wait for the zone to become active, then rerun the lifecycle command.'
+                      : operation?.phase === 'waiting-for-sandbox-drain'
+                        ? 'Complete the remaining Sandbox drain work using the CLI, then rerun the lifecycle command. Traffic stays paused until the cutover is verified.'
+                        : 'Review the CLI error and saved installation state. Resolve the error before resuming the same lifecycle command.'}
+                  </p>
+                  <p>
+                    Use the recovery commands printed by the CLI and keep the same runtime files
+                    {operation?.action === 'rollback'
+                      ? ', including the rollback source runtime'
+                      : ''}
+                    . Reloading this page does not resume an operation.
+                  </p>
+                </>
+              )}
             </SectionStack>
           )}
         </StatusCard>

@@ -273,6 +273,7 @@ it('names every permission, and says which one Void can’t check', async () => 
   const note = row('Sandboxes').getByRole('status');
   await note.getByText('Account → Containers → Edit and Account → Cloudchamber → Edit').waitFor();
   await note.getByText('Void can’t check Cloudchamber.').waitFor();
+  await note.getByText('Sandboxes also need Workers Paid.').waitFor();
 
   answerCloudflare = () => cfSuccess([]);
   await note.getByRole('button', { name: 'Check again' }).click();
@@ -286,7 +287,9 @@ it('says which scans start again with security audits', async () => {
   await page.goto(`${ORIGIN}/admin/features`);
   const dialog = page.getByRole('dialog', { name: 'Turn on Security audits?' });
   await featureSwitch('Security audits').click();
-  await dialog.getByText('It scans nothing until you choose a scan mode').waitFor();
+  await dialog
+    .getByText('It needs the Workers Paid plan. It scans nothing until you choose a scan mode')
+    .waitFor();
   await dialog.getByRole('button', { name: 'Cancel' }).click();
 
   await saveSecurityPolicy(env, { mode: 'all' });
@@ -322,6 +325,29 @@ it('shows the features read-only when a newer CLI saved the record', async () =>
   expect(await featureSwitch('Images').isDisabled()).toBe(true);
   expect(await featureSwitch('Vectorize').isDisabled()).toBe(true);
   expect(pageErrors).toEqual([]);
+}, 30_000);
+
+it('names the command that opens a platform after a killed rollback', async () => {
+  const updatedAt = '2026-10-05T00:00:00.000Z';
+  await installed(
+    { images: true },
+    {
+      status: 'provisioning',
+      operation: {
+        id: 'operation',
+        action: 'upgrade',
+        fromVersion: '1.21.0',
+        toVersion: '1.22.0',
+        phase: 'complete',
+        startedAt: updatedAt,
+        updatedAt,
+      },
+    },
+  );
+  await page.goto(`${ORIGIN}/admin/features`);
+  await page.getByText('A rollback stopped while it waited for deployments').waitFor();
+  expect(await page.locator('code').allTextContents()).toEqual(['void platform repair']);
+  expect(await featureSwitch('Images').isDisabled()).toBe(true);
 }, 30_000);
 
 it('says that Web Search starts again with AI, and can turn it off before that', async () => {

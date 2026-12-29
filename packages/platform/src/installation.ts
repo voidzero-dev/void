@@ -412,6 +412,25 @@ export function setInstallationEndpoints(
   };
 }
 
+/**
+ * Whether the record is the one of a rollback that waits for deployments to end. New deployments fail
+ * meanwhile, and nothing else has changed. Only that wait saves `provisioning` while the last
+ * operation is complete: every other command saves its own operation first.
+ *
+ * A rollback that was killed leaves the same record. No command holds the lifecycle lock then.
+ */
+export function isWaitingForDeployments({
+  operation,
+  status,
+}: Pick<PlatformInstallationManifest, 'operation' | 'status'>): boolean {
+  return status === 'provisioning' && operation?.phase === 'complete';
+}
+
+/** For a platform that `isWaitingForDeployments` although no command runs. */
+export function stoppedRollbackMessage(repair = 'void platform repair'): string {
+  return `A rollback stopped while it waited for deployments, so new deployments fail. Run \`${repair}\`.`;
+}
+
 export function transitionInstallation(
   manifest: PlatformInstallationManifest,
   status: InstallationStatus,

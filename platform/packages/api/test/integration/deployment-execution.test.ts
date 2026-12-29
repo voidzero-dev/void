@@ -140,8 +140,12 @@ function payload() {
   };
 }
 
-async function post(key: string = crypto.randomUUID(), body: unknown = payload(), jwt = user.jwt) {
-  const response = await app.fetch(
+async function requestDeploy(
+  key: string = crypto.randomUUID(),
+  body: unknown = payload(),
+  jwt = user.jwt,
+) {
+  return app.fetch(
     new Request(`https://api.test/projects/${project.id}/deploy`, {
       method: 'POST',
       headers: {
@@ -153,6 +157,10 @@ async function post(key: string = crypto.randomUUID(), body: unknown = payload()
     }),
     queuedEnv,
   );
+}
+
+async function post(...request: Parameters<typeof requestDeploy>) {
+  const response = await requestDeploy(...request);
   // Disconnect every observer immediately. Durable execution must not rely on
   // consuming this response, and no polling timers should escape the test.
   await response.body?.cancel();
@@ -341,6 +349,23 @@ describe('durable deployment admission and observation', () => {
       expect(await env.db.select().from(deployments)).toMatchObject([{ id, status: 'live' }]);
     },
   );
+
+  it.each([
+    [false, 'Deployments are paused for platform maintenance. Retry the deploy later.'],
+    [
+      true,
+      'A rollback of the platform stopped while it waited for deployments, so new deployments fail. Ask an administrator to run `void platform repair`.',
+    ],
+  ])('says who can open admission again after a killed rollback: %s', async (killed, message) => {
+    await checkpoint();
+    // Only that wait leaves `provisioning` with a complete operation. An upgrade saves its own first.
+    const operation = { phase: killed ? 'complete' : 'preparing' };
+    await env.db.execute(sql`UPDATE __void_platform_installation SET lifecycle_manifest =
+      ${JSON.stringify({ status: 'provisioning', desiredState: 'enabled', operation })}::jsonb`);
+    const response = await requestDeploy();
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: 'deployment_admission_closed', message });
+  });
 
   it('keeps the execution probe private and reports persisted pending work across disablement', async () => {
     await checkpoint();

@@ -1,5 +1,6 @@
 import { isRecord } from '@void/deploy-core';
 import {
+  isWaitingForDeployments,
   parsePlatformInstallationManifest,
   readPlatformCapabilities,
   serializePlatformCapabilities,
@@ -10,6 +11,7 @@ import type {
   PlatformInstallationManifest,
 } from '@void/platform';
 import { sql } from 'drizzle-orm';
+import { tryInstallationLifecycleLock } from './auth/configuration.ts';
 import { getPlatformCapabilities } from './capabilities.ts';
 import { createDb } from './db.ts';
 import type { DbOrTx } from './db.ts';
@@ -48,6 +50,35 @@ export async function readInstallationRecord(
       'invalid_installation',
     );
   }
+}
+
+/**
+ * Whether a rollback waits for deployments to end now, or was killed while it did. Both leave the same
+ * record, but a running command holds the lifecycle lock, which ends with its connection.
+ */
+export async function readRollbackWait(
+  db: DbOrTx,
+  installationId: string,
+): Promise<'running' | 'stopped' | null> {
+  const isWaiting = async (tx: DbOrTx) => {
+    const { rows } = await tx.execute<{
+      lifecycle_manifest: Pick<PlatformInstallationManifest, 'operation' | 'status'>;
+    }>(sql`
+      SELECT lifecycle_manifest FROM public.__void_platform_installation
+      WHERE singleton = true AND installation_id = ${installationId}
+    `);
+    return rows[0] !== undefined && isWaitingForDeployments(rows[0].lifecycle_manifest);
+  };
+  if (!(await isWaiting(db))) {
+    return null;
+  }
+  return db.transaction(async (tx) => {
+    if (!(await tryInstallationLifecycleLock(tx))) {
+      return 'running';
+    }
+    // The command can have ended since the first read.
+    return (await isWaiting(tx)) ? 'stopped' : null;
+  });
 }
 
 type InstallationRecordEnv = Pick<

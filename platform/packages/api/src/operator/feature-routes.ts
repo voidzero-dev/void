@@ -1,4 +1,4 @@
-import { PLATFORM_FEATURES } from '@void/platform';
+import { PLATFORM_FEATURES, platformFeatureNotice } from '@void/platform';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { readBudgetFor } from '../cloudflare-read-budget.ts';
@@ -53,7 +53,7 @@ export async function respondToFeatureChange(
       },
     );
   }
-  const { title, plural, cost, whenOff } = PLATFORM_FEATURES[name];
+  const { title, plural, whenOff } = PLATFORM_FEATURES[name];
   const respond = async () => {
     const details = await previewPlatformFeature(
       context.get('db'),
@@ -66,7 +66,7 @@ export async function respondToFeatureChange(
         ...details,
         title,
         plural: plural === true,
-        cost: cost ?? "billed to the platform's account",
+        ...platformFeatureNotice(name),
         whenOff,
       }),
     );

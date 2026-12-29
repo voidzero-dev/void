@@ -62,7 +62,7 @@ import {
   reconcileSharedEmailRecipient,
 } from '../email/shared-recipient-service.ts';
 import type { ApiEnv } from '../env.ts';
-import { confirmFeatureSettings } from '../installation-record.ts';
+import { confirmFeatureSettings, readRollbackWait } from '../installation-record.ts';
 import type { InvocationBudget } from '../invocation-budget.ts';
 import { checkCliVersionOrRespond } from '../middleware/cli-version.ts';
 import { databaseRestoreUnsettled, settleDatabaseRestore } from '../migrations/database-restore.ts';
@@ -141,6 +141,10 @@ import type { WorkerInput } from './shared.ts';
 
 const WORKER_UPLOAD_CLAIMED_MESSAGE =
   'this Worker upload belongs to another deployment; run the deploy again';
+
+/** To whoever deploys, who often isn't the one that rolled back the platform. */
+const PLATFORM_NEEDS_REPAIR_MESSAGE =
+  'A rollback of the platform stopped while it waited for deployments, so new deployments fail. Ask an administrator to run `void platform repair`.';
 
 /** Admission failures thrown out of the claim transaction, with the code each answers. */
 const ADMISSION_CONFLICTS = {
@@ -1587,8 +1591,14 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       );
     }
     if (err instanceof Error && Object.hasOwn(ADMISSION_CONFLICTS, err.message)) {
-      const conflict = ADMISSION_CONFLICTS[err.message as keyof typeof ADMISSION_CONFLICTS];
-      return apiError(context, 409, conflict.code, conflict.message);
+      const { code, message } =
+        ADMISSION_CONFLICTS[err.message as keyof typeof ADMISSION_CONFLICTS];
+      const installationId = context.env.PLATFORM_INSTALLATION_ID;
+      const needsRepair =
+        code === 'deployment_admission_closed' &&
+        installationId !== undefined &&
+        (await readRollbackWait(context.get('db'), installationId)) === 'stopped';
+      return apiError(context, 409, code, needsRepair ? PLATFORM_NEEDS_REPAIR_MESSAGE : message);
     }
     if (err instanceof Error && err.message === PROJECT_DELETING_ERROR_MESSAGE) {
       return projectDeleting(

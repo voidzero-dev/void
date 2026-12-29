@@ -1,12 +1,15 @@
 import {
   PLATFORM_CAPABILITY_NAMES,
   PLATFORM_FEATURES,
+  platformFeatureNotice,
   platformFeaturePermissions,
+  platformFeaturePlanNote,
   platformFeatureSlug,
 } from '@void/platform';
 import type {
   PlatformCapabilityName,
   PlatformFeatureGroup,
+  PlatformFeatureNotice,
   PlatformFeaturePermissions,
   PlatformFeatureWhenOff,
 } from '@void/platform';
@@ -20,29 +23,29 @@ import { readPlatformFeatureSettings, readTokenProblems } from '../platform-feat
 import type { FeatureTokenProblem } from '../platform-features.ts';
 import { usesCustomDomainRoutes } from '../provisioning/custom-domain-routes.ts';
 
-export type FeatureRowData = Readonly<{
-  capability: PlatformCapabilityName;
-  /** The name in requests, such as `ai-search`. */
-  name: string;
-  title: string;
-  group: PlatformFeatureGroup;
-  summary: string;
-  on: boolean;
-  /** Its own setting, which can be on while the feature in `needs` is off. */
-  saved: boolean;
-  /** The feature that this one is a part of, while that one is off. */
-  needs: Readonly<{ capability: PlatformCapabilityName; title: string }> | null;
-  /** The slugs of up to three projects that use it, newest deploy first. */
-  projects: ReadonlyArray<string>;
-  projectCount: number;
-  tokenProblem: FeatureTokenProblem | null;
-  permissions: PlatformFeaturePermissions;
-  cost: string;
-  projectLimit: string | null;
-  warning: string | null;
-  /** Null when only an upgrade can change the feature. */
-  whenOff: PlatformFeatureWhenOff | null;
-}>;
+export type FeatureRowData = PlatformFeatureNotice &
+  Readonly<{
+    capability: PlatformCapabilityName;
+    /** The name in requests, such as `ai-search`. */
+    name: string;
+    title: string;
+    group: PlatformFeatureGroup;
+    summary: string;
+    on: boolean;
+    /** Its own setting, which can be on while the feature in `needs` is off. */
+    saved: boolean;
+    /** The feature that this one is a part of, while that one is off. */
+    needs: Readonly<{ capability: PlatformCapabilityName; title: string }> | null;
+    /** The slugs of up to three projects that use it, newest deploy first. */
+    projects: ReadonlyArray<string>;
+    projectCount: number;
+    tokenProblem: FeatureTokenProblem | null;
+    permissions: PlatformFeaturePermissions;
+    /** What Cloudflare's refusal can mean besides a missing permission. */
+    planNote: string | null;
+    /** Null when only an upgrade can change the feature. */
+    whenOff: PlatformFeatureWhenOff | null;
+  }>;
 
 export type FeatureEventData = Readonly<{
   id: string;
@@ -99,8 +102,7 @@ export async function loadFeatures(context: Context<ApiEnv>) {
 }
 
 function describeFeature(name: PlatformCapabilityName, options: { customDomainRoutes: boolean }) {
-  const { title, group, summary, cost, planLimit, projectLimit, warning, whenOff } =
-    PLATFORM_FEATURES[name];
+  const { title, group, summary, whenOff } = PLATFORM_FEATURES[name];
   if (!group || !summary) {
     throw new Error(`The Features page has no description of ${name}.`);
   }
@@ -110,11 +112,8 @@ function describeFeature(name: PlatformCapabilityName, options: { customDomainRo
     group,
     summary,
     permissions: platformFeaturePermissions(name, options),
-    cost: cost
-      ? `${cost[0].toUpperCase()}${cost.slice(1)}.`
-      : `Cloudflare bills the platform’s account. ${planLimit ? 'Plans can limit what a project uses.' : `Plans don’t limit ${title}, so one busy project can run up the bill.`}`,
-    projectLimit: projectLimit ?? null,
-    warning: warning ?? null,
+    planNote: platformFeaturePlanNote(name),
+    ...platformFeatureNotice(name),
     whenOff: whenOff ?? null,
   };
 }
