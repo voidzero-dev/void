@@ -12,6 +12,7 @@ import { Link } from '@void/vue';
 const count = ref(0);
 </script>
 <template><button @click="count++">RELEASE {{ count }}</button>
-<Link href="/">Home</Link> <Link href="/other">Other</Link></template>`,
+<Link href="/">Home</Link> <Link href="/other">Other</Link>
+<form method="post"><input name="note" /><button>Order</button></form></template>`,
   },
 });

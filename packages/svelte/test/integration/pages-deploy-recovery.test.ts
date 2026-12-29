@@ -11,6 +11,7 @@ definePagesDeployRecoveryTests({
   let count = $state(0);
 </script>
 <button onclick={() => count++}>RELEASE {count}</button>
-<Link href="/">Home</Link> <Link href="/other">Other</Link>`,
+<Link href="/">Home</Link> <Link href="/other">Other</Link>
+<form method="post"><input name="note" /><button>Order</button></form>`,
   },
 });

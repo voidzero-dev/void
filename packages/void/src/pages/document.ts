@@ -10,7 +10,13 @@ export type PageDocumentParts = {
     /** A build-only document leaves out the page data, so it never hydrates. */
     documentOnly?: boolean | undefined;
   };
-  assetTags: { css: string; preloads: string; body: string; nonce?: string | undefined };
+  assetTags: {
+    recovery?: string | undefined;
+    css: string;
+    preloads: string;
+    body: string;
+    nonce?: string | undefined;
+  };
   /** Stylesheets of the lazy components the render loaded, from `assetTags.renderedCss()`. */
   renderedCss?: string | undefined;
   /**
@@ -53,7 +59,7 @@ export function renderPageDocumentShell(parts: PageDocumentParts): PageDocumentS
   return {
     start: `<!doctype html>
 <html${htmlAttrs}>
-<head>${headHtml}${parts.head ?? ''}${assetTags.css}${parts.renderedCss ?? ''}${assetTags.preloads}${parts.headEnd ?? ''}</head>
+<head>${headHtml}${parts.head ?? ''}${assetTags.recovery ?? ''}${assetTags.css}${parts.renderedCss ?? ''}${assetTags.preloads}${parts.headEnd ?? ''}</head>
 <body${bodyAttrs}>
   ${pageData}
   <div id="app"${parts.appAttributes ?? ''}>`,

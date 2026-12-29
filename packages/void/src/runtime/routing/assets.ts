@@ -40,6 +40,8 @@ export const ASSET_EXTENSIONS: Array<string> = [
 ];
 
 export type ClientAssetTags = {
+  /** An inline script that goes before the stylesheets, which would delay it. */
+  recovery?: string;
   css: string;
   preloads: string;
   body: string;
@@ -289,17 +291,16 @@ export function createClientAssetTags(
     ];
     // Empty in development and with `deployRecovery: false`.
     const build = pagesBuildId();
-    if (build !== '') {
-      const directory = '/' + entry.file.slice(0, entry.file.lastIndexOf('/') + 1);
-      preloadTags.unshift(`<script${attr}>${missingFilesScript(directory)}</script>`);
-      if (options.kind === 'pages') {
-        // The Pages client reads its build from the page, so no chunk carries the id.
-        preloadTags.unshift(
-          `<meta name="${PAGES_BUILD_META}" content="${escapeAttribute(build)}">`,
-        );
-      }
+    if (build !== '' && options.kind === 'pages') {
+      // The Pages client reads its build from the page, so no chunk carries the id.
+      preloadTags.unshift(`<meta name="${PAGES_BUILD_META}" content="${escapeAttribute(build)}">`);
     }
     const tags: ClientAssetTags = { css: stylesheets(css), preloads: preloadTags.join('\n'), body };
+    // Reloading the answer to a form would send the form again.
+    if (build !== '' && request.method === 'GET') {
+      const directory = '/' + entry.file.slice(0, entry.file.lastIndexOf('/') + 1);
+      tags.recovery = `<script${attr}>${missingFilesScript(directory)}</script>`;
+    }
     if (options.kind === 'pages') {
       // A lazy component's chunk is a dynamic import, so the route's walk above never reaches it.
       tags.importedCss = async (modules) => {

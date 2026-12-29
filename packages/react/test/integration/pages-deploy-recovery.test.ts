@@ -11,7 +11,8 @@ import { Link } from '@void/react';
 export default function Page() {
   const [count, setCount] = useState(0);
   return <><button onClick={() => setCount(count + 1)}>{\`RELEASE \${count}\`}</button>
-    <Link href="/">Home</Link> <Link href="/other">Other</Link></>;
+    <Link href="/">Home</Link> <Link href="/other">Other</Link>
+    <form method="post"><input name="note" /><button>Order</button></form></>;
 }`,
   },
 });

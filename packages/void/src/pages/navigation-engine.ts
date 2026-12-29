@@ -456,7 +456,7 @@ function claimDocumentReload(url: string, { startup = false } = {}): boolean {
 /** The next page that misses a file starts with the shortest delay again. */
 function clearMissingFilesReloads(): void {
   try {
-    sessionStorage.removeItem(MISSING_FILES_KEY);
+    sessionStorage.removeItem(MISSING_FILES_KEY + location.pathname + location.search);
   } catch {
     // Blocked storage has no count either.
   }

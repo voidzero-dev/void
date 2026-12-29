@@ -3257,27 +3257,28 @@ describe('typed client asset tags', () => {
   });
 
   it.each(['pages', 'islands'] as const)(
-    'watches the build files of %s from an inline script before their tags',
+    'watches the build files of %s from an inline script',
     async (kind) => {
       const manifest = {
         entry: { file: 'static/entry.js', imports: ['shared'] },
         shared: { file: 'static/shared.js' },
       };
-      const load = async (nonce?: string) =>
+      const load = async (method: string) =>
         createClientAssetTags({ entryId: 'entry', entryUrl: '/entry', kind }, async () => manifest)(
-          new Request('https://app.test/page'),
+          new Request('https://app.test/page', { method }),
           {},
           undefined,
-          nonce,
+          'abc',
         );
       // Without a build id, as in development or with `deployRecovery: false`.
-      expect((await load()).preloads).not.toContain('<script');
+      expect((await load('GET')).recovery).toBeUndefined();
       vi.stubGlobal('__VOID_PAGES_BUILD_ID__', 'build-1');
       try {
-        const { preloads } = await load('abc');
-        expect(preloads).toContain('<script nonce="abc">');
-        expect(preloads).toContain('script[type=module][src^="/static/"]');
-        expect(preloads.indexOf('<script')).toBeLessThan(preloads.indexOf('rel="modulepreload"'));
+        const { recovery } = await load('GET');
+        expect(recovery).toContain('<script nonce="abc">');
+        expect(recovery).toContain('script[type=module][src^="/static/"]');
+        // A reload would send the form again.
+        expect((await load('POST')).recovery).toBeUndefined();
       } finally {
         vi.unstubAllGlobals();
       }

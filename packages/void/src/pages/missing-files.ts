@@ -1,5 +1,5 @@
-/** Counts the reloads of one URL in session storage. The client removes it once a page starts. */
-export const MISSING_FILES_KEY = '__void_missing_files';
+/** With the page's path and query, the session storage key that counts its reloads. */
+export const MISSING_FILES_KEY = '__void_missing_files:';
 
 /** Resolves to true when a script of this document is missing and the page is about to reload. */
 export type ReloadForMissingFiles = () => Promise<boolean>;
@@ -23,34 +23,41 @@ declare global {
  * stays in the browser's cache for the next document. The requests also give the browser time to
  * report a missing preload, which can come after the `import()` of the same file fails.
  *
+ * Only a 404 counts as missing. Reloads would add to the load of a server that returns a 5xx. A
+ * visitor who typed something, or is already leaving through a link or a form, keeps the page.
+ *
  * The delays add up to about 95 seconds. Cloudflare documents "a few seconds" for a deploy to
  * reach every location, and versions have been seen to mix for 30 to 90.
  */
 export function missingFilesScript(directory: string): string {
   const files = `script[type=module][src^="${directory}"],link[rel=modulepreload][href^="${directory}"]`;
   return `(() => {
-  const key = '${MISSING_FILES_KEY}';
+  const key = '${MISSING_FILES_KEY}' + location.pathname + location.search;
   const files = '${files}';
   let failed = false;
+  let stopped = false;
   let reload;
   const start = async () => {
     try {
       const responses = await Promise.all(
         [...document.querySelectorAll(files)].map(({ src, href }) => fetch(src || href)),
       );
+      if (responses.some(({ ok, status }) => !ok && status !== 404)) return false;
       if (!failed && responses.every(({ ok }) => ok)) return false;
-      const url = location.pathname + location.search;
       const last = JSON.parse(sessionStorage.getItem(key));
-      const count = last?.url === url && Date.now() - last.at < 60000 ? last.count : 0;
+      const count = last && Date.now() - last.at < 60000 ? last.count : 0;
       if (count > 10) return false;
-      sessionStorage.setItem(key, JSON.stringify({ url, count: count + 1, at: Date.now() }));
-      setTimeout(() => location.reload(), Math.min(250 * 2 ** count, 16000));
+      sessionStorage.setItem(key, JSON.stringify({ count: count + 1, at: Date.now() }));
+      setTimeout(() => stopped || location.reload(), Math.min(250 * 2 ** count, 16000));
       return true;
     } catch {
       return false;
     }
   };
   window.__voidReloadForMissingFiles = () => (reload ??= start());
+  for (const type of ['input', 'submit', 'beforeunload']) {
+    addEventListener(type, () => { stopped = true; }, true);
+  }
   addEventListener('error', ({ target }) => {
     if (target.matches?.(files)) {
       failed = true;
