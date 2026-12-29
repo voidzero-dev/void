@@ -832,6 +832,79 @@ it('keeps an open status page on screen while its data loads', async () => {
   });
 }, 30_000);
 
+/** Hold back the requests for `url` until the returned function runs. */
+async function holdRequests(page: Page, url: string): Promise<() => void> {
+  let open!: () => void;
+  const opened = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  await page.route(url, async (route) => {
+    await opened;
+    await route.fallback();
+  });
+  return open;
+}
+
+it('lets an administrator open another page while the version changes', async () => {
+  await openStatusPage(async ({ page, refreshes, poll }) => {
+    // The page also polls when it opens. Hold only the next one.
+    await poll();
+    const answerPoll = await holdRequests(page, '**/admin/status.json');
+    const answerNavigation = await holdRequests(page, '**/admin/connected-apps');
+    const cancelled: Array<string> = [];
+    page.on('requestfailed', (request) => cancelled.push(new URL(request.url()).pathname));
+
+    const polled = page.waitForRequest('**/admin/status.json');
+    await page.clock.fastForward(5000);
+    await polled;
+    env = { ...env, PLATFORM_VERSION: '1.22.0' };
+    // Without a frame, the status page stays on screen, as it does right after the click.
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
+    const requested = page.waitForRequest('**/admin/connected-apps');
+    await page.getByRole('link', { name: 'Connected apps' }).click();
+    await requested;
+    const answered = page.waitForResponse('**/admin/status.json');
+    answerPoll();
+    await (await answered).finished();
+    await page.waitForTimeout(500);
+    expect(cancelled).not.toContain('/admin/connected-apps');
+
+    answerNavigation();
+    await page.clock.resume();
+    await page.getByRole('heading', { name: 'Connected apps', exact: true }).waitFor();
+    expect(new URL(page.url()).pathname).toBe('/admin/connected-apps');
+    expect(refreshes).toEqual([]);
+  });
+}, 30_000);
+
+it('loads an open status page again only if the load before it got an older version', async () => {
+  await openStatusPage(async ({ page, refreshes, poll, holdRefresh }) => {
+    const running = env;
+    const maintenance = { ...env, PLATFORM_TRAFFIC_STATE: 'staging' } as TestEnv;
+    const check = page.getByRole('button', { name: 'Check now' });
+    env = maintenance;
+    const answerNow = holdRefresh();
+    await poll();
+    env = running;
+    await poll();
+    expect(refreshes).toEqual([null]);
+    answerNow();
+    await expect.poll(() => refreshes).toEqual([null, '1.21.1']);
+    await check.waitFor();
+
+    // This load reaches the platform only after the next change.
+    const send = await holdRequests(page, '**/admin/status');
+    env = maintenance;
+    await poll();
+    env = { ...running, PLATFORM_VERSION: '1.22.0' };
+    await poll();
+    send();
+    await page.locator('.void-versions strong', { hasText: '1.22.0' }).first().waitFor();
+    await page.waitForTimeout(500);
+    expect(refreshes).toEqual([null, '1.21.1', '1.22.0']);
+  });
+}, 30_000);
+
 it('stops loading an open status page whose data keeps disagreeing with the live status', async () => {
   await openStatusPage(async ({ page, refreshes, poll, answer }) => {
     answer((path, body) => {

@@ -2,9 +2,9 @@
 
 import { Button } from '@nkzw/design';
 import type { PlatformLifecycleOperation } from '@void/platform';
-import { useRouter } from '@void/react';
+import { useNavigation, useRouter } from '@void/react';
 import { Activity, Check, Clock, Minus, Pause, X } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { PlatformStatusSnapshot } from '../../platform-status.ts';
 import type { PlatformVersionStatus } from '../../platform-upgrade.ts';
 import { formatDateTime } from './format.ts';
@@ -115,6 +115,7 @@ export function PlatformStatusPage({
   // Workers, an old one can still answer, so the next polls load them again. That has a limit,
   // because the page's answer can keep differing from the poll's.
   const router = useRouter();
+  const navigating = useNavigation().state !== 'idle';
   // After a rollback, a release from before the version checks sends no version.
   const liveVersion = current?.platformVersion ?? null;
   const pageVersion = version?.platformVersion ?? null;
@@ -123,21 +124,31 @@ export function PlatformStatusPage({
     loadsLeft: 0,
   });
   const lastPoll = useRef(snapshot);
-  useEffect(() => {
+  // A layout effect, because a click between a render and a later effect starts a navigation that
+  // this render doesn't know about.
+  useLayoutEffect(() => {
+    // A refresh would cancel a navigation. If the page is still here after it, this runs again.
+    if (navigating) {
+      return;
+    }
     // A load changes the page and the router, but only a poll can cause the next one.
     if (!current || current === lastPoll.current) {
       return;
     }
     lastPoll.current = current;
-    const isNew = liveVersion !== change.current.version;
-    if (isNew) {
+    const { version: lastVersion } = change.current;
+    if (liveVersion !== lastVersion) {
       change.current = { version: liveVersion, loadsLeft: LOADS_PER_CHANGE };
     }
-    if ((isNew || pageVersion !== liveVersion) && change.current.loadsLeft > 0) {
+    // Refresh status leaves no last version, and loads the data even if the page has this version.
+    if (
+      (lastVersion === undefined || pageVersion !== liveVersion) &&
+      change.current.loadsLeft > 0
+    ) {
       change.current.loadsLeft--;
       void router.refresh();
     }
-  }, [current, liveVersion, pageVersion, router]);
+  }, [current, liveVersion, navigating, pageVersion, router]);
   const refreshStatus = () => {
     // The next poll counts as a change. Without an answer to it, the last status stays.
     change.current = { loadsLeft: 0 };
