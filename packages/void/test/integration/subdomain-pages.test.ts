@@ -9,7 +9,7 @@ import {
   spawnFixtureServer,
   startServer,
 } from '../../../../test/integration-helpers.ts';
-import { launchPagesBrowser } from '../../../../test/pages-browser.ts';
+import { launchPagesBrowser, OTHER_COMPUTER } from '../../../../test/pages-browser.ts';
 import { renderVoidConfig } from '../../src/config-write.ts';
 
 const repository = join(import.meta.dirname, '../../../..');
@@ -188,9 +188,15 @@ export default defineMiddleware((c) => c.text('no reports', 403));
 `,
       );
       await writeFile(join(fixture.root, 'pages/login.css'), 'button { color: rgb(1, 2, 3); }\n');
+      const login = PAGES.react
+        .source('Sign in')
+        .replace('<button', '<><img src={logo} /><button')
+        .replace('</button>', '</button></>');
       for (const [file, source] of Object.entries({
         ...files,
-        'pages/login.tsx': `import './login.css';\n${PAGES.react.source('Sign in')}`,
+        // Too large to become a part of the page's code.
+        'pages/logo.svg': `<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><!--${' '.repeat(5000)}--></svg>`,
+        'pages/login.tsx': `import './login.css';\nimport logo from './logo.svg';\n${login}`,
       })) {
         await writeFile(join(fixture.root, file), source);
       }
@@ -202,6 +208,9 @@ export default defineMiddleware((c) => c.text('no reports', 403));
 
       // Subdomains are for apps on Cloudflare.
       const hosts = 'void.config.ts' in files ? ['localhost'] : ['localhost', 'x7k2.localhost'];
+      if (browser.browserType().name() === 'chromium') {
+        hosts.push(OTHER_COMPUTER);
+      }
       for (const host of hosts) {
         const { tab, failures } = await openTab(base, '/', host);
         expect(new URL(tab.url()).pathname).toBe('/login');
@@ -211,6 +220,10 @@ export default defineMiddleware((c) => c.text('no reports', 403));
         expect(await button.evaluate((element) => getComputedStyle(element).color)).toBe(
           'rgb(1, 2, 3)',
         );
+        const logo = tab.locator('img');
+        await expect
+          .poll(() => logo.evaluate((image) => (image as HTMLImageElement).naturalWidth))
+          .toBe(9);
         expect(failures).toEqual([]);
       }
     },

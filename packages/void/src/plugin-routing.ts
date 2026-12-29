@@ -870,9 +870,14 @@ export function routingPlugin(
       publicFiles().map(({ path }) => [path, 0]),
     ));
     const { redirectRules = [], fallbackRules = [], headerRules = [] } = compileOptions;
-    const routed = [
-      ...fileOwners().map(({ pattern }) => segmentPatternMatcher(pattern)),
+    const { routes: routeFiles, websockets = [], pages } = completedScan();
+    const routes = [
+      ...[...routeFiles, ...websockets].map(({ pattern }) => segmentPatternMatcher(pattern)),
       ...(compileOptions.auth ? [segmentPatternMatcher('/api/auth/*')] : []),
+    ];
+    const routed = [
+      ...routes,
+      ...pages.pages.map(({ pattern }) => segmentPatternMatcher(pattern)),
       ...fallbackRules.map(({ source }) => patternMatcher(source)),
     ];
     const redirects = redirectRules.map(({ source, host }) => ({
@@ -887,6 +892,7 @@ export function routingPlugin(
       isRedirected: ({ hostname, pathname }) =>
         redirects.some(({ host, matches }) => (!host || host === hostname) && matches(pathname)),
       isRouted: (path) => routed.some((matches) => matches(path)),
+      isRoute: (path) => routes.some((matches) => matches(path)),
       hasHeaderRule: (path) => headers.some((matches) => matches(decodeFilePath(path))),
       isNamedByMiddleware: (path) => isNamed.some((matches) => matches(path)),
     };

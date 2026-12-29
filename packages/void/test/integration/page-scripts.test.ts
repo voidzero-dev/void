@@ -135,6 +135,8 @@ export default defineConfig({
     );
     const files = {
       ...sources,
+      // Vite adds this extension when it looks for a file at `/docs/v1.2`.
+      'docs/v1.2.json': '{}\n',
       // A page that is itself in the assets folder.
       [`pages/${assets}/notes/[file].tsx`]: page('Note'),
       [`pages/${assets}/notes/[file].server.ts`]: sources['pages/[...slug].server.ts'],
@@ -361,6 +363,23 @@ export default defineConfig({
       expect(await video.text()).not.toBe('video');
     },
   );
+
+  it('answers with a page beside a file that has its URL and one more extension', async () => {
+    const requests: Array<Record<string, string>> = [
+      { 'Sec-Fetch-Dest': 'empty' },
+      { 'Sec-Fetch-Dest': 'image' },
+      // From another computer on plain HTTP, the browser doesn't say what it loads.
+      { Host: '192.0.2.1' },
+    ];
+    for (const { mode, base } of servers) {
+      for (const headers of requests) {
+        const response = await fetch(`${base}/docs/v1.2`, { headers });
+        const asked = `${mode}: ${JSON.stringify(headers)}`;
+        expect(response.status, asked).toBe(200);
+        expect(await response.text(), asked).toContain('<button>Docs');
+      }
+    }
+  });
 
   it('keeps every other URL with an extension on the page', async () => {
     for (const { mode, base } of servers) {

@@ -436,6 +436,16 @@ export default (c) => c.text('refused ' + c.req.path, 403);
     });
   });
 
+  it('stays up after a socket for a URL that is not valid', async () => {
+    const { port } = await start();
+    const host = `x7k2.localhost:${port}`;
+    expect(await openSocket(port, host, '//a%2fb', 'vite-hmr')).toMatchObject({
+      message: expect.stringContaining('worker'),
+    });
+    await openSocket(port, host, 'http://[/', 'vite-hmr').catch(() => {});
+    expect((await get(port, `localhost:${port}`, '/')).text).toBe('home');
+  });
+
   it('keeps hot reload on its own port', async () => {
     const hmrPort = await getFreePort();
     const { dev } = await start({ hmr: { port: hmrPort, host: '127.0.0.1' } });
