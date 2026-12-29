@@ -5,7 +5,7 @@ outline: deep
 
 # Lint Rules
 
-Void ships rules for [oxlint](https://oxc.rs/docs/guide/usage/linter.html), the linter that `vp lint` runs. New apps use them by default. In an existing app, add them to `vite.config.ts`:
+Void ships rules for [oxlint](https://oxc.rs/docs/guide/usage/linter.html), the linter that `vp lint` runs. New apps use them by default. If your project already has an older Void without the rules, `void init` leaves them out and tells you which version has them. In an existing app, add them to `vite.config.ts`:
 
 ```ts
 import { defineConfig } from 'vite-plus';
@@ -57,7 +57,7 @@ interface AppBindings {
 }
 ```
 
-The rule also reports the type without fixing it if the file uses the same name as a value, such as `instanceof R2Bucket`. The import would hide the value.
+The rule also reports the type without fixing it if the file uses the same name as a value, such as `instanceof R2Bucket` or `export default R2Bucket`. The import would hide the value.
 
 It doesn't fix CommonJS either: a `.cts` file, or a `.ts` or `.tsx` file if `package.json` doesn't have `"type": "module"`. Add the import yourself. With `"moduleResolution": "Bundler"`, write the same import as above. With `"module": "Node16"`, TypeScript only accepts it there with an attribute:
 
