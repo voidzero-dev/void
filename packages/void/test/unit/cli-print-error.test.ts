@@ -49,20 +49,27 @@ it('reports any other failure as invalid_command', async () => {
   });
 });
 
-/** What an 80-column terminal, or a log without one, gets. */
+/**
+ * What an 80-column terminal, or a log without one, gets after the error symbol. Terminals without
+ * Unicode get `x` for it, and Windows counts as one unless its environment says otherwise.
+ */
 async function printed(message: string): Promise<string> {
   const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
   const write = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
   Object.defineProperty(process.stderr, 'columns', { value: 80, configurable: true });
   await printCliError(new Error(message), false);
   expect(stdout).not.toHaveBeenCalled();
-  return stripVTControlCharacters(write.mock.calls.map(([chunk]) => String(chunk)).join(''));
+  const output = stripVTControlCharacters(
+    write.mock.calls.map(([chunk]) => String(chunk)).join(''),
+  );
+  expect(output).toMatch(/^[■x] /);
+  return output.slice(2);
 }
 
 it('prints a command to run without a line break in it', async () => {
   const message =
     'platform: This platform runs Void 1.22.0, but this CLI is 1.21.1. Run `npx void@1.22.0 platform repair example-a1b2c3d4 --yes`.';
-  expect(await printed(message)).toBe(`■ ${message}\n`);
+  expect(await printed(message)).toBe(`${message}\n`);
 });
 
 it('still wraps an error that has no command', async () => {
@@ -72,7 +79,7 @@ it('still wraps an error that has no command', async () => {
     ),
   ).toBe(
     [
-      '■ deploy: Set `name` in void.config.ts. A project needs a name before its first ',
+      'deploy: Set `name` in void.config.ts. A project needs a name before its first ',
       '  deploy, and `account` too.',
       '',
     ].join('\n'),
