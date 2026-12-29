@@ -325,7 +325,7 @@ async function assertFeatureCanTurnOn(
 }
 
 async function saveTokenProblem(
-  db: Db,
+  db: DbOrTx,
   name: PlatformCapabilityName,
   problem: FeatureTokenProblem | null,
 ): Promise<void> {
@@ -691,10 +691,6 @@ export async function changePlatformFeature(
       hasSetOrigin,
     });
   }
-  if (saved.result === 'changed' && !change.on) {
-    // A check from before it was on says nothing about the token now.
-    await saveTokenProblem(db, change.name, null);
-  }
   return {
     changed: saved.result === 'changed',
     repaired: saved.result === 'unchanged' && hasSetOrigin,
@@ -787,6 +783,11 @@ async function savePlatformFeature(
       )
       WHERE singleton = true
     `);
+    if (!on) {
+      // A check from before it was on says nothing about the token now. In this transaction, because
+      // nothing may fail between saving a setting and publishing it.
+      await saveTokenProblem(tx, name, null);
+    }
     return { result: 'changed', manifest };
   });
 }

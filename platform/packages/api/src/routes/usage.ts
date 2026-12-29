@@ -329,7 +329,11 @@ export async function queryProjectImages(
   if (!data.some((row) => Number(row.earlier) > 0)) {
     return new Map();
   }
-  return new Map(data.map((row) => [row.project_id, Math.round(Number(row.images))]));
+  // A project without images has no row.
+  return new Map([
+    ...projectIds.map((id) => [id, 0] as const),
+    ...data.map((row) => [row.project_id, Math.round(Number(row.images))] as const),
+  ]);
 }
 
 async function queryProjectUsage(

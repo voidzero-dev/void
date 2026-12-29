@@ -26,6 +26,7 @@ import {
   projects,
   sandboxDrainCheckpoints,
   securityScans,
+  platformSettings,
 } from '../../src/schema.ts';
 import { securityLocalTreeKey } from '../../src/security/local-check.ts';
 import { securityRawOutputPrefix } from '../../src/security/maintenance.ts';
@@ -338,14 +339,16 @@ it('turns a feature on and off without a deploy', async () => {
 });
 
 it.each([
-  ['9000', 4120],
-  // The platform started counting this month, so the number would be too low.
-  ['0', undefined],
+  ['9000', 4120, 0],
+  // The platform started counting this month, so the numbers would be too low.
+  ['0', undefined, undefined],
 ])(
   'previews a change with the projects that use the feature, with %s images before this month',
-  async (earlier, images) => {
+  async (earlier, images, imagesOfOther) => {
     await installed({ images: true });
     const { project } = await liveProject('web', { bindings: { images: 'IMAGES' } });
+    // Without any image, so Cloudflare has no row for it.
+    const { project: other } = await liveProject('docs', { bindings: { images: 'IMAGES' } });
 
     answerCloudflare = (path) =>
       path.endsWith('/analytics_engine/sql')
@@ -359,12 +362,16 @@ it.each([
         changed: true,
         title: 'Images',
         platform: { name: 'Example', domain: 'example.app' },
-        projects: [{ id: project.id, slug: 'web' }],
         whenOff: { applies: 'now' },
       },
     });
-    const [listed] = preview.body.projects as Array<{ images?: number }>;
-    expect(listed.images).toBe(images);
+    const listed = preview.body.projects as Array<{ id: string; images?: number }>;
+    expect(new Map(listed.map((row) => [row.id, row.images]))).toEqual(
+      new Map([
+        [project.id, images],
+        [other.id, imagesOfOther],
+      ]),
+    );
     expect(await savedCapabilities()).toMatchObject({ images: true });
   },
 );
@@ -869,6 +876,35 @@ it.each([false, true])(
     expect(put).not.toHaveBeenCalled();
   },
 );
+
+it('turns nothing off when it fails to clear what the last token check found', async () => {
+  await installed({ images: true });
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  await env.db
+    .insert(platformSettings)
+    .values({ key: 'featureTokenProblem.images', value: 'missing' });
+  await env.db.execute(sql`
+    CREATE FUNCTION fail_delete() RETURNS trigger LANGUAGE plpgsql
+      AS $$ BEGIN RAISE EXCEPTION 'delete failed'; END $$`);
+  await env.db.execute(sql`
+    CREATE TRIGGER fail_delete BEFORE DELETE ON platform_settings
+      FOR EACH ROW EXECUTE FUNCTION fail_delete()`);
+  try {
+    expect(await setFeature('images', 'off')).toMatchObject({ status: 500 });
+  } finally {
+    await env.db.execute(sql`DROP FUNCTION fail_delete() CASCADE`);
+  }
+  // The setting and the Workers still agree.
+  expect(await savedCapabilities()).toMatchObject({ images: true });
+  expect(await publishedCapabilities()).toMatchObject({ images: true });
+
+  expect(await setFeature('images', 'off')).toMatchObject({
+    status: 200,
+    body: { changed: true, published: true },
+  });
+  expect(await publishedCapabilities()).toMatchObject({ images: false });
+  expect(await env.db.select().from(platformSettings)).toEqual([]);
+});
 
 it('finishes a change whose publication was lost, when it runs again or at the next cron', async () => {
   await installed({ images: true });
