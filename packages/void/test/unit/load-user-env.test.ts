@@ -19,7 +19,8 @@ const BUN_MODULE = `data:text/javascript,${encodeURIComponent(`
 import nodeModule from 'node:module';
 const { registerHooks, ...rest } = nodeModule;
 const url = 'data:text/javascript,' + encodeURIComponent(
-  'const { registerHooks, ...rest } = process.getBuiltinModule("node:module"); export default rest;'
+  'const { registerHooks, ...rest } = process.getBuiltinModule("node:module");' +
+  'export default rest; export const { createRequire } = rest;'
 );
 registerHooks({
   resolve: (specifier, context, next) =>
@@ -147,6 +148,68 @@ console.log(JSON.stringify(loaded));
       expect(JSON.parse(stdout)).toEqual(expected);
     },
   );
+
+  it.each([
+    ['Node.js', []],
+    ['Bun', ['--import', BUN_MODULE]],
+  ])('reads a schema from CommonJS files on every load in %s', async (_name, args) => {
+    const root = await createTempProject();
+    const source = (file: string) =>
+      JSON.stringify(pathToFileURL(join(import.meta.dirname, '../../src', file)).href);
+    const publicEnv = JSON.stringify(join(import.meta.dirname, '../../src/runtime/env/public.ts'));
+    const script = join(root, 'load.mjs');
+    await writeFile(
+      script,
+      `import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { loadAppEnvSchema } from ${source('host/load-user-env.ts')};
+
+const write = (file, text) => {
+  mkdirSync(dirname(join(import.meta.dirname, file)), { recursive: true });
+  writeFileSync(join(import.meta.dirname, file), text);
+};
+const declare = (file, key) =>
+  write(file, 'const { defineEnv, string } = require(' + ${JSON.stringify(publicEnv)} + ');' +
+    'module.exports = defineEnv({ ' + key + ': string() });');
+const load = async (file) =>
+  Object.keys((await loadAppEnvSchema(join(import.meta.dirname, file))) ?? {}).join();
+
+write('package.json', '{ "type": "commonjs" }');
+declare('first/env.js', 'FIRST');
+declare('second/env.js', 'SECOND');
+declare('shared/schema.js', 'SHARED');
+// Two apps, and a file for each that only passes the schema on.
+write('third/env.js', "module.exports = require('../shared/schema.js');");
+write('fourth/env.js', "module.exports = require('../shared/schema.js');");
+write('node_modules/packaged/index.js', "module.exports = require('./schema.js');");
+declare('node_modules/packaged/schema.js', 'PACKAGED');
+write('fifth/env.js', "require('packaged');");
+// Node never runs this one again.
+write('shared/schema.mjs', "import { defineEnv, string } from " +
+  JSON.stringify(${source('runtime/env/public.ts')}) + "; defineEnv({ ES_MODULE: string() });");
+write('sixth/env.js', "require('../shared/schema.mjs');");
+
+const apps = ['first', 'second', 'third', 'fourth', 'fifth', 'sixth'];
+const loaded = [];
+for (const app of [...apps, ...apps, 'third']) {
+  loaded.push(await load(app + '/env.js'));
+}
+declare('first/env.js', 'EDITED');
+declare('shared/schema.js', 'SHARED_EDITED');
+for (const app of ['first', 'third', 'fourth', 'second']) {
+  loaded.push(await load(app + '/env.js'));
+}
+console.log(JSON.stringify(loaded));
+`,
+    );
+    const { stdout, stderr } = await spawnAsync(process.execPath, [...args, script], {
+      encoding: 'utf8',
+    });
+    expect(stderr).toBe('');
+    const first = ['FIRST', 'SECOND', 'SHARED', 'SHARED', 'PACKAGED', 'ES_MODULE'];
+    const edited = ['EDITED', 'SHARED_EDITED', 'SHARED_EDITED', 'SECOND'];
+    expect(JSON.parse(stdout)).toEqual([...first, ...first, 'SHARED', ...edited]);
+  });
 
   it('wraps runtime failures with the source file path', async () => {
     const root = await createTempProject();
