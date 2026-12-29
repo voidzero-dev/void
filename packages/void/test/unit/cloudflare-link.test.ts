@@ -260,6 +260,64 @@ describe('verified existing Worker link', () => {
       'nodejs_als',
     ]);
   });
+  it('imports existing Worker flags over framework-generated SvelteKit flags', async () => {
+    const deps = options();
+    await rm(deps.configPath);
+    await writeFile(
+      join(root, 'package.json'),
+      JSON.stringify({ dependencies: { '@sveltejs/kit': '^2.0.0' } }),
+    );
+    await writeFile(
+      join(root, 'void.config.ts'),
+      `export default { cloudflare: { name: 'site' } };\n`,
+    );
+    syncFrameworkCompatibility(root, {
+      compatibilityDate: '2026-02-24',
+      workerFlags: undefined,
+      cloudflareFlags: undefined,
+      requiredFlags: ['nodejs_als'],
+    });
+    deps.configPath = materializeCloudflareConfig(root);
+    deps.readExistingWorker.mockResolvedValue({
+      ...worker,
+      runtime: {
+        compatibility_date: '2026-02-24',
+        compatibility_flags: ['nodejs_compat', 'nodejs_als'],
+      },
+    });
+
+    await prepareExistingCloudflareDeploy(deps);
+
+    expect(JSON.parse(await readFile(deps.configPath, 'utf8')).compatibility_flags).toEqual([
+      'nodejs_compat',
+      'nodejs_als',
+    ]);
+    expect(
+      JSON.parse(await readFile(join(root, 'void.lock.json'), 'utf8')).frameworkCompatibilityFlags,
+    ).toBeUndefined();
+  });
+  it('keeps validating authored compatibility flags when linking', async () => {
+    const deps = options();
+    await rm(deps.configPath);
+    await writeFile(
+      join(root, 'package.json'),
+      JSON.stringify({ dependencies: { '@sveltejs/kit': '^2.0.0' } }),
+    );
+    await writeFile(
+      join(root, 'void.config.ts'),
+      `export default { cloudflare: { name: 'site', compatibility_flags: ['nodejs_als'] } };\n`,
+    );
+    deps.configPath = materializeCloudflareConfig(root);
+    deps.readExistingWorker.mockResolvedValue({
+      ...worker,
+      runtime: {
+        compatibility_date: '2026-02-24',
+        compatibility_flags: ['nodejs_compat', 'nodejs_als'],
+      },
+    });
+
+    await expect(prepareExistingCloudflareDeploy(deps)).rejects.toThrow('Keep the existing Worker');
+  });
   it.each([
     ['legacy', '__VOID_VERSION_METADATA'],
     ['legacy', 'APP_VERSION'],

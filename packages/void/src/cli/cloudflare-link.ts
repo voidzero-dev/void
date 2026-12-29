@@ -12,7 +12,11 @@ import type {
 import { applyEdits, modify, parse } from 'jsonc-parser';
 import type { ParseError } from 'jsonc-parser';
 import { basename, join } from 'pathslash';
-import { materializeCloudflareConfig, persistCloudflareConfig } from '../cloudflare-config.ts';
+import {
+  materializeCloudflareConfig,
+  persistCloudflareConfig,
+  readCloudflareConfigState,
+} from '../cloudflare-config.ts';
 import { isUnchangedDeploySeed } from '../config-write.ts';
 import { readConfig } from '../config.ts';
 import { detectFramework } from '../plugin-inference.ts';
@@ -22,7 +26,11 @@ import type { RunDeployOptions } from './deploy.ts';
 import { discoverFrameworkWranglerFiles } from './framework-config-migrate.ts';
 import { confirm, isCancel, log } from './interactive-prompts.ts';
 import { readDeploymentPlatform, writeDeploymentPlatform } from './project.ts';
-import { frameworkRequiredCompatibilityFlags, syncFrameworkCompatibility } from './wrangler.ts';
+import {
+  frameworkFlagsSatisfyRequirements,
+  frameworkRequiredCompatibilityFlags,
+  syncFrameworkCompatibility,
+} from './wrangler.ts';
 
 const LINK_FILE = '.void/cloudflare-link.json';
 export type CloudflareLink = {
@@ -154,29 +162,66 @@ export async function prepareExistingCloudflareDeploy(options: {
   const framework = detectFramework(options.root);
   const frameworkName = framework && framework.class !== 'a' ? framework.name : undefined;
   const voidConfig = readConfig(options.root);
+  const requiredFlags = frameworkRequiredCompatibilityFlags(frameworkName, 'deploy');
   syncFrameworkCompatibility(options.root, {
     workerFlags: voidConfig.worker?.compatibility_flags,
     cloudflareFlags: voidConfig.cloudflare?.compatibility_flags,
-    requiredFlags: frameworkRequiredCompatibilityFlags(frameworkName, 'deploy'),
+    requiredFlags,
     onlyWhenTracked: true,
   });
-  const text = readFileSync(options.configPath, 'utf8');
-  const config = parse(text) as Record<string, unknown> | null | undefined;
+  let text = readFileSync(options.configPath, 'utf8');
+  const initialConfig = parse(text) as Record<string, unknown> | null | undefined;
   if (
-    typeof config?.name !== 'string' ||
-    !config.name ||
-    (pending && (pending.accountId !== options.accountId || pending.workerName !== config.name))
+    typeof initialConfig?.name !== 'string' ||
+    !initialConfig.name ||
+    (pending &&
+      (pending.accountId !== options.accountId || pending.workerName !== initialConfig.name))
   ) {
     throw new Error(
       'The configured account or Worker differs from the existing Cloudflare link. Restore the original target before retrying.',
     );
   }
+  const workerName = initialConfig.name;
+  let config: Record<string, unknown> = initialConfig;
   const existing = await (options.readExistingWorker ?? readExistingCloudflareWorker)({
     runWrangler: options.runWrangler,
     configPath: options.configPath,
-    workerName: config.name,
+    workerName,
     accountId: options.accountId,
   });
+  const localFlags =
+    Array.isArray(config.compatibility_flags) &&
+    config.compatibility_flags.every((flag): flag is string => typeof flag === 'string')
+      ? config.compatibility_flags
+      : undefined;
+  const remoteFlags = Array.isArray(existing.runtime.compatibility_flags)
+    ? existing.runtime.compatibility_flags.filter(
+        (flag): flag is string => typeof flag === 'string',
+      )
+    : [];
+  const frameworkFlags = readCloudflareConfigState(options.root)?.frameworkCompatibilityFlags;
+  const hasAuthoredFlags =
+    voidConfig.cloudflare?.compatibility_flags !== undefined ||
+    voidConfig.worker?.compatibility_flags !== undefined;
+  const localFlagsAreOnlyFrameworkGenerated =
+    !hasAuthoredFlags &&
+    localFlags !== undefined &&
+    localFlags.length > 0 &&
+    frameworkFlags !== undefined &&
+    localFlags.every((flag) => frameworkFlags.includes(flag));
+  if (
+    localFlagsAreOnlyFrameworkGenerated &&
+    frameworkFlagsSatisfyRequirements(remoteFlags, requiredFlags)
+  ) {
+    syncFrameworkCompatibility(options.root, {
+      workerFlags: undefined,
+      cloudflareFlags: undefined,
+      requiredFlags: [],
+      onlyWhenTracked: true,
+    });
+    text = readFileSync(options.configPath, 'utf8');
+    config = parse(text) as Record<string, unknown>;
+  }
   const patch: LinkedWorkerPatch = { account_id: options.accountId, keep_vars: true };
   // Native deploys may add version metadata only to their generated artifact.
   // Reuse the inspected binding when omitted; authored replacements still fail validation.
@@ -216,7 +261,7 @@ export async function prepareExistingCloudflareDeploy(options: {
   const receipt = pending?.candidateReceipt;
   saveCloudflareLink(options.root, {
     accountId: options.accountId,
-    workerName: config.name,
+    workerName,
     ...(receipt?.parentVersionId === existing.versionId ? { candidateReceipt: receipt } : {}),
   });
   writeFileSync(options.configPath, updated);

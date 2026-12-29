@@ -14,6 +14,8 @@ import {
   ensureWranglerCompatibilityDate,
   ensureWranglerCompatibilityFlags,
   ensureWranglerNodejsAlsFlag,
+  frameworkFlagsSatisfyRequirements,
+  frameworkRequiredCompatibilityFlags,
   LATEST_KNOWN_COMPAT_DATE,
   readExistingLiveBindingConfig,
   readProvisionedBindingEntry,
@@ -516,6 +518,31 @@ describe('writeProvisionedWranglerConfig compatibility flags', () => {
     const raw = await readRaw('wrangler.jsonc');
     expect(raw).toContain('/* required by SDK */');
     expect(parseJsoncRaw(raw).compatibility_flags).toEqual(['nodejs_als']);
+  });
+});
+
+describe('frameworkRequiredCompatibilityFlags', () => {
+  it('keeps nodejs_als in dev but leaves Nitro frameworks to their generated flags', () => {
+    expect(frameworkRequiredCompatibilityFlags('astro', 'serve')).toEqual(['nodejs_als']);
+    expect(frameworkRequiredCompatibilityFlags('nuxt', 'serve')).toEqual(['nodejs_als']);
+    expect(frameworkRequiredCompatibilityFlags('analog', 'serve')).toEqual(['nodejs_als']);
+    expect(frameworkRequiredCompatibilityFlags('astro', 'build')).toEqual(['nodejs_als']);
+    expect(frameworkRequiredCompatibilityFlags('nuxt', 'build')).toEqual([]);
+    expect(frameworkRequiredCompatibilityFlags('analog', 'build')).toEqual([]);
+    expect(frameworkRequiredCompatibilityFlags('analog', 'deploy')).toEqual([]);
+    expect(frameworkRequiredCompatibilityFlags('sveltekit', 'deploy')).toEqual(['nodejs_als']);
+    expect(frameworkRequiredCompatibilityFlags(undefined, 'deploy')).toEqual([]);
+  });
+});
+
+describe('frameworkFlagsSatisfyRequirements', () => {
+  it('treats nodejs_compat as satisfying nodejs_als', () => {
+    expect(frameworkFlagsSatisfyRequirements(['nodejs_compat'], ['nodejs_als'])).toBe(true);
+    expect(frameworkFlagsSatisfyRequirements(['nodejs_compat', 'nodejs_als'], ['nodejs_als'])).toBe(
+      true,
+    );
+    expect(frameworkFlagsSatisfyRequirements([], ['nodejs_als'])).toBe(false);
+    expect(frameworkFlagsSatisfyRequirements(['nodejs_als'], ['nodejs_compat'])).toBe(false);
   });
 });
 

@@ -927,7 +927,22 @@ export function frameworkRequiredCompatibilityFlags(
   if (command === 'serve') {
     return ['nodejs_als'];
   }
-  return frameworkName === 'nuxt' ? [] : ['nodejs_als'];
+  // Nitro-based frameworks generate their own compatibility flags.
+  return frameworkName === 'nuxt' || frameworkName === 'analog' ? [] : ['nodejs_als'];
+}
+
+const ALS_CAPABLE_FLAGS = new Set(['nodejs_als', 'nodejs_compat', 'nodejs_compat_v2']);
+
+/** Whether a set of flags satisfies a framework's required compatibility flags. */
+export function frameworkFlagsSatisfyRequirements(
+  flags: ReadonlyArray<string>,
+  requiredFlags: ReadonlyArray<string>,
+): boolean {
+  return requiredFlags.every((flag) =>
+    flag === 'nodejs_als'
+      ? flags.some((candidate) => ALS_CAPABLE_FLAGS.has(candidate))
+      : flags.includes(flag),
+  );
 }
 
 /**
