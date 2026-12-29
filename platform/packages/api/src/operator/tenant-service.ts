@@ -31,9 +31,9 @@ import {
   changeUserRole,
   countUserDeploymentsToday,
   deleteUser,
+  getCommittedDeployment,
   getDomainsByProjectId,
-  deploymentSubdomains,
-  projectDomainOf,
+  getRoutedDeployment,
   shownDomain,
   getProject,
   getProjectBuilds,
@@ -71,9 +71,8 @@ import {
   queryBatchProjectUsageWindows,
   ZERO_USAGE,
 } from '../routes/usage.ts';
-import { readQueueRoute, serializeQueueRoute, queueRouteKey } from '../routing-records.ts';
+import { queueRouteKey } from '../routing-records.ts';
 import {
-  computeDispatchLimits,
   projectRouteKeys,
   sandboxBlockKey,
   setProjectBrowserRate,
@@ -90,12 +89,12 @@ import {
   projects,
   users,
 } from '../schema.ts';
-import { isAdminSuspended, projectSuspensionKey, routingSuspensionReason } from '../suspension.ts';
+import { isAdminSuspended, projectSuspensionKey } from '../suspension.ts';
 import { getCurrentBillingPeriodStart } from '../tiers.ts';
 import type { DeployManifest, Project, User } from '../types.ts';
 import {
   resolveProjectZeroTrustRoutingForPublication,
-  rewriteProjectRouteMetadata,
+  projectRouteRefresh,
 } from '../zero-trust/routing.ts';
 import { OperatorError, preview } from './common.ts';
 
@@ -813,58 +812,29 @@ async function republishProjectOwnerState(
     if (!project || project.user_id !== expectedOwnerUserId || project.status === 'deleting') {
       return null;
     }
-    const [owner, activeDeployment, domains] = await Promise.all([
-      requireUser(tx, project.user_id),
-      project.active_deployment_id
-        ? tx
-            .select({
-              manifest: deployments.manifest,
-              platform_subdomains: deployments.platform_subdomains,
-            })
-            .from(deployments)
-            .where(eq(deployments.id, project.active_deployment_id))
-            .limit(1)
-            .then((rows) => rows[0] ?? null)
-        : null,
-      getDomainsByProjectId(tx, project.id),
-    ]);
-    let manifest: DeployManifest | null = null;
-    if (activeDeployment?.manifest) {
-      manifest = JSON.parse(activeDeployment.manifest) as DeployManifest;
-    }
-    const dispatchLimits = computeDispatchLimits(
-      await resolvePlanLimits(tx, owner.plan),
-      manifest?.limits,
+    const owner = await requireUser(tx, project.user_id);
+    const refresh = await projectRouteRefresh(
+      tx,
+      project,
+      await resolveProjectZeroTrustRoutingForPublication(tx, project.id),
     );
-    const protection = await resolveProjectZeroTrustRoutingForPublication(tx, project.id);
-    for (const key of projectRouteKeys(project, domains)) {
+    // While a deployment goes live, some routes can be for it and others for the one before.
+    const queues = [
+      await getCommittedDeployment(tx, project),
+      await getRoutedDeployment(tx, project),
+    ].flatMap((deployment) =>
+      deployment?.manifest
+        ? ((JSON.parse(deployment.manifest) as DeployManifest).queues ?? [])
+        : [],
+    );
+    for (const key of new Set([
+      ...projectRouteKeys(project, await getDomainsByProjectId(tx, project.id)),
+      // The queue relay reads its limits from these entries, as fetch does from the routes above.
+      ...queues.map(({ name }) => queueRouteKey(project.id, name)),
+    ])) {
       const raw = await context.env.ROUTING.get(key);
-      if (!raw) {
-        continue;
-      }
-      await context.env.ROUTING.put(
-        key,
-        rewriteProjectRouteMetadata(JSON.parse(raw) as Record<string, unknown>, {
-          projectId: project.id,
-          userId: owner.id,
-          limits: dispatchLimits,
-          suspended: routingSuspensionReason(owner.suspended_reason),
-          zeroTrust: protection,
-          projectDomain: projectDomainOf(domains),
-          subdomains: deploymentSubdomains(activeDeployment),
-        }),
-      );
-    }
-    // The queue relay reads its limits from these entries, as fetch does from the routes above.
-    for (const queue of manifest?.queues ?? []) {
-      const key = queueRouteKey(project.id, queue.name);
-      const raw = await context.env.ROUTING.get(key);
-      const route = raw ? readQueueRoute(raw) : null;
-      if (route) {
-        await context.env.ROUTING.put(
-          key,
-          serializeQueueRoute({ ...route, limits: dispatchLimits }),
-        );
+      if (raw) {
+        await context.env.ROUTING.put(key, await refresh(key, raw));
       }
     }
     // Background runs (cron, queues) pause only for an administrator suspension;

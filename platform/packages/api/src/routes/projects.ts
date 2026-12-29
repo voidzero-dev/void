@@ -1,6 +1,5 @@
 import { isDestructiveSql, NON_ERROR_REQUEST_OUTCOMES, tokenizeSql } from '@void/deploy-core';
 import { readTextPrefix, retry, sleep } from '@void/deploy-core/async';
-import type { ProjectZeroTrustRouting } from '@void/edge';
 import { sql as drizzleSql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
@@ -157,6 +156,7 @@ import {
   switchProjectProtection,
 } from '../zero-trust/project.ts';
 import {
+  projectRouteRefresh,
   resolveProjectZeroTrustRoutingForPublication,
   withProjectZeroTrustRouting,
 } from '../zero-trust/routing.ts';
@@ -924,7 +924,10 @@ const app = new Hono<ApiEnv>()
     // we restore KV, cron, and queue state from the callback's undo log.
     let rollbackLeaseId: string | undefined;
     const rollbackOwnerId = crypto.randomUUID();
-    const externalUndo: Array<(zeroTrust: ProjectZeroTrustRouting | null) => Promise<void>> = [];
+    /** `refresh` updates what changed in a route since the rollback read it. */
+    const externalUndo: Array<
+      (refresh: (key: string, raw: string) => string | Promise<string>) => Promise<void>
+    > = [];
     const routingValuesWritten = new Map<string, string | null>();
     let externalCompensated = false;
     let rollbackCommitted = false;
@@ -1391,7 +1394,7 @@ const app = new Hono<ApiEnv>()
             }
             const previous = await context.env.ROUTING.get(key);
             snapshottedRoutingKeys.add(key);
-            externalUndo.push(async (currentZeroTrust) => {
+            externalUndo.push(async (refresh) => {
               const written = routingValuesWritten.get(key);
               if (written === undefined) {
                 return;
@@ -1407,12 +1410,7 @@ const app = new Hono<ApiEnv>()
               if (undo.value === null) {
                 await context.env.ROUTING.delete(key);
               } else {
-                await context.env.ROUTING.put(
-                  key,
-                  key === projectRouteKey(lockedProject) || isDomainRouteKey(key)
-                    ? withProjectZeroTrustRouting(undo.value, currentZeroTrust, lockedProject.id)
-                    : undo.value,
-                );
+                await context.env.ROUTING.put(key, await refresh(key, undo.value));
               }
             });
           };
@@ -1656,7 +1654,12 @@ const app = new Hono<ApiEnv>()
             const compensationErrors: Array<unknown> = [];
             for (const undo of externalUndo.reverse()) {
               try {
-                await undo(outgoingZeroTrust);
+                // The project was locked since then, so only this rollback changed the routes.
+                await undo((key, raw) =>
+                  key === projectRouteKey(lockedProject) || isDomainRouteKey(key)
+                    ? withProjectZeroTrustRouting(raw, outgoingZeroTrust, lockedProject.id)
+                    : raw,
+                );
               } catch (compensationError) {
                 compensationErrors.push(compensationError);
               }
@@ -1795,13 +1798,15 @@ const app = new Hono<ApiEnv>()
                   // Corrupt or replaced ownership always suppresses stale undo.
                 }
               }
-              if (!stillOwnsLease) {
+              const currentProject = await getProject(tx, projectId);
+              if (!stillOwnsLease || !currentProject) {
                 return;
               }
               const zeroTrust = await resolveProjectZeroTrustRoutingForPublication(tx, projectId);
+              const refresh = await projectRouteRefresh(tx, currentProject, zeroTrust);
               for (const undo of [...externalUndo].reverse()) {
                 try {
-                  await undo(zeroTrust);
+                  await undo(refresh);
                 } catch (compensationError) {
                   compensationErrors.push(compensationError);
                 }

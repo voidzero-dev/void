@@ -1187,7 +1187,11 @@ describe('POST /projects/:id/deploy', () => {
     expect(domainRestoreFailed).toBe(true);
     // The failed custom-domain undo is first in reverse order. The slug
     // restoration must still run instead of being skipped after that error.
-    expect(await env.ROUTING.get(project.slug)).toBe(previousRouting);
+    expect(JSON.parse((await env.ROUTING.get(project.slug))!)).toEqual({
+      ...JSON.parse(previousRouting),
+      userId: user.id,
+      limits: { cpuMs: 10, subRequests: 50 },
+    });
     expect(syncedStates.at(-1)).toEqual(previousCronState);
   });
 
@@ -2468,7 +2472,9 @@ describe('POST /projects/:id/deploy', () => {
     const events = await readAllEvents(second);
 
     expect(events.some((event) => (event as DeployEvent).event === 'done')).toBe(false);
-    expect(await env.ROUTING.get(routingKey)).toBe(previousQueueRouting);
+    expect(JSON.parse((await env.ROUTING.get(routingKey))!)).toEqual(
+      JSON.parse(previousQueueRouting!),
+    );
   });
 
   it('does not overwrite live queue KV when a conflicting deploy fails', async () => {
