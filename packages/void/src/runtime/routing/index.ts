@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import {
+  allowsHeaderRule,
   compilePattern,
   replaceCachePolicy,
   hasProtectedPageActionContentType,
@@ -252,6 +253,13 @@ export function createRoutingRuntime(
       (namedFileRequests.has(c.req.raw) ? namedFileUrl(pathname, options.htmlHandling) : pathname)
     );
   };
+  /**
+   * Requests that this app rewrote. A platform applies header and fallback rules to every other one, and
+   * can't know the paths of these.
+   */
+  const rewrittenHere = new WeakSet<Request>();
+  const leavesRulesToPlatform = (c: Context): boolean =>
+    options.managedDispatch === true && !rewrittenHere.has(c.req.raw);
   let middlewareDiagnostic = options.middlewareDiagnostic;
   const intentionalResponses = new WeakSet<Response>();
   const responseOrigins = new WeakMap<Context, WeakMap<Response, NotFoundOrigin>>();
@@ -405,6 +413,7 @@ export function createRoutingRuntime(
   /** The URL that nothing has, where a rewrite of this request led. */
   const rewrittenMisses = new WeakMap<Context, string>();
   const dispatch = async (request: Request, c: Context, trace: string): Promise<Response> => {
+    rewrittenHere.add(request);
     // The rewritten request sends a session this request resolved or started, as the browser
     // will next, so every lookup there finds it, including direct Better Auth API calls.
     const session = requestSessionCookies.get(c.req.raw);
@@ -635,7 +644,7 @@ export function createRoutingRuntime(
         const isFileRequest = isRead && /\/[^/]+\.[^/]+$/.test(path);
         const mayBeFile = (origin === 'missing-file' || origin === 'miss') && !c.isRewritten();
         const isPageRequest = isRead && !isApiPath(path);
-        if (isMissingPath && !handlerNotFound.has(c.req.raw)) {
+        if (origin === 'miss' && !handlerNotFound.has(c.req.raw)) {
           // An older platform applies them to nothing else. Its rule for an SPA's shell has every path.
           c.res.headers.set('X-Void-No-Match', isPageRequest ? '1' : 'other');
         }
@@ -659,7 +668,9 @@ export function createRoutingRuntime(
         }
         const response = handler(c);
         if (explicit) {
-          return response;
+          return response instanceof Response
+            ? withNotFoundPolicy(response)
+            : response.then(withNotFoundPolicy);
         }
         return Promise.resolve(response).then((miss) => {
           if (miss.status === 404 && !intentionalResponses.has(miss)) {
@@ -699,7 +710,7 @@ export function createRoutingRuntime(
       }
       return async (c) => {
         const originalNotFound = c.notFound;
-        const denyNotFound = () => notFound(c);
+        const denyNotFound = async () => withNotFoundPolicy(await notFound(c));
         const restoreNotFound = replaceContextMethod(c, 'notFound', denyNotFound);
         // The writable field now shadows Hono 5's getter until restoreNotFound runs.
         const writable: { notFound: typeof originalNotFound } = c;
@@ -819,6 +830,9 @@ export function createRoutingRuntime(
       }
     },
     headerMiddleware: (rules, phase) => async (c, next) => {
+      if (leavesRulesToPlatform(c)) {
+        return next();
+      }
       const authErrorsOnly = phase === 'auth-error';
       await next();
       dropReplacedFileHeaders(c);
@@ -847,14 +861,12 @@ export function createRoutingRuntime(
         return;
       }
       const asset = isUnchangedStaticAsset(c);
+      const own = new Headers(c.res.headers);
       for (const [key, [name, value]] of last) {
         if (key === 'content-type' && hasProtectedPageActionContentType(c.res)) {
           continue;
         }
-        if (
-          protectCache &&
-          (key === 'cache-control' || key === 'pragma' || SHARED_CACHE_HEADERS.includes(key))
-        ) {
+        if (!allowsHeaderRule(own, name, value)) {
           continue;
         }
         // A Set-Cookie rule adds its cookie and keeps the response's own cookies.
@@ -874,15 +886,27 @@ export function createRoutingRuntime(
       }
     },
     applyFallback: (c, rules) =>
-      fallbackHandled.has(c.req.raw) || handlerNotFound.has(c.req.raw) || isRoutingRuleExempt()
+      leavesRulesToPlatform(c) ||
+      fallbackHandled.has(c.req.raw) ||
+      handlerNotFound.has(c.req.raw) ||
+      isRoutingRuleExempt()
         ? Promise.resolve(undefined)
         : applyRules(c, rules, true),
     answersWithFallback: (c, rules) =>
+      !leavesRulesToPlatform(c) &&
       !fallbackHandled.has(c.req.raw) &&
       !handlerNotFound.has(c.req.raw) &&
       !isRoutingRuleExempt() &&
       matchRule(rules, new URL(c.req.url), false) !== undefined,
   };
+}
+
+/** What `c.notFound()` sends. A later deploy or a new record can add it, so no cache keeps it by default. */
+function withNotFoundPolicy(response: Response): Response {
+  if (response.status === 404 && !response.headers.has('Cache-Control')) {
+    response.headers.set('Cache-Control', 'no-store');
+  }
+  return response;
 }
 
 function redirectLocation(

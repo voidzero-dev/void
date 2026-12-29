@@ -213,10 +213,15 @@ export const VoidHeader = {
     public: false,
   },
   /**
-   * The path of the page in a stored copy, when middleware or a fallback rule led the request to
-   * another one. Only that page may be sent from the copy, with the header rules for its path.
+   * The path of the page in a stored copy, when middleware rewrote the request to another one. Only
+   * that page may be sent from the copy.
    */
   PagePath: { name: 'Void-Page-Path', level: 'asserted', direction: 'both', public: false },
+  /**
+   * In a platform's stored copy: the path that a fallback rule led to. Its header rules apply, and not
+   * those of the path that the visitor asked for.
+   */
+  FallbackPath: { name: 'Void-Fallback-Path', level: 'asserted', direction: 'both', public: false },
   /**
    * In a stored copy: the headers that the page set or removed, by name. One with a `+` before it is
    * added to what middleware sets. `*` stands for all of them.
