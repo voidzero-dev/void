@@ -140,7 +140,7 @@ async function serializeDocument(document: unknown): Promise<SerializedFileInput
   const { name, blob } = (document ?? {}) as { name?: string; blob?: Blob };
   if (typeof blob?.arrayBuffer !== 'function') {
     throw new TypeError(
-      `ai: ai.toMarkdown() needs a Blob for '${name}'. For bytes, pass new Blob([bytes], { type: 'application/pdf' }) with the file's own type.`,
+      `ai: ai.toMarkdown() needs a Blob as 'blob'${name ? ` for '${name}'` : ''}. For bytes, pass { name, blob: new Blob([bytes], { type: 'application/pdf' }) } with the file's own type.`,
     );
   }
   return serializeFile(blob, name);

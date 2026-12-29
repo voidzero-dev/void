@@ -130,7 +130,10 @@ describe.each(['service binding', 'HTTPS'] as const)('files through the AI proxy
     const app = await connect(route, env);
     await expect(
       app((ai) => ai.toMarkdown([{ name: 'a.pdf', blob: Uint8Array.of(1) as never }])),
-    ).rejects.toThrow("ai: ai.toMarkdown() needs a Blob for 'a.pdf'.");
+    ).rejects.toThrow("ai: ai.toMarkdown() needs a Blob as 'blob' for 'a.pdf'. For bytes");
+    await expect(app((ai) => ai.toMarkdown(Uint8Array.of(1) as never))).rejects.toThrow(
+      "ai: ai.toMarkdown() needs a Blob as 'blob'. For bytes",
+    );
     expect(app.requests).toEqual([]);
   });
 
