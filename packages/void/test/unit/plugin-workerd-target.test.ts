@@ -105,7 +105,7 @@ describe('findWorkerdUnsupportedFeatures', () => {
     [
       'server env values whose names differ only in case',
       { serverEnvKeys: ['API_KEY', 'LOG_LEVEL', 'Api_Key', 'api_key'] },
-      `env: target: 'workerd' cannot tell the server values API_KEY, Api_Key, api_key apart. workerd reads each of them from the environment variable WORKERD_SECRET_API_KEY.`,
+      `env: target: 'workerd' cannot tell the server values API_KEY, Api_Key, api_key apart. workerd reads each of them from the environment variable API_KEY.`,
     ],
     [
       'a server env value that no environment variable can name',
@@ -206,12 +206,12 @@ describe('findWorkerdOutputDirectoryProblems', () => {
     // The target replaces these with a copy of the output: of itself, here.
     ['.void/workerd/worker', '.void/workerd/worker'],
     ['.void/workerd/assets', '.void/workerd/assets'],
-    ['.void/workerd/.wrangler', '.void/workerd/.wrangler/state'],
+    ['.void/workerd/.cloudflare', '.void/workerd/.cloudflare/state'],
     ['a directory of its own in .void/workerd', '.void/workerd/dist/ssr'],
     ['a path that is not normalized', 'dist/../.void/workerd/worker/'],
     // No path tells whether its volume takes names that differ only in case for one name.
     ['.void/workerd under a name in another case', '.void/WORKERD'],
-    ['a directory below such a name', '.VOID/Workerd/.wrangler'],
+    ['a directory below such a name', '.VOID/Workerd/.cloudflare'],
   ])('refuses %s as an output directory', (_title, path) => {
     const problems = findWorkerdOutputDirectoryProblems(APP, directory(path));
     expect(problems).toHaveLength(1);
@@ -257,7 +257,9 @@ describe('findWorkerdOutputDirectoryProblems', () => {
     async function createApp(ran = true): Promise<string> {
       const root = await mkdtemp(join(tmpdir(), 'void-workerd-directories-'));
       roots.push(root);
-      await mkdir(join(root, ran ? '.void/workerd/.wrangler/state' : '.void'), { recursive: true });
+      await mkdir(join(root, ran ? '.void/workerd/.cloudflare/state' : '.void'), {
+        recursive: true,
+      });
       await mkdir(join(root, 'dist'));
       return root;
     }
@@ -282,14 +284,14 @@ describe('findWorkerdOutputDirectoryProblems', () => {
         const root = await createApp();
         await symlink(join(root, '.void'), join(root, 'state'));
         await symlink(join(root, '.void/workerd'), join(root, 'served'));
-        await symlink(join(root, '.void/workerd/.wrangler'), join(root, 'data'));
+        await symlink(join(root, '.void/workerd/.cloudflare'), join(root, 'data'));
         for (const path of [
           'state/workerd',
           'state/workerd/worker',
           'served',
           'served/assets',
           // The data of the app, which a build would empty.
-          'served/.wrangler',
+          'served/.cloudflare',
           'data',
         ]) {
           expect(findWorkerdOutputDirectoryProblems(root, directory(path)), path).toEqual(
@@ -312,7 +314,7 @@ describe('findWorkerdOutputDirectoryProblems', () => {
 
       it('refuses the directory that the output is a link to, and one that holds the link', async () => {
         const root = await createApp(false);
-        await mkdir(join(root, 'volume/app/.wrangler'), { recursive: true });
+        await mkdir(join(root, 'volume/app/.cloudflare'), { recursive: true });
         await symlink(join(root, 'volume/app'), join(root, '.void/workerd'));
         for (const path of ['volume/app', 'volume/app/worker', 'volume', '.void']) {
           expect(findWorkerdOutputDirectoryProblems(root, directory(path)), path).toEqual(
@@ -328,7 +330,7 @@ describe('findWorkerdOutputDirectoryProblems', () => {
       const output = join(root, '.void/workerd');
       const volume = join(output, 'assets/volume');
       await mkdir(volume, { recursive: true });
-      await symlink(volume, join(output, '.wrangler'), 'junction');
+      await symlink(volume, join(output, '.cloudflare'), 'junction');
       expect(findWorkerdOutputDirectoryProblems(root, directory('dist'))).toEqual([
         expect.stringContaining('overlaps .void/workerd/assets'),
       ]);
@@ -348,7 +350,7 @@ describe('findWorkerdOutputDirectoryProblems', () => {
         '.VOID/workerd/worker',
         '.Void/Workerd/Assets/x',
         // The data of the app, which a build would empty where the volume ignores case.
-        '.void/WORKERD/.wrangler',
+        '.void/WORKERD/.cloudflare',
       ]) {
         expect(findWorkerdOutputDirectoryProblems(root, directory(path)), path).toEqual(
           refused(path),
@@ -701,7 +703,7 @@ describe('findWorkerdBuildProblems', () => {
         dev({ ...devConfig, secrets: { required: ['TOKEN', 'token'] } }),
       ),
     ).toEqual([
-      `env: target: 'workerd' cannot tell the server values TOKEN, token apart. workerd reads each of them from the environment variable WORKERD_SECRET_TOKEN.`,
+      `env: target: 'workerd' cannot tell the server values TOKEN, token apart. workerd reads each of them from the environment variable TOKEN.`,
     ]);
   });
 
@@ -951,7 +953,7 @@ describe('writeWorkerdOutput', () => {
 
     await write(join(build.workerDir, 'assets/chunk-def.js'), 'export const chunk = 2;');
     expect(() => writeWorkerdOutput(build.root, build, ['Token', 'TOKEN'])).toThrow(
-      `env: target: 'workerd' cannot tell the server values Token, TOKEN apart. workerd reads each of them from the environment variable WORKERD_SECRET_TOKEN.`,
+      `env: target: 'workerd' cannot tell the server values Token, TOKEN apart. workerd reads each of them from the environment variable TOKEN.`,
     );
     expect(await files(build.output)).toEqual(before);
   });
@@ -969,7 +971,7 @@ describe('writeWorkerdOutput', () => {
   it('replaces its three entries on a rebuild and keeps the state workerd wrote', async () => {
     const build = await createBuild();
     writeWorkerdOutput(build.root, build);
-    const state = join(build.output, '.wrangler/state/workerd/kv/KVNamespace/metadata.sqlite');
+    const state = join(build.output, '.cloudflare/state/workerd/v1/kv/KVNamespace/metadata.sqlite');
     await write(state, 'stored data');
     await write(join(build.output, 'notes.txt'), 'kept');
 
@@ -1053,7 +1055,7 @@ describe('workerdServerEnvHint', () => {
         { key: 'logLevel', required: false },
       ]),
     ).toBe(
-      'workerd reads the server values of the app from its environment: WORKERD_SECRET_API_TOKEN (required), WORKERD_SECRET_LOGLEVEL',
+      'workerd reads the server values of the app from its environment: API_TOKEN (required), LOGLEVEL',
     );
   });
 

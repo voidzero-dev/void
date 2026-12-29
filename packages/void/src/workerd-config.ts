@@ -105,14 +105,15 @@ const NESTED_KEYS: ReadonlyArray<readonly [path: string, keys: ReadonlyArray<str
 ];
 
 /**
- * The `secrets` keys that are converted. workerd does not read `secrets`, so each required name
- * is written as a Secrets Store binding (`secrets_store_secrets`), the one binding whose value
- * workerd takes from its environment.
+ * The `secrets` keys that are converted. workerd reads `secrets.required` too, but does not start
+ * while one of those has no value, and has no such field for a value that can stay unset. So each
+ * server env value is written as a Secrets Store binding (`secrets_store_secrets`), whose value
+ * workerd takes from its environment as well.
  */
 const SECRETS_KEYS = ['required'];
 
-/** workerd reads the secret `<name>` from the environment variable `WORKERD_SECRET_<NAME>`. */
-const SECRET_VARIABLE_PREFIX = 'WORKERD_SECRET_';
+/** workerd keeps variables with this prefix for its own settings, and refuses a secret with it. */
+const RESERVED_VARIABLE_PREFIX = 'WORKERD_';
 
 /** A name that workerd turns into a variable name by changing only the case of its letters. */
 const SERVER_ENV_KEY = /^[A-Za-z0-9_]+$/;
@@ -313,7 +314,7 @@ export function findWorkerdSharedDataProblems(config: Readonly<WorkerConfigField
 
 /** The environment variable from which standalone workerd reads the server env value `key`. */
 export function workerdServerEnvVariable(key: string): string {
-  return `${SECRET_VARIABLE_PREFIX}${key.toUpperCase()}`;
+  return key.toUpperCase();
 }
 
 /** A server env value of a workerd build. The app does not start without a `required` one. */
@@ -340,8 +341,8 @@ export function workerdServerEnvKeys(
 
 /**
  * Why workerd could not pass the server env values `keys` to the app, one message each. workerd
- * reads the variable `WORKERD_SECRET_<NAME>` for a name in any case, and does not start when
- * two names share a variable.
+ * reads the variable `<NAME>` for a name in any case. It does not start when two names share a
+ * variable, or when the variable is one of its own.
  */
 export function findWorkerdServerEnvKeyProblems(keys: ReadonlyArray<string>): Array<string> {
   const problems: Array<string> = [];
@@ -354,6 +355,12 @@ export function findWorkerdServerEnvKeyProblems(keys: ReadonlyArray<string>): Ar
       continue;
     }
     const variable = workerdServerEnvVariable(key);
+    if (variable.startsWith(RESERVED_VARIABLE_PREFIX)) {
+      problems.push(
+        `env: target: 'workerd' cannot pass the server value ${JSON.stringify(key)} to the app. workerd keeps the environment variables that start with ${RESERVED_VARIABLE_PREFIX} for its own settings, so give the value another name.`,
+      );
+      continue;
+    }
     byVariable.set(variable, [...(byVariable.get(variable) ?? []), key]);
   }
   for (const [variable, sharing] of byVariable) {

@@ -308,7 +308,7 @@ describe('playground/workerd-app build', () => {
 
       expect(await stop()).toBe(0);
       // workerd keeps its state next to the config it was given.
-      const state = join(output, '.wrangler/state/workerd');
+      const state = join(output, '.cloudflare/state/workerd/v1');
       const stored = (await readdir(state)).sort();
       expect(stored).toEqual(
         expect.arrayContaining(['kv', 'r2', 'app-CounterDurableObject', 'workflows']),
@@ -341,7 +341,7 @@ describe('playground/workerd-app build', () => {
       }
       expect((await readdir(state)).sort()).toEqual(stored);
       expect((await readdir(output)).sort()).toEqual([
-        '.wrangler',
+        '.cloudflare',
         'assets',
         'worker',
         'wrangler.json',
@@ -596,9 +596,9 @@ describe('target workerd with an output directory that its build would overwrite
           [
             'the data of the app, which a link leads to',
             {
-              settings: "environments: { client: { build: { outDir: 'alias/.wrangler' } } },",
+              settings: "environments: { client: { build: { outDir: 'alias/.cloudflare' } } },",
               environment: 'client',
-              directory: 'alias/.wrangler',
+              directory: 'alias/.cloudflare',
               prepare: (root: string) => symlink(join(root, '.void/workerd'), join(root, 'alias')),
             },
           ] satisfies [string, Overwrite],
@@ -610,7 +610,7 @@ describe('target workerd with an output directory that its build would overwrite
         environment: 'client',
         directory: 'state-volume',
         async prepare(root) {
-          const data = join(root, '.void/workerd/.wrangler');
+          const data = join(root, '.void/workerd/.cloudflare');
           const volume = join(root, 'state-volume');
           await rename(data, volume);
           await symlink(volume, data, 'junction');
@@ -621,9 +621,9 @@ describe('target workerd with an output directory that its build would overwrite
     [
       'the data of the app, under a name in another case',
       {
-        settings: "environments: { client: { build: { outDir: '.void/WORKERD/.wrangler' } } },",
+        settings: "environments: { client: { build: { outDir: '.void/WORKERD/.cloudflare' } } },",
         environment: 'client',
-        directory: '.void/WORKERD/.wrangler',
+        directory: '.void/WORKERD/.cloudflare',
       },
     ],
     // Vite itself empties a directory that this option names, in place of `build.outDir`.
@@ -631,9 +631,9 @@ describe('target workerd with an output directory that its build would overwrite
       'the data of the app, named by build.rolldownOptions.output.dir',
       {
         settings:
-          "environments: { client: { build: { rolldownOptions: { output: { dir: '.void/workerd/.wrangler' } } } } },",
+          "environments: { client: { build: { rolldownOptions: { output: { dir: '.void/workerd/.cloudflare' } } } } },",
         environment: 'client',
-        directory: '.void/workerd/.wrangler',
+        directory: '.void/workerd/.cloudflare',
         setting: 'rolldownOptions.output.dir',
       },
     ],
@@ -643,9 +643,9 @@ describe('target workerd with an output directory that its build would overwrite
       'the data of the app, named for an environment that the app builds itself',
       {
         settings:
-          "environments: { extra: { build: { outDir: '.void/workerd/.wrangler', rolldownOptions: { input: 'extra.js' } } } },\n  builder: { buildApp: async (builder) => { await builder.build(builder.environments.extra); } },",
+          "environments: { extra: { build: { outDir: '.void/workerd/.cloudflare', rolldownOptions: { input: 'extra.js' } } } },\n  builder: { buildApp: async (builder) => { await builder.build(builder.environments.extra); } },",
         environment: 'extra',
-        directory: '.void/workerd/.wrangler',
+        directory: '.void/workerd/.cloudflare',
         prepare: (root: string) => write(root, 'extra.js', 'export const extra = 1;\n'),
       },
     ],
@@ -655,7 +655,7 @@ describe('target workerd with an output directory that its build would overwrite
       const playground = await createIsolatedPlayground(ROOT, 'playground/workerd-app');
       try {
         // What workerd keeps of an app that ran before, and the build that it ran.
-        const state = '.void/workerd/.wrangler/state/workerd/kv/data.sqlite';
+        const state = '.void/workerd/.cloudflare/state/workerd/v1/kv/data.sqlite';
         const worker = '.void/workerd/worker/index.js';
         await write(playground.root, state, 'kept');
         await write(playground.root, worker, 'kept');

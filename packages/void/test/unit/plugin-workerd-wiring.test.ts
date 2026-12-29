@@ -453,8 +453,8 @@ describe('voidPlugin() with target "workerd"', () => {
         // The config that Vite resolved names the directory, and the guard lets it pass.
         expect(() => runGuard(plugins, resolvedConfig(root))).not.toThrow();
         expect(() =>
-          startBuild(plugins, 'extra', root, { outDir: '.void/workerd/.wrangler' }),
-        ).toThrow(new Error(refusal('extra', '.void/workerd/.wrangler')));
+          startBuild(plugins, 'extra', root, { outDir: '.void/workerd/.cloudflare' }),
+        ).toThrow(new Error(refusal('extra', '.void/workerd/.cloudflare')));
         expect(() =>
           startBuild(plugins, 'extra', root, {
             outDir: 'dist/extra',
@@ -521,7 +521,7 @@ describe('voidPlugin() with target "workerd"', () => {
     const printed = devWarnings(plugins);
     expect(printed).toHaveLength(1);
     expect(printed[0]).toContain(
-      `• env: target: 'workerd' cannot tell the server values TOKEN, token apart. workerd reads each of them from the environment variable WORKERD_SECRET_TOKEN.`,
+      `• env: target: 'workerd' cannot tell the server values TOKEN, token apart. workerd reads each of them from the environment variable TOKEN.`,
     );
     // The field itself is one that a build converts.
     expect(printed[0]).not.toContain('Worker config field');

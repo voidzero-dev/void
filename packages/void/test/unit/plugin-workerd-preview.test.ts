@@ -322,22 +322,27 @@ describe('localServerEnvVariables', () => {
       ),
     ).toEqual({
       variables: {
-        WORKERD_SECRET_API_TOKEN: 'from-shell',
-        WORKERD_SECRET_LOG_LEVEL: 'from-dotenv',
-        WORKERD_SECRET_REGION: 'from-shell',
+        API_TOKEN: 'from-shell',
+        LOG_LEVEL: 'from-dotenv',
+        REGION: 'from-shell',
       },
       missing: [],
     });
   });
 
-  it('leaves a variable that the shell already sets for workerd, also an empty one', () => {
+  it('keeps an empty value of the shell ahead of the .env file', () => {
     expect(
-      localServerEnvVariables(
-        ['API_TOKEN', 'LOG_LEVEL'],
-        { API_TOKEN: 'from-dotenv', LOG_LEVEL: 'from-dotenv' },
-        { API_TOKEN: 'from-shell', WORKERD_SECRET_API_TOKEN: 'set', WORKERD_SECRET_LOG_LEVEL: '' },
-      ),
-    ).toEqual({ variables: {}, missing: [] });
+      localServerEnvVariables(['LOG_LEVEL'], { LOG_LEVEL: 'from-dotenv' }, { LOG_LEVEL: '' }),
+    ).toEqual({ variables: { LOG_LEVEL: '' }, missing: [] });
+  });
+
+  it('prefers the name of a value to its variable, which the shell can set for something else', () => {
+    const shell = { PATH: '/usr/bin', LOGLEVEL: 'from-shell' };
+    expect(localServerEnvVariables(['path', 'logLevel'], { path: '/uploads' }, shell)).toEqual({
+      // workerd reads LOGLEVEL from the shell itself, so the value is not missing.
+      variables: { PATH: '/uploads' },
+      missing: [],
+    });
   });
 
   it('passes on only the values that the build binds', () => {
@@ -347,12 +352,12 @@ describe('localServerEnvVariables', () => {
         { API_TOKEN: 'local', UNRELATED: 'dotenv' },
         { HOME: '/home/me', AWS_SECRET_ACCESS_KEY: 'host-secret' },
       ),
-    ).toEqual({ variables: { WORKERD_SECRET_API_TOKEN: 'local' }, missing: [] });
+    ).toEqual({ variables: { API_TOKEN: 'local' }, missing: [] });
   });
 
   it('reports the values that are set nowhere, and keeps an empty one', () => {
     expect(localServerEnvVariables(['API_TOKEN', 'REGION', 'EMPTY'], { EMPTY: '' }, {})).toEqual({
-      variables: { WORKERD_SECRET_EMPTY: '' },
+      variables: { EMPTY: '' },
       missing: ['API_TOKEN', 'REGION'],
     });
   });

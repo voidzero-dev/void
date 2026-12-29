@@ -209,8 +209,10 @@ type LocalServerEnv = { variables: Record<string, string>; missing: Array<string
 
 /**
  * The variables that give workerd the local values of the server env values `keys`. A value
- * comes from where the dev server takes it: the shell, then the `.env` file (`local`). A
- * variable that the shell already sets for workerd wins over both.
+ * comes from where the dev server takes it: the shell, then the `.env` file (`local`), both
+ * under the name of the value. Without one there, workerd still reads its variable from the
+ * shell. For a name with lower-case letters that is another variable, which can be there for
+ * something else: `path` in `.env` must not lose to the `PATH` of the shell.
  */
 export function localServerEnvVariables(
   keys: ReadonlyArray<string>,
@@ -221,14 +223,11 @@ export function localServerEnvVariables(
   const missing: Array<string> = [];
   for (const key of keys) {
     const variable = workerdServerEnvVariable(key);
-    if (shell[variable] !== undefined) {
-      continue;
-    }
     const value = shell[key] ?? local[key];
-    if (value === undefined) {
-      missing.push(key);
-    } else {
+    if (value !== undefined) {
       variables[variable] = value;
+    } else if (shell[variable] === undefined) {
+      missing.push(key);
     }
   }
   return { variables, missing };
@@ -659,9 +658,9 @@ function upgradeThroughWorkerd(workerd: RunningWorkerd) {
 /**
  * Serves `vite preview` of a `target: "workerd"` app with standalone workerd: the build in
  * `.void/workerd/`, as `workerd serve --experimental .void/workerd/` runs it, with its state in
- * `.void/workerd/.wrangler/`. Vite's preview server stays in front, so its options and URLs work
- * as for any app, and passes every request on to workerd, also one to upgrade its connection to
- * a WebSocket, apart from those that Vite's proxy answers for a rule of `preview.proxy`. An HTTP
+ * `.void/workerd/.cloudflare/`. Vite's preview server stays in front, so its options and URLs
+ * work as for any app, and passes every request on to workerd, also one to upgrade its connection
+ * to a WebSocket, apart from those that Vite's proxy answers for a rule of `preview.proxy`. An HTTP
  * request that such a rule hands back to the app (`bypass`) goes on to workerd, under the URL
  * that the rule returns. A request to upgrade its connection that a rule hands back gets no
  * answer, as in any Vite preview. With `preview.https` it ends TLS, and names the scheme for the

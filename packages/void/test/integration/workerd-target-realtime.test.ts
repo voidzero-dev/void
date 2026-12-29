@@ -184,13 +184,10 @@ describe('target workerd with WebSocket routes and live event streams', () => {
   ];
   // Windows has no SIGTERM, which is how workerd is asked to stop.
   if (process.platform !== 'win32') {
-    servers.unshift([
-      'workerd serve',
-      () => startWorkerd(playground.root, { env: { WORKERD_SECRET_GREETING: GREETING } }),
-    ]);
+    servers.unshift(['workerd serve', () => startWorkerd(playground.root, { env: { GREETING } })]);
   }
 
-  // One after the other: both keep the data of the app in `.void/workerd/.wrangler/`.
+  // One after the other: both keep the data of the app in `.void/workerd/.cloudflare/`.
   describe.each(servers)('served by %s', (_title, start) => {
     let server: StartedServer;
 

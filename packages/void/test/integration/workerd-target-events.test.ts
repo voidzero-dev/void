@@ -198,7 +198,7 @@ describe('target workerd with cron jobs, queues and Workflows', () => {
   // Run on Linux and macOS only: Windows has no SIGTERM, which is how workerd is asked to stop.
   describe.skipIf(process.platform === 'win32')('served by standalone workerd', () => {
     /** The server env value, in the environment of every workerd that the tests start. */
-    const env = { WORKERD_SECRET_API_TOKEN: TOKEN };
+    const env = { API_TOKEN: TOKEN };
     const started: Array<StartedServer['child']> = [];
     /** Serves the requests of the tests, with its data where workerd keeps it by default. */
     let main: StartedServer;

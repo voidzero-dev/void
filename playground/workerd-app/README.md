@@ -105,7 +105,7 @@ curl http://localhost:8787/api/files/notes.txt
 
 The counter answers `{"name":"visits","count":3}`, and the KV entry and the R2 object have the values stored before. A Workflow instance that slept when workerd stopped resumes: `GET /api/greetings/<id>` still answers for it.
 
-workerd keeps the data of the Durable Object, KV, R2, the queue, and the Workflow in `.void/workerd/.wrangler/`. A build replaces `wrangler.json`, `worker/`, and `assets/` and leaves that directory alone. Delete `playground/workerd-app/.void/workerd/.wrangler/` to start again with no data.
+workerd keeps the data of the Durable Object, KV, R2, the queue, and the Workflow in `.void/workerd/.cloudflare/`. A build replaces `wrangler.json`, `worker/`, and `assets/` and leaves that directory alone. Delete `playground/workerd-app/.void/workerd/.cloudflare/` to start again with no data.
 
 To run an app like this one on a server, see [Run in a Container](../../docs/integrations/workerd.md#run-in-a-container).
 
@@ -117,7 +117,7 @@ vp run --filter ./playground/workerd-app dev
 
 The `dev` script runs the app on the local Cloudflare runtime that Void starts, with hot module replacement and data of its own in `.void/`. If the app uses a feature that a build for this target refuses (see [Unsupported features](#unsupported-features)), the dev server still starts, and prints a warning that says why the build would fail.
 
-The `preview` script serves the last build with workerd, as the `start` script does, on the port that Vite prints (4173 unless you pass `--port`). It uses the same data in `.void/workerd/.wrangler/`:
+The `preview` script serves the last build with workerd, as the `start` script does, on the port that Vite prints (4173 unless you pass `--port`). It uses the same data in `.void/workerd/.cloudflare/`:
 
 ```sh
 vp run --filter ./playground/workerd-app build
@@ -135,13 +135,13 @@ Some code behaves differently in the dev server than on workerd, such as a `fetc
 
 ## Environment variables
 
-This app has no `env.ts`. An app that declares server values there gets them from the environment of workerd, where the variable of `API_TOKEN` is `WORKERD_SECRET_API_TOKEN`:
+This app has no `env.ts`. An app that declares server values there gets them from the environment of workerd, under their names in upper case:
 
 ```sh
-WORKERD_SECRET_API_TOKEN=... vp run --filter ./playground/workerd-app start
+API_TOKEN=... vp run --filter ./playground/workerd-app start
 ```
 
-The `dev` and `preview` scripts read `API_TOKEN` itself from `.env` and the shell. See [workerd](../../docs/integrations/workerd.md#environment-variables).
+The `dev` and `preview` scripts also read `API_TOKEN` from `.env`. See [workerd](../../docs/integrations/workerd.md#environment-variables).
 
 ## Supported features
 

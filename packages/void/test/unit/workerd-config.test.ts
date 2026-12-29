@@ -673,9 +673,9 @@ describe('workerdServerEnvKeys', () => {
 
 describe('workerdServerEnvVariable', () => {
   it.each([
-    ['API_TOKEN', 'WORKERD_SECRET_API_TOKEN'],
-    ['logLevel', 'WORKERD_SECRET_LOGLEVEL'],
-    ['_key2', 'WORKERD_SECRET__KEY2'],
+    ['API_TOKEN', 'API_TOKEN'],
+    ['logLevel', 'LOGLEVEL'],
+    ['_key2', '_KEY2'],
   ])('names the variable that workerd reads for %s', (key, variable) => {
     expect(workerdServerEnvVariable(key)).toBe(variable);
   });
@@ -689,13 +689,26 @@ describe('findWorkerdServerEnvKeyProblems', () => {
     ).toEqual([]);
   });
 
+  it.each(['WORKERD_REGION', 'workerd_region', 'WORKERD_SECRET_API_TOKEN'])(
+    'refuses %s, whose variable workerd keeps for itself',
+    (key) => {
+      expect(findWorkerdServerEnvKeyProblems(['API_TOKEN', key])).toEqual([
+        `env: target: 'workerd' cannot pass the server value "${key}" to the app. workerd keeps the environment variables that start with WORKERD_ for its own settings, so give the value another name.`,
+      ]);
+    },
+  );
+
+  it('accepts a name that only looks like one of workerd', () => {
+    expect(findWorkerdServerEnvKeyProblems(['WORKERD', 'WORKERDS', 'MY_WORKERD_URL'])).toEqual([]);
+  });
+
   it('names every problem: each unusable name, then each shared variable', () => {
     expect(findWorkerdServerEnvKeyProblems(['a-b', 'KEY', 'x y', 'key', 'Other', 'OTHER'])).toEqual(
       [
         `env: target: 'workerd' cannot pass the server value "a-b" to the app. workerd reads it from an environment variable, so its name can have only letters, digits and underscores.`,
         `env: target: 'workerd' cannot pass the server value "x y" to the app. workerd reads it from an environment variable, so its name can have only letters, digits and underscores.`,
-        `env: target: 'workerd' cannot tell the server values KEY, key apart. workerd reads each of them from the environment variable WORKERD_SECRET_KEY.`,
-        `env: target: 'workerd' cannot tell the server values Other, OTHER apart. workerd reads each of them from the environment variable WORKERD_SECRET_OTHER.`,
+        `env: target: 'workerd' cannot tell the server values KEY, key apart. workerd reads each of them from the environment variable KEY.`,
+        `env: target: 'workerd' cannot tell the server values Other, OTHER apart. workerd reads each of them from the environment variable OTHER.`,
       ],
     );
   });

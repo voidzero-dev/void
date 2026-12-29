@@ -58,14 +58,14 @@ You can also run the build with `npx vite preview`, as described in [Development
   wrangler.json   ← the config workerd reads
   worker/         ← the Worker
   assets/         ← static assets
-  .wrangler/      ← your app's data, written by workerd
+  .cloudflare/    ← your app's data, written by workerd
 ```
 
 Each build replaces `wrangler.json`, `worker/`, and `assets/`. As in a [deployment](../guide/app-types.md#pre-built-static-sites), `assets/` leaves out the files that hold repository history or credentials, such as `.git` and `.env`.
 
 ## Data
 
-workerd keeps your app's data in `.void/workerd/.wrangler/`: Durable Objects, KV, R2, the messages that wait in a queue, and the instances of your Workflows. A build leaves this directory alone, so the data is still there after you rebuild and start workerd again. Delete the directory to start with no data. To keep the data elsewhere, add `--data-dir <directory>`.
+workerd keeps your app's data in `.void/workerd/.cloudflare/`: Durable Objects, KV, R2, the messages that wait in a queue, and the instances of your Workflows. A build leaves this directory alone, so the data is still there after you rebuild and start workerd again. Delete the directory to start with no data. To keep the data elsewhere, add `--data-dir <directory>`.
 
 The data stays with your app when you rename the app or add [`cloudflare`](../reference/config.md#cloudflare) settings to `void.config.ts`, such as the ID of a KV namespace.
 
@@ -114,17 +114,17 @@ workerd does not evaluate [feature flags](../guide/flags.md). Your app builds, a
 
 Declare the values your app needs in [`env.ts`](../guide/env-vars.md) and read them from `void/env`, as with the Cloudflare target.
 
-When you run the build yourself, workerd takes each server value from its own environment. The variable is named `WORKERD_SECRET_` followed by the name of the value in upper case:
+When you run the build yourself, workerd takes each server value from its own environment. The variable has the name of the value, in upper case:
 
 ```bash
-WORKERD_SECRET_STRIPE_KEY=sk_live_example npx workerd serve --experimental .void/workerd/
+STRIPE_KEY=sk_live_example npx workerd serve --experimental .void/workerd/
 ```
 
 The build prints these variables and marks the required ones. It writes no value to its output.
 
 workerd starts even when a required value is not set. Your Worker then returns `500` for every request it handles, including `/__void/ready`, and the output of workerd names the missing value.
 
-A value that is optional or has a default can stay unset. For each one, workerd prints a line at startup such as `secrets_store_secrets: WORKERD_SECRET_PORT is not set; "PORT" is not found`.
+A value that is optional or has a default can stay unset. For each one, workerd prints a line at startup such as `env.REGION: REGION is not set; "REGION" is not found`.
 
 `vite dev` and `vite preview` take the values from `.env` and the shell under their own names, such as `STRIPE_KEY`, as described in [Local development](../guide/env-vars.md#local-development).
 
@@ -145,7 +145,7 @@ Two things differ from the Cloudflare target:
 
 `vite dev` runs your app with hot module replacement, as with the Cloudflare target, and keeps its own data. When the app uses a feature that this target does not support yet, the dev server still starts, and prints a warning that says why `vite build` would fail.
 
-`vite preview` serves the last build with workerd, as `workerd serve --experimental .void/workerd/` does, so it uses the same data in `.void/workerd/.wrangler/`. It needs no workerd of your own: it runs the workerd that Void installs. Run `vite build` first. Options such as `--port`, `--host`, `--open`, [`preview.https`](https://vite.dev/config/preview-options#preview-https), and [`preview.proxy`](https://vite.dev/config/preview-options#preview-proxy) work as usual, and stopping the preview stops workerd.
+`vite preview` serves the last build with workerd, as `workerd serve --experimental .void/workerd/` does, so it uses the same data in `.void/workerd/.cloudflare/`. It needs no workerd of your own: it runs the workerd that Void installs. Run `vite build` first. Options such as `--port`, `--host`, `--open`, [`preview.https`](https://vite.dev/config/preview-options#preview-https), and [`preview.proxy`](https://vite.dev/config/preview-options#preview-proxy) work as usual, and stopping the preview stops workerd.
 
 ### Differences from `vite dev`
 
@@ -205,7 +205,7 @@ Build the image and run it:
 
 ```bash
 docker build -t my-app .
-docker run -p 8080:8080 -v my-app-data:/data -e WORKERD_SECRET_STRIPE_KEY=sk_live_example my-app
+docker run -p 8080:8080 -v my-app-data:/data -e STRIPE_KEY=sk_live_example my-app
 ```
 
 - **Data:** workerd keeps your app's data in `/data`. Mount a volume there, or the data is lost when the container is removed. To back the data up, stop the container and copy the volume. Back it up before you deploy a build made with a newer Void, which can bring a newer workerd.

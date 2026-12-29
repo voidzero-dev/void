@@ -61,7 +61,7 @@ async function paths(
 /** A digest of each file of the build that workerd serves, without its state. */
 async function builtFiles(output: string): Promise<Record<string, string>> {
   const digests = await Promise.all(
-    (await paths(output, ['.wrangler'])).map(async (path): Promise<Array<[string, string]>> => {
+    (await paths(output, ['.cloudflare'])).map(async (path): Promise<Array<[string, string]>> => {
       const file = join(output, path);
       return (await stat(file)).isFile() ? [[path, sha256(await readFile(file))]] : [];
     }),
@@ -576,12 +576,12 @@ describe('vp preview of target workerd', () => {
 
     it('runs on standalone workerd: its state, no Miniflare state, and no other files', async () => {
       // workerd keeps its state next to the config, where `workerd serve` keeps it too.
-      const state = await readdir(join(output, '.wrangler/state/workerd'));
+      const state = await readdir(join(output, '.cloudflare/state/workerd/v1'));
       expect(state).toEqual(expect.arrayContaining(['kv', 'r2']));
       expect(state.some((entry) => entry.endsWith('-CounterDurableObject'))).toBe(true);
       // Miniflare would keep state in .void/v3/, and the Cloudflare preview a copy of the
       // build in .void/preview-*/ and a pointer in .wrangler/.
-      expect(await paths(playground.root, ['node_modules', '.void/workerd/.wrangler'])).toEqual(
+      expect(await paths(playground.root, ['node_modules', '.void/workerd/.cloudflare'])).toEqual(
         filesAfterBuild,
       );
       expect(await builtFiles(output)).toEqual(buildBefore);

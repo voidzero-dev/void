@@ -207,13 +207,13 @@ export function findWorkerdOutputDirectoryProblems(
 ): Array<string> {
   const output = join(root, WORKERD_OUTPUT_DIR);
   // The state directory can be a link to a volume outside the artifact.
-  const state = join(output, '.wrangler');
+  const state = join(output, '.cloudflare');
   const managed = [WORKERD_WORKER_DIR, WORKERD_ASSETS_DIR].find((name) =>
     overlap(state, join(output, name)),
   );
   if (managed) {
     return [
-      `output: workerd's .wrangler data directory overlaps ${WORKERD_OUTPUT_DIR}/${managed}, which every build replaces. Keep the data in a separate directory.`,
+      `output: workerd's .cloudflare data directory overlaps ${WORKERD_OUTPUT_DIR}/${managed}, which every build replaces. Keep the data in a separate directory.`,
     ];
   }
   return directories.flatMap(({ environment, directory, setting = 'outDir' }) => {
@@ -484,7 +484,7 @@ function copyFiles(
  *     wrangler.json   derived from the build's `wrangler.json`
  *     worker/         the Worker modules
  *     assets/         the static assets
- *     .wrangler/      written by workerd: the data of the app
+ *     .cloudflare/    written by workerd: the data of the app
  *
  * workerd loads every module file below the directory of `main` into the Worker, so the assets
  * must not sit below `worker/`. A rebuild replaces the three entries above and nothing else.

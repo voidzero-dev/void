@@ -101,9 +101,9 @@ export function appWorkerd(root: string): { default: string; version: string } {
 }
 
 type WorkerdOptions = {
-  /** Variables to add to the environment of workerd, such as `WORKERD_SECRET_<NAME>`. */
+  /** Variables to add to the environment of workerd, such as the server env values of the app. */
   env?: Record<string, string>;
-  /** Where workerd keeps the data of the app, in place of `.wrangler/` next to the config. */
+  /** Where workerd keeps the data of the app, in place of `.cloudflare/` next to the config. */
   dataDir?: string;
 };
 

@@ -30,7 +30,7 @@ export default defineEnv({
   API_TOKEN: string(),
   LOG_LEVEL: string().default('info'),
   REGION: string().optional(),
-  MAX_ITEMS: number().default(10),
+  maxItems: number().default(10),
 });
 `,
   // What a route reads through void/env, and from the bindings that Hono passes on.
@@ -42,7 +42,7 @@ export const GET = defineHandler((c) => ({
     API_TOKEN: env.API_TOKEN,
     LOG_LEVEL: env.LOG_LEVEL,
     REGION: env.REGION ?? null,
-    MAX_ITEMS: env.MAX_ITEMS,
+    maxItems: env.maxItems,
   },
   bindings: {
     API_TOKEN: c.env.API_TOKEN,
@@ -158,7 +158,7 @@ describe('target workerd with server values in env.ts', () => {
     const config = await readJson(join(output, 'wrangler.json'));
     // The required value first, then the others in the order of env.ts.
     expect(config.secrets_store_secrets).toEqual(
-      ['API_TOKEN', 'LOG_LEVEL', 'REGION', 'MAX_ITEMS'].map(binding),
+      ['API_TOKEN', 'LOG_LEVEL', 'REGION', 'maxItems'].map(binding),
     );
     expect(config).not.toHaveProperty('secrets');
     expect(config).not.toHaveProperty('vars');
@@ -182,7 +182,7 @@ describe('target workerd with server values in env.ts', () => {
 
   it('names the variables that workerd reads in the build log', () => {
     expect(buildLog).toContain(
-      'workerd reads the server values of the app from its environment: WORKERD_SECRET_API_TOKEN (required), WORKERD_SECRET_LOG_LEVEL, WORKERD_SECRET_REGION, WORKERD_SECRET_MAX_ITEMS',
+      'workerd reads the server values of the app from its environment: API_TOKEN (required), LOG_LEVEL, REGION, MAXITEMS',
     );
   });
 
@@ -197,8 +197,8 @@ describe('target workerd with server values in env.ts', () => {
 
     it('gives the app the values of its environment, as text, and not those of .env', async () => {
       const server = await start({
-        WORKERD_SECRET_API_TOKEN: 'standalone-token',
-        WORKERD_SECRET_MAX_ITEMS: '25',
+        API_TOKEN: 'standalone-token',
+        MAXITEMS: '25',
       });
       expect(await values(server.base)).toEqual({
         // A value that is not set keeps its default, or stays absent.
@@ -206,7 +206,7 @@ describe('target workerd with server values in env.ts', () => {
           API_TOKEN: 'standalone-token',
           LOG_LEVEL: 'info',
           REGION: null,
-          MAX_ITEMS: 25,
+          maxItems: 25,
         },
         bindings: {
           API_TOKEN: 'standalone-token',
@@ -230,14 +230,12 @@ describe('target workerd with server values in env.ts', () => {
         alarm: null,
       });
       // workerd names the variable of each value that is not set. The docs repeat this line.
-      expect(server.output()).toContain(
-        'secrets_store_secrets: WORKERD_SECRET_REGION is not set; "REGION" is not found',
-      );
-      expect(server.output()).not.toContain('WORKERD_SECRET_API_TOKEN is not set');
+      expect(server.output()).toContain('env.REGION: REGION is not set; "REGION" is not found');
+      expect(server.output()).not.toContain('API_TOKEN is not set');
     });
 
     it('gives the values to a Durable Object that runs before any request', async () => {
-      const variables = { WORKERD_SECRET_API_TOKEN: 'standalone-token' };
+      const variables = { API_TOKEN: 'standalone-token' };
       const first = await start(variables);
       const created = await fetch(`${first.base}/api/seen/alarm`);
       expect(await created.json()).toMatchObject({ alarm: null });
@@ -271,7 +269,7 @@ describe('target workerd with server values in env.ts', () => {
     });
 
     it('answers 500 while a required value is not set, and says which', async () => {
-      const server = await start({ WORKERD_SECRET_LOG_LEVEL: 'debug' });
+      const server = await start({ LOG_LEVEL: 'debug' });
       for (const path of ['/api/env', '/__void/ready', '/']) {
         const response = await fetch(`${server.base}${path}`);
         expect(response.status, path).toBe(500);
@@ -283,10 +281,10 @@ describe('target workerd with server values in env.ts', () => {
       await file.text();
       // At startup from workerd, then from the app for each request.
       expect(server.output()).toContain(
-        'secrets_store_secrets: WORKERD_SECRET_API_TOKEN is not set; "API_TOKEN" is not found',
+        'env.API_TOKEN: API_TOKEN is not set; "API_TOKEN" is not found',
       );
       expect(server.output()).toContain('API_TOKEN is required but missing');
-      expect(server.output()).not.toContain('WORKERD_SECRET_LOG_LEVEL is not set');
+      expect(server.output()).not.toContain('LOG_LEVEL is not set');
     });
   });
 
@@ -294,7 +292,7 @@ describe('target workerd with server values in env.ts', () => {
     /** What the shell sets on top of the `.env` file: it wins for REGION. */
     const shell = { REGION: 'osaka' };
     const local = {
-      validated: { API_TOKEN: DOTENV_TOKEN, LOG_LEVEL: 'info', REGION: 'osaka', MAX_ITEMS: 10 },
+      validated: { API_TOKEN: DOTENV_TOKEN, LOG_LEVEL: 'info', REGION: 'osaka', maxItems: 10 },
       bindings: {
         API_TOKEN: DOTENV_TOKEN,
         typeOfToken: 'string',
@@ -323,19 +321,9 @@ describe('target workerd with server values in env.ts', () => {
       expect(await values(server.base)).toEqual(local);
     });
 
-    it('lets a variable that is set for workerd itself win in a preview', async () => {
-      const server = await serve('preview', {
-        ...shell,
-        API_TOKEN: 'shell-token',
-        WORKERD_SECRET_API_TOKEN: 'workerd-token',
-        WORKERD_SECRET_MAX_ITEMS: '7',
-      });
-      expect((await values(server.base)).validated).toEqual({
-        API_TOKEN: 'workerd-token',
-        LOG_LEVEL: 'info',
-        REGION: 'osaka',
-        MAX_ITEMS: 7,
-      });
+    it('previews with a variable that the shell sets under the name workerd reads', async () => {
+      const server = await serve('preview', { ...shell, MAXITEMS: '7' });
+      expect((await values(server.base)).validated).toEqual({ ...local.validated, maxItems: 7 });
     });
 
     it('serves the same values in dev, and expects no failed build', async () => {
@@ -378,7 +366,7 @@ describe('target workerd with server values that workerd cannot tell apart', () 
       const built = await build(playground.root);
       expect(built.status, built.output).not.toBe(0);
       expect(built.output).toContain(
-        `env: target: 'workerd' cannot tell the server values API_KEY, api_key apart. workerd reads each of them from the environment variable WORKERD_SECRET_API_KEY.`,
+        `env: target: 'workerd' cannot tell the server values API_KEY, api_key apart. workerd reads each of them from the environment variable API_KEY.`,
       );
     } finally {
       await playground.cleanup();
@@ -418,7 +406,7 @@ describe('target workerd with a secret that only the Worker config requires', ()
       { binding: 'SIGNING_KEY', store_id: 'local', secret_name: 'SIGNING_KEY' },
     ]);
     expect(buildLog).toContain(
-      'workerd reads the server values of the app from its environment: WORKERD_SECRET_SIGNING_KEY (required)',
+      'workerd reads the server values of the app from its environment: SIGNING_KEY (required)',
     );
   });
 
@@ -450,13 +438,13 @@ describe('target workerd with a secret that only the Worker config requires', ()
         await response.text();
       }
       expect(server.output()).toContain(
-        'secrets_store_secrets: WORKERD_SECRET_SIGNING_KEY is not set; "SIGNING_KEY" is not found',
+        'env.SIGNING_KEY: SIGNING_KEY is not set; "SIGNING_KEY" is not found',
       );
       expect(server.output()).toContain('SIGNING_KEY is required but missing');
     });
 
     it('serves the app once the secret is set, and gives it the value as text', async () => {
-      const server = await start({ WORKERD_SECRET_SIGNING_KEY: 'k-1' });
+      const server = await start({ SIGNING_KEY: 'k-1' });
       const ready = await fetch(`${server.base}/__void/ready`);
       expect(ready.status).toBe(200);
       expect(await ready.json()).toEqual({ ready: true });

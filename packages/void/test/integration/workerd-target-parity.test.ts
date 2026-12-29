@@ -402,7 +402,7 @@ describe('vp dev and vp preview of target workerd', () => {
     const built = await build(playground.root);
     expect(built.status, built.output).toBe(0);
     // Both run in the one copy, as they do for a developer. Each keeps its own data: dev in
-    // `.void/v3/`, workerd in `.void/workerd/.wrangler/`. Both start with none.
+    // `.void/v3/`, workerd in `.void/workerd/.cloudflare/`. Both start with none.
     [dev, workerd] = await Promise.all([serve('dev', 60_000), serve('preview', 30_000)]);
   });
 
