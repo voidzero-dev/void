@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -91,11 +91,12 @@ async function lintInEditor(
   root: string,
   file: string,
   changes: Array<() => Promise<void>>,
+  env: NodeJS.ProcessEnv = {},
 ): Promise<Array<Array<string>>> {
   const server = spawn(
     process.execPath,
     [join(workspaceRoot, 'packages/void/node_modules/vite-plus/bin/vp'), 'lint', '--lsp'],
-    { cwd: root, stdio: ['pipe', 'pipe', 'inherit'] },
+    { cwd: root, env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'inherit'] },
   );
   type ServerMessage = {
     id?: number;
@@ -460,6 +461,11 @@ describe('void/import-cloudflare-types', () => {
         'src/env.d.ts':
           'declare namespace Acme { interface Bucket { id: 1 } }\nimport R2Bucket = Acme.Bucket;\n',
       },
+      'global-export': {
+        'src/files.ts': 'export interface Files { mine: true }\n',
+        'src/env.d.ts':
+          "export {};\ndeclare global {\n  // @ts-ignore\n  export type { Files as R2Bucket } from './files.ts';\n}\n",
+      },
       'types-at-the-root': { ...member, 'types/env.d.ts': ownType },
       'nested-package': { ...member, 'app/src/package.json': '{}', 'app/env.d.ts': ownType },
       dependency: { 'package.json': dependent },
@@ -486,6 +492,8 @@ describe('void/import-cloudflare-types', () => {
         '.claude/worktrees/other/src/env.d.ts': ownType,
       },
     };
+    // Builds write ignored files, which the rule may not be able to read.
+    reported.locked = { '.gitignore': 'dist' };
     // A home folder can be a repository, with apps that have nothing to do with each other.
     const files: Record<string, string> = {
       'home/.git/HEAD': '',
@@ -493,7 +501,7 @@ describe('void/import-cloudflare-types', () => {
       'home/app/package.json': '{"type":"module"}',
       'home/app/src/index.ts': useBucket,
     };
-    for (const [name, app] of Object.entries({ ...quiet, ...reported })) {
+    for (const [name, app] of Object.entries({ ...quiet, linked: {}, ...reported })) {
       const all = {
         '.git/HEAD': '',
         'package.json': '{"type":"module"}',
@@ -504,9 +512,24 @@ describe('void/import-cloudflare-types', () => {
         files[`${name}/${file}`] = source;
       }
     }
+    // A link to a file that Git doesn't have, and one to a file that is gone.
+    const linked = join(playground.root, '.tmp-lint-packages/linked/src');
+    await mkdir(linked, { recursive: true });
+    await writeFile(join(playground.root, '.tmp-linked-types.d.ts'), ownType);
+    await symlink(
+      join(playground.root, '.tmp-linked-types.d.ts'),
+      join(linked, 'env.d.ts'),
+      'file',
+    );
+    await symlink(join(playground.root, '.tmp-missing.d.ts'), join(linked, 'missing.d.ts'), 'file');
+    const locked = join(playground.root, '.tmp-lint-packages/locked/dist/index.d.ts');
+    await mkdir(dirname(locked), { recursive: true });
+    await writeFile(locked, 'export {};\n');
+    await chmod(locked, 0);
     const { reports } = await lint('packages', rules, files);
     expect(reports).toEqual([
       "home/app/src/index.ts: Import R2Bucket from 'void/cloudflare'.",
+      "locked/src/index.ts: Import R2Bucket from 'void/cloudflare'.",
       "use-in-declarations/src/index.ts: Import R2Bucket from 'void/cloudflare'.",
       "worktree/src/index.ts: Import R2Bucket from 'void/cloudflare'.",
     ]);
@@ -567,5 +590,32 @@ describe('void/import-cloudflare-types', () => {
       async () => await write('interface Another { mine: true }\n'),
     ]);
     expect(shown).toEqual([missing, [], missing]);
+  });
+
+  it('keeps the types of a repository that takes long to read', async () => {
+    const { root } = await lint('slow', rules, { 'src/index.ts': useBucket });
+    const reads = join(root, 'reads.log');
+    // Reading one of the files takes half a second.
+    await writeFile(
+      join(root, 'slow.mjs'),
+      `import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+const { readFileSync, appendFileSync } = fs;
+fs.readFileSync = (file, ...rest) => {
+  if (String(file).endsWith('/src/slow.d.ts')) {
+    appendFileSync(${JSON.stringify(reads)}, 'read\\n');
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
+  }
+  return readFileSync(file, ...rest);
+};
+syncBuiltinESMExports();
+`,
+    );
+    await writeFile(join(root, 'src/slow.d.ts'), 'export {};\n');
+    const wait = async () => await setTimeout(1100);
+    await lintInEditor(root, 'src/index.ts', [wait, wait], {
+      NODE_OPTIONS: `--import=${pathToFileURL(join(root, 'slow.mjs')).href}`,
+    });
+    expect(await readFile(reads, 'utf8')).toBe('read\n');
   });
 });
