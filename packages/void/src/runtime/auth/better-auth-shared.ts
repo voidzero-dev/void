@@ -37,7 +37,7 @@ import {
   requestSessionCookies,
   withSessionCookie,
 } from './response.ts';
-import { withAuthState } from './state.ts';
+import { readAuthState, withAuthState } from './state.ts';
 import { isTrustedRequestOrigin } from './trusted-origin.ts';
 
 export type VoidAuthDialect = 'sqlite' | 'postgresql' | 'mysql';
@@ -872,15 +872,22 @@ export function createVoidAuthRuntime(
     pass: VoidAuthPass,
   ): Promise<void> {
     const requestUrl = c.originalUrl?.()?.href ?? c.req.raw.url;
-    const auth = await createVoidAuth(c.req.raw, c.env as VoidAuthEnv, runtime, database);
+    // The app's auth configuration can make calls too. Until the decision they are for nobody, unless
+    // this is a rewrite, whose request already has one.
+    const undecided = { user: null, state: null, ignoresVisitor: true, ...readAuthState() };
+    const auth = await withAuthState(undecided, () =>
+      createVoidAuth(c.req.raw, c.env as VoidAuthEnv, runtime, database),
+    );
     c.set('__voidAuth', auth);
 
     const trusted = await isTrustedRequestOrigin(c.req.raw, auth.options, auth.$context);
-    const result = await auth.api.getSession({
-      headers: sessionHeaders(c.req.raw, trusted),
-      asResponse: false,
-      returnHeaders: true,
-    });
+    const result = await withAuthState({ ...undecided, ignoresVisitor: !trusted }, () =>
+      auth.api.getSession({
+        headers: sessionHeaders(c.req.raw, trusted),
+        asResponse: false,
+        returnHeaders: true,
+      }),
+    );
 
     const state = result.response ?? null;
     c.set('user', state?.user ?? null);

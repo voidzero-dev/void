@@ -68,6 +68,46 @@ export const GET = defineHandler(() => Shelf.get('one').look());
 `,
 };
 
+/** What the app's auth configuration sees, and what a route it calls does. */
+const configuredAuth = {
+  'auth.ts': `import { defineAuth } from 'void/auth';
+import { seeFromAuth } from './src/from-auth.ts';
+export default defineAuth(({ defaults }) => ({
+  ...defaults,
+  async trustedOrigins(request) {
+    if (request?.headers.has('x-see')) await seeFromAuth();
+    // Better Auth asks once without a request, as it starts.
+    return request ? ['https://partner.example'] : [];
+  },
+}));
+`,
+  // `vp dev` loads auth.ts before it has written the files that `void/client` needs.
+  'src/from-auth.ts': `import { signedIn } from './user.ts';
+export const seenFromAuth = [];
+export async function seeFromAuth() {
+  const { fetch } = await import('void/client');
+  seenFromAuth.push({ here: signedIn(), called: (await fetch('/me')).user });
+}
+`,
+  'routes/seen-from-auth.ts': `import { defineHandler } from 'void';
+import { fetch } from 'void/client';
+import { seenFromAuth } from '../src/from-auth.ts';
+import { signedIn } from '../src/user.ts';
+export const POST = defineHandler(async () => ({
+  auth: seenFromAuth.splice(0),
+  route: { here: signedIn(), called: (await fetch('/me')).user },
+}));
+`,
+  'middleware/02.rewrite.ts': `import { defineMiddleware } from 'void';
+import { seenFromAuth } from '../src/from-auth.ts';
+export default defineMiddleware((c, next) => {
+  if (c.req.path !== '/rewritten') return next();
+  seenFromAuth.length = 0;
+  return c.rewrite('/seen-from-auth');
+});
+`,
+};
+
 const files = (node: boolean): Record<string, string> => ({
   'package.json': JSON.stringify({ name: 'request-identity', type: 'module' }),
   'vite.config.ts': `import { voidReact } from '@void/react/plugin';
@@ -182,7 +222,7 @@ export const GET = defineHandler(() => first);
 import { tops } from '../src/who.ts';
 export const GET = defineHandler(() => tops);
 `,
-  ...(node ? {} : shelf),
+  ...(node ? {} : { ...shelf, ...configuredAuth }),
   'pages/layout.tsx': `import { atTop } from '../src/who.ts';
 atTop('layout');
 export default ({ children }) => <main>{children}</main>;
@@ -413,6 +453,32 @@ describe.each(targets)('$target', ({ node, start }) => {
       inner: nobody,
       after: nobody,
     });
+  });
+
+  it.skipIf(node)('calls for nobody until auth has decided who is signed in', async () => {
+    type SeenFromAuth = { here: string | null; called: string | null };
+    const send = async (path: string, origin: string) => {
+      const response = await app.fetch(path, {
+        method: 'POST',
+        headers: { cookie: cookies.ada, origin, 'x-see': '1' },
+      });
+      expect(response.status).toBe(200);
+      return response.json<{ auth: Array<SeenFromAuth>; route: SeenFromAuth }>();
+    };
+    const ada = { here: 'ada@example.test', called: 'ada@example.test' };
+    const nobody = { here: null, called: null };
+    const trusted = await send('/seen-from-auth', 'https://partner.example');
+    expect(trusted.auth[0]).toEqual(nobody);
+    expect(trusted.route).toEqual(ada);
+    const other = await send('/seen-from-auth', 'https://other.example');
+    expect(other.auth.length).toBeGreaterThan(0);
+    expect(other.auth).toEqual(other.auth.map(() => nobody));
+    expect(other.route).toEqual(nobody);
+
+    // A rewrite looks the user up again. The request keeps the first decision until then.
+    const rewritten = await send('/rewritten', 'https://partner.example');
+    expect(rewritten.auth[0]).toEqual(ada);
+    expect(rewritten.route).toEqual(ada);
   });
 
   it.skipIf(node)(
