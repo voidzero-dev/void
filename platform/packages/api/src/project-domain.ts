@@ -324,7 +324,7 @@ function changedSinceReview(hostname: string): ProjectDomainError {
   return new ProjectDomainError(
     409,
     'preview_changed',
-    `The project or its domain ${hostname} changed after you reviewed this change. Nothing changed.`,
+    `The project or its domain ${hostname} is different from what you reviewed. Void changed nothing.`,
   );
 }
 
