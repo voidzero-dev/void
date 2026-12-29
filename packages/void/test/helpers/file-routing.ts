@@ -1289,6 +1289,10 @@ export default defineMiddleware(async (c, next) => {
   c.res = c.req.path.startsWith('/emptied/') ? new Response(null) : new Response(c.res.body, c.res);
 });
 `,
+    'middleware/03.zip.ts': `import { compress } from 'hono/compress';
+export const paths = ['/assets/zipped.js'];
+export default compress();
+`,
     'public/copied/a.txt': 'file in a new response',
     'public/copied/empty.txt': '',
     'public/emptied/a.txt': 'file that middleware drops',
@@ -1297,6 +1301,7 @@ export default defineMiddleware(async (c, next) => {
     'public/a.txt': 'file read by middleware',
     'public/assets/demo.js': `// ${'demo '.repeat(6000)}`,
     'public/assets/copied.js': `// ${'copied '.repeat(6000)}`,
+    'public/assets/zipped.js': `// ${'zipped '.repeat(6000)}`,
     'public/assets/varied.js': `// ${'varied '.repeat(6000)}`,
   },
   routing: {

@@ -544,6 +544,24 @@ describe.each(['cloudflare', 'node'] as const)('files that the app changes on %s
     },
   );
 
+  it.each(['production', 'dev'] as const)(
+    'keeps the headers of a file for HEAD with compress() in %s',
+    async (mode) => {
+      const [get, head] = await Promise.all(
+        ['GET', 'HEAD'].map(async (method) => {
+          const response = await fetch(`${servers.get(mode)}/assets/zipped.js`, {
+            method,
+            headers: { 'Accept-Encoding': 'gzip' },
+          });
+          await response.text();
+          return ['ETag', 'Cache-Control'].map((name) => response.headers.get(name));
+        }),
+      );
+      expect(get).toEqual([expect.any(String), expect.any(String)]);
+      expect(head).toEqual(get);
+    },
+  );
+
   it.each(['production', 'dev'] as const)('adds the cookie of a rule once in %s', async (mode) => {
     const read = await fetch(`${servers.get(mode)}/read/a.txt`);
     await read.text();

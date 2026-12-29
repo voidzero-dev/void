@@ -34,8 +34,10 @@ export function onPipeThrough(
 }
 
 /**
- * Whether two responses have the same body. Neither has one for HEAD or an empty file. A copy of a file's
- * response still has its `ETag` then, and a new response doesn't: Hono adds that after this.
+ * Whether two responses have the same body. For HEAD or an empty file, neither has one, so an equal
+ * `ETag` has to do. That is a guess: a copy without the file's `ETag` counts as another response, and
+ * `c.body(null)` keeps the `ETag`, so it counts as the file. An empty stream in the file's response
+ * can't replace the guess, because `compress()` in Hono 5 answers HEAD with `new Response(null, c.res)`.
  */
 function hasSameBody(one: Response, other: Response): boolean {
   if (one === other) {
