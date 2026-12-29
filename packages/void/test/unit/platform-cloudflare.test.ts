@@ -1658,6 +1658,40 @@ describe('platform Cloudflare client', () => {
     expect(requests.some((request) => request.includes('force'))).toBe(false);
   });
 
+  it.each<[string, Array<object | undefined>, Array<string>]>([
+    ['one response without pages', [undefined], ['']],
+    [
+      'numbered pages',
+      [
+        { page: 1, total_pages: 2 },
+        { page: 2, total_pages: 2 },
+      ],
+      ['', '?page=2'],
+    ],
+    ['a cursor', [{ cursor: 'next' }, { cursor: '' }], ['', '?cursor=next']],
+  ])('lists every Workers route of a zone from %s', async (_name, infos, expected) => {
+    const queries: Array<string> = [];
+    const client = new PlatformCloudflareClient('token', {
+      fetcher: async (input) => {
+        const url = new URL(String(input));
+        expect(url.pathname).toBe('/client/v4/zones/zone/workers/routes');
+        const answer = queries.push(url.search) - 1;
+        return Response.json({
+          success: true,
+          // More than a page usually has.
+          result: Array.from({ length: 150 }, (_, index) => ({
+            id: `${answer}-${index}`,
+            pattern: `${answer}-${index}.example.com/*`,
+            script: 'router',
+          })),
+          ...(infos[answer] ? { result_info: infos[answer] } : {}),
+        });
+      },
+    });
+    await expect(client.listWorkerRoutes('zone')).resolves.toHaveLength(150 * infos.length);
+    expect(queries).toEqual(expected);
+  });
+
   it('reads what depends on a Worker like wrangler delete, and forces only on request', async () => {
     const requests: Array<string> = [];
     const client = new PlatformCloudflareClient('token', {

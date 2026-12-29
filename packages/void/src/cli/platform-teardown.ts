@@ -85,6 +85,13 @@ type AccessResource = NonNullable<PlatformInstallationManifest['authenticationRe
 
 type Target =
   | Readonly<{ phase: 'traffic'; resource: InstallationResource; worker: InstallationResource }>
+  // The platform API creates a route to the router per custom domain and doesn't record it, so they
+  // are found by the Worker they go to.
+  | Readonly<{
+      phase: 'custom-domain-routes';
+      router: InstallationResource;
+      zone: InstallationResource;
+    }>
   | Readonly<{
       phase:
         | 'dns'
@@ -310,6 +317,10 @@ function purgeResourcesTargets(manifest: PlatformInstallationManifest): Array<Ta
       targets.push({ phase: 'traffic', resource, worker });
     }
   }
+  const router = workers.find((worker) => worker.key === 'dispatch-worker');
+  if (router && zone) {
+    targets.push({ phase: 'custom-domain-routes', router, zone });
+  }
   for (const resource of resources) {
     if (resource.kind === 'dns-record' && candidate(resource) && zone) {
       targets.push({ phase: 'dns', resource });
@@ -437,7 +448,11 @@ export function describePurgeResourcesPlan(manifest: PlatformInstallationManifes
       previous = target.phase;
     }
     const prefix = `  ${step}. `;
-    if (target.phase === 'traffic') {
+    if (target.phase === 'custom-domain-routes') {
+      lines.push(
+        `${prefix}every other Workers route in zone ${target.zone.name} -> ${target.router.name}, left by custom domains`,
+      );
+    } else if (target.phase === 'traffic') {
       lines.push(`${prefix}${resourceLabel(target.resource)} -> ${target.worker.name}`);
     } else if (target.phase === 'access') {
       lines.push(
@@ -510,6 +525,10 @@ export function purgeResourcesPermissions(manifest: PlatformInstallationManifest
       needed.add(PERMISSIONS.workers);
       continue;
     }
+    if (target.phase === 'custom-domain-routes') {
+      needed.add(PERMISSIONS.routes);
+      continue;
+    }
     const { kind } = target.resource;
     if (kind === 'worker-route') {
       needed.add(PERMISSIONS.routes);
@@ -558,12 +577,14 @@ export async function checkPurgeResourcesCredentials(
   const has = (kind: InstallationResource['kind']) =>
     resources.some((resource) => resource.kind === kind);
   const zone = manifest.resources.find((resource) => resource.key === 'zone');
+  const routes =
+    has('worker-route') || targets.some((target) => target.phase === 'custom-domain-routes');
   const emailZone = targets.some((target) => target.phase === 'email')
     ? emailRoutingZone(manifest)
     : null;
   // Access can live in a separate identity account.
   const accounts = [...new Set([manifest.account.id, ...access.map((entry) => entry.accountId)])];
-  const scope = `${accounts.length === 1 ? 'account' : 'accounts'} ${accounts.join(' and ')}${has('dns-record') || has('worker-route') ? ` and zone ${zone?.name ?? ''}` : ''}${emailZone ? ` and Email Routing zone ${emailZone}` : ''}`;
+  const scope = `${accounts.length === 1 ? 'account' : 'accounts'} ${accounts.join(' and ')}${has('dns-record') || routes ? ` and zone ${zone?.name ?? ''}` : ''}${emailZone ? ` and Email Routing zone ${emailZone}` : ''}`;
   if (credential.source === 'oauth') {
     const browserMissing = [
       ...(has('dns-record') ? [PERMISSIONS.dns] : []),
@@ -590,7 +611,7 @@ export async function checkPurgeResourcesCredentials(
   if (has('worker-custom-domain')) {
     probes.push([PERMISSIONS.workers, () => client.listWorkerDomains(manifest.account.id)]);
   }
-  if (has('worker-route') && zone) {
+  if (routes && zone) {
     probes.push([PERMISSIONS.routes, () => client.listWorkerRoutes(zone.id)]);
   }
   for (const resource of resources) {
@@ -651,6 +672,9 @@ function purgeResourcesDatabaseRefusal(subject: string): (reason: string) => str
     `platform: Refusing --purge-resources because the ${subject} could not be read from the platform database: ${reason}\nMake the installation database reachable (export VOID_PLATFORM_DATABASE_URL if this machine has not recorded it), then retry.`;
 }
 
+/** The job that checks once more that the Workers route of a removed custom domain is gone. */
+export const CUSTOM_DOMAIN_ROUTE_JOB = 'custom-domain-route';
+
 /** Cleanup jobs of one kind that deleted projects left for the running platform. */
 export type PendingProjectCleanup = Readonly<{
   kind: string;
@@ -683,10 +707,12 @@ export async function assertPlatformProjectsGone(
       ].join('\n'),
     );
   }
-  const pending = await readPlatformDatabase(
+  const cleanups = await readPlatformDatabase(
     readPendingCleanup,
     purgeResourcesDatabaseRefusal('pending project cleanup list'),
   );
+  // --purge-resources deletes these routes itself.
+  const pending = cleanups.filter(({ kind }) => kind !== CUSTOM_DOMAIN_ROUTE_JOB);
   if (pending.length) {
     throw new Error(
       [
@@ -696,11 +722,6 @@ export async function assertPlatformProjectsGone(
             `  ${cleanup.kind}: ${cleanup.jobs === 1 ? '1 job' : `${cleanup.jobs} jobs`}${cleanup.lastError ? ` (last error: ${cleanup.lastError})` : ''}`,
         ),
         'The running platform finishes these on its own, usually within minutes; emptying a large storage bucket or Artifacts namespace can take an hour or more, and a bucket with an unfinished multipart upload waits about a week for Cloudflare to discard it. --purge-resources deletes the platform, which would leave those resources behind.',
-        ...(pending.some(({ kind }) => kind === 'custom-domain-route')
-          ? [
-              'A custom-domain-route job runs within 75 minutes after a domain is removed. It never runs after a rollback to a version that does not create these routes: upgrade the platform, or see https://void.cloud/guide/platform/installation/uninstall#custom-domain-route-jobs.',
-            ]
-          : []),
         'Retry once they finish. To uninstall without waiting, delete those Cloudflare resources yourself, remove their rows from the "project_cleanup_jobs" table, then retry.',
       ].join('\n'),
     );
@@ -988,7 +1009,37 @@ export async function runPurgeResourcesTeardown(
     }
   };
 
+  /**
+   * Delete the routes that custom domains left. An older version doesn't delete them. Lists the
+   * routes before it checks for projects, like `removeProjectIngresses`. The routes that this
+   * installation recorded are separate targets.
+   */
+  const removeCustomDomainRoutes = async (router: InstallationResource, zoneId: string) => {
+    if (!(await prove(router))) {
+      return;
+    }
+    const recorded = new Set(
+      next.resources
+        .filter((resource) => resource.kind === 'worker-route')
+        .map((resource) => resource.id),
+    );
+    const left = (await client.listWorkerRoutes(zoneId)).filter(
+      (route) => route.script === router.name && !recorded.has(route.id),
+    );
+    if (left.length === 0) {
+      return;
+    }
+    await assertProjectsStillEmpty('the Workers routes of custom domains');
+    for (const route of left) {
+      await client.deleteWorkerRoute(zoneId, route.id);
+    }
+  };
+
   for (const target of purgeResourcesTargets(initial)) {
+    if (target.phase === 'custom-domain-routes') {
+      await removeCustomDomainRoutes(target.router, target.zone.id);
+      continue;
+    }
     if (target.phase === 'ingress') {
       await removeProjectIngresses(target.workersDev);
       continue;

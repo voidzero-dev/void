@@ -1,4 +1,3 @@
-import { readFile } from 'node:fs/promises';
 import type { PGlite } from '@electric-sql/pglite';
 import { getPlatformRuntimeDirectory, readPlatformRuntimeManifest } from '@void/platform/installer';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
@@ -246,45 +245,6 @@ it('allows an additive schema rollback until a Workflow, cleanup job or saved Wo
   await check();
 });
 
-it('refuses a rollback past custom domain routes until every removed domain is checked', async () => {
-  const guide = await readFile(
-    new URL('../../../../docs/guide/platform/installation/uninstall.md', import.meta.url),
-    'utf8',
-  );
-  const statements = [...guide.matchAll(/```sql\s+([\s\S]*?)```/g)].map(([, sql]) => sql);
-  expect(statements).toHaveLength(2);
-  const [list, remove] = statements;
-  const { customDomainRoutes: _routes, ...older } = readPlatformRuntimeManifest();
-  await database.exec(`
-    CREATE TABLE project_cleanup_jobs (kind text, payload jsonb, last_error text);
-    INSERT INTO project_cleanup_jobs VALUES ('worker', '{"name":"w"}', 'other');
-  `);
-  const check = () =>
-    assertRollbackSafe(
-      pgQueryConnection(database),
-      removedRollbackProtocols(older, [{ customDomainRoutes: 1 }]),
-    );
-  await check();
-  await database.exec(
-    `INSERT INTO project_cleanup_jobs VALUES ('custom-domain-route', '{"hostname":"shop.example.com"}', NULL)`,
-  );
-  await expect(check()).rejects.toThrow(/within 75 minutes .*#custom-domain-route-jobs\.$/);
-  await database.exec(
-    "UPDATE project_cleanup_jobs SET last_error = 'Forbidden' WHERE kind = 'custom-domain-route'",
-  );
-  await expect(check()).rejects.toThrow('Last error: Forbidden');
-
-  // The way out in the guide, for a platform that doesn't run the job any more.
-  expect((await database.query(list)).rows).toEqual([
-    { domain: 'shop.example.com', last_error: 'Forbidden' },
-  ]);
-  await database.exec(remove);
-  await check();
-  expect((await database.query('SELECT kind FROM project_cleanup_jobs')).rows).toEqual([
-    { kind: 'worker' },
-  ]);
-});
-
 it('names every reason against a rollback in one error', async () => {
   await database.exec(`
     CREATE TABLE projects (id text, slug text);
@@ -295,19 +255,17 @@ it('names every reason against a rollback in one error', async () => {
     INSERT INTO resources VALUES ('p1', 'vectorize');
     INSERT INTO platform_settings VALUES ('plans:catalog', '{"plans":[{"id":"small","limits":{},"sandboxMaxInstanceType":"lite"}]}');
     INSERT INTO project_cleanup_jobs VALUES
-      ('custom-domain-route', '{"hostname":"shop.example.com"}', NULL),
       ('ai-search-namespace', '{"namespace":"n"}', NULL);
   `);
   const error = await assertRollbackSafe(
     pgQueryConnection(database),
-    removedRollbackProtocols({}, [{ customDomainRoutes: 1 }]),
+    removedRollbackProtocols({}, []),
   ).catch((error: unknown) => error);
   expect((error as Error).message.split('\n\n')).toEqual([
-    'platform: 4 things prevent this rollback:',
+    'platform: 3 things prevent this rollback:',
     expect.stringMatching(/^1\. The platform is still deleting AI Search indexes/),
     expect.stringMatching(/^2\. The chosen runtime can't delete Vectorize indexes[^]*\n {2}web\n/),
-    expect.stringMatching(/^3\. The platform still has to check the Workers routes/),
-    expect.stringMatching(/^4\. A plan on this installation limits the Sandbox size/),
+    expect.stringMatching(/^3\. A plan on this installation limits the Sandbox size/),
   ]);
 });
 

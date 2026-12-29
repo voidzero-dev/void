@@ -64,6 +64,7 @@ void platform uninstall [id] --purge-resources
 - Platform Workers and Queues, application Workers left in the dispatch namespace, and `workers.dev` forwarding Workers left by deleted apps.
 - The R2 bucket and its objects, and the AI Gateway.
 - The platform DNS record, Worker routes, custom domains, Access applications, and service tokens.
+- Routes in the platform's zone that [custom domains](./domains.md#custom-domain-routes) left. Void deletes every route that goes to this platform's router. It keeps the routes of your own Workers and of other Void platforms.
 
 For example, if you deleted the AI Gateway and created another with the same name, check the list of resources Void will keep. Void keeps the replacement when Cloudflare reports that it was created after installation.
 
@@ -77,7 +78,7 @@ It never removes zones, adopted resources, external PostgreSQL, other Email Rout
 
 Before making changes, `--purge-resources` checks that no projects remain and that it can read the resources it plans to delete. Delete any projects with `void project delete <name>` first.
 
-Deleting a project can leave work for the running platform, such as emptying its [storage bucket](/guide/storage#deleting-a-project), [Artifacts](/guide/artifacts) namespace or [AI Search](/guide/ai-search) namespace, or retrying a deletion Cloudflare refused. Only the platform can finish it, so `--purge-resources` also waits until none is pending. It lists the kinds of work left, how many of each, and the last error. Most finishes within minutes. After someone deletes a [custom domain](./domains.md#custom-domain-routes) or a project that has one, it takes up to 75 minutes, listed as [`custom-domain-route`](#custom-domain-route-jobs). Emptying a large bucket or Artifacts namespace can take an hour or more. A bucket with an unfinished multipart upload, listed as `cf-resource`, waits about a week until Cloudflare discards the upload. A disabled platform doesn't do this work, so run `void platform enable <installation-id>` first. Rerun the same command once it is done. To uninstall without waiting, delete those Cloudflare resources yourself, remove their rows from the `project_cleanup_jobs` table, then rerun.
+Deleting a project can leave work for the running platform, such as emptying its [storage bucket](/guide/storage#deleting-a-project), [Artifacts](/guide/artifacts) namespace or [AI Search](/guide/ai-search) namespace, or retrying a deletion Cloudflare refused. Only the platform can finish it, so `--purge-resources` also waits until none is pending. It lists the kinds of work left, how many of each, and the last error. Most finishes within minutes. Emptying a large bucket or Artifacts namespace can take an hour or more. A bucket with an unfinished multipart upload, listed as `cf-resource`, waits about a week until Cloudflare discards the upload. A disabled platform doesn't do this work, so run `void platform enable <installation-id>` first. Rerun the same command once it is done. To uninstall without waiting, delete those Cloudflare resources yourself, remove their rows from the `project_cleanup_jobs` table, then rerun.
 
 Set `CLOUDFLARE_API_TOKEN` to a token with the Edit permissions listed by `--plan`. Browser login cannot delete DNS records or Access resources. Access resources in a separate identity account need permissions in that account; email-enabled platforms also need **Zone → Email Routing Rules → Edit** for the sender domain's zone.
 
@@ -88,28 +89,6 @@ If a route, custom domain, DNS record, or Access resource no longer matches what
 If Cloudflare refuses a deletion, for example because a Worker you created yourself still sends logs to the platform tail Worker, uninstall stops and names the resource. Fix it, then rerun the same command to continue.
 
 If a plain or `--purge-data` uninstall stopped before it finished, rerun it with `--purge-resources` to also delete what it kept. Once an uninstall finishes, use the manual steps below instead.
-
-### Check the routes of deleted domains yourself {#custom-domain-route-jobs}
-
-After someone deletes a custom domain, the platform checks once more that its Workers route is gone. Until then, `void platform uninstall --purge-resources` fails, and so does a rollback to a release that doesn't create these routes. The platform does the check within 75 minutes. If Cloudflare refuses to delete the route, the platform tries again every hour, and the error shows Cloudflare's reason.
-
-Some platforms never do the check: one that you rolled back to an older release right after a domain was deleted, one that is disabled, or one that doesn't work after an upgrade. Upgrade, enable or repair the platform to let it finish. If you can't, do the check yourself:
-
-1. Connect to the platform's PostgreSQL database and list the domains:
-
-   ```sql
-   SELECT payload->>'hostname' AS domain, last_error
-   FROM project_cleanup_jobs WHERE kind = 'custom-domain-route';
-   ```
-
-2. In Cloudflare, open the platform's zone and delete the Workers route `<domain>/*` of each domain, if it's there. Keep it if a project has the domain again, or if the route goes to a Worker of yours.
-3. Remove the checks from the database:
-
-   ```sql
-   DELETE FROM project_cleanup_jobs WHERE kind = 'custom-domain-route';
-   ```
-
-Then run the rollback or uninstall again.
 
 ### Remove retained resources
 
