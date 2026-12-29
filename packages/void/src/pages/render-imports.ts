@@ -44,14 +44,39 @@ const renderModulesLocal: RequestLocal<RenderModules | undefined> =
 const importedModules: ImportedModules = renderImportsGlobal[IMPORTED_MODULES_SYMBOL];
 
 /**
- * What the running lazy component factory has imported so far, in the order it asked, and whether
- * each module has loaded. Shared like the state above.
+ * The modules that an import() or a lazy component loaded, whose stylesheets a page links. Empty
+ * until it has loaded.
+ */
+export type LazyImports = { modules: ReadonlyArray<string> };
+
+/**
+ * What the running lazy component factory asked for, in order: a place for each import() and each
+ * lazy component it preloads. Shared like the state above.
  */
 const LAZY_FACTORY_SYMBOL: unique symbol = Symbol.for('void.pageLazyFactory.v1');
 const lazyFactoryGlobal = globalThis as {
-  [LAZY_FACTORY_SYMBOL]?: AsyncLocalStorage<Map<string, boolean>>;
+  [LAZY_FACTORY_SYMBOL]?: AsyncLocalStorage<Array<LazyImports>>;
 };
 const lazyFactory = (lazyFactoryGlobal[LAZY_FACTORY_SYMBOL] ??= new AsyncLocalStorage());
+
+/**
+ * Takes the next place in the running factory and fills it once `loaded` succeeds, so what loads
+ * at the same time keeps its order and what fails leaves nothing behind.
+ */
+function placeInFactory(imports: LazyImports, loaded: Promise<unknown>): void {
+  const places = lazyFactory.getStore();
+  if (!places) {
+    return;
+  }
+  const place: LazyImports = { modules: [] };
+  places.push(place);
+  loaded.then(
+    () => {
+      place.modules = imports.modules;
+    },
+    () => {},
+  );
+}
 
 function currentRenderModules(): RenderModules | undefined {
   return currentRequestResources() ? renderModulesLocal.get() : undefined;
@@ -76,15 +101,7 @@ export function recordRenderImport<T>(module: string, loaded: Promise<T>): Promi
     const settled = () => importedModules.inFlight.delete(module);
     loaded.then(settled, settled);
   }
-  const imported = lazyFactory.getStore();
-  if (imported) {
-    // Later pages link the stylesheets in this order, as the browser does.
-    imported.set(module, imported.get(module) ?? false);
-    loaded.then(
-      () => imported.set(module, true),
-      () => {},
-    );
-  }
+  placeInFactory({ modules: [module] }, loaded);
   const modules = currentRenderModules();
   if (modules) {
     note(modules, module);
@@ -93,20 +110,21 @@ export function recordRenderImport<T>(module: string, loaded: Promise<T>): Promi
   return loaded;
 }
 
-/** The modules a lazy component's factory imported. Empty until the factory succeeds. */
-export type LazyImports = { modules: ReadonlyArray<string> };
-
 /**
  * @internal Runs a lazy component's factory and keeps the modules it loaded, for as long as the
- * framework keeps the component. A run that fails keeps none, and neither does an import() that
- * fails or finishes after the factory.
+ * framework keeps the component. A run that fails keeps none, and neither does anything that
+ * fails or finishes after the factory. `imports` keeps the modules it has if the run asked for
+ * none, such as one whose import() other code already started.
  */
 export function recordLazyFactory<T>(imports: LazyImports, factory: () => Promise<T>): Promise<T> {
-  const imported = new Map<string, boolean>();
-  const loaded = lazyFactory.run(imported, factory);
+  const places: Array<LazyImports> = [];
+  const loaded = lazyFactory.run(places, factory);
   loaded.then(
     () => {
-      imports.modules = [...imported.keys()].filter((module) => imported.get(module));
+      const modules = new Set(places.flatMap((place) => place.modules));
+      if (modules.size > 0) {
+        imports.modules = [...modules];
+      }
     },
     () => {},
   );
@@ -114,21 +132,11 @@ export function recordLazyFactory<T>(imports: LazyImports, factory: () => Promis
 }
 
 /**
- * @internal Adds a preloaded lazy component's modules to the factory that preloads it, which may
+ * @internal Gives a preloaded lazy component a place in the factory that preloads it, which may
  * render the loaded component as its own. Returns the same promise.
  */
 export function recordLazyPreload<T>(imports: LazyImports, loaded: Promise<T>): Promise<T> {
-  const imported = lazyFactory.getStore();
-  if (imported) {
-    loaded.then(
-      () => {
-        for (const module of imports.modules) {
-          imported.set(module, true);
-        }
-      },
-      () => {},
-    );
-  }
+  placeInFactory(imports, loaded);
   return loaded;
 }
 
