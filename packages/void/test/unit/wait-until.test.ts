@@ -3,7 +3,7 @@ import {
   withFrameworkRequest,
   withRuntimeEnv,
   withRuntimeRequest,
-} from '../../src/runtime/env/runtime.ts';
+} from '../../src/runtime/env/host.ts';
 import { beginRequest, waitUntil } from '../../src/runtime/handler/index.ts';
 import { withPrerender } from '../../src/runtime/routing/prerender-context.ts';
 

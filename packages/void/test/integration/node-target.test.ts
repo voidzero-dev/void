@@ -50,6 +50,24 @@ export default defineMiddleware(async (c, next) => {
   await writeFile(join(root, 'public/api/items/test.json'), '{"stale":true}');
 }
 
+// The server loads middleware before the first request, so its snapshot is outside any.
+async function writeBeginRequestMiddleware(root: string): Promise<void> {
+  await writeFile(
+    join(root, 'middleware/begin.ts'),
+    `import { AsyncLocalStorage } from 'node:async_hooks';
+import { beginRequest, defineMiddleware, requestLocal } from 'void';
+const outside = AsyncLocalStorage.snapshot();
+const visit = requestLocal(() => ({}));
+export default defineMiddleware(async (c, next) => {
+  if (c.req.path !== '/begin') return next();
+  const { same } = outside(() => beginRequest(() => ({ same: visit.get() === visit.get() })));
+  const route = visit.get();
+  return c.json({ same, own: outside(() => beginRequest(() => visit.get() !== route)) });
+});
+`,
+  );
+}
+
 async function expectMissingItems(base: string): Promise<void> {
   // The runtime copies a request to delete a header such as `Void-Access-Email`.
   for (const [id, headers] of [
@@ -150,6 +168,7 @@ describe('playground/node-app build + production', () => {
   beforeAll(async () => {
     playground = await createIsolatedPlayground(ROOT, 'playground/node-app');
     await writeMissingItemRoute(playground.root);
+    await writeBeginRequestMiddleware(playground.root);
     const publicAssets = join(playground.root, 'public/assets');
     await mkdir(publicAssets, { recursive: true });
     await writeFile(join(publicAssets, 'release.json'), '{}');
@@ -212,6 +231,11 @@ describe('playground/node-app build + production', () => {
     expect(response.status).toBe(200);
     const data = await response.json();
     expect(data).toEqual({ message: 'Hello from Node.js!' });
+  });
+
+  it('starts a request with beginRequest() where none is running', async () => {
+    const response = await fetch(`${PROD_BASE}/begin`);
+    expect(await response.json()).toEqual({ same: true, own: true });
   });
 
   // Nothing strips asserted headers in front of a Node server, so the server does, both ways.

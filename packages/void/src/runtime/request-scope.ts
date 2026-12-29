@@ -95,10 +95,16 @@ function createScope(
   return scope;
 }
 
-const serverApi: RequestServerApi = (shared[REQUEST_SERVER_API_SYMBOL] ??= {
-  begin: (fn) =>
-    requestScopeStorage.run({ ...createScope(false, undefined), startedByApp: true }, fn),
-});
+const serverApi: RequestServerApi = (shared[REQUEST_SERVER_API_SYMBOL] ??= {});
+
+/**
+ * @internal Lets every copy of Void begin requests with `beginRequest()`. Only the app's version may
+ * call it, because the `void/db` it brings has to treat `startedByApp` requests as its docs say.
+ */
+export function allowBeginRequest(): void {
+  serverApi.begin = (fn) =>
+    requestScopeStorage.run({ ...createScope(false, undefined), startedByApp: true }, fn);
+}
 
 if (onWorkerd()) {
   // Only workerd has this module, so a static import would fail on every other target.
