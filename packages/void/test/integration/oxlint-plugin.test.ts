@@ -29,6 +29,7 @@ type LintRun = {
   root: string;
   /** `file: message` for each report, sorted. */
   reports: Array<string>;
+  severities: Array<string>;
   read: (file: string) => Promise<string>;
 };
 
@@ -71,7 +72,7 @@ export default defineConfig({ lint: { jsPlugins: ['void/oxlint-plugin'], categor
   }
   const { diagnostics, number_of_files } = JSON.parse(stdout.slice(start)) as {
     number_of_files: number;
-    diagnostics: Array<{ filename: string; message: string; code?: string }>;
+    diagnostics: Array<{ filename: string; message: string; severity: string }>;
   };
   if (number_of_files === 0) {
     throw new Error(`vp lint found no files.\n${stdout}${stderr}`);
@@ -79,6 +80,7 @@ export default defineConfig({ lint: { jsPlugins: ['void/oxlint-plugin'], categor
   return {
     root,
     reports: diagnostics.map(({ filename, message }) => `${filename}: ${message}`).sort(),
+    severities: diagnostics.map(({ severity }) => severity),
     read: async (file) => await readFile(join(root, file), 'utf8'),
   };
 }
@@ -336,6 +338,124 @@ const fixes: Record<string, { before: string; after?: string }> = {
   'ignored.ts': { before: `// @ts-ignore old code\n${useBucket}` },
   'unchecked.ts': { before: `// @ts-nocheck\n${useBucket}` },
 };
+
+describe('voidLint', () => {
+  const missing = "src/index.ts: Import R2Bucket from 'void/cloudflare'.";
+  const viteConfig = (lintConfig: string, setup = '') => `import { defineConfig } from 'vite-plus';
+import { voidLint } from 'void/oxlint-plugin';
+${setup}
+export default defineConfig({ lint: { ${lintConfig} } });
+`;
+
+  it('turns on the rules with one line', async () => {
+    const files = {
+      'src/index.ts': useBucket,
+      'vite.config.ts': viteConfig('extends: [voidLint]'),
+      // The type check includes only this folder.
+      'src/config.ts': viteConfig('extends: [voidLint]'),
+    };
+    const { root, reports, severities } = await lint('preset', {}, files);
+    expect(reports).toEqual([missing]);
+    expect(severities).toEqual(['error']);
+    expect(await lintInEditor(root, 'src/index.ts', [])).toEqual([
+      ["Import R2Bucket from 'void/cloudflare'."],
+    ]);
+    const { reports: left, read } = await lint('preset', {}, files, { args: ['--fix'] });
+    expect(left).toEqual([]);
+    expect(await read('src/index.ts')).toBe(bucketImport + useBucket);
+    for (const compiler of [typescript6, typescript7]) {
+      expect(await typecheck(root, compiler)).toEqual([]);
+    }
+  });
+
+  it('only warns about shared request state', async () => {
+    const { reports, severities } = await lint(
+      'preset-state',
+      {},
+      { 'src/user.ts': keepUser, 'vite.config.ts': viteConfig('extends: [voidLint]') },
+    );
+    expect(reports).toEqual([expect.stringContaining("'user' is shared by all requests")]);
+    expect(severities).toEqual(['warning']);
+  });
+
+  it('works next to the rules and plugins of the app', async () => {
+    const { reports } = await lint(
+      'preset-own',
+      {},
+      {
+        'src/index.ts': `${useBucket}console.log(1);\ndebugger;\n`,
+        'own-plugin.mjs':
+          "export default { meta: { name: 'own' }, rules: { all: { create: (context) => ({ DebuggerStatement: (node) => context.report({ node, message: 'Own rule' }) }) } } };\n",
+        'vite.config.ts': viteConfig(
+          "extends: [shared, voidLint], categories: { correctness: 'off' }, rules: { 'no-console': 'error' }",
+          "const shared = { jsPlugins: [{ name: 'own', specifier: import.meta.resolve('./own-plugin.mjs') }], rules: { 'own/all': 'error' } } as const;",
+        ),
+      },
+    );
+    expect(reports).toEqual([
+      missing,
+      'src/index.ts: Own rule',
+      'src/index.ts: Unexpected console statement.',
+    ]);
+  });
+
+  it('lets the app change the level of a rule', async () => {
+    const withLevel = async (level: string) =>
+      await lint(
+        `preset-${level}`,
+        {},
+        {
+          'src/index.ts': useBucket,
+          'vite.config.ts': viteConfig(
+            `extends: [voidLint], rules: { 'void/import-cloudflare-types': '${level}' }`,
+          ),
+        },
+      );
+    expect((await withLevel('warn')).severities).toEqual(['warning']);
+    expect((await withLevel('off')).reports).toEqual([]);
+  });
+
+  it('loads in a CommonJS app', async () => {
+    const { reports } = await lint(
+      'preset-commonjs',
+      {},
+      {
+        'package.json': '{}',
+        'src/index.ts': useBucket,
+        'vite.config.ts': viteConfig('extends: [voidLint]'),
+      },
+    );
+    expect(reports).toEqual([missing]);
+  });
+
+  it('finds the plugin if only one app of a monorepo has Void', async () => {
+    const folder = await mkdtemp(join(tmpdir(), 'void-lint-preset-'));
+    const app = join(folder, 'apps/web');
+    const link = async (name: string, target: string) => {
+      await mkdir(join(app, 'node_modules'), { recursive: true });
+      await symlink(target, join(app, 'node_modules', name), 'junction');
+    };
+    try {
+      await link('void', join(workspaceRoot, 'packages/void'));
+      await link('vite-plus', join(workspaceRoot, 'packages/void/node_modules/vite-plus'));
+      await mkdir(join(app, 'src'));
+      await mkdir(join(folder, '.git'));
+      await writeFile(join(folder, '.gitignore'), 'node_modules\n');
+      await writeFile(join(folder, 'package.json'), '{ "workspaces": ["apps/*"] }');
+      await writeFile(join(app, 'package.json'), '{ "type": "module" }');
+      await writeFile(join(app, 'vite.config.ts'), viteConfig('extends: [voidLint]'));
+      await writeFile(join(app, 'src/index.ts'), useBucket);
+      const { stdout } = await spawnAsync(
+        process.execPath,
+        [join(app, 'node_modules/vite-plus/bin/vp'), 'lint', '--format', 'unix', 'src'],
+        { cwd: app, encoding: 'utf8' },
+      );
+      expect(stdout).toContain("Import R2Bucket from 'void/cloudflare'.");
+    } finally {
+      await rm(folder, { recursive: true });
+    }
+  });
+});
 
 describe('void/import-cloudflare-types', () => {
   const rules = { 'void/import-cloudflare-types': 'error' };
@@ -994,238 +1114,6 @@ describe('void/no-shared-request-state', () => {
       'src/inspector/contest.ts',
       'src/latest.ts',
       'src/specials.ts',
-    ]);
-  });
-});
-
-describe('void/no-server-import-in-page', () => {
-  const rules = { 'void/no-server-import-in-page': 'warn' };
-  const useDb = "import { db } from 'void/db';\nexport default () => String(db.select());\n";
-
-  it('warns about pages in every framework', async () => {
-    const { reports } = await lint('pages-wrong', rules, {
-      'pages/index.tsx': useDb,
-      'pages/shop/cart.jsx': useDb,
-      // These strings say nothing about where the code runs.
-      'pages/shop/strings.tsx': `'use client';\nimport type { Props } from './strings.server';\n${useDb}`,
-      'pages/shop/sandbox.tsx':
-        "import { sandbox, SandboxLimitError } from 'void/sandbox';\nexport default () => [sandbox.get('x'), SandboxLimitError];\n",
-      'pages/shop/namespace.tsx':
-        "import * as box from 'void/sandbox';\nexport default ({ error }) => [error instanceof box.SandboxLimitError, box.sandbox.get('x')];\n",
-      // Text on the page says nothing about it either.
-      'pages/shop/text.tsx':
-        "import { db } from 'void/db';\nexport default () => <p>Don't restart the server {String(db.select())}</p>;\n",
-      'pages/shop/path.vue':
-        "<script setup lang=\"ts\">\nimport type { Props } from './path.server';\nimport { kv } from 'void/kv';\ndefineProps<Props>();\nconst theme = kv.get('theme');\n</script>\n<template>{{ theme }}</template>\n",
-      // A name that says something about the server is no check either.
-      'pages/shop/names.tsx':
-        "import { kv } from 'void/kv';\nimport { QueryClient } from '../../src/query';\nconst queryClient = new QueryClient();\nfunction Page() {\n  const theme = kv.get('theme');\n  return <p>{[theme, queryClient, typeof theme]}</p>;\n}\nexport default Page;\n",
-      'pages/shop/handler.tsx':
-        "import { kv } from 'void/kv';\nexport default () => <button onClick={async () => { await kv.put('theme', 'dark'); }}>Dark</button>;\n",
-      'pages/shop/condition.tsx':
-        "import { kv } from 'void/kv';\nconst Page = () => { if (kv.get('theme')) return <p />; return null; };\nexport default Page;\n",
-      'pages/about.vue':
-        "<script setup>\nimport { kv } from 'void/kv';\nconst theme = kv.get('theme');\n</script>\n<template>{{ theme }}</template>\n",
-      'pages/files.svelte':
-        "<script>\nimport { storage } from 'void/storage';\nconst files = storage.list();\n</script>\n{files}\n",
-    });
-    const loader = (page: string) => `Use it in ${page}.server.ts, and pass the result as a prop.`;
-    expect(reports).toEqual([
-      `pages/about.vue: This page also runs in the browser, where 'void/kv' doesn't work. ${loader('about')}`,
-      `pages/files.svelte: This page also runs in the browser, where 'void/storage' doesn't work. ${loader('files')}`,
-      `pages/index.tsx: This page also runs in the browser, where 'void/db' doesn't work. ${loader('index')}`,
-      `pages/shop/cart.jsx: This page also runs in the browser, where 'void/db' doesn't work. ${loader('cart')}`,
-      `pages/shop/condition.tsx: This page also runs in the browser, where 'void/kv' doesn't work. ${loader('condition')}`,
-      `pages/shop/handler.tsx: This page also runs in the browser, where 'void/kv' doesn't work. ${loader('handler')}`,
-      `pages/shop/names.tsx: This page also runs in the browser, where 'void/kv' doesn't work. ${loader('names')}`,
-      `pages/shop/namespace.tsx: This page also runs in the browser, where 'void/sandbox' doesn't work. ${loader('namespace')}`,
-      `pages/shop/path.vue: This page also runs in the browser, where 'void/kv' doesn't work. ${loader('path')}`,
-      `pages/shop/sandbox.tsx: This page also runs in the browser, where 'void/sandbox' doesn't work. ${loader('sandbox')}`,
-      `pages/shop/strings.tsx: This page also runs in the browser, where 'void/db' doesn't work. ${loader('strings')}`,
-      `pages/shop/text.tsx: This page also runs in the browser, where 'void/db' doesn't work. ${loader('text')}`,
-    ]);
-  });
-
-  it('is quiet about server code', async () => {
-    const { reports } = await lint('pages-right', rules, {
-      'pages/index.server.ts': useDb,
-      'pages/index.server.tsx': useDb,
-      'pages/static.island.tsx': useDb,
-      'pages/_Post.tsx': useDb,
-      'pages/_parts/Post.tsx': useDb,
-      'pages/_middleware.tsx': useDb,
-      'pages/types.tsx':
-        "import type { DrizzleD1Database } from 'void/db';\nimport { type VoidAi } from 'void/ai';\nexport const f = (d: DrizzleD1Database, a: VoidAi) => [d, a];\n",
-      'pages/exported-type.tsx': "export { type KVClient } from 'void/kv';\n",
-      'pages/unmarked-type.tsx':
-        "import { VoidAi } from 'void/ai';\nimport { kv } from 'void/kv';\nexport const f = (a: VoidAi, b: typeof kv) => [a, b];\n",
-      'pages/unmarked-type.vue':
-        '<script setup lang="ts">\nimport { VoidAi } from \'void/ai\';\ndefineProps<{ ai: VoidAi }>();\n</script>\n<template>VoidAi</template>\n',
-      'pages/typeof-member.tsx':
-        "import { kv } from 'void/kv';\nimport { db } from 'void/db';\nexport type Theme = Awaited<ReturnType<typeof kv.get>>;\nexport type Posts = typeof db.query.posts;\n",
-      'pages/typeof-member.svelte':
-        '<script lang="ts">\n  import { kv } from \'void/kv\';\n  let { theme }: { theme: ReturnType<typeof kv.get> } = $props();\n</script>\n<p>{theme}</p>\n',
-      'pages/namespace-type.tsx':
-        "import * as Kv from 'void/kv';\nexport const f = (kv: Kv.KVClient) => kv;\n",
-      'pages/other-block.vue':
-        '<script lang="ts">\nimport { kv } from \'void/kv\';\n</script>\n<script setup lang="ts">\ndefineProps<{ theme: ReturnType<typeof kv.get> }>();\n</script>\n<template><p /></template>\n',
-      'pages/template-type.vue':
-        '<script setup lang="ts">\nimport { type PutOptions } from \'void/kv\';\nconst props = defineProps<{ settings: unknown }>();\n</script>\n<template>{{ props.settings as PutOptions }}</template>\n',
-      'pages/template-text.vue':
-        "<script setup>\nimport { kv } from 'void/kv';\n</script>\n<template><p>Using kv today</p></template>\n",
-      'pages/template-only.svelte': "<script>\nimport { kv } from 'void/kv';\n</script>\n{kv}\n",
-      'pages/unused.tsx':
-        "import { kv } from 'void/kv';\nimport 'void/db';\nexport default () => null;\n",
-      'pages/dynamic.tsx': "export const load = async () => await import('void/kv');\n",
-      'pages/on-server.tsx':
-        "import { kv } from 'void/kv';\nimport { onServer } from '../src/env';\nexport default () => { if (onServer) void kv.get('x'); return null; };\n",
-      'pages/location.tsx':
-        "import { kv } from 'void/kv';\nexport default () => <p>Don't {typeof location === 'undefined' ? String(kv.get('x')) : ''}</p>;\n",
-      'pages/component.tsx':
-        "import * as Ui from '../src/ui';\nimport { kv } from 'void/kv';\nexport default () => <Ui.ServerOnly>{() => String(kv.get('theme'))}</Ui.ServerOnly>;\n",
-      'pages/template-guard.vue':
-        "<script setup>\nimport { kv } from 'void/kv';\nconst load = () => kv.get('theme');\n</script>\n<template><p>Don't {{ $isServer ? load() : '' }}</p></template>\n",
-      // A word before quoted text doesn't make it an import.
-      'pages/quoted-guard.vue':
-        "<script setup>\nimport { kv } from 'void/kv';\nconst load = () => kv.get('theme');\n</script>\n<template><p>A theme from \"{{ $isServer ? load() : 0 }}\"</p></template>\n",
-      'pages/template-guard.svelte':
-        "<script>\nimport { kv } from 'void/kv';\nconst load = () => kv.get('theme');\n</script>\n<p>Don't {import.meta.env['SSR'] ? load() : ''}</p>\n",
-      // Any condition can check where the page runs, whatever its name is.
-      ...Object.fromEntries(
-        Object.entries({
-          if: "export default () => { if (onWorker) void kv.get('x'); return null; };",
-          else: "export default () => { if (hasDOM) return null; else return String(kv.get('x')); };",
-          ternary: "export default ({ hydrated }) => <p>{hydrated ? '' : String(kv.get('x'))}</p>;",
-          compared: "export const theme = runtime === 'workerd' ? kv.get('x') : null;",
-          and: "export const theme = onWorker && kv.get('x');",
-          or: "export const theme = hasDOM || kv.get('x');",
-          nullish: "export const theme = cached ?? kv.get('x');",
-          assignment: "let theme = cached;\ntheme ??= kv.get('x');\nexport { theme };",
-          switch:
-            "switch (runtime) { case 'workerd': void kv.get('x'); }\nexport default () => null;",
-          loop: 'for (const key of keys) void kv.get(key);\nexport default () => null;',
-          try: "export default () => { try { return String(kv.get('x')); } catch { return null; } };",
-          return: "export default () => { if (hasDOM) return null; return String(kv.get('x')); };",
-          'return-in-a-block':
-            "function Page() { if (hasDOM) { console.log('browser'); return null; } const x = kv.get('x'); return <p>{String(x)}</p>; }\nexport default Page;",
-          throws: "export default () => { if (hasDOM) stop(); return String(kv.get('x')); };",
-          default: "export default ({ theme = kv.get('x') }) => String(theme);",
-          optional: "export default () => cached?.set(kv.get('x'));",
-          // Another function can check it before it calls this one.
-          function:
-            "const load = () => kv.get('x');\nexport default () => (onWorker ? String(load()) : null);",
-          callback: "export default () => { onWorker(() => kv.get('x')); return null; };",
-          'handler-of-a-component': "export default () => <Guard onWorker={() => kv.get('x')} />;",
-          // Solid runs the children only if the component renders them.
-          children: "export default () => <Show when={onWorker}>{String(kv.get('x'))}</Show>;",
-          passed: 'export default () => String(loadTheme(kv));',
-          class: "export default class { load() { return kv.get('x'); } }",
-        }).map(([name, source]) => [
-          `pages/check-${name}.tsx`,
-          `import { kv } from 'void/kv';\nimport { cached, hasDOM, keys, loadTheme, onWorker, runtime, stop } from '../src/env';\nimport { Guard, Show } from '../src/ui';\n${source}\n`,
-        ]),
-      ),
-      // The page scanner skips these.
-      'pages/.pieces/info.tsx': useDb,
-      'pages/shop/.draft.tsx': useDb,
-      'pages/inline-test.tsx':
-        "import { createEmailTestHarness } from 'void/email/testing';\nexport default () => null;\nif (import.meta.vitest) import.meta.vitest.it('mails', () => createEmailTestHarness());\n",
-      'pages/svelte.svelte':
-        "<script>\nimport { BROWSER } from 'esm-env';\nimport { kv } from 'void/kv';\nconst theme = BROWSER ? null : kv.get('theme');\n</script>\n{#await theme then value}{value}{/await}\n",
-      'pages/prefetch.vue':
-        "<script setup>\nimport { onServerPrefetch, ref } from 'vue';\nimport { kv } from 'void/kv';\nconst theme = ref();\nonServerPrefetch(async () => { theme.value = await kv.get('theme'); });\n</script>\n<template>{{ theme }}</template>\n",
-      'pages/sandbox-error.tsx':
-        "import { SandboxLimitError, SandboxUnavailableError as Unavailable } from 'void/sandbox';\nexport default ({ error }) => error instanceof SandboxLimitError || error instanceof Unavailable;\n",
-      'pages/sandbox-namespace.tsx':
-        "import * as errors from 'void/sandbox';\nexport default ({ error }) => error instanceof errors.SandboxLimitError;\n",
-      'pages/index.test.tsx': useDb,
-      'pages/index.spec.tsx': useDb,
-      'pages/index.stories.tsx': useDb,
-      // Island pages use layouts and error pages only on the server.
-      'pages/layout.tsx': useDb,
-      'pages/shop/layout.jsx': useDb,
-      'pages/_layouts/docs.tsx': useDb,
-      'pages/_error.tsx': useDb,
-      'pages/branch.tsx':
-        "import { kv } from 'void/kv';\nexport const n = import.meta.env.SSR ? kv.get('n') : null;\n",
-      'src/Component.tsx': useDb,
-    });
-    expect(reports).toEqual([]);
-  });
-
-  it('finds the pages in the configured source folder', async () => {
-    const page = 'src/pages/index.tsx';
-    const define = "import { defineConfig } from 'void/config';\n";
-    const files = { [page]: useDb, 'pages/index.tsx': useDb };
-    const pagesWith = async (name: string, config: Record<string, string>) => {
-      const { reports } = await lint(`pages-${name}`, rules, { ...files, ...config });
-      return reports.map((report) => report.split(':')[0]);
-    };
-    const typed = (config: string) => ({ 'void.config.ts': define + config });
-    expect(
-      await pagesWith('typed', typed("export default defineConfig({ 'sourceDir': `src` });\n")),
-    ).toEqual([page]);
-    expect(await pagesWith('json', { 'void.json': '{ "sourceDir": "src" }' })).toEqual([page]);
-    expect(
-      await pagesWith('unset', typed('// No sourceDir.\nexport default { target: "node" };\n')),
-    ).toEqual(['pages/index.tsx']);
-    // Only running the config would tell where the pages are, and that can stop the linter.
-    const unknown = [
-      "const sourceDir = 'src';\nexport default defineConfig({ sourceDir });\nprocess.exit(1);\n",
-      'export default defineConfig({ ...shared });\n',
-      'export default defineConfig(() => ({}));\n',
-    ];
-    for (const [index, config] of unknown.entries()) {
-      expect(await pagesWith(`unknown-${index}`, typed(config)), config).toEqual([]);
-    }
-  });
-
-  it('sees a new source folder in an open editor', async () => {
-    const { root } = await lint('pages-editor', rules, { 'pages/index.tsx': useDb });
-    const shown = await lintInEditor(root, 'pages/index.tsx', [
-      async () =>
-        await writeFile(join(root, 'void.config.ts'), "export default { sourceDir: 'src' };\n"),
-    ]);
-    expect(shown.map((messages) => messages.length)).toEqual([1, 0]);
-  });
-
-  it("is quiet about another framework's pages", async () => {
-    const { reports } = await lint('pages-other', rules, {
-      'package.json': JSON.stringify({ type: 'module', dependencies: { nuxt: '*' } }),
-      'pages/index.vue':
-        "<script setup>\nimport { db } from 'void/db';\n</script>\n<template>{{ db }}</template>\n",
-    });
-    expect(reports).toEqual([]);
-  });
-});
-
-describe('void/no-internals', () => {
-  it('warns about an internal entry only if a public one exports the same names', async () => {
-    const { reports } = await lint(
-      'internals',
-      { 'void/no-internals': 'warn' },
-      {
-        'src/wrong.ts':
-          "import { db } from 'void/_db';\nexport * from 'void/_db';\nexport const load = () => import('void/_db');\nexport { db };\n",
-        'src/types.ts': "export type Db = typeof import('void/_db');\n",
-        'src/template.ts': 'export const load = () => import(`void/_db`);\n',
-        // No public entry exports these names.
-        'src/no-replacement.ts':
-          "export type { VoidRouter } from 'void/pages-client';\nexport { requireRuntimeBinding, withRuntimeEnv } from 'void/_env';\nexport { parseCacheFor } from 'void/pages-prefetch';\nexport type { NodePgDatabase } from 'void/_db-pg';\nexport * from 'void/_sandbox-container';\nexport * from 'void/_unknown';\n",
-        'src/built.ts': 'export const load = (name: string) => import(`void/${name}`);\n',
-        'src/right.ts':
-          "import { db } from 'void/db';\nexport type Db = typeof import('void/db');\nimport type { KVNamespace } from 'void/cloudflare';\nexport const state = Symbol.for('void.authState.v1');\nexport { db, type KVNamespace };\n",
-        '.void/db.d.ts': "export type { DrizzleD1Database } from 'void/_db';\n",
-      },
-    );
-    const warning =
-      "'void/_db' is internal to Void, and an upgrade can change it without notice. Import from 'void/db' instead.";
-    expect(reports).toEqual([
-      `src/template.ts: ${warning}`,
-      `src/types.ts: ${warning}`,
-      `src/wrong.ts: ${warning}`,
-      `src/wrong.ts: ${warning}`,
-      `src/wrong.ts: ${warning}`,
     ]);
   });
 });

@@ -68,7 +68,10 @@ Choose the relevant page under that docs root.
 - Import Cloudflare types such as `KVNamespace` with `import type` from `void/cloudflare`. They are
   not global. See `guide/type-safety.md#cloudflare-types`, also for `HTMLRewriter`.
   `vp lint --fix` adds a missing import for names such as `KVNamespace` and `R2Bucket`. Run the type
-  check to find the others. See `reference/lint-rules.md`.
+  check to find the others.
+- Turn on Void's lint rules with `lint: { extends: [voidLint] }` in `vite.config.ts`. Import `voidLint`
+  from `void/oxlint-plugin`. List a single rule in `rules` only to change its level. See
+  `reference/lint-rules.md`.
 - For per-request state, read `guide/request-state.md`. Use `requestLocal()` from `void`, not
   `authContext` or a new `AsyncLocalStorage`.
 - Global middleware and routes don't run for cron jobs or queue batches. Put their logging or

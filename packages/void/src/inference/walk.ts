@@ -133,7 +133,9 @@ export function inferBindingsFromSource(code: string, filename: string): Inferre
     const argument = code.slice(reference.moduleRequest.start, reference.moduleRequest.end);
     const expression = parseSync(filename, `(${argument})`).program.body[0];
     const source =
-      expression?.type === 'ExpressionStatement' ? staticLiteral(expression.expression) : undefined;
+      expression?.type === 'ExpressionStatement'
+        ? staticLiteral(expression.expression as AstNode)
+        : undefined;
     if (typeof source === 'string') {
       recordModuleReference(source);
     }

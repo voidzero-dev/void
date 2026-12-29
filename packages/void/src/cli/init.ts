@@ -89,7 +89,7 @@ import {
   getGeneratedViteConfigPath,
   getScaffoldTsconfigCompilerOptions,
   getViteConfig,
-  LINT_RULES_CONFIG,
+  LINT_PRESET_IMPORT,
   SCAFFOLD_FRAMEWORKS,
   SCAFFOLD_FRAMEWORK_OPTIONS,
   SCAFFOLD_GITIGNORE_LINES,
@@ -2262,7 +2262,7 @@ function loadLintRules(
     : "init didn't install Void, and the version that this project gets may not have them";
   report.next(
     `${file} doesn't load Void's lint rules, because ${reason}. void@${getOwnVersion()} has them. ` +
-      `To use them, add this to \`lint\`: \`${LINT_RULES_CONFIG.trim().replaceAll(/\s+/g, ' ')}\``,
+      `To use them, add \`${LINT_PRESET_IMPORT}\`, and \`voidLint\` to \`extends\` in \`lint\``,
   );
 }
 

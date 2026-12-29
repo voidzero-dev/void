@@ -96,10 +96,8 @@ export function unwrapStaticExpression<Node extends { type: string; expression?:
   return node;
 }
 
-export function staticLiteral(
-  expression: { type: string } | undefined,
-): AstLiteral['value'] | undefined {
-  const node = unwrapStaticExpression(expression as AstNode | undefined);
+export function staticLiteral(node: AstNode | undefined): AstLiteral['value'] | undefined {
+  node = unwrapStaticExpression(node);
   if (isLiteral(node)) {
     return node.value;
   }
