@@ -144,6 +144,12 @@ export type PlatformFeature = PlatformDeploymentEntry &
     runtimeTokenPermissions?: ReadonlyArray<PlatformTokenPermission>;
     /** What the runtime token has to be allowed before the feature can be turned on. */
     tokenChecks?: ReadonlyArray<PlatformTokenCheck>;
+    /**
+     * The permission that the CLI checked before `tokenChecks`, as Cloudflare's dashboard names it.
+     *
+     * @deprecated Use `tokenChecks`.
+     */
+    runtimeTokenCheck?: string;
     /** The deploy manifest's binding, or `sandbox`, that only a platform with the feature accepts. */
     deployBinding?: keyof DeployManifest['bindings'] | 'sandbox';
     /** The field of the API's deploy `/capabilities` response that reports the capability. */
@@ -213,6 +219,7 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
       commands: ['install', 'upgrade', 'repair'],
     },
     runtimeTokenPermissions: [{ key: 'ssl_and_certificates', type: 'edit' }],
+    runtimeTokenCheck: 'Zone → SSL and Certificates → Edit on the application zone',
     tokenChecks: [
       {
         permission: 'Zone → SSL and Certificates → Edit',
@@ -382,6 +389,7 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
     // Account → Artifacts → Write has no short key. Project deletion and transfer delete
     // repositories and revoke tokens with the runtime token.
     runtimeTokenPermissions: [{ key: 'f9e1ba803b8d4d52b4d4184825b07a28', type: 'edit' }],
+    runtimeTokenCheck: 'Account → Artifacts → Write',
     tokenChecks: [
       {
         permission: 'Account → Artifacts → Write',
@@ -415,6 +423,7 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
     // Account → AI Search → Write has no short key. Deploys create each project's namespace and
     // project deletion removes it with the runtime token.
     runtimeTokenPermissions: [{ key: '384a77ea7c2e47d898715dc6a064f3f4', type: 'edit' }],
+    runtimeTokenCheck: 'Account → AI Search → Write',
     tokenChecks: [
       {
         permission: 'Account → AI Search → Write',
@@ -543,6 +552,7 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
     },
     // Account → Vectorize → Write. Deploys create indexes and project deletion removes them.
     runtimeTokenPermissions: [{ key: '64156ba5be47441096c83c7fc17c488b', type: 'edit' }],
+    runtimeTokenCheck: 'Account → Vectorize → Write',
     tokenChecks: [
       {
         permission: 'Account → Vectorize → Write',
@@ -576,6 +586,7 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
     },
     // Account → Pipelines → Write. Deploys create each pipeline and project deletion removes it.
     runtimeTokenPermissions: [{ key: 'e34111af393449539859485aa5ddd5bd', type: 'edit' }],
+    runtimeTokenCheck: 'Account → Pipelines → Write',
     tokenChecks: [
       {
         permission: 'Account → Pipelines → Write',
