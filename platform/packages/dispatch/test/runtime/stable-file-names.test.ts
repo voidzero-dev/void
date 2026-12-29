@@ -72,6 +72,18 @@ export default defineConfig({
     expect(response.headers.get('Cache-Control')).toBe(REVALIDATE);
   });
 
+  it('lets browsers ask again on a platform from before the file list, as after a rollback', async () => {
+    const older = await startDeployedApp(fixture.root, { isOlderPlatform: true, skipBuild: true });
+    try {
+      expect(older.sent.manifest.hashedAssetsPrefix).toBeUndefined();
+      const response = await older.ask('/assets/kept.json');
+      expect(await response.text()).toBe('{"kept":true}');
+      expect(response.headers.get('Cache-Control')).not.toContain('max-age=31536000');
+    } finally {
+      await older.stop();
+    }
+  }, 120_000);
+
   it('reaches a route in the same folder', async () => {
     const response = await deployed.ask('/assets/report');
     expect([response.status, await response.text()]).toEqual([200, 'report']);
