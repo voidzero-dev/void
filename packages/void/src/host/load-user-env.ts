@@ -40,7 +40,7 @@ const schemas = (shared[ENV_FILE_SCHEMAS] ??= new Map<string, AppEnvSchema>());
  * Loads an app's env.ts and returns its schema, or null when no file has declared one.
  *
  * A load that declares nothing doesn't show that the app has no schema: Node can skip a file that
- * it ran before. Without the schema, a build would put server values into the browser's code.
+ * it ran before. Without the schema, a build can't tell that browser code reads a server variable.
  * So the last schema of the same env.ts stays.
  */
 export function loadAppEnvSchema(envFile: string): Promise<AppEnvSchema | null> {

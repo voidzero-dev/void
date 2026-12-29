@@ -261,12 +261,14 @@ const load = (name, text) => {
   writeFileSync(file, text);
   return loadAppEnvSchema(file).then(
     (schema) => schema && Object.keys(schema).join(),
-    (error) => error.message.replace(file, name),
+    (error) => error.message.replaceAll(file, name),
   );
 };
 const declare = (keys) => 'import { defineEnv, string } from ' +
   JSON.stringify(${source('runtime/env/public.ts')}) + '; defineEnv({' + keys + '});';
 console.log(JSON.stringify([
+  await load('without.ts', ''),
+  await load('broken.ts', declare('BROKEN: string()') + 'throw new Error("later");'),
   await load('without.ts', ''),
   await load('first.ts', declare('FIRST: string()')),
   await load('without.ts', ''),
@@ -277,6 +279,8 @@ console.log(JSON.stringify([
     );
     const { stdout } = await spawnAsync(process.execPath, [script], { encoding: 'utf8' });
     expect(JSON.parse(stdout)).toEqual([
+      null,
+      "env: Failed to load 'broken.ts': 'later'.",
       null,
       'FIRST',
       "env: 'without.ts' didn't call defineEnv(), and another app in this process did. Call defineEnv() in this file itself. If the app has no variables, call defineEnv({}).",

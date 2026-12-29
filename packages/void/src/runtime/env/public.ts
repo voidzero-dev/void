@@ -321,12 +321,18 @@ export function _getRegisteredSchema(): AppEnvSchema | null {
 
 /**
  * Internal: the schema that `load` registers, or null when it doesn't call `defineEnv()`. The
- * registry holds one schema, so callers run one `load` at a time.
+ * registry holds one schema, so callers run one `load` at a time. When `load` throws, the registry keeps
+ * what it had, so that the next app doesn't get a schema from half a file.
  */
 export async function _readSchemaFrom(load: () => Promise<void>): Promise<AppEnvSchema | null> {
   // Each `defineEnv()` replaces the results, also when it registers the same schema again.
-  const { results } = registry;
-  await load();
+  const { schema, results, hasDefineEnvBeenCalled } = registry;
+  try {
+    await load();
+  } catch (error) {
+    Object.assign(registry, { schema, results, hasDefineEnvBeenCalled });
+    throw error;
+  }
   return registry.results === results ? null : registry.schema;
 }
 
