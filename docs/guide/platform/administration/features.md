@@ -73,7 +73,7 @@ Turning a feature off deletes nothing. When it applies depends on the feature:
 | At the next deploy or rollback that uses it | `ai-search`, `vectorize`, `media`, `analytics-engine`, `pipelines`, `artifacts`, `dynamic-workers` |
 | To new domains only                         | `custom-domains`                                                                                   |
 
-With `ai` off, `web-search` doesn't work either. Its own setting stays saved, so turning `ai` on starts it again, and the command says so before it asks. To keep it off, run `void platform feature web-search off` first. You also can't deploy an app that uses AI, or roll back to a version that does. AI Search can still use a gateway.
+With `ai` off, `web-search` doesn't work either. Its own setting stays saved, so turning `ai` on starts it again, and the page and the command say so before they apply it. To keep it off, turn `web-search` off first. You also can't deploy an app that uses AI, or roll back to a version that does. AI Search can still use a gateway.
 
 With `sandbox` off, no new sandbox starts. Running sandboxes continue, and snapshots stay.
 

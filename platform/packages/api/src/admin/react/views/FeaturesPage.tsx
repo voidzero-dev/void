@@ -339,8 +339,8 @@ function FeatureRow({
   tokensUrl: string;
   check: CheckFeature;
 }) {
-  const { name, capability, title, summary, on, needs, tokenProblem, permissions, projectCount } =
-    feature;
+  const { name, capability, title, summary, on, saved, needs, tokenProblem } = feature;
+  const { permissions, projectCount } = feature;
   const NeededIcon = needs && FEATURE_ICONS[needs.capability];
   const checkAgain = (label: string) => (
     <Button
@@ -421,7 +421,7 @@ function FeatureRow({
         ) : (
           <Switch
             label={title}
-            checked={on}
+            checked={saved}
             // The one that is checked stays enabled, so it keeps the focus for after the dialog.
             disabled={readOnly || (checking !== null && checking !== name)}
             onChange={(checked) => void check(feature, checked)}
@@ -431,6 +431,12 @@ function FeatureRow({
       {message?.name === name ? (
         <div className="void-feature-note" data-tone="warning" role="status">
           <p>{message.text}</p>
+        </div>
+      ) : needs && saved ? (
+        <div className="void-feature-note" role="status">
+          <p>
+            Saved as on. {title} starts again when you turn on {needs.title}.
+          </p>
         </div>
       ) : tokenProblem === 'missing' ? (
         <div className="void-feature-note" data-tone="warning" role="status">
@@ -748,9 +754,21 @@ function TurnOnFacts({ feature, work }: { feature: FeatureRowData; work: Readonl
 }
 
 function TurnOffFacts({ feature, count }: { feature: FeatureRowData; count: number }) {
-  const { title, whenOff } = feature;
+  const { title, needs, whenOff } = feature;
   if (!whenOff) {
     return null;
+  }
+  if (needs) {
+    return (
+      <>
+        <FeatureFact kind="allowed">
+          {title} doesn’t work now, because {needs.title} is off.
+        </FeatureFact>
+        <FeatureFact kind="stops">
+          <b>It stays off</b> when you turn on {needs.title}.
+        </FeatureFact>
+      </>
+    );
   }
   const { applies, stops, because, keeps } = whenOff;
   if (applies === 'now') {

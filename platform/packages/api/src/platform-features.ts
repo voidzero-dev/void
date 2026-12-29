@@ -146,6 +146,8 @@ export type PlatformFeatureSettings = Readonly<{
     Readonly<{
       name: PlatformCapabilityName;
       on: boolean;
+      /** Its own setting. It can be on while the feature that this one is a part of is off. */
+      saved: boolean;
       /** The feature that this one is a part of, while that one is off. */
       needs: PlatformCapabilityName | null;
     }>
@@ -168,6 +170,7 @@ export async function readPlatformFeatureSettings(
       return {
         name,
         on: platformFeatureWorks(name, capabilities),
+        saved: capabilities[name] === true,
         needs: partOf && !capabilities[partOf] ? partOf : null,
       };
     }),

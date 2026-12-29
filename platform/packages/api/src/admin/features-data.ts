@@ -28,6 +28,8 @@ export type FeatureRowData = Readonly<{
   group: PlatformFeatureGroup;
   summary: string;
   on: boolean;
+  /** Its own setting, which can be on while the feature in `needs` is off. */
+  saved: boolean;
   /** The feature that this one is a part of, while that one is off. */
   needs: Readonly<{ capability: PlatformCapabilityName; title: string }> | null;
   /** The slugs of up to three projects that use it, newest deploy first. */
@@ -60,23 +62,26 @@ export async function loadFeatures(context: Context<ApiEnv>) {
     readFeatureEvents(db),
     getAuthenticationConfiguration(context),
   ]);
-  const features: Array<FeatureRowData> = settings.features.map(({ name, on, needs }) => {
+  const features: Array<FeatureRowData> = settings.features.map(({ name, on, saved, needs }) => {
     const users = settings.projects.get(name) ?? [];
     const slug = platformFeatureSlug(name);
     return {
       ...describeFeature(name, { customDomainRoutes: usesCustomDomainRoutes(env) }),
       name: slug,
       on,
+      saved,
       needs: needs && { capability: needs, title: PLATFORM_FEATURES[needs].title },
       projects: users.slice(0, 3).map((project) => project.slug),
       projectCount: users.length,
       tokenProblem: on ? null : (tokenProblems.get(name) ?? null),
     };
   });
+  const { email } = getPlatformCapabilities(env);
   features.push({
     ...describeFeature('email', { customDomainRoutes: false }),
     name: 'email',
-    on: getPlatformCapabilities(env).email,
+    on: email,
+    saved: email,
     needs: null,
     projects: [],
     projectCount: 0,

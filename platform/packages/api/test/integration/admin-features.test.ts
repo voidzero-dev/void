@@ -324,8 +324,37 @@ it('shows the features read-only when a newer CLI saved the record', async () =>
   expect(pageErrors).toEqual([]);
 }, 30_000);
 
-it('shows Web Search as off while AI is off, and says what it needs', async () => {
+it('says that Web Search starts again with AI, and can turn it off before that', async () => {
   await installed({ ai: false, webSearch: true });
+  await page.goto(`${ORIGIN}/admin/features`);
+  const webSearch = featureSwitch('Web Search');
+  await row('Web Search')
+    .getByText('Saved as on. Web Search starts again when you turn on AI.')
+    .waitFor();
+  expect(await webSearch.isChecked()).toBe(true);
+  // It doesn't work now, so it isn't counted.
+  await page.getByText('0 of 4 on').waitFor();
+
+  await featureSwitch('AI').click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByText('It starts Web Search again, which is saved as on.').waitFor();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  expect(await savedCapabilities()).toMatchObject({ ai: false, webSearch: true });
+
+  await webSearch.click();
+  await dialog.getByText('Web Search doesn’t work now, because AI is off.').waitFor();
+  await dialog.getByRole('button', { name: 'Turn off' }).click();
+  await dialog.waitFor({ state: 'detached' });
+  await vi.waitFor(async () => expect(await webSearch.isChecked()).toBe(false));
+  expect(await savedCapabilities()).toMatchObject({ ai: false, webSearch: false });
+
+  await featureSwitch('AI').click();
+  await dialog.getByText('Turn on AI?').waitFor();
+  expect(await dialog.getByText('Web Search').count()).toBe(0);
+}, 30_000);
+
+it('says what Web Search needs while AI is off', async () => {
+  await installed({ ai: false, webSearch: false });
   await page.goto(`${ORIGIN}/admin/features`);
   await row('Web Search').getByText('Needs AI').waitFor();
   expect(await featureSwitch('Web Search').isChecked()).toBe(false);
