@@ -161,8 +161,8 @@ describe('a sign-in check in dev', () => {
     async (_name, files) => {
       const fixture = await createFixture('react');
       // The playground's own pages and routes need Cloudflare.
-      for (const folder of ['db', 'pages', 'routes', 'src']) {
-        await rm(join(fixture.root, folder), { recursive: true });
+      for (const path of ['db', 'pages', 'routes', 'src/live.ts']) {
+        await rm(join(fixture.root, path), { recursive: true });
       }
       await mkdir(join(fixture.root, 'pages'));
       await mkdir(join(fixture.root, 'middleware'));
