@@ -239,8 +239,11 @@ export function createAppFiles(list: AppFileList, options: { dev?: boolean } = {
     isPageResource: (request) => options.dev === true && isPageResource(request),
     pageResources: (routing) => async (c, next) => {
       const assets = assetsOf(c);
-      const file = assets && isPageResource(c.req.raw) && (await answerFile(c, routing, assets));
-      return file || next();
+      // The page sends a routed file itself, after its own middleware.
+      if (!assets || hasRoutedFile(c) || !isPageResource(c.req.raw)) {
+        return next();
+      }
+      return (await answerFile(c, routing, assets)) ?? next();
     },
     exceptModules: (paths, middleware) =>
       buildFolder && paths.includes('/**') && leavesOutFolder(paths, buildFolder.path)
