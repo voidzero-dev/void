@@ -6,7 +6,6 @@ import { replaceNotFound, requestsMissingPage, VoidHeader } from '@void/edge';
 import { dirname, join, relative, resolve } from 'pathslash';
 import { isFileServingAllowed } from 'vite';
 import type { Plugin } from 'vite';
-import { assertSeparateOutputDirs, recordBuildOutputDirs } from './cli/build-output-dir.ts';
 import { findVoidDependentPackages } from './installed-packages.ts';
 import { findViteModule } from './plugin-dev-config.ts';
 import { findDevReceiver, isViteUrl } from './plugin-dev-requests.ts';
@@ -250,6 +249,8 @@ export function nodeTargetPlugin(
           build: { outDir: 'dist/client' },
           environments: {
             ssr: { build: ssrBuildOptions },
+            // The server looks for the files here, so an app can't move them.
+            client: { build: { outDir: 'dist/client' } },
           },
           // Opt into Vite's multi-environment builder (without this,
           // Vite uses the legacy single-environment builder).
@@ -271,15 +272,13 @@ export function nodeTargetPlugin(
     async buildApp(builder) {
       // SSR must build first so that dist/ssr/app.js exists when the
       // prerender plugin runs in the client environment's closeBundle hook.
-      const { client, ssr } = builder.environments;
-      const serverDir = resolve(ssr.config.root, ssr.config.build.outDir);
-      const clientDir = client
-        ? resolve(client.config.root, client.config.build.outDir)
-        : join(dirname(serverDir), 'client');
-      assertSeparateOutputDirs(root, { serverDir, clientDir });
+      const ssr = builder.environments.ssr;
       await builder.build(ssr);
+      const client = builder.environments.client;
       if (client) {
         await builder.build(client);
+        const clientDir = resolve(client.config.root, client.config.build.outDir);
+        const serverDir = resolve(ssr.config.root, ssr.config.build.outDir);
         (
           client.config.plugins.find(({ name }) => name === 'void:routing') as
             | Plugin<RoutingPluginApi>
@@ -292,7 +291,6 @@ export function nodeTargetPlugin(
           );
         }
       }
-      recordBuildOutputDirs(root, { serverDir, clientDir });
     },
 
     configureServer(server) {

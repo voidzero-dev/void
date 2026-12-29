@@ -41,7 +41,6 @@ import { packageFixturePath } from '../../../../test/fixture-dir.ts';
 import { pathExists } from '../../../../test/path-exists.ts';
 import { activateCloudflareVersion as activateCloudflareVersionPrimitive } from '../../../deploy-cloudflare/src/index.ts';
 import { operationFixture } from '../../../deploy-cloudflare/test/operation-fixture.ts';
-import { recordBuildOutputDirs } from '../../src/cli/build-output-dir.ts';
 import { prepareCfBuildOutput } from '../../src/cli/cf-build-output.ts';
 import type { CfBuildOutput } from '../../src/cli/cf-build-output.ts';
 import { executeCloudflareOperation } from '../../src/cli/cloudflare-executor.ts';
@@ -4186,7 +4185,7 @@ const KITCHEN_SINK_NON_ID_BINDINGS = {
   migrations: [{ tag: 'v1', new_sqlite_classes: ['Sandbox'] }],
   containers: [{ class_name: 'Sandbox', image: './Dockerfile' }],
   vars: { __VOID_AI_GATEWAY: 'my-gateway', PUBLIC_FLAG: 'on' },
-  assets: { directory: './dist/client', binding: 'ASSETS' },
+  assets: { directory: '../client', binding: 'ASSETS' },
   triggers: { crons: ['0 0 * * *'] },
   rules: [{ type: 'ESModule', globs: ['**/*.js'] }],
   observability: { enabled: true },
@@ -5405,8 +5404,7 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
     expect(wranglerArgs.filter(isUpload).at(-1)).toContain(toSlash(generatedStaticConfig(root)));
   });
 
-  // The damaged record is from an earlier build. Only this build's record counts.
-  it('uploads a Vite SPA from the folder that its build recorded', async () => {
+  it('uploads a Vite SPA from the folder that its build put it in', async () => {
     const root = await makeProject({
       'package.json': JSON.stringify({ name: 'viteapp', dependencies: { vite: '6.0.0' } }),
       'void.json': JSON.stringify({}),
@@ -5415,16 +5413,17 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
       'vite.config.ts':
         "import { voidPlugin } from 'void'; export default { build: { outDir: 'out' }, plugins: [voidPlugin()] };",
       'dist/client/index.html': '<h1>Built before</h1>',
-      '.void/build-output.json': '{"serverDir":',
+      'dist/ssr/wrangler.json': '{"assets":{"directory":"../client"}}',
+      '.void/preview-deploy-config.json': '{"configPath":"../../dist/ssr/wrangler.json"}',
     });
     const { deps, exitCalls } = harness({
       runStaticBuild: async () => {
         await mkdir(join(root, 'out/client'), { recursive: true });
         await writeFile(join(root, 'out/client/index.html'), '<h1>Built now</h1>');
-        recordBuildOutputDirs(root, {
-          serverDir: join(root, 'dist/ssr'),
-          clientDir: join(root, 'out/client'),
-        });
+        await writeFile(
+          join(root, 'dist/ssr/wrangler.json'),
+          '{"assets":{"directory":"../../out/client"}}',
+        );
       },
     });
     await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);

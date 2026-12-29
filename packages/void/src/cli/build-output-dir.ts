@@ -1,21 +1,19 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { dirname, join, relative } from 'pathslash';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { dirname, join, relative, resolve } from 'pathslash';
+import { cloudflarePointerFiles } from '../cloudflare-config.ts';
+import { isNodeTarget, readConfig } from '../config.ts';
 import { isPathInside, realPathThroughMissing } from '../path-inside.ts';
-import { writeFileAtomic } from '../shared/atomic-write.ts';
 import { workerOriginalSourcesPath } from '../shared/original-sources.ts';
+import { readGeneratedWranglerConfigFile } from './generated-wrangler-config.ts';
 import type { FrameworkPreset } from './preset.ts';
 
-/** Where a build put its files. Only the build knows, because the Vite config can move them. */
+/** Where a build put its files. The Vite config can move them. */
 export type BuildOutputDirs = {
   /** The Worker or Node.js server. */
   serverDir: string;
   /** The files for the browser. */
   clientDir: string;
 };
-
-function recordPath(root: string): string {
-  return join(root, '.void', 'build-output.json');
-}
 
 /**
  * Throws when the server and the browser files share a folder. A deploy publishes everything in the
@@ -39,88 +37,46 @@ export function assertSeparateOutputDirs(
   }
 }
 
-/** Saves where a build put its files, for commands that don't load the Vite config. */
-export function recordBuildOutputDirs(root: string, dirs: BuildOutputDirs): void {
-  const path = recordPath(root);
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileAtomic(
-    path,
-    JSON.stringify({
-      serverDir: relative(root, dirs.serverDir),
-      clientDir: relative(root, dirs.clientDir),
-    }),
-  );
-}
-
-/** Where a build puts its files when the Vite config doesn't move them. */
-const defaultServerDirs = (root: string): Array<string> =>
-  ['ssr', 'rsc', 'server'].map((name) => join(root, 'dist', name));
-
-const defaultClientDir = (root: string): string => join(root, 'dist/client');
-
-/** Whether a folder has a file newer than `time`, apart from the folders in `skipped`. */
-function hasFileNewerThan(
-  directory: string,
-  time: number,
-  skipped: ReadonlyArray<string>,
-): boolean {
-  return (
-    !skipped.includes(directory) &&
-    existsSync(directory) &&
-    readdirSync(directory, { withFileTypes: true }).some((entry) => {
-      const path = join(directory, entry.name);
-      return entry.isDirectory()
-        ? hasFileNewerThan(path, time, skipped)
-        : entry.isFile() && statSync(path).mtimeMs > time;
-    })
-  );
-}
-
 /**
- * Where the last build put its files, or Vite's defaults when it left no record. Read it after the
- * build: a build replaces a record that is out of date or damaged.
+ * The `wrangler.json` of the last Worker build. Every version of Void writes its path to one of two
+ * files. A later step can copy that file to the other one, so the newer of the two counts.
  */
+function findBuiltWorkerConfig(root: string): string | undefined {
+  const [pointer] = cloudflarePointerFiles(root)
+    .filter((path) => existsSync(path))
+    .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs);
+  if (!pointer) {
+    return undefined;
+  }
+  const { configPath } = JSON.parse(readFileSync(pointer, 'utf8')) as { configPath: string };
+  // Both have the path from the folder that Wrangler reads it in.
+  const config = resolve(root, '.wrangler/deploy', configPath);
+  return existsSync(config) ? config : undefined;
+}
+
+/** Where the last build of a Void app put its files, or Void's defaults without one. */
 export function readBuildOutputDirs(root: string): BuildOutputDirs {
-  const path = recordPath(root);
-  const serverDirs = defaultServerDirs(root);
-  if (!existsSync(path)) {
-    return {
-      serverDir: serverDirs.find((dir) => existsSync(dir)) ?? serverDirs[0],
-      clientDir: defaultClientDir(root),
-    };
+  const defaults = {
+    serverDir:
+      ['ssr', 'rsc', 'server'].map((name) => join(root, 'dist', name)).find(existsSync) ??
+      join(root, 'dist/ssr'),
+    clientDir: join(root, 'dist/client'),
+  };
+  // A Node.js build always uses these. The files below can be from before the app changed its target.
+  const config = isNodeTarget(readConfig(root).target) ? undefined : findBuiltWorkerConfig(root);
+  if (!config) {
+    return defaults;
   }
-  let dirs: BuildOutputDirs;
-  try {
-    const { serverDir, clientDir } = JSON.parse(readFileSync(path, 'utf8')) as BuildOutputDirs;
-    dirs = { serverDir: join(root, serverDir), clientDir: join(root, clientDir) };
-  } catch (error) {
-    throw new Error(
-      `Can't read ${relative(root, path)}, which says where the last build is. Build the app again. ${(error as Error).message}`,
-      { cause: error },
-    );
-  }
+  const { assets } = readGeneratedWranglerConfigFile(config) as {
+    assets?: { directory?: string };
+  };
+  const serverDir = dirname(config);
+  const dirs = {
+    serverDir,
+    clientDir:
+      assets?.directory === undefined ? defaults.clientDir : resolve(serverDir, assets.directory),
+  };
   assertSeparateOutputDirs(root, dirs);
-  // An older version of Void, or a framework, builds without writing a record.
-  const recordedAt = statSync(path).mtimeMs;
-  // Other tools can also use these folders, but only a Worker build writes `wrangler.json`.
-  const pairs = serverDirs
-    .filter((dir) => {
-      const worker = statSync(join(dir, 'wrangler.json'), { throwIfNoEntry: false });
-      return dir !== dirs.serverDir && worker !== undefined && worker.mtimeMs > recordedAt;
-    })
-    .map((dir) => [dirs.serverDir, dir]);
-  // `build.outDir: 'dist/client'` puts the recorded folders in `dist/client/`, where a default build
-  // puts its files.
-  const clientDir = defaultClientDir(root);
-  if (hasFileNewerThan(clientDir, recordedAt, [dirs.serverDir, dirs.clientDir])) {
-    pairs.push([dirs.clientDir, clientDir]);
-  }
-  if (pairs.length > 0) {
-    const [recorded, newer] = pairs[0].map((dir) => `${relative(root, dir)}/`);
-    throw new Error(
-      `Two folders have a build of this app: ${recorded}, where ${relative(root, path)} says the last one is, and ${newer}, which is newer. Delete ${recorded} and ${newer}, then build the app again.`,
-    );
-  }
   return dirs;
 }
 

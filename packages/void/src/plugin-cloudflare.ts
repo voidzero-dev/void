@@ -11,10 +11,11 @@ import type { PluginConfig } from '@cloudflare/vite-plugin';
 import { dirname, isAbsolute, join, relative, resolve } from 'pathslash';
 import type { BuildEnvironment, Plugin } from 'vite';
 import { listPublicFiles } from './app-files.ts';
-import { assertSeparateOutputDirs, recordBuildOutputDirs } from './cli/build-output-dir.ts';
+import { assertSeparateOutputDirs } from './cli/build-output-dir.ts';
 import type { BuildOutputDirs } from './cli/build-output-dir.ts';
 import { isDockerReachable } from './cli/container-image.ts';
 import { readGeneratedWranglerConfigFile } from './cli/generated-wrangler-config.ts';
+import { cloudflarePointerFiles } from './cloudflare-config.ts';
 import { bindLocalAiSearch, localAiSearchEntry, localAiSearchWorker } from './local-ai-search.ts';
 import { configuredD1Databases } from './local-d1.ts';
 import { voidWarn } from './log.ts';
@@ -486,8 +487,7 @@ export function cloudflare(options: {
         }
         const worker = built.workers.default;
         const environment = options.viteEnvironment.name ?? 'ssr';
-        const dirs = outputDirs();
-        const { serverDir: destination, clientDir: client } = dirs;
+        const { serverDir: destination, clientDir: client } = outputDirs();
         if (!worker.bundleDir || !worker.config.manifest) {
           throw new Error('Void requires a built Cloudflare Worker.');
         }
@@ -620,11 +620,11 @@ export function cloudflare(options: {
           );
         }
         // Existing framework tooling still locates its built Worker through this pointer.
-        const pointer = join(root, '.wrangler/deploy/config.json');
+        const [pointer, previewPointer] = cloudflarePointerFiles(root);
         const pointerDestination =
           existsSync(join(root, 'void.config.ts')) &&
           process.env[CLOUDFLARE_DEPLOY_BUILD_ENV] !== '1'
-            ? join(root, '.void/preview-deploy-config.json')
+            ? previewPointer
             : pointer;
         mkdirSync(dirname(pointerDestination), { recursive: true });
         writeFileAtomic(
@@ -640,7 +640,6 @@ export function cloudflare(options: {
             cpSync(source, target, { recursive: true });
           }
         }
-        recordBuildOutputDirs(root, dirs);
       },
     },
   };
