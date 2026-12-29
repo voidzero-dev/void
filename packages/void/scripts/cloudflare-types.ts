@@ -369,7 +369,8 @@ export function generateCloudflareTypes(
       'declare global {',
       '  namespace Cloudflare { interface Env {} interface GlobalProps {} }',
       // Browsers have none of these names, so declaring them doesn't change the browser's types.
-      '  interface Request { readonly cf?: IncomingRequestCfProperties | undefined }',
+      // Any request, also one that the app creates. `ExportedHandler` narrows it to an incoming one.
+      '  interface Request { readonly cf?: CfProperties | undefined }',
       // A request is also a valid init, so this takes the `cf` of a request too.
       '  interface RequestInit { cf?: CfProperties | undefined }',
       ...DRIZZLE_GLOBALS.map((name) => {

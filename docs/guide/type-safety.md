@@ -638,6 +638,18 @@ export const GET = defineHandler(async (c) => {
 });
 ```
 
+`cf` can also have the options of a request that your app sends, so the type of `country` here is `unknown`. If you need the type of a field, say that the request is an incoming one:
+
+```ts
+import { defineHandler } from 'void';
+import type { IncomingRequestCfProperties } from 'void/cloudflare';
+
+export const GET = defineHandler((c) => {
+  const cf = c.req.raw.cf as IncomingRequestCfProperties | undefined;
+  return { timezone: cf?.timezone };
+});
+```
+
 ### Make all of Cloudflare's types global {#global-cloudflare-types}
 
 `void/cloudflare` only has types. If you create an `HTMLRewriter` or a `WebSocketPair`, or return a `Response` with a `webSocket`, install `@cloudflare/workers-types` and add it to `types`:
