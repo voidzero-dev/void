@@ -34,6 +34,21 @@ void-dev platform upgrade <installation-id> \
 
 Then run it without `--plan` to apply the upgrade. Source-built runtimes go through the same artifact, database, ownership, and health checks as released runtimes. The CLI preserves a disabled installation's state and records the source revision in its installation checkpoint.
 
+### Upgrading the Database
+
+A new build can have migrations that the database lacks. The previous version then runs on the new tables until its Workers are replaced, and again after a rollback. The CLI therefore upgrades only from the versions that the build lists for the schema the database has now. A release lists published versions, not your own builds:
+
+1. Check that the version you run now works with the tables of the new build. For example, run its API tests against a database that has the new migrations. [Schema and CI](./schema-ci.md) describes how CI does this.
+2. Add that version to `rollbackSafeFrom` in `platform/packages/api/drizzle/compatibility.json`. For `schemaDigest`, use `database.schemaDigest` from the `manifest.json` of the runtime that you installed last. After a rollback, the database keeps the schema of the later version, so use that version's digest.
+
+   ```json
+   { "platformVersion": "1.21.1", "schemaDigest": "<schema of the database>" }
+   ```
+
+3. Build again and run the upgrade. It checks the list before it changes anything.
+
+If the version doesn't work with the new tables, upgrade through a version in between. If your migrations don't continue from the schema that the database has, the build fails, and only a new database works.
+
 ## Optional GitHub Webhook Ingress for Access-Protected APIs
 
 The core installer does not deploy the dashboard, GitHub App, build Containers,

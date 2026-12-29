@@ -5,6 +5,9 @@ export const adminComponents = {
   platformStatus: async () => ({
     default: (await import('./views/PlatformStatusPage.tsx')).PlatformStatusPage,
   }),
+  platformUpgrade: async () => ({
+    default: (await import('./views/PlatformUpgradePage.tsx')).PlatformUpgradePage,
+  }),
   adminLayout: async () => ({ default: (await import('./AdminProviders.tsx')).AdminProviders }),
   dashboard: async () => ({ default: (await import('./views/DashboardPage.tsx')).DashboardPage }),
   adminLogin: async () => ({
@@ -96,6 +99,9 @@ export function matchAdminRoute(path: string): AdminPageId | null {
   }
   if (path === '/admin/status') {
     return 'platformStatus';
+  }
+  if (path === '/admin/status/upgrade') {
+    return 'platformUpgrade';
   }
   if (path === '/admin/login') {
     return 'adminLogin';

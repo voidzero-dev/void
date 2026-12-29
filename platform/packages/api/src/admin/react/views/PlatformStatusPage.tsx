@@ -2,16 +2,25 @@
 
 import { Button } from '@nkzw/design';
 import type { PlatformLifecycleOperation } from '@void/platform';
+import { useNavigation, useRouter } from '@void/react';
 import { Activity, Check, Clock, Minus, Pause, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { PlatformStatusSnapshot } from '../../platform-status.ts';
+import type { PlatformVersionStatus } from '../../platform-upgrade.ts';
 import { formatDateTime } from './format.ts';
 import { Layout } from './Layout.tsx';
+import { NewVersionNotice } from './NewVersionNotice.tsx';
 import { PageStack } from './PageStack.tsx';
+import {
+  DailyVersionCheckSwitch,
+  PlatformVersionLine,
+  VersionCheckCard,
+} from './PlatformVersionCard.tsx';
 import { SectionStack } from './SectionStack.tsx';
 import { LastCheckedTime, StatusCard } from './StatusCard.tsx';
 import type { StatusCardState } from './StatusCard.tsx';
 
+// After an upgrade, an open page can get a phase or an action that only the new release knows.
 const PHASE_LABELS: Record<PlatformLifecycleOperation['phase'], string> = {
   preparing: 'Preparing the platform',
   deploying: 'Deploying services',
@@ -30,14 +39,21 @@ const ACTION_LABELS: Record<PlatformLifecycleOperation['action'], string> = {
   enable: 'Enable',
 };
 
+/** How often one change of the version can load the page's data. */
+const LOADS_PER_CHANGE = 4;
+
 export function PlatformStatusPage({
   platformName,
   username,
   snapshot,
+  version,
+  tz,
 }: {
   platformName: string;
   username?: string;
   snapshot: PlatformStatusSnapshot | null;
+  version: PlatformVersionStatus | null;
+  tz?: string;
 }) {
   const [current, setCurrent] = useState(snapshot);
   const [connection, setConnection] = useState<'current' | 'unavailable' | 'expired'>(
@@ -94,6 +110,51 @@ export function PlatformStatusPage({
     };
   }, [refresh]);
 
+  // The version line, the notice and the arrow in the navigation come with the page. They change
+  // when maintenance starts, and when it ends with another version. While Cloudflare rolls out new
+  // Workers, an old one can still answer, so the next polls load them again. That has a limit,
+  // because the page's answer can keep differing from the poll's.
+  const router = useRouter();
+  const navigating = useNavigation().state !== 'idle';
+  // After a rollback, a release from before the version checks sends no version.
+  const liveVersion = current?.platformVersion ?? null;
+  const pageVersion = version?.platformVersion ?? null;
+  const change = useRef<{ version?: string | null; loadsLeft: number }>({
+    version: pageVersion,
+    loadsLeft: 0,
+  });
+  const lastPoll = useRef(snapshot);
+  // A layout effect, because a click between a render and a later effect starts a navigation that
+  // this render doesn't know about.
+  useLayoutEffect(() => {
+    // A refresh would cancel a navigation. If the page is still here after it, this runs again.
+    if (navigating) {
+      return;
+    }
+    // A load changes the page and the router, but only a poll can cause the next one.
+    if (!current || current === lastPoll.current) {
+      return;
+    }
+    lastPoll.current = current;
+    const { version: lastVersion } = change.current;
+    if (liveVersion !== lastVersion) {
+      change.current = { version: liveVersion, loadsLeft: LOADS_PER_CHANGE };
+    }
+    // Refresh status leaves no last version, and loads the data even if the page has this version.
+    if (
+      (lastVersion === undefined || pageVersion !== liveVersion) &&
+      change.current.loadsLeft > 0
+    ) {
+      change.current.loadsLeft--;
+      void router.refresh();
+    }
+  }, [current, liveVersion, navigating, pageVersion, router]);
+  const refreshStatus = () => {
+    // The next poll counts as a change. Without an answer to it, the last status stays.
+    change.current = { loadsLeft: 0 };
+    setRefresh((value) => value + 1);
+  };
+
   const operation = current?.checkpoint?.operation;
   const waiting =
     operation?.phase === 'waiting-for-dns' || operation?.phase === 'waiting-for-sandbox-drain';
@@ -109,10 +170,11 @@ export function PlatformStatusPage({
   const phaseLabel = failed
     ? 'Operation needs attention'
     : operation
-      ? PHASE_LABELS[operation.phase]
+      ? (PHASE_LABELS[operation.phase] ?? 'Operation in progress')
       : current?.checkpoint
         ? `Installation ${current.checkpoint.status}`
         : 'Installation status unavailable';
+  const actionLabel = operation ? (ACTION_LABELS[operation.action] ?? 'Operation') : 'Installation';
   const lifecycleState: StatusCardState = failed
     ? 'error'
     : waiting
@@ -143,6 +205,8 @@ export function PlatformStatusPage({
           : lifecycleState === 'loading'
             ? Activity
             : Minus;
+  // A paused platform has no version here. Writes fail then, so the page only follows the operation.
+  const shownVersion = current && version?.platformVersion !== liveVersion ? null : version;
   const TrafficIcon = !current ? Minus : current.traffic === 'paused' ? Pause : Check;
 
   return (
@@ -151,17 +215,23 @@ export function PlatformStatusPage({
         <div className="void-platform-status-heading">
           <SectionStack as="div">
             <h1>Platform status</h1>
-            <p>Follow upgrade and rollback progress. This page is read-only during maintenance.</p>
+            {shownVersion ? (
+              <PlatformVersionLine version={shownVersion} />
+            ) : (
+              <p>
+                Follow upgrade and rollback progress. This page is read-only during maintenance.
+              </p>
+            )}
           </SectionStack>
-          <Button
-            type="button"
-            onClick={() => setRefresh((value) => value + 1)}
-            variant="quiet"
-            size="small"
-          >
-            Refresh status
-          </Button>
+          <div className="void-platform-status-actions">
+            {shownVersion?.comparable && <DailyVersionCheckSwitch daily={shownVersion.daily} />}
+            <Button type="button" onClick={refreshStatus} variant="quiet" size="small">
+              Refresh status
+            </Button>
+          </div>
         </div>
+
+        {shownVersion && <NewVersionNotice tz={tz} />}
 
         <StatusCard
           title="Current status"
@@ -187,9 +257,7 @@ export function PlatformStatusPage({
                   <LifecycleIcon size={16} />
                 </span>
                 <span>
-                  <span className="void-platform-status-summary-label">
-                    {operation ? ACTION_LABELS[operation.action] : 'Installation'}
-                  </span>
+                  <span className="void-platform-status-summary-label">{actionLabel}</span>
                   <strong>{phaseLabel}</strong>
                 </span>
               </li>
@@ -253,9 +321,7 @@ export function PlatformStatusPage({
           <div className="void-platform-status-grid">
             {current?.checkpoint && (
               <SectionStack aria-labelledby="platform-operation-heading">
-                <h3 id="platform-operation-heading">
-                  {operation ? ACTION_LABELS[operation.action] : 'Installation'}
-                </h3>
+                <h3 id="platform-operation-heading">{actionLabel}</h3>
                 {operation ? (
                   <>
                     <p className="void-platform-status-version">
@@ -326,6 +392,7 @@ export function PlatformStatusPage({
             </SectionStack>
           )}
         </StatusCard>
+        {shownVersion?.comparable && <VersionCheckCard version={shownVersion} tz={tz} />}
       </PageStack>
     </Layout>
   );

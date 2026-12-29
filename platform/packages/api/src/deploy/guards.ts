@@ -7,6 +7,7 @@ import {
   TERMINAL_DEPLOYMENT_STATUSES,
 } from '../db.ts';
 import type { Db } from '../db.ts';
+import type { UnsettledDatabaseRestore } from '../migrations/database-restore.ts';
 import { builds } from '../schema.ts';
 
 export async function assertDeploymentNotCanceled(db: Db, deploymentId: string): Promise<void> {
@@ -32,6 +33,14 @@ export class ConcurrentDeployError extends Error {
   constructor(public readonly deploymentId: string) {
     super(`deploy in progress: ${deploymentId}`);
     this.name = 'ConcurrentDeployError';
+  }
+}
+
+/** Thrown like `ConcurrentDeployError`, when a restore of the project's database is in the way. */
+export class UnsettledDatabaseRestoreError extends Error {
+  constructor(public readonly unsettled: UnsettledDatabaseRestore) {
+    super(`database restore: ${unsettled.reason}`);
+    this.name = 'UnsettledDatabaseRestoreError';
   }
 }
 

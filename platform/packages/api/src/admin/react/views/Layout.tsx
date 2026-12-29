@@ -3,6 +3,7 @@
 import { Avatar, Badge, Button, DropdownMenu } from '@nkzw/design';
 import { Link, SharedContext, useNavigation, useRouter } from '@void/react';
 import {
+  CircleArrowUp,
   Plug,
   KeyRound,
   Menu,
@@ -28,6 +29,7 @@ import {
 import { useContext, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { formatPlatformPageTitle } from '../../../platform-identity.ts';
+import type { NewPlatformVersion } from '../../platform-upgrade.ts';
 import type { SecurityChrome } from '../../security-data.ts';
 import { Notice } from './Notice.tsx';
 import { PageStack } from './PageStack.tsx';
@@ -41,8 +43,9 @@ let isSideNavCollapsed = false;
 let menuOpenOn: string | null = null;
 
 /** The navigation fallback renders the shell outside a Void page, where there is no shared data. */
-function useAdminChrome() {
+export function useAdminChrome() {
   const shared = useContext(SharedContext) as {
+    newVersion?: NewPlatformVersion;
     securityChrome?: SecurityChrome;
     selfHosted?: boolean;
   } | null;
@@ -61,7 +64,7 @@ export function Layout({
   children: ReactNode;
 }) {
   const routerPath = useRouter().path;
-  const { securityChrome, selfHosted } = useAdminChrome() ?? {};
+  const { newVersion, securityChrome, selfHosted } = useAdminChrome() ?? {};
   const path = useNavigation().location?.pathname ?? routerPath;
   const [collapsed, setCollapsed] = useState(isSideNavCollapsed);
   const logoutForm = useRef<HTMLFormElement>(null);
@@ -190,17 +193,23 @@ export function Layout({
                 (href !== '/admin/' && path.startsWith(href + '/')) ||
                 (label === 'Access' && path.startsWith('/admin/invitations')) ||
                 (label === 'Deployments' && path.startsWith('/admin/builds/'));
+              const hasNewVersion = label === 'Platform status' && !!newVersion;
               return (
                 <Link
                   key={href}
                   href={href}
                   title={label}
-                  aria-label={label}
+                  aria-label={hasNewVersion ? `${label}, Void ${newVersion.version} is out` : label}
                   aria-current={selected ? 'page' : undefined}
                   onClick={() => openMenu(false)}
                 >
                   <Icon aria-hidden="true" size={18} strokeWidth={selected ? 2 : 1.75} />
                   <span>{label}</span>
+                  {hasNewVersion && (
+                    <span className="void-new-version-mark" aria-hidden="true">
+                      <CircleArrowUp size={17} />
+                    </span>
+                  )}
                   {label === 'Security' && !!securityChrome?.unseenBypasses && (
                     <Badge>{securityChrome.unseenBypasses}</Badge>
                   )}

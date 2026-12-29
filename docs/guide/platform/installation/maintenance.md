@@ -272,6 +272,34 @@ void platform repair [id]
 
 Repair recreates missing infrastructure that the installer owns. It does not restore PostgreSQL rows or data stored in provider resources. If an adopted or external resource is missing, restore it yourself before continuing. A disabled platform stays disabled through repair and upgrade.
 
+### See when a new version is out {#new-version}
+
+Once a day, your platform asks npm if a newer version of Void is out. When there is one, administrators see a notice on the dashboard and an arrow beside **Platform status**. Nobody else sees it.
+
+Select **See what changes** to open the version's page. It lists what changes for your platform and what to do after the upgrade, and it has the command to run:
+
+```sh
+npx void@1.22.0 platform upgrade <installation-id>
+```
+
+Run the command on the computer that has the platform's installation records. It needs a [management token](./credentials.md#runtime-token-permissions). On a computer without the records, run [`void platform discover`](#manage-an-installation-from-another-machine) first. [Upgrade the platform](#upgrade-the-platform) describes what it does and how to preview it.
+
+- **The page offers a version that you can install now.** That's the newest stable version that your platform can upgrade to directly and whose `void` CLI is on npm too. If a later version needs a step in between, the page names both.
+- **The list covers every version in between.** It leaves out changes to features that your platform has turned off.
+- **A platform installed with `--runtime` gets two commands.** Both a rollback and your own build use `--runtime`, and the page can't tell which one yours is. After a rollback to a published version, run the plain command. A published version would replace your own build, so build the new version with your changes instead. Then run the new version's CLI with your build: `npx void@<version> platform upgrade <id> --runtime packages/platform/dist/runtime`, in the checkout where you built it. An older CLI may not know everything that the new runtime needs.
+- **Your own build may need a step first.** If the new version can't upgrade your platform's database directly, the page has no command. It says how to [make your build upgrade it](https://github.com/voidzero-dev/void/blob/main/platform/meta/development/runtime.md#upgrading-the-database).
+- **Your own build needs a version number.** Void can't compare a version such as `acme-main` with the releases on npm. The platform then sends no requests to npm, and **Platform status** says that it can't tell if a newer version is out.
+
+To check without waiting for the next day, open **Platform status** and select **Check now**. The page also shows when npm last answered. If npm doesn't answer, the platform keeps its last answer and asks again the next day.
+
+#### What the platform sends to npm {#version-check-request}
+
+The platform sends two `GET` requests a day, to `https://registry.npmjs.org/@void/platform` and `https://registry.npmjs.org/void`. It sends both again each time an administrator selects **Check now**. Void adds nothing about your platform: no version, installation ID, name or account.
+
+Cloudflare adds a [`CF-Worker` header](https://developers.cloudflare.com/fundamentals/reference/http-headers/#cf-worker) to every request that a Worker sends. It has the name of the zone that owns the Worker, so npm can see that domain. A Worker can't remove the header.
+
+To stop the daily requests, open **Platform status** and turn off **Look for new versions every day**. The platform then asks npm only when an administrator selects **Check now**. `void platform system events` shows who changed the setting.
+
 ### Upgrade the platform
 
 Upgrade the platform before your team updates its CLI. Install the new CLI on the administrator's machine, run the upgrade below, then have the team update.
@@ -343,15 +371,14 @@ This section applies to platforms installed without `--dedicated-zone` that have
 
 **Update the CLI first.** Everyone who manages the platform has to update the CLI, and so does every CI job. In a CLI from before this feature, `void platform upgrade`, `repair`, `enable` and `rollback` fail with `Custom domains need a dedicated application zone`. They change nothing.
 
-**You can roll back** to a release that doesn't create Workers routes for custom domains. If someone deleted a custom domain, or a project that has one, wait up to 75 minutes first. During that time, the platform checks once more that the domain's route is gone, which the older release can't do. The rollback fails until then. `void platform rollback --plan` shows the same error. If you can't wait, for example because the platform doesn't work after an upgrade, [do the check yourself](./uninstall.md#custom-domain-route-jobs).
-
-The rollback looks for deleted domains again right before it changes the platform. If a domain is deleted after that, its check stays in the database. You only notice when you [remove everything](./uninstall.md#remove-everything-void-created): do the check yourself, or upgrade first.
-
-After the rollback:
+**You can roll back** to a release that doesn't create Workers routes for custom domains:
 
 - Active domains keep working.
 - A domain that is added after the rollback works only with a proxied DNS record.
 - A domain that is deleted after the rollback leaves its route in the zone. Delete the route `<domain>/*` in Cloudflare. If someone adds the domain again later, Void uses the route.
+- A domain that was deleted shortly before the rollback can leave its route too. The rollback and its `--plan` show a warning when that is possible. Void deletes the route after the next upgrade.
+
+[`void platform uninstall --purge-resources`](./uninstall.md#remove-everything-void-created) deletes all these routes.
 
 After the rollback, `void platform repair` and `enable` can't use the older runtime. With `--runtime <older>`, they fail with `this runtime does not create Workers routes`. Without `--runtime`, they install the runtime of your CLI, which ends the rollback, as `void platform upgrade` does.
 
@@ -401,12 +428,11 @@ void platform rollback [id] --runtime /path/to/earlier/runtime
 **The rollback first checks for things that the older version can't handle**, and so does `--plan`:
 
 - **Features:** a [feature that the older version lacks](../administration/features.md#upgrades) is on, or projects still have something of it, such as a Vectorize index.
-- **Custom domains:** the platform still has to check the routes of [deleted custom domains](#custom-domains).
 - **Workflows and plans:** the platform has Workflows, or a plan has a limit that the older version doesn't know. See below.
 
-The rollback then fails before it changes anything, and the error says what to do or how long to wait. If `--plan` can't reach the database, it says that it didn't check what projects, domains and plans have.
+The rollback then fails before it changes anything, and the error says what to do or how long to wait. If `--plan` can't reach the database, it says that it didn't check what projects and plans have.
 
-**A rollback can wait for running deployments.** If the older version can't finish them or delete what they create, new deployments fail and the rollback waits up to 25 minutes for the running ones. Then it does these checks again, because a deployment can have created something, or someone can have deleted a domain. If a check fails, or if you press Ctrl+C while it waits, nothing changes and apps can be deployed again. If the command is killed while it waits, new deployments keep failing until you run `void platform rollback`, `repair` or `upgrade`.
+**A rollback can wait for running deployments.** If the older version can't finish them or delete what they create, new deployments fail and the rollback waits up to 25 minutes for the running ones. Then it does these checks again, because a deployment can have created something. If a check fails, or if you press Ctrl+C while it waits, nothing changes and apps can be deployed again. If the command is killed while it waits, new deployments keep failing until you run `void platform rollback`, `repair` or `upgrade`.
 
 Use Void CLI 1.13 or later to manage an installation running a runtime with managed Workflows. Once an installation has Workflow resources or saves Workflow limits in its plan catalog, choose a rollback runtime that supports managed Workflows.
 

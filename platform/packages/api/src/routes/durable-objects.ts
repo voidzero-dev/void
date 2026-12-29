@@ -60,7 +60,7 @@ async function withAuthorizedDeletion<T>(
           context,
           409,
           'deployment_in_progress',
-          'A deployment or rollback is in progress. Delete the class when it completes.',
+          'A deployment, rollback or database restore is in progress. Delete the class when it completes.',
           { deployment: running.id },
         );
       }

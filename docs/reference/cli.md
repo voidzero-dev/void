@@ -56,7 +56,7 @@ Use this page as a command reference. If you are setting up a project for the fi
 | `void db seed`                                             | Reset + seed local database                                                   |
 | `void db execute <sql>`                                    | Run SQL against the database (--remote for deployed)                          |
 | `void db studio`                                           | Open Drizzle Studio (--remote for a deployed external database)               |
-| `void db restore --bookmark <b>`                           | Restore the deployed D1 database to a restore point (direct Cloudflare)       |
+| `void db restore --bookmark <b>`                           | Restore the deployed D1 database to a restore point                           |
 | `void secret put <name=value>`                             | Set a production secret                                                       |
 | `void secret list`                                         | List production secrets                                                       |
 | `void secret sync <file>`                                  | Bulk upload secrets from dotenv file                                          |
@@ -3851,19 +3851,20 @@ void db set-url
 
 #### `void db restore` {#void-db-restore}
 
-Restore the deployed D1 database of a direct Cloudflare deploy to an earlier point. Discards every later write.
+Restore the deployed D1 database to an earlier point. Discards every later write.
 
 ```
-void db restore --bookmark <bookmark> [--platform cloudflare] [--yes]
-void db restore --timestamp <iso-time> [--platform cloudflare] [--yes]
+void db restore --bookmark <bookmark> [options]
+void db restore --timestamp <iso-time> [options]
 ```
 
-| Option                   | Description                                                        |
-| ------------------------ | ------------------------------------------------------------------ |
-| `--bookmark <bookmark>`  | Restore point printed by deploy                                    |
-| `--timestamp <iso-time>` | Time with Z or an offset (7 days back on Workers Free, 30 on Paid) |
-| `--platform cloudflare`  | Restore after a one-off deploy with --platform cloudflare          |
-| `--yes`                  | Skip the confirmation prompt (required without a TTY)              |
+| Option                   | Description                                                         |
+| ------------------------ | ------------------------------------------------------------------- |
+| `--bookmark <bookmark>`  | Restore point printed by deploy or migrate --remote                 |
+| `--timestamp <iso-time>` | Time with Z or an offset (7 days back on Workers Free, 30 on Paid)  |
+| `--project <slug>`       | Project on a Void platform (else VOID_PROJECT, then the linked one) |
+| `--platform cloudflare`  | Restore after a one-off deploy with --platform cloudflare           |
+| `--yes`                  | Skip the confirmation prompt (required without a TTY)               |
 
 #### `void db rename-migrations` {#void-db-rename-migrations}
 

@@ -45,6 +45,7 @@ import { removeSharedEmailRecipients } from '../email/shared-recipient-service.t
 import type { ApiEnv } from '../env.ts';
 import { cancelContainerBuildDos } from '../github/cancel-builds.ts';
 import { generateId } from '../id.ts';
+import { isStoppedDatabaseRestore } from '../migrations/database-restore.ts';
 import { getLegacyProjectWorkerName, getProjectDeploymentWorkerName } from '../naming.ts';
 import { requireProjectCapability } from '../project-access.ts';
 import { recordProjectAuditEvent, SYSTEM_ACTOR } from '../project-audit.ts';
@@ -863,7 +864,10 @@ async function lockAndMarkDeleting(
       await requireProjectCapability(tx, projectId, actor.userId, 'delete');
     }
     const activeDeployment = await getActiveDeployment(tx, projectId);
-    if (activeDeployment?.source === 'rollback-lease') {
+    if (
+      activeDeployment?.source === 'rollback-lease' &&
+      !isStoppedDatabaseRestore(activeDeployment)
+    ) {
       throw new ProjectOperationInProgressError();
     }
     if (await getPendingDeploymentOperation(tx, projectId)) {
@@ -1070,9 +1074,8 @@ async function cleanupRaceWindowResourceOrphans(
 }
 
 /**
- * Retries due cleanup jobs and runs one step of a stepped job. Returns whether that step made
- * progress and there are more steps to run, so the caller keeps the two-minute tier running for
- * them. Waits and failures keep their own delays.
+ * Retries due cleanup jobs and runs one step of a stepped job. Keeps the two-minute tier
+ * active when a batch made progress and more work is due. Failures keep their own delays.
  *
  * When `domainRequests` has ended, the jobs for domains stay for a later run.
  */
@@ -1082,6 +1085,7 @@ export async function reconcileProjectCleanupJobs(
   domainRequests: DomainRequestLimit = new DomainRequestLimit('hourly'),
 ): Promise<boolean> {
   const routes = new RouterRoutes(env, env.CF_ZONE_ID, domainRequests.options);
+  const batchSize = 50;
   const due = await db
     .select()
     .from(projectCleanupJobs)
@@ -1099,7 +1103,12 @@ export async function reconcileProjectCleanupJobs(
       asc(projectCleanupJobs.created_at),
       asc(projectCleanupJobs.target),
     )
-    .limit(50);
+    .limit(batchSize + 1);
+  // Look one job ahead without claiming it or increasing the per-run request budget.
+  const moreDue = due.length > batchSize;
+  if (moreDue) {
+    due.pop();
+  }
   // At most one stepped job per run: a step makes up to CLEANUP_CALLS_PER_STEP Cloudflare
   // calls, and runs come every two minutes.
   const steps = await db
@@ -1146,6 +1155,7 @@ export async function reconcileProjectCleanupJobs(
       try {
         const unfinished = await executeDueCleanupJob(db, env, job, domainRequests, routes);
         if (unfinished === 'removed') {
+          continues ||= moreDue;
           return;
         }
         if (unfinished) {
@@ -1171,7 +1181,7 @@ export async function reconcileProjectCleanupJobs(
               eq(projectCleanupJobs.next_attempt_at, claimedUntil),
             ),
           );
-        continues ||= job === steppedJob && nextSteppedJob !== undefined;
+        continues ||= job === steppedJob ? nextSteppedJob !== undefined : moreDue;
       } catch (error) {
         const message = (error instanceof Error ? error.message : String(error))
           .replaceAll(env.CF_API_TOKEN, '[redacted]')

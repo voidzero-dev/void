@@ -581,7 +581,7 @@ describe('Worker module uploads', () => {
     const { assetManifest, assetPaths } = await collectAndHashAssets(assetsDir);
     await streamDirectR2Deploy({
       client: new PlatformClient('test-token', { apiUrl: origin }),
-      projectId: 'proj_t',
+      project: { projectId: 'proj_t', slug: 'test' },
       manifest,
       assetManifest,
       assetPaths,
@@ -688,7 +688,7 @@ describe('Worker module uploads', () => {
 
     await streamDirectR2Deploy({
       client: new PlatformClient('test-token', { apiUrl: directOrigin }),
-      projectId: 'proj_t',
+      project: { projectId: 'proj_t', slug: 'test' },
       manifest: workerManifest,
       assetManifest,
       assetPaths,
@@ -742,7 +742,7 @@ describe('D1 read replication', () => {
     const { assetManifest, assetPaths } = await collectAndHashAssets(assetsDir);
     await streamDirectR2Deploy({
       client: new PlatformClient('test-token', { apiUrl: origin }),
-      projectId: 'proj_t',
+      project: { projectId: 'proj_t', slug: 'test' },
       manifest: deployManifest,
       assetManifest,
       assetPaths,

@@ -80,6 +80,7 @@ import {
   isMaintenanceLoginCallback,
   isAdministratorCallback,
 } from './middleware/platform-maintenance.ts';
+import { settleStoppedDatabaseRestores } from './migrations/database-restore.ts';
 import {
   platformWelcomePage,
   platformInvitationPage,
@@ -96,6 +97,7 @@ import { platformDisabled } from './platform-gate.ts';
 import { getPlatformApiUrl, getPlatformDisplayName } from './platform-identity.ts';
 import { hasInstallerProbe } from './platform-probe.ts';
 import { processPlatformQueue } from './platform-queue.ts';
+import { runDailyVersionCheck } from './platform-version-check.ts';
 import { reconcileProjectCleanupJobs, reapExpiredPreviews } from './provisioning/cleanup.ts';
 import { maintainCustomDomains } from './provisioning/custom-domain-maintenance.ts';
 import { DomainRequestLimit } from './provisioning/domain-request-limit.ts';
@@ -589,6 +591,8 @@ const app = new Hono<ApiEnv>()
       // Dispatch answers `<name>.<project>.<domain>` for a deployment with `routing.subdomains`.
       subdomains: true,
       d1ReadReplication: true,
+      // `POST /projects/:id/database/restore`.
+      databaseRestore: true,
       browserRun: true,
       originalSources: true,
       // `sandbox.instanceType` can be numbers instead of a name.
@@ -803,7 +807,7 @@ async function runScheduledMaintenance(
   }
   const domainRequests = new DomainRequestLimit(controller.cron === FAST_CRON ? 'fast' : 'hourly');
 
-  // A stepped job that made progress ends by itself; failed retries wait for the hourly cron.
+  // Continue a backlog that made progress. Failed retries wait for the hourly cron.
   await reconcileProjectCleanupJobs(db, env, domainRequests)
     .then((continues) => {
       fastTier.unfinished ||= continues;
@@ -950,6 +954,10 @@ async function runScheduledMaintenance(
       console.error('[scheduled] failed to clean up stale deployments:', err),
     );
 
+  await settleStoppedDatabaseRestores(db, env).catch((error: unknown) =>
+    console.error('[scheduled] failed to finish stopped database restores:', error),
+  );
+
   // Auto-fail GitHub Actions builds stuck ACTIVE far longer than any plan's
   // build timeout (see STALE_ACTIONS_BUILD_MAX_AGE_MINUTES).
   if (capabilities.managedBuilds) {
@@ -1077,6 +1085,13 @@ async function runScheduledMaintenance(
       fastTier.unfinished ||= result.unfinished;
     })
     .catch((error: unknown) => console.error('[scheduled] usage rollover failed:', error));
+
+  // Last, so a slow npm delays nothing else.
+  if (env.PLATFORM_INSTALLATION_ID && env.PLATFORM_VERSION) {
+    await runDailyVersionCheck(db, env.PLATFORM_VERSION).catch((error: unknown) =>
+      console.error('[scheduled] version check failed:', error),
+    );
+  }
 }
 
 export {

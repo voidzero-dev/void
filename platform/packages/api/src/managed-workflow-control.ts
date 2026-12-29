@@ -70,6 +70,8 @@ export async function resolveWorkflowTarget(
                 eq(deployments.source, 'rollback-lease'),
                 eq(deployments.status, 'pending'),
                 sql`${deployments.manifest}::jsonb ->> 'state' IS DISTINCT FROM 'applied'`,
+                // The lease of a database restore, which switches no code.
+                sql`${deployments.manifest}::jsonb ->> 'databaseId' IS NULL`,
               ),
             ),
           ),

@@ -1247,14 +1247,12 @@ export type PlatformRollbackGuardedProtocol = Extract<
   | 'aiSearch'
   | 'vectorize'
   | 'pipelines'
-  | 'customDomainRoutes'
 >;
 
 /**
  * What a runtime without the protocol cannot handle: rows an `inUse` query finds, plan limits a
  * saved catalog sets, or the `resource` that projects have of a feature, which only a runtime with
- * the protocol can delete. Older runtimes require exactly their own plan limit keys. An `inUse`
- * query can also return the `last_error` of what the platform tries to finish.
+ * the protocol can delete. Older runtimes require exactly their own plan limit keys.
  *
  * `always` checks the database whenever the runtime lacks the protocol. Otherwise it's only checked
  * when the installation record or the installed runtime has the protocol.
@@ -1312,13 +1310,6 @@ const PLATFORM_ROLLBACK_GUARDS: Readonly<
   },
   projectLimits: { planLimits: planLimitsIntroducedBy(['projectLimits']) },
   sandboxSnapshotLimits: { planLimits: planLimitsIntroducedBy(['sandboxSnapshotLimits']) },
-  // Older runtimes never run these jobs, and `uninstall --purge-resources` waits for them.
-  customDomainRoutes: {
-    inUse: `SELECT count(*) > 0 AS in_use, max(last_error) AS last_error
-    FROM project_cleanup_jobs WHERE kind='custom-domain-route'`,
-    refusal:
-      'The platform still has to check the Workers routes of removed custom domains, and the chosen runtime cannot do that. The platform does it within 75 minutes after a domain is removed. Try again then, with `--plan` to only check. If the platform is disabled or does not work, see https://void.cloud/guide/platform/installation/uninstall#custom-domain-route-jobs.',
-  },
   // Older runtimes read a catalog with a Sandbox size limit, but don't apply it. An older CLI can
   // drop the marker when it saves the installation record.
   sandboxSizeLimit: {
@@ -1364,7 +1355,7 @@ export function assertPlatformRollbackSafe(
 
 /**
  * Refuses a rollback to a runtime without `protocols` while the platform database still
- * needs them. One error has every reason, because some take an hour to go away.
+ * needs them. One error has every reason, so that nobody finds them one at a time.
  */
 export async function assertRollbackSafe(
   client: QueryConnection,
@@ -1382,12 +1373,9 @@ export async function assertRollbackSafe(
       reasons.push(...(await findProjectResources(client, guard)));
       continue;
     }
-    const result = await client.query<{ in_use: boolean; last_error?: string | null }>(guard.inUse);
-    const [row] = result.rows;
-    if (row?.in_use !== false) {
-      reasons.push(
-        row?.last_error ? `${guard.refusal} Last error: ${row.last_error}` : guard.refusal,
-      );
+    const result = await client.query<{ in_use: boolean }>(guard.inUse);
+    if (result.rows[0]?.in_use !== false) {
+      reasons.push(guard.refusal);
     }
   }
   if (planLimits.length > 0) {
