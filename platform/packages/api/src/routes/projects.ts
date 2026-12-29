@@ -1267,14 +1267,20 @@ const app = new Hono<ApiEnv>()
           const outgoingManifest = outgoing?.manifest
             ? (JSON.parse(outgoing.manifest) as DeployManifest)
             : null;
+          const outgoingSubdomains = deploymentSubdomains(outgoing);
+          const subdomains = deploymentSubdomains({
+            ...target,
+            platform_subdomains:
+              inspectedSubdomains?.onPlatformDomain ?? target.platform_subdomains,
+          });
           const { zeroTrust, afterRouting } = await switchProjectProtection(
             context.env,
             tx,
             projectId,
-            manifest,
+            subdomains,
             {
               undo: {
-                outgoing: outgoingManifest,
+                outgoing: outgoingSubdomains,
                 record: (undo) => externalUndo.push(async () => undo()),
               },
             },
@@ -1286,9 +1292,9 @@ const app = new Hono<ApiEnv>()
           });
           // What a failed rollback puts back on the outgoing deployment's routes.
           const outgoingZeroTrust =
-            zeroTrust && (manifest?.subdomains || outgoingManifest?.subdomains)
+            zeroTrust && (subdomains.enabled || outgoingSubdomains.enabled)
               ? await resolveProjectZeroTrustRoutingForPublication(tx, projectId, {
-                  next: outgoingManifest,
+                  next: outgoingSubdomains,
                 })
               : zeroTrust;
           const targetType =
@@ -1330,11 +1336,7 @@ const app = new Hono<ApiEnv>()
             await setPlatformSubdomains(tx, target.id, inspectedSubdomains.onPlatformDomain);
           }
           const subdomainRoute = subdomainRouteFields(
-            deploymentSubdomains({
-              ...target,
-              platform_subdomains:
-                inspectedSubdomains?.onPlatformDomain ?? target.platform_subdomains,
-            }),
+            subdomains,
             await getProjectDomain(tx, projectId),
           );
           let routingJson: string;
@@ -1380,7 +1382,7 @@ const app = new Hono<ApiEnv>()
           await setActiveDeployment(tx, projectId, target.id);
           // An open public request follows the live deployment (spec §5.5, edge #73).
           await retargetOpenPublicRequest(tx, projectId, target.id);
-          await markUnusedProjectSubdomains(tx, projectId, manifest);
+          await markUnusedProjectSubdomains(tx, projectId, subdomains.enabled);
 
           const snapshottedRoutingKeys = new Set<string>();
           const snapshotRoutingKey = async (key: string): Promise<void> => {

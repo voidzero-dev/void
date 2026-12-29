@@ -23,7 +23,7 @@ import {
   unlockedDeletions,
 } from './project-domain-fixture.ts';
 import { OWN, OWN_NAMES } from './project-domain-zone.ts';
-import { NAMES } from './project-subdomains-fixture.ts';
+import { dieInCutover, NAMES } from './project-subdomains-fixture.ts';
 
 let env: TestEnv;
 
@@ -464,6 +464,52 @@ describe('a domain that an older platform version removed', () => {
     expect(await fixture.route()).not.toHaveProperty('subdomains');
     expect(await fixture.route()).not.toHaveProperty('projectDomain');
   });
+});
+
+describe('a deployment that did not finish', () => {
+  it('does not decide where the next one has its subdomains', async () => {
+    const fixture = await platform({ zeroTrust: false });
+    await fixture.deploy(true);
+    await fixture.assign('previews', { confirms: false });
+    // The next deploy makes this one live, and then nothing serves the old subdomains any more.
+    const recovered = await dieInCutover(env, fixture, false);
+
+    await expect(fixture.deploy(true)).rejects.toThrow(
+      'The domain of previews changed while this was starting',
+    );
+    expect((await fixture.live())?.id).toBe(recovered);
+
+    await fixture.deploy(true);
+    expect(await fixture.live()).toMatchObject({ platform_subdomains: false });
+    expect(await fixture.route()).not.toHaveProperty('subdomains');
+    expect(await fixture.route(`domain:${OWN}`)).toMatchObject({
+      projectDomain: { subdomains: true },
+    });
+  });
+
+  it.each(['rollback', 'deploy'] as const)(
+    'does not open old subdomains again that the live one no longer has: %s',
+    async (how) => {
+      const fixture = await platform();
+      const earlier = await fixture.deploy(false);
+      const live = await fixture.deploy(true);
+      await fixture.assign('previews');
+      await fixture.remove();
+      expect(fixture.atAccess(NAMES)).toBe('none');
+
+      for (let at = 0; ; at += 1) {
+        const reached = await fixture.breakAt({ at, applied: false }, () =>
+          how === 'rollback' ? fixture.rollback(earlier) : fixture.deploy(false),
+        );
+        if (!reached) {
+          expect(at).toBeGreaterThan(0);
+          return;
+        }
+        expect((await fixture.live())?.id).toBe(live);
+        expect(fixture.atAccess(NAMES)).toBe('none');
+      }
+    },
+  );
 });
 
 describe('the domains of one Access application', () => {

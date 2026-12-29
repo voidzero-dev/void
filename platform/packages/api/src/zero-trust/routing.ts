@@ -9,7 +9,6 @@ import {
   getProjectDomain,
   getRoutedDeployment,
   getUser,
-  routedDeploymentManifest,
 } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { resolvePlanLimits } from '../plans.ts';
@@ -80,9 +79,6 @@ function managedProtectedApplication(
     : null;
 }
 
-/** The deployment a route switch is about to serve. Without it, the routed deployment is read. */
-export type NextDeployment = Pick<DeployManifest, 'subdomains'> | null;
-
 /**
  * The names of `routing.subdomains`, which the project's own application protects. The shared
  * application's `*.<domain>` covers one level, so without an entry here dispatch refuses them.
@@ -91,12 +87,14 @@ async function protectedSubdomainHostnames(
   db: Db,
   projectId: string,
   configuration: ZeroTrustConfiguration,
-  next: NextDeployment | undefined,
+  next: DeploymentSubdomains | undefined,
 ): Promise<ReadonlyArray<string>> {
   const project = await getProject(db, projectId);
-  const deployment =
-    next === undefined && project ? await routedDeploymentManifest(db, project) : next;
-  return project && deployment?.subdomains
+  if (!project) {
+    return [];
+  }
+  const { enabled } = next ?? deploymentSubdomains(await getRoutedDeployment(db, project));
+  return enabled
     ? (configuration.wildcardApplication?.destinations ?? []).flatMap((hostname) =>
         hostname.startsWith('*.') ? [`*.${project.slug}${hostname.slice(1)}`] : [],
       )
@@ -106,7 +104,8 @@ async function protectedSubdomainHostnames(
 export async function resolveProjectZeroTrustRouting(
   db: DbOrTx,
   projectId: string,
-  next?: NextDeployment,
+  /** The deployment a route switch is about to serve. Without it, the routed deployment is read. */
+  next?: DeploymentSubdomains,
 ): Promise<ProjectZeroTrustRouting | null> {
   return readProjectZeroTrustRouting(db, projectId, false, next);
 }
@@ -115,7 +114,7 @@ async function readProjectZeroTrustRouting(
   db: DbOrTx,
   projectId: string,
   allowReconcilingPublic: boolean,
-  next: NextDeployment | undefined,
+  next: DeploymentSubdomains | undefined,
 ): Promise<ProjectZeroTrustRouting | null> {
   await lockZeroTrustConfiguration(db, 'shared');
   const [configuration, row] = await Promise.all([
@@ -174,7 +173,7 @@ const DENY_ALL_ROUTING: ProjectZeroTrustRouting = { teamDomain: '', audiences: [
 export async function resolveProjectZeroTrustRoutingForPublication(
   db: DbOrTx,
   projectId: string,
-  options: Readonly<{ retryable?: boolean; next?: NextDeployment }> = {},
+  options: Readonly<{ retryable?: boolean; next?: DeploymentSubdomains }> = {},
 ): Promise<ProjectZeroTrustRouting | null> {
   try {
     // A durable bypass makes PUBLIC intent safe even while paginated cleanup

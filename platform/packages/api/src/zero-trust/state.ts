@@ -4,7 +4,7 @@ import {
   readPlatformApplication,
 } from '@void/platform';
 import { and, eq, isNotNull, or, sql } from 'drizzle-orm';
-import type { Db, DbOrTx } from '../db.ts';
+import type { Db, DbOrTx, DeploymentSubdomains } from '../db.ts';
 import {
   deploymentSubdomains,
   getDomainsByProjectId,
@@ -15,7 +15,7 @@ import {
 import type { ApiEnv } from '../env.ts';
 import { decryptPlatformCredential } from '../project-secrets.ts';
 import { projectZeroTrust } from '../schema.ts';
-import type { DeployManifest, Domain, Project, ProjectZeroTrust } from '../types.ts';
+import type { Domain, Project, ProjectZeroTrust } from '../types.ts';
 import { resolveZeroTrustApplicationEnvironment } from './application.ts';
 import { ZeroTrustCloudflareClient } from './cloudflare.ts';
 import {
@@ -326,11 +326,9 @@ export type ProjectDestinations = Readonly<{
 /** Whether `*.<slug>.<platform domain>` is served or redirected to the project's domain. */
 async function publicSubdomainsWork(
   db: Db,
-  project: Pick<Project, 'id' | 'active_deployment_id'>,
+  project: Pick<Project, 'id'>,
+  { enabled, onPlatformDomain }: DeploymentSubdomains,
 ): Promise<boolean> {
-  const { enabled, onPlatformDomain } = deploymentSubdomains(
-    await getRoutedDeployment(db, project),
-  );
   return enabled && (onPlatformDomain || (await getProjectDomain(db, project.id)) !== null);
 }
 
@@ -342,7 +340,7 @@ export async function projectDestinations(
   options: Readonly<{
     verifiedDomainId?: string;
     /** The deployment a route switch is about to serve; otherwise the routed one is read. */
-    next?: Pick<DeployManifest, 'subdomains'> | null;
+    next?: DeploymentSubdomains;
   }> = {},
 ): Promise<ProjectDestinations> {
   const application = readPlatformApplication(
@@ -350,12 +348,13 @@ export async function projectDestinations(
   );
   // A public exception opens the names, so it follows the route exactly. A protected application
   // only asks for a sign-in, and deleting it would lose the audience a failed switch restores.
-  const listsSubdomains =
-    options.next !== undefined
-      ? options.next?.subdomains
-      : protectedProject
-        ? await mayServeSubdomains(db, project)
-        : await publicSubdomainsWork(db, project);
+  const listsSubdomains = protectedProject
+    ? (options.next?.enabled ?? (await mayServeSubdomains(db, project)))
+    : await publicSubdomainsWork(
+        db,
+        project,
+        options.next ?? deploymentSubdomains(await getRoutedDeployment(db, project)),
+      );
   const wildcard = listsSubdomains ? platformProjectSubdomains(project, application) : null;
   const subdomains = wildcard ? [wildcard] : [];
   const platform = [...new Set(platformProjectHostnames(project, application))];
