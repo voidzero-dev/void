@@ -28,6 +28,7 @@ import { parsePostgresConnectionString } from './platform-cloudflare.ts';
 import { assertPlatformRuntimeSupportsDeployment } from './platform-features.ts';
 import { enableInstallationServices } from './platform-install-activation.ts';
 import {
+  drainDeployments,
   preflightInstallationAuthentication,
   prepareInstallationAuthentication,
 } from './platform-install-preparation.ts';
@@ -419,16 +420,14 @@ export async function installPlatform(
   const upgradePreflightLock = dependencies.upgradePreflightLock;
   const authenticationInput = { state, runtime, authenticationProtocolTransition, dependencies };
   let checkedAuthentication: PlatformLiveAuthenticationState | null | undefined;
+  const installedRuntimes = [state.manifest, dependencies.databaseRollbackSource?.manifest];
+  const removed =
+    hadPriorWorkers || existing?.databaseSchemaDigest
+      ? removedRollbackProtocols(runtime, installedRuntimes)
+      : [];
   const checkResourceCompatibility = async (
     lock: Pick<PlatformDatabaseLifecycleLock, 'assertRollbackSafe'>,
   ) => {
-    if (!hadPriorWorkers && !existing?.databaseSchemaDigest) {
-      return;
-    }
-    const removed = removedRollbackProtocols(runtime, [
-      state.manifest,
-      dependencies.databaseRollbackSource?.manifest,
-    ]);
     if (removed.length === 0) {
       return;
     }
@@ -512,6 +511,24 @@ export async function installPlatform(
     try {
       await checkResourceCompatibility(releaseDatabaseLock);
       assertSecretUpdateAuthority();
+    } catch (error) {
+      await releaseDatabaseLock();
+      throw error;
+    }
+  }
+  // The check above fails before anything changes. A deployment that is still running can create
+  // what it looks for, so it decides again once they have ended.
+  if (
+    installedRuntimes.some((installed) => installed?.deploymentExecution === 1) &&
+    (runtime.deploymentExecution !== 1 || removed.length > 0)
+  ) {
+    try {
+      await drainDeployments({
+        ...authenticationInput,
+        lock: releaseDatabaseLock,
+        check: () => checkResourceCompatibility(releaseDatabaseLock),
+        now,
+      });
     } catch (error) {
       await releaseDatabaseLock();
       throw error;

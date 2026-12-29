@@ -239,7 +239,8 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
       commands: ['install', 'upgrade', 'repair'],
     },
     runtimeTokenPermissions: [{ key: 'ssl_and_certificates', type: 'edit' }],
-    runtimeTokenCheck: 'Zone → SSL and Certificates → Edit on the application zone',
+    runtimeTokenCheck:
+      'Zone → SSL and Certificates → Edit and, unless the zone is dedicated, Zone → Workers Routes → Edit on the application zone',
     tokenChecks: [
       {
         permission: 'Zone → SSL and Certificates → Edit',

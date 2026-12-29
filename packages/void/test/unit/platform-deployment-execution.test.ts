@@ -64,8 +64,26 @@ it.each([
       'probe',
       'team-12345678',
       async () => Response.json(status),
+      { waitMs: 0 },
     ),
   ).rejects.toThrow('platform:');
+});
+
+it('waits until the running deployments have ended', async () => {
+  const pending = [2, 1, 0];
+  const onProgress = vi.fn();
+  await verifyPlatformDeploymentExecutionDrain(
+    'https://api.example.com',
+    'probe',
+    'team-12345678',
+    async () => Response.json(probe(pending.shift())),
+    { pollMs: 1, onProgress },
+  );
+  expect(pending).toEqual([]);
+  expect(onProgress.mock.calls.flat()).toEqual([
+    "Waiting for 2 deployments to end. New ones can't start until then",
+    "Waiting for 1 deployment to end. New ones can't start until then",
+  ]);
 });
 
 it.each([404, 503])(
@@ -160,6 +178,7 @@ it.each([1, 0])(
         'probe',
         id,
         async () => Response.json({ ...probe(pendingDeployments), installationId: id }),
+        { waitMs: 0 },
       );
     });
     await expect(
@@ -205,8 +224,9 @@ it.each([1, 0])(
           request: provision,
         },
       }),
-    ).rejects.toThrow(pendingDeployments ? 'unfinished' : 'provisioning reached');
+    ).rejects.toThrow(pendingDeployments ? "didn't end in time" : 'provisioning reached');
     expect(checkDrain).toHaveBeenCalledOnce();
+    expect(checkpointStatus).toBe(pendingDeployments ? 'installed' : 'failed');
     expect(provision).toHaveBeenCalledTimes(pendingDeployments ? 0 : 1);
   },
 );

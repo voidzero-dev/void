@@ -40,7 +40,12 @@ type FakeCloudflareAccount = {
  * commands, and serves the installed platform's health endpoints from the deployed API Worker's own
  * bindings. A request it doesn't know fails with its method and path.
  */
-export function createFakeCloudflareAccount(): FakeCloudflareAccount {
+export function createFakeCloudflareAccount({
+  readDeployments = async () => ({ admissionClosed: true, pendingDeployments: 0 }),
+}: {
+  /** What the API finds in its database when the CLI asks for the running deployments. */
+  readDeployments?: () => Promise<{ admissionClosed: boolean; pendingDeployments: number }>;
+} = {}): FakeCloudflareAccount {
   const workers = new Map<string, FakeWorker>();
   const kv = new Map<string, { title: string; values: Map<string, string> }>();
   const buckets = new Map<string, { created: string; objects: Map<string, string> }>();
@@ -506,7 +511,7 @@ export function createFakeCloudflareAccount(): FakeCloudflareAccount {
   }
 
   /** What the installed platform answers. Its version and state are bindings of the API Worker. */
-  function platformRequest(url: URL): Response {
+  async function platformRequest(url: URL): Promise<Response> {
     const apiWorker = [...workers.keys()].find((name) => name.endsWith('-api'));
     const variables = new Map(
       activeVersion(String(apiWorker)).bindings.map(({ name, text }) => [name, text]),
@@ -536,8 +541,7 @@ export function createFakeCloudflareAccount(): FakeCloudflareAccount {
         return Response.json({
           protocolVersion: 1,
           installationId,
-          admissionClosed: true,
-          pendingDeployments: 0,
+          ...(await readDeployments()),
         });
       default:
         throw new Error(`The fake platform can't serve ${url.href}`);

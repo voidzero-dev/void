@@ -58,7 +58,11 @@ import {
   readLoginReplacementFile,
   replacePendingInstallationAuthentication,
 } from './platform-install-auth.ts';
-import { activateInstallationAccessCredentials } from './platform-install-preparation.ts';
+import {
+  activateInstallationAccessCredentials,
+  PlatformUnchangedError,
+  reopenDeploymentAdmission,
+} from './platform-install-preparation.ts';
 import { platformHealthCheckUrls } from './platform-installer-health.ts';
 import {
   findPlatformWorkerOutsideChanges,
@@ -1089,12 +1093,13 @@ export async function runInstalledPlatformCommand(
     try {
       const authoritative = releaseDatabase.authoritativeManifest;
       const databaseCheckpointExists = authoritative !== null && authoritative !== undefined;
-      const currentManifest = selectAuthoritativePlatformManifest(current, authoritative);
+      const recorded = selectAuthoritativePlatformManifest(current, authoritative);
+      const currentManifest = reopenDeploymentAdmission(recorded, new Date().toISOString());
       savedManifest = currentManifest;
-      if (authoritative && JSON.stringify(authoritative) !== JSON.stringify(current)) {
-        writeInstallationManifest(authoritative);
+      if (authoritative && JSON.stringify(currentManifest) !== JSON.stringify(current)) {
+        writeInstallationManifest(currentManifest);
       }
-      if (!authoritative) {
+      if (!authoritative || currentManifest !== recorded) {
         await releaseDatabase.checkpoint?.(currentManifest);
       }
       await execute(currentManifest, releaseDatabase, databaseCheckpointExists);
@@ -1106,10 +1111,13 @@ export async function runInstalledPlatformCommand(
   } catch (error) {
     const operation = savedManifest?.operation;
     const interruptedOperation = operation !== undefined && operation.phase !== 'complete';
+    const unchanged = error instanceof PlatformUnchangedError;
     const needsRecovery =
       args.subcommand === 'upgrade'
-        ? upgradeWritten || interruptedOperation || savedManifest?.status === 'failed'
-        : progress !== undefined;
+        ? (upgradeWritten && !unchanged) ||
+          interruptedOperation ||
+          savedManifest?.status === 'failed'
+        : progress !== undefined && !unchanged;
     if (needsRecovery) {
       progress?.error(`Platform ${args.subcommand} failed.`);
     } else {
