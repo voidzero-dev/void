@@ -62,6 +62,20 @@ const SWITCHES = [
   { change: 'turns off subdomains of a separate domain', previous: LATER, next: EARLIER },
 ];
 
+/** Runs `work` once a deploy has begun to go live and before it changes the route. */
+function atCutover(projectId: string, work: () => Promise<void>): void {
+  // The fixture watches transactions already.
+  const transaction = vi.mocked(env.db.transaction).getMockImplementation()!;
+  let begun = false;
+  vi.spyOn(env.db, 'transaction').mockImplementation(async (change, config) => {
+    if (!begun && (await getActiveDeployment(env.db, projectId))?.status === 'cutover') {
+      begun = true;
+      await work();
+    }
+    return transaction(change, config);
+  });
+}
+
 describe('a route that is updated while the project switches to another deployment', () => {
   const cases = WRITERS.flatMap((writer) =>
     MOMENTS.flatMap((moment) =>
@@ -130,9 +144,6 @@ describe('a route that is updated while the project switches to another deployme
       let onRouteChange = () => {};
       const put = env.ROUTING.put.bind(env.ROUTING);
       vi.spyOn(env.ROUTING, 'put').mockImplementation(async (key, value, options) => {
-        if (key.startsWith('cutover-intent:')) {
-          await updateAt('before the route changes');
-        }
         if (key.startsWith('cutover-ready:')) {
           await updateAt('after it changed');
           if (fails) {
@@ -145,7 +156,9 @@ describe('a route that is updated while the project switches to another deployme
         }
         await put(key, value, options);
       });
-      if (how === 'rollback') {
+      if (how === 'deploy') {
+        atCutover(fixture.project.id, () => updateAt('before the route changes'));
+      } else {
         // The fixture watches transactions already.
         const transaction = vi.mocked(env.db.transaction).getMockImplementation()!;
         let running: 'waits' | 'updates' | 'rolls back' | 'changed the route' | 'ended' = 'waits';
@@ -179,14 +192,19 @@ describe('a route that is updated while the project switches to another deployme
         });
       }
 
+      // Zero Trust can't finish while the route isn't for the deployment in cutover, and a deploy
+      // doesn't publish a route before it has.
+      const stays =
+        fails ||
+        (how === 'deploy' && writer === 'Zero Trust' && moment === 'before the route changes');
       const switching = target ? fixture.rollback(target) : deploy(next);
-      await (fails ? expect(switching).rejects.toThrow() : switching);
+      await (stays ? expect(switching).rejects.toThrow() : switching);
       expect(updated).toBeDefined();
       await updated;
 
       const deployment = await fixture.live();
-      expect(deployment?.id === live).toBe(fails);
-      const serves = fails ? previous : next;
+      expect(deployment?.id === live).toBe(stays);
+      const serves = stays ? previous : next;
       const [owner] = await env.db.select().from(users).where(eq(users.id, fixture.user.id));
       expect(owner.plan).toBe(writer === 'plan' ? 'pro' : 'free');
       for (const key of ['previews', ...(domain ? [`domain:${domain}`] : [])]) {
@@ -207,3 +225,56 @@ describe('a route that is updated while the project switches to another deployme
     },
   );
 });
+
+it('gives a route without a deployment ID the settings of the live deployment', async () => {
+  const fixture = await createProjectDomainPlatform(env, { worker: true });
+  const request = await operatorApi(env, fixture);
+  await fixture.deploy(false, { limits: { cpuMs: 7 } });
+  const legacy = JSON.stringify({ workerName: 'user-previews', projectId: fixture.project.id });
+  await env.ROUTING.put('previews', legacy);
+
+  let during: unknown;
+  atCutover(fixture.project.id, async () => {
+    await request(`users/${fixture.user.id}/plan`, { plan: 'pro' });
+    during = JSON.parse((await env.ROUTING.get('previews'))!);
+  });
+  await fixture.deploy(true, { limits: { cpuMs: 9 } });
+
+  expect(during).toEqual({
+    ...(JSON.parse(legacy) as object),
+    userId: fixture.user.id,
+    limits: { cpuMs: 7, subRequests: 1000 },
+  });
+});
+
+it.each(['deploy', 'rollback'] as const)(
+  'does not write the route when a %s fails before it changed the route',
+  async (how) => {
+    const fixture = await createProjectDomainPlatform(env, { worker: true });
+    const target = await fixture.deploy(true);
+    await fixture.deploy(false);
+    // An undo that wrote this route would add the owner and the limits.
+    const {
+      userId: _userId,
+      limits: _limits,
+      ...route
+    } = JSON.parse((await env.ROUTING.get('previews'))!) as Record<string, unknown>;
+    await env.ROUTING.put('previews', JSON.stringify(route));
+
+    let attempts = 0;
+    const put = env.ROUTING.put.bind(env.ROUTING);
+    vi.spyOn(env.ROUTING, 'put').mockImplementation(async (key, value, options) => {
+      if (key === 'previews') {
+        attempts += 1;
+        throw new Error('injected failure');
+      }
+      await put(key, value, options);
+    });
+    await expect(
+      how === 'deploy' ? fixture.deploy(true) : fixture.rollback(target),
+    ).rejects.toThrow();
+
+    expect(attempts).toBe(1);
+    expect(await env.ROUTING.get('previews')).toBe(JSON.stringify(route));
+  },
+);
