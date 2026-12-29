@@ -4,18 +4,19 @@ import { parse as parseJson } from 'jsonc-parser';
 import { basename, dirname, join, toSlash } from 'pathslash';
 import type { Context, ESTree, Reference, Rule } from 'vite-plus/lint/plugins';
 import { CLIENT_STUBS } from '../../client-stubs.ts';
+import { hasDotSegment } from '../../project/source-tree.ts';
 import { asAstProgram, isIdentifier } from '../../shared/ast.ts';
 import type { AstNode } from '../../shared/ast.ts';
 import { staticLiteral, unwrapStaticExpression } from '../../shared/static-exports.ts';
-import { findPackageRoot } from './app-files.ts';
+import { findPackageRoot, readOtherParts } from './app-files.ts';
 import { isTypeOnly } from './type-reference.ts';
 
 /** What code can check to use the import only on the server. The build removes it for the browser. */
 const RUNTIME_CHECK =
-  /\btypeof\s+[\w.]+\s*[!=]==?\s*["'`]undefined|\b(?:globalThis|window|document|navigator|localStorage|process|import\.meta\.vitest)\b/;
+  /\b(?:typeof|globalThis|self|window|document|navigator|localStorage|process|vitest)\b/;
 /** Also a part of a name, such as `onServer` or `inBrowser`, because an app can name its own check. */
 const RUNTIME_NAME = /server|browser|client|ssr|canUseDOM|isWorker|isNode/i;
-const QUOTED_TEXT = /(["'])(?:\\.|(?!\1)[^\\\n])*\1/g;
+const IMPORT_PATH = /\b(?:from|import)\s*(["'])[^"'\n]*\1/g;
 /** The placeholders of these work in the browser, so that a page can check for the error. */
 const BROWSER_ERRORS = new Set(['SandboxLimitError', 'SandboxUnavailableError']);
 
@@ -80,13 +81,14 @@ function isBrowserPage(file: string): boolean {
   return (
     folder !== undefined &&
     file.startsWith(folder) &&
+    !hasDotSegment(file.slice(folder.length)) &&
     !/(?:^|\/)(?:_|layout\.\w+$)/.test(file.slice(folder.length))
   );
 }
 
-/** Whether the code can check where it runs. The path of an import, such as `./index.server`, doesn't. */
+/** Whether the code can check where it runs with `text`: a name, a string or a whole component. */
 function checksRuntime(text: string): boolean {
-  return RUNTIME_CHECK.test(text) || RUNTIME_NAME.test(text.replaceAll(QUOTED_TEXT, ''));
+  return RUNTIME_CHECK.test(text) || RUNTIME_NAME.test(text);
 }
 
 /** The name that `reference` uses from an import, or nothing if it uses a whole namespace. */
@@ -123,20 +125,54 @@ export const noServerImportInPageRule: Rule = {
     ) {
       return {};
     }
+    const imports: Array<ESTree.StringLiteral> = [];
+    let canCheckRuntime = false;
     return {
       ImportDeclaration(node) {
-        const specifier = node.source.value;
         if (
           node.importKind !== 'type' &&
-          CLIENT_STUBS.has(specifier) &&
-          usesValue(context, node) &&
-          !checksRuntime(context.sourceCode.text) &&
-          isBrowserPage(file)
+          CLIENT_STUBS.has(node.source.value) &&
+          usesValue(context, node)
         ) {
-          const page = basename(file).replace(/\.\w+$/, '');
+          imports.push(node.source);
+        }
+      },
+      Identifier({ name }) {
+        canCheckRuntime ||= checksRuntime(name);
+      },
+      JSXIdentifier({ name }) {
+        canCheckRuntime ||= checksRuntime(name);
+      },
+      UnaryExpression({ operator }) {
+        canCheckRuntime ||= checksRuntime(operator);
+      },
+      // Such as `import.meta.env['SSR']`. The path of an import and `'use client'` check nothing.
+      Literal({ value, parent }) {
+        canCheckRuntime ||=
+          typeof value === 'string' &&
+          !/^(?:Import|Export|ExpressionStatement)/.test(parent.type) &&
+          checksRuntime(value);
+      },
+      TemplateElement({ value }) {
+        canCheckRuntime ||= checksRuntime(value.raw);
+      },
+      'Program:exit'() {
+        if (imports.length === 0 || canCheckRuntime || !isBrowserPage(file)) {
+          return;
+        }
+        // The rule sees no tree of a template, so any word in the component can be a check.
+        if (/\.(?:vue|svelte)$/.test(file)) {
+          const { text } = context.sourceCode;
+          const component = text + readOtherParts(context.filename, text);
+          if (checksRuntime(component.replaceAll(IMPORT_PATH, ''))) {
+            return;
+          }
+        }
+        const page = basename(file).replace(/\.\w+$/, '');
+        for (const source of imports) {
           context.report({
-            node: node.source,
-            message: `This page also runs in the browser, where '${specifier}' doesn't work. Use it in ${page}.server.ts, and pass the result as a prop.`,
+            node: source,
+            message: `This page also runs in the browser, where '${source.value}' doesn't work. Use it in ${page}.server.ts, and pass the result as a prop.`,
           });
         }
       },
