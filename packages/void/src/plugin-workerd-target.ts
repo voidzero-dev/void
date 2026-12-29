@@ -52,6 +52,10 @@ export type WorkerdTargetFacts = {
   usesEmail: boolean;
   /** The app has handlers in `email/`. */
   hasInboundEmail: boolean;
+  /** `apps` names a project that the app calls. */
+  callsApps: boolean;
+  /** `callers` names a project whose calls the app takes. */
+  acceptsAppCalls: boolean;
   /** The server env values that workerd passes to the app (`workerdServerEnvKeys`). */
   serverEnvKeys: ReadonlyArray<string>;
   /**
@@ -229,8 +233,8 @@ export function findWorkerdOutputDirectoryProblems(
 /**
  * The features of an app that `target: "workerd"` cannot run, one message each. A feature that
  * adds a Worker config field that workerd is not given (Workers AI, Browser Run, a Sandbox) is
- * refused later, by `deriveWorkerdConfig`. Email is checked here because a build adds no field
- * for it.
+ * refused later, by `deriveWorkerdConfig`. Email and calls between apps are checked here because
+ * a build adds no field for them.
  */
 export function findWorkerdUnsupportedFeatures(facts: WorkerdTargetFacts): Array<string> {
   const problems: Array<string> = [];
@@ -271,6 +275,13 @@ export function findWorkerdUnsupportedFeatures(facts: WorkerdTargetFacts): Array
   if (email.length > 0) {
     // "handlers" is plural on its own.
     problems.push(`email: ${unavailable(list.format(email), facts.hasInboundEmail)}`);
+  }
+  const appCalls = [
+    ...(facts.callsApps ? ['apps'] : []),
+    ...(facts.acceptsAppCalls ? ['callers'] : []),
+  ];
+  if (appCalls.length > 0) {
+    problems.push(`apps: ${unavailable(`calls between apps (${list.format(appCalls)})`, true)}`);
   }
   problems.push(
     ...findWorkerdServerEnvKeyProblems(facts.serverEnvKeys),

@@ -38,6 +38,8 @@ const supported: WorkerdTargetFacts = {
   authEnabled: false,
   usesEmail: false,
   hasInboundEmail: false,
+  callsApps: false,
+  acceptsAppCalls: false,
   serverEnvKeys: [],
   // Where a Void app is built unless its Vite config says otherwise.
   outputDirectories: [
@@ -103,6 +105,16 @@ describe('findWorkerdUnsupportedFeatures', () => {
       `email: void/email and inbound email handlers (email/) require target: "cloudflare". They are not available with target: 'workerd'.`,
     ],
     [
+      'calls to another app',
+      { callsApps: true },
+      `apps: calls between apps (apps) require target: "cloudflare". They are not available with target: 'workerd'.`,
+    ],
+    [
+      'calls to another app and from one',
+      { callsApps: true, acceptsAppCalls: true },
+      `apps: calls between apps (apps and callers) require target: "cloudflare". They are not available with target: 'workerd'.`,
+    ],
+    [
       'server env values whose names differ only in case',
       { serverEnvKeys: ['API_KEY', 'LOG_LEVEL', 'Api_Key', 'api_key'] },
       `env: target: 'workerd' cannot tell the server values API_KEY, Api_Key, api_key apart. workerd reads each of them from the environment variable API_KEY.`,
@@ -154,6 +166,8 @@ describe('findWorkerdUnsupportedFeatures', () => {
       authEnabled: true,
       usesEmail: true,
       hasInboundEmail: false,
+      callsApps: false,
+      acceptsAppCalls: true,
       serverEnvKeys: ['api.key', 'TOKEN', 'token'],
       outputDirectories: [
         { environment: 'void_worker', directory: '.void/workerd' },
@@ -168,14 +182,15 @@ describe('findWorkerdUnsupportedFeatures', () => {
       'db',
       'auth',
       'email',
+      'apps',
       'env',
       'env',
       'output',
     ]);
-    for (const problem of problems.slice(0, 7)) {
+    for (const problem of problems.slice(0, 8)) {
       expect(problem).toMatch(/not available with target: 'workerd'\.$/);
     }
-    for (const problem of problems.slice(7, 9)) {
+    for (const problem of problems.slice(8, 10)) {
       expect(problem).toMatch(/^env: target: 'workerd' cannot /);
     }
   });

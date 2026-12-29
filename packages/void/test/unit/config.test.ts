@@ -191,7 +191,7 @@ describe('routing.subdomains', () => {
       '"routing.subdomains" in void.json must be a boolean.',
     );
   });
-  it.each(['node', 'bun', 'deno'])('needs a Void platform, not target %s', (target) => {
+  it.each(['node', 'bun', 'deno', 'workerd'])('needs a Void platform, not target %s', (target) => {
     expect(() => validateConfig({ target, routing: { subdomains: true } })).toThrow(
       `"routing.subdomains" in void.json needs a Void platform with a domain. It is not available with target: "${target}".`,
     );

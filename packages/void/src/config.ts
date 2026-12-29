@@ -766,7 +766,10 @@ function validateConfigObject(obj: unknown): VoidConfig {
     if (routing.subdomains !== undefined && typeof routing.subdomains !== 'boolean') {
       throw new Error(`config: "routing.subdomains" in ${CONFIG_FILE} must be a boolean.`);
     }
-    if (routing.subdomains === true && isNodeTarget(obj.target as VoidConfig['target'])) {
+    if (
+      routing.subdomains === true &&
+      (obj.target === 'workerd' || isNodeTarget(obj.target as VoidConfig['target']))
+    ) {
       throw new Error(
         `config: "routing.subdomains" in ${CONFIG_FILE} needs a Void platform with a domain. It is not available with target: "${obj.target}".`,
       );

@@ -120,6 +120,7 @@ import type {
 } from './plugin-workerd-target.ts';
 import { assertNoRootSourceConventionConflicts } from './project-paths.ts';
 import { onProjectChange } from './project/index.ts';
+import { appCallers, appCallTargets } from './router/app-callers.ts';
 import { hasEmailHandlers } from './router/email.ts';
 import { isRouteEnabledForEnvironment } from './router/parse-filename.ts';
 import type { RouteEnvironment } from './router/parse-filename.ts';
@@ -372,6 +373,8 @@ export function voidPlugin(options?: {
       authEnabled: used.authEnabled,
       usesEmail: used.bindings.needsEmail === true,
       hasInboundEmail,
+      callsApps: Object.keys(appCallTargets(config)).length > 0,
+      acceptsAppCalls: appCallers(config) !== undefined,
       serverEnvKeys: sources?.readServerEnvKeys?.() ?? [],
       outputDirectories: sources?.readOutputDirectories?.(resolved) ?? [],
     });

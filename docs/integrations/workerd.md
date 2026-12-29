@@ -96,13 +96,14 @@ The target does not support these features yet. The build fails when an app uses
 - A database: `void/db`, a `db/` directory, or PostgreSQL or MySQL
 - [Auth](../guide/auth.md) (`void/auth`)
 - [Email](../guide/email.md) (`void/email`, `email/`)
+- [Calls between apps](../guide/calling-another-app.md) (`apps`, `callers`)
 - Workers AI, image generation with Browser Run, and Sandboxes
 - [Your own Worker entrypoint](./cloudflare.md#keep-your-worker-entrypoint) (`cloudflare.main`) and [named Worker exports](./cloudflare.md#named-worker-exports) (`worker.exports.ts`)
 - [Meta frameworks](./frameworks/overview.md) and [`output: "static"`](../reference/config.md#output)
 
 The error names the feature. For Workers AI, Browser Run, and Sandboxes, it names the field that the feature adds to the Worker config: `ai`, `browser`, or `containers`.
 
-The build also fails when `void.config.ts` has a setting that the target does not support yet, such as `worker.limits`, the `schedules` of a Workflow, or a binding in [`cloudflare`](../reference/config.md#cloudflare) of a kind that this page does not list, such as a service binding. The error names the field.
+The build also fails when `void.config.ts` has a setting that the target does not support yet, such as `worker.limits`, the `schedules` of a Workflow, or a binding in [`cloudflare`](../reference/config.md#cloudflare) of a kind that this page does not list, such as a service binding. The error names the field. [`routing.subdomains`](../reference/config.md#routing-subdomains) needs a Void platform, so `vite dev` does not start with it either.
 
 workerd does not evaluate [feature flags](../guide/flags.md). Your app builds, and `void/flags` returns the fallback that `defineFlags` declares for every flag, as in [local development](../guide/flags.md#try-it-locally).
 

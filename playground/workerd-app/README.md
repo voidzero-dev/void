@@ -164,6 +164,7 @@ The target does not support these features yet. A build of an app that uses one 
 - A database: `void/db`, a `db/` directory, or a PostgreSQL or MySQL database
 - Void-managed auth (`void/auth`)
 - Email (`void/email`, `email/`)
+- Calls between apps (`apps`, `callers`)
 - Workers AI, image generation with Browser Run, and Sandboxes
 - A Worker entrypoint of your own (`cloudflare.main`) and named Worker exports (`worker.exports.ts`)
 - Framework apps and `output: "static"`

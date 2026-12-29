@@ -243,6 +243,28 @@ describe('voidPlugin() with target "workerd"', () => {
     expect(devWarnings(plugins).join('\n')).toContain(`• ${reason}`);
   });
 
+  // Nothing connects two apps on workerd, and the build adds no Worker config field for them.
+  it('refuses an app that calls another app and takes its calls, in a build and in dev', async () => {
+    const root = await createApp('workerd', {
+      'void.config.ts':
+        "export default { target: 'workerd', apps: { inbox: { project: 'inbox-prod' } }, callers: { dashboard: 'dashboard-prod' } };\n",
+    });
+    const plugins = await loadPlugins(root);
+    const reason = `apps: calls between apps (apps and callers) require target: "cloudflare". They are not available with target: 'workerd'.`;
+    expect(() => runGuard(plugins)).toThrow(reason);
+    expect(devWarnings(plugins).join('\n')).toContain(`• ${reason}`);
+  });
+
+  it('accepts apps and callers without a project, which do nothing on Cloudflare either', async () => {
+    const root = await createApp('workerd', {
+      'void.config.ts':
+        "export default { target: 'workerd', apps: { inbox: { project: undefined } }, callers: { dashboard: undefined } };\n",
+    });
+    const plugins = await loadPlugins(root);
+    expect(() => runGuard(plugins)).not.toThrow();
+    expect(devWarnings(plugins)).toEqual([]);
+  });
+
   it("warns in dev with the build's reasons, from the app and its dev Worker config", async () => {
     const root = await createApp('workerd', {
       'routes/api/notes.ts':
