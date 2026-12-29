@@ -3256,6 +3256,34 @@ describe('typed client asset tags', () => {
     expect(binding).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['pages', 'islands'] as const)(
+    'watches the build files of %s from an inline script before their tags',
+    async (kind) => {
+      const manifest = {
+        entry: { file: 'static/entry.js', imports: ['shared'] },
+        shared: { file: 'static/shared.js' },
+      };
+      const load = async (nonce?: string) =>
+        createClientAssetTags({ entryId: 'entry', entryUrl: '/entry', kind }, async () => manifest)(
+          new Request('https://app.test/page'),
+          {},
+          undefined,
+          nonce,
+        );
+      // Without a build id, as in development or with `deployRecovery: false`.
+      expect((await load()).preloads).not.toContain('<script');
+      vi.stubGlobal('__VOID_PAGES_BUILD_ID__', 'build-1');
+      try {
+        const { preloads } = await load('abc');
+        expect(preloads).toContain('<script nonce="abc">');
+        expect(preloads).toContain('script[type=module][src^="/static/"]');
+        expect(preloads.indexOf('<script')).toBeLessThan(preloads.indexOf('rel="modulepreload"'));
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
   it('preloads the active route chunks and their static imports with the entry graph', async () => {
     const manifest = {
       entry: { file: 'entry.js', imports: ['shared'], dynamicImports: ['layout', 'page', 'other'] },

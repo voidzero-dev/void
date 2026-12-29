@@ -2,6 +2,7 @@ import { isClientManifest, PAGES_BUILD_META } from '@void/edge';
 import type { ClientManifest } from '@void/edge';
 import { pagesBuildId } from '../../pages/build-id.ts';
 import { nonceAttr } from '../../pages/head.ts';
+import { missingFilesScript } from '../../pages/missing-files.ts';
 import type { DevCssAsset } from '../../pages/types.ts';
 import type { RuntimeEnvironment } from './worker.ts';
 
@@ -286,10 +287,17 @@ export function createClientAssetTags(
         (file) => `<link rel="modulepreload" href="/${escapeAttribute(file)}"${attr}>`,
       ),
     ];
-    // The Pages client reads its build from the page, so no chunk carries the id.
-    const build = options.kind === 'pages' ? pagesBuildId() : '';
+    // Empty in development and with `deployRecovery: false`.
+    const build = pagesBuildId();
     if (build !== '') {
-      preloadTags.unshift(`<meta name="${PAGES_BUILD_META}" content="${escapeAttribute(build)}">`);
+      const directory = '/' + entry.file.slice(0, entry.file.lastIndexOf('/') + 1);
+      preloadTags.unshift(`<script${attr}>${missingFilesScript(directory)}</script>`);
+      if (options.kind === 'pages') {
+        // The Pages client reads its build from the page, so no chunk carries the id.
+        preloadTags.unshift(
+          `<meta name="${PAGES_BUILD_META}" content="${escapeAttribute(build)}">`,
+        );
+      }
     }
     const tags: ClientAssetTags = { css: stylesheets(css), preloads: preloadTags.join('\n'), body };
     if (options.kind === 'pages') {

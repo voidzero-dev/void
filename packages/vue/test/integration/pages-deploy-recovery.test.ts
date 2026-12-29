@@ -1,0 +1,17 @@
+import { join } from 'node:path';
+import { definePagesDeployRecoveryTests } from '../../../../test/pages-deploy-recovery.ts';
+
+definePagesDeployRecoveryTests({
+  packageDir: join(import.meta.dirname, '../..'),
+  pluginName: 'voidVue',
+  page: {
+    extension: 'vue',
+    source: `<script setup>
+import { ref } from 'vue';
+import { Link } from '@void/vue';
+const count = ref(0);
+</script>
+<template><button @click="count++">RELEASE {{ count }}</button>
+<Link href="/">Home</Link> <Link href="/other">Other</Link></template>`,
+  },
+});

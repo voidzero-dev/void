@@ -153,6 +153,13 @@ export function showTerminalPageError(
     time: new Date(),
     ...(dev && error !== undefined && { dev: pageFallbackDevDetail(error, stage) }),
   });
+  if (target.hash) {
+    // A link to the current URL with a fragment only scrolls, so "Try again" would do nothing.
+    template.content.querySelector('.vpf-primary')?.addEventListener('click', (event) => {
+      event.preventDefault();
+      window.location.reload();
+    });
+  }
   for (const button of template.content.querySelectorAll('[data-void-copy]')) {
     button.addEventListener('click', () => {
       const label = button.querySelector('[data-void-copy-label]');

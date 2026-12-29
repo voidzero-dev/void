@@ -1008,6 +1008,23 @@ describe('Pages build recovery', () => {
     expect(document.body.replaceChildren).toHaveBeenCalled();
   });
 
+  it('reloads a destination again after input in the document', async () => {
+    stubClientGlobals();
+    stubPageBuild('build-2');
+    stubReloadGuard();
+    sessionStorage.setItem('__void_pages_reload', JSON.stringify({ url: '/next', at: Date.now() }));
+    vi.stubGlobal('navigator', { userActivation: { hasBeenActive: true } });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => staleReloadResponse()),
+    );
+    const { router } = await createTestRouter({});
+
+    await router.visit('/next');
+    expect(window.location.href).toBe('/next');
+    expect(document.body.replaceChildren).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['the first reload', false],
     ['the recovery page', true],
