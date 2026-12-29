@@ -19,7 +19,7 @@ const LIMITS = {
   fast: { requests: 100, maxMs: 60_000 },
 } as const;
 
-/** Failures in a row after which nothing continues, because Cloudflare itself has a problem. */
+/** Failures in a row after which a step ends, because Cloudflare itself can have a problem. */
 const FAILURES_IN_A_ROW = 3;
 
 /** Whether Cloudflare rejected this one domain, which says nothing about the next one. */
@@ -31,9 +31,9 @@ const concernsOneDomain = (error: unknown): boolean =>
 /**
  * The requests to Cloudflare that one scheduled run makes for domains. Everything in the run that
  * makes such a request shares one instance. It ends at the limit of requests, at the first 429, or
- * after three failures in a row that aren't about one domain. It also ends when its time is over,
- * which starts with the first request. After that, each further request throws a
- * `PlatformBusyError` without reaching Cloudflare.
+ * when its time is over, which starts with the first request. After three failures in a row that
+ * aren't about one domain, it ends until the next `startStep`. Once it has ended, each further
+ * request throws a `PlatformBusyError` without reaching Cloudflare.
  *
  * Requests to Cloudflare Access aren't counted. They use the platform's Access token, which has a
  * rate limit of its own.
@@ -74,6 +74,14 @@ export class DomainRequestLimit {
     };
   }
 
+  /**
+   * Start another step of the run. Three jobs that always fail in one step would otherwise end each
+   * later step in every run.
+   */
+  startStep(): void {
+    this.#failures.clear();
+  }
+
   get rateLimited(): boolean {
     return this.#rateLimit !== undefined;
   }
@@ -110,7 +118,7 @@ export class DomainRequestLimit {
     }
   }
 
-  /** After three failures the limit has ended, also when work that started earlier succeeds. */
+  /** After three failures the step has ended, also when work that started earlier succeeds. */
   #endRowOfFailures(requestsBefore: number): void {
     if (this.#requests < requestsBefore && this.#failures.size < FAILURES_IN_A_ROW) {
       this.#failures.clear();
