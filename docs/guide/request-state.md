@@ -87,6 +87,8 @@ export const loader = defineHandler(() => ({
 
 Overlapping requests each see their own value. Request locals read during the render work the same way. Components also render in the browser, which has no request store, so pass what they show through loader props.
 
+A [`fetch()` to your own app](./typed-fetch.md#isomorphic-fetch-during-ssr) sees the value of the code that calls it, also while its answer streams.
+
 For state your own code keeps, prefer `requestLocal()`. It also covers cron runs, queue batches, email and WebSocket messages, and it throws outside a request instead of returning `undefined`.
 
 ## What counts as a request {#what-counts-as-a-request}
@@ -137,5 +139,6 @@ An error at the line that's wrong is easier to fix than a value that's quietly m
 
 ## Known limits {#known-limits}
 
-- Astro, SvelteKit, Nuxt, TanStack Start and vinext load their route files themselves. The top of such a file can still run in the request that first needs it, so don't read request state there.
+- Frameworks other than React Router load their route files themselves. The top of such a file can still run in the request that first needs it, so don't read request state there.
+- A React Router app with its own `cloudflare.main` still loads every route file in the first visitor's request. Don't read request state at the top of its files either.
 - A package that loads twice, once bundled and once external, creates two handles, like any module-level value. Each copy then has its own value.

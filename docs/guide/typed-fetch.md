@@ -111,7 +111,7 @@ export default defineRender(async (c, assetTags) => {
 });
 ```
 
-Server-side calls to your app forward the incoming request's `cookie` and `authorization` headers. Explicit headers take precedence. For an external `baseURL`, supply authentication headers explicitly.
+Server-side calls to your app run as the visitor. They forward the incoming request's `cookie` and `authorization` headers, and the `cf-access-jwt-assertion` header of [Cloudflare Access](./auth.md#cloudflare-access). Explicit headers take precedence. For an external `baseURL`, supply authentication headers explicitly.
 
 Each call is a [request](./request-state.md#what-counts-as-a-request) of its own, also when it runs for the same visitor. It has its own `requestLocal()` values, and `getUser()` returns the user of the headers it was sent with. In the code that made the call, both stay as they were:
 
@@ -131,3 +131,7 @@ export const GET = defineHandler(async () => {
 ```
 
 To give a route a value from the caller, send it in the request. The call uses the same D1 session as its caller, and work that it passes to `waitUntil()` keeps running as long as the caller's own.
+
+With PostgreSQL or MySQL, a call also uses its caller's connection, unless you set a header other than `Accept` or `Content-Type`. It then opens its own, which closes when the call ends.
+
+If your middleware keeps the user in the connection's settings, set it inside a transaction: `set_config('app.user_id', id, true)` in PostgreSQL. Otherwise a call can change the setting for its caller. That happens when middleware lets the visitor act as another user by a header of your own, because calls don't forward that header and run as the visitor.
