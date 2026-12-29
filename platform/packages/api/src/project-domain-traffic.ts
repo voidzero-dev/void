@@ -2,6 +2,7 @@ import {
   apiPath,
   CloudflareApiError,
   hasActiveCertificateForHostname,
+  isDefinitiveRefusalStatus,
 } from '@void/deploy-cloudflare/api';
 import type { CloudflareApi } from '@void/deploy-cloudflare/api';
 import { and, eq, isNotNull, ne, sql } from 'drizzle-orm';
@@ -128,7 +129,8 @@ export async function requireProjectDomainPermissions(
       if (isCloudflareDenied(error)) {
         return true;
       }
-      if (!(error instanceof CloudflareApiError) || isRateLimit(error) || error.status >= 500) {
+      // Only a clear answer, such as 404, shows that the token has the permission.
+      if (!(error instanceof CloudflareApiError) || !isDefinitiveRefusalStatus(error.status)) {
         throw error;
       }
     }
