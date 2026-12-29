@@ -155,9 +155,13 @@ The first request receives rendered HTML. Later navigations run the loader and u
 
 Say someone opens your blog, leaves the tab open, and follows a link after you deploy. Void loads the destination as a fresh page so the tab gets the new build. The URL keeps its query string and fragment. If the visitor was submitting a form, Void won’t send it twice.
 
-A deploy [takes a few seconds or more](https://developers.cloudflare.com/workers/versions-and-deployments/version-skew/) to reach all of Cloudflare's network. Until then, the HTML can come from one version and its scripts from the other, and a script can return a 404. Void keeps the server-rendered page on screen and reloads it until the scripts load, up to 11 times in about 95 seconds. During that time, links work, but the page isn't interactive.
+A deploy [takes a few seconds or more](https://developers.cloudflare.com/workers/versions-and-deployments/version-skew/) to reach all of Cloudflare's network. Until then, the HTML can come from one version and its scripts from the other, and a script can return a 404. Void reloads such a page until its scripts load, up to 11 times in about 95 seconds. Between reloads the server-rendered page stays on screen. It isn't interactive, and it can reload while someone reads it.
 
-An inline script in each page does this, and it gets the nonce when your [Content Security Policy](./content-security-policy.md) has one. A policy without a nonce blocks the script, unless `script-src` lists its hash. Chrome's console error names the hash. Without the script, a page that misses a file isn't reloaded.
+Void stops reloading once someone types into a field, sends a form or follows a link, so it doesn't delete the text or cancel the request. Someone who typed keeps a page that isn't interactive until they reload it. Safari on iOS doesn't tell a page that a link was followed, so a reload can cancel a slow link there. Void also doesn't reload a page that answers a form, because that could send the form again, or a page whose scripts return an error other than 404.
+
+If a deploy lost a file for good, the page reloads for the whole 95 seconds before Void gives up. Your server and analytics count each reload as a page view.
+
+The reloads come from an inline script, which adds about 1.4 KB to each page. It gets the nonce when your [Content Security Policy](./content-security-policy.md) has one. A policy without a nonce blocks the script, unless `script-src` lists its hash. Chrome's console error names the hash. Without the script, a page that misses a file isn't reloaded.
 
 If you cache HTML on a CDN, purge it on deploy so the fresh page can load the new build. Returning old HTML again can show an error page. Prerendered files in an [`output: "static"`](../ssg.md) app use the page’s error boundary. To handle recovery yourself on all pages, set `deployRecovery: false` in your adapter options and provide an [error boundary](./errors.md). A page whose code fails to load still [loads once as a new document](./errors.md#failed-page-loads) before the error boundary shows.
 

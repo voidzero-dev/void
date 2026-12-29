@@ -150,7 +150,11 @@ To replace the screen on the server with your own page, add `public/500.html`. V
 
 ## Failed page loads
 
-A page's code can fail to load during client-side navigation, for example when a deploy removed the file the open tab expects, or the network dropped. Void then loads the page as a new document once. If the server doesn't have one of that document's scripts, Void [keeps reloading while a deploy spreads](./overview.md#after-a-deploy). If the page's code fails again for another reason within a few seconds, Void shows `_error`, or the fallback screen when there is none. This also covers the first page load, and apps without error components. Void records the reload in session storage. When the browser blocks storage and the first page load fails, Void skips the reload and shows `_error` or the fallback screen straight away, so the page can't reload in a loop.
+A page's code can fail to load on the first page load or during client-side navigation. Void handles this the same way in apps without error components:
+
+- **During a deploy**, the server may not have a file the page needs yet, or not anymore. Void loads the page as a new document, and [reloads it until its scripts load](./overview.md#after-a-deploy).
+- **For any other reason**, such as a dropped network, a blocked file or a server error, Void loads the page as a new document once. If its code fails again within a few seconds, Void shows `_error`, or the fallback screen when there is none.
+- **When the browser blocks session storage**, Void can't count its reloads. If the first page load fails, it shows `_error` or the fallback screen right away, so the page can't reload in a loop.
 
 ## Error reports
 
