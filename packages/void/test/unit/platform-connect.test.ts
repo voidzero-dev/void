@@ -7,12 +7,14 @@ import {
   createPlatformInstallationManifest,
 } from '@void/platform';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
-import { select } from '../../src/cli/interactive-prompts.ts';
+import { log, select } from '../../src/cli/interactive-prompts.ts';
 import { parsePlatformArgs } from '../../src/cli/platform-argv.ts';
 import { discoverPlatform, runPlatformCommand } from '../../src/cli/platform-cmd.ts';
 import {
+  acquirePlatformLifecycleLock,
   findPlatformConnections,
   getActivePlatformConnection,
+  listInstallationManifests,
   savePlatformConnection,
   writeInstallationManifest,
 } from '../../src/cli/platform-registry.ts';
@@ -110,6 +112,42 @@ describe('void platform status features', () => {
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
     await rm(directory, { recursive: true, force: true });
+  });
+
+  it('says what to run after a rollback was killed while it waited for deployments', async () => {
+    saveInstallation(document.apiUrl);
+    const [saved] = listInstallationManifests();
+    const updatedAt = '2026-10-06T00:00:00.000Z';
+    writeInstallationManifest({
+      ...saved,
+      status: 'provisioning',
+      operation: {
+        id: 'operation',
+        action: 'upgrade',
+        fromVersion: '0.9.0',
+        toVersion: '1.0.0',
+        phase: 'complete',
+        startedAt: updatedAt,
+        updatedAt,
+      },
+    });
+    connect();
+    servePlatform();
+    const warn = vi.spyOn(log, 'warn').mockImplementation(() => {});
+
+    await status();
+    expect(warn.mock.calls).toEqual([
+      [
+        'A rollback stopped while it waited for deployments, so new deployments fail. Run `void platform repair example-a1b2c3d4`.',
+      ],
+    ]);
+
+    // The rollback still runs in another terminal.
+    warn.mockClear();
+    const release = acquirePlatformLifecycleLock('account', 'example');
+    await status();
+    release();
+    expect(warn).not.toHaveBeenCalled();
   });
 
   it('says unknown, not off, for features the platform is older than', async () => {

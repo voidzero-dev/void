@@ -1,5 +1,6 @@
 import { PLATFORM_FLAG_FEATURES, platformFeatureSlug } from '@void/platform';
-import type { PlatformFeatureWhenOff } from '@void/platform';
+import type { PlatformFeatureNotice, PlatformFeatureWhenOff } from '@void/platform';
+import { wrapAnsi } from 'fast-wrap-ansi';
 import { confirm, isCancel } from './interactive-prompts.ts';
 import type { OperatorArgs } from './operator-args.ts';
 import { connectionOption } from './operator-auth.ts';
@@ -9,29 +10,29 @@ import { cleanLine, dim, formatCount, log, note, pc, printSuccess } from './outp
 import { findPlatformConnections } from './platform-registry.ts';
 
 /** `POST /operator/v1/features/:name` with `dryRun`. */
-type FeaturePreview = Readonly<{
-  title: string;
-  /** The title is a plural, such as `Custom domains`. */
-  plural: boolean;
-  /** False when the feature already was on or off. */
-  changed: boolean;
-  cost: string;
-  permissions: ReadonlyArray<string>;
-  /** What the token also needs, which the platform can't check. */
-  uncheckedPermissions?: ReadonlyArray<string>;
-  platform: Readonly<{ name: string; domain: string }>;
-  /** Whether the feature is on now. */
-  current: 'on' | 'off';
-  projects: ReadonlyArray<Readonly<{ id: string; slug: string }>>;
-  /**
-   * What the change does besides the setting. When `changed` is false, the feature is on without it,
-   * and the same request does it.
-   */
-  work: ReadonlyArray<string>;
-  /** For custom domains: the platform sets their fallback origin. An older one doesn't say. */
-  setsFallbackOrigin?: true;
-  whenOff: PlatformFeatureWhenOff;
-}>;
+type FeaturePreview = PlatformFeatureNotice &
+  Readonly<{
+    title: string;
+    /** The title is a plural, such as `Custom domains`. */
+    plural: boolean;
+    /** False when the feature already was on or off. */
+    changed: boolean;
+    permissions: ReadonlyArray<string>;
+    /** What the token also needs, which the platform can't check. */
+    uncheckedPermissions?: ReadonlyArray<string>;
+    platform: Readonly<{ name: string; domain: string }>;
+    /** Whether the feature is on now. */
+    current: 'on' | 'off';
+    projects: ReadonlyArray<Readonly<{ id: string; slug: string }>>;
+    /**
+     * What the change does besides the setting. When `changed` is false, the feature is on without it,
+     * and the same request does it.
+     */
+    work: ReadonlyArray<string>;
+    /** For custom domains: the platform sets their fallback origin. An older one doesn't say. */
+    setsFallbackOrigin?: true;
+    whenOff: PlatformFeatureWhenOff;
+  }>;
 
 const CUSTOM_DOMAINS = platformFeatureSlug('customDomains');
 
@@ -49,7 +50,17 @@ function projectList(projects: FeaturePreview['projects']): string {
 }
 
 function printPreview(preview: FeaturePreview, on: boolean): void {
-  const { cost, permissions, platform, projects, uncheckedPermissions, whenOff, work } = preview;
+  const {
+    cost,
+    permissions,
+    platform,
+    projectLimit,
+    projects,
+    uncheckedPermissions,
+    warning,
+    whenOff,
+    work,
+  } = preview;
   const title = cleanLine(preview.title);
   const rows: Array<[label: string, value: string]> = [
     ['Platform', `${cleanLine(platform.name)} (${cleanLine(platform.domain)})`],
@@ -63,6 +74,13 @@ function printPreview(preview: FeaturePreview, on: boolean): void {
       rows.push(['', `also needs ${names}, which Void can't check`]);
     }
     rows.push(['Cost', cleanLine(cost)]);
+    if (projectLimit) {
+      rows.push(['Limit', cleanLine(projectLimit)]);
+    }
+    // It was on before, so what it starts again matters more.
+    if (warning && work.length === 0) {
+      rows.push(['Note', pc.yellow(cleanLine(warning))]);
+    }
   } else {
     if (projects.length > 0) {
       rows.push([
@@ -78,8 +96,15 @@ function printPreview(preview: FeaturePreview, on: boolean): void {
     rows.push(['Stays', cleanLine(keeps)]);
   }
   rows.push(...work.map((entry): [string, string] => ['Also', cleanLine(entry)]));
+  // A long value continues below itself. The box takes 6 columns, and the labels take 10.
+  const width = Math.max((process.stderr.columns || 80) - 16, 20);
   note(
-    rows.map(([label, value]) => `${dim(label.padEnd(8))}  ${value}`).join('\n'),
+    rows
+      .map(([label, value]) => {
+        const lines = wrapAnsi(value, width).split('\n');
+        return `${dim(label.padEnd(8))}  ${lines.join(`\n${' '.repeat(10)}`)}`;
+      })
+      .join('\n'),
     pc.bold(preview.changed ? `Turn ${on ? 'on' : 'off'} ${title}` : `Repair ${title}`),
     { output: process.stderr },
   );

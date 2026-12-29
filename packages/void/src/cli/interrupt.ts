@@ -41,3 +41,39 @@ export function catchInterrupt(): InterruptScope {
     },
   };
 }
+
+/** What a cancelled CI job and a closed terminal send. */
+const STOP_SIGNALS = ['SIGTERM', 'SIGHUP'] as const;
+
+/**
+ * `catchInterrupt` for work that has to undo something before the process ends, so SIGTERM and SIGHUP
+ * abort it too. A closed terminal can send SIGHUP more than once, and CI sends SIGTERM after SIGINT, so
+ * these never end the process while the scope is held. A second Ctrl+C does.
+ *
+ * A write to a closed terminal fails, which would end the process as well, often before SIGHUP
+ * arrives. So a failed write also only aborts.
+ */
+export function catchStop(): InterruptScope {
+  const interrupt = catchInterrupt();
+  const stop = new AbortController();
+  const abort = () => stop.abort();
+  const outputs = [process.stdout, process.stderr];
+  for (const signal of STOP_SIGNALS) {
+    process.on(signal, abort);
+  }
+  for (const output of outputs) {
+    output.on('error', abort);
+  }
+  return {
+    signal: AbortSignal.any([interrupt.signal, stop.signal]),
+    [Symbol.dispose]() {
+      for (const signal of STOP_SIGNALS) {
+        process.removeListener(signal, abort);
+      }
+      for (const output of outputs) {
+        output.removeListener('error', abort);
+      }
+      interrupt[Symbol.dispose]();
+    },
+  };
+}

@@ -11,11 +11,13 @@ import {
   PLATFORM_REMOTE_INSTALLATION_MANIFEST_KEY,
   PLATFORM_SWITCH_FEATURES,
   platformDeploymentSchemaVersion,
+  platformFeaturePlanNote,
   platformFeatureSlug,
   platformFeaturePermissions,
   platformFeatureTokenChecks,
   platformFeatureWorks,
   SECURITY_SCANNER_STEP,
+  stoppedRollbackMessage,
 } from '@void/platform';
 import type {
   PlatformCapabilityName,
@@ -35,7 +37,11 @@ import { PlatformBusyError } from './cloudflare-read-budget.ts';
 import type { ReadBudget } from './cloudflare-read-budget.ts';
 import type { Db, DbOrTx } from './db.ts';
 import type { ApiEnv } from './env.ts';
-import { readCapabilitiesInRecord, readInstallationRecord } from './installation-record.ts';
+import {
+  readCapabilitiesInRecord,
+  readInstallationRecord,
+  readRollbackWait,
+} from './installation-record.ts';
 import type { InstallationRecord } from './installation-record.ts';
 import { OperatorError, operatorBusyError, previewChangedError } from './operator/common.ts';
 import { hasSqlState } from './pg-errors.ts';
@@ -146,12 +152,18 @@ async function requireInstallationRecord(
 }
 
 /** Why the settings are read-only now, or null. A rollback copies them, so a change could be lost. */
-export function platformFeaturesReadOnlyReason({
-  operation,
-  status,
-}: Pick<PlatformInstallationManifest, 'operation' | 'status'>): string | null {
+export async function readPlatformFeaturesReadOnlyReason(
+  db: DbOrTx,
+  { id, operation, status }: Pick<PlatformInstallationManifest, 'id' | 'operation' | 'status'>,
+): Promise<string | null> {
   if (status === 'installed' && (!operation || operation.phase === 'complete')) {
     return null;
+  }
+  const rollbackWait = await readRollbackWait(db, id);
+  if (rollbackWait) {
+    return rollbackWait === 'stopped'
+      ? stoppedRollbackMessage()
+      : "Features can't change during a rollback. Try again when it finishes.";
   }
   return operation && operation.phase !== 'complete' && operation.phase !== 'failed'
     ? `Features can't change during ${operation.action === 'upgrade' || operation.action === 'install' || operation.action === 'enable' ? 'an' : 'a'} ${operation.action}. Try again when it finishes.`
@@ -192,7 +204,7 @@ export async function readPlatformFeatureSettings(
       };
     }),
     readOnlyReason: await requireInstallationRecord(db, env).then(
-      ({ manifest }) => platformFeaturesReadOnlyReason(manifest),
+      ({ manifest }) => readPlatformFeaturesReadOnlyReason(db, manifest),
       (error: unknown) => {
         if (error instanceof OperatorError && error.code === 'invalid_installation') {
           return error.message;
@@ -384,9 +396,10 @@ function isTokenRefusal(error: unknown): boolean {
 
 function tokenPermissionMissing(name: PlatformCapabilityName, permission: string): OperatorError {
   const { uncheckedPermissions = [] } = PLATFORM_FEATURES[name];
+  const planNote = platformFeaturePlanNote(name);
   return new OperatorError(
     424,
-    `Cloudflare refused the platform's token. Add ${[permission, ...uncheckedPermissions].join(' and ')} to it. The token's value stays the same.`,
+    `Cloudflare refused the platform's token. Add ${[permission, ...uncheckedPermissions].join(' and ')} to it. The token's value stays the same.${planNote ? ` ${planNote}` : ''}`,
     'token_permission_missing',
     { feature: platformFeatureSlug(name), permission },
   );
@@ -547,7 +560,7 @@ export async function previewPlatformFeature(
     }>
 > {
   const { manifest } = await requireInstallationRecord(db, env);
-  assertFeaturesCanChange(manifest);
+  await assertFeaturesCanChange(db, manifest);
   assertFeatureWouldWork(manifest, { name, on });
   const wasOn = manifest.deployment.capabilities[name] === true;
   const changed = wasOn !== on;
@@ -661,8 +674,11 @@ async function withFallbackOrigin<T>(
   }
 }
 
-function assertFeaturesCanChange(manifest: PlatformInstallationManifest): void {
-  const reason = platformFeaturesReadOnlyReason(manifest);
+async function assertFeaturesCanChange(
+  db: DbOrTx,
+  manifest: PlatformInstallationManifest,
+): Promise<void> {
+  const reason = await readPlatformFeaturesReadOnlyReason(db, manifest);
   if (reason) {
     throw new OperatorError(409, reason, 'lifecycle_busy');
   }
@@ -761,7 +777,7 @@ async function savePlatformFeature(
     }
     // A new statement reads what the previous holder of the lock saved.
     const { manifest } = await requireInstallationRecord(tx, env);
-    assertFeaturesCanChange(manifest);
+    await assertFeaturesCanChange(tx, manifest);
     assertFeatureWouldWork(manifest, { name, on });
     const isOn = manifest.deployment.capabilities[name] === true;
     if (isOn === on) {

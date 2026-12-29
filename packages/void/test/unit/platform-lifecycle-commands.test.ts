@@ -249,6 +249,18 @@ it('installs, upgrades, repairs, rolls back and uninstalls a platform with custo
   expect(await recordedStatus()).toBe('provisioning');
   await expect(run(...rollback)).rejects.toThrow(cannotDelete);
   expect(await recordedStatus()).toBe('installed');
+
+  // An administrator repairs it on a computer that never ran the rollback.
+  await postgres.database.query(
+    'UPDATE public.__void_platform_installation SET lifecycle_manifest = $1::jsonb',
+    [JSON.stringify(recordWhileWaiting)],
+  );
+  vi.stubEnv('VOID_PLATFORM_REGISTRY_DIR', temporaryDirectory());
+  await runPlatformLifecycleCommand(parsePlatformArgs(['discover', '--account=account']));
+  await run('repair', 'team', '--runtime', newer);
+  expect(await recordedStatus()).toBe('installed');
+  expect(cloudflare.variable(api, 'PLATFORM_VERSION')).toBe(deployed);
+  vi.stubEnv('VOID_PLATFORM_REGISTRY_DIR', environment.VOID_PLATFORM_REGISTRY_DIR);
   await postgres.database.exec('DELETE FROM resources; DELETE FROM projects;');
 
   // Ctrl+C while it waits.

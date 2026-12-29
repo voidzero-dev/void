@@ -136,11 +136,13 @@ export type PlatformFeature = PlatformDeploymentEntry &
     partOf?: keyof PlatformCapabilities;
     /** What using it costs, when it isn't billed to the platform's account by use. */
     cost?: string;
+    /** It works only on the Workers Paid plan. */
+    needsWorkersPaid?: true;
     /** Plans limit how much a project can use. */
     planLimit?: true;
     /** How many projects can use it. */
     projectLimit?: string;
-    /** What to know before turning it on. */
+    /** What else to know before turning it on. */
     warning?: string;
     /** What turning a `switch` feature off does. */
     whenOff?: PlatformFeatureWhenOff;
@@ -204,8 +206,8 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
     title: 'AI',
     group: 'ai',
     summary: 'Workers AI models for every project',
-    planLimit: true,
     change: 'switch',
+    planLimit: true,
     whenOff: {
       applies: 'now',
       stops: 'getting answers from AI models',
@@ -312,9 +314,9 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
     plural: true,
     group: 'code',
     summary: 'Containers that run commands for an app',
-    planLimit: true,
-    warning: 'It needs the Workers Paid plan.',
     change: 'switch',
+    planLimit: true,
+    needsWorkersPaid: true,
     whenOff: {
       applies: 'now',
       stops: 'starting sandboxes',
@@ -334,9 +336,10 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
     plural: true,
     group: 'code',
     summary: 'Scans each deploy',
+    change: 'switch',
+    needsWorkersPaid: true,
     planLimit: true,
     warning: 'It scans nothing until you choose a scan mode in Security.',
-    change: 'switch',
     whenOff: { applies: 'now', stops: 'getting scanned', keeps: 'Findings stay.' },
     label: 'security audits',
     default: false,
@@ -378,12 +381,12 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
     plural: true,
     group: 'media',
     summary: 'Resize and convert images on request',
-    planLimit: true,
     change: 'switch',
+    planLimit: true,
     whenOff: {
       applies: 'now',
       stops: 'getting images',
-      because: 'The platform makes each one for them.',
+      because: 'Void resizes and converts their images, so live apps stop showing them.',
       keeps: 'Nothing is deleted. They work again when you turn them on.',
     },
     label: 'Cloudflare Images',
@@ -406,9 +409,9 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
     plural: true,
     group: 'media',
     summary: 'Git repositories an app can create',
+    change: 'switch',
     warning:
       'Workers Free includes 1,000 operations a day for all projects together, so use it with Workers Paid.',
-    change: 'switch',
     whenOff: {
       applies: 'next-deploy',
       keeps:
@@ -444,10 +447,10 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
     title: 'AI Search',
     group: 'ai',
     summary: 'Search over a project’s own files and pages',
+    change: 'switch',
     projectLimit: '100 projects at most, one namespace each.',
     warning:
       'A project that uses it can also call any AI Gateway in the account, outside its AI limit.',
-    change: 'switch',
     whenOff: {
       applies: 'next-deploy',
       keeps:
@@ -541,10 +544,10 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
     title: 'Web Search',
     group: 'ai',
     summary: 'Lets a model search the web. Needs gateway credits',
-    warning:
-      'It needs AI Gateway credits or a search provider’s key on the platform’s gateway. Void can’t check either.',
     change: 'switch',
     partOf: 'ai',
+    warning:
+      'It needs AI Gateway credits or a search provider’s key on the platform’s gateway. Void can’t check either.',
     whenOff: {
       applies: 'now',
       stops: 'searching the web',
@@ -568,8 +571,8 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
     plural: true,
     group: 'code',
     summary: 'An app loads code while it runs',
-    warning: 'It needs the Workers Paid plan.',
     change: 'switch',
+    needsWorkersPaid: true,
     whenOff: { applies: 'next-deploy', keeps: 'Nothing is deleted.' },
     label: 'Dynamic Workers',
     default: false,
@@ -626,10 +629,10 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
     plural: true,
     group: 'media',
     summary: 'Streams events to files. 20 projects at most',
+    change: 'switch',
     projectLimit: '20 projects at most.',
     warning:
       'The platform’s R2 key has to open every bucket in the account, or a deploy with a pipeline fails.',
-    change: 'switch',
     whenOff: {
       applies: 'next-deploy',
       keeps:
@@ -940,6 +943,36 @@ export function platformFeaturePermissions(
     checked: [...new Set(checks.map(({ permission }) => permission))],
     unchecked: PLATFORM_FEATURES[name].uncheckedPermissions ?? [],
   };
+}
+
+/** What an administrator reads before turning a feature on, in the command and on the page. */
+export type PlatformFeatureNotice = Readonly<{
+  cost: string;
+  projectLimit: string | null;
+  warning: string | null;
+}>;
+
+export function platformFeatureNotice(name: PlatformCapabilityName): PlatformFeatureNotice {
+  const { title, cost, needsWorkersPaid, planLimit, projectLimit, warning } =
+    PLATFORM_FEATURES[name];
+  return {
+    cost: cost
+      ? `${cost[0].toUpperCase()}${cost.slice(1)}.`
+      : `Cloudflare bills the platform’s account. ${planLimit ? 'Plans can limit what a project uses.' : `Plans don’t limit ${title}, so one busy project can run up the bill.`}`,
+    projectLimit: projectLimit ?? null,
+    warning:
+      [needsWorkersPaid && 'It needs the Workers Paid plan.', warning].filter(Boolean).join(' ') ||
+      null,
+  };
+}
+
+/**
+ * What Cloudflare's refusal of a token can mean besides a missing permission. Cloudflare responds the
+ * same way when the account has no Workers Paid plan.
+ */
+export function platformFeaturePlanNote(name: PlatformCapabilityName): string | null {
+  const { title, needsWorkersPaid, plural } = PLATFORM_FEATURES[name];
+  return needsWorkersPaid ? `${title} also ${plural ? 'need' : 'needs'} Workers Paid.` : null;
 }
 
 /** Whether projects can use a feature: its setting is on, and so is the feature it is a part of. */

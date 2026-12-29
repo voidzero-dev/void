@@ -39,6 +39,7 @@ import type {
 import type { FallbackOriginState } from '../../../provisioning/fallback-origin.ts';
 import type { FeatureRowData } from '../../features-data.ts';
 import { formatNumber, formatProjectAge } from './format.ts';
+import { InlineCode } from './InlineCode.tsx';
 import { Notice } from './Notice.tsx';
 
 /** Every feature, in the order that its card lists it. */
@@ -273,7 +274,7 @@ export function FeatureDialog({
             />
           </label>
         )}
-        {error && <Notice role="alert" status="error" title={error} />}
+        {error && <Notice role="alert" status="error" title={<InlineCode>{error}</InlineCode>} />}
       </form>
     </Dialog>
   );

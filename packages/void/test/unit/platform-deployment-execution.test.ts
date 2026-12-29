@@ -1,6 +1,10 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
 import { createPlatformInstallationManifest } from '@void/platform';
 import type { PlatformInstallationManifest } from '@void/platform';
 import { resolvePlatformRuntime } from '@void/platform/installer';
@@ -86,6 +90,147 @@ it('waits until the running deployments have ended', async () => {
   ]);
 });
 
+it('keeps waiting after failed requests, and says why it asks again', async () => {
+  const answers = [
+    () => Response.json(probe(1)),
+    () => new Response('', { status: 502 }),
+    () => {
+      throw new Error('connection reset');
+    },
+    () => Response.json(probe(0)),
+  ];
+  const onProgress = vi.fn();
+  await verifyPlatformDeploymentExecutionDrain(
+    'https://api.example.com',
+    'probe',
+    'team-12345678',
+    async () => answers.shift()!(),
+    { pollMs: 1, onProgress },
+  );
+  expect(answers).toEqual([]);
+  expect(onProgress.mock.calls.flat()).toEqual([
+    "Waiting for 1 deployment to end. New ones can't start until then",
+    "Couldn't check the running deployments (HTTP 502). Trying again",
+    "Couldn't check the running deployments (connection reset). Trying again",
+  ]);
+});
+
+it('shows the last failed request when the time is over', async () => {
+  let requests = 0;
+  await expect(
+    verifyPlatformDeploymentExecutionDrain(
+      'https://api.example.com',
+      'probe',
+      'team-12345678',
+      async () => new Response('', { status: requests++ === 0 ? 500 : 502 }),
+      { waitMs: 50, pollMs: 10 },
+    ),
+  ).rejects.toThrow('HTTP 502');
+  expect(requests).toBeGreaterThan(1);
+});
+
+/** Runs the wait of a rollback in its own process, against an API where a deployment never ends. */
+const WAIT_IN_PROCESS = `
+  import { appendFileSync } from 'node:fs';
+  import { createServer } from 'node:http';
+  import { createPlatformDeploymentManifest, createPlatformInstallationManifest } from '@void/platform';
+  const { drainDeployments } = await import(${JSON.stringify(
+    new URL('../../src/cli/platform-install-preparation.ts', import.meta.url).href,
+  )});
+  const record = (line) => appendFileSync(process.env.RECORD, line + '\\n');
+  const manifest = {
+    ...createPlatformInstallationManifest({
+      account: { id: 'account', name: 'Account' },
+      createdAt: '2026-10-05T00:00:00.000Z',
+      deployment: createPlatformDeploymentManifest({
+        application: { baseDomain: 'apps.example.com', zoneName: 'example.com' },
+        displayName: 'Example',
+        installationSlug: 'example',
+      }),
+      id: 'team-12345678',
+      ownershipNonce: '0123456789abcdef0123456789abcdef',
+      platformVersion: '2.0.0',
+    }),
+    status: 'installed',
+  };
+  const server = createServer((request, response) => {
+    response.setHeader('Content-Type', 'application/json');
+    response.end(JSON.stringify({ protocolVersion: 1, installationId: manifest.id, pendingDeployments: 1, admissionClosed: true }));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const apiUrl = 'http://127.0.0.1:' + server.address().port;
+  try {
+    await drainDeployments({
+      state: { manifest, plan: { apiUrl, proxyUrl: apiUrl, deployment: manifest.deployment }, secrets: {} },
+      runtime: {},
+      authenticationProtocolTransition: false,
+      dependencies: { onProgress: (message) => console.log(message) },
+      // Slower than the signals of a closed terminal arrive.
+      lock: { checkpoint: async ({ status }) => {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        record(status);
+      } },
+      check: async () => {},
+      now: () => new Date().toISOString(),
+    });
+  } catch (error) {
+    record(error.message);
+  }
+  server.close();
+  server.closeAllConnections();
+`;
+
+it.skipIf(process.platform === 'win32').each(['SIGINT', 'SIGTERM', 'SIGHUP', 'EPIPE'] as const)(
+  'opens admission again when %s stops a rollback that waits',
+  async (signal) => {
+    const registry = await mkdtemp(join(tmpdir(), 'void-deployment-drain-'));
+    directories.push(registry);
+    const record = join(registry, 'record.txt');
+    const child = spawn(
+      process.execPath,
+      [
+        '--no-warnings',
+        '--experimental-transform-types',
+        '--input-type=module',
+        '--eval',
+        WAIT_IN_PROCESS,
+      ],
+      {
+        cwd: fileURLToPath(new URL('../..', import.meta.url)),
+        env: { ...process.env, RECORD: record, VOID_PLATFORM_REGISTRY_DIR: registry },
+        stdio: ['ignore', 'pipe', 'inherit'],
+      },
+    );
+    const exited = once(child, 'exit');
+    createInterface({ input: child.stdout }).on('line', (line) => {
+      if (!line.startsWith('Waiting for 1 deployment')) {
+        return;
+      }
+      if (signal === 'EPIPE') {
+        // The next line of progress can't be written.
+        child.stdout.destroy();
+        return;
+      }
+      child.kill(signal);
+      // A shell sends the signal of a closed terminal on to its jobs.
+      if (signal === 'SIGHUP') {
+        setTimeout(() => child.kill(signal), 50);
+      }
+    });
+    try {
+      await exited;
+    } finally {
+      child.kill('SIGKILL');
+    }
+    expect((await readFile(record, 'utf8')).trim().split('\n')).toEqual([
+      'provisioning',
+      'installed',
+      'platform: Stopped. Nothing changed.',
+    ]);
+  },
+  30_000,
+);
+
 it.each([404, 503])(
   'fails closed when the current runtime drain probe is unavailable (%s)',
   async (status) => {
@@ -95,6 +240,7 @@ it.each([404, 503])(
         'probe',
         'team-12345678',
         async () => new Response('', { status }),
+        { waitMs: 0 },
       ),
     ).rejects.toThrow('drain probe failed');
   },

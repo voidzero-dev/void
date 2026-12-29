@@ -4,10 +4,11 @@ import {
   platformDashboardUrl,
   transitionInstallation,
   parsePlatformAuthenticationSetup,
+  isWaitingForDeployments,
 } from '@void/platform';
 import type { PlatformDeploymentManifest, PlatformInstallationManifest } from '@void/platform';
 import type { PlatformRuntimeManifest } from '@void/platform/installer';
-import { catchInterrupt } from './interrupt.ts';
+import { catchStop } from './interrupt.ts';
 import { getErrorMessage } from './output.ts';
 import {
   ensurePlatformAccessHealthChecks,
@@ -217,15 +218,12 @@ export async function preflightInstallationAuthentication(
 /** A command that stopped before it changed anything, so there is nothing to recover. */
 export class PlatformUnchangedError extends Error {}
 
-/**
- * Opens admission again after a command that was killed while it waited for deployments. Only that
- * wait saves `provisioning` while the last operation is still complete.
- */
+/** Opens admission again after a rollback that was killed while it waited for deployments. */
 export function reopenDeploymentAdmission(
   manifest: PlatformInstallationManifest,
   updatedAt: string,
 ): PlatformInstallationManifest {
-  return manifest.status === 'provisioning' && manifest.operation?.phase === 'complete'
+  return isWaitingForDeployments(manifest)
     ? { ...manifest, status: 'installed', updatedAt }
     : manifest;
 }
@@ -233,8 +231,8 @@ export function reopenDeploymentAdmission(
 /**
  * For a runtime that can't finish or clean up what a deployment does: closes admission, waits for the
  * running deployments, and then runs `check`. Its answer holds while admission is closed, because
- * only a deployment creates what it looks for. When a step fails, or on Ctrl+C, admission opens
- * again.
+ * only a deployment creates what it looks for. When a step fails, or when a signal stops the command,
+ * admission opens again.
  */
 export async function drainDeployments(
   input: InstallationAuthenticationInput &
@@ -259,7 +257,7 @@ export async function drainDeployments(
   const preview = { ...input, state: { ...state } };
   applyInstallationAuthentication(preview, await lock.readAuthenticationState?.());
   activateInstallationAccessCredentials(preview.state);
-  using interrupted = catchInterrupt();
+  using interrupted = catchStop();
   try {
     // Admission takes a shared row lock on this record in the transaction that creates its
     // deployment job, and only `installed` admits one. So this update closes it before the probe

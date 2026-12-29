@@ -13,7 +13,7 @@ Suppose a team wants to use [Vectorize](/guide/vectorize#void-platform). First a
 void platform feature vectorize on
 ```
 
-Both check the permission, show what the change means, and ask before they apply it. If the permission is missing, they say which one to add and change nothing. The check can't tell Read from Write, so check in Cloudflare that Vectorize is **Write**. It also can't check Cloudchamber, which `sandbox` and `security-audits` need. The page and the command say so.
+Both check the permission, show what the change means, and ask before they apply it. If the permission is missing, they say which one to add and change nothing. The check can't tell Read from Write, so check in Cloudflare that Vectorize is **Write**. It also can't check Cloudchamber, which `sandbox` and `security-audits` need. The page and the command say so. Cloudflare also refuses the token for these two when the account has no Workers Paid plan.
 
 A change does only what you saw. If another administrator changes the feature before you confirm, or another project starts to use a feature you're turning off, nothing changes and you're asked to check again.
 
@@ -40,7 +40,7 @@ Cloudflare charges the platform's account for what projects use. Unless the tabl
 | `artifacts`        | Account → Artifacts → Write                                                                    | [Git repositories](/guide/artifacts#void-platform) that an app can create. Workers Free includes 1,000 operations a day, so use it with Workers Paid.                                                        |
 | `sandbox`          | Account → Containers → Edit and Account → Cloudchamber → Edit                                  | [Sandboxes](/guide/sandboxes). Plans set limits. Needs Workers Paid. On after an installation.                                                                                                               |
 | `dynamic-workers`  | None                                                                                           | [Dynamic Workers](/guide/dynamic-workers#void-platform). Needs Workers Paid, which includes 1,000 a month. The [outbound network policy](./operations.md#outbound-network-policy) checks their requests too. |
-| `security-audits`  | Account → Containers → Edit and Account → Cloudchamber → Edit                                  | A review of each deploy. It scans nothing until you [choose a scan mode](./security-audits.md).                                                                                                              |
+| `security-audits`  | Account → Containers → Edit and Account → Cloudchamber → Edit                                  | A review of each deploy. Needs Workers Paid. It scans nothing until you [choose a scan mode](./security-audits.md).                                                                                          |
 | `custom-domains`   | Zone → SSL and Certificates → Edit and, without a dedicated zone, Zone → Workers Routes → Edit | [Domains of their own](../installation/domains.md#project-custom-domains). Needs [a few steps](#custom-domains) in Cloudflare first.                                                                         |
 
 [Email](../installation/credentials.md#enable-email) needs a mail domain and a mail Worker, so an upgrade sets it up. It can't be turned off. Sign-in methods are part of the platform's [authentication configuration](/reference/cli/platform-config).
@@ -100,6 +100,7 @@ Features also can't change after a newer CLI saved settings that the platform's 
 - **Upgrade with a current CLI.** A CLI from before `void platform feature` turns Sandboxes on again when it upgrades a platform. With security audits off, uninstalling with CLI 1.21.1 leaves the scanner in the Cloudflare account. The current CLI removes it.
 - **Roll back to a version that lacks a feature.** The rollback stops and says which feature to turn off first. `void platform rollback --plan` does too.
 - **Projects that have something of that feature block the rollback too, also when it's off.** This applies to Vectorize and AI Search indexes, Basin Pipelines, Artifacts repositories and feature flags, because the older version can't delete them. The error lists the projects. Delete each with `void project delete <name>`, wait a few minutes until the platform has deleted what they had, and roll back again. If you want to keep the projects, stay on a version that supports the feature.
+- **Roll back with a current CLI.** CLI 1.21.1 only checks which features are on. It rolls back although projects still have indexes or pipelines, and the older version then can't delete them.
 - **Don't roll platform Workers back in the Cloudflare dashboard.** A version from before this setting uses the features it was deployed with. Use `void platform rollback`.
 
 If a platform is too old for `void platform feature`, the command says how to upgrade it.

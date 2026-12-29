@@ -4,6 +4,7 @@ import { normalizeApplicationDomain, platformHealthHostname } from '@void/platfo
 import type { PlatformInstallationManifest } from '@void/platform';
 import type { PlatformRuntimeManifest } from '@void/platform/installer';
 import { cfAccessHeaders } from '../shared/cf-access.ts';
+import { getErrorMessage } from './output.ts';
 import {
   isAccessDefaultDeny,
   requestWithAccessPropagation,
@@ -291,12 +292,26 @@ export async function verifyPlatformSandboxDrain(
   return status.state === 'complete';
 }
 
+/** The platform didn't respond, or responded with an error that can pass. */
+class DeploymentStatusUnavailableError extends Error {
+  constructor(
+    readonly reason: string,
+    options?: ErrorOptions,
+  ) {
+    super(
+      `platform: Deployment execution drain probe failed (${reason}). Keep the current runtime until its durable deployment operations have drained.`,
+      options,
+    );
+  }
+}
+
 /** A deployment runs for at most 15 minutes. The API ends one whose Worker was lost after 18. */
 const DEPLOYMENT_DRAIN_WAIT_MS = 25 * 60_000;
 
 /**
  * Waits until every deployment that the platform admitted has ended. Admission has to be closed
- * before, so the answer holds until it opens again.
+ * before, so the answer holds until it opens again. One failed request doesn't end a wait that may have
+ * taken minutes.
  */
 export async function verifyPlatformDeploymentExecutionDrain(
   apiUrl: string,
@@ -323,15 +338,31 @@ export async function verifyPlatformDeploymentExecutionDrain(
       installationId,
       fetcher,
       signal,
-    );
+    ).catch((error: unknown) => {
+      if (error instanceof DeploymentStatusUnavailableError && !signal?.aborted) {
+        return error;
+      }
+      throw error;
+    });
     if (pending === 0) {
       return;
     }
-    const running = pending === 1 ? '1 deployment' : `${pending} deployments`;
-    if (Date.now() + pollMs > endsAt) {
-      throw new Error(`platform: ${running} didn't end in time. Nothing changed. Try again later.`);
+    let failure: Error;
+    let progress: string;
+    if (pending instanceof DeploymentStatusUnavailableError) {
+      failure = pending;
+      progress = `Couldn't check the running deployments (${pending.reason}). Trying again`;
+    } else {
+      const running = pending === 1 ? '1 deployment' : `${pending} deployments`;
+      failure = new Error(
+        `platform: ${running} didn't end in time. Nothing changed. Try again later.`,
+      );
+      progress = `Waiting for ${running} to end. New ones can't start until then`;
     }
-    onProgress?.(`Waiting for ${running} to end. New ones can't start until then`);
+    if (Date.now() + pollMs > endsAt) {
+      throw failure;
+    }
+    onProgress?.(progress);
     await delay(pollMs, undefined, { signal });
   }
 }
@@ -351,7 +382,12 @@ async function readPendingDeployments(
     },
     signal: AbortSignal.any([AbortSignal.timeout(30_000), ...(signal ? [signal] : [])]),
     redirect: 'manual',
+  }).catch((error: unknown) => {
+    throw new DeploymentStatusUnavailableError(getErrorMessage(error), { cause: error });
   });
+  if (response.status === 429 || response.status >= 500) {
+    throw new DeploymentStatusUnavailableError(`HTTP ${response.status}`);
+  }
   if (!response.ok) {
     throw new Error(
       `platform: Deployment execution drain probe failed (HTTP ${response.status}). Keep the current runtime until its durable deployment operations have drained.`,

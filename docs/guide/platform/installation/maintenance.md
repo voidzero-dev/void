@@ -432,7 +432,7 @@ void platform rollback [id] --runtime /path/to/earlier/runtime
 
 The rollback then fails before it changes anything, and the error says what to do or how long to wait. If `--plan` can't reach the database, it says that it didn't check what projects and plans have.
 
-**A rollback can wait for running deployments.** If the older version can't finish them or delete what they create, new deployments fail and the rollback waits up to 25 minutes for the running ones. Then it does these checks again, because a deployment can have created something. If a check fails, or if you press Ctrl+C while it waits, nothing changes and apps can be deployed again. If the command is killed while it waits, new deployments keep failing until you run `void platform rollback`, `repair` or `upgrade`.
+**A rollback can wait for running deployments.** If the older version can't finish them or delete what they create, new deployments fail and the rollback waits up to 25 minutes for the running ones. Then it does these checks again, because a deployment can have created something. If a check fails, nothing changes and apps can be deployed again. The same goes if you press Ctrl+C, close the terminal or cancel the CI job while it waits. If the command is killed, new deployments keep failing until you run `void platform repair` on any computer that has the installation. The errors of those deployments and **Platform status** in the dashboard say so.
 
 Use Void CLI 1.13 or later to manage an installation running a runtime with managed Workflows. Once an installation has Workflow resources or saves Workflow limits in its plan catalog, choose a rollback runtime that supports managed Workflows.
 
