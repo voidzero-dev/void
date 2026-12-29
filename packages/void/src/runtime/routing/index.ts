@@ -80,7 +80,7 @@ import { isRoutingRuleExempt } from './rule-exemption.ts';
 export { createErrorRenderer } from './errors.ts';
 import { sendRoutedFile, takeRoutedFile } from './files.ts';
 import { keepPageStore, keepRenderedPage } from './page-store.ts';
-export { createAppFiles, createFileServer } from './files.ts';
+export { createAppFiles, createFileServer, serveViteModule } from './files.ts';
 
 /**
  * @internal Run `fn` as a Node target's request, unless one is open. Node targets have no
@@ -1057,6 +1057,7 @@ export {
   prerenderPathsResponse,
 } from './worker.ts';
 export { hasRuntimeCredential } from './void-header-boundary.ts';
+export { exceptViteModules } from './vite-module.ts';
 export { createClientAssetTags, createManifestLoader } from './assets.ts';
 export { createSsrFallback, createAssetNotFound } from './pages.ts';
 export { buildPrerenderPath } from './prerender-path.ts';
