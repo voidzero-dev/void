@@ -79,6 +79,7 @@ import type { SeedModuleImporter } from './db-seed-loader.ts';
 import { discardResponse } from './discard-response.ts';
 import { formatTimestamp } from './gen.ts';
 import { confirm, isCancel, outro, log, text } from './interactive-prompts.ts';
+import { catchInterrupt } from './interrupt.ts';
 import { KeychainUnavailableError } from './keyring.ts';
 import { Buffer } from './node-buffer.ts';
 import {
@@ -2097,6 +2098,100 @@ async function hasDeployedCloudflareDatabase(root: string): Promise<boolean> {
 // Drizzle-kit finds a snapshot by the part of the journal tag before the first underscore.
 const snapshotPrefix = (tag: string): string => tag.split('_')[0];
 
+type MigrationRename = { from: string; to: string };
+
+/** Renames the records in the local database, and returns the renames that changed one. */
+async function renameLocalRecords(
+  root: string,
+  dialect: DatabaseDialect,
+  renames: ReadonlyArray<MigrationRename>,
+): Promise<Array<MigrationRename>> {
+  const changed: Array<MigrationRename> = [];
+  if (dialect === 'postgresql') {
+    await withPgClient(root, async (client) => {
+      const tableCheck = await client.query(
+        `SELECT 1 FROM information_schema.tables WHERE table_name = '_void_migrations' LIMIT 1`,
+      );
+      if (tableCheck.rows.length === 0) {
+        return;
+      }
+      await client.query('BEGIN');
+      try {
+        for (const rename of renames) {
+          const { rows } = await client.query(
+            'UPDATE _void_migrations SET name = $1 WHERE name = $2 RETURNING name',
+            [rename.to, rename.from],
+          );
+          if (rows.length > 0) {
+            changed.push(rename);
+          }
+        }
+        await client.query('COMMIT');
+      } catch (err) {
+        await client.query('ROLLBACK');
+        throw err;
+      }
+    });
+  } else if (dialect === 'mysql') {
+    await withMySqlClient(root, async (client) => {
+      const rows = await client.query<Array<{ table_name: string }>>(
+        "SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = '_void_migrations' LIMIT 1",
+      );
+      if (rows.length === 0) {
+        return;
+      }
+      await client.query('START TRANSACTION');
+      try {
+        for (const rename of renames) {
+          await client.query('UPDATE `_void_migrations` SET `name` = ? WHERE `name` = ?', [
+            rename.to,
+            rename.from,
+          ]);
+          const [count] = await client.query('SELECT ROW_COUNT() AS `renamed`');
+          if (Number(count.renamed) > 0) {
+            changed.push(rename);
+          }
+        }
+        await client.query('COMMIT');
+      } catch (err) {
+        // A lost connection also rolls back on the server, so report the first error.
+        await client.query('ROLLBACK').catch(() => {});
+        throw err;
+      }
+    });
+  } else {
+    const { openSqliteDatabase } = await import('../migrations/runner.ts');
+    const { databasePath } = getLocalD1Target(root);
+    if (!existsSync(databasePath)) {
+      return changed;
+    }
+    const db = await openSqliteDatabase(databasePath);
+    try {
+      const hasNew = db
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='_void_migrations'")
+        .get();
+      const hasLegacy = db
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='_migrations'")
+        .get();
+      const tableName = hasNew ? '_void_migrations' : hasLegacy ? '_migrations' : null;
+      if (tableName) {
+        const update = db.prepare(`UPDATE ${tableName} SET name = ? WHERE name = ? RETURNING name`);
+        const applyRenames = db.transaction(() => {
+          for (const rename of renames) {
+            if (update.all(rename.to, rename.from).length > 0) {
+              changed.push(rename);
+            }
+          }
+        });
+        applyRenames();
+      }
+    } finally {
+      db.close();
+    }
+  }
+  return changed;
+}
+
 async function runRenameMigrations(root: string, dialect: DatabaseDialect): Promise<void> {
   const paths = readProjectPaths(root);
   const migrationsDir = paths.migrationsDir;
@@ -2175,7 +2270,7 @@ async function runRenameMigrations(root: string, dialect: DatabaseDialect): Prom
     );
   }
 
-  const renames: Array<{ from: string; to: string }> = [];
+  const renames: Array<MigrationRename> = [];
   for (let fileIndex = 0; fileIndex < oldStyleFiles.length; fileIndex++) {
     const oldName = oldStyleFiles[fileIndex];
     const description = oldName.replace(/^\d+_/, '');
@@ -2193,7 +2288,7 @@ async function runRenameMigrations(root: string, dialect: DatabaseDialect): Prom
   const snapshotPathFor = (tag: string): string =>
     join(metaDir, `${snapshotPrefix(tag)}_snapshot.json`);
 
-  // Without its snapshot, drizzle-kit cannot find a renamed entry. Check before the remote
+  // Without its snapshot, drizzle-kit cannot find a renamed entry. Check before the first
   // rename, so a failure leaves nothing to undo.
   if (journal && journal.entries.length > 0) {
     const missingSnapshots: Array<string> = [];
@@ -2215,34 +2310,22 @@ async function runRenameMigrations(root: string, dialect: DatabaseDialect): Prom
     }
   }
 
-  // Update remote tracking first. If this fails, nothing local has changed yet.
   const token = config ? getToken(root) : null;
-  let remoteRenamed = false;
   if (config && !token) {
     throw new Error(
       'Project is linked but you are not logged in.\n' +
         'Run `void account login` first so remote migration records can be updated.',
     );
   }
-  if (token && config) {
-    try {
-      const client = new PlatformClient(token, { root });
-      await client.renameMigrations(config.projectId, renames);
-      remoteRenamed = true;
-      log.info('Remote migration records updated.');
-    } catch (err) {
-      throw new Error(
-        'db: Failed to update remote migration records. No local changes were made.\n' +
-          'Fix the connection and run `void db rename-migrations` again.\n' +
-          String(err),
-        { cause: err },
-      );
-    }
-  }
 
+  // The files must not keep their new names if the platform's records may have the old ones, so
+  // Ctrl+C undoes the local steps too.
+  using interrupt = catchInterrupt();
   let journalRewritten = false;
-  const renamed: Array<{ from: string; to: string }> = [];
+  const renamed: Array<MigrationRename> = [];
   const renamedSnapshots: Array<{ from: string; to: string }> = [];
+
+  let renamedRecords: Array<MigrationRename> = [];
 
   // Best-effort undo of every completed step, then fail with the error.
   const rollback = async (message: string, err: unknown): Promise<never> => {
@@ -2276,13 +2359,19 @@ async function runRenameMigrations(root: string, dialect: DatabaseDialect): Prom
         log.warn(String(error));
       }
     }
-    if (remoteRenamed && token && config) {
+    if (renamedRecords.length > 0) {
       try {
-        const client = new PlatformClient(token, { root });
-        const reversed = renames.map(({ from, to }) => ({ from: to, to: from }));
-        await client.renameMigrations(config.projectId, reversed);
-      } catch {
-        log.warn('db: Could not reverse remote rename. Run `void deploy` to sync remote records.');
+        await renameLocalRecords(
+          root,
+          dialect,
+          renamedRecords.map(({ from, to }) => ({ from: to, to: from })),
+        );
+      } catch (error) {
+        log.warn(
+          'db: Could not restore the old names in the local database. ' +
+            'Run `void db rename-migrations` again before you run `void db migrate`.',
+        );
+        log.warn(String(error));
       }
     }
     throw new Error(`${message}\n${String(err)}`, { cause: err });
@@ -2337,99 +2426,35 @@ async function runRenameMigrations(root: string, dialect: DatabaseDialect): Prom
     }
   }
 
-  if (dialect === 'postgresql') {
+  try {
+    renamedRecords = await renameLocalRecords(root, dialect, renames);
+  } catch (err) {
+    const database = { postgresql: 'PostgreSQL', mysql: 'MySQL', sqlite: 'SQLite' }[dialect];
+    await rollback(
+      `db: Failed to update ${database} tracking table. File renames have been reverted.\n` +
+        'Fix the database problem and run `void db rename-migrations` again.',
+      err,
+    );
+  }
+
+  // The platform comes last. A second checkout can't tell whether it or another one renamed the
+  // records, so a failure must never have to undo them.
+  if (token && config) {
     try {
-      await withPgClient(root, async (client) => {
-        const tableCheck = await client.query(
-          `SELECT 1 FROM information_schema.tables WHERE table_name = '_void_migrations' LIMIT 1`,
-        );
-        if (tableCheck.rows.length === 0) {
-          return;
-        }
-        await client.query('BEGIN');
-        try {
-          for (const { from, to } of renames) {
-            await client.query('UPDATE _void_migrations SET name = $1 WHERE name = $2', [to, from]);
-          }
-          await client.query('COMMIT');
-        } catch (err) {
-          await client.query('ROLLBACK');
-          throw err;
-        }
-      });
+      const client = new PlatformClient(token, { root });
+      await client.renameMigrations(config.projectId, renames, { signal: interrupt.signal });
+      log.info('Remote migration records updated.');
     } catch (err) {
+      // A refusal changed nothing. After a conflict, a part can be renamed.
+      const refused = err instanceof PlatformApiError && err.status < 500 && err.status !== 409;
       await rollback(
-        'db: Failed to update PostgreSQL tracking table. File renames have been reverted.\n' +
-          'Fix the database connection and run `void db rename-migrations` again.',
+        'db: Failed to update remote migration records. Local changes have been reverted.\n' +
+          (refused
+            ? 'Fix the problem and run `void db rename-migrations` again.'
+            : 'The platform may have renamed some or all of them. Run `void db rename-migrations` again to finish.\n' +
+              'Do not deploy or migrate from this checkout before that, because applied migrations could run again.'),
         err,
       );
-    }
-  } else if (dialect === 'mysql') {
-    try {
-      await withMySqlClient(root, async (client) => {
-        const rows = await client.query<Array<{ table_name: string }>>(
-          "SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = '_void_migrations' LIMIT 1",
-        );
-        if (rows.length === 0) {
-          return;
-        }
-        await client.query('START TRANSACTION');
-        try {
-          for (const { from, to } of renames) {
-            await client.query('UPDATE `_void_migrations` SET `name` = ? WHERE `name` = ?', [
-              to,
-              from,
-            ]);
-          }
-          await client.query('COMMIT');
-        } catch (err) {
-          // A lost connection also rolls back on the server, so report the first error.
-          await client.query('ROLLBACK').catch(() => {});
-          throw err;
-        }
-      });
-    } catch (err) {
-      await rollback(
-        'db: Failed to update MySQL tracking table. File renames have been reverted.\n' +
-          'Fix the database connection and run `void db rename-migrations` again.',
-        err,
-      );
-    }
-  } else {
-    const { openSqliteDatabase } = await import('../migrations/runner.ts');
-    const { databasePath: dbPath } = getLocalD1Target(root);
-    if (existsSync(dbPath)) {
-      try {
-        const db = await openSqliteDatabase(dbPath);
-        try {
-          const hasNew = db
-            .prepare(
-              "SELECT name FROM sqlite_master WHERE type='table' AND name='_void_migrations'",
-            )
-            .get();
-          const hasLegacy = db
-            .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='_migrations'")
-            .get();
-          const tableName = hasNew ? '_void_migrations' : hasLegacy ? '_migrations' : null;
-          if (tableName) {
-            const updateStmt = db.prepare(`UPDATE ${tableName} SET name = ? WHERE name = ?`);
-            const applyRenames = db.transaction(() => {
-              for (const { from, to } of renames) {
-                updateStmt.run(to, from);
-              }
-            });
-            applyRenames();
-          }
-        } finally {
-          db.close();
-        }
-      } catch (err) {
-        await rollback(
-          'db: Failed to update SQLite tracking table. File renames have been reverted.\n' +
-            'Fix the database issue and run `void db rename-migrations` again.',
-          err,
-        );
-      }
     }
   }
 
