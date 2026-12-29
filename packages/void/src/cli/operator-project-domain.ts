@@ -44,6 +44,14 @@ type ProjectDomainRemoval = {
 const text = sanitizeTerminalText;
 
 /**
+ * The domain can belong to another project by the time the command runs again. `--yes` would then
+ * change that project without a question.
+ */
+const CHECK_PLAN =
+  'Run this command with `--plan` instead of `--yes`, and check which project has the domain and what would change.';
+const CHECK_THEN_FINISH = `${CHECK_PLAN} If that's still right, run it again to finish the setup.`;
+
+/**
  * The error as text, with one conflicting record or route per line. The message names everything in
  * the details, so they are only kept for `--json`.
  */
@@ -59,15 +67,11 @@ function requestError(error: unknown, json: boolean): Error {
     );
   }
   if (error.code === 'preview_changed') {
-    return new OperatorClientError(
-      `${error.message} Run the same command again to review the current changes.`,
-      error.code,
-      error.status,
-    );
+    return new OperatorClientError(`${error.message} ${CHECK_PLAN}`, error.code, error.status);
   }
   if (error.code === 'project_domain_step_failed') {
     return new OperatorClientError(
-      `${error.message} To try it now, run the same command again.`,
+      `${error.message} ${CHECK_THEN_FINISH}`,
       error.code,
       error.status,
     );
@@ -90,12 +94,13 @@ function requestError(error: unknown, json: boolean): Error {
   );
 }
 
+/** `unknownOutcome` is what to do if the platform doesn't say whether it made the change. */
 async function request<T>(
   client: OperatorClient,
   args: OperatorArgs,
   path: string,
-  body: Record<string, unknown> = {},
-  unknownOutcome = 'Run the same command again to finish it.',
+  body: Record<string, unknown>,
+  unknownOutcome = `The change may have been made. ${CHECK_THEN_FINISH}`,
 ): Promise<T> {
   try {
     return (await client.request(path, {
@@ -105,9 +110,20 @@ async function request<T>(
       unknownOutcome,
     })) as T;
   } catch (error) {
+    if (error instanceof OperatorClientError && error.code === 'internal_error') {
+      throw new OperatorClientError(`${error.message} ${unknownOutcome}`, error.code, error.status);
+    }
     throw requestError(error, args.json);
   }
 }
+
+/** Ask the platform what a change would do. */
+const requestPlan = <T>(
+  client: OperatorClient,
+  args: OperatorArgs,
+  path: string,
+  body: Record<string, unknown> = {},
+) => request<T>(client, args, path, { ...body, dryRun: true }, 'Nothing changed.');
 
 /** The old subdomains that are redirected while the domain is active, or null if there are none. */
 const redirectedSubdomains = ({
@@ -226,9 +242,8 @@ async function addProjectDomain(client: OperatorClient, args: OperatorArgs): Pro
     );
   }
   const path = `/projects/${encodeURIComponent(args.body.project)}/domain`;
-  const preview = await request<ProjectDomainPlan>(client, args, path, {
+  const preview = await requestPlan<ProjectDomainPlan>(client, args, path, {
     hostname: args.body.domain,
-    dryRun: true,
   });
   // The platform normalizes the domain, so every later request uses its spelling.
   const { hostname } = preview;
@@ -241,6 +256,11 @@ async function addProjectDomain(client: OperatorClient, args: OperatorArgs): Pro
     title: 'Project domain plan',
     plan: planLines(preview),
     notes: [
+      ...(preview.state.assignment
+        ? [
+            `${text(preview.project.slug)} already has this domain.${preview.active ? '' : ' The command continues its setup.'}`,
+          ]
+        : []),
       ...(preview.state.subdomains ? [] : [SUBDOMAINS_DISABLED]),
       ...(redirectedSubdomains(preview)
         ? [
@@ -273,9 +293,7 @@ async function addProjectDomain(client: OperatorClient, args: OperatorArgs): Pro
     const next = await continueSetup();
     // Another administrator can start the setup again at any time, which goes back to its first step.
     if (SETUP_STEPS.indexOf(next.setup.step) <= SETUP_STEPS.indexOf(name)) {
-      throw new OperatorClientError(
-        `This step didn't complete: ${label}. Run the same command again.`,
-      );
+      throw new OperatorClientError(`This step didn't complete: ${label}. ${CHECK_THEN_FINISH}`);
     }
     if (!args.json) {
       step(label);
@@ -291,7 +309,7 @@ async function addProjectDomain(client: OperatorClient, args: OperatorArgs): Pro
     : { status: prepared, waiting: null };
   const active = status.setup.step === 'done';
   if (!active && status.setup.step !== 'https') {
-    throw new OperatorClientError(`${SETUP_RESTARTED} Run the same command again.`);
+    throw new OperatorClientError(`${SETUP_RESTARTED} ${CHECK_THEN_FINISH}`);
   }
   if (args.json) {
     // What applies now. A deployment can have changed it since the plan.
@@ -319,7 +337,7 @@ async function addProjectDomain(client: OperatorClient, args: OperatorArgs): Pro
         ...(status.state.oldSubdomainsServed
           ? ['The old subdomains keep working until then.']
           : []),
-        'Run the same command again to finish.',
+        CHECK_THEN_FINISH,
       ].join('\n'),
       { symbol: pc.yellow('◌') },
     );
@@ -336,9 +354,7 @@ async function addProjectDomain(client: OperatorClient, args: OperatorArgs): Pro
 }
 
 async function removeProjectDomain(client: OperatorClient, args: OperatorArgs): Promise<void> {
-  const preview = await request<ProjectDomainRemovalPlan>(client, args, args.path, {
-    dryRun: true,
-  });
+  const preview = await requestPlan<ProjectDomainRemovalPlan>(client, args, args.path);
   const { hostname } = preview.target;
   if (args.json && args.plan) {
     console.log(JSON.stringify(preview, null, 2));
@@ -367,7 +383,7 @@ async function removeProjectDomain(client: OperatorClient, args: OperatorArgs): 
     args,
     `/project-domains/${encodeURIComponent(hostname)}/remove`,
     { expected: preview.state },
-    'Run the same command again. If no project uses the domain, it was removed.',
+    `The domain may already be removed. ${CHECK_PLAN} If no project has it, it was removed.`,
   );
   if (args.json) {
     console.log(JSON.stringify(removal, null, 2));

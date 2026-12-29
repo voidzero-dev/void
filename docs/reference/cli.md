@@ -2522,7 +2522,7 @@ void platform domain set <domain> [options]
 
 #### `void platform domain add` {#void-platform-domain-add}
 
-Serve a project and its subdomains on a separate domain. Shows the changes first. Run it again to continue an unfinished setup.
+Serve a project and its subdomains on a separate domain. Shows the changes first. To continue an unfinished setup, check the changes with --plan, then run it again.
 
 ```
 void platform domain add <domain> [options]

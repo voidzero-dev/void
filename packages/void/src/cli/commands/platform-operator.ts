@@ -1267,7 +1267,7 @@ export const projectDomainCommands: Record<'add' | 'remove', CliCommand> = {
     defineCommand({
       description: 'Assign a separate domain to a project',
       summary:
-        'Serve a project and its subdomains on a separate domain. Shows the changes first. Run it again to continue an unfinished setup.',
+        'Serve a project and its subdomains on a separate domain. Shows the changes first. To continue an unfinished setup, check the changes with --plan, then run it again.',
       args: ['<domain>'],
       options: {
         project: {

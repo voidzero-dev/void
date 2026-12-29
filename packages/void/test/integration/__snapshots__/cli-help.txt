@@ -4233,7 +4233,8 @@ https://void.cloud
 ╭─void platform domain add─────────────────────────────────────────────────────╮
 │                                                                              │
 │  Serve a project and its subdomains on a separate domain. Shows the changes  │
-│   first. Run it again to continue an unfinished setup.                       │
+│   first. To continue an unfinished setup, check the changes with --plan,     │
+│  then run it again.                                                          │
 │                                                                              │
 │  Usage                                                                       │
 │    void platform domain add <domain> [options]                               │

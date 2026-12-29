@@ -210,13 +210,13 @@ You can also use the CLI with an [operator login](../../../reference/cli/platfor
 void platform domain add example-previews.dev --project previews
 ```
 
-Void configures Cloudflare Access and routing first. Then it creates the DNS records and Workers routes. If a step fails, the page shows the error. Choose **Continue** or run the command again. Void also tries the step again every hour.
+Void configures Cloudflare Access and routing first. Then it creates the DNS records and Workers routes. If a step fails, the page shows the error. Choose **Continue**, or check the changes with `--plan` and run the command again. Void also tries the step again every hour.
 
-**4. Wait for the certificate.** Cloudflare can take up to 24 hours to issue it for a new domain. The setup is complete when the domain has passed an HTTPS check. Void requests the domain and one of its subdomains. Both must reach this platform directly, without a redirect. The admin page repeats the check while it is open. The command checks once. To finish later, open the page or run the command again.
+**4. Wait for the certificate.** Cloudflare can take up to 24 hours to issue it for a new domain. The setup is complete when the domain has passed an HTTPS check. Void requests the domain and one of its subdomains. Both must reach this platform directly, without a redirect. The admin page repeats the check while it is open. The command checks once. To finish later, open the page, or check the changes with `--plan` and run the command again.
 
 If the project is protected or has no deployment yet, the page and the command can't read the responses. Void then checks the domain's DNS records, Workers routes, certificates and SSL/TLS encryption mode in Cloudflare instead. It can't read the domain's rules. Make sure that no rule redirects the domain or its subdomains.
 
-The domain is then **active**. Void doesn't repeat the check for an active domain. If someone changes or deletes its DNS records or Workers routes later, run `void platform domain add` again to restore them.
+The domain is then **active**. Void doesn't repeat the check for an active domain. If someone changes or deletes its DNS records or Workers routes later, run `void platform domain add` again to restore them. It shows the changes and asks for confirmation.
 
 If the live deployment doesn't have `routing.subdomains`, only the domain itself works. To enable the subdomains, set `routing.subdomains` and deploy the project.
 
@@ -254,6 +254,8 @@ Choose **Remove domain** on the project's page, or run:
 ```sh
 void platform domain remove example-previews.dev
 ```
+
+If the command times out or loses its connection, the domain may already be removed. Before you repeat it, run it with `--plan` and check which project has the domain. With `--yes`, it could remove the domain from another project that got it in the meantime.
 
 The project is no longer served on the domain. Void then deletes the DNS records and Workers routes that it created. This also deletes a DNS record that Void created and you changed. If the deletion fails, Void tries again automatically. The domain stays in your Cloudflare account.
 

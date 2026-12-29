@@ -147,6 +147,10 @@ const plain = (written: string) =>
     .replaceAll(/[│┌└├╭╮╰╯─]/g, ' ')
     .replaceAll(/\s+/g, ' ');
 
+const CHECK_PLAN =
+  'Run this command with `--plan` instead of `--yes`, and check which project has the domain and what would change.';
+const CHECK_THEN_FINISH = `${CHECK_PLAN} If that's still right, run it again to finish the setup.`;
+
 type SetupStep = 'access' | 'dns' | 'https' | 'done';
 
 function setupSteps(...steps: Array<SetupStep>) {
@@ -284,7 +288,7 @@ describe('void platform domain add', () => {
     });
 
     await expect(run('add', DOMAIN, '--project', 'previews', '--yes')).rejects.toThrow(
-      'This step failed: no answer. To try it now, run the same command again.',
+      `This step failed: no answer. ${CHECK_THEN_FINISH}`,
     );
   });
 
@@ -293,17 +297,17 @@ describe('void platform domain add', () => {
     [
       'the DNS step',
       ['dns', 'access'],
-      "This step didn't complete: DNS records and Workers routes. Run the same command again.",
+      `This step didn't complete: DNS records and Workers routes. ${CHECK_THEN_FINISH}`,
     ],
     [
       'the HTTPS check',
       ['dns', 'https', 'access'],
-      'The setup started again while this command ran. Run the same command again.',
+      `The setup started again while this command ran. ${CHECK_THEN_FINISH}`,
     ],
     [
       'the HTTPS check, and is at the DNS step',
       ['dns', 'https', 'dns'],
-      'The setup started again while this command ran. Run the same command again.',
+      `The setup started again while this command ran. ${CHECK_THEN_FINISH}`,
     ],
   ])('fails if the setup started again during %s', async (_name, steps, error) => {
     for (const flags of [[], ['--json']]) {
@@ -424,7 +428,7 @@ describe('void platform domain add', () => {
       `/project-domains/${DOMAIN}/continue {"domain":"unreadable","subdomain":"unreadable"}`,
     );
     expect(printed()).toContain(
-      `${DOMAIN} responds over HTTPS, but the response isn't from this Void platform. The old subdomains keep working until then. Run the same command again to finish.`,
+      `${DOMAIN} responds over HTTPS, but the response isn't from this Void platform. The old subdomains keep working until then. ${CHECK_THEN_FINISH}`,
     );
     expect(printed()).not.toContain('HTTPS check');
   });
@@ -480,7 +484,7 @@ describe('void platform domain add', () => {
     });
   });
 
-  it('asks to run the command again if the project changed since the plan', async () => {
+  it('asks to check the plan if the project changed since then', async () => {
     servePlatform({
       '/projects/previews/domain': ({ dryRun }) =>
         dryRun
@@ -492,10 +496,48 @@ describe('void platform domain add', () => {
     });
 
     await expect(run('add', DOMAIN, '--project', 'previews', '--yes')).rejects.toThrow(
-      'The project changed. Nothing was assigned. Run the same command again to review the current changes.',
+      `The project changed. Nothing was assigned. ${CHECK_PLAN}`,
     );
     expect(requests).toHaveLength(2);
   });
+
+  it('says to check the plan when a response was lost', async () => {
+    const lost = () => {
+      throw new TypeError('fetch failed');
+    };
+    const add = () => run('add', DOMAIN, '--project', 'previews', '--yes');
+
+    servePlatform({
+      '/projects/previews/domain': ({ dryRun }) => (dryRun ? Response.json(PLAN) : lost()),
+    });
+    await expect(add()).rejects.toThrow(`The change may have been made. ${CHECK_THEN_FINISH}`);
+
+    servePlatform({
+      '/projects/previews/domain': planned(),
+      [`/project-domains/${DOMAIN}/continue`]: lost,
+    });
+    await expect(add()).rejects.toThrow(`The change may have been made. ${CHECK_THEN_FINISH}`);
+
+    servePlatform({ '/projects/previews/domain': lost });
+    await expect(add()).rejects.toThrow(/failed\. Nothing changed\.$/);
+  });
+
+  it.each([
+    [false, 'previews already has this domain. The command continues its setup.'],
+    [true, 'previews already has this domain.'],
+  ])(
+    'says with --plan that the project already has the domain (active: %s)',
+    async (active, line) => {
+      servePlatform({
+        '/projects/previews/domain': () => Response.json({ ...PLAN, active, state: ASSIGNED }),
+      });
+
+      await run('add', DOMAIN, '--project', 'previews', '--plan');
+
+      expect(printed()).toContain(line);
+      expect(printed().includes('continues')).toBe(!active);
+    },
+  );
 
   it('uses the domain as the platform returns it', async () => {
     servePlatform({
@@ -553,7 +595,7 @@ describe('void platform domain add', () => {
     await run('add', DOMAIN, '--project', 'previews', '--yes');
 
     expect(printed()).toContain(
-      'Cloudflare is still issuing the certificate. This can take up to 24 hours for a new domain. The old subdomains keep working until then. Run the same command again to finish.',
+      `Cloudflare is still issuing the certificate. This can take up to 24 hours for a new domain. The old subdomains keep working until then. ${CHECK_THEN_FINISH}`,
     );
     expect(printed()).not.toContain('HTTPS check');
   });
@@ -676,23 +718,58 @@ describe('void platform domain remove', () => {
     }
   });
 
-  it('says what to do when the response to the removal was lost', async () => {
-    servePlatform({
-      [path]: ({ dryRun }) => {
-        if (!dryRun) {
-          throw new TypeError('fetch failed');
-        }
-        return Response.json({
-          target,
-          removedFrom: { slug: 'previews' },
-          state: ASSIGNED,
-          oldSubdomains: null,
-        });
+  it.each<[name: string, answer: () => Response]>([
+    [
+      'was lost',
+      () => {
+        throw new TypeError('fetch failed');
       },
+    ],
+    ["isn't from the platform", () => new Response('<h1>A timeout occurred</h1>', { status: 524 })],
+    [
+      "doesn't say whether it was removed",
+      () =>
+        Response.json(
+          { error: 'internal_error', message: 'The operator request failed.' },
+          { status: 500 },
+        ),
+    ],
+  ])(
+    'says to check who has the domain if the response to the removal %s',
+    async (_name, answer) => {
+      servePlatform({
+        [path]: ({ dryRun }) => {
+          if (!dryRun) {
+            return answer();
+          }
+          return Response.json({
+            target,
+            removedFrom: { slug: 'previews' },
+            state: ASSIGNED,
+            oldSubdomains: null,
+          });
+        },
+      });
+
+      await expect(run('remove', DOMAIN, '--yes')).rejects.toThrow(
+        `The domain may already be removed. ${CHECK_PLAN} If no project has it, it was removed.`,
+      );
+    },
+  );
+
+  it('asks to check the plan if another project has the domain by now', async () => {
+    servePlatform({
+      [path]: ({ dryRun }) =>
+        dryRun
+          ? Response.json({ target, removedFrom: { slug: 'previews' }, state: ASSIGNED })
+          : Response.json(
+              { error: 'preview_changed', message: 'The domain changed.' },
+              { status: 409 },
+            ),
     });
 
     await expect(run('remove', DOMAIN, '--yes')).rejects.toThrow(
-      'If no project uses the domain, it was removed.',
+      `The domain changed. ${CHECK_PLAN}`,
     );
   });
 
