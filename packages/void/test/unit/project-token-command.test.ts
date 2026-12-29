@@ -102,4 +102,30 @@ describe('project token command', () => {
       }),
     );
   });
+
+  it('lists tokens from a platform without scopes as tokens that deploy', async () => {
+    const root = await projectRoot();
+    process.env.VOID_TOKEN = 'human-token';
+    process.env.VOID_API_URL = 'https://api.example.test';
+    const row = {
+      id: 'credential-1',
+      name: 'ci',
+      createdAt: '2026-09-18T00:00:00.000Z',
+      expiresAt: '2999-10-18T00:00:00.000Z',
+      revokedAt: null,
+    };
+    vi.stubGlobal('fetch', withPlatformDiscovery(vi.fn(async () => Response.json([row]))));
+    const output = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await runProjectTokenCommand(root, {
+      subcommand: 'token',
+      action: 'list',
+      credentialId: '',
+      projectSlug: '',
+      name: '',
+      json: false,
+    });
+    expect(output.mock.calls.flat().join('\n')).toMatch(
+      /credential-1 +active +2999-10-18 {2}deploy +ci/,
+    );
+  });
 });

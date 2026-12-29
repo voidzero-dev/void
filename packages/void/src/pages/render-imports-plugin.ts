@@ -284,7 +284,7 @@ export type LazyRenderPluginOptions = Readonly<{
   /** The framework module whose `lazy` the app imports, such as `react`. */
   source: string;
   /**
-   * The module that exports the adapter's server `recordLazy(lazy, factory, modules)`, which
+   * The module that exports the adapter's server `recordLazy(lazy, factory, modules?)`, which
    * returns the component `lazy(factory)` would.
    */
   recordFrom: string;
@@ -294,8 +294,9 @@ export type LazyRenderPluginOptions = Readonly<{
  * @internal For adapters whose framework keeps a lazy component after its first load, so later
  * renders never call `import()` again. Turns each `lazy(() => import('./Chart'))` in the server
  * environment into `recordLazy(lazy, () => import('./Chart'), ['src/Chart.tsx'])`, so that every
- * render of the component notes `src/Chart.tsx`. Client builds and
- * `lazy` from any other module stay as they are.
+ * render of the component notes `src/Chart.tsx`. Any other factory gets no list, and `recordLazy()`
+ * notes what the factory imported when it ran. Client builds and `lazy` from any other module stay
+ * as they are.
  */
 export function createLazyRenderPlugin(options: LazyRenderPluginOptions): Plugin {
   let root = '';
@@ -341,20 +342,18 @@ export function createLazyRenderPlugin(options: LazyRenderPluginOptions): Plugin
           const imports = parsed.module.dynamicImports.filter(
             ({ start, end }) => start >= factoryStart && end <= factoryEnd,
           );
-          // A factory that hides its import() behind a helper has nothing to record. One that can
-          // import several modules, such as a computed specifier Vite expands into one import()
-          // per match, can't say which it rendered. Its first load still records the one it loaded.
-          if (imports.length !== 1) {
-            continue;
-          }
-          const module = await importedAppModule(this, code, imports[0], id, root);
+          const callee = call.callee as AstNode;
+          output.overwrite(
+            call.start,
+            factoryStart,
+            `${RECORD_LAZY}(${code.slice(callee.start, callee.end)}, `,
+          );
+          // Only a factory with one import() says in its source which module it loads.
+          const module =
+            imports.length === 1
+              ? await importedAppModule(this, code, imports[0], id, root)
+              : undefined;
           if (module !== undefined) {
-            const callee = call.callee as AstNode;
-            output.overwrite(
-              call.start,
-              factoryStart,
-              `${RECORD_LAZY}(${code.slice(callee.start, callee.end)}, `,
-            );
             output.overwrite(factoryEnd, call.end as number, `, ${JSON.stringify([module])})`);
           }
         }

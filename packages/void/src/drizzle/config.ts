@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'pathslash';
 import { getPackageDir } from '../cli/agents.ts';
@@ -48,8 +48,11 @@ export function writeDrizzleConfig(
     ...(options?.additionalSchemas ?? []).map((path) => `./${relative(root, path)}`),
   ];
   if (schemaPaths.length === 0) {
+    const file = paths.sourceRelative('db/schema.ts');
     throw new Error(
-      `db: No Drizzle schema found. Create ${paths.sourceRelative('db/schema.ts')} or run \`void gen model <name>\`.`,
+      existsSync(join(paths.migrationsDir, 'meta', '_journal.json'))
+        ? `db: No Drizzle schema found. Restore ${file}. If you intend to drop all remaining tables, create ${file} with \`export {};\` and review the generated migration before applying it.`
+        : `db: No Drizzle schema found. Create ${file} or run \`void gen model <name>\`.`,
     );
   }
 

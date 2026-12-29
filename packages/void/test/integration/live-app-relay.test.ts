@@ -61,6 +61,8 @@ export const stats = {
   slotsReturned: 0,
 };
 let held = false;
+/** A service that 'onSubscribe' needs is down. */
+let unavailable = false;
 /** Whether the live object that counts the inbox's connections waits before it answers. */
 export let slotsHeld = false;
 /** What the middleware answers the inbox on '/live', as { status, method }. */
@@ -71,6 +73,7 @@ export const terms = {};
 export function control(body) {
   if (body.limits) Object.assign(terms, body.limits);
   if ('deny' in body) denial = body.deny;
+  if ('unavailable' in body) unavailable = body.unavailable;
   if (body.hold) held = true;
   if (body.release) held = false;
   if ('holdSlots' in body) slotsHeld = body.holdSlots;
@@ -90,6 +93,7 @@ export const live = defineLiveStream({
     if (!caller) return;
     const seen = { topic: ctx.topic, caller, user: ctx.user, owner: ctx.owner, person: getAccessIdentity(ctx.request) };
     stats.subscribes.push(seen);
+    if (unavailable) return new Response('service detail', { status: 503 });
     // Org-wide presence, and every record of one type, for another app.
     if (ctx.topic === 'presence' || ctx.topic.startsWith('Person:')) return;
     return new Response(JSON.stringify(seen), { status: 403 });
@@ -1046,6 +1050,35 @@ describe('live subscriptions between two built apps', () => {
     );
     await tab.unsubscribe();
   }, 30_000);
+
+  it("keeps trying a relay while the dashboard's onSubscribe answers 503", async () => {
+    await control({ unavailable: true });
+    onTestFinished(() => control({ unavailable: false }).then(() => {}));
+    const topic = 'dashboard:Person:unavailable';
+    const checks = async () =>
+      (await stats()).subscribes.filter((seen) => seen.topic === 'Person:unavailable').length;
+    const { connects } = await stats();
+    const tab = await openTab(inboxUrl.href, ALICE).subscribe(topic);
+    await waitFor(checks, (count) => count >= 2, 'the relay to try again');
+    expect(await refusedAt(await topicObject(topic))).toBeUndefined();
+
+    await control({ unavailable: false });
+    await waitFor(
+      () => tab.statuses.at(-1),
+      (status) => status?.state === 'live' && status.missed,
+      'the relay to open',
+    );
+    // It kept its stream: only its subscribe was tried again.
+    expect((await stats()).connects).toBe(connects + 1);
+    expect(await publish('Person:unavailable', { name: 'back' })).toBe('published');
+    await waitFor(
+      () => tab.events.length,
+      (count) => count === 1,
+      'the event',
+    );
+    await tab.unsubscribe();
+    await waitFor(stats, (s) => s.open === 0, 'the upstream to close');
+  }, 60_000);
 
   it('keeps a refused relay stopped after its topic object restarts', async () => {
     expect(await route('rebuilt')).toBe('rebuilt');

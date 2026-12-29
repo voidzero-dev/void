@@ -1,8 +1,27 @@
 import { createElement } from 'react';
-import type { ComponentType, FunctionComponent, lazy, ReactElement } from 'react';
-import { awaitLazyRender, recordLazyRender, recordLazyRendered } from 'void/_pages-render';
+import type {
+  ComponentType,
+  ElementType,
+  FunctionComponent,
+  lazy,
+  LazyExoticComponent,
+  ReactElement,
+  ReactNode,
+} from 'react';
+import {
+  awaitLazyRender,
+  recordLazyFactory,
+  recordLazyRender,
+  recordLazyRendered,
+} from 'void/_pages-render';
+import type { LazyImports } from 'void/_pages-render';
 
 type LazyModule<P> = { default: ComponentType<P> };
+
+/** React calls `_init` each time it renders a lazy component. It isn't in React's types. */
+type RecordedLazy<P> = LazyExoticComponent<ComponentType<P>> & {
+  _init?: (payload: object) => ElementType | ReactNode;
+};
 
 /**
  * @internal What Void's server build calls in place of `lazy(() => import('./Chart'))`. React keeps
@@ -15,12 +34,18 @@ type LazyModule<P> = { default: ComponentType<P> };
  *
  * Neither wrapper uses hooks, so they don't shift `useId` against the client, which renders `lazy`
  * unwrapped.
+ *
+ * Without `modules`, the build can't tell which module the factory loads. The component then links
+ * what the factory imported when it ran, and the head doesn't wait for it to render.
  */
 export function recordLazy<P extends object>(
   createLazy: typeof lazy,
   factory: () => Promise<LazyModule<P>>,
-  modules: ReadonlyArray<string>,
-): FunctionComponent<P> {
+  modules?: ReadonlyArray<string>,
+): FunctionComponent<P> | RecordedLazy<P> {
+  if (!modules) {
+    return recordFactoryImports(createLazy, factory);
+  }
   const component = createLazy(async (): Promise<LazyModule<P>> => {
     const module = await factory();
     const Loaded = module.default;
@@ -40,4 +65,21 @@ export function recordLazy<P extends object>(
     awaitLazyRender(modules);
     return createElement(component, props);
   };
+}
+
+function recordFactoryImports<P extends object>(
+  createLazy: typeof lazy,
+  factory: () => Promise<LazyModule<P>>,
+): RecordedLazy<P> {
+  const imports: LazyImports = { modules: [] };
+  const component: RecordedLazy<P> = createLazy(() => recordLazyFactory(imports, factory));
+  const init = component._init;
+  // A React version without it renders as before, and later requests miss the CSS.
+  if (init) {
+    component._init = (payload) => {
+      recordLazyRender(imports.modules);
+      return init(payload);
+    };
+  }
+  return component;
 }
