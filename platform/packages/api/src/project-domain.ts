@@ -751,19 +751,22 @@ async function stopServingPlatformSubdomains(tx: Db, project: Project): Promise<
   }
 }
 
-/** Whether the routes and Access are what the project's domains and live deployment need. */
-async function projectDomainsArePublished(
+/**
+ * Publish the routes and Access again if they aren't what the project's domains and live deployment
+ * need. This fails while a deployment runs: it decides what the project needs next.
+ */
+async function repairProjectDomains(
   env: ApiEnv['Bindings'],
   db: Db,
   projectId: string,
-): Promise<boolean> {
-  return db.transaction(async (tx) => {
+): Promise<void> {
+  const published = await db.transaction(async (tx) => {
     await tx.execute(sql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
     const project = await getProject(tx, projectId);
-    // A running deployment publishes the routes itself.
-    if (!project || project.status === 'deleting' || (await getActiveDeployment(tx, projectId))) {
+    if (!project || project.status === 'deleting') {
       return true;
     }
+    await requireSettledProject(tx, project);
     return (
       (await projectRoutesAreCurrent(
         env,
@@ -773,6 +776,10 @@ async function projectDomainsArePublished(
       )) && (await accessListsProjectDomains(env, tx, project))
     );
   });
+  if (!published) {
+    await markDomainsChanged(db, projectId);
+    await settleProjectDomains(env, db, projectId);
+  }
 }
 
 const continueSetup = (
@@ -822,12 +829,11 @@ export async function reconcileProjectDomains(
             await continueSetup(env, db, domain, requests);
           }
         });
-      } else if (!(await projectDomainsArePublished(env, db, projectId))) {
-        await markDomainsChanged(db, projectId);
-        await settleProjectDomains(env, db, projectId);
+      } else {
+        await repairProjectDomains(env, db, projectId);
       }
     } catch (error) {
-      console.warn('[project-domain] hourly job failed', { hostname, error });
+      console.warn('[project-domain] hourly job did not finish', { hostname, error });
     }
   }
 }
@@ -1017,15 +1023,7 @@ export async function cleanUpRemovedProjectDomain(
   }: Readonly<{ projectId: string }> & Parameters<typeof finishProjectDomainTraffic>[2],
   requests: CfFetchOptions,
 ): Promise<void> {
-  const project = await getProject(db, projectId);
-  if (project && project.status !== 'deleting') {
-    // If this deployment fails, it restores the routes that it found. So this has to run after it.
-    await requireSettledProject(db, project);
-    if (!(await projectDomainsArePublished(env, db, projectId))) {
-      await markDomainsChanged(db, projectId);
-      await settleProjectDomains(env, db, projectId);
-    }
-  }
+  await repairProjectDomains(env, db, projectId);
   await finishProjectDomainTraffic(env, db, traffic, requests);
 }
 
