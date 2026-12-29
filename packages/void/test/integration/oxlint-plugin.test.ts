@@ -241,6 +241,22 @@ const fixes: Record<string, { before: string; after?: string }> = {
     before: `/** License */\n\n/** Returns the bucket. */\n${useBucket}`,
     after: `/** License */\n\n${bucketImport}/** Returns the bucket. */\n${useBucket}`,
   },
+  'biome.ts': {
+    before: `// biome-ignore-all lint: generated\n${useBucket}`,
+    after: `// biome-ignore-all lint: generated\n${bucketImport}${useBucket}`,
+  },
+  'deno.ts': {
+    before: `// deno-lint-ignore-file\n${useBucket}`,
+    after: `// deno-lint-ignore-file\n${bucketImport}${useBucket}`,
+  },
+  'typedoc.ts': {
+    before: `/** @module */\n${useBucket}`,
+    after: `/** @module */\n${bucketImport}${useBucket}`,
+  },
+  'package-doc.ts': {
+    before: `/** Buckets.\n * @packageDocumentation */\n${useBucket}`,
+    after: `/** Buckets.\n * @packageDocumentation */\n${bucketImport}${useBucket}`,
+  },
   'reference.ts': {
     before: `/// <reference types="node" />\n${useBucket}export const d = __dirname;\n`,
     after: `/// <reference types="node" />\n${bucketImport}${useBucket}export const d = __dirname;\n`,
