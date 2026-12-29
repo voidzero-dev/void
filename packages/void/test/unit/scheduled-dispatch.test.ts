@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { afterEach, expect, it, vi } from 'vite-plus/test';
 import { generateWrapper } from '../../src/cli/wrapper.ts';
 import { compileRouteTable } from '../../src/router/compile.ts';
+import { loadOutsideRequest } from '../../src/runtime/env/runtime.ts';
 
 const roots: Array<string> = [];
 afterEach(async () => {
@@ -59,9 +60,10 @@ function compileNativeScheduled(jobsDir: string, load: LoadJob): Scheduled {
   // oxlint-disable-next-line typescript/no-unsafe-call -- Execute the generated fixture with its test bindings.
   return new Function(
     'load',
+    '__loadOutsideRequest',
     source.replace('export async function', 'async function').replaceAll('import(', 'load(') +
       '\nreturn scheduled;',
-  )(load) as Scheduled;
+  )(load, loadOutsideRequest) as Scheduled;
 }
 
 it('authenticates framework cron HTTP requests while leaving native events usable', async () => {
