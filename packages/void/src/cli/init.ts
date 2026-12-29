@@ -88,6 +88,7 @@ import {
   detectScaffoldFrameworkFromDependencies,
   getGeneratedViteConfigPath,
   getScaffoldTsconfigCompilerOptions,
+  getViteConfig,
   SCAFFOLD_FRAMEWORKS,
   SCAFFOLD_FRAMEWORK_OPTIONS,
   SCAFFOLD_GITIGNORE_LINES,
@@ -2115,11 +2116,14 @@ function scaffoldPagesApp(
     pkg.type = 'module';
   }
 
+  const voidPackageSpec = resolveScaffoldDependencySpec(root, 'void', getOwnVersion());
   const template = createPagesStarterTemplate({
     framework,
     starterMode,
     packageType: pkg.type,
-    voidPackageSpec: resolveScaffoldDependencySpec(root, 'void', getOwnVersion()),
+    voidPackageSpec,
+    // `loadLintRules` checks any other version after the install.
+    lintRules: voidPackageSpec === getOwnVersion(),
     adapterPackageSpec: resolveScaffoldDependencySpec(
       root,
       SCAFFOLD_FRAMEWORKS[framework].adapterPackage,
@@ -2229,6 +2233,30 @@ function scaffoldPagesApp(
   }
 
   return dependencyAdded;
+}
+
+/**
+ * Load Void's lint rules in the Vite config of a new starter. A project that already asked for
+ * another Void can get a release without them, and `vp lint` fails to start on a missing plugin.
+ */
+function loadLintRules(root: string, framework: ScaffoldFramework, report: InitReport): void {
+  const file = getGeneratedViteConfigPath(readPackageJson(root)?.type);
+  if (readFileSync(join(root, file), 'utf8') !== getViteConfig(framework, false)) {
+    return;
+  }
+  const directory = findInstalledPackage('void', root);
+  const installed = directory ? readPackageJson(directory) : null;
+  if ('./oxlint-plugin' in (asRecord(installed?.exports) ?? {})) {
+    writeFileSync(join(root, file), getViteConfig(framework, true));
+    return;
+  }
+  const reason = installed
+    ? `void@${String(installed.version)} doesn't have them`
+    : "void isn't installed yet, and an older release may not have them";
+  report.next(
+    `${file} doesn't load Void's lint rules, because ${reason}. void@${getOwnVersion()} has them. ` +
+      'To add them: https://void.cloud/reference/lint-rules',
+  );
 }
 
 /** Returns whether a dependency was added. */
@@ -3324,6 +3352,9 @@ async function runInitSteps(root: string, report: InitReport, initArgs?: InitArg
     report.done('Generated the initial database migration');
   }
   report.unfinished = undefined;
+  if (didScaffoldStarter && scaffoldedPagesFramework) {
+    loadLintRules(root, scaffoldedPagesFramework, report);
+  }
   // After every step that writes project files.
   if (didScaffoldStarter && !workspaceSubpackageSkip && initArgs?.install !== false) {
     formatVitePlusStarter(root);
