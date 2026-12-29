@@ -24,12 +24,13 @@ export default defineConfig({
 
 - **Pattern keys** start with `/`, and a rule applies on every hostname. `*` matches any characters including `/`, and `:name` matches one path segment.
 - A name after `:` starts with a letter or `_`, and a pattern can use it once. The build stops at a rule such as `/time/12:30` or `/:id/:id`. To match a `:` or `*` in the URL, write `%3A` or `%2A`: `/time/12%3A30`.
-- A pattern matches the path that a file answers at. That is `/about` for `about.html`, so `/*.html` doesn't match it.
+- A pattern matches the path in the URL. `about.html` answers at `/about`, so use `/about` for the page. A rule for `/about.html` or `/*.html` applies to the redirect from `/about.html`.
 - **Header values** use `Name: value` format. The value may contain colons.
 - All matching rules are merged. When multiple rules set the same header name, the **last match wins**.
 - User-defined `Cache-Control` overrides the built-in default, also for the hashed files of your build. The default still applies when no rule matches. Avoid a `Cache-Control` rule for `/*`: browsers would then ask for each script again on every visit.
 - With [authentication](../auth.md), responses to requests with cookies or credentials stay private, and auth endpoints stay uncached, in development, on direct Cloudflare deployments, and on [other runtimes](../deployment.md#other-runtimes). On a [Void platform](../deployment.md#deploy-to-a-team-platform), header rules can replace those cache settings. Keep public cache rules away from signed-in pages and `/api/auth/*`.
 - Rules also apply to errors, such as a `401` from middleware or a `404`.
+- When a [fallback](./rewrites.md#fallbacks) sends another page, that page's path decides which rules apply. This is the same when the page comes from the cache.
 
 ### Caching of a missing URL
 

@@ -647,6 +647,26 @@ function isMissingPath(
   );
 }
 
+/**
+ * The app's answer with the header rules of the path that answered, which a fallback rule can have
+ * changed. `received` is the answer as the app sent it.
+ */
+function applyAnswerHeaders(
+  answer: Response,
+  pathname: string,
+  routing: RoutingEntry,
+  { received = answer, isAppFirst }: { received?: Response; isAppFirst: boolean },
+): Response {
+  const ruled = applyDeploymentHeaders(answer, pathname, routing);
+  if (!routing.filesFirst || !isMissingPath(received, isAppFirst, isBuildPath(routing, pathname))) {
+    return ruled;
+  }
+  // The next deploy can add it, so no rule may make that last.
+  const kept = new Response(ruled.body, ruled);
+  replaceCachePolicy(kept.headers, 'no-store');
+  return kept;
+}
+
 // Serve the requested asset from platform R2/KV using the mirror written
 // on deploy. Returns null if the routing entry lacks a manifest, the
 // manifest is missing from KV, or the path/hash cannot be resolved. The
@@ -1610,6 +1630,12 @@ const dispatcher = {
           onSent?: (isPage: boolean) => void,
         ): Promise<Response | null> => {
           const stored = clientRevalidateResponse(copy);
+          // A page that answers for a path without one has its own header rules, not that path's.
+          const fallback = resolveCachedWfpFallbackPathname(pathname, routing, url.hostname);
+          const answeredPath =
+            fallback !== undefined && copy.headers.get(VoidHeader.PagePath.name) === fallback
+              ? fallback
+              : pathname;
           try {
             const sent = anyMiddlewareMatcher(routing.pageMiddleware ?? [])(pathname)
               ? await within(dispatchDeadline(workerTimeoutMs, 'dispatch'), (signal) =>
@@ -1623,7 +1649,7 @@ const dispatcher = {
             requestType = 'isr';
             // Middleware can also refuse or redirect after it called `next()`.
             onSent?.(isUsed && (answer.ok || answer.status === 304));
-            return meter(applyPageHeaders(answer, pathname, routing));
+            return meter(applyPageHeaders(answer, answeredPath, routing));
           } catch (error) {
             if (error instanceof DispatchTimeoutError) {
               requestType = 'isr';
@@ -1900,7 +1926,11 @@ const dispatcher = {
             }
 
             return meter(
-              applyPageHeaders(storedNowResponse(workerResponse, page.headers), pathname, routing),
+              applyPageHeaders(
+                storedNowResponse(workerResponse, page.headers),
+                effectiveMissPathname,
+                routing,
+              ),
               workerResponseFailureKind,
             );
           }
@@ -1914,7 +1944,11 @@ const dispatcher = {
             ctx.waitUntil(purgePoisonedIsrEntry());
           }
           return meter(
-            applyPageHeaders(workerResponse, pathname, routing),
+            routing.filesFirst
+              ? applyAnswerHeaders(workerResponse, effectiveMissPathname, routing, {
+                  isAppFirst: appFirst,
+                })
+              : workerResponse,
             workerResponseFailureKind,
           );
         }
@@ -2421,18 +2455,14 @@ const dispatcher = {
       }
 
       // `meter()` strips `x-void-page-data` with every other asserted response header.
-      let answer = applyDeploymentHeaders(
+      const answer = applyAnswerHeaders(
         response,
         isNamedFile && routing.filesFirst
           ? namedFileUrl(pathname, routing.assetConfig?.html_handling)
           : pathname,
         routing,
+        { isAppFirst: appFirst },
       );
-      if (routing.filesFirst && isMissingPath(response, appFirst, isBuildPath(routing, pathname))) {
-        // The next deploy can add it, so no rule may make that last.
-        answer = new Response(answer.body, answer);
-        replaceCachePolicy(answer.headers, 'no-store');
-      }
       return responseFailureKind || timedOut
         ? meter(answer, responseFailureKind)
         : meterAppAnswer(answer);

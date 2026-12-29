@@ -68,7 +68,7 @@ import {
   recordRuntimeCredentials,
   stripUntrustedVoidResponseHeaders,
 } from './void-header-boundary.ts';
-import { unanswered } from './worker.ts';
+import { missedUrls, unanswered } from './worker.ts';
 // Imported only by a worker entry with `callers`: the native `VoidAppCall` entrypoint, and on
 // `void dev` the check of calls from other dev servers.
 export { serveAppCall } from '../app-call/admit.ts';
@@ -123,6 +123,7 @@ export async function serveNodeRequest(
     const missing = unanswered.get(entry.request);
     if (missing) {
       unanswered.set(request, missing);
+      missedUrls.set(request, missedUrls.get(entry.request) ?? request.url);
     }
     const stripped = stripUntrustedVoidResponseHeaders(response, env);
     return appCalls?.answer(appCall, stripped, request) ?? stripped;
@@ -401,6 +402,8 @@ export function createRoutingRuntime(
       webSocket: response.webSocket,
     });
   };
+  /** The URL that nothing has, where a rewrite of this request led. */
+  const rewrittenMisses = new WeakMap<Context, string>();
   const dispatch = async (request: Request, c: Context, trace: string): Promise<Response> => {
     // The rewritten request sends a session this request resolved or started, as the browser
     // will next, so every lookup there finds it, including direct Better Auth API calls.
@@ -423,6 +426,7 @@ export function createRoutingRuntime(
     if (response.status === 404) {
       const missing = unanswered.get(request);
       if (missing) {
+        rewrittenMisses.set(c, missedUrls.get(request) ?? request.url);
         markOrigin(c, response, missing === 'file' ? 'rewritten-missing-file' : 'rewritten-miss');
       } else {
         intentionalResponses.add(response);
@@ -530,6 +534,7 @@ export function createRoutingRuntime(
     }
     directoryDenials.delete(received);
     unanswered.delete(received);
+    missedUrls.delete(received);
     const notFound = c.notFound.bind(c);
     // Hono calls its fallback directly when the router runs out of handlers.
     replaceContextMethod(c, 'notFound', () => {
@@ -613,6 +618,10 @@ export function createRoutingRuntime(
         replaceCachePolicy(c.res.headers, 'no-store');
         if (!(origin === 'miss' && leavesToFallback(c))) {
           unanswered.set(received, isMissingFile ? 'file' : 'path');
+          const url = origin.startsWith('rewritten-') && rewrittenMisses.get(c);
+          if (url) {
+            missedUrls.set(received, url);
+          }
         }
       }
       if (origin === 'guard') {
@@ -1051,6 +1060,7 @@ export function createModuleLoader<T>(load: () => Promise<T>, cache = true): () 
 export {
   createAssetFallback,
   isMissingPath,
+  missedRequest,
   withMissingPathPages,
   createBindingFilter,
   createWorkerFetch,

@@ -572,7 +572,7 @@ export async function buildCloudflareWorker(input: {
     const { scan } = await analyzeApplication(root, { config: voidConfig, environment: 'prod' });
     const note = noteMiddlewareStarts({
       middleware: builtMiddleware,
-      pages: scan.pages,
+      scan,
       config: voidConfig,
       clientDir: outputDirs.clientDir,
       runsForStoredPages: true,

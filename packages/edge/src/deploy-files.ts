@@ -68,6 +68,36 @@ export function deployFileUrls(
   };
 }
 
+/**
+ * Finds the other URLs of each of a deploy's files, which redirect to the one that it answers at:
+ * `/about/`, `/about.html`, `/about/index` and `/about/index.html` for `about.html`. Middleware and
+ * header rules can name any of them.
+ */
+export function deployFileRedirects(
+  paths: Iterable<string>,
+  htmlHandling?: AssetConfig['html_handling'],
+): (path: string) => Array<string> {
+  const files = Object.fromEntries([...paths].map((path) => [path, 0]));
+  const urlOf = deployFileUrls(Object.keys(files), htmlHandling);
+  return (path) => {
+    if (htmlHandling === 'none' || !path.endsWith('.html')) {
+      return [];
+    }
+    const url = urlOf(path);
+    const page = path.slice(0, -'.html'.length);
+    const names = new Set(
+      [page, page.replace(/\/index$/, '')].flatMap((name) =>
+        ['', '/', '.html', '/index', '/index.html'].map((end) => name + end),
+      ),
+    );
+    return [...names].flatMap((name) => {
+      const asked = encodeFilePath(name);
+      const match = name.startsWith('/') && findDeployFile(files, asked, htmlHandling);
+      return match && 'redirect' in match && match.redirect === url ? [asked] : [];
+    });
+  };
+}
+
 /** Where an HTML file that a rule names answers, which is the path that header rules are for. */
 export function namedFileUrl(
   pathname: string,

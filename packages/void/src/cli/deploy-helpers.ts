@@ -158,7 +158,7 @@ export function resolveDeployWorkerMain(
 
 /**
  * Who answers which path, as the build worked it out: the paths that the app must see before their
- * file, and what answers a missing one.
+ * file, what answers a missing one, and which path an HTML file has.
  */
 function readBuiltAssetConfig(buildOutputDir: string): AssetConfig | undefined {
   const path = join(buildOutputDir, 'wrangler.json');
@@ -170,6 +170,7 @@ function readBuiltAssetConfig(buildOutputDir: string): AssetConfig | undefined {
     assets && {
       not_found_handling: assets.not_found_handling,
       run_worker_first: assets.run_worker_first,
+      ...(assets.html_handling !== undefined && { html_handling: assets.html_handling }),
     }
   );
 }
@@ -183,9 +184,13 @@ export function resolveDeployedAssetConfig(
   filesFirst: boolean,
   inputs: AssetRoutingInputs,
 ): AssetConfig {
-  return (
-    (filesFirst ? readBuiltAssetConfig(buildOutputDir) : undefined) ?? resolveAssetConfig(inputs)
-  );
+  const built = readBuiltAssetConfig(buildOutputDir);
+  return filesFirst && built
+    ? built
+    : {
+        ...resolveAssetConfig(inputs),
+        ...(built?.html_handling !== undefined && { html_handling: built.html_handling }),
+      };
 }
 
 export function assertWorkerMainUploaded(

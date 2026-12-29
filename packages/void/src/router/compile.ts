@@ -718,7 +718,7 @@ export function compileRouteTable(
   }
   if (options.nodeTarget) {
     lines.push(
-      `export { isMissingPath as __voidIsMissingPath } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
+      `export { isMissingPath as __voidIsMissingPath, missedRequest as __voidMissedRequest } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
     );
   }
 

@@ -270,9 +270,38 @@ describe('planCloudflareFiles', () => {
       fingerprinted: false,
     }));
     const headerRules = ['/docs', '/about.html', '/gone', '/*.html'].map(rule);
-    expect(plan({ files, headerRules }).headers).toBe(
-      '/about.html\n  x-rule: a\n/docs\n  x-rule: a\n',
+    const { headers } = plan({ files, headerRules });
+    const ruled = headers.split('\n').filter((line) => line.startsWith('/'));
+    const matched = (path: string) => ruled.some((rule) => matchPattern(rule, path));
+    // `/*.html` is about every name that ends so, also of a file that answers at another path.
+    expect(
+      ['/docs', '/docs/index.html', '/about.html', '/about/index.html'].filter(matched),
+    ).toEqual(['/docs', '/docs/index.html', '/about.html', '/about/index.html']);
+    expect(['/docs/', '/docs/index', '/about', '/about/', '/about/index'].filter(matched)).toEqual(
+      [],
     );
+  });
+
+  it('needs no app for many pages with a rule that leaves out some of their redirects', () => {
+    const headerRules = [
+      { pattern: '/docs/:page', headers: [['X-Rule', 'a'] as [string, string]] },
+    ];
+    const files = Array.from({ length: 150 }, (_, i) => publicFile(`/docs/${i}.html`));
+    expect(plan({ files, headerRules })).toMatchObject({
+      headers: '/docs/*\n  x-rule: a\n',
+      runWorkerFirst: expect.not.arrayContaining(['/**']),
+    });
+  });
+
+  it('starts the app for the redirects that a list with exclusions covers', () => {
+    const files = ['/about.html', '/robots.txt'].map(publicFile);
+    const { runWorkerFirst } = plan({ files, middleware: [['/**', '!/about']] });
+    const isAppFirst = (path: string) => matchesRule(runWorkerFirst, path);
+    expect(['/about', '/about/', '/about.html', '/about/index.html'].filter(isAppFirst)).toEqual([
+      '/about/',
+      '/about.html',
+      '/about/index.html',
+    ]);
   });
 
   it.each([

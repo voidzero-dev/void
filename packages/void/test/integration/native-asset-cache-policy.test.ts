@@ -209,6 +209,7 @@ beforeAll(async () => {
     path,
     source: path,
     fingerprinted: built.has(path.slice(1)),
+    built: built.has(path.slice(1)),
   }));
   const list = createAppFileList({
     files,

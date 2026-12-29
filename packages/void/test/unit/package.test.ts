@@ -582,12 +582,15 @@ describe('collectAndHashAssets', () => {
     });
     // The build's own record comes first, also when it lists none.
     try {
-      recordClientBuildFiles(TMP, []);
+      recordClientBuildFiles(TMP, { fingerprinted: new Set(), buildFolder: undefined });
       expect(await flags()).toMatchObject({
         '/assets/a-1.js': [false, undefined],
         '/assets/b-2.js': [false, true],
       });
       expect(readHashedAssetsPrefix(TMP)).toBeUndefined();
+      // A build whose scripts have no hash in their names still has a folder.
+      recordClientBuildFiles(TMP, { fingerprinted: new Set(), buildFolder: '/js/' });
+      expect(readHashedAssetsPrefix(TMP)).toBe('js');
     } finally {
       await rm(`${TMP}.fingerprinted.txt`, { force: true });
     }
