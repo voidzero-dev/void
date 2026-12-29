@@ -302,14 +302,16 @@ it('turns a feature on and off without a deploy', async () => {
 });
 
 it.each([
-  ['9000', 4120],
-  // The platform started counting this month, so the number would be too low.
-  ['0', undefined],
+  ['9000', 4120, 0],
+  // The platform started counting this month, so the numbers would be too low.
+  ['0', undefined, undefined],
 ])(
   'previews a change with the projects that use the feature, with %s images before this month',
-  async (earlier, images) => {
+  async (earlier, images, imagesOfOther) => {
     await installed({ images: true });
     const { project } = await liveProject('web', { bindings: { images: 'IMAGES' } });
+    // Without any image, so Cloudflare has no row for it.
+    const { project: other } = await liveProject('docs', { bindings: { images: 'IMAGES' } });
 
     answerCloudflare = (path) =>
       path.endsWith('/analytics_engine/sql')
@@ -323,12 +325,16 @@ it.each([
         changed: true,
         title: 'Images',
         platform: { name: 'Example', domain: 'example.app' },
-        projects: [{ id: project.id, slug: 'web' }],
         whenOff: { applies: 'now' },
       },
     });
-    const [listed] = preview.body.projects as Array<{ images?: number }>;
-    expect(listed.images).toBe(images);
+    const listed = preview.body.projects as Array<{ id: string; images?: number }>;
+    expect(new Map(listed.map((row) => [row.id, row.images]))).toEqual(
+      new Map([
+        [project.id, images],
+        [other.id, imagesOfOther],
+      ]),
+    );
     expect(await savedCapabilities()).toMatchObject({ images: true });
   },
 );
