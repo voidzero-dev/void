@@ -108,18 +108,33 @@ export const POST = defineHandler(async (c) => {
 
 Bytes that aren't in a `Blob`, such as an `ArrayBuffer` or `Uint8Array`, throw a `TypeError`. Cloudflare lists the [supported formats](https://developers.cloudflare.com/workers-ai/features/markdown-conversion/).
 
-On a team platform, the files in one call can be about 6 MiB together. Converting files there needs an upgraded platform. On an older one, `ai.toMarkdown()` throws an error that asks for `void platform upgrade`.
+On a team platform that can't convert files yet, `ai.toMarkdown()` throws an error that asks for `void platform upgrade`. The files in one call count toward the platform's [request limit](#request-limit).
 
 ## Files as Model Input
 
-Models that read audio or images take them as a base64 string or an array of byte values. The model's page in the [Workers AI catalog](https://developers.cloudflare.com/workers-ai/models/) shows which one:
+Models that read audio or images take them as a base64 string or an array of numbers. The model's page in the [Workers AI catalog](https://developers.cloudflare.com/workers-ai/models/) shows which one:
 
 ```ts
-const audio = [...new Uint8Array(await c.req.arrayBuffer())];
+const audio = Array.from(new Uint8Array(await c.req.arrayBuffer()));
 const result = await ai.run('@cf/openai/whisper', { audio });
 ```
 
-On a direct deployment, some models also take `{ body: stream, contentType }`. A team platform sends every call through AI Gateway, which doesn't accept streams, so `ai.run()`, `ai.stream()` and `ai.image()` throw a `TypeError` for a stream, `FormData`, `Blob`, `ArrayBuffer` or `DataView` there. A request to a team platform can be up to 8 MiB of JSON. A file is a third larger as base64 and up to four times its size as an array of byte values, so about 6 MiB fits as base64 and about 2 MiB as an array.
+A `Uint8Array` isn't an array of numbers: JSON turns it into an object. Convert it with `Array.from(bytes)`.
+
+On a direct deployment, some models also take `{ body: stream, contentType }`. This doesn't work on a team platform, because it sends every call through AI Gateway, which doesn't accept streams.
+
+On a team platform, `ai.run()`, `ai.stream()` and `ai.image()` throw a `TypeError` for a stream, `FormData`, `Blob`, `ArrayBuffer` or `DataView`.
+
+## Request Limit on a Team Platform {#request-limit}
+
+A team platform accepts up to 8 MiB of JSON in one AI call. How much of a file fits depends on how it is sent:
+
+| Sent as          | Used by                                                                                        | Fits        |
+| ---------------- | ---------------------------------------------------------------------------------------------- | ----------- |
+| Base64           | `ai.toMarkdown()`, files and streams in `ai.provider().fetch()`, base64 strings in model input | about 6 MiB |
+| Array of numbers | Model input                                                                                    | about 2 MiB |
+
+In `void dev`, a call to a linked platform also fails if its upload takes longer than 60 seconds or stops for five.
 
 ## Calling the Binding Directly
 
@@ -334,6 +349,8 @@ export const POST = defineHandler(async (c) => {
   return ai.provider('openai').fetch('/images/edits', { body: form });
 });
 ```
+
+The body can also be a `Blob`, bytes or a `ReadableStream`. On a team platform, a stream is read to its end before the request is sent, and one above the [request limit](#request-limit) throws an error.
 
 ### Provider Key Convention
 
