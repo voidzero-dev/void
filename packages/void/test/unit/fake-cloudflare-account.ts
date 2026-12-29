@@ -28,7 +28,6 @@ type FakeCloudflareAccount = {
   fetch: typeof fetch;
   /** A route as the platform's API creates it for a custom domain. */
   addRoute(pattern: string, script: string): void;
-  deleteRoute(pattern: string): void;
   routes(): Array<string>;
   workerNames(): Array<string>;
   /** The value of a plain text binding in the version that serves requests. */
@@ -598,9 +597,6 @@ export function createFakeCloudflareAccount(): FakeCloudflareAccount {
     fetch: fetchAccount,
     addRoute(pattern, script) {
       routes.push({ id: newId(), pattern, script });
-    },
-    deleteRoute(pattern) {
-      routes = routes.filter((route) => route.pattern !== pattern);
     },
     routes: () => routes.map(({ pattern, script }) => `${pattern} ${script}`).sort(),
     workerNames: () => [...workers.keys()].sort(),

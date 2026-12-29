@@ -7,6 +7,7 @@ import { getPlatformRuntimeDirectory, readPlatformRuntimeManifest } from '@void/
 import type { PlatformRuntimeManifest } from '@void/platform/installer';
 import { afterEach, expect, it, vi } from 'vite-plus/test';
 import { createTestPostgres, pgQueryConnection } from '../../../../test/postgres.ts';
+import { log } from '../../src/cli/interactive-prompts.ts';
 import { parsePlatformArgs } from '../../src/cli/platform-argv.ts';
 import { runPlatformLifecycleCommand } from '../../src/cli/platform-lifecycle.ts';
 import { createFakeCloudflareAccount } from './fake-cloudflare-account.ts';
@@ -14,11 +15,15 @@ import { createFakeCloudflareAccount } from './fake-cloudflare-account.ts';
 const postgres = vi.hoisted(() => ({ database: undefined as PGlite | undefined }));
 
 // The installer's one connection to PostgreSQL. Everything else runs as in the released CLI.
-vi.mock('pg', () => ({
+vi.mock('pg', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('pg')>()),
   Pool: class {
     on() {}
     async connect() {
       return { ...pgQueryConnection(postgres.database!), on() {}, release() {} };
+    }
+    query(text: string, values?: Array<unknown>) {
+      return pgQueryConnection(postgres.database!).query(text, values);
     }
     async end() {}
   },
@@ -130,7 +135,31 @@ it('installs, upgrades, repairs, rolls back and uninstalls a platform with custo
   await run('repair', 'team', '--runtime', newer);
   expect(cloudflare.routes()).toEqual(withProjectRoute);
 
-  await run('rollback', 'team', '--runtime', older, '--from-runtime', newer);
+  const warn = vi.spyOn(log, 'warn');
+  const routeWarnings = () =>
+    warn.mock.calls.map(([text]) => text).filter((text) => text.includes('Workers routes'));
+  const rollback = (...args: Array<string>) =>
+    run('rollback', 'team', '--runtime', older, '--from-runtime', newer, ...args);
+  await rollback('--plan');
+  expect(routeWarnings()).toEqual([]);
+
+  // Someone removed a domain, or the hourly job removed one that was never verified.
+  const removeDomain = (hostname: string) =>
+    postgres.database!.query(
+      `INSERT INTO project_cleanup_jobs (target, project_id, kind, payload, next_attempt_at)
+       VALUES ($1, 'project', 'custom-domain-route', $2, now())`,
+      [`custom-domain-route:${hostname}`, JSON.stringify({ hostname })],
+    );
+  await removeDomain('old.example.test');
+  await removeDomain('older.example.test');
+  await rollback('--plan');
+  expect(routeWarnings()).toEqual([
+    expect.stringMatching(/The older version doesn't delete them\..*--purge-resources/),
+  ]);
+  expect(cloudflare.variable(api, 'PLATFORM_VERSION')).toBe('2.0.0');
+  warn.mockClear();
+  await rollback();
+  expect(routeWarnings()).toHaveLength(1);
   expect(cloudflare.variable(api, 'PLATFORM_VERSION')).toBe('1.0.0');
   expect(customDomains()).toBe(true);
   expect(cloudflare.routes()).toEqual(withProjectRoute);
@@ -142,9 +171,14 @@ it('installs, upgrades, repairs, rolls back and uninstalls a platform with custo
   expect(cloudflare.variable(api, 'PLATFORM_VERSION')).toBe('2.0.0');
   expect(cloudflare.routes()).toEqual(withProjectRoute);
 
-  // The API deletes this route with its project, which has to happen before an uninstall.
-  cloudflare.deleteRoute('shop.example.test/*');
+  // The older version left the route of a domain that was deleted on it. The other routes go to a
+  // Worker of the user and to a second Void platform.
+  cloudflare.addRoute('blog.example.com/*', 'blog');
+  cloudflare.addRoute('shop.example.org/*', 'void-second-dispatch');
   await run('uninstall', 'team', '--purge-resources');
   expect(cloudflare.workerNames()).toEqual([]);
-  expect(cloudflare.routes()).toEqual([]);
+  expect(cloudflare.routes()).toEqual([
+    'blog.example.com/* blog',
+    'shop.example.org/* void-second-dispatch',
+  ]);
 }, 120_000);
