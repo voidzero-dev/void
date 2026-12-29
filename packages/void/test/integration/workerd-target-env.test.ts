@@ -31,6 +31,7 @@ export default defineEnv({
   LOG_LEVEL: string().default('info'),
   REGION: string().optional(),
   maxItems: number().default(10),
+  user: string().default('guest'),
 });
 `,
   // What a route reads through void/env, and from the bindings that Hono passes on.
@@ -43,6 +44,7 @@ export const GET = defineHandler((c) => ({
     LOG_LEVEL: env.LOG_LEVEL,
     REGION: env.REGION ?? null,
     maxItems: env.maxItems,
+    user: env.user,
   },
   bindings: {
     API_TOKEN: c.env.API_TOKEN,
@@ -158,7 +160,7 @@ describe('target workerd with server values in env.ts', () => {
     const config = await readJson(join(output, 'wrangler.json'));
     // The required value first, then the others in the order of env.ts.
     expect(config.secrets_store_secrets).toEqual(
-      ['API_TOKEN', 'LOG_LEVEL', 'REGION', 'maxItems'].map(binding),
+      ['API_TOKEN', 'LOG_LEVEL', 'REGION', 'maxItems', 'user'].map(binding),
     );
     expect(config).not.toHaveProperty('secrets');
     expect(config).not.toHaveProperty('vars');
@@ -182,7 +184,7 @@ describe('target workerd with server values in env.ts', () => {
 
   it('names the variables that workerd reads in the build log', () => {
     expect(buildLog).toContain(
-      'workerd reads the server values of the app from its environment: API_TOKEN (required), LOG_LEVEL, REGION, MAXITEMS',
+      'workerd reads the server values of the app from its environment: API_TOKEN (required), LOG_LEVEL, REGION, MAXITEMS, USER',
     );
   });
 
@@ -199,6 +201,8 @@ describe('target workerd with server values in env.ts', () => {
       const server = await start({
         API_TOKEN: 'standalone-token',
         MAXITEMS: '25',
+        // The variable that a system sets itself. The guide says to avoid such a name.
+        USER: 'shell-user',
       });
       expect(await values(server.base)).toEqual({
         // A value that is not set keeps its default, or stays absent.
@@ -207,6 +211,7 @@ describe('target workerd with server values in env.ts', () => {
           LOG_LEVEL: 'info',
           REGION: null,
           maxItems: 25,
+          user: 'shell-user',
         },
         bindings: {
           API_TOKEN: 'standalone-token',
@@ -289,10 +294,22 @@ describe('target workerd with server values in env.ts', () => {
   });
 
   describe('served by vp preview and vp dev', () => {
-    /** What the shell sets on top of the `.env` file: it wins for REGION. */
-    const shell = { REGION: 'osaka' };
+    /**
+     * What the shell sets on top of the `.env` file: it wins for REGION. The other two are the
+     * variables from which workerd itself reads `user` and `maxItems`. A shell can have them for
+     * something else, as it has USER after a login, so neither server takes a value from them.
+     */
+    const shell = { REGION: 'osaka', USER: 'shell-user', MAXITEMS: '7' };
     const local = {
-      validated: { API_TOKEN: DOTENV_TOKEN, LOG_LEVEL: 'info', REGION: 'osaka', maxItems: 10 },
+      validated: {
+        API_TOKEN: DOTENV_TOKEN,
+        LOG_LEVEL: 'info',
+        REGION: 'osaka',
+        // On Windows, a variable has its name in any case.
+        ...(process.platform === 'win32'
+          ? { maxItems: 7, user: 'shell-user' }
+          : { maxItems: 10, user: 'guest' }),
+      },
       bindings: {
         API_TOKEN: DOTENV_TOKEN,
         typeOfToken: 'string',
@@ -319,11 +336,6 @@ describe('target workerd with server values in env.ts', () => {
     it('previews with the values of .env and the shell, under the names workerd reads', async () => {
       const server = await serve('preview', shell);
       expect(await values(server.base)).toEqual(local);
-    });
-
-    it('previews with a variable that the shell sets under the name workerd reads', async () => {
-      const server = await serve('preview', { ...shell, MAXITEMS: '7' });
-      expect((await values(server.base)).validated).toEqual({ ...local.validated, maxItems: 7 });
     });
 
     it('serves the same values in dev, and expects no failed build', async () => {

@@ -123,11 +123,13 @@ STRIPE_KEY=sk_live_example npx workerd serve --experimental .void/workerd/
 
 The build prints these variables and marks the required ones. It writes no value to its output.
 
+Use upper-case names in `env.ts`. For a value named `path`, workerd reads `PATH`, which your system sets for itself, so your app receives that text instead of its default.
+
 workerd starts even when a required value is not set. Your Worker then returns `500` for every request it handles, including `/__void/ready`, and the output of workerd names the missing value.
 
 A value that is optional or has a default can stay unset. For each one, workerd prints a line at startup such as `env.REGION: REGION is not set; "REGION" is not found`.
 
-`vite dev` and `vite preview` take the values from `.env` and the shell under their own names, such as `STRIPE_KEY`, as described in [Local development](../guide/env-vars.md#local-development).
+`vite dev` and `vite preview` take the values from `.env` and the shell under their own names, such as `STRIPE_KEY`, as described in [Local development](../guide/env-vars.md#local-development). For a value named `path`, both look for `path`, not `PATH`.
 
 Two things differ from the Cloudflare target:
 

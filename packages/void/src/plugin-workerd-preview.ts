@@ -204,29 +204,31 @@ export function readBoundServerEnvKeys(config: unknown): Array<string> {
     : [];
 }
 
-/** Variables to add to the environment of workerd, and the server env values without a value. */
-type LocalServerEnv = { variables: Record<string, string>; missing: Array<string> };
+/**
+ * Variables to set in the environment of workerd, or to take out of it (`undefined`), and the
+ * server env values without a value.
+ */
+type LocalServerEnv = { variables: Record<string, string | undefined>; missing: Array<string> };
 
 /**
  * The variables that give workerd the local values of the server env values `keys`. A value
  * comes from where the dev server takes it: the shell, then the `.env` file (`local`), both
- * under the name of the value. Without one there, workerd still reads its variable from the
- * shell. For a name with lower-case letters that is another variable, which can be there for
- * something else: `path` in `.env` must not lose to the `PATH` of the shell.
+ * under the name of the value. workerd reads a name with lower-case letters from another
+ * variable, which the shell can set for something else, such as `PATH` for a value named
+ * `path`. It must not see that one, also when the value is set nowhere: the app then gets the
+ * default of `env.ts`, as in the dev server.
  */
 export function localServerEnvVariables(
   keys: ReadonlyArray<string>,
   local: Readonly<Record<string, string>>,
   shell: Readonly<Record<string, string | undefined>>,
 ): LocalServerEnv {
-  const variables: Record<string, string> = {};
+  const variables: Record<string, string | undefined> = {};
   const missing: Array<string> = [];
   for (const key of keys) {
-    const variable = workerdServerEnvVariable(key);
     const value = shell[key] ?? local[key];
-    if (value !== undefined) {
-      variables[variable] = value;
-    } else if (shell[variable] === undefined) {
+    variables[workerdServerEnvVariable(key)] = value;
+    if (value === undefined) {
       missing.push(key);
     }
   }
@@ -330,14 +332,15 @@ type RunningWorkerd = {
 /**
  * Start workerd on the build in `.void/workerd/`, as `workerd serve --experimental .void/workerd/`
  * does, on a port that the OS chooses. State stays where that command keeps it. workerd gets the
- * environment of this process and `variables`, and writes its output to the terminal itself.
+ * environment of this process, changed by `variables`, and writes its output to the terminal
+ * itself.
  *
  * Resolves once workerd listens, and rejects when it ends before that. After the start, `onExit`
  * reports an exit that `stop` did not ask for.
  */
 async function startWorkerd(
   root: string,
-  variables: Readonly<Record<string, string>>,
+  variables: LocalServerEnv['variables'],
   onExit: (exit: string) => void,
 ): Promise<RunningWorkerd> {
   let workerd: WorkerdPackage;
@@ -362,6 +365,7 @@ async function startWorkerd(
     ],
     {
       cwd: root,
+      // Node.js leaves out a variable whose value is `undefined`.
       env: { ...process.env, ...variables },
       stdio: ['ignore', 'inherit', 'inherit', 'pipe'],
       windowsHide: true,

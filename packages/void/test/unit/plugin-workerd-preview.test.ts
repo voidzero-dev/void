@@ -336,12 +336,12 @@ describe('localServerEnvVariables', () => {
     ).toEqual({ variables: { LOG_LEVEL: '' }, missing: [] });
   });
 
-  it('prefers the name of a value to its variable, which the shell can set for something else', () => {
-    const shell = { PATH: '/usr/bin', LOGLEVEL: 'from-shell' };
-    expect(localServerEnvVariables(['path', 'logLevel'], { path: '/uploads' }, shell)).toEqual({
-      // workerd reads LOGLEVEL from the shell itself, so the value is not missing.
-      variables: { PATH: '/uploads' },
-      missing: [],
+  it('keeps a variable of the shell from a value with that name in lower case', () => {
+    const shell = { PATH: '/usr/bin', USER: 'me', HOME: '/home/me' };
+    expect(localServerEnvVariables(['path', 'user'], { path: '/uploads' }, shell)).toStrictEqual({
+      // `undefined` takes the variable of the shell out of the environment of workerd.
+      variables: { PATH: '/uploads', USER: undefined },
+      missing: ['user'],
     });
   });
 
