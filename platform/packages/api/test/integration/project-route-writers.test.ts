@@ -113,7 +113,8 @@ describe('a route that is updated while the project switches to another deployme
         if (writer === 'Zero Trust') {
           await reconcileProjectZeroTrust(fixture.bindings, env.db, fixture.project.id).catch(
             // It waits for the routes to be those of the deployment in cutover.
-            (error: unknown) => expect(String(error)).toContain('Retry Zero Trust reconciliation'),
+            (error: unknown) =>
+              expect(String(error)).toContain("doesn't return the current routing of"),
           );
         }
         if (writer === 'plan') {

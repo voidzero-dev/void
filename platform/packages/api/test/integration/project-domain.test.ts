@@ -718,6 +718,36 @@ describe('a setup that stops halfway', () => {
     },
   );
 
+  it('says to try again while Cloudflare returns no route for another domain of the project', async () => {
+    const fixture = await platform({ zeroTrust: false });
+    await fixture.deploy(true);
+    const key = 'domain:www.example.com';
+    await env.db.insert(domains).values({
+      id: 'dom_www',
+      project_id: fixture.project.id,
+      hostname: 'www.example.com',
+      cf_hostname_id: 'hostname-www',
+      status: 'active',
+    });
+    const route = (await env.ROUTING.get('previews'))!;
+    const message =
+      "Cloudflare doesn't return the current routing of www.example.com yet. Try again in a minute.";
+    await fixture.add();
+
+    await expect(fixture.settle()).rejects.toThrow(message);
+    expect((await fixture.row())?.zone_setup).toMatchObject({ step: 'access', error: message });
+    await env.ROUTING.put(key, route);
+    await fixture.settle();
+    await env.ROUTING.delete(key);
+    await expect(fixture.confirm()).rejects.toThrow(message);
+    await expect(fixture.remove()).rejects.toThrow(message);
+
+    await env.ROUTING.put(key, route);
+    await fixture.remove();
+    expect(await fixture.row()).toBeUndefined();
+    await env.ROUTING.delete(key);
+  });
+
   it('keeps the first step when Access fails, before any DNS', async () => {
     const fixture = await platform();
     await fixture.protect(true);

@@ -812,23 +812,24 @@ async function republishProjectOwnerState(
     if (!project || project.user_id !== expectedOwnerUserId || project.status === 'deleting') {
       return null;
     }
+    // This can wait for a change of Zero Trust, so it comes before the reads that it could outdate.
+    const protection = await resolveProjectZeroTrustRoutingForPublication(tx, project.id);
     const owner = await requireUser(tx, project.user_id);
-    const refresh = await projectRouteRefresh(
-      tx,
-      project,
-      await resolveProjectZeroTrustRoutingForPublication(tx, project.id),
-    );
+    const domains = await getDomainsByProjectId(tx, project.id);
+    const committed = await getCommittedDeployment(tx, project);
+    const refresh = await projectRouteRefresh(tx, project, protection, {
+      owner,
+      domains,
+      deployment: committed,
+    });
     // While a deployment goes live, some routes can be for it and others for the one before.
-    const queues = [
-      await getCommittedDeployment(tx, project),
-      await getActiveDeployment(tx, project.id),
-    ].flatMap((deployment) =>
+    const queues = [committed, await getActiveDeployment(tx, project.id)].flatMap((deployment) =>
       deployment?.manifest
         ? ((JSON.parse(deployment.manifest) as DeployManifest).queues ?? [])
         : [],
     );
     for (const key of new Set([
-      ...projectRouteKeys(project, await getDomainsByProjectId(tx, project.id)),
+      ...projectRouteKeys(project, domains),
       // The queue relay reads its limits from these entries, as fetch does from the routes above.
       ...queues.map(({ name }) => queueRouteKey(project.id, name)),
     ])) {
