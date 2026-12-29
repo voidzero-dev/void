@@ -1,3 +1,6 @@
+/** Counts the reloads of one URL in session storage. The client removes it once a page starts. */
+export const MISSING_FILES_KEY = '__void_missing_files';
+
 /** Resolves to true when a script of this document is missing and the page is about to reload. */
 export type ReloadForMissingFiles = () => Promise<boolean>;
 
@@ -26,7 +29,7 @@ declare global {
 export function missingFilesScript(directory: string): string {
   const files = `script[type=module][src^="${directory}"],link[rel=modulepreload][href^="${directory}"]`;
   return `(() => {
-  const key = '__void_missing_files';
+  const key = '${MISSING_FILES_KEY}';
   const files = '${files}';
   let failed = false;
   let reload;

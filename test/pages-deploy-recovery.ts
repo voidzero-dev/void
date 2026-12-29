@@ -154,20 +154,25 @@ export default defineConfig({ output: 'static', worker: { compatibility_date: '2
       },
     );
 
-    it('follows a link again while the versions differ', async () => {
+    it('loads a linked page as a new document twice in a row', async () => {
       await withPage(async (page) => {
-        version = () => 'old';
+        const follow = (name: string) => page.getByRole('link', { name }).click();
+        version = () => 'new';
         await page.goto(base + '/other');
+        await expectInteractive(page, 'new');
+        // The new version's chunk is missing, so the old version's document loads.
+        version = () => 'old';
+        await follow('Home');
         await expectInteractive(page, 'old');
-        // Every visit to the page gets the other version, and its document works.
-        for (let visit = 0; visit < 3; visit++) {
-          version = () => 'new';
-          await page.getByRole('link', { name: 'Home' }).click();
-          await expectInteractive(page, 'new');
-          version = () => 'old';
-          await page.getByRole('link', { name: 'Other' }).click();
-          await expectInteractive(page, 'old');
-        }
+        await follow('Other');
+        await expectInteractive(page, 'old');
+        version = () => 'new';
+        await page.reload();
+        await expectInteractive(page, 'new');
+        version = () => 'old';
+        await follow('Home');
+        await expectInteractive(page, 'old');
+        expect(page.url()).toBe(base + '/');
       });
     });
 

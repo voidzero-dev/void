@@ -27,6 +27,7 @@ import { isRecoverableHttpException } from './http-exception.ts';
 import { allowUnload, hasUnsavedChanges } from './leave-confirmation.ts';
 import type { LeaveConsent } from './leave-confirmation.ts';
 import { matchRouterPage } from './match.ts';
+import { MISSING_FILES_KEY } from './missing-files.ts';
 import type { AutomaticPrefetch } from './prefetch-scheduler.ts';
 import { PrefetchCache, parseCacheFor } from './prefetch.ts';
 import type { CacheForInput, CacheForResult, LinkPrefetchValue } from './prefetch.ts';
@@ -456,6 +457,15 @@ function claimDocumentReload(url: string, { startup = false } = {}): boolean {
     return true;
   } catch {
     return !startup;
+  }
+}
+
+/** The next page that misses a file starts with the shortest delay again. */
+function clearMissingFilesReloads(): void {
+  try {
+    sessionStorage.removeItem(MISSING_FILES_KEY);
+  } catch {
+    // Blocked storage has no count either.
   }
 }
 
@@ -2353,6 +2363,7 @@ export async function createPageNavigationEngine<Component>(
   let initialLayouts: Array<Component>;
   try {
     [initialComponent, initialLayouts] = await loadPage(initialPageData.component).rendered;
+    clearMissingFilesReloads();
   } catch (error) {
     // The server's markup stays on screen while the page waits for its missing files.
     if (await window.__voidReloadForMissingFiles?.()) {
