@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
+import { parseArgs } from 'node:util';
 import { github, verifyCandidate, verifyLive, waitForCandidate } from './release-gate.ts';
 import { publicPackages, releasePolicy } from './release-policy.ts';
 import { prepare, available } from './release-prepare.ts';
@@ -94,22 +95,30 @@ export async function ship(
 }
 
 if (process.argv[1] === import.meta.filename) {
-  const [command, arg, ...flags] = process.argv.slice(2);
+  const {
+    positionals: [command, arg, ...rest],
+    values: { 'dry-run': dryRun, notes },
+  } = parseArgs({
+    allowPositionals: true,
+    options: { 'dry-run': { type: 'boolean' }, notes: { type: 'string' } },
+  });
   assert(
     arg &&
-      (flags.length === 0 ||
-        (command === 'prepare' && flags.length === 1 && flags[0] === '--dry-run')),
-    'Expected mock <version>, prepare <version> [--dry-run], ready <sha>, ship <sha> or run <version>',
+      rest.length === 0 &&
+      (!dryRun || command === 'prepare') &&
+      (!notes || (command !== 'ready' && command !== 'ship')),
+    'Expected mock <version> --notes <file>, prepare <version> --notes <file> [--dry-run], ' +
+      'run <version> --notes <file>, ready <sha> or ship <sha>',
   );
   if (command === 'prepare' || command === 'mock') {
-    await prepare(arg, flags.length === 1 ? 'plan' : command);
+    await prepare(arg, dryRun ? 'plan' : command, notes);
   } else if (command === 'ready') {
     console.log(await verifyCandidate(arg, 'ready'));
   } else {
     assert(command === 'ship' || command === 'run');
     let sha = arg;
     if (command === 'run') {
-      const candidate = await prepare(arg, 'prepare');
+      const candidate = await prepare(arg, 'prepare', notes);
       assert(candidate);
       sha = candidate;
       await waitForCandidate(sha);

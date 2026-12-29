@@ -55,16 +55,56 @@ The Staging environment uses two separate Void credentials. The release smoke te
 
 #### Prepare a stable release
 
-Use the repository Node version, Vite+ and an authenticated GitHub CLI. Start from a clean, current `main`. The dry run reads the local release history and npm, then prints the planned files without committing or publishing anything.
+Use the repository Node version, Vite+ and an authenticated GitHub CLI. Start from a clean, current `main`.
+
+##### Write the upgrade notes
+
+Administrators read these notes on their platform's upgrade page. Save them outside the checkout, for example as `~/notes-1.22.0.json`:
+
+```json
+{
+  "new": [
+    {
+      "title": "Sandbox logs in void project logs",
+      "description": "Shows what a project's Sandbox controller logs.",
+      "when": "sandbox"
+    }
+  ],
+  "fixed": [
+    {
+      "title": "missing request logs",
+      "description": "Some requests were missing from project logs."
+    }
+  ],
+  "afterwards": [
+    {
+      "title": "Sandboxes log after a later deploy",
+      "description": "Deploy each app that uses Sandboxes again.",
+      "when": "sandbox"
+    }
+  ]
+}
+```
+
+- The page writes "Fixed: " before a title in `fixed`, and "Afterwards: " before a title in `afterwards`. An `afterwards` note is something the administrator does after the upgrade.
+- `when` is optional. It names a [capability](../../packages/platform/src/features.ts), and a platform with that capability off leaves the note out.
+- The page shows titles and descriptions as plain text. Markdown and HTML have no effect.
+- Each release lists only its own changes. A platform that skips releases shows the notes of each one.
+
+Preparation stops without the file, and when a field or a `when` is unknown. It saves the notes in `packages/platform/package.json` as `voidUpgrade`, with the database schema and the versions that can upgrade directly, so npm returns them with the version.
+
+##### Prepare the candidate
+
+The dry run reads the local release history and npm, then prints the planned files without committing or publishing anything.
 
 ```sh
-node .github/scripts/release.ts prepare 1.17.0 --dry-run
+node .github/scripts/release.ts prepare 1.22.0 --notes ~/notes-1.22.0.json --dry-run
 ```
 
 For a local rehearsal, use a clean main checkout and an unused version.
 
 ```sh
-node .github/scripts/release.ts mock 1.17.0
+node .github/scripts/release.ts mock 1.22.0 --notes ~/notes-1.22.0.json
 ```
 
 The mock reads npm availability and exports the current commit to a temporary directory. It applies the proposed versions there, installs with a frozen lockfile, tests the release scripts and runs the same local checks as preparation. It packs the public packages and verifies their checksums with offline npm dry runs. It keeps the current scanner digests, leaves Git refs untouched and skips deployments and uploads.
@@ -74,12 +114,12 @@ To test installation on Linux and macOS, run **Prepublish Test** manually with `
 With approval to ship the entire release, run the following after checking compatibility, the CLI minimum and the dry run. Substitute the approved version.
 
 ```sh
-node --use-system-ca .github/scripts/release.ts run X.Y.Z
+node --use-system-ca .github/scripts/release.ts run X.Y.Z --notes ~/notes-X.Y.Z.json
 ```
 
 This **pushes to main and prod, tags the release and publishes to npm**. It watches the three main workflows and required GitHub Apps, then runs the full release gate on the exact candidate before promotion. If a check fails, main advances or the wait times out, inspect the printed SHA and use the separate commands below to resume. Registry propagation continues in its own job.
 
-For preparation alone, run `node .github/scripts/release.ts prepare 1.17.0` with the intended version. This **pushes a release commit to main**. It deploys staging and the website. Production, the release tag and npm wait for the ship command.
+For preparation alone, run `node .github/scripts/release.ts prepare 1.22.0 --notes ~/notes-1.22.0.json` with the intended version. This **pushes a release commit to main**. It deploys staging and the website. Production, the release tag and npm wait for the ship command.
 
 Preparation checks npm availability and migration history. Check [database compatibility](development/schema-ci.md) for every stable version sharing the previous schema. Even with unchanged SQL, post-success rollback requires the exact version and schema digest. Verify those versions before recording their digests. Preparation stops if any are missing. It also updates the website CLI pin to the last stable release and raises the minimum platform version for server changes. Recording rollback compatibility alone keeps the minimum unchanged. Review the planned minimum and any obsolete compatibility fallbacks.
 
