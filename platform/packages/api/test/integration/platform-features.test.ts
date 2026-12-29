@@ -73,7 +73,7 @@ let userJwt: string;
 let userId: string;
 /** Paths of the requests to Cloudflare. */
 let requests: Array<string>;
-let answerCloudflare: (path: string) => Response;
+let answerCloudflare: (path: string, body: string) => Response;
 
 function installation(capabilities: Partial<PlatformCapabilities>): PlatformInstallationManifest {
   const deployment = createPlatformDeploymentManifest({
@@ -273,10 +273,10 @@ beforeEach(async () => {
   userId = user.id;
   requests = [];
   answerCloudflare = () => cfSuccess([]);
-  vi.stubGlobal('fetch', async (input: string | URL | Request) => {
+  vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
     const { pathname } = new URL(input instanceof Request ? input.url : String(input));
     requests.push(pathname);
-    return answerCloudflare(pathname);
+    return answerCloudflare(pathname, typeof init?.body === 'string' ? init.body : '');
   });
 });
 afterEach(() => {
@@ -345,6 +345,33 @@ it.each([
     expect(await savedCapabilities()).toMatchObject({ images: true });
   },
 );
+
+it('counts images when no project that uses them now had one before this month', async () => {
+  await installed({ images: true });
+  const { project } = await liveProject('web', { bindings: { images: 'IMAGES' } });
+  // Its live version no longer uses images. It made all the earlier ones.
+  const { project: former } = await liveProject('gallery', { bindings: {} });
+  const made = [
+    { project: former.id, earlier: true, images: 900 },
+    { project: project.id, earlier: false, images: 12 },
+  ];
+  answerCloudflare = (path, sql) => {
+    if (!path.endsWith('/analytics_engine/sql')) {
+      return cfSuccess([]);
+    }
+    const asked = made.filter((row) => !sql.includes('blob1 IN') || sql.includes(row.project));
+    return Response.json({
+      data: asked.map((row) => ({
+        project_id: row.project,
+        images: row.earlier ? 0 : row.images,
+        earlier: row.earlier ? row.images : 0,
+      })),
+    });
+  };
+  expect((await setFeature('images', 'off', { dryRun: true })).body.projects).toMatchObject([
+    { slug: 'web', images: 12 },
+  ]);
+});
 
 it.each([
   [403, 424, 'token_permission_missing', 'Add Account → Pipelines → Write to it.'],
