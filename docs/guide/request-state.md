@@ -93,26 +93,41 @@ For state your own code keeps, prefer `requestLocal()`. It also covers cron runs
 
 One request is one invocation of your Worker:
 
-| Entry point                                                      | Scope                                                      |
-| ---------------------------------------------------------------- | ---------------------------------------------------------- |
-| HTTP: middleware, route handlers, page loaders                   | One per incoming request. Rewrites and fallbacks share it. |
-| Page rendering and `defer()` streaming                           | Its page request, while chunks stream.                     |
-| [WebSocket rooms](./websockets.md)                               | The upgrade, and each message and close, on their own.     |
-| [Durable State](./durable-state.md)                              | One per method call, `fetch` and alarm.                    |
-| [Workflows](./workflows.md)                                      | The run, and each attempt of a step, on their own.         |
-| [Cron jobs](./jobs.md)                                           | One per run.                                               |
-| [Queue consumers](./queues.md)                                   | One per batch.                                             |
-| [Inbound email](./email/receiving.md)                            | One per message.                                           |
-| [`testEnv.run()`](./testing.md#request-state)                    | One per `run()`.                                           |
-| [`beginRequest()`](../reference/api/handlers.md#beginrequest-fn) | One per call, where Void started none.                     |
+| Entry point                                                                     | Scope                                                      |
+| ------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| HTTP: middleware, route handlers, page loaders                                  | One per incoming request. Rewrites and fallbacks share it. |
+| [`fetch()` calls to your own app](./typed-fetch.md#isomorphic-fetch-during-ssr) | One per call, on its own.                                  |
+| Page rendering and `defer()` streaming                                          | Its page request, while chunks stream.                     |
+| [WebSocket rooms](./websockets.md)                                              | The upgrade, and each message and close, on their own.     |
+| [Durable State](./durable-state.md)                                             | One per method call, `fetch` and alarm.                    |
+| [Workflows](./workflows.md)                                                     | The run, and each attempt of a step, on their own.         |
+| [Cron jobs](./jobs.md)                                                          | One per run.                                               |
+| [Queue consumers](./queues.md)                                                  | One per batch.                                             |
+| [Inbound email](./email/receiving.md)                                           | One per message.                                           |
+| [`testEnv.run()`](./testing.md#request-state)                                   | One per `run()`.                                           |
+| [`beginRequest()`](../reference/api/handlers.md#beginrequest-fn)                | One per call, where Void started none.                     |
 
 ## Outside a request {#outside-a-request}
 
-`.get()` and `.set()` throw when no request is running, such as at module top level, in `void.config.ts` or in a build script:
+`.get()` and `.set()` throw when no request is running, such as at the top of a file, in `void.config.ts` or in a build script:
 
 ```txt
-Error: requestLocal.get() ran outside a request. Void begins one for an HTTP request, cron run, queue batch, email, WebSocket route event, Durable State call or workflow step, but not for a native Durable Object class. Begin one there with beginRequest() from void. In tests, call it inside testEnv.run().
+Error: requestLocal.get() ran outside a request. Call it inside a handler, not at the top of a file. Void begins one for an HTTP request, cron run, queue batch, email, WebSocket route event, Durable State call or workflow step, but not for a native Durable Object class. Begin one there with beginRequest() from void. In tests, call it inside testEnv.run().
 ```
+
+The top of a file runs once and its values stay for every later request, so it has no request. That includes routes, pages, layouts, jobs and queue consumers, which load when a request first needs them. Move the call into the handler:
+
+```ts
+// routes/theme.ts
+import { defineHandler, requestLocal } from 'void';
+
+const theme = requestLocal(() => 'light');
+// theme.get() throws here.
+
+export const GET = defineHandler(() => ({ theme: theme.get() }));
+```
+
+A file that you load yourself with `import()` in a handler can run in that handler's request the first time. Don't read request state at the top of such a file.
 
 A [native Durable Object class](./durable-state.md#native-requests) runs outside a request too. Pass its work to `beginRequest()` from `void`.
 
@@ -122,4 +137,5 @@ An error at the line that's wrong is easier to fix than a value that's quietly m
 
 ## Known limits {#known-limits}
 
+- Astro, SvelteKit, Nuxt, TanStack Start and vinext load their route files themselves. The top of such a file can still run in the request that first needs it, so don't read request state there.
 - A package that loads twice, once bundled and once external, creates two handles, like any module-level value. Each copy then has its own value.

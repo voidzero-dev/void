@@ -46,6 +46,8 @@ function fetch<P extends keyof RouteMap, M extends MethodsOf<P>>(
 
 Omitting `method` sends GET. Non-GET calls require an explicit `method`, including calls that specify the method as a generic type argument.
 
+On the server, a call to your own app runs without HTTP, as [a request of its own](../../guide/typed-fetch.md#isomorphic-fetch-during-ssr).
+
 Returns the parsed JSON response body, or `undefined` for 204 responses. Throws `FetchError` on `4xx` and `5xx` responses.
 
 ## `FetchError` {#fetcherror}

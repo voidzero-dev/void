@@ -112,3 +112,22 @@ export default defineRender(async (c, assetTags) => {
 ```
 
 Server-side calls to your app forward the incoming request's `cookie` and `authorization` headers. Explicit headers take precedence. For an external `baseURL`, supply authentication headers explicitly.
+
+Each call is a [request](./request-state.md#what-counts-as-a-request) of its own, also when it runs for the same visitor. It has its own `requestLocal()` values, and `getUser()` returns the user of the headers it was sent with. In the code that made the call, both stay as they were:
+
+```ts
+// routes/api/summary.ts
+import { defineHandler } from 'void';
+import { getUser } from 'void/auth';
+import { fetch } from 'void/client';
+import { env } from 'void/env';
+
+export const GET = defineHandler(async () => {
+  const reports = await fetch('/api/reports', {
+    headers: { authorization: `Bearer ${env.REPORTS_TOKEN}` },
+  });
+  return { reports, name: getUser()?.name }; // still the visitor's name
+});
+```
+
+To give a route a value from the caller, send it in the request. The call uses the same D1 session as its caller, and work that it passes to `waitUntil()` keeps running as long as the caller's own.
