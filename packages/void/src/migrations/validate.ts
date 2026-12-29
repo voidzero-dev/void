@@ -2,7 +2,8 @@ import { existsSync, readdirSync } from 'node:fs';
 import { hasStandalonePragma, isDestructiveSql } from '@void/deploy-core';
 import type { DestructiveSqlDialect } from '@void/deploy-core';
 import { join } from 'pathslash';
-import { readJournal, stripSqlExt } from './collect.ts';
+import { mergedMigrationsHint, readJournal, stripSqlExt } from './collect.ts';
+import type { DrizzleJournal } from './collect.ts';
 import { DESTRUCTIVE_PRAGMA } from './plan.ts';
 
 export type MigrationFile = {
@@ -84,12 +85,16 @@ export function listDrizzleArtifacts(
  *
  * `sourceRelative` (`ProjectPaths.sourceRelative`) adds the configured
  * `sourceDir` to the paths in error messages.
+ *
+ * `renamedTag` gives the tag that a file will have after a rename. The journal can list it before
+ * the file has its new name.
  */
 export function assertJournalCoherence(
   migrationsDir: string,
   collected: Array<{ name: string; sql: string }>,
   sourceRelative: (path: string) => string = (path) => path,
-): void {
+  renamedTag: (tag: string) => string = (tag) => tag,
+): DrizzleJournal | undefined {
   const dir = sourceRelative('db/migrations');
   const journal = readJournal(migrationsDir, sourceRelative);
   const drizzleArtifacts = listDrizzleArtifacts(migrationsDir, sourceRelative);
@@ -106,6 +111,8 @@ export function assertJournalCoherence(
           ...drizzleArtifacts.map((p) => `  - ${p}`),
           '',
           'This is a partial drizzle-kit state. Restore _journal.json from version control, or delete the orphaned metadata files above if you intended to revert to hand-written migrations.',
+          '',
+          mergedMigrationsHint(dir),
         ].join('\n'),
       );
     }
@@ -184,18 +191,19 @@ export function assertJournalCoherence(
   }
 
   const journalTags = new Set(journal.entries.map((e) => e.tag));
-  const collectedTags = new Set(collected.map((m) => stripSqlExt(m.name)));
+  const listedTag = ({ name }: { name: string }): string => {
+    const tag = stripSqlExt(name);
+    return journalTags.has(tag) ? tag : renamedTag(tag);
+  };
+  const collectedTags = new Set(collected.map(listedTag));
 
-  const orphans = collected.flatMap((m) => {
-    const name = m.name;
-    return !journalTags.has(stripSqlExt(name)) ? [name] : [];
-  });
+  const orphans = collected.flatMap((m) => (journalTags.has(listedTag(m)) ? [] : [m.name]));
   const missing = journal.entries
     .filter((e) => !collectedTags.has(e.tag))
     .map((e) => `${e.tag}.sql`);
 
   if (orphans.length === 0 && missing.length === 0) {
-    return;
+    return journal;
   }
 
   const lines: Array<string> = [
@@ -218,5 +226,6 @@ export function assertJournalCoherence(
     }
     lines.push('', 'Restore the missing file(s) from version control, or regenerate migrations.');
   }
+  lines.push('', mergedMigrationsHint(dir));
   throw new Error(lines.join('\n'));
 }

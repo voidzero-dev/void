@@ -71,6 +71,7 @@ export type PlatformRuntimeProtocol =
   | 'pipelines'
   | 'deploymentExecution'
   | 'privatePreviews'
+  | 'customDomainRoutes'
   | 'emailProtocolVersion';
 
 export const PLATFORM_RUNTIME_PROTOCOLS: Readonly<
@@ -118,6 +119,8 @@ export const PLATFORM_RUNTIME_PROTOCOLS: Readonly<
   /** Durable deployment Queue payload and PostgreSQL operation journal contract. */
   deploymentExecution: { label: 'deployment execution protocol' },
   privatePreviews: { label: 'private preview protocol' },
+  /** The API creates and deletes a Workers route for each custom domain. */
+  customDomainRoutes: { label: 'custom domain route protocol' },
   /** Requires an `emailGateway` runtime artifact. */
   emailProtocolVersion: { label: 'email protocol version' },
 };

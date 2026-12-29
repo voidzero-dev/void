@@ -69,6 +69,55 @@ secret manager to an object keyed by each exact API/proxy origin, with
 and stops if the gate still rejects its checks. Account-wide Default-Deny and
 deployed-application policies remain your responsibility.
 
+### Sign in to your company's Access application {#company-access}
+
+If your company put its own Access application in front of the platform,
+`void platform upgrade`, `repair`, `rollback`, and `enable` sign in to it before
+they change anything. They check each address that the health check requests after
+the deployment, and sign in if Access protects it:
+
+- the API and the proxy
+- `https://void-platform-health.<application-domain>`, or the `workers.dev` URL of the
+  dispatch Worker if the platform has no application domain
+- the email gateway, if platform email is on
+
+For each address, the commands use the first of these that they find:
+
+1. The entry for the address in `VOID_ACCESS_CREDENTIALS`.
+2. The service token that Void saved with the installation. Void saves one for the API and
+   the proxy when it sets up Access protection, and keeps it when you turn the protection off.
+3. The sign-in that Void saved on this machine.
+4. The sign-in in the cache of `cloudflared`.
+5. A new sign-in in the browser. This needs a terminal.
+
+While Access protection that Void set up is on, Void uses the saved service token for
+the API and proxy and skips the sign-in check before maintenance. If your company
+separately protects the email gateway or dispatch Worker, set `VOID_ACCESS_CREDENTIALS`
+for that address before running the command.
+
+If a saved sign-in is expired or Access rejects it, the commands use the next one. If Access
+rejects a service token, they stop. If that was the saved one, set `VOID_ACCESS_CREDENTIALS` with
+an entry for the address.
+
+Without a terminal, set `VOID_ACCESS_CREDENTIALS` with an entry for each protected address, and
+add a **Service Auth** policy for the service token to the Access application:
+
+```json
+{
+  "https://void-team-api.example.workers.dev": {
+    "CF_ACCESS_CLIENT_ID": "<service-token client ID>",
+    "CF_ACCESS_CLIENT_SECRET": "<service-token client secret>"
+  }
+}
+```
+
+If the sign-in fails, the command stops and changes nothing. A sign-in needs HTTPS. If Access
+protects an `http://` address, use its `https://` address.
+
+`void platform domain set` and `void platform install --resume` don't sign in,
+and neither do `repair` and `upgrade` if the installation's Workers were never deployed. Set
+`VOID_ACCESS_CREDENTIALS` for these commands, also in a terminal.
+
 ### Accounts with Default-Deny {#default-deny}
 
 When the account's Zero Trust organization uses Default-Deny, Cloudflare blocks
@@ -266,6 +315,22 @@ void platform upgrade [id]
 
 An upgrade validates the runtime, applies supported pending migrations, deploys the Workers, and checks their health. Existing Worker secrets are preserved.
 
+`upgrade`, `repair`, `enable` and `install --resume` install the version of Void that your CLI ships with. If the platform already runs a newer version, they fail before they change the platform, also with `--plan`:
+
+```text
+platform: This platform runs Void 1.22.0, but this CLI is 1.21.1. Run `npx void@1.22.0 platform repair example-a1b2c3d4`.
+```
+
+An unfinished install needs the version of Void that last ran it, or a newer version. With an older CLI, `install --resume` fails with a similar error. If the earlier run only saved credentials, any version can continue.
+
+Run the printed command, or update the CLI. The command repeats the options that you passed. After a rollback, or when the platform was installed with `--runtime`, the error has no command, because npm may not have that version. The same applies to an unfinished install that Void 1.21 or older ran last. Run the command again with `--runtime` and the path to that version's runtime, or use a newer CLI.
+
+To go back to an older version, use `void platform rollback`. The check doesn't apply when you pass `--runtime`.
+
+`upgrade`, `repair`, `enable` and `rollback` with `--plan` read the installed version from the platform's database. If they can't reach the database within 10 seconds, they show a warning and use the installation record on your computer, which can be out of date.
+
+CLI versions up to 1.21.1 don't have this check, and install their own version without a warning. Update the CLI on every computer and CI job that manages the platform.
+
 After an upgrade from a release before 1.21, Sandbox calls reject with `SandboxUnavailableError` until each app that uses Sandboxes is deployed again.
 
 If the API or email gateway still reports the previous version during rollout, Void retries that check every two seconds for up to a minute. Leave the command running while Cloudflare rolls out the new version.
@@ -292,13 +357,32 @@ An upgrade that first installs the security scan scheduler pauses traffic while 
 The first release with [random platform tokens](../administration/access.md#token-format) changes how people and CI sign in:
 
 - **Everyone signs in again once.** Logins from before [sign-in sessions](../administration/access.md#session-length) stop working. Logins from the previous release keep working until they expire, which can take up to 30 days.
-- **CI keeps deploying.** Existing project tokens keep working until they expire, within 90 days. Replace each with `void project token renew <id>` before then.
+- **CI keeps deploying.** Existing project tokens keep working until they expire, within 90 days. Replace each with `void project token renew <id>` before then. The new token lasts 30 days unless you pass `--expires-in`.
 - **The CLI must be 0.7.10 or later.** The platform refuses older versions.
 - **The upgrade needs the JWT signing key.** The proxy Worker no longer receives it; the upgrade derives the proxy's keys from it instead. On the machine that installed the platform, Void reads the key from its recovery data. Elsewhere, set `VOID_PLATFORM_JWT_SECRET`.
 - **Sign-in cookies move to the `__Host-` prefix.** People sign in to the user dashboard again, and someone partway through connecting an app signs in again. Administrator dashboard sessions from the previous release carry over. Apps can't set the prefixed cookies, so an app sharing the platform's parent domain can't sign visitors in to another account. [Sharing a domain](/guide/platform/installation/domains#adding-a-domain)
 - **Rollback stops at this release.** `void platform rollback` refuses a runtime from before it, which can't read the tokens issued since the upgrade.
 - **Upgrade the platform before recovery or protection changes.** This CLI signs `void platform recover` and Access protection changes with keys that earlier runtimes don't accept. Earlier CLIs keep working against this release.
 - **GitHub username grants become account grants.** The upgrade replaces each signup allowlist entry that names a GitHub username with an [identity entry](../administration/access.md#removing-someone-s-access) for the account that holds the username. A username GitHub can't resolve, for example after a rename or when its rate limit runs out, keeps its grant, and the next upgrade tries again. `void platform status --check` lists any that remain.
+
+#### Platforms with custom domains {#custom-domains}
+
+This section applies to platforms installed without `--dedicated-zone` that have [custom domains](./domains.md#project-custom-domains) turned on.
+
+**Update the CLI first.** Everyone who manages the platform has to update the CLI, and so does every CI job. In a CLI from before this feature, `void platform upgrade`, `repair`, `enable` and `rollback` fail with `Custom domains need a dedicated application zone`. They change nothing.
+
+**You can roll back** to a release that doesn't create Workers routes for custom domains:
+
+- Active domains keep working.
+- A domain that is added after the rollback works only with a proxied DNS record.
+- A domain that is deleted after the rollback leaves its route in the zone. Delete the route `<domain>/*` in Cloudflare. If someone adds the domain again later, Void uses the route.
+- A domain that was deleted shortly before the rollback can leave its route too. The rollback and its `--plan` show a warning when that is possible. Void deletes the route after the next upgrade.
+
+[`void platform uninstall --purge-resources`](./uninstall.md#remove-everything-void-created) deletes all these routes.
+
+After the rollback, `void platform repair` and `enable` can't use the older runtime. With `--runtime <older>`, they fail with `this runtime does not create Workers routes`. Without `--runtime`, they install the runtime of your CLI, which ends the rollback, as `void platform upgrade` does.
+
+Once a runtime that creates these routes is installed again, Void creates the missing ones. It [looks for them every hour](./domains.md#custom-domain-routes).
 
 #### Rolling back a platform with Sandboxes {#sandboxes}
 
@@ -426,6 +510,8 @@ void platform discover --account <account-id> --installation <id-or-name>
 ```
 
 Discovery restores local installation records after verifying the resources belong to your platform. It also works for interrupted or disabled installations. If infrastructure is missing, run `void platform repair [id]` after discovery. If ownership cannot be verified, the command stops without changing resources.
+
+If Cloudflare Access protects the API, `discover` [signs in](#company-access) in the same way. Without a terminal, set `VOID_ACCESS_CREDENTIALS` with an entry for the API URL.
 
 After discovery, set `VOID_PLATFORM_DATABASE_URL` for migrations and administrator commands. An upgrade that preserves all deployed Workers can use their existing secrets. If you need to recreate a missing Worker, restore its original credentials from your secret manager:
 

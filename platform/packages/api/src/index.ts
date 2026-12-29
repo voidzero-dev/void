@@ -40,22 +40,14 @@ import {
 import { CronScheduler } from './cron-scheduler.ts';
 import {
   createDb,
-  getPendingDomainsOlderThan,
-  getPendingDomains,
   getPendingDomainsNewerThan,
-  deleteDomain,
   purgeExpiredOAuthNonces,
   purgeExpiredAuthCodes,
   failStaleDeployments,
   failStaleActiveContainerBuilds,
   failStaleActiveGithubActionsBuilds,
   hasQueuedContainerBuilds,
-  getProject,
-  getDomain,
-  getProjectsByIds,
-  getUsersByIds,
 } from './db.ts';
-import type { Db } from './db.ts';
 import {
   deploymentExecutionStatus,
   dispatchPendingDeployments,
@@ -102,13 +94,9 @@ import { getPlatformApiUrl, getPlatformDisplayName } from './platform-identity.t
 import { hasInstallerProbe } from './platform-probe.ts';
 import { processPlatformQueue } from './platform-queue.ts';
 import { runDailyVersionCheck } from './platform-version-check.ts';
-import { tryActivateDomain } from './provisioning/activate-domain.ts';
 import { reconcileProjectCleanupJobs, reapExpiredPreviews } from './provisioning/cleanup.ts';
-import {
-  CloudflareApiError,
-  deleteCustomHostname,
-  getCustomHostname,
-} from './provisioning/cloudflare-api.ts';
+import { maintainCustomDomains } from './provisioning/custom-domain-maintenance.ts';
+import { DomainRequestLimit } from './provisioning/domain-request-limit.ts';
 import { reconcileEmailDestinationCleanups } from './provisioning/email-destination-cleanup.ts';
 import { refreshPipelineStorageKeys } from './provisioning/pipelines.ts';
 import { retrySandboxControllerCleanup } from './provisioning/sandbox-controller.ts';
@@ -148,7 +136,6 @@ import secrets from './routes/secrets.ts';
 import securityPageRoutes from './routes/security-page.ts';
 import { projectUsage, accountUsage } from './routes/usage.ts';
 import { webhookRoutes } from './routes/webhooks.ts';
-import { domainRouteKey } from './routing.ts';
 import { SandboxConcurrencyCounter } from './sandbox-concurrency-counter.ts';
 export { ProjectService, ProjectSecret } from './project-binding-broker.ts';
 import { SandboxControl } from './sandbox-control.ts';
@@ -158,8 +145,6 @@ import { SecurityScanControl } from './security/control.ts';
 import { runSecurityMaintenance } from './security/maintenance.ts';
 import { reconcilePendingPublicRequests } from './security/public-gate-flow.ts';
 import { SecurityScanScheduler } from './security/scheduler.ts';
-import { isAdminSuspended } from './suspension.ts';
-import type { Domain } from './types.ts';
 import { ensureUsageSigningKey, USAGE_PROTOCOL_VERSION } from './usage-auth.ts';
 import { UsageCounter } from './usage-counter.ts';
 import { runUsageRolloverSlice } from './usage-rollover.ts';
@@ -167,12 +152,9 @@ import { replayFailedWebhookDeliveries } from './webhook-replay.ts';
 import { sweepEndedDeploymentBundles } from './worker-bundle-sweep.ts';
 import { sweepOrphanWorkerModuleStores } from './worker-modules.ts';
 import { resumePlatformZeroTrustOperation } from './zero-trust/installation.ts';
-import { lockZeroTrustConfiguration } from './zero-trust/lock.ts';
 import { reconcilePendingProjectZeroTrust } from './zero-trust/maintenance.ts';
-import { reconcileProjectZeroTrustDomains } from './zero-trust/project.ts';
 import { MAX_ROUTING_KEYS_PER_RUN } from './zero-trust/routing.ts';
 import type { RoutingBudget } from './zero-trust/routing.ts';
-import { markProjectCustomDomainsChanged } from './zero-trust/state.ts';
 
 function sharedEmailBootstrapFailureDetail(
   domain: string | null,
@@ -713,8 +695,6 @@ app.route('/admin/config/plans', adminPlans);
 app.route('/admin/invitations', adminInvitations);
 app.route('/admin', adminSystem);
 
-const PENDING_DOMAIN_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
-
 // Pending custom domains created within this window are reconciled on the
 // every-2-min fast tier; older ones fall back to the hourly tier. Tunable.
 const RECENT_PENDING_WINDOW_MS = 30 * 60 * 1000; // 30 minutes
@@ -722,8 +702,6 @@ const RECENT_PENDING_WINDOW_MS = 30 * 60 * 1000; // 30 minutes
 // Cron expression for the fast reconciliation tier (every 2 minutes). Exported
 // so the scheduled() branch condition and tests share the same literal.
 export const FAST_CRON = '*/2 * * * *';
-
-const MAX_PENDING_RECONCILE_PER_RUN = 200; // bound CF polling + protect later maintenance; tunable
 
 // Max age before an ACTIVE GitHub Actions build is force-failed by the hourly
 // reaper. The supported build timeout is at most 60 minutes; a 15-minute
@@ -800,8 +778,10 @@ async function runScheduledMaintenance(
     );
   }
 
-  // A stepped job that made progress ends by itself; failed retries wait for the hourly cron.
-  await reconcileProjectCleanupJobs(db, env)
+  const domainRequests = new DomainRequestLimit(controller.cron === FAST_CRON ? 'fast' : 'hourly');
+
+  // Continue a backlog that made progress. Failed retries wait for the hourly cron.
+  await reconcileProjectCleanupJobs(db, env, domainRequests)
     .then((continues) => {
       fastTier.unfinished ||= continues;
     })
@@ -875,17 +855,14 @@ async function runScheduledMaintenance(
   if (controller.cron === FAST_CRON) {
     if (capabilities.customDomains) {
       const cutoff = new Date(controller.scheduledTime - RECENT_PENDING_WINDOW_MS).toISOString();
-      const young = await getPendingDomainsNewerThan(db, cutoff, MAX_PENDING_RECONCILE_PER_RUN);
-      fastTier.unfinished ||= young.length > 0;
-      if (young.length === MAX_PENDING_RECONCILE_PER_RUN) {
-        console.warn(
-          `[scheduled] fast pending-domain reconcile hit the per-run cap (${MAX_PENDING_RECONCILE_PER_RUN}); remaining pending domains will be processed on the next run`,
-        );
-      }
-      // Fast tier does NOT re-trigger HTTP DCV via PATCH — only the hourly tier
-      // does (see the hourly call below and tryActivateDomain's comment).
-      await reconcilePendingDomains(env, db, young, false).catch((err: unknown) =>
-        console.error('[scheduled] fast pending-domain reconcile failed:', err),
+      const recent = await getPendingDomainsNewerThan(db, cutoff);
+      fastTier.unfinished ||= recent.length > 0;
+      await maintainCustomDomains(env, db, {
+        nowMs: controller.scheduledTime,
+        requests: domainRequests,
+        recent,
+      }).catch((error: unknown) =>
+        console.error('[scheduled] custom domain maintenance failed:', error),
       );
     }
     // Continue a usage rollover pass that did not fit the hourly slice.
@@ -1028,7 +1005,7 @@ async function runScheduledMaintenance(
   await purgeExpiredOAuthRequests(db).catch((err: unknown) =>
     console.error('[scheduled] failed to purge expired connected-app grants:', err),
   );
-  await reapExpiredPreviews(db, env).catch((err: unknown) =>
+  await reapExpiredPreviews(db, env, domainRequests).catch((err: unknown) =>
     console.error('[scheduled] preview teardown failed:', err),
   );
   await purgeExpiredOAuthNonces(db).catch((err: unknown) =>
@@ -1067,35 +1044,14 @@ async function runScheduledMaintenance(
     }
   }
 
-  // Reconcile ALL pending domains BEFORE the stale-cleanup janitor, so a domain
-  // that only just finished validating (even one near the 7-day cutoff) gets
-  // activated instead of garbage-collected.
   if (capabilities.customDomains) {
-    const allPending = await getPendingDomains(db, MAX_PENDING_RECONCILE_PER_RUN);
-    const youngCutoff = new Date(Date.now() - RECENT_PENDING_WINDOW_MS).toISOString();
-    fastTier.unfinished ||= (await getPendingDomainsNewerThan(db, youngCutoff, 1)).length > 0;
-    if (allPending.length === MAX_PENDING_RECONCILE_PER_RUN) {
-      console.warn(
-        `[scheduled] hourly pending-domain reconcile hit the per-run cap (${MAX_PENDING_RECONCILE_PER_RUN}); remaining pending domains will be processed on the next run`,
-      );
-    }
-    // Only the hourly tier re-triggers HTTP DCV via PATCH: it bounds the
-    // per-account CF custom-hostname API load (the every-2-min fast tier would
-    // amplify PATCH volume under a burst of young pending domains and could 429
-    // other tenants' hostname operations), while still re-triggering the long
-    // tail and resetting CF's decaying 7-day validation backoff once per hour.
-    await reconcilePendingDomains(env, db, allPending, true).catch((err: unknown) =>
-      console.error('[scheduled] hourly pending-domain reconcile failed:', err),
-    );
-
-    // Cleanup janitor: custom hostnames that have sat in `pending` for more than
-    // 7 days never completed ownership/cert validation. Their CF cert order is
-    // still open (CT-log noise) and — under a wildcard-CNAME hijack attempt —
-    // CF's own "Moved → Deleted after 7 days" sweep may not fire. Delete the CF
-    // hostname (revokes the cert order) and drop the DB row. Run once globally;
-    // conservative — only `status === 'pending'` rows are eligible.
-    await cleanupStalePendingDomains(env, db, controller.scheduledTime).catch((err: unknown) =>
-      console.error('[scheduled] failed to clean up stale pending domains:', err),
+    const cutoff = new Date(Date.now() - RECENT_PENDING_WINDOW_MS).toISOString();
+    fastTier.unfinished ||= (await getPendingDomainsNewerThan(db, cutoff)).length > 0;
+    await maintainCustomDomains(env, db, {
+      nowMs: controller.scheduledTime,
+      requests: domainRequests,
+    }).catch((error: unknown) =>
+      console.error('[scheduled] custom domain maintenance failed:', error),
     );
   }
 
@@ -1112,214 +1068,6 @@ async function runScheduledMaintenance(
     await runDailyVersionCheck(db, env.PLATFORM_VERSION).catch((error: unknown) =>
       console.error('[scheduled] version check failed:', error),
     );
-  }
-}
-
-// Reconcile a set of pending custom domains: for each, re-run the shared
-// activation gate (tryActivateDomain) and activate it if CF has finished
-// validating ownership + cert AND the project has live slug routing. This is
-// what lets a domain come online after the user configures DNS without them
-// re-running `void domain status`. Per-domain failures (e.g. a CF API error)
-// are isolated so one bad domain never aborts the batch. `retriggerDcv` is
-// forwarded to tryActivateDomain to gate the HTTP-DCV re-trigger PATCH — only
-// the hourly tier passes `true` (see the scheduled() call sites).
-async function reconcilePendingDomains(
-  env: ApiEnv['Bindings'],
-  db: Db,
-  pending: ReadonlyArray<Domain>,
-  retriggerDcv: boolean,
-): Promise<void> {
-  if (pending.length === 0) {
-    return;
-  }
-
-  const projectIds = [...new Set(pending.map((d) => d.project_id))];
-  const projectRows = await getProjectsByIds(db, projectIds);
-  const projectMap = new Map(projectRows.map((project) => [project.id, project]));
-
-  // Batch-load the owners of the loaded projects so we can skip domains whose
-  // owner is ADMIN-suspended. The authenticated `void domain status` route is
-  // behind authMiddleware, which 403s admin-suspended owners; the cron must
-  // match that — it should never advance a domain the authed path would
-  // refuse. Usage-suspended owners (isAdminSuspended === false) are NOT skipped
-  // — they retain access and their domains must still reconcile.
-  const ownerIds = [...new Set(projectRows.map((p) => p.user_id))];
-  const owners = await getUsersByIds(db, ownerIds);
-  const suspendedOwnerIds = new Set(
-    owners.filter((u) => isAdminSuspended(u.suspended_reason)).map((u) => u.id),
-  );
-
-  let activated = 0;
-  for (const domain of pending) {
-    const project = projectMap.get(domain.project_id);
-    if (!project) {
-      // Defensive: orphaned domain row with no project.
-      console.error(
-        `[scheduled] reconcile: project ${domain.project_id} not found for domain ${domain.hostname} — skipping`,
-      );
-      continue;
-    }
-    if (suspendedOwnerIds.has(project.user_id)) {
-      // Expected, not an error: the owner is admin-suspended, so the cron must
-      // not activate their domain (parity with the 403 the authed status route
-      // returns). No error log.
-      continue;
-    }
-    try {
-      const result = await tryActivateDomain(env, db, domain, project, { retriggerDcv });
-      if (result.activated) {
-        activated += 1;
-      }
-    } catch (err) {
-      console.error('[scheduled] failed to reconcile pending domain ' + domain.hostname + ':', err);
-    }
-  }
-
-  if (activated > 0) {
-    console.log(
-      '[scheduled] auto-activated ' + activated + '/' + pending.length + ' pending domain(s)',
-    );
-  }
-}
-
-async function cleanupPendingDomainUnderProjectFence(
-  env: ApiEnv['Bindings'],
-  db: Db,
-  domain: Domain,
-  beforeDelete?: () => Promise<void>,
-): Promise<boolean> {
-  return db.transaction(async (tx) => {
-    await tx.execute(sql`SELECT id FROM projects WHERE id = ${domain.project_id} FOR UPDATE`);
-    // Like domain removal: refuse during uninstall before any cleanup, and
-    // record the change for Zero Trust retry with the deletion, because the
-    // project's custom domain application may already list this hostname.
-    await lockZeroTrustConfiguration(tx, 'shared');
-    const current = await getDomain(tx, domain.id);
-    if (current?.status !== 'pending') {
-      return false;
-    }
-    await beforeDelete?.();
-    await env.ROUTING.delete(domainRouteKey(domain.hostname)).catch(() => {});
-    await markProjectCustomDomainsChanged(tx, domain.project_id);
-    await deleteDomain(tx, domain.id);
-    return true;
-  });
-}
-
-// Exported so tests can exercise the janitor without the reconcile pass that
-// `scheduled()` runs first, which would activate any gate-passing pending
-// domain before the janitor sees it.
-export async function cleanupStalePendingDomains(
-  env: ApiEnv['Bindings'],
-  db: Db,
-  nowMs: number,
-): Promise<void> {
-  const cutoff = new Date(nowMs - PENDING_DOMAIN_MAX_AGE_MS).toISOString();
-  const stale = await getPendingDomainsOlderThan(db, cutoff, MAX_PENDING_RECONCILE_PER_RUN);
-  if (stale.length === MAX_PENDING_RECONCILE_PER_RUN) {
-    console.warn(
-      `[scheduled] stale pending-domain cleanup hit the per-run cap (${MAX_PENDING_RECONCILE_PER_RUN}); remaining stale domains will be processed on the next run`,
-    );
-  }
-  if (stale.length === 0) {
-    return;
-  }
-
-  let cleaned = 0;
-  for (const domain of stale) {
-    // The `stale` snapshot can be racy: a user may finish DNS on day 8, or a
-    // concurrent `void domain status` poll may activate the domain between the
-    // snapshot and now. Re-check CF live before tearing anything down so we
-    // never delete a hostname that has since verified.
-    let live;
-    try {
-      live = await getCustomHostname(env.CF_ZONE_ID, env.CF_API_TOKEN, domain.cf_hostname_id);
-    } catch (err) {
-      // CF already removed the hostname (e.g. its own 7-day validation
-      // cleanup). Nothing to revoke — fall through to drop the orphaned DB row
-      // (and any stray KV) so the customer can re-add the hostname.
-      if (err instanceof CloudflareApiError && err.status === 404) {
-        if (!(await cleanupPendingDomainUnderProjectFence(env, db, domain))) {
-          continue;
-        }
-        cleaned += 1;
-        await reconcileProjectZeroTrustDomains(env, db, domain.project_id).catch((error: unknown) =>
-          console.error(
-            `[scheduled] failed to reconcile Zero Trust after deleting ${domain.hostname}:`,
-            error,
-          ),
-        );
-        continue;
-      }
-      console.error(`[scheduled] failed to read stale CF hostname for ${domain.hostname}:`, err);
-      continue;
-    }
-
-    // Ownership completed since the snapshot — never delete a verified host.
-    // We don't merely skip here: under a sustained >MAX_PENDING_RECONCILE_PER_RUN
-    // backlog, the oldest-first reconcile cap can starve a verified-but-pending
-    // domain that has aged past 7 days into this janitor, leaving it unrouted
-    // indefinitely. Opportunistically run the shared activation gate so it comes
-    // online, while preserving reconcile's admin-suspended-owner skip parity (the
-    // authed status route 403s admin-suspended owners; the cron must match).
-    if (live.status === 'active') {
-      const project = await getProject(db, domain.project_id);
-      if (!project) {
-        // Defensive: orphaned domain row with no project. Never delete a
-        // verified host — leave the row for ops/manual cleanup.
-        continue;
-      }
-      const [owner] = await getUsersByIds(db, [project.user_id]);
-      if (owner && isAdminSuspended(owner.suspended_reason)) {
-        // Owner is admin-suspended — parity with reconcile and the authed
-        // status route's 403. Do not activate; never delete a verified host.
-        continue;
-      }
-      try {
-        await tryActivateDomain(env, db, domain, project);
-      } catch (err) {
-        console.error(
-          `[scheduled] failed to activate verified stale domain ${domain.hostname}:`,
-          err,
-        );
-      }
-      continue;
-    }
-
-    // Keep the row visible until provider and routing cleanup finish so a
-    // concurrent add cannot publish a replacement that this run then removes.
-    const claimed = await cleanupPendingDomainUnderProjectFence(env, db, domain, async () => {
-      try {
-        await deleteCustomHostname(env.CF_ZONE_ID, env.CF_API_TOKEN, domain.cf_hostname_id);
-      } catch (err) {
-        if (!(err instanceof CloudflareApiError && err.status === 404)) {
-          try {
-            await deleteCustomHostname(env.CF_ZONE_ID, env.CF_API_TOKEN, domain.cf_hostname_id);
-          } catch (retryErr) {
-            if (!(retryErr instanceof CloudflareApiError && retryErr.status === 404)) {
-              console.error(
-                `[scheduled] failed to delete stale CF hostname for ${domain.hostname} after retry — CF hostname ${domain.cf_hostname_id} is ORPHANED:`,
-                retryErr,
-              );
-            }
-          }
-        }
-      }
-    });
-    if (!claimed) {
-      continue;
-    }
-    await reconcileProjectZeroTrustDomains(env, db, domain.project_id).catch((error: unknown) =>
-      console.error(
-        `[scheduled] failed to reconcile Zero Trust after deleting ${domain.hostname}:`,
-        error,
-      ),
-    );
-    cleaned += 1;
-  }
-
-  if (cleaned > 0) {
-    console.log(`[scheduled] cleaned up ${cleaned} stale pending domain(s)`);
   }
 }
 

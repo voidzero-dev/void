@@ -258,34 +258,6 @@ describe('platform credential setup links', () => {
     );
   });
 
-  it('repeats every requested feature flag in a resume command', () => {
-    // Resume starts from the saved capabilities, so a repeated flag changes nothing; every
-    // feature flag is printed the same way, including --custom-domains.
-    const command = formatPlatformInstallCommand({
-      commandName: 'void-dev',
-      resumeId: 'team',
-      accountId: 'account',
-      installationSlug: 'team',
-      displayName: 'Team',
-      applicationDomain: 'apps.example.com',
-      zoneName: 'example.com',
-      controlPlaneDomain: 'api.example.com',
-      dedicatedZone: true,
-      features: { customDomains: true, images: true },
-      workersDev: false,
-      runtime: '',
-      yes: false,
-    });
-    expect(command).toBe(
-      'void-dev platform install --resume --name team --custom-domains --images',
-    );
-    expect(parsePlatformArgs(command.split(' ').slice(2))).toMatchObject({
-      resume: true,
-      customDomains: true,
-      images: true,
-    });
-  });
-
   it('provides concise database and key guidance with live website links', () => {
     const database = platformSetupFieldHelp('databaseUrl')!;
     expect(database.placeholder).toBe('postgresql://user:pw@…/database');
@@ -381,6 +353,24 @@ describe('platform credential setup links', () => {
       key: 'ssl_and_certificates',
       type: 'edit',
     });
+  });
+  it.each([
+    ['its own route for each domain', false, true],
+    ['a dedicated zone', true, false],
+  ])('asks for Workers Routes with %s: %s', (_label, dedicatedZone, asked) => {
+    const original = plan('example.com');
+    const { deployment } = original;
+    const { runtime } = platformSetupPages({
+      ...original,
+      deployment: {
+        ...deployment,
+        application: { ...deployment.application, dedicatedZone },
+        capabilities: { ...deployment.capabilities, customDomains: true },
+      },
+    });
+    expect(permissionGroupKeys(runtime.url).some(({ key }) => key === 'workers_routes')).toBe(
+      asked,
+    );
   });
   it.each([false, true])(
     'requests Containers and Cloudchamber only for managed Sandbox, enabled: %s',

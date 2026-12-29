@@ -34,6 +34,7 @@ export type PlatformArgs =
     }
   | (PlatformFeatureRequests & {
       subcommand: 'install';
+      givenOptions: GivenOptions;
       authConfig?: string;
       loginMethods?: Array<PlatformLoginKind>;
       accessProtection?: boolean;
@@ -60,6 +61,7 @@ export type PlatformArgs =
     })
   | (PlatformFeatureRequests & {
       subcommand: 'upgrade' | 'repair' | 'disable' | 'enable';
+      givenOptions: GivenOptions;
       /** repair only: replaces the login settings while first administrator setup is pending. */
       authConfig?: string;
       controlPlaneDomain?: string;
@@ -80,6 +82,7 @@ export type PlatformArgs =
     })
   | {
       subcommand: 'rollback';
+      givenOptions: GivenOptions;
       selector: string;
       plan: boolean;
       runtime: string;
@@ -96,6 +99,11 @@ export type PlatformArgs =
       yes: boolean;
     };
 
+/**
+ * Every option as it was typed. Printed commands repeat these, so they can't leave one out. None
+ * of them takes a secret: those come from environment variables and prompts.
+ */
+type GivenOptions = CliInput['values'];
 type PlatformRuntimeLogsChoice = 'full' | 'minimal';
 type InstalledLifecycleSubcommand = 'upgrade' | 'repair' | 'disable' | 'enable';
 
@@ -156,6 +164,7 @@ export function toPlatformArgs(input: CliInput): PlatformArgs {
       }
       return {
         subcommand,
+        givenOptions: input.values,
         selector,
         plan: flag('plan'),
         runtime,
@@ -208,6 +217,7 @@ function toInstalledLifecycleArgs(
   const storageLocation = string('storage-location');
   return {
     subcommand,
+    givenOptions: input.values,
     selector,
     plan: flag('plan'),
     runtime: string('runtime') ?? '',
@@ -287,13 +297,14 @@ function toPlatformInstallArgs(input: CliInput): Extract<PlatformArgs, { subcomm
       'platform: --workers-dev cannot be combined with a domain, zone, or --dedicated-zone.',
     );
   }
-  if (customDomains && (workersDev || noDedicatedZone)) {
+  if (customDomains && workersDev) {
     throw new Error(
-      'platform: --custom-domains needs a dedicated application zone; it cannot be combined with --workers-dev or --no-dedicated-zone.',
+      "platform: --custom-domains can't be used with --workers-dev. Pass --application-domain instead.",
     );
   }
   return {
     subcommand: 'install',
+    givenOptions: input.values,
     ...(noControlPlaneDomain ? { noControlPlaneDomain: true as const } : {}),
     ...(noDedicatedZone ? { dedicatedZoneSpecified: true as const } : {}),
     ...platformFeatureArgs(input),

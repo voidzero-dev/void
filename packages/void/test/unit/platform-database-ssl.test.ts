@@ -8,7 +8,10 @@ import {
 import { resolvePlatformInstallDatabaseUrl } from '../../src/cli/platform-lifecycle.ts';
 
 const mocks = vi.hoisted(() => ({ pool: vi.fn() }));
-vi.mock('pg', () => ({ Pool: mocks.pool }));
+vi.mock('pg', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('pg')>()),
+  Pool: mocks.pool,
+}));
 
 beforeEach(() => {
   vi.clearAllMocks();

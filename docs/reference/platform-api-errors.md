@@ -71,14 +71,14 @@ These failures pass on their own. Wait, then send the same request again.
 
 ## Access
 
-| Code                              | Status | When                                                                                                   |
-| --------------------------------- | ------ | ------------------------------------------------------------------------------------------------------ |
-| `project_not_found`               | 404    | The project doesn't exist, or you can't see it                                                         |
-| `forbidden`                       | 403    | Your role on the project doesn't allow this. `message` names the role you need                         |
-| `project_owner_suspended`         | 403    | The project's owner is suspended                                                                       |
-| `platform_administrator_required` | 403    | Only a platform administrator can do this                                                              |
-| `capability_unavailable`          | 501    | The platform doesn't enable this feature. `capability` names it, such as `customDomains` or `flagship` |
-| `cli_outdated`                    | 426    | The CLI is older than the platform supports. `minVersion` is the oldest it accepts                     |
+| Code                              | Status | When                                                                                                                                                                           |
+| --------------------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `project_not_found`               | 404    | The project doesn't exist, or you can't see it                                                                                                                                 |
+| `forbidden`                       | 403    | Your role on the project doesn't allow this. `message` names the role you need                                                                                                 |
+| `project_owner_suspended`         | 403    | The project's owner is suspended                                                                                                                                               |
+| `platform_administrator_required` | 403    | Only a platform administrator can do this                                                                                                                                      |
+| `capability_unavailable`          | 501    | The platform doesn't enable this feature. `capability` names it, such as `customDomains` or `flagship`, and the message includes the command that turns it on, if there is one |
+| `cli_outdated`                    | 426    | The CLI is older than the platform supports. `minVersion`, if present, is the oldest it accepts                                                                                |
 
 ## Projects
 
@@ -131,12 +131,12 @@ Read `GET /projects/:id/durable-objects/:className/deletion` before you delete a
 
 ## Custom Domains
 
-| Code                   | Status | When                                                         |
-| ---------------------- | ------ | ------------------------------------------------------------ |
-| `invalid_hostname`     | 400    | The hostname is malformed, or is a subdomain of the platform |
-| `hostname_in_use`      | 409    | Another project uses the hostname                            |
-| `domain_limit_reached` | 409    | A protected project has reached its custom domain limit      |
-| `domain_not_found`     | 404    | The domain isn't attached to this project                    |
+| Code                   | Status | When                                                    |
+| ---------------------- | ------ | ------------------------------------------------------- |
+| `invalid_hostname`     | 400    | The hostname is malformed, or belongs to the platform   |
+| `hostname_in_use`      | 409    | Another project uses the hostname                       |
+| `domain_limit_reached` | 409    | A protected project has reached its custom domain limit |
+| `domain_not_found`     | 404    | The domain isn't attached to this project               |
 
 ## Team
 

@@ -24,7 +24,9 @@
  *   and scan paths must never take it. A refused deploy is worse than a
  *   rate-limited one.
  * - Background readers (domain reconcile, token rotation, UsageCounter) stay
- *   uncapped and live in the 900-unit reserve. They do not report their 429s.
+ *   outside this budget and live in the 900-unit reserve. They do not report their
+ *   429s. The scheduled work on domains has its own limit for each run
+ *   (`provisioning/domain-request-limit.ts`).
  *
  * State lives in one fixed-name instance of `SandboxConcurrencyCounter`
  * (`platform:` names cannot collide with its `account:<userId>` names). When

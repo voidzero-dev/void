@@ -6,6 +6,7 @@ import { toSlash } from 'pathslash';
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vite-plus/test';
 import type { MockInstance } from 'vite-plus/test';
 import { pathExists } from '../../../../test/path-exists.ts';
+import type { DrizzleJournal } from '../../src/migrations/collect.ts';
 
 const mockExecFileSync = vi.hoisted(() =>
   vi.fn<(...args: Array<unknown>) => string | Buffer | undefined>(),
@@ -136,6 +137,8 @@ vi.mock('../../src/migrations/collect', async () => {
 const mockGetToken = vi.fn<() => string | null>(() => null);
 const mockReadProjectConfig = vi.fn<() => { projectId: string; slug: string } | null>(() => null);
 const mockReadDeploymentPlatform = vi.fn<() => string | null>(() => 'void');
+const mockGetMigrationStatus =
+  vi.fn<() => Promise<{ applied: Array<{ name: string; applied_at: string }> }>>();
 const mockRenameMigrations =
   vi.fn<
     (projectId: string, renames: Array<{ from: string; to: string }>) => Promise<{ ok: boolean }>
@@ -150,8 +153,14 @@ vi.mock('../../src/cli/project', () => ({
   readDeploymentPlatform: () => mockReadDeploymentPlatform(),
 }));
 
-vi.mock('../../src/cli/client', () => ({
+vi.mock('../../src/cli/client', async (importOriginal) => ({
+  PlatformApiError: (await importOriginal<typeof import('../../src/cli/client.ts')>())
+    .PlatformApiError,
+  isPlatformBusyError: () => false,
   PlatformClient: class {
+    getMigrationStatus(): ReturnType<typeof mockGetMigrationStatus> {
+      return mockGetMigrationStatus();
+    }
     renameMigrations(
       projectId: string,
       renames: Array<{ from: string; to: string }>,
@@ -280,16 +289,16 @@ describe('void db drizzle-kit subprocesses', () => {
 
     await runDbCommand(root, { action: 'generate' });
 
-    expect(mockExecFileSync).toHaveBeenCalledTimes(1);
-    const [command, args, options] = mockExecFileSync.mock.calls[0];
-    expect(command).toBe(process.execPath);
-    expect(args).toEqual([
-      expect.stringContaining(toSlash(join('drizzle-kit', 'bin.cjs'))),
-      'generate',
+    const kitArgs = (command: string) => [
+      expect.stringContaining(toSlash(join('drizzle-kit', 'bin.cjs'))) as string,
+      command,
       '--config',
       toSlash(join(root, '.void', 'drizzle.config.json')),
+    ];
+    expect(mockExecFileSync.mock.calls).toEqual([
+      [process.execPath, kitArgs('generate'), { cwd: root, stdio: 'inherit' }],
+      [process.execPath, kitArgs('check'), { cwd: root, stdio: 'ignore' }],
     ]);
-    expect(options).toEqual({ cwd: root, stdio: 'inherit' });
   });
 
   it('includes generated Better Auth tables in migration generation', async () => {
@@ -356,7 +365,10 @@ describe('void db drizzle-kit subprocesses', () => {
 
     const config = JSON.parse(await readFile(join(root, '.void', 'drizzle.config.json'), 'utf8'));
     expect(config.schema).toBe('./.void/better-auth-schema.ts');
-    expect(mockExecFileSync).toHaveBeenCalledOnce();
+    expect(mockExecFileSync.mock.calls).toEqual([
+      [process.execPath, expect.arrayContaining(['generate']), expect.anything()],
+      [process.execPath, expect.arrayContaining(['check']), expect.anything()],
+    ]);
   });
 
   it('resolves function-based Better Auth schemas with local env values', async () => {
@@ -1283,20 +1295,92 @@ describe('void db status', () => {
       Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:5432'), { code: 'ECONNREFUSED' }),
     );
 
-    await expect(runDbCommand(root, { action: 'status' })).rejects.toThrow('ECONNREFUSED');
+    await runDbCommand(root, { action: 'status' });
 
-    expect(mockLog.info).not.toHaveBeenCalled();
+    expect(mockLog.warn).toHaveBeenCalledWith(expect.stringContaining('ECONNREFUSED'));
+    expect(mockLog.info).toHaveBeenCalledWith(expect.stringContaining('unknown'));
+    expect(mockLog.info).not.toHaveBeenCalledWith(expect.stringContaining('pending'));
   });
 
   it('PostgreSQL: reports a missing DATABASE_URL instead of pending migrations', async () => {
     const root = await createRenameProjectRoot({ files: { '0000_init.sql': 'SELECT 1;' } });
     await writeFile(join(root, 'void.json'), JSON.stringify({ database: 'pg' }));
 
-    await expect(runDbCommand(root, { action: 'status' })).rejects.toThrow(
-      'DATABASE_URL not found in .env',
-    );
+    await runDbCommand(root, { action: 'status' });
 
-    expect(mockLog.info).not.toHaveBeenCalled();
+    expect(mockLog.warn).toHaveBeenCalledWith(
+      expect.stringContaining('DATABASE_URL not found in .env'),
+    );
+    expect(mockLog.info).not.toHaveBeenCalledWith(expect.stringContaining('pending'));
+  });
+
+  it('SQLite: shows the rest when the local database cannot be read', async () => {
+    const root = await createRenameProjectRoot({ files: { '0000_init.sql': 'SELECT 1;' } });
+    mockGetAppliedMigrations.mockRejectedValueOnce(new Error('file is not a database'));
+
+    await runDbCommand(root, { action: 'status' });
+
+    expect(mockLog.warn).toHaveBeenCalledWith(expect.stringContaining('file is not a database'));
+    expect(mockLog.info).toHaveBeenCalledWith(expect.stringContaining('unknown'));
+  });
+
+  it('says when the deployed migrations cannot be read', async () => {
+    const root = await createRenameProjectRoot({ files: { '0000_init.sql': 'SELECT 1;' } });
+    mockGetToken.mockReturnValueOnce('token');
+    mockReadProjectConfig.mockReturnValueOnce({ projectId: 'prj_1', slug: 'app' });
+    mockGetMigrationStatus.mockRejectedValueOnce(new Error('HTTP 401'));
+
+    await runDbCommand(root, { action: 'status' });
+
+    expect(mockLog.warn).toHaveBeenCalledWith('Deployed migration status is unavailable: HTTP 401');
+  });
+
+  describe('a migration that deletes rows of another table', () => {
+    const LOSSY = '0001_rebuild_users.sql';
+    const createLossyProject = () =>
+      createRenameProjectRoot({
+        files: {
+          '0000_init.sql':
+            'CREATE TABLE users (id INTEGER PRIMARY KEY); CREATE TABLE posts (id INTEGER PRIMARY KEY, user_id INTEGER REFERENCES users(id) ON DELETE CASCADE);',
+          [LOSSY]:
+            '-- void:allow-destructive\nCREATE TABLE new_users (id INTEGER PRIMARY KEY, name TEXT); INSERT INTO new_users (id) SELECT id FROM users; DROP TABLE users; ALTER TABLE new_users RENAME TO users;',
+        },
+      });
+    const linkWithApplied = (...names: Array<string>) => {
+      mockGetToken.mockReturnValueOnce('token');
+      mockReadProjectConfig.mockReturnValueOnce({ projectId: 'prj_1', slug: 'app' });
+      mockGetMigrationStatus.mockResolvedValueOnce({
+        applied: names.map((name) => ({ name, applied_at: '' })),
+      });
+    };
+
+    it('fails while it is pending on the deployed database', async () => {
+      const root = await createLossyProject();
+      linkWithApplied('0000_init.sql');
+
+      await expect(runDbCommand(root, { action: 'status' })).rejects.toThrow(
+        `${LOSSY} drops users: deletes rows in posts`,
+      );
+    });
+
+    it('passes once the deployed database has applied it', async () => {
+      const root = await createLossyProject();
+      linkWithApplied('0000_init.sql', LOSSY);
+
+      await runDbCommand(root, { action: 'status' });
+
+      expect(mockLog.warn).not.toHaveBeenCalled();
+    });
+
+    it('warns when the deployed migrations are unknown', async () => {
+      const root = await createLossyProject();
+
+      await runDbCommand(root, { action: 'status' });
+
+      expect(mockLog.warn).toHaveBeenCalledWith(
+        expect.stringContaining(`${LOSSY} drops users: deletes rows in posts`),
+      );
+    });
   });
 
   it('counts remote pending files, not tracked names, in the status summary', async () => {
@@ -1466,41 +1550,6 @@ describe('void db rename-migrations', () => {
     expect(names[1].name).toMatch(/^\d{14}_b\.sql$/);
   }, 15_000);
 
-  it('restores journal on rollback when sqlite tracking update fails', async () => {
-    const root = await createRenameProjectRoot({
-      files: {
-        '0001_a.sql': '-- a\n',
-        '0002_b.sql': '-- b\n',
-      },
-    });
-
-    const migrationsDir = join(root, 'db', 'migrations');
-    await writeFile(join(migrationsDir, 'meta', '0001_snapshot.json'), '{"id":"snap-a"}');
-    await writeFile(join(migrationsDir, 'meta', '0002_snapshot.json'), '{"id":"snap-b"}');
-    const journalPathOnDisk = join(migrationsDir, 'meta', '_journal.json');
-    const originalJournalBytes = await readFile(journalPathOnDisk);
-
-    // The SQLite tracking branch runs only when the database file exists.
-    const fakeDbPath = join(root, '.void', 'fake.sqlite');
-    await mkdir(join(root, '.void'), { recursive: true });
-    await writeFile(fakeDbPath, '');
-    mockGetMiniflareDatabasePath.mockReturnValue(fakeDbPath);
-
-    mockOpenSqliteDatabase.mockImplementation(() => {
-      throw new Error('boom');
-    });
-
-    await expect(runDbCommand(root, { action: 'rename-migrations' })).rejects.toThrow(
-      'db: Failed to update SQLite tracking table. File renames have been reverted.',
-    );
-
-    const files = (await readdir(migrationsDir)).filter((f) => f.endsWith('.sql')).sort();
-    expect(files).toEqual(['0001_a.sql', '0002_b.sql']);
-
-    const afterBytes = await readFile(journalPathOnDisk);
-    expect(afterBytes.equals(originalJournalBytes)).toBe(true);
-  });
-
   it('renames bare-legacy placeholder journal projects (empty entries, no snapshots)', async () => {
     const root = await mkdtemp(join(tmpdir(), 'void-rename-placeholder-'));
     rootsToClean.push(root);
@@ -1597,43 +1646,6 @@ describe('void db rename-migrations', () => {
     expect((await readFile(journalPathOnDisk)).equals(originalJournalBytes)).toBe(true);
     expect(await pathExists(bundledPath)).toBe(true);
     expect((await readFile(bundledPath)).equals(originalBundleBytes)).toBe(true);
-  });
-
-  it('rollback restores .sql names, snapshots and journal bytes when the journal rewrite fails', async () => {
-    const root = await createRenameProjectRoot({
-      files: {
-        '0001_a.sql': '-- a\n',
-        '0002_b.sql': '-- b\n',
-      },
-    });
-
-    const migrationsDir = join(root, 'db', 'migrations');
-    const snapshotContentsA = '{"id":"snap-a"}';
-    const snapshotContentsB = '{"id":"snap-b"}';
-    await writeFile(join(migrationsDir, 'meta', '0001_snapshot.json'), snapshotContentsA);
-    await writeFile(join(migrationsDir, 'meta', '0002_snapshot.json'), snapshotContentsB);
-
-    const journalPathOnDisk = join(migrationsDir, 'meta', '_journal.json');
-    const originalJournalBytes = await readFile(journalPathOnDisk);
-
-    mockWriteJournal.mockImplementation(() => {
-      throw new Error('simulated writeJournal failure');
-    });
-
-    await expect(runDbCommand(root, { action: 'rename-migrations' })).rejects.toThrow(
-      'db: Failed to update db/migrations/meta/_journal.json. File renames have been reverted.',
-    );
-
-    const sqlFiles = (await readdir(migrationsDir)).filter((f) => f.endsWith('.sql')).sort();
-    expect(sqlFiles).toEqual(['0001_a.sql', '0002_b.sql']);
-
-    const metaDir = join(migrationsDir, 'meta');
-    expect(await readFile(join(metaDir, '0001_snapshot.json'), 'utf8')).toBe(snapshotContentsA);
-    expect(await readFile(join(metaDir, '0002_snapshot.json'), 'utf8')).toBe(snapshotContentsB);
-    const allSnapshots = (await readdir(metaDir)).filter((f) => f.endsWith('_snapshot.json'));
-    expect(allSnapshots.sort()).toEqual(['0001_snapshot.json', '0002_snapshot.json']);
-
-    expect((await readFile(journalPathOnDisk)).equals(originalJournalBytes)).toBe(true);
   });
 
   it('refuses a missing snapshot before renaming remote records (linked project)', async () => {
@@ -1766,6 +1778,201 @@ describe('void db rename-migrations', () => {
     expect(mockLog.error).not.toHaveBeenCalled();
   });
 
+  async function migrationFiles(root: string): Promise<Array<string>> {
+    const entries = await readdir(join(root, 'db', 'migrations'));
+    return entries.filter((entry) => entry.endsWith('.sql')).sort();
+  }
+
+  async function createLinkedCheckout(): Promise<string> {
+    const root = await createRenameProjectRoot({
+      files: { '0001_a.sql': '-- a\n', '0002_b.sql': '-- b\n' },
+    });
+    const metaDir = join(root, 'db', 'migrations', 'meta');
+    await writeFile(join(metaDir, '0001_snapshot.json'), '{"id":"snap-a"}');
+    await writeFile(join(metaDir, '0002_snapshot.json'), '{"id":"snap-b"}');
+    return root;
+  }
+
+  /** Like the platform: a repeated rename succeeds, and one of an unknown migration fails. */
+  function linkProjectWithRecords(names: Array<string>): Set<string> {
+    mockGetToken.mockImplementation(() => 'token');
+    mockReadProjectConfig.mockImplementation(() => ({ projectId: 'p1', slug: 'app' }));
+    const applied = new Set(names);
+    mockRenameMigrations.mockImplementation(async (_projectId, renames) => {
+      for (const { from, to } of renames) {
+        if (!applied.delete(from) && !applied.has(to)) {
+          throw new Error(`No applied migration matches: ${from}.`);
+        }
+        applied.add(to);
+      }
+      return { ok: true };
+    });
+    return applied;
+  }
+
+  it.each([
+    { file: '0001_a.sql', existing: '20000101000001_a.sql', withJournal: false },
+    {
+      file: 'meta/0001_snapshot.json',
+      existing: 'meta/20000101000001_snapshot.json',
+      withJournal: true,
+    },
+  ])(
+    'refuses to replace $existing before renaming anything',
+    async ({ file, existing, withJournal }) => {
+      linkProjectWithRecords(['0001_a.sql']);
+      const root = await createRenameProjectRoot({
+        files: { '0001_a.sql': '-- a\n' },
+        withJournal,
+      });
+      await writeFile(join(root, 'db/migrations', file), '-- a\n');
+      await writeFile(join(root, 'db/migrations', existing), '-- other\n');
+
+      await expect(runDbCommand(root, { action: 'rename-migrations' })).rejects.toThrow(
+        `Cannot rename db/migrations/${file}, because db/migrations/${existing} already exists`,
+      );
+
+      expect(mockRenameMigrations).not.toHaveBeenCalled();
+    },
+  );
+
+  it('refuses a linked project without a login before renaming anything', async () => {
+    linkProjectWithRecords(['0001_a.sql', '0002_b.sql']);
+    mockGetToken.mockImplementation(() => null);
+    const root = await createLinkedCheckout();
+
+    await expect(runDbCommand(root, { action: 'rename-migrations' })).rejects.toThrow(
+      'void account login',
+    );
+
+    expect(await migrationFiles(root)).toEqual(['0001_a.sql', '0002_b.sql']);
+  });
+
+  it('finishes a rename when the answer of the platform to the first try was lost', async () => {
+    const root = await createRenameProjectRoot({
+      files: { '0001_a.sql': '-- a\n', '0002_b.sql': '-- b\n' },
+      withJournal: false,
+    });
+    const migrationsDir = join(root, 'db', 'migrations');
+    const applied = linkProjectWithRecords(['0001_a.sql', '0002_b.sql']);
+    const rename = mockRenameMigrations.getMockImplementation()!;
+    mockRenameMigrations.mockImplementationOnce(async (...args) => {
+      await rename(...args);
+      throw new Error('fetch failed');
+    });
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-04-10T16:15:00Z') });
+    try {
+      const failure = runDbCommand(root, { action: 'rename-migrations' });
+      await expect(failure).rejects.toThrow('fetch failed');
+      await expect(failure).rejects.toThrow('Do not deploy or migrate from this checkout');
+      expect(await migrationFiles(root)).toEqual(['0001_a.sql', '0002_b.sql']);
+      vi.setSystemTime(new Date('2026-04-10T16:20:00Z'));
+      // As `void db generate` does between the two tries.
+      await writeFile(join(migrationsDir, '20260410161800_c.sql'), '-- c\n');
+      await runDbCommand(root, { action: 'rename-migrations' });
+    } finally {
+      vi.useRealTimers();
+    }
+
+    const files = (await readdir(migrationsDir)).filter((f) => f.endsWith('.sql')).sort();
+    expect(files.map((file) => file.slice(15))).toEqual(['a.sql', 'b.sql', 'c.sql']);
+    expect([...applied].sort()).toEqual(files.slice(0, 2));
+  });
+
+  it('keeps the rename of another checkout when this one fails locally', async () => {
+    const applied = linkProjectWithRecords(['0001_a.sql', '0002_b.sql']);
+    const [first, second] = [await createLinkedCheckout(), await createLinkedCheckout()];
+
+    await runDbCommand(first, { action: 'rename-migrations' });
+    mockWriteJournal.mockImplementation(() => {
+      throw new Error('EROFS: read-only file system');
+    });
+    await expect(runDbCommand(second, { action: 'rename-migrations' })).rejects.toThrow('EROFS');
+
+    // The next apply runs each file that the platform doesn't list.
+    const files = await migrationFiles(first);
+    expect(files.filter((file) => !applied.has(file))).toEqual([]);
+    expect(await migrationFiles(second)).toEqual(['0001_a.sql', '0002_b.sql']);
+  });
+
+  it('keeps the order of files whose prefixes have different lengths', async () => {
+    const names = ['0_a', '10_b', '1_c', '0001_d', '0010_e', '9999_f', '9_g', '20260410161500_h'];
+    const files = names.map((name) => `${name}.sql`);
+    const root = await createRenameProjectRoot({
+      files: Object.fromEntries(files.map((file) => [file, '-- a\n'])),
+      withJournal: false,
+    });
+    const letters = (list: Array<string>) => list.map((file) => file.at(-5));
+    const numbered = letters((await migrationFiles(root)).filter((file) => !file.startsWith('2')));
+
+    await runDbCommand(root, { action: 'rename-migrations' });
+
+    expect(letters(await migrationFiles(root))).toEqual([...numbered, 'h']);
+  });
+
+  it('preserves a migration generated while waiting for the platform', async () => {
+    const root = await createLinkedCheckout();
+    const dir = join(root, 'db/migrations');
+    const journal = join(dir, 'meta/_journal.json');
+    linkProjectWithRecords(['0001_a.sql', '0002_b.sql']);
+    const tag = '20260410161500_c';
+    mockRenameMigrations.mockImplementationOnce(async () => {
+      const current = JSON.parse(await readFile(journal, 'utf8')) as DrizzleJournal;
+      current.entries.push({ ...current.entries[1], idx: 2, tag });
+      await writeFile(join(dir, tag + '.sql'), '-- c\n');
+      await writeFile(join(dir, 'meta/20260410161500_snapshot.json'), '{"id":"snap-c"}');
+      await writeFile(journal, JSON.stringify(current));
+      return { ok: true };
+    });
+
+    await runDbCommand(root, { action: 'rename-migrations' });
+    expect(JSON.parse(await readFile(journal, 'utf8')).entries).toMatchObject([
+      { tag: '20000101000001_a' },
+      { tag: '20000101000002_b' },
+      { tag },
+    ]);
+    await runDbCommand(root, { action: 'rename-migrations' });
+  });
+
+  it('refuses to move an existing INSERT ahead of its CREATE', async () => {
+    const files = {
+      '0001_setup.sql': '-- setup',
+      '0003_create.sql': 'CREATE TABLE notes (body TEXT);',
+      '20000101000002_insert.sql': "INSERT INTO notes VALUES ('hi');",
+    };
+    const root = await createRenameProjectRoot({ files, withJournal: false });
+    linkProjectWithRecords(Object.keys(files));
+
+    await expect(runDbCommand(root, { action: 'rename-migrations' })).rejects.toThrow(
+      '20000101000002_insert.sql',
+    );
+    expect(mockRenameMigrations).not.toHaveBeenCalled();
+    expect(await migrationFiles(root)).toEqual(Object.keys(files));
+  });
+
+  it('rejects an overlong destination before updating migration records', async () => {
+    const name = '0002_' + 'a'.repeat(240) + '.sql';
+    const root = await createRenameProjectRoot({ files: { [name]: '-- b' }, withJournal: false });
+    linkProjectWithRecords([name]);
+
+    await expect(runDbCommand(root, { action: 'rename-migrations' })).rejects.toThrow(/too long/i);
+    expect(mockRenameMigrations).not.toHaveBeenCalled();
+    expect(await migrationFiles(root)).toEqual([name]);
+  });
+
+  it('refuses a folder with a timestamp from before 2000', async () => {
+    const root = await createRenameProjectRoot({
+      files: { '0001_a.sql': '-- a\n', '19991231235959_b.sql': '-- b\n' },
+      withJournal: false,
+    });
+
+    await expect(runDbCommand(root, { action: 'rename-migrations' })).rejects.toThrow(
+      'the timestamp of db/migrations/19991231235959_b.sql is before 2000',
+    );
+
+    expect(await migrationFiles(root)).toEqual(['0001_a.sql', '19991231235959_b.sql']);
+  });
+
   it('refuses a Void project that is not linked', async () => {
     mockReadDeploymentPlatform.mockReturnValue('void');
     const root = await createRenameProjectRoot({
@@ -1807,7 +2014,7 @@ describe('void db rename-migrations', () => {
     ]);
   });
 
-  it('MySQL: rolls back every tracking rename when one fails', async () => {
+  it('MySQL: commits nothing and keeps the files when one record fails', async () => {
     const root = await createMySqlRenameRoot();
     let updates = 0;
     mockMySqlQuery.mockImplementation((sql) => {
@@ -1817,18 +2024,10 @@ describe('void db rename-migrations', () => {
     });
 
     await expect(runDbCommand(root, { action: 'rename-migrations' })).rejects.toThrow(
-      'db: Failed to update MySQL tracking table. File renames have been reverted.',
+      'The rename of the migrations is not finished.',
     );
 
-    const begin = mysqlQueries.indexOf('START TRANSACTION');
-    expect(begin).toBeGreaterThanOrEqual(0);
-    expect(mysqlQueries.slice(begin).map((sql) => sql.split(' ')[0])).toEqual([
-      'START',
-      'UPDATE',
-      'UPDATE',
-      'ROLLBACK',
-    ]);
-    const files = (await readdir(join(root, 'db', 'migrations'))).filter((f) => f.endsWith('.sql'));
-    expect(files.sort()).toEqual(['0001_a.sql', '0002_b.sql']);
+    expect(mysqlQueries).not.toContain('COMMIT');
+    expect(await migrationFiles(root)).toEqual(['0001_a.sql', '0002_b.sql']);
   });
 });
