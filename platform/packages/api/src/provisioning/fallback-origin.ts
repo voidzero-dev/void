@@ -44,9 +44,12 @@ type FallbackOriginResult = Readonly<{
   errors?: ReadonlyArray<string>;
 }> | null;
 
+/** Cloudflare's code for a zone without a fallback origin, which it sends with a 404. */
+const NO_FALLBACK_ORIGIN = 1551;
+
 function toFallbackOriginState(target: string, result: FallbackOriginResult): FallbackOriginState {
-  if (!result?.origin) {
-    return { kind: 'none' };
+  if (!result?.origin || !result.status) {
+    throw new TypeError("Cloudflare's response doesn't say what the fallback origin is.");
   }
   const { origin, status, errors = [] } = result;
   if (origin !== target) {
@@ -66,6 +69,11 @@ export function toSentences(messages: ReadonlyArray<string>): string {
   return messages.map((message) => `${message.trim().replace(/\.$/, '')}.`).join(' ');
 }
 
+/**
+ * Throws unless Cloudflare says what the fallback origin is, or that there is none. The setting is for
+ * every custom hostname in the zone, so any other 404 or an incomplete response must not make Void
+ * replace another service's.
+ */
 export async function readFallbackOriginState(
   api: CloudflareApi,
   env: Pick<ApiEnv['Bindings'], 'CF_ZONE_ID' | 'SITE_DOMAIN'>,
@@ -77,7 +85,11 @@ export async function readFallbackOriginState(
       await api.request<FallbackOriginResult>('GET', fallbackOriginPath(env), { signal }),
     );
   } catch (error) {
-    if (error instanceof CloudflareApiError && error.status === 404) {
+    if (
+      error instanceof CloudflareApiError &&
+      error.status === 404 &&
+      error.code === NO_FALLBACK_ORIGIN
+    ) {
       return { kind: 'none' };
     }
     throw error;

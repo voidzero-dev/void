@@ -202,6 +202,29 @@ test.each([
   },
 );
 
+test('built CLI publishes custom domains that are on while Cloudflare does not respond', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  await installFeatures({ customDomains: true }, (path) =>
+    path.endsWith('/fallback_origin')
+      ? new Response('<html>Unavailable</html>', { status: 503 })
+      : cfSuccess([]),
+  );
+  const published = () => env.ROUTING.get(PLATFORM_REMOTE_INSTALLATION_MANIFEST_KEY);
+  const planned = await run(['feature', 'custom-domains', 'on', '--plan']);
+  expect(planned.code).toBe(1);
+  // The terminal's width breaks the lines.
+  const oneLine = (text: string) => text.replaceAll(/\W+/g, ' ');
+  expect(oneLine(planned.stderr)).toContain('Void doesn t know if it is cname example app');
+  expect(await published()).toBeNull();
+
+  const output = await run(['feature', 'custom-domains', 'on', '--yes']);
+  expect(output.code).toBe(1);
+  expect(oneLine(output.stderr)).toContain('Void sent the saved setting to the platform s Workers');
+  expect(JSON.parse((await published())!)).toMatchObject({
+    deployment: { capabilities: { customDomains: true } },
+  });
+});
+
 test('built CLI publishes security audits that are already on', async () => {
   await installFeatures({ sandbox: true, securityAudits: true }, () => cfSuccess([]));
   await saveSecurityPolicy(env, { mode: 'all' });

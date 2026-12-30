@@ -13,13 +13,20 @@ const ORIGIN = 'cname.example.app';
 /** Turning custom domains on, by someone who confirmed that this sets the fallback origin. */
 const SETS_IT = { isFeatureOn: false, canSet: true };
 
-/** A zone that takes each answer in turn, and repeats the last one. */
+const missing = () =>
+  new CloudflareApiError('Resource not found.', { status: 404, codes: [1551], messages: [] });
+
+/** A zone that takes each answer in turn, and repeats the last one. It has no fallback origin for null. */
 function zone(...answers: Array<object | null>) {
   const requests: Array<string> = [];
   const api = {
     request: async (method: string, _path: string, options?: { json?: unknown }) => {
       requests.push(options?.json ? `${method} ${JSON.stringify(options.json)}` : method);
-      return answers.length > 1 ? answers.shift() : answers[0];
+      const answer = answers.length > 1 ? answers.shift() : answers[0];
+      if (!answer) {
+        throw missing();
+      }
+      return answer;
     },
   } as unknown as CloudflareApi;
   return { api, requests };
@@ -34,21 +41,6 @@ it('sets the fallback origin and waits until Cloudflare uses it', async () => {
   );
   await ensureFallbackOrigin(api, ENV, { ...SETS_IT, pollMs: 0 });
   expect(requests).toEqual(['GET', `PUT {"origin":"${ORIGIN}"}`, 'GET', 'GET']);
-});
-
-it('sets it when Cloudflare answers that the zone has none', async () => {
-  const requests: Array<string> = [];
-  const api = {
-    request: async (method: string) => {
-      requests.push(method);
-      if (method === 'GET') {
-        throw new CloudflareApiError('Not found', { status: 404 });
-      }
-      return { origin: ORIGIN, status: 'active' };
-    },
-  } as unknown as CloudflareApi;
-  await ensureFallbackOrigin(api, ENV, SETS_IT);
-  expect(requests).toEqual(['GET', 'PUT']);
 });
 
 it('changes nothing when it is already active', async () => {

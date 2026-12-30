@@ -584,6 +584,11 @@ export async function previewPlatformFeature(
       platform: Readonly<{ name: string; domain: string }>;
       /** Tells the CLI that `work` names a missing fallback origin. An older API doesn't look. */
       setsFallbackOrigin?: true;
+      /**
+       * Why Void can't check or repair what a feature needs that is on already. The same request
+       * without `dryRun` still sends the setting to the Workers.
+       */
+      setupProblem?: Readonly<Pick<OperatorError, 'code' | 'message' | 'details'>>;
     }>
 > {
   const { manifest } = await requireInstallationRecord(db, env);
@@ -591,15 +596,26 @@ export async function previewPlatformFeature(
   assertFeatureWouldWork(manifest, { name, on });
   const wasOn = manifest.deployment.capabilities[name] === true;
   const changed = wasOn !== on;
+  const setsFallbackOrigin = on && name === 'customDomains';
+  let setupWork: ReadonlyArray<string> = [];
+  let setupProblem: OperatorError | null = null;
   if (needsCloudflare({ name, on }, wasOn)) {
-    await assertFeatureCanTurnOn(db, env, budget, manifest, name);
+    try {
+      await assertFeatureCanTurnOn(db, env, budget, manifest, name);
+      if (setsFallbackOrigin) {
+        setupWork = await previewFallbackOrigin(env, budget, wasOn);
+      }
+    } catch (error) {
+      if (!wasOn || !(error instanceof OperatorError)) {
+        throw error;
+      }
+      setupProblem = error;
+    }
   } else if (changed && name === 'securityAudits') {
     await db.transaction((tx) => assertPublicGateOff(tx));
   }
   const { application, displayName } = manifest.deployment;
   const impact = await readFeatureImpact(db, manifest, { name, on });
-  const setsFallbackOrigin = on && name === 'customDomains';
-  const originWork = setsFallbackOrigin ? await previewFallbackOrigin(env, budget, wasOn) : [];
   const permissions = platformFeaturePermissions(name, {
     customDomainRoutes: usesCustomDomainRoutes(env),
   });
@@ -610,8 +626,17 @@ export async function previewPlatformFeature(
     permissions: permissions.checked,
     uncheckedPermissions: permissions.unchecked,
     // What starts with the feature isn't left to do when it is on already.
-    work: [...(changed ? impact.work : []), ...originWork],
+    work: [...(changed ? impact.work : []), ...setupWork],
     ...(setsFallbackOrigin ? { setsFallbackOrigin } : {}),
+    ...(setupProblem
+      ? {
+          setupProblem: {
+            code: setupProblem.code,
+            message: setupProblem.message,
+            details: setupProblem.details,
+          },
+        }
+      : {}),
     needs: impact.needs && {
       name: platformFeatureSlug(impact.needs),
       title: PLATFORM_FEATURES[impact.needs].title,
@@ -689,12 +714,8 @@ async function withFallbackOrigin<T>(
     console.error('[features] reading or setting the fallback origin failed:', error);
     const messages = error instanceof CloudflareApiError ? error.messages : [];
     const reason = messages.length > 0 ? toSentences(messages.map(({ message }) => message)) : null;
-    // Only an answer to the change says that it didn't happen.
-    if (
-      error instanceof CloudflareApiError &&
-      error.status < 500 &&
-      error.request?.startsWith('PUT ')
-    ) {
+    // Only a refusal of the change by Cloudflare says that it didn't happen.
+    if (isDefinitiveCloudflareRefusal(error) && error.request?.startsWith('PUT ')) {
       throw fallbackOriginError(env, { kind: 'failed', reason }, isFeatureOn);
     }
     throw new OperatorError(
@@ -753,11 +774,21 @@ export async function changePlatformFeature(
         hasSetOrigin,
       });
     } catch (error) {
-      if (isFeatureOn) {
-        // It was saved before, and the Workers may not have it yet. A failed repair doesn't stop that.
-        await publishSavedFeatures(db, env);
+      if (!isFeatureOn) {
+        throw error;
       }
-      throw error;
+      // It was saved before, and the Workers may not have it yet. A failed check or repair doesn't
+      // stop that.
+      const published = await publishSavedFeatures(db, env);
+      if (confirmed.repair || !(error instanceof OperatorError)) {
+        throw error;
+      }
+      throw new OperatorError(
+        error.status,
+        `${error.message} ${published ? "Void sent the saved setting to the platform's Workers." : "Void couldn't send the saved setting to the platform's Workers yet. It tries again within a few minutes."}`,
+        error.code,
+        error.details,
+      );
     }
   }
   return {

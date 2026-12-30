@@ -31,6 +31,8 @@ type FeaturePreview = PlatformFeatureNotice &
     work: ReadonlyArray<string>;
     /** For custom domains: the platform sets their fallback origin. An older one doesn't say. */
     setsFallbackOrigin?: true;
+    /** Why the platform can't say what a feature needs that is on, such as custom domains. */
+    setupProblem?: Readonly<{ code: string; message: string; details?: unknown }>;
     whenOff: PlatformFeatureWhenOff;
   }>;
 
@@ -179,6 +181,10 @@ export async function runFeatureCommand(client: OperatorClient, args: OperatorAr
       `This version of the platform can't set the fallback origin that custom domains need. Upgrade it with \`${upgradeCommand(args.connection)}\`, then try again. Nothing changed.`,
       'unsupported',
     );
+  }
+  if (args.plan && preview.setupProblem) {
+    const { code, message, details } = preview.setupProblem;
+    throw new OperatorClientError(message, code, undefined, details);
   }
   const title = cleanLine(preview.title);
   const titleIs = `${title} ${preview.plural ? 'are' : 'is'}`;
