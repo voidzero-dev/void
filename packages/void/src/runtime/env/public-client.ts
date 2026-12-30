@@ -24,6 +24,12 @@ function readClientKey(key: string): unknown {
   if (meta && key in meta) {
     return meta[key];
   }
+  // Vue reads `__v_` flags from each object that a template uses, `__isScriptSetup` from what
+  // `setup()` returns, and `then` to recognize a promise, as `await` does. Any other key is one
+  // that the app asked for, even if it starts with `__`.
+  if (key.startsWith('__v_') || key === '__isScriptSetup' || key === 'then') {
+    return undefined;
+  }
   throw new Error(
     `env: Key '${key}' is not exposed to the client. ` +
       `Void only exposes VITE_* schema keys to browser code. ` +

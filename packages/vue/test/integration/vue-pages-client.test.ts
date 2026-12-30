@@ -81,6 +81,30 @@ const router = useRouter();
   <button @click="router.visit('/query-keys?hasOwnProperty=next&added=1', { preserveState: true })">Update query</button>
 </template>`,
   );
+  // A value in the shell overrides the default, so the name is one that only this test uses.
+  await writeFile(
+    join(fixture.root, 'env.ts'),
+    `import { defineEnv, string } from 'void/env';
+
+export default defineEnv({
+  VITE_VOID_TEST_APP_NAME: string().default('My app'),
+});
+`,
+  );
+  await writeFile(
+    join(fixture.root, 'pages/template-env.vue'),
+    `<script setup lang="ts">
+import { ref } from 'vue';
+import { env } from 'void/env';
+
+const clicked = ref('');
+</script>
+<template>
+  <h1 :title="env.VITE_VOID_TEST_APP_NAME">{{ env.VITE_VOID_TEST_APP_NAME }}</h1>
+  <button @click="clicked = env.VITE_VOID_TEST_APP_NAME">Read env</button>
+  <p id="clicked">{{ clicked }}</p>
+</template>`,
+  );
   await writeFile(
     join(fixture.root, 'pages/race-slow.server.ts'),
     `import { defineHandler } from 'void';
@@ -208,6 +232,29 @@ function defineClientTests(getBase: () => string, coverage: 'smoke' | 'full' = '
   clientSuite('shared client behavior', () => registerClientTests(getBase, coverage));
   describe.concurrent('pending view transition', () => defineTransitionRaceTests(getBase));
   describe.concurrent('shallow visits', () => defineShallowVisitTests(getBase));
+  describe.concurrent('env in a template', () => defineTemplateEnvTests(getBase));
+}
+
+/** Vue reads flags such as `__v_isRef` from `env` before a template gets a value from it. */
+function defineTemplateEnvTests(getBase: () => string) {
+  it('keeps the served page when its template reads env', async ({ expect }) => {
+    const page = await browser.newPage();
+    const errors: Array<string> = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    try {
+      const response = await page.goto(getBase() + '/template-env');
+      expect(await response?.text()).toContain('<h1 title="My app">My app</h1>');
+      // An error while hydrating replaces the page with the error screen.
+      await page.waitForSelector('#app[data-hydrated="true"], main[data-void-page-error]');
+      expect(errors).toEqual([]);
+      expect(await page.textContent('h1')).toBe('My app');
+      expect(await page.getAttribute('h1', 'title')).toBe('My app');
+      await page.getByRole('button', { name: 'Read env' }).click();
+      await expect.poll(() => page.textContent('#clicked')).toBe('My app');
+    } finally {
+      await page.context().close();
+    }
+  });
 }
 
 /** A shallow visit leaves the original history entry with its loader data on Back. */
