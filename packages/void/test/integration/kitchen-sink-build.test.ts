@@ -1,6 +1,6 @@
 import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import spawn from 'cross-spawn';
+import { spawnSync } from 'cross-spawn';
 import { toSlash } from 'pathslash';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { createIsolatedPlayground } from '../../../../test/integration-helpers.ts';
@@ -33,7 +33,7 @@ describe('playground/kitchen-sink build', () => {
     // Build this fixture directly. Other suites create and remove temporary
     // workspace packages concurrently, so rediscovering the whole task graph
     // adds an unrelated race to a test of Vite's emitted worker artifacts.
-    const result = spawn.sync('vp', ['build'], {
+    const result = spawnSync('vp', ['build'], {
       cwd: pg,
       encoding: 'utf8',
       maxBuffer: 10 * 1024 * 1024,

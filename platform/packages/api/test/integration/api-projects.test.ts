@@ -23,8 +23,8 @@ import {
   proxyTokenRotationTarget,
 } from '../../src/proxy-token-rotation.ts';
 import { deriveProxyToken } from '../../src/proxy-token.ts';
-import { users } from '../../src/schema.ts';
 import {
+  users,
   deployments,
   domains,
   emailDestinations,

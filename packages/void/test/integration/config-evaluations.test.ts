@@ -1,6 +1,6 @@
 import { readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import spawn from 'cross-spawn';
+import { spawnSync } from 'cross-spawn';
 import { expect, it } from 'vite-plus/test';
 import { createIsolatedPlayground } from '../../../../test/integration-helpers.ts';
 
@@ -21,7 +21,7 @@ it('evaluates void.config.ts at most twice in one build of a Pages app', async (
         await readFile(configPath, 'utf8'),
       ].join('\n'),
     );
-    const result = spawn.sync('vp', ['build'], {
+    const result = spawnSync('vp', ['build'], {
       cwd: fixture.root,
       encoding: 'utf8',
       timeout: 120_000,

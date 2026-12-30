@@ -13,7 +13,7 @@
     "react-dom": "catalog:"
   },
   "devDependencies": {
-    "@types/react": "^19.3.0",
+    "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@void/md": "workspace:*",
     "@void/react": "workspace:*",

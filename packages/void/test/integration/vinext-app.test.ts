@@ -1,6 +1,6 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import spawn from 'cross-spawn';
+import { spawn } from 'cross-spawn';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vite-plus/test';
 import {
@@ -170,8 +170,8 @@ export default defineConfig({
             stdio: ['ignore', 'pipe', 'pipe'],
           });
           let output = '';
-          child.stdout!.on('data', (chunk: Buffer) => (output += String(chunk)));
-          child.stderr!.on('data', (chunk: Buffer) => (output += String(chunk)));
+          child.stdout.on('data', (chunk: Buffer) => (output += String(chunk)));
+          child.stderr.on('data', (chunk: Buffer) => (output += String(chunk)));
           child.on('error', reject);
           child.on('close', (status) => resolve({ status, output }));
         },

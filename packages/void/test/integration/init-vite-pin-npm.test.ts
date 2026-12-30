@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import crossSpawn from 'cross-spawn';
+import { spawn as crossSpawn } from 'cross-spawn';
 import { expect, it, vi } from 'vite-plus/test';
 import { getOwnVersion } from '../../src/cli/agents.ts';
 import { runInitCommand } from '../../src/cli/init.ts';
