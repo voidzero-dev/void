@@ -1,4 +1,4 @@
-import { within } from '@void/deploy-core/async';
+import { BodyTooLarge, readBytes } from '@void/deploy-core/async';
 import { bytesToBase64 } from '../../shared/base64.ts';
 import { cfAccessHeaders } from '../../shared/cf-access.ts';
 import { getRawRuntimeEnv } from '../env/raw.ts';
@@ -8,8 +8,8 @@ import { PROVIDER_KEY_MAP } from './types.ts';
 import type { AiProvider, AiProviderFetchInit, AiProviderOptions } from './types.ts';
 
 const VOID_FILE_MARKER = '__voidFile';
-/** The bytes that fit as base64 into the 8 MiB of JSON that a platform's proxy accepts. */
-const PROVIDER_STREAM_MAX_BYTES = 6 * 1024 * 1024;
+const PROXY_JSON_MAX_BYTES = 8 * 1024 * 1024;
+const PROVIDER_STREAM_MAX_BYTES = (PROXY_JSON_MAX_BYTES / 4) * 3;
 
 // Per-provider auth header/prefix for the self-host direct gateway path. The
 // gateway passes provider auth through unchanged, so each entry mirrors the
@@ -141,87 +141,63 @@ async function serializeFormData(form: FormData): Promise<SerializedProviderBody
 }
 
 /** A document for `toMarkdown()`. Cloudflare's binding also reads only `blob`'s bytes and type. */
-async function serializeDocument(document: unknown): Promise<SerializedDocument> {
+function markdownDocument(document: unknown) {
   const { name, blob } = (document ?? {}) as { name?: unknown; blob?: Blob };
   if (typeof blob?.arrayBuffer !== 'function') {
     throw new TypeError(
       `ai: ai.toMarkdown() needs a Blob as 'blob'${typeof name === 'string' ? ` for '${name}'` : ''}. For bytes, pass { name, blob: new Blob([bytes], { type: 'application/pdf' }) } with the file's own type.`,
     );
   }
-  return { name, blob: await serializeFile(blob) };
+  return { name, blob };
 }
 
-/** Whether JSON sends what the object's own method returns instead of its fields. */
-function hasToJson(value: object): boolean {
-  return 'toJSON' in value && typeof value.toJSON === 'function';
+async function serializeDocuments(
+  items: unknown,
+): Promise<SerializedDocument | Array<SerializedDocument>> {
+  const docs = (Array.isArray(items) ? items : [items]).map(markdownDocument);
+  // Each file is padded separately. Even at exactly 8 MiB the JSON envelope won't fit.
+  const encodedBytes = docs.reduce((size, { blob }) => size + 4 * Math.ceil(blob.size / 3), 0);
+  if (encodedBytes >= PROXY_JSON_MAX_BYTES) {
+    throw markdownSizeError(PROVIDER_STREAM_MAX_BYTES);
+  }
+  const files = await Promise.all(
+    docs.map(async ({ name, blob }) => ({ name, blob: await serializeFile(blob) })),
+  );
+  return Array.isArray(items) ? files : files[0];
 }
 
-/** The first value in a model's inputs that JSON would turn into `{}`. */
-function binaryInputType(inputs: unknown): string | undefined {
-  // Iterating a Set also visits what is added on the way, and each object once. So circular inputs
-  // end here too, and then fail in JSON.stringify().
-  const values = new Set([inputs]);
-  for (const value of values) {
-    if (typeof value !== 'object' || value === null || hasToJson(value)) {
-      continue;
-    }
+// A JSON replacer sees the actual values returned by getters and toJSON(), once per property.
+function checkModelValue(_key: string, value: unknown): unknown {
+  if (typeof value === 'object' && value !== null) {
     for (const type of [Blob, ArrayBuffer, DataView, ReadableStream, FormData]) {
       if (value instanceof type) {
-        return type.name;
-      }
-    }
-    if (ArrayBuffer.isView(value)) {
-      continue;
-    }
-    for (const entry of Array.isArray(value) ? value : Object.values(value)) {
-      if (typeof entry === 'object') {
-        values.add(entry);
+        throw new TypeError(
+          `ai: A model on a Void platform can't take the ${type.name} in this call, because Cloudflare's AI Gateway passes only JSON to models. If the model accepts it, send the file as a base64 string or as an array of numbers, such as Array.from(bytes) for a Uint8Array.`,
+        );
       }
     }
   }
-  return undefined;
+  return value;
 }
 
-/**
- * Cloudflare's binding takes a file only as a stream or `FormData`, and not through an AI Gateway.
- * A platform always uses its gateway, so a model there gets JSON and nothing else.
- */
-function assertJsonInputs(inputs: unknown): void {
-  const type = binaryInputType(inputs);
-  if (type) {
-    throw new TypeError(
-      `ai: A model on a Void platform can't take the ${type} in this call, because Cloudflare's AI Gateway passes only JSON to models. If the model accepts it, send the file as a base64 string or as an array of numbers, such as Array.from(bytes) for a Uint8Array.`,
-    );
-  }
-}
-
-/**
- * The bytes of a stream for a provider. They go to the proxy in one JSON request, so a longer
- * stream is cancelled at the limit instead of filling the app's memory.
- */
 async function readProviderStream(
   stream: ReadableStream,
   signal: AbortSignal | null | undefined,
-): Promise<ArrayBuffer> {
-  let size = 0;
-  const limited = new TransformStream<Uint8Array, Uint8Array>({
-    transform(chunk, controller) {
-      size += chunk.byteLength;
-      if (size > PROVIDER_STREAM_MAX_BYTES) {
-        throw new Error(
-          `ai: The stream for ai.provider().fetch() is too large. A Void platform takes about ${PROVIDER_STREAM_MAX_BYTES / 1024 / 1024} MiB in one request.`,
-        );
-      }
-      controller.enqueue(chunk);
-    },
-  });
-  if (!signal) {
-    return await new Response(stream.pipeThrough(limited)).arrayBuffer();
+): Promise<Uint8Array> {
+  try {
+    return await readBytes(stream, {
+      limit: PROVIDER_STREAM_MAX_BYTES,
+      signal: signal ?? undefined,
+    });
+  } catch (error) {
+    if (!(error instanceof BodyTooLarge)) {
+      throw error;
+    }
+    throw new Error(
+      `ai: The stream for ai.provider().fetch() is too large. A Void platform takes about ${PROVIDER_STREAM_MAX_BYTES / 1024 / 1024} MiB in one request.`,
+      { cause: error },
+    );
   }
-  // workerd doesn't end the pipe for an abort while the source sends nothing.
-  return await within(signal, () =>
-    new Response(stream.pipeThrough(limited, { signal })).arrayBuffer(),
-  );
 }
 
 async function serializeProviderBody(
@@ -265,7 +241,7 @@ async function serializeProviderBody(
   }
 
   if (body instanceof ReadableStream) {
-    return { type: 'base64', data: arrayBufferToBase64(await readProviderStream(body, signal)) };
+    return { type: 'base64', data: bytesToBase64(await readProviderStream(body, signal)) };
   }
 
   return { type: 'json', value: body };
@@ -465,15 +441,19 @@ async function providerRequestBody(
   };
 }
 
+function markdownSizeError(maxFileBytes: number): Error {
+  return new Error(
+    `ai: The files for ai.toMarkdown() are too large. This Void platform takes about ${maxFileBytes / 1024 / 1024} MiB of files in one call.`,
+  );
+}
+
 /** Why the proxy didn't convert the files, from a response that isn't OK. */
 async function toMarkdownError(response: Response): Promise<Error> {
   const text = await response.text();
   // Only a proxy that has this route names its limit.
   const maxFileBytes = /"maxFileBytes":(\d+)/.exec(text)?.[1];
   if (response.status === 413 && maxFileBytes) {
-    return new Error(
-      `ai: The files for ai.toMarkdown() are too large. This Void platform takes about ${Number(maxFileBytes) / 1024 / 1024} MiB of files in one call.`,
-    );
+    return markdownSizeError(Number(maxFileBytes));
   }
   if (response.status === 408) {
     return new Error(
@@ -526,7 +506,6 @@ function makeProxyBackend(send: ProxySend, runtimeEnv: RuntimeEnv): AiBackend {
 
   return {
     async run(model, inputs, options) {
-      assertJsonInputs(inputs);
       const res = await proxyFetch('run', { model, inputs, options });
       if (hasStreamFlag(inputs) && inputs.stream) {
         return res.body;
@@ -534,7 +513,6 @@ function makeProxyBackend(send: ProxySend, runtimeEnv: RuntimeEnv): AiBackend {
       return readProxyResult(res);
     },
     async image(model, inputs, options) {
-      assertJsonInputs(inputs);
       return proxyFetch('run', { model, inputs, options: imageRunOptions(options) });
     },
     async providerFetch(provider, path, init, options) {
@@ -552,9 +530,7 @@ function makeProxyBackend(send: ProxySend, runtimeEnv: RuntimeEnv): AiBackend {
       if (!items || (Array.isArray(items) && items.length === 0)) {
         return (await proxyFetch('toMarkdown', { inputs: items, options })).json();
       }
-      const inputs = Array.isArray(items)
-        ? await Promise.all(items.map(serializeDocument))
-        : await serializeDocument(items);
+      const inputs = await serializeDocuments(items);
       // A separate route, so an older proxy can't pass the encoded files on as they are.
       const res = await proxyFetch(
         'toMarkdown-files',
@@ -576,12 +552,15 @@ function makeServiceBindingBackend(proxy: Fetcher, runtimeEnv: RuntimeEnv): AiBa
         method: 'POST',
         signal,
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          action,
-          ...payload,
-          projectId: runtimeEnv.__PROJECT_ID,
-          aiToken: runtimeEnv.__VOID_PROXY_TOKEN,
-        }),
+        body: JSON.stringify(
+          {
+            action,
+            ...payload,
+            projectId: runtimeEnv.__PROJECT_ID,
+            aiToken: runtimeEnv.__VOID_PROXY_TOKEN,
+          },
+          action === 'run' ? checkModelValue : undefined,
+        ),
       }),
     runtimeEnv,
   );
@@ -601,7 +580,10 @@ function makeHttpBackend(token: string, projectId: string, runtimeEnv: RuntimeEn
         method: 'POST',
         signal,
         headers,
-        body: JSON.stringify({ action, ...payload, projectId }),
+        body: JSON.stringify(
+          { action, ...payload, projectId },
+          action === 'run' ? checkModelValue : undefined,
+        ),
         redirect: 'manual',
       }),
     runtimeEnv,

@@ -202,15 +202,18 @@ describe.each(['service binding', 'HTTPS'] as const)('files through the AI proxy
     const app = await connect(route, env);
     const controller = new AbortController();
     const cancel = vi.fn();
+    const body = new ReadableStream({ cancel });
     const call = app((ai) =>
       ai.provider('openai').fetch('/audio', {
-        body: new ReadableStream({ cancel }),
+        body,
         signal: controller.signal,
       }),
     );
+    expect(body.locked).toBe(true);
     controller.abort(new Error('stopped'));
     await expect(call).rejects.toThrow('stopped');
-    await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce());
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(body.locked).toBe(false);
     expect(app.requests).toEqual([]);
   });
 
@@ -235,6 +238,21 @@ describe.each(['service binding', 'HTTPS'] as const)('files through the AI proxy
     expect(cancel).toHaveBeenCalledOnce();
     expect(chunks).toBeLessThan(10);
     expect(app.requests).toEqual([]);
+  });
+
+  it('reads model input getters once when sending a request', async () => {
+    const { env, run } = createProxyEnv();
+    const app = await connect(route, env);
+    const prompts = ['first', 'second'];
+    await app((ai) =>
+      ai.run('@cf/model', {
+        get prompt() {
+          return prompts.shift();
+        },
+      }),
+    );
+    expect(run.mock.calls[0][1]).toEqual({ prompt: 'first' });
+    expect(prompts).toEqual(['second']);
   });
 
   it('checks only the model inputs that JSON sends', async () => {
@@ -280,6 +298,7 @@ describe.each(['service binding', 'HTTPS'] as const)('files through the AI proxy
 
   it.each([
     ['Blob', () => new Blob(['x'])],
+    ['Blob', () => ({ toJSON: () => ({ file: new Blob(['x']) }) })],
     ['Blob', () => new File(['x'], 'x.wav')],
     ['ArrayBuffer', () => new ArrayBuffer(1)],
     ['DataView', () => new DataView(new ArrayBuffer(1))],
@@ -293,6 +312,18 @@ describe.each(['service binding', 'HTTPS'] as const)('files through the AI proxy
     await expect(app((ai) => ai.run('@cf/model', inputs))).rejects.toThrow(message);
     await expect(app((ai) => ai.stream('@cf/model', inputs))).rejects.toThrow(message);
     await expect(app((ai) => ai.image('@cf/model', { list: [value()] }))).rejects.toThrow(message);
+    expect(app.requests).toEqual([]);
+  });
+
+  it('rejects a batch that cannot fit before reading any file', async () => {
+    const { env } = createProxyEnv();
+    const app = await connect(route, env);
+    // The raw bytes would fit in 6 MiB. Each file has its own base64 padding.
+    const blob = new Blob([new Uint8Array(2 * 1024 * 1024 - 1)]);
+    const read = vi.spyOn(blob, 'arrayBuffer');
+    const files = ['a', 'b', 'c'].map((name) => ({ name, blob }));
+    await expect(app((ai) => ai.toMarkdown(files))).rejects.toThrow('too large');
+    expect(read).not.toHaveBeenCalled();
     expect(app.requests).toEqual([]);
   });
 

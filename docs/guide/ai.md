@@ -350,7 +350,7 @@ export const POST = defineHandler(async (c) => {
 });
 ```
 
-The body can also be a `Blob`, bytes or a `ReadableStream`. On a team platform, a stream is read to its end before the request is sent, and one above the [request limit](#request-limit) throws an error.
+The body can also be a `Blob`, bytes or a `ReadableStream`. On a team platform, Void reads the stream before sending the request. If the stream exceeds 6 MiB, Void cancels it and throws an error. Even a smaller stream can exceed the [8 MiB request limit](#request-limit) after base64 encoding and JSON metadata. In that case, `fetch()` returns a response with status `413`. Check `response.ok` before reading the result.
 
 ### Provider Key Convention
 
