@@ -20,12 +20,10 @@ type ProjectDomainPlan = {
   active: boolean;
   state: ProjectDomainState;
 };
-/** In the order in which they run. */
-const SETUP_STEPS = ['access', 'dns', 'https', 'done'] as const;
 /** What the platform returns once the project has the domain. */
 type AssignedProjectDomain = ProjectDomainPlan & { setup: ProjectDomainSetup };
 /** The platform increases `revision` each time the setup starts again. */
-type ProjectDomainSetup = { revision: number; step: (typeof SETUP_STEPS)[number] };
+type ProjectDomainSetup = { revision: number; step: 'access' | 'dns' | 'https' | 'done' };
 type ProjectDomainStatus = {
   setup: ProjectDomainSetup;
   oldSubdomains: string | null;
@@ -199,8 +197,8 @@ async function confirmChange(
 const step = (message: string) => log.message(message, { symbol: pc.green('✔') });
 
 /**
- * Run the HTTPS check. `waiting` is the reason if it hasn't passed yet. If the platform accepts the
- * responses without completing the setup, the setup started again meanwhile, and this fails.
+ * Run the HTTPS check. `waiting` is the reason if it hasn't passed yet. If the domain doesn't respond,
+ * the platform still returns the current status, because someone else can have completed the setup.
  */
 async function finishOverHttps(
   hostname: string,
@@ -208,21 +206,15 @@ async function finishOverHttps(
   continueSetup: (body?: Record<string, unknown>) => Promise<ProjectDomainStatus>,
 ): Promise<{ status: ProjectDomainStatus; waiting: string | null }> {
   const responses = await checkProjectDomainOverHttps(hostname);
-  if (!responses) {
-    return {
-      status,
-      waiting:
-        'Cloudflare is still issuing the certificate. This can take up to 24 hours for a new domain.',
-    };
-  }
   try {
-    const checked = await continueSetup({ responses });
-    if (checked.setup.step !== 'done') {
-      throw new OperatorClientError(
-        `The setup started again while this command ran. ${CHECK_THEN_FINISH}`,
-      );
-    }
-    return { status: checked, waiting: null };
+    const checked = await continueSetup(responses ? { responses } : {});
+    return {
+      status: checked,
+      waiting:
+        checked.setup.step === 'done'
+          ? null
+          : 'Cloudflare is still issuing the certificate. This can take up to 24 hours for a new domain.',
+    };
   } catch (error) {
     if (error instanceof OperatorClientError && error.code === 'https_check_failed') {
       return { status, waiting: text(error.message) };
@@ -290,29 +282,32 @@ async function addProjectDomain(client: OperatorClient, args: OperatorArgs): Pro
     hostname,
     expected: preview.state,
   });
+  const { revision } = assigned.setup;
   const continueSetup = async (body: Record<string, unknown> = {}) => {
     const { domain } = await request<{ domain: ProjectDomainStatus }>(
       client,
       args,
       `/project-domains/${encodeURIComponent(hostname)}/continue`,
-      { assignment: assigned.state.assignment, revision: assigned.setup.revision, ...body },
+      { assignment: assigned.state.assignment, revision, ...body },
     );
+    // Another administrator can start the setup again at any time. Then this request changed nothing.
+    if (domain.setup.revision !== revision) {
+      throw new OperatorClientError(
+        `The setup started again while this command ran. ${CHECK_THEN_FINISH}`,
+      );
+    }
     return domain;
   };
-  const runStep = async (name: 'access' | 'dns', label: string) => {
+  const runStep = async (label: string) => {
     const next = await continueSetup();
-    // Another administrator can start the setup again at any time, which goes back to its first step.
-    if (SETUP_STEPS.indexOf(next.setup.step) <= SETUP_STEPS.indexOf(name)) {
-      throw new OperatorClientError(`This step didn't complete: ${label}. ${CHECK_THEN_FINISH}`);
-    }
     if (!args.json) {
       step(label);
     }
     return next;
   };
   // Running the command again repeats all steps. They skip what already exists.
-  await runStep('access', 'Cloudflare Access and routing');
-  const prepared = await runStep('dns', 'DNS records and Workers routes');
+  await runStep('Cloudflare Access and routing');
+  const prepared = await runStep('DNS records and Workers routes');
   const needsCheck = prepared.setup.step === 'https';
   const { status, waiting } = needsCheck
     ? await finishOverHttps(hostname, prepared, continueSetup)

@@ -155,6 +155,17 @@ function setupSteps(...steps: Array<SetupStep>) {
   return () => Response.json({ domain: domainStatus(steps.shift()!) });
 }
 
+/** The setup goes on up to `step`, and then the response to the next request is for another run. */
+function setupStartsAgain({ after, at }: { after: Array<SetupStep>; at: SetupStep }) {
+  const steps = [...after];
+  return () => {
+    const step = steps.shift();
+    return Response.json({
+      domain: step ? domainStatus(step, true) : domainStatus(at, true, 2),
+    });
+  };
+}
+
 /** Both first steps complete, and the platform rejects the responses of the HTTPS check. */
 function setupWithFailingCheck() {
   const steps = setupSteps('dns', 'https');
@@ -265,7 +276,7 @@ describe('void platform domain add', () => {
     });
 
     it('is named with --json while the certificate is missing', async () => {
-      const steps: Array<'dns' | 'https'> = ['dns', 'https'];
+      const steps: Array<'dns' | 'https'> = ['dns', 'https', 'https'];
       servePlatform(
         {
           '/projects/previews/domain': planned(redirected),
@@ -331,41 +342,54 @@ describe('void platform domain add', () => {
   });
 
   // Another administrator assigns the domain again, which goes back to the first step.
-  it.each<[during: string, steps: Array<SetupStep>, error: string]>([
-    [
-      'the DNS step',
-      ['dns', 'access'],
-      `This step didn't complete: DNS records and Workers routes. ${CHECK_THEN_FINISH}`,
-    ],
-    [
-      'the HTTPS check',
-      ['dns', 'https', 'access'],
-      `The setup started again while this command ran. ${CHECK_THEN_FINISH}`,
-    ],
-    [
-      'the HTTPS check, and waits for it again',
-      ['dns', 'https', 'https'],
-      `The setup started again while this command ran. ${CHECK_THEN_FINISH}`,
-    ],
-    [
-      'the HTTPS check, and is at the DNS step',
-      ['dns', 'https', 'dns'],
-      `The setup started again while this command ran. ${CHECK_THEN_FINISH}`,
-    ],
-  ])('fails if the setup started again during %s', async (_name, steps, error) => {
-    for (const flags of [[], ['--json']]) {
-      output = '';
-      servePlatform({
+  describe.each<[during: string, after: Array<SetupStep>]>([
+    ['the first step', []],
+    ['the DNS step', ['dns']],
+    ['the HTTPS check', ['dns', 'https']],
+  ])('fails if the setup started again during %s', (_during, after) => {
+    it.each<[at: SetupStep, responds: boolean]>([
+      ['access', true],
+      ['access', false],
+      ['dns', true],
+      ['dns', false],
+      ['https', true],
+      ['https', false],
+      ['done', true],
+      ['done', false],
+    ])('and is at %s (the domain responds: %s)', async (at, responds) => {
+      for (const flags of [[], ['--json']]) {
+        output = '';
+        servePlatform(
+          {
+            '/projects/previews/domain': planned(WITH_SUBDOMAINS),
+            [`/project-domains/${DOMAIN}/continue`]: setupStartsAgain({ after, at }),
+          },
+          responds ? undefined : null,
+        );
+
+        await expect(
+          run('add', DOMAIN, '--project', 'previews', '--yes', ...flags),
+        ).rejects.toThrow(`The setup started again while this command ran. ${CHECK_THEN_FINISH}`);
+
+        expect(printed()).not.toMatch(
+          /already active|"active"|are redirected\. *$|HTTPS check|certificate/,
+        );
+      }
+    });
+  });
+
+  it('is done if an open page completed the setup and the domain does not respond here', async () => {
+    servePlatform(
+      {
         '/projects/previews/domain': planned(WITH_SUBDOMAINS),
-        [`/project-domains/${DOMAIN}/continue`]: setupSteps(...steps),
-      });
+        [`/project-domains/${DOMAIN}/continue`]: setupSteps('dns', 'https', 'done'),
+      },
+      null,
+    );
 
-      await expect(run('add', DOMAIN, '--project', 'previews', '--yes', ...flags)).rejects.toThrow(
-        error,
-      );
+    await run('add', DOMAIN, '--project', 'previews', '--yes', '--json');
 
-      expect(printed()).not.toMatch(/already active|"active"|are redirected\. *$|HTTPS check/);
-    }
+    expect(JSON.parse(output)).toMatchObject({ active: true, waiting: null });
   });
 
   it('runs one step after the other, then hands on what the domain says over HTTPS', async () => {
@@ -619,7 +643,7 @@ describe('void platform domain add', () => {
     servePlatform(
       {
         '/projects/previews/domain': planned(),
-        [`/project-domains/${DOMAIN}/continue`]: setupSteps('dns', 'https'),
+        [`/project-domains/${DOMAIN}/continue`]: setupSteps('dns', 'https', 'https'),
       },
       null,
     );
