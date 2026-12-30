@@ -2,6 +2,7 @@ import {
   apiPath,
   assertWorkerRoutesWritable,
   CloudflareApiError,
+  isDefinitiveCloudflareRefusal,
 } from '@void/deploy-cloudflare/api';
 import { isRecord } from '@void/deploy-core';
 import {
@@ -263,7 +264,13 @@ async function checkRuntimeToken(
         ? apiPath`/accounts/${env.CF_ACCOUNT_ID}`
         : apiPath`/zones/${env.CF_ZONE_ID}`;
     const found = await api.request<unknown>('GET', `${base}${read}`);
-    if (refuse?.when !== 'found' || !Array.isArray(found) || found.length === 0) {
+    if (refuse?.when !== 'found') {
+      return;
+    }
+    if (!Array.isArray(found)) {
+      throw new TypeError(`Cloudflare's response to ${read} has no list.`);
+    }
+    if (found.length === 0) {
       return;
     }
   } catch (error) {
@@ -274,7 +281,8 @@ async function checkRuntimeToken(
       throw new OperatorError(409, refuse.message, 'invalid_state');
     }
     const details = { feature: platformFeatureSlug(name), permission };
-    if (error instanceof CloudflareApiError && (error.status === 401 || error.status === 403)) {
+    // A proxy in front of Cloudflare's API can respond with a 403 too, and says nothing about the token.
+    if (isDefinitiveCloudflareRefusal(error) && (error.status === 401 || error.status === 403)) {
       const planNote = platformFeaturePlanNote(name);
       throw new OperatorError(
         TOKEN_PERMISSION_MISSING_STATUS,

@@ -399,6 +399,29 @@ it.each([
   ]);
 });
 
+it.each([
+  [
+    'a 403 from a proxy',
+    'pipelines',
+    () =>
+      new Response('<h1>Forbidden</h1>', { status: 403, headers: { 'Content-Type': 'text/html' } }),
+  ],
+  [
+    'no list of service tokens',
+    'ai-search',
+    (path: string) => cfSuccess(path.endsWith('/tokens') ? null : []),
+  ],
+])('doesn’t know what the token can do after %s', async (_name, feature, answer) => {
+  await installed();
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  answerCloudflare = answer;
+  expect(await setFeature(feature, 'on')).toMatchObject({
+    status: 503,
+    body: { error: 'token_check_failed' },
+  });
+  expect(await savedCapabilities()).toMatchObject({ pipelines: false, aiSearch: false });
+});
+
 it('refuses AI Search while the account has a service token', async () => {
   await installed();
   answerCloudflare = (path) => cfSuccess(path.endsWith('/tokens') ? [{ id: 'token' }] : []);
