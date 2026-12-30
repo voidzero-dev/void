@@ -62,7 +62,7 @@ export const REQUEST_SERVER_API_SYMBOL: unique symbol = Symbol.for('void.request
 export type RequestServerApi = {
   /**
    * Runs `fn` as a new, empty request. Missing until `request-support.ts` of the app's version of
-   * Void sets it, and always missing in an app on void 1.21 or older. That `void/db` keeps one
+   * Void sets it, and always missing in an app on void 1.22 or older. That `void/db` keeps one
    * connection for the whole request, where a query in a Durable Object's critical section never gets
    * its answer.
    */
