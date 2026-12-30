@@ -29,12 +29,13 @@ export type PlatformTokenPermission = Readonly<{ key: string; type: 'edit' | 're
 
 /**
  * The runtime protocol a feature needs, and the error when the chosen runtime lacks it. Rolling
- * back says `rollback` instead when the way out differs from installing or upgrading.
+ * back says `rollback` instead when the way out differs from installing or upgrading. `null`
+ * allows the rollback, because what already works keeps working on the older runtime.
  */
 export type PlatformFeatureRuntimeRequirement = Readonly<{
   protocol: PlatformRuntimeProtocol;
   unsupported: string;
-  rollback?: string;
+  rollback?: string | null;
 }>;
 
 /** What every entry of `PLATFORM_FEATURES` and `PLATFORM_DEPLOYMENT_SETTINGS` declares. */
@@ -96,6 +97,8 @@ export type PlatformFeature = PlatformDeploymentEntry &
     runtimeTokenCheck?: string;
     /** The field of the API's deploy `/capabilities` response that reports the capability. */
     deployCapability?: PlatformDeployCapability;
+    /** The docs page with an administrator's steps, when the command alone isn't enough. */
+    guide?: `https://void.cloud/guide/${string}`;
   }>;
 
 /** A deployment manifest setting that is not a capability but moves the schema version. */
@@ -135,7 +138,9 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
       commands: ['install', 'upgrade', 'repair'],
     },
     runtimeTokenPermissions: [{ key: 'ssl_and_certificates', type: 'edit' }],
-    runtimeTokenCheck: 'Zone → SSL and Certificates → Edit on the application zone',
+    runtimeTokenCheck:
+      'Zone → SSL and Certificates → Edit and, unless the zone is dedicated, Zone → Workers Routes → Edit on the application zone',
+    guide: 'https://void.cloud/guide/platform/installation/domains#project-custom-domains',
   },
   email: {
     title: 'Email',
@@ -151,6 +156,7 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
       { key: 'email_routing_rule', type: 'edit' },
       { key: 'email_sending', type: 'edit' },
     ],
+    guide: 'https://void.cloud/guide/platform/installation/credentials#enable-email',
   },
   githubActions: {
     title: 'GitHub Actions',
@@ -389,7 +395,8 @@ export type PlatformDeploymentSettingName =
   | 'runtimeLogs'
   | 'storageLocationHint'
   | 'projectBindings'
-  | 'network';
+  | 'network'
+  | 'customDomainRoutes';
 
 /**
  * Deployment manifest settings that each introduced a schema version but aren't capabilities,
@@ -467,6 +474,19 @@ export const PLATFORM_DEPLOYMENT_SETTINGS: Readonly<
     runtime: {
       protocol: 'outboundPolicy',
       unsupported: 'The outbound network policy is on. Choose a runtime that supports it.',
+    },
+  },
+  /** Follows from `capabilities.customDomains` and the zone, so it has no field of its own. */
+  customDomainRoutes: {
+    field: 'capabilities.customDomains',
+    schemaVersion: 1,
+    enabled: (deployment: PlatformDeploymentManifestContent) =>
+      platformCustomDomainZone(deployment) !== null,
+    runtime: {
+      protocol: 'customDomainRoutes',
+      unsupported:
+        'Custom domains are on, but this runtime does not create Workers routes for them. Choose a newer runtime. If the platform was rolled back, this ends the rollback.',
+      rollback: null,
     },
   },
 };
@@ -570,14 +590,21 @@ export function assertPlatformDeploymentSchemaVersion(
 
 /**
  * The first runtime requirement the deployment needs and the runtime lacks, or `undefined`
- * when the runtime serves every enabled feature and setting.
+ * when the runtime serves every enabled feature and setting. `rollback` leaves out the
+ * requirements that a rollback doesn't have.
  */
 export function unsupportedPlatformRuntimeRequirement(
   deployment: PlatformDeploymentManifestContent,
   runtime: Readonly<Partial<Record<PlatformRuntimeProtocol, 1>>>,
+  rollback = false,
 ): PlatformFeatureRuntimeRequirement | undefined {
   for (const entry of PLATFORM_DEPLOYMENT_REQUIREMENTS) {
-    if (entry.runtime && runtime[entry.runtime.protocol] !== 1 && entry.enabled(deployment)) {
+    if (
+      entry.runtime &&
+      runtime[entry.runtime.protocol] !== 1 &&
+      !(rollback && entry.runtime.rollback === null) &&
+      entry.enabled(deployment)
+    ) {
       return entry.runtime;
     }
   }
@@ -598,9 +625,53 @@ export const PLATFORM_FLAG_FEATURES: ReadonlyArray<
   return feature.flag ? [{ capability, flag: feature.flag }] : [];
 });
 
-/** Runtime token permission groups the enabled capabilities need, once each, in table order. */
+/**
+ * Why a request for a feature that is off failed, and how an administrator turns it on. An
+ * installation that has no command or guide for the feature, and Void Cloud, only say that it's off.
+ */
+export function platformFeatureOffMessage(
+  name: PlatformCapabilityName,
+  installationId: string | undefined,
+): string {
+  const { label, flag, guide } = PLATFORM_FEATURES[name];
+  const off = `This Void platform does not enable ${label}.`;
+  if (!installationId) {
+    return off;
+  }
+  // An upgrade turns Sandbox on without a flag.
+  const upgrade = flag ? ` ${flag.name}` : name === 'sandbox' ? '' : undefined;
+  return [
+    off,
+    ...(upgrade === undefined
+      ? []
+      : [
+          `A platform administrator can turn this on with \`void platform upgrade ${installationId}${upgrade}\`.`,
+        ]),
+    ...(guide && upgrade === undefined ? ['A platform administrator can turn this on.'] : []),
+    ...(guide ? [`Instructions: ${guide}`] : []),
+  ].join(' ');
+}
+
+/**
+ * The zone where the API creates a Workers route for each custom domain. It's null when custom
+ * domains are off, and for a dedicated zone, where one route sends every request to the router.
+ */
+export function platformCustomDomainZone(
+  deployment: Pick<PlatformDeploymentManifestContent, 'application' | 'capabilities'>,
+): string | null {
+  const { application, capabilities } = deployment;
+  return capabilities.customDomains && !application.dedicatedZone && application.zoneName
+    ? application.zoneName
+    : null;
+}
+
+/**
+ * Runtime token permission groups the enabled capabilities need, once each, in table order.
+ * `customDomainZone` is what `platformCustomDomainZone` returned for the deployment.
+ */
 export function platformRuntimeTokenPermissions(
   capabilities: PlatformCapabilities,
+  customDomainZone: string | null = null,
 ): ReadonlyArray<PlatformTokenPermission> {
   const permissions = new Map<string, PlatformTokenPermission>();
   for (const name of PLATFORM_CAPABILITY_NAMES) {
@@ -611,6 +682,9 @@ export function platformRuntimeTokenPermissions(
     for (const permission of feature.runtimeTokenPermissions ?? []) {
       permissions.set(`${permission.key}:${permission.type}`, permission);
     }
+  }
+  if (customDomainZone) {
+    permissions.set('workers_routes:edit', { key: 'workers_routes', type: 'edit' });
   }
   return [...permissions.values()];
 }

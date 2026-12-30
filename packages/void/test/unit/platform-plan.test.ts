@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { stripVTControlCharacters } from 'node:util';
 import {
+  createApplicationRoutes,
   createPlatformDeploymentManifest,
   createPlatformInstallationManifest,
   createPlatformResourceNames,
@@ -1415,6 +1416,31 @@ describe('platform installation planning', () => {
         options,
       ),
     ).rejects.toThrow('can intercept requests');
+    // A project's custom domain has its route in the application zone, whatever zone it is in.
+    await expect(
+      createPlatformInstallPlan(
+        {
+          ...bound,
+          findZone: async () => activeZone,
+          findZoneForHostname: async () => ({ ...activeZone, id: 'other-zone' }),
+          listWorkerRoutes: async (zoneId) =>
+            zoneId === activeZone.id
+              ? [
+                  {
+                    id: 'route',
+                    pattern: 'api.other.test/*',
+                    script: existing.deployment.resources.dispatchWorker,
+                  },
+                ]
+              : [],
+        },
+        { ...next, controlPlaneDomain: 'api.other.test' },
+        owned,
+        options,
+      ),
+    ).rejects.toThrow(
+      'Delete it from the project with `void domain delete api.other.test`, then run the upgrade again. If no project has it, delete the route `api.other.test/*` in Cloudflare.',
+    );
     const plan = await createPlatformInstallPlan(bound, next, owned, options);
     expect(plan.apiUrl).toBe('https://example.app');
     expect(plan.installationId).toBe(owned.id);
@@ -1571,6 +1597,35 @@ describe('platform installation planning', () => {
       null,
     );
     expect(nested.deployment.application.baseDomain).toBe('apps.example.app');
+  });
+
+  it('turns custom domains on without a dedicated zone, and adds no catch-all route', async () => {
+    const plan = await createPlatformInstallPlan(
+      client({ findZone: async () => activeZone }),
+      { ...input, features: { customDomains: true } },
+      null,
+    );
+    expect(plan.deployment.capabilities.customDomains).toBe(true);
+    expect(createApplicationRoutes(plan.deployment.application)).toEqual([
+      { pattern: '*.example.app/*', zoneName: 'example.app' },
+      { pattern: '*.example.app', zoneName: 'example.app' },
+    ]);
+  });
+
+  it('refuses custom domains on workers.dev and says how to get a domain', async () => {
+    await expect(
+      createPlatformInstallPlan(
+        client(),
+        {
+          ...input,
+          applicationDomain: '',
+          zoneName: '',
+          workersDev: true,
+          features: { customDomains: true },
+        },
+        null,
+      ),
+    ).rejects.toThrow('void platform domain set <domain>');
   });
 
   it('preserves unrelated apex custom domains against dedicated-zone catch-all routes', async () => {

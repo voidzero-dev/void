@@ -5,6 +5,7 @@ import {
 } from '@void/platform';
 import type { PlatformRuntime, PlatformRuntimeMigration } from '@void/platform/installer';
 import { describe, expect, it } from 'vite-plus/test';
+import { assertPlatformRuntimeSupportsDeployment } from '../../src/cli/platform-features.ts';
 import { assertPlatformRuntimeSafety } from '../../src/cli/platform-installer-database.ts';
 import { assertPlatformRollbackCompatibility } from '../../src/cli/platform-management.ts';
 
@@ -80,6 +81,34 @@ function installed(source: PlatformRuntime) {
 }
 
 describe('platform post-success rollback', () => {
+  it('allows a runtime that creates no routes for custom domains', () => {
+    const target = runtime({
+      digest: 'a'.repeat(64),
+      migrations: [firstMigration],
+      platformVersion: '1.0.0',
+      schemaDigest: 'c'.repeat(64),
+    });
+    const source = runtime({
+      digest: 'b'.repeat(64),
+      migrations: [firstMigration],
+      platformVersion: '1.1.0',
+      rollbackSafeFrom: [{ platformVersion: '1.0.0', schemaDigest: 'c'.repeat(64) }],
+      schemaDigest: 'c'.repeat(64),
+    });
+    const installation = installed(source);
+    const deployment = createPlatformDeploymentManifest({
+      ...installation.deployment,
+      application: { baseDomain: 'apps.example.com', zoneName: 'example.com' },
+      capabilities: { ...installation.deployment.capabilities, customDomains: true },
+    });
+    expect(() => assertPlatformRuntimeSupportsDeployment(deployment, target.manifest)).toThrow(
+      'does not create Workers routes',
+    );
+    expect(() =>
+      assertPlatformRollbackCompatibility({ ...installation, deployment }, target, source),
+    ).not.toThrow();
+  });
+
   it('rejects a runtime without feature flag support when the installation advertises it', () => {
     const target = runtime({
       digest: 'a'.repeat(64),

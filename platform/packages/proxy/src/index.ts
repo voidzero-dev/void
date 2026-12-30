@@ -1,5 +1,6 @@
 import { PlatformHeader } from '@void/edge/platform-headers';
 import { checkVoidCredential } from '@void/edge/void-header-strip';
+import { platformFeatureOffMessage } from '@void/platform';
 import { verifyEmailReceipt } from '@void/platform/email-protocol';
 import { isProjectId } from '@voidcloud/api/id';
 import type { ProxyAuthorizationGrant } from '@voidcloud/api/proxy-token';
@@ -22,7 +23,13 @@ import { checkUsageBlock } from './metered.ts';
 import { isPlatformDisabled } from './platform-lifecycle.ts';
 import { verifyTenantProxyToken } from './proxy-token.ts';
 import { r2, r2DownloadBlocks } from './r2.ts';
-import { readRequestJson, requestBodyMaxBytes, RequestBodyError } from './request-body.ts';
+import {
+  readRequestJson,
+  requestBodyMaxBytes,
+  RequestBodyError,
+  requestFilesMaxBytes,
+  VERIFIED_REQUEST_BODY_DEADLINE_MS,
+} from './request-body.ts';
 import { revalidate } from './revalidate.ts';
 import type { ProxyBody, ProxyEnv } from './types.ts';
 
@@ -194,10 +201,15 @@ app.post('/*', async (context, next) => {
     // Five MiB of MIME expands to about seven MiB of base64, plus JSON metadata.
     const maxBytes =
       path === '/email' || path.startsWith('/email/') ? 8 * 1024 * 1024 : requestBodyMaxBytes(path);
-    body = await readRequestJson(context.req.raw, maxBytes);
+    body = await readRequestJson(
+      context.req.raw,
+      maxBytes,
+      bearer ? VERIFIED_REQUEST_BODY_DEADLINE_MS : undefined,
+    );
   } catch (error) {
     if (path !== '/email' && !path.startsWith('/email/') && error instanceof RequestBodyError) {
-      return context.json({ error: error.message }, error.status);
+      const maxFileBytes = error.status === 413 ? requestFilesMaxBytes(path) : undefined;
+      return context.json({ error: error.message, maxFileBytes }, error.status);
     }
     return context.json({ error: 'invalid JSON body' }, 400);
   }
@@ -288,7 +300,7 @@ app.post('/ai/*', async (context, next) => {
       {
         error: 'platform capability unavailable',
         capability: 'ai',
-        message: 'This Void platform does not enable AI.',
+        message: platformFeatureOffMessage('ai', context.env.PLATFORM_INSTALLATION_ID),
       },
       501,
     );
@@ -311,7 +323,7 @@ app.post('/email/*', async (context, next) => {
       {
         error: 'platform capability unavailable',
         capability: 'email',
-        message: 'This Void platform does not enable email.',
+        message: platformFeatureOffMessage('email', context.env.PLATFORM_INSTALLATION_ID),
       },
       501,
     );

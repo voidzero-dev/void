@@ -1552,6 +1552,9 @@ function parseAppNameQuery(url: string): string | null {
   }
 }
 
+/** The D1 Time Travel bookmark that `mockCfApi` answers unless a test sets its own. */
+export const MOCK_D1_BOOKMARK = '00000085-0000024c-00004ef2-0a83ea2fceebc654';
+
 export type CfApiMocks = {
   createD1: (url: string, init?: RequestInit) => Response;
   createKV: (url: string, init?: RequestInit) => Response;
@@ -1571,6 +1574,8 @@ export type CfApiMocks = {
   deleteQueue: (url: string, init?: RequestInit) => Response;
   deleteWorker: (url: string, init?: RequestInit) => Response | Promise<Response>;
   queryD1: (url: string, init?: RequestInit) => Response | Promise<Response>;
+  readD1Bookmark: (url: string, init?: RequestInit) => Response | Promise<Response>;
+  restoreD1: (url: string, init?: RequestInit) => Response | Promise<Response>;
   uploadWorker: (url: string, init?: RequestInit) => Response | Promise<Response>;
   assetUploadSession: (url: string, init?: RequestInit) => Response | Promise<Response>;
   assetUpload: (url: string, init?: RequestInit) => Response | Promise<Response>;
@@ -1620,6 +1625,8 @@ const baseDefaultMocks: Omit<CfApiMocks, 'uploadWorker' | 'listWorkerBindings' |
   deleteHyperdrive: () => cfSuccess(null),
   deleteQueue: () => cfSuccess(null),
   queryD1: () => cfSuccess([{ results: [] }]),
+  readD1Bookmark: () => cfSuccess({ bookmark: MOCK_D1_BOOKMARK }),
+  restoreD1: () => cfSuccess({ previous_bookmark: MOCK_D1_BOOKMARK }),
   assetUploadSession: async (_url: string, init?: RequestInit) => {
     // Echo the manifest hashes so the mock bucket matches what the deploy
     // route computed.
@@ -2278,6 +2285,12 @@ export function mockCfApi(overrides: Partial<CfApiMocks> = {}): MockCfApiHandle 
     }
     if (method === 'POST' && url.includes('/d1/database/') && url.includes('/query')) {
       return mocks.queryD1(url, init);
+    }
+    if (method === 'GET' && url.includes('/time_travel/bookmark')) {
+      return mocks.readD1Bookmark(url, init);
+    }
+    if (method === 'POST' && url.includes('/time_travel/restore')) {
+      return mocks.restoreD1(url, init);
     }
     if (method === 'POST' && url.includes('/d1/database')) {
       return mocks.createD1(url, init);

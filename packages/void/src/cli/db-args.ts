@@ -1,4 +1,4 @@
-import { isD1Bookmark } from './cf-command-values.ts';
+import { isD1Bookmark, parseRestoreTime } from '@void/deploy-cloudflare/api';
 import type { CliInput } from './cli-command.ts';
 import { parseCliArgs } from './cli-run.ts';
 import { voidCommand } from './commands.ts';
@@ -39,40 +39,11 @@ export type DbArgs =
       action: 'restore';
       target: { bookmark: string } | { timestamp: string };
       platform?: 'cloudflare';
+      /** The slug of a project on a Void platform. */
+      project?: string;
       yes?: boolean;
     }
   | { action: 'rename-migrations' };
-
-/**
- * Read a restore time as a UTC ISO string. A time without a zone would depend on where the
- * command runs, `new Date` rolls impossible dates over (Feb 30 becomes Mar 2), and it keeps only
- * milliseconds, so all three are rejected instead of restoring to a moment the user did not write.
- */
-function parseRestoreTime(value: string): string | undefined {
-  const match =
-    /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,3})?)?(?:Z|([+-])(\d{2}):(\d{2}))$/i.exec(
-      value,
-    );
-  const time = new Date(value);
-  if (!match || Number.isNaN(time.getTime())) {
-    return undefined;
-  }
-  const offsetMinutes = match[7]
-    ? (match[7] === '-' ? -1 : 1) * (Number(match[8]) * 60 + Number(match[9]))
-    : 0;
-  const written = new Date(time.getTime() + offsetMinutes * 60_000);
-  const fields = [
-    written.getUTCFullYear(),
-    written.getUTCMonth() + 1,
-    written.getUTCDate(),
-    written.getUTCHours(),
-    written.getUTCMinutes(),
-    written.getUTCSeconds(),
-  ];
-  return fields.every((field, index) => field === Number(match[index + 1] ?? 0))
-    ? time.toISOString()
-    : undefined;
-}
 
 /** The options `void db` commands read; each command accepts only its own. */
 type DbValues = {
@@ -91,6 +62,7 @@ type DbValues = {
   bookmark?: string;
   timestamp?: string;
   platform?: 'cloudflare';
+  project?: string;
 };
 
 export function toDbArgs(input: CliInput): DbArgs {
@@ -136,16 +108,22 @@ export function toDbArgs(input: CliInput): DbArgs {
       };
     }
     case 'restore': {
-      const platform = values.platform;
+      const { platform, yes } = values;
+      const project = values.project?.trim();
+      if (project && platform) {
+        throw new Error(
+          'db: --project names a project on a Void platform, so it does not work with --platform cloudflare.',
+        );
+      }
       const bookmark = values.bookmark?.trim();
       const timestamp = values.timestamp?.trim();
       if (bookmark && !timestamp) {
         if (!isD1Bookmark(bookmark)) {
           throw new Error(
-            'db: --bookmark must be a D1 restore point printed by `void deploy`, for example 00000085-0000024c-00004ef2.',
+            'db: --bookmark must be a D1 restore point printed by `void deploy` or `void db migrate --remote`, for example 00000085-0000024c-00004ef2.',
           );
         }
-        return { action, target: { bookmark }, platform, yes: values.yes };
+        return { action, target: { bookmark }, platform, project, yes };
       }
       if (timestamp && !bookmark) {
         const time = parseRestoreTime(timestamp);
@@ -154,7 +132,7 @@ export function toDbArgs(input: CliInput): DbArgs {
             'db: --timestamp must be a valid ISO 8601 time with Z or an offset and at most millisecond precision, for example 2026-10-16T09:30:00Z.',
           );
         }
-        return { action, target: { timestamp: time }, platform, yes: values.yes };
+        return { action, target: { timestamp: time }, platform, project, yes };
       }
       throw new Error(
         'db: Usage: void db restore --bookmark <bookmark> or void db restore --timestamp <iso-time>.',

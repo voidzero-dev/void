@@ -1239,10 +1239,13 @@ export type PlatformRollbackGuardedProtocol = Extract<
 /**
  * What a runtime without the protocol cannot handle: rows an `inUse` query finds, or plan
  * limits a saved catalog sets. Older runtimes require exactly their own plan limit keys.
+ *
+ * `always` checks the database whenever the runtime lacks the protocol. Otherwise it's only checked
+ * when the installation record or the installed runtime has the protocol.
  */
 type PlatformRollbackGuard =
-  | Readonly<{ inUse: string; refusal: string }>
-  | Readonly<{ planLimits: ReadonlyArray<keyof PlanLimits> }>;
+  | Readonly<{ inUse: string; refusal: string; always?: true }>
+  | Readonly<{ planLimits: ReadonlyArray<keyof PlanLimits>; always?: undefined }>;
 
 const PLATFORM_ROLLBACK_GUARDS: Readonly<
   Record<PlatformRollbackGuardedProtocol, PlatformRollbackGuard>
@@ -1269,8 +1272,10 @@ const PLATFORM_ROLLBACK_GUARDS: Readonly<
   },
   projectLimits: { planLimits: planLimitsIntroducedBy(['projectLimits']) },
   sandboxSnapshotLimits: { planLimits: planLimitsIntroducedBy(['sandboxSnapshotLimits']) },
-  // Older runtimes read a catalog with a Sandbox size limit, but don't apply it.
+  // Older runtimes read a catalog with a Sandbox size limit, but don't apply it. An older CLI can
+  // drop the marker when it saves the installation record.
   sandboxSizeLimit: {
+    always: true,
     inUse: `SELECT EXISTS (SELECT 1 FROM platform_settings, LATERAL jsonb_array_elements(value->'plans') plan
       WHERE key='plans:catalog' AND coalesce(plan->>'sandboxMaxInstanceType', 'standard-4') <> 'standard-4')
     AS in_use`,
@@ -1279,8 +1284,36 @@ const PLATFORM_ROLLBACK_GUARDS: Readonly<
   },
 };
 
-export const PLATFORM_ROLLBACK_GUARDED_PROTOCOLS: ReadonlyArray<PlatformRollbackGuardedProtocol> =
-  Object.keys(PLATFORM_ROLLBACK_GUARDS) as Array<PlatformRollbackGuardedProtocol>;
+/**
+ * The guarded protocols that `target` lacks and an existing platform can rely on, because
+ * `installed` has them or because nothing records that it does.
+ */
+export function removedRollbackProtocols(
+  target: Readonly<Partial<Record<PlatformRollbackGuardedProtocol, 0 | 1>>>,
+  installed: ReadonlyArray<
+    Readonly<Partial<Record<PlatformRollbackGuardedProtocol, 0 | 1>>> | undefined
+  >,
+): ReadonlyArray<PlatformRollbackGuardedProtocol> {
+  const guarded = Object.keys(PLATFORM_ROLLBACK_GUARDS) as Array<PlatformRollbackGuardedProtocol>;
+  return guarded.filter(
+    (protocol) =>
+      target[protocol] !== 1 &&
+      (PLATFORM_ROLLBACK_GUARDS[protocol].always ||
+        installed.some((record) => record?.[protocol] === 1)),
+  );
+}
+
+/** Check a rollback plan, which holds no lifecycle lock. */
+export function assertPlatformRollbackSafe(
+  databaseUrl: string,
+  installationId: string,
+  ownershipNonce: string,
+  protocols: ReadonlyArray<PlatformRollbackGuardedProtocol>,
+): Promise<void> {
+  return readClaimedPlatformDatabase(databaseUrl, installationId, ownershipNonce, (pool) =>
+    assertRollbackSafe(pool, protocols),
+  );
+}
 
 /**
  * Refuses a rollback to a runtime without `protocols` while the platform database still

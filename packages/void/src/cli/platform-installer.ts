@@ -41,7 +41,7 @@ import {
   assertVoidCreatedHyperdriveTrustsDatabase,
   claimPlatformDatabase,
   assertPlatformRuntimeSafety,
-  PLATFORM_ROLLBACK_GUARDED_PROTOCOLS,
+  removedRollbackProtocols,
 } from './platform-installer-database.ts';
 import {
   platformHealthCheckUrls,
@@ -247,7 +247,10 @@ export async function installPlatform(
   const resolvedRuntime = dependencies.runtime ?? resolvePlatformRuntime();
   const runtimeDirectory = resolvedRuntime.directory;
   const runtime = resolvedRuntime.manifest;
-  assertPlatformRuntimeSupportsDeployment(plan.deployment, runtime);
+  // `assertPlatformRollbackCompatibility` checked a rollback's runtime.
+  if (dependencies.operation !== 'rollback') {
+    assertPlatformRuntimeSupportsDeployment(plan.deployment, runtime);
+  }
   const hasEmailGatewayArtifact = runtime.artifacts.emailGateway !== undefined;
   if (
     existing?.steps.some((step) => step.key === 'private-previews-initialized:v1') &&
@@ -416,19 +419,14 @@ export async function installPlatform(
   const upgradePreflightLock = dependencies.upgradePreflightLock;
   const authenticationInput = { state, runtime, authenticationProtocolTransition, dependencies };
   let checkedAuthentication: PlatformLiveAuthenticationState | null | undefined;
+  const installedRuntimes = [state.manifest, dependencies.databaseRollbackSource?.manifest];
+  const removed =
+    hadPriorWorkers || existing?.databaseSchemaDigest
+      ? removedRollbackProtocols(runtime, installedRuntimes)
+      : [];
   const checkResourceCompatibility = async (
     lock: Pick<PlatformDatabaseLifecycleLock, 'assertRollbackSafe'>,
   ) => {
-    // An older CLI can drop the Sandbox size marker when saving a checkpoint.
-    // Check the catalog on existing databases even when the marker is gone.
-    const checkSandboxSize = hadPriorWorkers || !!existing?.databaseSchemaDigest;
-    const removed = PLATFORM_ROLLBACK_GUARDED_PROTOCOLS.filter(
-      (protocol) =>
-        runtime[protocol] !== 1 &&
-        ((protocol === 'sandboxSizeLimit' && checkSandboxSize) ||
-          state.manifest[protocol] === 1 ||
-          dependencies.databaseRollbackSource?.manifest[protocol] === 1),
-    );
     if (removed.length === 0) {
       return;
     }
@@ -1241,6 +1239,8 @@ export {
 export { recordResource } from './platform-installer-resources.ts';
 
 export {
+  assertPlatformRollbackSafe,
+  removedRollbackProtocols,
   PLAN_DATABASE_TIMEOUTS,
   PlatformDatabaseUnreachableError,
   platformDatabaseClientUrl,

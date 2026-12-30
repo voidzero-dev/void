@@ -120,6 +120,8 @@ export type ApiEnv = Env & {
     DEPLOYMENTS_QUEUE_NAME?: string;
     SITE_DOMAIN?: string;
     PLATFORM_APPLICATION?: string;
+    /** The application domain's zone, on a platform without `PLATFORM_APPLICATION`. */
+    PLATFORM_ZONE?: string;
     PLATFORM_APP_ACCESS?: 'public' | 'platform' | 'custom';
     PLATFORM_APP_ACCESS_SETUP_TOKEN?: string;
     DASHBOARD_URL?: string;

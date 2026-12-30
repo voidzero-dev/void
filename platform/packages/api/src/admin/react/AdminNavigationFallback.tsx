@@ -10,6 +10,7 @@ import { SectionStack } from './views/SectionStack.tsx';
 
 const TITLES: Partial<Record<AdminPageId, string>> = {
   platformStatus: 'Platform status',
+  platformUpgrade: 'New version',
   dashboard: 'Dashboard',
   plans: 'Plans',
   planEdit: 'Edit plan',

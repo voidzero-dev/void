@@ -84,10 +84,16 @@ export async function runRollbackCommand(
     ? (JSON.parse(target.applied_migrations) as Array<string>)
     : [];
   let migrationDiff = currentMigrations.filter((m) => !targetMigrations.includes(m));
+  if (target.unread_database) {
+    warnSavedMigrations(target.unread_database);
+  }
+  const confirmDiff = () =>
+    confirmUnrevertedMigrations(migrationDiff, 'deployment', ` --project=${linked.slug}`);
+  await confirmDiff();
 
+  let allowMissingMigrations: Array<string> | undefined;
   let result: Awaited<ReturnType<PlatformClient['rollback']>> | undefined;
   while (!result) {
-    await confirmUnrevertedMigrations(migrationDiff, 'deployment');
     const s = createSpinner();
     s.start('Rolling back...');
     try {
@@ -95,21 +101,32 @@ export async function runRollbackCommand(
       // drifted between our preflight and its in-lock re-read.
       result = await client.rollback(linked.projectId, targetId, {
         allowDestructive: migrationDiff.length > 0 ? migrationDiff : undefined,
+        allowMissingMigrations,
       });
       s.stop('Rollback complete.');
     } catch (err) {
-      // After an earlier rollback, the platform still counts the migrations of the newer deployment.
-      // The live one doesn't list them. Ask about the platform's list instead.
-      const applied =
-        err instanceof PlatformApiError && err.code === 'destructive_rollback'
-          ? parsePlatformErrorBody(err.body)?.destructiveMigrations
-          : undefined;
-      if (!applied) {
+      const failure = err instanceof PlatformApiError ? err : undefined;
+      const payload = failure && parsePlatformErrorBody(failure.body);
+      if (failure?.code === 'destructive_rollback' && payload?.destructiveMigrations) {
+        // After an earlier rollback, the platform still counts the migrations of the newer
+        // deployment. The live one doesn't list them. Ask about the platform's list instead.
+        s.stop('The platform has another list of applied migrations.');
+        migrationDiff = payload.destructiveMigrations;
+        await confirmDiff();
+      } else if (
+        failure?.code === 'rollback_migrations_unconfirmed' &&
+        payload?.missingMigrations
+      ) {
+        s.stop('The database may not match this deployment.');
+        if (payload.unreadDatabase && !target.unread_database) {
+          warnSavedMigrations(payload.unreadDatabase);
+        }
+        await confirmMissingMigrations(payload.missingMigrations);
+        allowMissingMigrations = payload.missingMigrations;
+      } else {
         s.stop('Rollback failed.');
         throw err;
       }
-      s.stop('The platform has another list of applied migrations.');
-      migrationDiff = applied;
     }
   }
 
@@ -212,7 +229,11 @@ async function runCloudflareRollback(
     const migrationDiff = current.metadata.migrations.filter(
       (migration) => !targetSet.has(migration),
     );
-    await confirmUnrevertedMigrations(migrationDiff, 'version', restorePlatformFlag);
+    await confirmUnrevertedMigrations(
+      migrationDiff,
+      'version',
+      restorePlatformFlag ? ' --platform cloudflare' : '',
+    );
   }
 
   const spinner = createSpinner();
@@ -236,11 +257,32 @@ async function confirmRollbackOrExit(): Promise<void> {
   }
 }
 
+/** Say that a rollback was compared with a list that may no longer match the database. */
+function warnSavedMigrations(binding: string): void {
+  log.warn(
+    `Void could not read D1 database ${binding}. It compared the deployment with the last saved list of migrations, which can be out of date.`,
+  );
+}
+
+/** List migrations that the deployment may need and the database lacks, and ask. */
+async function confirmMissingMigrations(missing: ReadonlyArray<string>): Promise<void> {
+  log.warn(
+    `The database doesn't list ${formatCount(missing.length, 'migration')} that this deployment may need:`,
+  );
+  for (const migration of missing) {
+    log.message(`  ${dim('•')} ${migration}`);
+  }
+  log.message(
+    dim('If their tables or columns are missing, requests that use them fail after the rollback.'),
+  );
+  await confirmRollbackOrExit();
+}
+
 /** List migrations the rollback will not revert and ask before continuing. */
 async function confirmUnrevertedMigrations(
   migrationDiff: Array<string>,
   noun: 'deployment' | 'version',
-  restorePlatformFlag = false,
+  restoreFlag: string,
 ): Promise<void> {
   if (migrationDiff.length === 0) {
     return;
@@ -256,13 +298,11 @@ async function confirmUnrevertedMigrations(
       'Rolling back will NOT revert these migrations. The older code will run against the current schema.',
     ),
   );
-  if (noun === 'version') {
-    log.message(
-      dim(
-        `For D1, \`void db restore${restorePlatformFlag ? ' --platform cloudflare' : ''} --bookmark <bookmark>\` undoes them with the restore point deploy printed before migrating. ` +
-          'Restore points expire after 7 days on Workers Free and 30 days on Paid; undo older migrations with a new migration.',
-      ),
-    );
-  }
+  log.message(
+    dim(
+      `For D1, \`void db restore${restoreFlag} --bookmark <bookmark>\` undoes them with the restore point deploy printed before migrating. ` +
+        'Restore points expire after 7 days on Workers Free and 30 days on Paid; undo older migrations with a new migration.',
+    ),
+  );
   await confirmRollbackOrExit();
 }
