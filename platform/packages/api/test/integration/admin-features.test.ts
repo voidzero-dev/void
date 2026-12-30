@@ -530,7 +530,7 @@ it('shows which steps of custom domains are done, and turns them on after the la
       isActive ||= method === 'PUT';
       return isActive
         ? cfSuccess({ origin: 'cname.example.app', status: 'active' })
-        : cfError('Not found', 404);
+        : cfError('Resource not found.', 404, 1551);
     }
     return hasEdit ? cfSuccess([]) : cfError('Forbidden', 403, 10_000);
   };
@@ -612,7 +612,7 @@ it('sets a missing fallback origin when custom domains are already on', async ()
     isActive ||= method === 'PUT';
     return isActive
       ? cfSuccess({ origin: 'cname.example.app', status: 'active' })
-      : cfError('Not found', 404);
+      : cfError('Resource not found.', 404, 1551);
   });
   await page.goto(`${ORIGIN}/admin/features/custom-domains`);
   await lastStep().getByText('example.app has no fallback origin').waitFor();
@@ -663,7 +663,7 @@ it('doesn’t turn custom domains on again from a page that still shows them as 
   let wasSet = false;
   answerCloudflare = readyZone((method) => {
     wasSet ||= method === 'PUT';
-    return cfError('Not found', 404);
+    return cfError('Resource not found.', 404, 1551);
   });
   await page.goto(`${ORIGIN}/admin/features/custom-domains`);
   const setOrigin = lastStep().getByRole('button', { name: 'Set fallback origin' });
@@ -699,7 +699,7 @@ it('says on the setup page that a saved change didn’t reach the Workers yet', 
 
 it('links to the setup page while custom domains are on', async () => {
   await installed({ customDomains: true });
-  answerCloudflare = readyZone(() => cfError('Not found', 404));
+  answerCloudflare = readyZone(() => cfError('Resource not found.', 404, 1551));
   await page.goto(`${ORIGIN}/admin/features`);
   expect(await featureSwitch('Custom domains').isChecked()).toBe(true);
   await row('Custom domains').getByRole('link', { name: 'Setup' }).click();
@@ -747,7 +747,7 @@ it.each([false, true])(
       isActive ||= method === 'PUT';
       return isActive
         ? cfSuccess({ origin: 'cname.example.app', status: 'active' })
-        : cfError('Not found', 404);
+        : cfError('Resource not found.', 404, 1551);
     });
     await page.goto(`${ORIGIN}/admin/features/custom-domains`);
     await page.getByText('Found', { exact: true }).waitFor();
@@ -779,10 +779,41 @@ it.each([false, true])(
   30_000,
 );
 
+it('keeps asking for the DNS record while Cloudflare’s status of the zone gives no reason', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  await installed({ customDomains: true });
+  let saved = { origin: 'cname.example.app', status: 'deployment_timed_out' };
+  answerCloudflare = readyZone((method) =>
+    method === 'PUT'
+      ? cfError('The fallback origin needs a proxied DNS record.', 400, 1)
+      : cfSuccess(saved),
+  );
+  await page.goto(`${ORIGIN}/admin/features/custom-domains`);
+  await page.getByText('Found', { exact: true }).waitFor();
+  const tryAgain = lastStep().getByRole('button', { name: 'Try again' });
+  await tryAgain.click();
+
+  const step = page.locator('[aria-current="step"]');
+  await step.getByRole('heading', { name: 'Add one DNS record' }).waitFor();
+  await step.getByRole('definition').filter({ hasText: '100::' }).waitFor();
+  await step.getByRole('button', { name: 'Open DNS in Cloudflare' }).waitFor();
+  await lastStep().getByText('The fallback origin needs a proxied DNS record.').waitFor();
+
+  // Another service's hostname replaces what Cloudflare said about this one.
+  saved = { origin: 'shops.example.app', status: 'active' };
+  await tryAgain.click();
+  await lastStep().getByRole('status').getByText('shops.example.app').waitFor();
+  expect(await lastStep().getByText('needs a proxied DNS record').count()).toBe(0);
+  await page.getByText('Found', { exact: true }).waitFor();
+  expect(pageErrors).toEqual([]);
+}, 30_000);
+
 it('goes back to the token when Cloudflare refuses to set the fallback origin', async () => {
   await installed({});
   answerCloudflare = readyZone((method) =>
-    method === 'PUT' ? cfError('Forbidden', 403, 10_000) : cfError('Not found', 404),
+    method === 'PUT'
+      ? cfError('Forbidden', 403, 10_000)
+      : cfError('Resource not found.', 404, 1551),
   );
   await page.goto(`${ORIGIN}/admin/features/custom-domains`);
   await page.getByText('Void can’t tell Read from Edit').waitFor();
@@ -798,7 +829,7 @@ it('goes back to the token when Cloudflare refuses to set the fallback origin', 
 it('doesn’t call a permission missing when Cloudflare only doesn’t respond', async () => {
   vi.spyOn(console, 'error').mockImplementation(() => {});
   await installed({});
-  const ready = readyZone(() => cfError('Not found', 404));
+  const ready = readyZone(() => cfError('Resource not found.', 404, 1551));
   answerCloudflare = ready;
   await page.goto(`${ORIGIN}/admin/features/custom-domains`);
   await lastStep().getByText('Void sets').waitFor();

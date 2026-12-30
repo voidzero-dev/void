@@ -129,15 +129,15 @@ export function CustomDomainsSetupPage({ path, platformName, username }: AdminPa
   }
 
   const { zone, target, permissions, stepsDone } = setup;
-  const refusedOrigin = refusal?.details?.fallbackOrigin;
-  const fallbackOrigin =
-    refusedOrigin && setup.fallbackOrigin.kind === 'none' ? refusedOrigin : setup.fallbackOrigin;
+  const fallbackOrigin = latestFallbackOrigin(
+    setup.fallbackOrigin,
+    refusal?.details?.fallbackOrigin,
+  );
   // Setting the fallback origin can show that the token only has Read, which the check can't tell.
   const refusedPermission =
     refusal?.error === 'token_permission_missing' ? (refusal.details?.permission ?? null) : null;
   // The DNS check also passes for a wildcard record, and Cloudflare can still want one for the hostname.
-  const isRecordRefused =
-    stepsDone === 3 && 'reason' in fallbackOrigin && fallbackOrigin.reason !== null;
+  const isRecordRefused = stepsDone === 3 && hasReason(fallbackOrigin);
   /** The step that Cloudflare sends the administrator back to, after its check passed. */
   const reopenedStep = refusedPermission ? 1 : isRecordRefused ? 3 : null;
   const stepState = (step: number) => {
@@ -440,6 +440,28 @@ export function CustomDomainsSetupPage({ path, platformName, username }: AdminPa
       )}
     </Layout>
   );
+}
+
+/**
+ * The zone's fallback origin, or why Cloudflare just refused to set it. Cloudflare can leave the reason
+ * out of what it says about the zone, so a refusal with one holds until the origin works, is another
+ * one, or has its own reason.
+ */
+function latestFallbackOrigin(
+  saved: FallbackOriginState,
+  refused: FallbackOriginState | undefined,
+): FallbackOriginState {
+  if (!refused || saved.kind === 'active' || saved.kind === 'other') {
+    return saved;
+  }
+  if (saved.kind === 'none') {
+    return refused;
+  }
+  return hasReason(refused) && !hasReason(saved) ? refused : saved;
+}
+
+function hasReason(state: FallbackOriginState): boolean {
+  return 'reason' in state && state.reason !== null;
 }
 
 type FallbackOriginNote = Readonly<{
