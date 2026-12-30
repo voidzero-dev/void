@@ -56,6 +56,7 @@ import {
   TEST_LOGIN_CONNECTION_ID,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
+import { createInstallationTable } from './security-fixtures.ts';
 
 const origin = 'https://api.example.com';
 const issuer = 'https://identity.bootstrap-example.com';
@@ -75,9 +76,7 @@ let jwk: Record<string, unknown>;
 let authorization: URL;
 beforeAll(async () => {
   env = await setupEnv();
-  await env.db.execute(
-    sql`CREATE TABLE IF NOT EXISTS __void_platform_installation (singleton boolean PRIMARY KEY, installation_id text NOT NULL)`,
-  );
+  await createInstallationTable(env);
   const keys = await generateKeyPair('ES256', { extractable: true });
   privateKey = keys.privateKey;
   jwk = { ...(await exportJWK(keys.publicKey)), alg: 'ES256', kid: 'bootstrap-key', use: 'sig' };

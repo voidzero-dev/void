@@ -1,7 +1,7 @@
 import type { ChildProcess } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import spawn from 'cross-spawn';
+import { spawnSync } from 'cross-spawn';
 import { chromium } from 'playwright';
 import type { Browser, Page } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
@@ -85,7 +85,7 @@ describe('playground/websockets', () => {
 
   beforeAll(async () => {
     fixture = await createIsolatedPlayground(ROOT, 'playground/websockets');
-    const build = spawn.sync('vp', ['run', 'build'], {
+    const build = spawnSync('vp', ['run', 'build'], {
       cwd: fixture.root,
       encoding: 'utf8',
       env: { ...process.env, VOID_INSPECTOR_PORT: 'false' },

@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import spawn from 'cross-spawn';
+import { spawnSync } from 'cross-spawn';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { build } from 'vite';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
@@ -529,7 +529,7 @@ export default defineWebSocket({
   },
 });`,
     );
-    const result = spawn.sync('vp', ['run', 'build'], {
+    const result = spawnSync('vp', ['run', 'build'], {
       cwd: fixture.root,
       encoding: 'utf8',
       env: { ...process.env, VOID_INSPECTOR_PORT: 'false' },

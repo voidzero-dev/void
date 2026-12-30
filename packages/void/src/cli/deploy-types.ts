@@ -6,8 +6,7 @@ import type { EmailHandlersScan } from '../router/email.ts';
 import type { CloudflareExecution } from './cloudflare-executor.ts';
 import type { RecordedReadinessEnv } from './cloudflare-readiness.ts';
 import type { DeployProgress } from './deploy-progress.ts';
-import type { renderAddressMap } from './email-cloudflare.ts';
-import type { EmailDns, EmailFetch } from './email-cloudflare.ts';
+import type { renderAddressMap, EmailDns, EmailFetch } from './email-cloudflare.ts';
 import type {
   EnvSchemaProbeInput,
   EnvSchemaProbeResult,
