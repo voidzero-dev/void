@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { PGlite } from '@electric-sql/pglite';
 import { createServer } from 'pglite-server';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vite-plus/test';
 import { drizzlePlugin } from '../../src/plugin-drizzle.ts';
 import { withRuntimeEnv } from '../../src/runtime/env/host.ts';
 import { beginRequest } from '../../src/runtime/request-local.ts';
@@ -205,19 +205,18 @@ describe.each(['postgresql', 'mysql'] as const)('void/db %s across requests', (d
   it('closes the connection of each query in beginRequest() after it', async () => {
     const { db, users, request } = await loadDb(dialect, url);
 
-    const { most, rows } = await beginRequest(() =>
+    const rows = await beginRequest(() =>
       request(async () => {
-        let most = 0;
         for (let query = 0; query < 20; query++) {
           await db.select().from(users);
-          most = Math.max(most, openConnections());
+          // The server sees the connection close a moment later. An idle one stays for a second.
+          await vi.waitFor(() => expect(openConnections()).toBe(0), { timeout: 400, interval: 5 });
         }
-        return { most, rows: await db.transaction(async (tx) => tx.select().from(users)) };
+        return db.transaction(async (tx) => tx.select().from(users));
       }),
     );
 
     expect(rows).toEqual(USERS);
-    expect(most).toBeLessThanOrEqual(2);
   });
 
   it('builds one pool for a transaction outside a request scope', async () => {
