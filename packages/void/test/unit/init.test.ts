@@ -623,6 +623,23 @@ describe('init summary', () => {
       lintRules: true,
     },
     { name: 'no install', lintRules: false },
+    // Init keeps the one in `devDependencies`.
+    {
+      name: 'no install and an older development dependency',
+      manifest: {
+        dependencies: { void: voidPackageJson.version },
+        devDependencies: { void: '1.0.0' },
+      },
+      lintRules: false,
+    },
+    {
+      name: 'no install and an older dependency',
+      manifest: {
+        dependencies: { void: '1.0.0' },
+        devDependencies: { void: voidPackageJson.version },
+      },
+      lintRules: true,
+    },
     // The copy of the parent folder isn't the one that the app gets.
     { name: 'no install below a release with the rules', parent: '1.99.0', lintRules: false },
     {
@@ -633,7 +650,7 @@ describe('init summary', () => {
     },
   ])(
     'loads the lint rules only if the Void that the project asked for has them: $name',
-    async ({ installs, parent, workspace, lintRules }) => {
+    async ({ installs, parent, workspace, manifest, lintRules }) => {
       const folder = await mkdtemp(join(tmpdir(), 'void-init-lint-rules-'));
       const root = join(folder, 'app');
       const install = (directory: string, version: string) => {
@@ -652,7 +669,11 @@ describe('init summary', () => {
         await mkdir(root);
         await writeFile(
           join(root, 'package.json'),
-          JSON.stringify({ name: 'app', type: 'module', devDependencies: { void: '^1.0.0' } }),
+          JSON.stringify({
+            name: 'app',
+            type: 'module',
+            ...(manifest ?? { devDependencies: { void: '^1.0.0' } }),
+          }),
         );
         if (workspace) {
           await writeFile(join(folder, 'package.json'), '{ "name": "all", "private": true }');

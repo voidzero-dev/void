@@ -2117,14 +2117,11 @@ function scaffoldPagesApp(
     pkg.type = 'module';
   }
 
-  const voidPackageSpec = resolveScaffoldDependencySpec(root, 'void', getOwnVersion());
   const template = createPagesStarterTemplate({
     framework,
     starterMode,
     packageType: pkg.type,
-    voidPackageSpec,
-    // `loadLintRules` checks any other version after the install.
-    lintRules: voidPackageSpec === getOwnVersion(),
+    voidPackageSpec: resolveScaffoldDependencySpec(root, 'void', getOwnVersion()),
     adapterPackageSpec: resolveScaffoldDependencySpec(
       root,
       SCAFFOLD_FRAMEWORKS[framework].adapterPackage,
@@ -2217,6 +2214,11 @@ function scaffoldPagesApp(
   writeFileSync(packageJsonPath, JSON.stringify(pkg, null, 2) + '\n');
   report.wrote('package.json', packageJsonExisted, 'added starter scripts and dependencies');
 
+  // `package.json` now has the `void` that the project gets. `loadLintRules` checks another version
+  // after the install.
+  if (resolveScaffoldDependencySpec(root, 'void', getOwnVersion()) !== getOwnVersion()) {
+    template.files[getGeneratedViteConfigPath(pkg.type)] = getViteConfig(framework, false);
+  }
   for (const [filePath, content] of Object.entries(template.files)) {
     writeFileIfMissing(root, filePath, content, report);
   }
