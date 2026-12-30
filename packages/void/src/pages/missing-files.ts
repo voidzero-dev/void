@@ -24,8 +24,10 @@ declare global {
  * report a missing preload, which can come after the `import()` of the same file fails.
  *
  * Only a 404 counts as missing. Reloads would add to the load of a server that returns a 5xx. A
- * visitor who typed something or sent a form keeps the page. `beforeunload` only postpones the
- * reload: a download, a `mailto:` link or Back can leave the visitor on this page.
+ * visitor who typed something or sent a form keeps the page. A followed link only postpones the
+ * reload: a download, a `mailto:` link or Back can leave the visitor on this page. `beforeunload`
+ * isn't enough to see one: Safari can run the timer between it and the click, and doesn't have it
+ * on iOS.
  *
  * The delays add up to about 95 seconds. Cloudflare documents "a few seconds" for a deploy to
  * reach every location, and versions have been seen to mix for 30 to 90.
@@ -66,7 +68,9 @@ export function missingFilesScript(directory: string): string {
   for (const type of ['input', 'submit']) {
     addEventListener(type, () => { stopped = true; }, true);
   }
-  addEventListener('beforeunload', () => { leftAt = Date.now(); });
+  const leave = () => { leftAt = Date.now(); };
+  addEventListener('beforeunload', leave);
+  addEventListener('click', ({ target }) => { if (target.closest?.('a')) leave(); }, true);
   addEventListener('error', ({ target }) => {
     if (target.matches?.(files)) {
       failed = true;
