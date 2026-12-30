@@ -3,7 +3,7 @@ import { Hono } from 'hono';
 import { beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import type { AuthUser } from '../../src/runtime/auth/index.ts';
 
-const loadOlder = async (version: '1.16' | '1.21') =>
+const loadOlder = async (version: '1.16' | '1.22') =>
   (await import('../fixtures/older-void.ts')).loadOlderVoid(version);
 /** This version. The app's own version loads `host.ts`, as the code that Void generates does. */
 const loadCurrent = async (role: 'app' | 'dependency') => ({
@@ -33,8 +33,8 @@ beforeEach(() => {
 const orders = [
   { version: '1.16', first: 'older' },
   { version: '1.16', first: 'newer' },
-  { version: '1.21', first: 'older' },
-  { version: '1.21', first: 'newer' },
+  { version: '1.22', first: 'older' },
+  { version: '1.22', first: 'newer' },
 ] as const;
 
 async function loadBoth(
@@ -59,7 +59,7 @@ describe.each(orders)(
       expect(fn).not.toHaveBeenCalled();
     });
 
-    it.runIf(order.version === '1.21')('runs in a request that the app began', async () => {
+    it.runIf(order.version === '1.22')('runs in a request that the app began', async () => {
       const { older, current } = await loadBoth(order, 'dependency');
       const visits = current.requestLocal(() => ({ count: 0 }));
       const kept = vi.fn();

@@ -1,5 +1,5 @@
 /**
- * An app on the published void 1.21.1 whose dependency bundles this version of Void. The app's
+ * An app on the published void 1.22.0 whose dependency bundles this version of Void. The app's
  * `void/db` keeps a request's PostgreSQL connection, and doesn't know the requests that
  * `beginRequest()` starts.
  */
@@ -21,7 +21,7 @@ import {
 } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground, StartedServer } from '../../../../test/integration-helpers.ts';
 
-const HOST_VERSION = '1.21.1';
+const HOST_VERSION = '1.22.0';
 const packageDir = join(import.meta.dirname, '../..');
 
 const files = {
@@ -92,7 +92,7 @@ async function unpackPublished(name: string, directory: string): Promise<void> {
   await execFileAsync('tar', ['-xzf', archive.trim(), '--strip-components=1'], { cwd: directory });
 }
 
-/** Installs void 1.21.1 with its own `@void/*` packages. The workspace has everything else it needs. */
+/** Installs void 1.22.0 with its own `@void/*` packages. The workspace has everything else it needs. */
 async function installHost(nodeModules: string): Promise<void> {
   const host = join(nodeModules, 'void');
   await rm(host, { recursive: true, force: true });

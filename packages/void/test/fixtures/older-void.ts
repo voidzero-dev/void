@@ -29,7 +29,7 @@ function shared<T>(name: string, create: () => T): T {
 }
 
 /** Loads the parts of `version` that `globalThis` shares with every other copy. */
-export function loadOlderVoid(version: '1.16' | '1.21'): OlderVoid {
+export function loadOlderVoid(version: '1.16' | '1.22'): OlderVoid {
   // 1.16 keeps its requests apart from those of every later version.
   const requests = shared(
     `void.runtimeRequestScope.${version === '1.16' ? 'v2' : 'v3'}`,
@@ -67,7 +67,7 @@ export function loadOlderVoid(version: '1.16' | '1.21'): OlderVoid {
     sent: requestLocal(() => new Set<string>()),
   }));
   shared('void.pageNonce.v2', () => requestLocal(() => undefined));
-  if (version === '1.21') {
+  if (version === '1.22') {
     shared('void.pageRenderModules.v2', () => requestLocal(() => undefined));
     shared('void.appCallScope.v1', () => ({}));
   }
