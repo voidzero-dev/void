@@ -17,8 +17,15 @@ import {
   VoidHeader,
 } from '@void/edge';
 import type { AssetConfig } from '@void/edge';
-import type { Context, ErrorHandler, Hono, MiddlewareHandler, Next, NotFoundHandler } from 'hono';
-import type { TypedResponse } from 'hono';
+import type {
+  Context,
+  ErrorHandler,
+  Hono,
+  MiddlewareHandler,
+  Next,
+  NotFoundHandler,
+  TypedResponse,
+} from 'hono';
 import type { RedirectStatusCode } from 'hono/utils/http-status';
 import type { RouteDestination, RouteUrlInput } from 'void/routes';
 import {

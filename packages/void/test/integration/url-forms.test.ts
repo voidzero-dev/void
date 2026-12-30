@@ -1,7 +1,7 @@
 /** The tables of `url-forms.ts` against real builds. The platform's tests run them too. */
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import type spawn from 'cross-spawn';
+import type { spawn } from 'cross-spawn';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { execFileAsync, spawnAsync } from '../../../../test/child-process.ts';
 import { killChild, spawnTestServer, startServer } from '../../../../test/integration-helpers.ts';

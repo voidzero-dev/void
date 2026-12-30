@@ -5,7 +5,7 @@
   "devDependencies": {
     "@sveltejs/adapter-cloudflare": "7.2.10",
     "@sveltejs/kit": "2.70.4",
-    "@sveltejs/vite-plugin-svelte": "^7.3.2",
+    "@sveltejs/vite-plugin-svelte": "catalog:",
     "svelte": "catalog:",
     "tsrs": "catalog:",
     "typescript": "catalog:sveltekit",

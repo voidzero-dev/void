@@ -1,6 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { URL } from 'node:url';
-import { fileURLToPath } from 'node:url';
+import { URL, fileURLToPath } from 'node:url';
 import { ProxyKeyring } from '@void/platform/platform-key';
 import { deriveProxyToken } from '@voidcloud/api/proxy-token';
 import { beforeEach, describe, expect, it, vi } from 'vite-plus/test';

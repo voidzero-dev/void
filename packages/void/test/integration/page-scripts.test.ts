@@ -1,6 +1,6 @@
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import type spawn from 'cross-spawn';
+import type { spawn } from 'cross-spawn';
 import { chromium } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { execFileAsync } from '../../../../test/child-process.ts';

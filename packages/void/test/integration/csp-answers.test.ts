@@ -1,7 +1,7 @@
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
 import { dirname, join } from 'node:path';
-import type spawn from 'cross-spawn';
+import type { spawn } from 'cross-spawn';
 import { describe, expect, it, onTestFinished } from 'vite-plus/test';
 import { execFileAsync } from '../../../../test/child-process.ts';
 import {

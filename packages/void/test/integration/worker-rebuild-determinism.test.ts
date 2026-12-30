@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFile, readdir, rm } from 'node:fs/promises';
 import { join, relative } from 'node:path';
-import spawn from 'cross-spawn';
+import { spawn } from 'cross-spawn';
 import { toSlash } from 'pathslash';
 import { describe, expect, it, onTestFinished } from 'vite-plus/test';
 import { createIsolatedPlayground } from '../../../../test/integration-helpers.ts';

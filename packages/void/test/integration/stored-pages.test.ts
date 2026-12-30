@@ -1,4 +1,4 @@
-import type spawn from 'cross-spawn';
+import type { spawn } from 'cross-spawn';
 import { afterAll, beforeAll, describe } from 'vite-plus/test';
 import { execFileAsync } from '../../../../test/child-process.ts';
 import {

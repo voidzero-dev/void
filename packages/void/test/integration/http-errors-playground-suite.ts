@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import spawn from 'cross-spawn';
+import { spawnSync } from 'cross-spawn';
 import type { Browser, Page } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import {
@@ -139,7 +139,7 @@ function httpErrorsSuite(mode: HttpErrorsMode): void {
   beforeAll(async () => {
     playground = await createIsolatedPlayground(repository, 'playground/http-errors');
     if (mode === 'production') {
-      const build = spawn.sync('vp', ['build'], {
+      const build = spawnSync('vp', ['build'], {
         cwd: playground.root,
         encoding: 'utf8',
         timeout: 60_000,
