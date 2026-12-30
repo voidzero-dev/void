@@ -824,6 +824,10 @@ export type DomainResponse = {
   project_id: string;
   hostname: string;
   cf_hostname_id: string;
+  /** `true` for a separate domain that a platform administrator assigned to the project. */
+  project_domain?: true;
+  /** Set for a separate domain: whether the live deployment serves its subdomains. */
+  subdomains?: boolean;
   status: string;
   created_at: string;
   cname_target?: string;

@@ -32,7 +32,7 @@ To keep a name from being claimed after the hold ends, sign in as a platform adm
 
 ### Project Audit Log {#project-audit-log}
 
-Each project has one audit log of who changed its team, secrets, database URL and security settings, who deleted stored data or restored the database, and who deleted the project. Read it newest first with the project ID:
+Each project has one audit log of who changed its team, secrets, database URL, separate domain and security settings, who deleted stored data or restored the database, and who deleted the project. Read it newest first with the project ID:
 
 ```sh
 void platform project audit-log <project-id>
@@ -48,6 +48,7 @@ The audit log stays after the project is deleted, so you can still find out who 
 | A secret set or deleted                                                              | The secret's name, and the project token that set it, if one did                                          |
 | The database URL set                                                                 | That it changed                                                                                           |
 | The D1 database restored                                                             | The bookmark or time it was restored to, the bookmark that undoes it, and whether Cloudflare confirmed it |
+| [A separate domain](../installation/domains.md#project-domain) assigned or removed   | The domain                                                                                                |
 | An unused Durable Object class deleted                                               | The class, and the deployments that can no longer be rolled back to                                       |
 | That deletion canceled, because an earlier platform release deployed the class again | The class                                                                                                 |
 | [Zero Trust protection](./zero-trust.md) turned on or off                            | Who changed it                                                                                            |

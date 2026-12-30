@@ -2,14 +2,18 @@
 
 import { Button } from '@nkzw/design';
 import { Link } from '@void/react';
-import { useRequest, useView } from 'react-fate';
+import { useCallback } from 'react';
+import { useFateClient, useRefetch, useRequest, useView } from 'react-fate';
+import type { ProjectDomainStatus } from '../../../project-domain.ts';
 import { ProjectDetailView, projectDetailRequest, pageMode } from '../../fate/views.ts';
 import type { AdminPageProps } from '../page-utils.ts';
+import { useResettableState } from '../use-resettable-state.ts';
 import { AdminTable } from './AdminTable.tsx';
 import { BuildTable } from './BuildTable.tsx';
 import { DeploymentTable } from './DeploymentTable.tsx';
 import { formatAiLoggingStatus, formatDateTime } from './format.ts';
 import { Layout } from './Layout.tsx';
+import { ProjectDomainSection } from './ProjectDomainSection.tsx';
 import { ProjectOwnerTransferSection } from './ProjectOwnerTransferSection.tsx';
 import { ProjectSecuritySection } from './ProjectSecuritySection.tsx';
 import { ProjectTeamSection } from './ProjectTeamSection.tsx';
@@ -21,7 +25,7 @@ export function ProjectDetailPage({ path, platformName, username }: AdminPagePro
     mode: pageMode.detail,
   });
   const pageData = useView(ProjectDetailView, ref);
-  if (!pageData) {
+  if (!pageData || !ref) {
     throw new Error('Project data is unavailable.');
   }
   const {
@@ -32,6 +36,7 @@ export function ProjectDetailPage({ path, platformName, username }: AdminPagePro
     teamMembers,
     pendingTeamInvitations,
     domains,
+    projectDomain: loadedProjectDomain,
     builds,
     zeroTrust,
     security,
@@ -40,6 +45,22 @@ export function ProjectDetailPage({ path, platformName, username }: AdminPagePro
     deployUrl,
     tz,
   } = pageData;
+  const [projectDomain, setProjectDomain] = useResettableState(loadedProjectDomain);
+  const fate = useFateClient();
+  const refetch = useRefetch(projectDetailRequest(path));
+  /**
+   * Show the domain after a change, and load the project again. Otherwise the next visit to this page
+   * shows the earlier domain from the cache. A response from before the change is ignored.
+   */
+  const changeProjectDomain = useCallback(
+    (domain: ProjectDomainStatus | null) => {
+      setProjectDomain(domain);
+      fate.invalidate([ref]);
+      // If this fails, the next visit loads the project.
+      refetch().catch(() => {});
+    },
+    [fate, ref, refetch, setProjectDomain],
+  );
   return (
     <Layout platformName={platformName} title={project.slug} username={username}>
       <SectionStack>
@@ -61,18 +82,24 @@ export function ProjectDetailPage({ path, platformName, username }: AdminPagePro
                 <ProjectUrlLink url={deployUrl} />
               </td>
             </tr>
+            {projectDomain && (
+              <tr>
+                <th>Project Domain</th>
+                <td>
+                  <ProjectUrlLink url={`https://${projectDomain.hostname}`} /> (
+                  {projectDomain.setup.activatedAt ? 'active' : 'pending'})
+                </td>
+              </tr>
+            )}
             <tr>
               <th>Custom Domain</th>
               <td>
-                {domains.length > 0 ? (
-                  domains.map((d) => (
-                    <span key={d.id}>
-                      <ProjectUrlLink url={`https://${d.hostname}`} /> ({d.status}){' '}
-                    </span>
-                  ))
-                ) : (
-                  <>—</>
-                )}
+                {domains.map((d) => (
+                  <span key={d.id}>
+                    <ProjectUrlLink url={`https://${d.hostname}`} /> ({d.status}){' '}
+                  </span>
+                ))}
+                {domains.length === 0 && <>—</>}
               </td>
             </tr>
             <tr>
@@ -171,6 +198,13 @@ export function ProjectDetailPage({ path, platformName, username }: AdminPagePro
         <BuildTable builds={builds} tz={tz} />
       </SectionStack>
 
+      <ProjectDomainSection
+        projectId={project.id}
+        domain={projectDomain}
+        onDomainChange={changeProjectDomain}
+        tz={tz}
+      />
+
       <ProjectZeroTrustSection projectId={project.id} zeroTrust={zeroTrust} />
 
       {!security.ok ? (
@@ -204,7 +238,7 @@ export function ProjectDetailPage({ path, platformName, username }: AdminPagePro
         <form
           method="post"
           action={`/admin/projects/${project.id}/delete`}
-          data-confirm={`Permanently delete project "${project.slug}" and all its resources? This cannot be undone.`}
+          data-confirm={`Permanently delete project "${project.slug}" and all its resources? This cannot be undone.${projectDomain?.oldSubdomains ? ` Then delete the certificate for ${projectDomain.oldSubdomains} in Cloudflare. Otherwise the next project with this name can use these subdomains.` : ''}`}
         >
           <Button type="submit" variant="quiet" tone="danger">
             Delete Project

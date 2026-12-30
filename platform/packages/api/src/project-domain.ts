@@ -629,6 +629,23 @@ export async function continueProjectDomain(
   responses: ProjectDomainCheckResponses | null = null,
   requests: CfFetchOptions = {},
 ): Promise<ProjectDomainStatus> {
+  const { domain, setup } = await getAssignment(db, hostname, assignment);
+  if (setup.revision === revision && (!responses || setup.step === 'https')) {
+    await runSetupStep(env, db, domain, setup, responses, requests);
+  }
+  const project = await getProject(db, domain.project_id);
+  const status = project && (await projectDomainStatus(env, db, project));
+  if (status?.state.assignment !== assignment) {
+    throw removedDuringStep(hostname);
+  }
+  return status;
+}
+
+async function getAssignment(
+  db: Db,
+  hostname: string,
+  assignment: string,
+): Promise<Readonly<{ domain: Domain; setup: ProjectDomainSetup }>> {
   const domain = await getDomainByHostname(db, hostname);
   if (!domain?.zone_setup) {
     throw new ProjectDomainError(
@@ -640,16 +657,36 @@ export async function continueProjectDomain(
   if (domain.id !== assignment) {
     throw changedSinceReview(hostname);
   }
-  const { step, revision: current } = domain.zone_setup;
-  if (current === revision && (!responses || step === 'https')) {
-    await runSetupStep(env, db, domain, domain.zone_setup, responses, requests);
+  return { domain, setup: domain.zone_setup };
+}
+
+/**
+ * Whether `continueProjectDomain` would change the setup. False if the setup started again, or if it
+ * waits for `responses` that the caller doesn't have. This throws the reason if the HTTPS check
+ * fails.
+ */
+export async function changesProjectDomainSetup(
+  env: ApiEnv['Bindings'],
+  db: Db,
+  hostname: string,
+  { assignment, revision }: ProjectDomainSetupRun,
+  responses: ProjectDomainCheckResponses | null,
+): Promise<boolean> {
+  const { domain, setup } = await getAssignment(db, hostname, assignment);
+  if (setup.revision !== revision || setup.step === 'done') {
+    return false;
   }
-  const project = await getProject(db, domain.project_id);
-  const status = project && (await projectDomainStatus(env, db, project));
-  if (status?.state.assignment !== assignment) {
-    throw removedDuringStep(hostname);
+  if (setup.step !== 'https') {
+    return !responses;
   }
-  return status;
+  if (!responses) {
+    return false;
+  }
+  let passes = false;
+  await afterHttpsCheck(env, db, domain, setup, responses, async () => {
+    passes = true;
+  });
+  return passes;
 }
 
 async function runSetupStep(
@@ -764,7 +801,7 @@ async function afterHttpsCheck(
       throw new ProjectDomainError(
         409,
         'https_check_failed',
-        `${domain.hostname} responds over HTTPS, but the response isn't from this Void platform. DNS changes can take a few minutes. Try again later.`,
+        `${domain.hostname} responds over HTTPS, but the response isn't from this Void platform. DNS changes can take a few minutes.`,
       );
     }
     await requireSettledProject(tx, project);
@@ -1004,7 +1041,7 @@ export async function removeProjectDomain(
       name: hostname,
     })) ?? { routes: 0, records: 0 };
   } catch (error) {
-    unfinished.push(`DNS and routes: ${describeFailure(env, error)}`);
+    unfinished.push(`DNS records and Workers routes: ${describeFailure(env, error)}`);
   }
   return {
     hostname,

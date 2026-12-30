@@ -152,6 +152,7 @@ export const ProjectDetailView = view<AdminProjectDetail>()({
   teamMembers: true,
   pendingTeamInvitations: true,
   domains: true,
+  projectDomain: true,
   builds: true,
   zeroTrust: true,
   security: errorBoundary(true),

@@ -794,6 +794,14 @@
 --- stderr
 {"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
 
+=== void platform domain add --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform domain remove --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
 === void platform install --bogus-option --json (exit 1)
 --- stderr
 {"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}

@@ -1591,12 +1591,13 @@ describe('GET /admin/ (dashboard)', () => {
               const builds = Array.from(document.querySelectorAll('h2')).find((heading) =>
                 heading.textContent?.startsWith('Builds ('),
               )!.parentElement!;
+              const domain = document.getElementById('domain')!;
               const zeroTrust = document.getElementById('zero-trust')!;
               // Security audits are on in the hosted test env: its section sits in between.
               const security = document.getElementById('security')!;
               const team = document.getElementById('team')!;
               const ownership = document.getElementById('owner-transfer')!;
-              const sections = [builds, zeroTrust, security, team, ownership];
+              const sections = [builds, domain, zeroTrust, security, team, ownership];
               return sections.slice(1).map((section, index) => {
                 const previous = sections[index].getBoundingClientRect();
                 return section.getBoundingClientRect().top - previous.bottom;

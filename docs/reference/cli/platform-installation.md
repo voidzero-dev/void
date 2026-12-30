@@ -72,6 +72,40 @@ Add an application domain to a workers.dev test platform. Domain-based installat
 
 Existing workers.dev URLs remain available, and the platform API origin, OAuth callback, projects, and deployments stay unchanged. The command verifies the running runtime token's Cache Purge permission for the new zone. A disabled platform stays disabled. Use the database URL from the original installation when administering from another machine. Replacing an already configured application domain is not supported. See [Adding a Domain](../../guide/platform/installation/domains.md#adding-a-domain).
 
+## `void platform domain add` {#void-platform-domain-add}
+
+```sh
+void platform domain add <domain> --project <name> [--plan] [--yes] [--json] [--connection <slug-or-url>] [--timeout <seconds>]
+```
+
+Assign a separate domain to a project. The project is then served on the domain. If its deployment has [`routing.subdomains`](../../guide/edge/subdomains.md), it is also served on the subdomains. The domain has to be active in the platform's Cloudflare account.
+
+The command needs an [operator login](./platform.md#operator-commands), but no Cloudflare token. It shows the changes and asks for confirmation. Both are on stderr. The result is on stdout. `--plan` only shows the changes, on stdout. With `--json` and `--yes`, the changes aren't shown.
+
+Before you run the command again, use `--plan`. Check which project has the domain and what would change. Someone can have removed the domain or assigned it to another project in the meantime.
+
+The command fails with `preview_changed` if the project changed after the command showed the changes. For example, a deployment enabled `routing.subdomains`. Nothing is assigned. Review the current changes with `--plan`.
+
+If the old subdomains will be redirected, the command also tells you to first deploy a version of the app that accepts both suffixes. With `--json`, `preparation` has this text.
+
+If a step fails, the command exits with code 1. It also does if another administrator starts the setup again while the command runs. The error code is then `setup_restarted`. If Cloudflare is still issuing the certificate, it exits with code 0 and says that the domain is not active yet. With `--json`, `active` is then `false` and `waiting` has the reason. In both cases, check the changes with `--plan` later, then run the command again to finish. The old subdomains keep working until the domain has passed the HTTPS check. After that, they are redirected to the new domain.
+
+See [Separate Domain for a Project](../../guide/platform/installation/domains.md#project-domain) for the required token permissions.
+
+## `void platform domain remove` {#void-platform-domain-remove}
+
+```sh
+void platform domain remove <domain> [--plan] [--yes] [--json] [--connection <slug-or-url>] [--timeout <seconds>]
+```
+
+Remove the separate domain of a project. The project is no longer served on the domain. Void then deletes the DNS records and Workers routes that it created. The domain stays in the Cloudflare account.
+
+The command shows the changes and asks for confirmation, like `domain add`. It fails with `preview_changed` if the domain was assigned again in the meantime. It also fails if a deployment or the HTTPS check changed what happens to the old subdomains. The domain then stays assigned. Review the current changes with `--plan`.
+
+If the response is lost, for example after a timeout, the domain may already be removed. Don't repeat the command with `--yes`: if another project has the domain by then, the command removes it from that project. Use `--plan` first. It shows which project has the domain.
+
+If deleting them fails, the platform tries again automatically. If no project uses the domain, the command fails with `domain_not_found`. Deleting a project also removes its domain.
+
 ## Lifecycle commands {#lifecycle-commands}
 
 Use these commands to recover, update, pause, or remove an installation:

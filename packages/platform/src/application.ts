@@ -1,5 +1,5 @@
 import { createPlatformDeploymentManifest, readPlatformApplicationInput } from './manifest.ts';
-import { record, requiredString } from './validate.ts';
+import { isRecord, record, requiredString } from './validate.ts';
 
 /** Public application addressing, independent of the platform API's origin. */
 export type PlatformApplication = Readonly<{
@@ -195,11 +195,56 @@ export const PROJECT_DOMAIN_CHECK_PATH = '/__void/domain-check';
 export type ProjectDomainCheckResponse = Readonly<{ installationId: string; hostname: string }>;
 /**
  * What a client got from the domain and from one of its subdomains. `unreadable` means that there was
- * a response without JSON, or that the browser blocked it, for example because it is a sign-in page.
+ * a redirect or another response without JSON, or that the browser blocked it, for example because it
+ * is a sign-in page.
  */
 export type ProjectDomainCheckResponses = Readonly<
   Record<'domain' | 'subdomain', ProjectDomainCheckResponse | 'unreadable'>
 >;
+
+/**
+ * Request the domain and a random subdomain over HTTPS, from a browser or the CLI. Returns null if
+ * one of them doesn't respond, for example because there is no certificate yet. The platform decides
+ * whether both responses came from itself.
+ */
+export async function checkProjectDomainOverHttps(
+  hostname: string,
+): Promise<ProjectDomainCheckResponses | null> {
+  const [domain, subdomain] = await Promise.all([
+    requestDomainCheck(hostname),
+    requestDomainCheck(`x${Math.random().toString(36).slice(2, 10)}.${hostname}`),
+  ]);
+  return domain && subdomain && { domain, subdomain };
+}
+
+async function requestDomainCheck(
+  host: string,
+): Promise<ProjectDomainCheckResponse | 'unreadable' | null> {
+  const request = (mode: 'cors' | 'no-cors', redirect: 'manual' | 'follow') =>
+    fetch(`https://${host}${PROJECT_DOMAIN_CHECK_PATH}`, {
+      mode,
+      redirect,
+      credentials: 'omit',
+      cache: 'no-store',
+      signal: AbortSignal.timeout(30_000),
+    });
+  try {
+    // A redirect to a host that works doesn't show that this one does, so don't follow it. Another
+    // server can respond with any JSON. The platform then gets fields that don't match.
+    const response: unknown = await (await request('cors', 'manual')).json();
+    const { installationId, hostname }: Record<string, unknown> = isRecord(response)
+      ? response
+      : {};
+    return { installationId: String(installationId), hostname: String(hostname) };
+  } catch {
+    // A redirect has no JSON, and CORS blocks the response of a sign-in page or another server. Check
+    // if there is a response. Browsers only allow this request if it follows redirects.
+    return request('no-cors', 'follow').then(
+      () => 'unreadable' as const,
+      () => null,
+    );
+  }
+}
 
 /** The application-domain hostname for dispatch health probes; null without a zone. */
 export function platformHealthHostname(application: PlatformApplication): string | null {

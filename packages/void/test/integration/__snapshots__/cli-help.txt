@@ -99,8 +99,8 @@
 │  optional features                                                           │
 │  void platform discover             Recover installations from a Cloudflare  │
 │   account                                                                    │
-│  void platform domain [command]     Add an application domain to a           │
-│  workers.dev test platform                                                   │
+│  void platform domain [command]     Add an application domain, or assign a   │
+│  separate domain to a project                                                │
 │  void platform install              Install a Void platform in Cloudflare    │
 │  void platform upgrade [id]         Upgrade an installed Void platform       │
 │  void platform rollback [id]        Restore a compatible earlier platform    │
@@ -572,8 +572,8 @@ https://void.cloud
 │  optional features                                                           │
 │  discover                           Recover installations from a Cloudflare  │
 │   account                                                                    │
-│  domain [command]                   Add an application domain to a           │
-│  workers.dev test platform                                                   │
+│  domain [command]                   Add an application domain, or assign a   │
+│  separate domain to a project                                                │
 │  install                            Install a Void platform in Cloudflare    │
 │  upgrade [id]                       Upgrade an installed Void platform       │
 │  rollback [id]                      Restore a compatible earlier platform    │
@@ -4186,8 +4186,9 @@ https://void.cloud
 --- stdout
 ╭─void platform domain─────────────────────────────────────────────────────────╮
 │                                                                              │
-│  Add an application domain while keeping existing workers.dev URLs. Without  │
-│   a command, asks for the domain.                                            │
+│  Add an application domain while keeping existing workers.dev URLs, or       │
+│  assign a separate domain to a project. Without a command, asks for the      │
+│  application domain.                                                         │
 │                                                                              │
 │  Usage                                                                       │
 │    void platform domain                                                      │
@@ -4196,17 +4197,8 @@ https://void.cloud
 │  Commands                                                                    │
 │  set <domain>                       Add an application domain to a test      │
 │  platform                                                                    │
-│                                                                              │
-│  Options                                                                     │
-│  --installation <id>                Choose an installed platform; otherwise  │
-│   select interactively                                                       │
-│  --zone <domain>                    Containing Cloudflare zone; detected     │
-│  when it already exists                                                      │
-│  --dedicated-zone                   Add catch-all routes for a zone          │
-│  dedicated to this platform                                                  │
-│  --plan                             Preview without making changes           │
-│  --yes                              Apply without an interactive             │
-│  confirmation                                                                │
+│  add <domain>                       Assign a separate domain to a project    │
+│  remove <domain>                    Remove the separate domain of a project  │
 │                                                                              │
 │  Run `void help platform domain <command>` for command-specific help.        │
 │                                                                              │
@@ -4232,6 +4224,57 @@ https://void.cloud
 │  --plan                             Preview without making changes           │
 │  --yes                              Apply without an interactive             │
 │  confirmation                                                                │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+=== void help platform domain add (exit 0)
+--- stdout
+╭─void platform domain add─────────────────────────────────────────────────────╮
+│                                                                              │
+│  Serve a project and its subdomains on a separate domain. Shows the changes  │
+│   first. To continue an unfinished setup, check the changes with --plan,     │
+│  then run it again.                                                          │
+│                                                                              │
+│  Usage                                                                       │
+│    void platform domain add <domain> [options]                               │
+│                                                                              │
+│  Options                                                                     │
+│  --project <name>                   The project to assign the domain to      │
+│  (required)                                                                  │
+│  --connection <slug-or-url>         Choose a registered connection;          │
+│  otherwise use VOID_API_URL or the active connection                         │
+│  --json                             Write structured JSON to stdout (JSON    │
+│  Lines while following logs)                                                 │
+│  --plan                             Validate and preview without changing    │
+│  anything                                                                    │
+│  --yes                              Apply after preview without prompting;   │
+│  required in unattended scripts                                              │
+│  --timeout <seconds>                Mutation deadline (default 300 seconds;  │
+│   maximum 3600 seconds)                                                      │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+=== void help platform domain remove (exit 0)
+--- stdout
+╭─void platform domain remove──────────────────────────────────────────────────╮
+│                                                                              │
+│  Stop serving a project on its separate domain, then delete the DNS records  │
+│   and Workers routes. The domain stays in the Cloudflare account.            │
+│                                                                              │
+│  Usage                                                                       │
+│    void platform domain remove <domain> [options]                            │
+│                                                                              │
+│  Options                                                                     │
+│  --connection <slug-or-url>         Choose a registered connection;          │
+│  otherwise use VOID_API_URL or the active connection                         │
+│  --json                             Write structured JSON to stdout (JSON    │
+│  Lines while following logs)                                                 │
+│  --plan                             Validate and preview without changing    │
+│  anything                                                                    │
+│  --yes                              Apply after preview without prompting;   │
+│  required in unattended scripts                                              │
+│  --timeout <seconds>                Mutation deadline (default 300 seconds;  │
+│   maximum 3600 seconds)                                                      │
 │                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 

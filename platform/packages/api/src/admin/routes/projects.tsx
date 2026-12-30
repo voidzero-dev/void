@@ -1,4 +1,6 @@
 import { Hono } from 'hono';
+import type { Context } from 'hono';
+import { apiError } from '../../api-error.ts';
 import {
   addProjectMember,
   createOrRefreshProjectInvitation,
@@ -13,12 +15,25 @@ import { cancelContainerBuildDos } from '../../github/cancel-builds.ts';
 import { executeAuditedMutation, operatorAuditIntent } from '../../operator/audit.ts';
 import { OperatorError } from '../../operator/common.ts';
 import {
+  expectedDomainState,
+  projectDomainCheckResponses,
+  projectDomainOperatorError,
+  projectDomainSetupRun,
+} from '../../operator/project-domain-routes.ts';
+import {
   deleteOperatorProject,
   previewOperatorProjectOwner,
   transferOperatorProjectOwner,
 } from '../../operator/tenant-service.ts';
 import { zeroTrustOperatorError } from '../../operator/zero-trust-routes.ts';
 import { getPlatformDisplayName } from '../../platform-identity.ts';
+import {
+  addProjectDomain,
+  continueProjectDomain,
+  changesProjectDomainSetup,
+  projectDomainStatus,
+  removeProjectDomain,
+} from '../../project-domain.ts';
 import { deliverInvitation } from '../../routes/project-team.ts';
 import type { ProjectMemberRole } from '../../types.ts';
 import {
@@ -262,6 +277,117 @@ app.post('/:id/zero-trust/reconcile', async (context) => {
     },
   );
 });
+
+/** The domain section uses `fetch`, so results and errors are JSON. */
+async function respondToDomainSection(
+  context: Context<ApiEnv>,
+  work: () => Promise<Response>,
+): Promise<Response> {
+  try {
+    return await work();
+  } catch (error) {
+    const { status, code, message, details } = projectDomainOperatorError(error);
+    return apiError(context, status, code, message, details ? { details } : undefined);
+  }
+}
+
+const auditedDomainChange = (
+  context: Context<ApiEnv>,
+  intent: ReturnType<typeof operatorAuditIntent>,
+  work: () => Promise<object>,
+): Promise<Response> =>
+  executeAuditedMutation(context, intent, async () => {
+    try {
+      return { response: context.json({ result: await work() }), succeeded: true };
+    } catch (error) {
+      throw projectDomainOperatorError(error);
+    }
+  });
+
+async function domainInput(context: Context<ApiEnv, '/:id/*'>) {
+  const body = await context.req.json<Record<string, unknown>>();
+  const { hostname } = body;
+  if (typeof hostname !== 'string' || hostname.length > 253) {
+    throw new OperatorError(400, 'Enter a domain.', 'invalid_domain');
+  }
+  return { body, project: context.req.param('id'), hostname: hostname.trim().toLowerCase() };
+}
+
+app.get('/:id/domain', (context) =>
+  respondToDomainSection(context, async () => {
+    const db = context.get('db');
+    const project = await getProject(db, context.req.param('id'));
+    return context.json({
+      result: project ? await projectDomainStatus(context.env, db, project) : null,
+    });
+  }),
+);
+app.post('/:id/domain/plan', (context) =>
+  respondToDomainSection(context, async () => {
+    const { project, hostname } = await domainInput(context);
+    const plan = await addProjectDomain(context.env, context.get('db'), {
+      project,
+      hostname,
+      expected: null,
+      actorUserId: context.get('user').id,
+    });
+    return context.json({ result: plan });
+  }),
+);
+app.post('/:id/domain', (context) =>
+  respondToDomainSection(context, async () => {
+    const { body, project, hostname } = await domainInput(context);
+    const expected = expectedDomainState(body);
+    return auditedDomainChange(
+      context,
+      operatorAuditIntent(`projects/${project}/domain`, { hostname }),
+      () =>
+        addProjectDomain(context.env, context.get('db'), {
+          project,
+          hostname,
+          expected,
+          actorUserId: context.get('user').id,
+        }),
+    );
+  }),
+);
+app.post('/:id/domain/continue', (context) =>
+  respondToDomainSection(context, async () => {
+    const { body, hostname } = await domainInput(context);
+    const run = projectDomainSetupRun(body);
+    const responses = projectDomainCheckResponses(body);
+    const { env } = context;
+    const db = context.get('db');
+    const work = () => continueProjectDomain(env, db, hostname, run, responses);
+    // An open page repeats the HTTPS check. Only the check that completes the setup is a change. In any
+    // other case, the page gets the current status, which shows whether the setup started again.
+    return (await changesProjectDomainSetup(env, db, hostname, run, responses))
+      ? auditedDomainChange(
+          context,
+          operatorAuditIntent(`project-domains/${hostname}/continue`),
+          work,
+        )
+      : context.json({ result: await work() });
+  }),
+);
+app.post('/:id/domain/remove', (context) =>
+  respondToDomainSection(context, async () => {
+    const { body, hostname } = await domainInput(context);
+    const expected = expectedDomainState(body);
+    return auditedDomainChange(
+      context,
+      operatorAuditIntent(`project-domains/${hostname}/remove`),
+      () =>
+        removeProjectDomain(
+          context.env,
+          context.get('db'),
+          hostname,
+          expected,
+          context.get('user').id,
+        ),
+    );
+  }),
+);
 
 app.post('/:id/owner/preview', async (context) => {
   const projectId = context.req.param('id');

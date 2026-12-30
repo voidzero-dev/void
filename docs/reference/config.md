@@ -550,7 +550,7 @@ routing: {
 
 #### `routing.subdomains`
 
-Also answer every `<name>.<project>.<domain>`, one level below the project's own address, with the same routes, middleware and files. Omitted or `false` means off.
+Also serve the app on every subdomain of the project hostname, such as `x7k2.<project>.<domain>`, with the same routes, middleware and files. Only one level of subdomains is supported. Omitted or `false` means off.
 
 ```ts
 routing: {
@@ -558,7 +558,9 @@ routing: {
 }
 ```
 
-The names get the project's own protection: open on a public project, a Cloudflare Access sign-in on a protected one. The setting needs a Void platform with a domain and a certificate for these names. `void deploy` checks before it builds, and only warns when Cloudflare doesn't let the platform look up certificates. Other targets and direct Cloudflare deployments refuse the setting. See [Subdomains](../guide/edge/subdomains.md), above all [before you show pages nobody reviewed](../guide/edge/subdomains.md#unreviewed-pages).
+The subdomains have the same protection as the project: public, or a Cloudflare Access sign-in. The setting needs a Void platform with a domain. It also needs a certificate for the subdomains or [a separate domain](../guide/edge/subdomains.md#own-domain). `void deploy` checks the certificate before it builds. It only shows a warning if Cloudflare doesn't let the platform look up certificates. Deploys to other targets and direct Cloudflare deployments fail with this setting.
+
+See [Subdomains](../guide/edge/subdomains.md). If the app serves untrusted pages, read [Serve Untrusted Pages](../guide/edge/subdomains.md#unreviewed-pages) first.
 
 #### `routing.trailingSlash`
 

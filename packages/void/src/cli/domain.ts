@@ -136,9 +136,17 @@ async function domainList(client: PlatformClient, projectId: string): Promise<vo
     return;
   }
 
-  const lines = domains.map((d) => {
+  const lines = domains.flatMap((d) => {
     const status = d.status === 'active' ? pc.green('active') : pc.yellow(d.status);
-    return `  ${d.hostname}  ${status}`;
+    return [
+      `  ${d.hostname}  ${status}`,
+      ...(d.project_domain
+        ? [
+            ...(d.subdomains ? [pc.dim(`  including *.${d.hostname}`)] : []),
+            pc.dim('  managed by a platform administrator'),
+          ]
+        : []),
+    ];
   });
   note(lines.join('\n'), 'Custom Domains');
 }
@@ -234,6 +242,16 @@ async function domainStatus(
   verbose: boolean,
 ): Promise<void> {
   const domain = await findProjectDomain(client, projectId, hostname);
+  if (domain.project_domain) {
+    const subdomains = domain.subdomains
+      ? `*.${hostname}`
+      : 'Disabled. To enable them, set routing.subdomains in void.config.ts and deploy the project.';
+    note(
+      `Hostname: ${hostname}\nStatus: ${domain.status}\nSubdomains: ${subdomains}\nA platform administrator manages this domain. Ask them about its DNS and certificate.`,
+      'Domain Status',
+    );
+    return;
+  }
   const status = await client.getDomainStatus(projectId, domain.id);
   const rollup = computeRollup(status);
 

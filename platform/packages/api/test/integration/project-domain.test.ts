@@ -1715,7 +1715,7 @@ describe('removing the domain', () => {
 
     expect(await fixture.remove()).toMatchObject({
       deleted: null,
-      unfinished: [expect.stringContaining('DNS and routes: ')],
+      unfinished: [expect.stringContaining('DNS records and Workers routes: ')],
     });
     expect(await fixture.route(`domain:${OWN}`)).toBeNull();
 

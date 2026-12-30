@@ -54,7 +54,7 @@ export class OperatorClient {
       body?: Record<string, unknown>;
       signal?: AbortSignal;
       timeoutMs?: number;
-      /** Replaces the generic note when a mutation times out or loses its connection. */
+      /** Replaces the generic note when the response to a mutation is lost or unreadable. */
       unknownOutcome?: string;
     } = {},
   ): Promise<Record<string, unknown>> {
@@ -131,7 +131,7 @@ export class OperatorClient {
       data = await response.json();
     } catch {
       throw new OperatorClientError(
-        `Operator API returned invalid JSON (HTTP ${response.status}).${options.method === 'POST' ? ' Inspect platform state before retrying.' : ''}`,
+        `Operator API returned invalid JSON (HTTP ${response.status}).${options.method === 'POST' ? ` ${options.unknownOutcome ?? 'Inspect platform state before retrying.'}` : ''}`,
         'invalid_response',
         response.status,
       );

@@ -218,6 +218,7 @@ async function loadProjectZeroTrust(db: Db, projectId: string) {
 export async function loadProjectDetailPage(context: AdminContext, path: string) {
   const { id } = detailLocation(path, '/admin/projects/');
   const { getOperatorProject } = await import('../../operator/tenant-service.ts');
+  const { projectDomainStatus } = await import('../../project-domain.ts');
   const db = context.get('db');
   const [detail, members, invitations, zeroTrust] = await Promise.all([
     getOperatorProject(db, context.env, id),
@@ -228,6 +229,8 @@ export async function loadProjectDetailPage(context: AdminContext, path: string)
   return {
     id: path,
     ...detail,
+    // The page shows the project domain from `projectDomain`, which it updates after a change.
+    domains: detail.domains.filter(({ project_domain }) => !project_domain),
     teamMembers: members.map(({ member, user }) => ({
       user: { id: user.id, login: user.login, email: user.email },
       role: member.role,
@@ -241,6 +244,7 @@ export async function loadProjectDetailPage(context: AdminContext, path: string)
       expiresAt: invitation.expires_at,
     })),
     zeroTrust,
+    projectDomain: await projectDomainStatus(context.env, db, detail.project),
     cfAccountId: context.env.CF_ACCOUNT_ID,
     deployUrl: projectUrl(detail.project, context.env),
     tz: requestTimezone(context),

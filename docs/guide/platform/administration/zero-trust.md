@@ -74,7 +74,7 @@ Installation administrators can do the same from the project page in the adminis
 
 Deploys and rollbacks wait until a project's protection change is finished. If one is refused, run `void project zero-trust status` to see why; the owner or a project administrator can run `void project zero-trust reconcile` before you try again. A protected project can have up to 100 custom domains.
 
-A project with [`routing.subdomains`](../../edge/subdomains.md) also answers names one level below its own, with the same protection. When you protect it, they ask for a sign-in before its own address does. When you make it public, they close for a moment and then open. In a protected project they use one of the 100 places, so it can have up to 99 custom domains.
+A project with [`routing.subdomains`](../../edge/subdomains.md) is also served on its subdomains, with the same protection. When you protect the project, the subdomains require a sign-in before the project hostname does. When you make it public, the subdomains are unavailable for a moment. In a protected project, the subdomains use one of the 100 places, so it can have up to 99 custom domains.
 
 ## Approve Public Projects
 
@@ -202,12 +202,12 @@ An app that verifies `Cf-Access-Jwt-Assertion` itself receives the placeholder, 
 
 Void creates and owns these self-hosted applications in your Zero Trust organization:
 
-| Application                 | Covers                                                                                                                                                                                 | Policy                                                                   | Exists                                                                                                 |
-| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------ |
-| Shared project application  | `*.<your domain>` and this installation's `workers.dev` testing URLs                                                                                                                   | Your selected policies and identity providers                            | Once for protected-app configurations                                                                  |
-| Public app management check | A reserved, unused dispatch check path                                                                                                                                                 | Deny Everyone; verifies management permissions without opening hostnames | Once, instead of the shared wildcard in public-only mode                                               |
-| Public exception            | One public project's `<slug>.<your domain>` and `workers.dev` testing URL, and `*.<slug>.<your domain>` while its live deployment has [`routing.subdomains`](../../edge/subdomains.md) | A Bypass policy for Everyone, named `Void project is public`             | One for each public project                                                                            |
-| Custom domain application   | All managed custom domains of one project, and `*.<slug>.<your domain>` for a protected project whose live deployment has [`routing.subdomains`](../../edge/subdomains.md)             | Company policies for protected projects; Bypass for public ones          | One for each project with managed custom domains, and each protected project with `routing.subdomains` |
+| Application                 | Covers                                                                                                                                                                                                                                                                         | Policy                                                                   | Exists                                                                                                                      |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------- |
+| Shared project application  | `*.<your domain>` and this installation's `workers.dev` testing URLs                                                                                                                                                                                                           | Your selected policies and identity providers                            | Once for protected-app configurations                                                                                       |
+| Public app management check | A reserved, unused dispatch check path                                                                                                                                                                                                                                         | Deny Everyone; verifies management permissions without opening hostnames | Once, instead of the shared wildcard in public-only mode                                                                    |
+| Public exception            | One public project's `<slug>.<your domain>` and `workers.dev` testing URL, and `*.<slug>.<your domain>` while its live deployment has [`routing.subdomains`](../../edge/subdomains.md)                                                                                         | A Bypass policy for Everyone, named `Void project is public`             | One for each public project                                                                                                 |
+| Custom domain application   | All managed custom domains of one project, its [separate domain](../installation/domains.md#project-domain) and the subdomains of that domain, and `*.<slug>.<your domain>` for a protected project whose live deployment has [`routing.subdomains`](../../edge/subdomains.md) | Company policies for protected projects; Bypass for public ones          | One for each project with managed custom domains or a separate domain, and each protected project with `routing.subdomains` |
 
 Installations configured through the installer also manage public custom-domain
 rules. Their custom-domain application changes policy when a project switches
@@ -231,7 +231,7 @@ working after you disable project Zero Trust. Count these applications as well. 
 The number of applications Void needs is:
 
 ```text
-1 + public projects + projects with managed custom domains
+1 + public projects + projects with managed custom domains or a separate domain
   + other protected projects with routing.subdomains
 ```
 

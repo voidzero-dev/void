@@ -35,6 +35,8 @@ void domain list [--project <name>]
 
 List all custom domains. Hosted projects show active/pending state from the platform; direct Cloudflare projects list the custom-domain routes currently configured in `void.config.ts`.
 
+The list also contains [the separate domain of the project](../../guide/platform/installation/domains.md#project-domain), if it has one. Only a platform administrator can change it. It is pending until it has passed the HTTPS check. The list shows its subdomains if the live deployment has [`routing.subdomains`](../../guide/edge/subdomains.md).
+
 ## `void domain status` {#void-domain-status}
 
 ```

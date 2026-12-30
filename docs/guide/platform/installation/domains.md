@@ -138,29 +138,162 @@ Add `--plan` to either command to preview it. Run `void platform custom-domains 
 
 ## Project Subdomains
 
-A project can answer every name one level below its own, such as `x7k2.previews.example.app`, with [`routing.subdomains`](../../edge/subdomains.md). DNS and the platform's routes already cover these names. The certificate doesn't: a certificate for `*.example.app` covers one level only. Void never orders one, and without it browsers can't open the names: HTTP redirects to HTTPS, except under `/.well-known/acme-challenge/` and `/.well-known/pki-validation/`.
+With [`routing.subdomains`](../../edge/subdomains.md), a project also serves the subdomains of its hostname, such as `x7k2.previews.example.app`. DNS and the platform's routes already cover these subdomains, but the certificate doesn't. A certificate for `*.example.app` covers one level only.
+
+Void never orders a certificate. Without one, browsers can't open the subdomains over HTTPS. HTTP requests are redirected to HTTPS, except under `/.well-known/acme-challenge/` and `/.well-known/pki-validation/`.
 
 Before the project's first deploy with the setting:
 
 1. In the application zone, open **SSL/TLS > Edge Certificates** and note who issued the certificate your apps use now. Open one of the apps to compare later.
 2. Turn on [Advanced Certificate Manager](https://developers.cloudflare.com/ssl/edge-certificates/advanced-certificate-manager/), a paid add-on.
-3. Order a certificate for `*.previews.example.app` **and nothing else**. With other names on it, such as `*.example.app`, it would start serving every app. If a CAA record on the domain limits who may issue certificates, choose an issuer it allows.
-4. When it is **Active**, open the same app again. If an app stops opening, delete the new certificate.
-5. Give the platform's runtime token **SSL and Certificates: Read**, so Void can check the certificate. Edit the token in Cloudflare and add the permission to its group for domains: **Specified Domains** with the zone of your application domain, or **All Domains**. Adding it for the entire account isn't enough. The token's value stays the same. A token created for project custom domains has Edit already, which is enough.
-6. Check the [plan](../administration/plans.md) of the project's owner. Anyone can send requests to these names, and on a plan with a monthly limit they can use up what all of that owner's projects share. On a plan without one, nothing stops them and your Cloudflare bill grows.
+3. Order a certificate for `*.previews.example.app` **and nothing else**. If it also covers other hostnames, such as `*.example.app`, Cloudflare starts using it for every app. If a CAA record on the domain limits who may issue certificates, choose an issuer it allows.
+4. When it is **Active**, open the same app again. If the app no longer opens, delete the new certificate.
+5. Give the platform's runtime token **SSL and Certificates: Read**, so Void can check the certificate. Edit the token in Cloudflare and add the permission to its group for domains: **Specified Domains** with the zone of your application domain, or **All Domains**. Adding it for the entire account isn't enough. The token's value doesn't change. A token created for project custom domains has Edit already, which is enough.
+6. Check the [plan](../administration/plans.md) of the project's owner. Anyone can send requests to the subdomains. On a plan with a monthly limit, these requests can use up the limit for all of that owner's projects. On a plan without a limit, your Cloudflare bill grows.
 
-The permission in step 5 decides who can turn the setting on:
+The permission in step 5 decides who can enable the setting:
 
-| The runtime token       | A deploy or rollback that turns the setting on                                                     |
-| ----------------------- | -------------------------------------------------------------------------------------------------- |
-| Can read certificates   | Is refused until the project's certificate is active, so your order is also your permission for it |
-| Can't read certificates | Goes through for any project, with a warning. The names open once you order a certificate          |
+| The runtime token       | A deploy or rollback that enables the setting                                                            |
+| ----------------------- | -------------------------------------------------------------------------------------------------------- |
+| Can read certificates   | Fails until the project's certificate is active. By ordering it, you allow the project to use subdomains |
+| Can't read certificates | Succeeds for any project, with a warning. The subdomains work once you order a certificate               |
 
-The names get the project's own protection. Cloudflare Access covers one level with `*.example.app`, so Void lists `*.previews.example.app` separately while the project's live deployment has the setting: in the [public exception](../administration/zero-trust.md#access-applications-void-creates) of a public project, or with your company policies for a protected one. For a public project, everything under its name is then outside Access and Default-Deny, including hostnames you create there yourself. While the token can't read certificates, any developer's deploy can do this without you. If you protect your apps with an Access application Void doesn't manage, add these names to it yourself, or anyone can open them.
+The subdomains have the same protection as the project. Cloudflare Access covers one level with `*.example.app`, so Void lists `*.previews.example.app` separately while the project's live deployment has the setting. For a public project, it is in the [public exception](../administration/zero-trust.md#access-applications-void-creates). For a protected project, it has your company policies.
 
-**When you delete the project, delete its certificate too.** Otherwise the next owner of the name can turn the setting on, and its names open without you. Then check one of the other apps, as in step 4.
+For a public project, every subdomain is then outside Access and Default-Deny, including subdomains you create there yourself. While the token can't read certificates, any developer can cause this with a deploy. If you protect your apps with an Access application that Void doesn't manage, add `*.previews.example.app` to it yourself. Otherwise anyone can open the subdomains.
 
-Upgrade the platform before developers use the setting: an older one makes `void deploy` stop. If you go back to a version without it, the names answer 404. After upgrading again, run `void platform zero-trust project-reconcile <project-id>` if they don't open.
+**When you delete the project, delete its certificate too.** Otherwise the next project with the same name can enable the setting and use the certificate without asking you. Then check one of the other apps, as in step 4.
+
+Upgrade the platform before developers use the setting. On an older platform, `void deploy` fails. If you go back to a version without the setting, the subdomains return 404. After upgrading again, run `void platform zero-trust project-reconcile <project-id>` if they don't work.
+
+## Separate Domain for a Project {#project-domain}
+
+You can assign a separate domain to a project, such as `example-previews.dev`. The project is then served on this domain. If its deployment has [`routing.subdomains`](../../edge/subdomains.md), it is also served on every subdomain one level below, such as `x7k2.example-previews.dev`.
+
+Browsers treat the separate domain as a different site from your other apps. Its pages can't set cookies for them. Use it for a project that shows untrusted pages, such as previews of generated code.
+
+Cloudflare's free certificate covers the domain and its subdomains. You don't have to order one.
+
+### Assign the Domain
+
+**1. Add the domain to the platform's Cloudflare account.** Wait until it is active. Void shows an error if the domain already has one of these:
+
+- Proxied DNS records
+- `A`, `AAAA` or `CNAME` records for `example-previews.dev` or `*.example-previews.dev`
+- Workers routes or Worker custom domains
+
+Other DNS records, such as mail records, can stay. Void checks this again before it creates the DNS records. If someone added a conflicting record in the meantime, the setup stops and the error lists it. Delete the record, then continue the setup.
+
+Void doesn't check for a Cloudflare Load Balancer, because it isn't a DNS record. If a load balancer serves a subdomain, such as `shop.example-previews.dev`, the project gets the requests for this subdomain after you assign the domain.
+
+**2. Add permissions to the platform's runtime token.** It needs these permissions for the domain:
+
+| Scope | Permission           | Access |
+| ----- | -------------------- | ------ |
+| Zone  | Zone                 | Read   |
+| Zone  | DNS                  | Write  |
+| Zone  | Workers Routes       | Edit   |
+| Zone  | SSL and Certificates | Read   |
+
+Add a separate policy to the token and limit it to this domain. Don't change the token's existing policy. The token then has no DNS Write permission for your application domain.
+
+::: warning
+Anyone who gains control of the running platform can change the DNS records of every domain in this policy. Only add domains that you assign to projects. Void can't read which domains its token has access to, so it doesn't warn you if there are more.
+:::
+
+If the app reads the subdomain from the hostname, first deploy a version that accepts both `.previews.example.app` and `.example-previews.dev`. The [subdomains guide](../../edge/subdomains.md#handle-requests-to-a-subdomain) has an example.
+
+**3. Assign the domain to the project.** Sign in at `/admin/`, open the project and go to **Project Domain**. Enter the domain and choose **Review**. Void shows the changes. Choose **Assign domain** to apply them. If the project changed since you reviewed it, nothing is assigned and Void shows the current changes. Review them again.
+
+You can also use the CLI with an [operator login](../../../reference/cli/platform.md#operator-commands):
+
+```sh
+void platform domain add example-previews.dev --project previews
+```
+
+Void configures Cloudflare Access and routing first. Then it creates the DNS records and Workers routes. If a step fails, the page or the command shows the error. Void also tries the step again every hour.
+
+**4. Wait for the certificate.** Cloudflare can take up to 24 hours to issue it for a new domain. The setup is complete when the domain has passed an HTTPS check. Void requests the domain and one of its subdomains. Both must reach this platform directly, without a redirect. The admin page repeats the check while it is open. The command checks once.
+
+**To continue the setup** after an error or later, open the page and choose **Continue** if it is shown. With the CLI, check the changes with `--plan` and run the command again. If another administrator starts the setup again while the page waits for the HTTPS check, the check changes nothing. The page then says that the setup started again, and shows the current step.
+
+If the project is protected or has no deployment yet, the page and the command can't read the responses. Void then checks the domain's DNS records, Workers routes, certificates and SSL/TLS encryption mode in Cloudflare instead. It can't read the domain's rules. Make sure that no rule redirects the domain or its subdomains.
+
+The domain is then **active**. Void doesn't repeat the check for an active domain. If someone changes or deletes its DNS records or Workers routes later, run `void platform domain add` again to restore them. It shows the changes and asks for confirmation.
+
+If the live deployment doesn't have `routing.subdomains`, only the domain itself works. To enable the subdomains, set `routing.subdomains` and deploy the project.
+
+### Redirects From the Old Subdomains
+
+The old subdomains, such as `x7k2.previews.example.app`, keep working until the new domain is active. After that, requests to them are redirected to the same subdomain, path and query on the new domain:
+
+```text
+https://x7k2.previews.example.app/cart?step=2
+https://x7k2.example-previews.dev/cart?step=2
+```
+
+The redirect has the status `307`. Browsers keep the method and body of the request and don't cache the redirect.
+
+- The redirects need the certificate for `*.previews.example.app`. They stop working when it is deleted or expires.
+- Cookies and saved browser data don't move to the new domain, so users have to sign in again. If the app has its own OAuth provider, register the new callback URLs.
+- WebSockets don't follow redirects. A page that is open during the change loses its connection until it is reloaded.
+- Some scripts and webhooks don't follow redirects. Change their URLs to the new domain.
+- The project is still served on `previews.example.app`. To redirect it too, add a [redirect](../../edge/redirects.md#domain-level-redirects).
+
+### Protection
+
+The domain and its subdomains have the same protection as the project. For a protected project, visitors have to sign in on the new domain. They also have to sign in on an old subdomain before they are redirected.
+
+For a public project on an account with [Default-Deny](./maintenance.md#default-deny), it depends on who configured Access:
+
+- **The Void installer:** the domain and all its subdomains are outside Access. This includes subdomains you create yourself.
+- **You, or nobody:** Void creates no Access application for the domain, so Default-Deny blocks it. The HTTPS check then fails and says that the response isn't from this Void platform. Create a self-hosted Access application for `example-previews.dev` and `*.example-previews.dev` with an **Action → Bypass**, **Include → Everyone** policy.
+
+A protected project with a separate domain can have up to 97 custom domains if its deployment has `routing.subdomains`. Otherwise it can have up to 98. If the Void installer configured Access, a public project with a separate domain can also have up to 98.
+
+### Remove the Domain
+
+Choose **Remove domain** on the project's page, or run:
+
+```sh
+void platform domain remove example-previews.dev
+```
+
+If the command times out or loses its connection, the domain may already be removed. Before you repeat it, run it with `--plan` and check which project has the domain. With `--yes`, it could remove the domain from another project that got it in the meantime.
+
+The project is no longer served on the domain. Void then deletes the DNS records and Workers routes that it created. This also deletes a DNS record that Void created and you changed. If the deletion fails, Void tries again automatically. The domain stays in your Cloudflare account.
+
+Keep the token's permissions for the domain for 75 minutes after the removal. During that time, Void checks once more that nothing is left. If you remove the permissions before the deletion succeeds, delete the DNS records and Workers routes in Cloudflare yourself.
+
+If the old subdomains were redirected, they return 404 after the removal. The next deploy or rollback with `routing.subdomains` enables them again, after checking their certificate.
+
+If the domain was never active, the old subdomains keep working. There is one exception: they return 404 if a deployment enabled them after you assigned the domain.
+
+**Delete the certificate for `*.previews.example.app`** if you no longer need the old subdomains. Also delete it when you delete the project. Void reserves the name of a deleted project for 30 days. After that, a new project with the same name could use the certificate.
+
+Deleting the project also deletes the DNS records and Workers routes. Cookies and service workers stay in the visitors' browsers, so don't assign the same domain to a different project.
+
+### Running Deployments
+
+You can't assign, activate or remove a domain during a deploy, rollback or [D1 restore](../../../reference/cli/database.md#void-db-restore) of the project. A restore usually ends within 10 minutes. For a deploy or rollback, the error message contains the deployment ID. If it is stuck:
+
+- **Building or uploading:** stop it with `void platform deployment cancel <deployment-id>`. If it still runs 10 minutes later, deploy the project again.
+- **Going live:** you can't cancel it. Deploy the project again 90 minutes after it began. That completes it or restores the previous deployment.
+- **Rollback:** start the same rollback again 30 minutes after it began.
+
+### Upgrades and Rollbacks
+
+Platform upgrades keep the domain.
+
+You can go back to a platform version without this feature while projects have a separate domain. If you removed one shortly before, some of its DNS records or Workers routes can be left, and the older version doesn't delete them. The rollback and its `--plan` show a warning when that is possible.
+
+On the older version, the subdomains of an active domain return 404. The old subdomains are no longer redirected. The domain itself keeps working, with the protection of the project.
+
+If you deploy the project on the older version, its old subdomains work again as long as their certificate exists.
+
+After you upgrade again, deploy each project that you deployed or rolled back on the older version. For every other project with a separate domain, Void restores the redirects, the subdomains and their protection within about an hour. To restore them immediately, deploy the project.
+
+If you removed the domain or deleted the project on the older version, its DNS records and Workers routes stay in Cloudflare. Void deletes them after you upgrade again. Until then, `void platform uninstall --purge-resources` fails.
 
 ## Optional Dashboard
 

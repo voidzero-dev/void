@@ -1469,3 +1469,126 @@ body {
 .void-usage p {
   margin: 0;
 }
+
+.void-admin-project-domain h3,
+.void-admin-project-domain p,
+.void-admin-project-domain ul,
+.void-admin-project-domain ol {
+  margin: 0;
+}
+.void-admin-project-domain p {
+  max-width: 68ch;
+}
+.void-admin-domain-form {
+  align-items: flex-start;
+  gap: 16px;
+}
+.void-admin-project-domain > [data-tone] {
+  max-width: 720px;
+}
+.void-admin-domain-panel {
+  max-width: 720px;
+  border: 1px solid var(--nkzw-border);
+  border-radius: 12px;
+  background: var(--nkzw-surface);
+  padding: 20px;
+}
+.void-admin-domain-panel ul {
+  padding-inline-start: 20px;
+}
+.void-admin-domain-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+.void-admin-domain-facts {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+}
+.void-admin-domain-facts > div {
+  display: grid;
+  align-items: baseline;
+  grid-template-columns: 190px minmax(0, 1fr);
+  gap: 4px 16px;
+}
+.void-admin-domain-facts dt {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  color: var(--nkzw-muted);
+}
+.void-admin-domain-facts dt svg {
+  align-self: center;
+}
+.void-admin-domain-facts dd {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.void-admin-domain-create {
+  flex-basis: 100%;
+}
+.void-admin-domain-steps {
+  display: grid;
+  gap: 10px;
+  max-width: 720px;
+  padding: 0;
+  list-style: none;
+}
+.void-admin-domain-steps li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.void-admin-domain-steps svg {
+  flex-shrink: 0;
+  color: var(--nkzw-muted);
+}
+.void-admin-domain-steps [data-state='done'] svg {
+  color: var(--nkzw-success);
+}
+.void-admin-domain-steps [data-state='failed'] svg {
+  color: var(--nkzw-danger);
+}
+.void-admin-domain-step-state {
+  margin-left: auto;
+  color: var(--nkzw-muted);
+  font-size: 13px;
+}
+.void-admin-domain-permissions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0;
+  list-style: none;
+}
+.void-admin-domain-records {
+  display: grid;
+  gap: 6px;
+  padding: 0;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+.void-admin-domain-spin {
+  animation: void-admin-domain-spin 1s linear infinite;
+}
+@keyframes void-admin-domain-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .void-admin-domain-spin {
+    animation: none;
+  }
+}
+@media (max-width: 640px) {
+  .void-admin-domain-facts > div {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
