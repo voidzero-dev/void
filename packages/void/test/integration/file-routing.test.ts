@@ -3,7 +3,7 @@ import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { get } from 'node:http';
 import type { IncomingMessage } from 'node:http';
 import { dirname, join } from 'node:path';
-import type spawn from 'cross-spawn';
+import type { spawn } from 'cross-spawn';
 import { toSlash } from 'pathslash';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { execFileAsync, spawnAsync } from '../../../../test/child-process.ts';

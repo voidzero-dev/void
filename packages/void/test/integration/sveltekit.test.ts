@@ -1,7 +1,8 @@
 import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { getWorkerBundleDir, readBuildOutput } from '@cloudflare/build-output-utils';
-import spawn from 'cross-spawn';
+import type { spawn } from 'cross-spawn';
+import { spawnSync } from 'cross-spawn';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { collectBrowserDiagnostics } from '../../../../test/browser-helpers.ts';
@@ -80,7 +81,7 @@ export function checkSchema() {
 `,
     );
 
-    const prepare = spawn.sync(
+    const prepare = spawnSync(
       process.execPath,
       [join(ROOT, 'packages/void/dist/cli/cli.mjs'), 'prepare'],
       {
@@ -151,7 +152,7 @@ export function checkSchema() {
 
   it('typechecks generated database and schema imports', () => {
     const started = performance.now();
-    const result = spawn.sync(
+    const result = spawnSync(
       process.execPath,
       [join(fixture.root, 'node_modules/tsrs/bin/tsrs'), '--noEmit'],
       { cwd: fixture.root, encoding: 'utf8', timeout: TYPECHECK_TIMEOUT },
@@ -232,7 +233,7 @@ export function checkSchema() {
   // build:all covers the Kit 3 playground; build the shared app with Kit 2 here.
   it.runIf(major === 2)('builds a deployable Cloudflare Worker', async () => {
     await killChild(child);
-    const result = spawn.sync(
+    const result = spawnSync(
       process.execPath,
       [join(fixture.root, 'node_modules/vite-plus/bin/vp'), 'build'],
       {
@@ -271,7 +272,7 @@ export function checkSchema() {
         'export const GET = () =>\n' +
           "  new Response((globalThis as { voidBackground?: string }).voidBackground ?? 'pending');\n",
       );
-      const result = spawn.sync(
+      const result = spawnSync(
         process.execPath,
         [join(root, 'node_modules/vite-plus/bin/vp'), 'build'],
         {

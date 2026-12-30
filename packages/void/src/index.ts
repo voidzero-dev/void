@@ -60,8 +60,7 @@ import { emailDevInboxPlugin } from './plugin-email-dev-inbox.ts';
 import { envClientFoldPlugin } from './plugin-env-client-fold.ts';
 import { envClientGuardPlugin } from './plugin-env-client-guard.ts';
 import { envSchemaPlugin } from './plugin-env-schema.ts';
-import type { AppEnv } from './plugin-env-schema.ts';
-import type { EnvSchemaFacts } from './plugin-env-schema.ts';
+import type { AppEnv, EnvSchemaFacts } from './plugin-env-schema.ts';
 import {
   findTanStackStartPackage,
   getFrameworkEntry,

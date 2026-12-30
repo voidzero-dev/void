@@ -1,6 +1,6 @@
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import type spawn from 'cross-spawn';
+import type { spawn } from 'cross-spawn';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { execAsync } from '../../../../test/child-process.ts';
 import {

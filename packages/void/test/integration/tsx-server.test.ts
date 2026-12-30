@@ -1,6 +1,7 @@
 import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import spawn from 'cross-spawn';
+import type { spawn } from 'cross-spawn';
+import { spawnSync } from 'cross-spawn';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import {
   createIsolatedPlayground,
@@ -123,7 +124,7 @@ export const action = defineHandler(c => c.text(${JSON.stringify(text)}));`,
     bases.dev = dev.base;
     devTypes = await readFile(join(root, '.void/routes.d.ts'), 'utf8');
 
-    const build = spawn.sync('vp', ['build'], {
+    const build = spawnSync('vp', ['build'], {
       cwd: root,
       env: { ...process.env, NODE_ENV: 'production' },
       encoding: 'utf8',
