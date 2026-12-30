@@ -1,6 +1,5 @@
 import { recordInstallationStep } from '@void/platform';
-import type { createPlatformWorkerConfigs } from '@void/platform';
-import type { PlatformInstallationManifest } from '@void/platform';
+import type { createPlatformWorkerConfigs, PlatformInstallationManifest } from '@void/platform';
 import { readWorkerLiveVersion, recordWorkerLiveVersion } from './platform-installer-cutover.ts';
 import { writePlatformTiming } from './platform-installer-process.ts';
 import {

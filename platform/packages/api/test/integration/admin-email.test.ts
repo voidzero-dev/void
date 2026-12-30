@@ -13,8 +13,11 @@ import { getPlatformCapabilities } from '../../src/capabilities.ts';
 import { getEmailDestinationsByProjectId } from '../../src/db.ts';
 import type { Db } from '../../src/db.ts';
 import { emailMonthlyUsage, emailProjectControls } from '../../src/email/admission-schema.ts';
-import { pruneEmailActionHistory } from '../../src/email/admission.ts';
-import { setProjectEmailLimits, setProjectEmailSuspended } from '../../src/email/admission.ts';
+import {
+  pruneEmailActionHistory,
+  setProjectEmailLimits,
+  setProjectEmailSuspended,
+} from '../../src/email/admission.ts';
 import { emailDomainRoutes, emailZoneConnections } from '../../src/email/connection-schema.ts';
 import { generateId } from '../../src/id.ts';
 import { app } from '../../src/index.ts';
@@ -26,9 +29,9 @@ import {
   clearTables,
   createTestUser,
   createTestProject,
+  CF_ACCOUNT_ID,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
-import { CF_ACCOUNT_ID } from './helpers.ts';
 
 let env: TestEnv;
 

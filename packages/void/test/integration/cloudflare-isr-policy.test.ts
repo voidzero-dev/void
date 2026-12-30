@@ -1,6 +1,6 @@
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import spawn from 'cross-spawn';
+import { spawnSync } from 'cross-spawn';
 import { describe, expect, it, onTestFinished } from 'vite-plus/test';
 import {
   createIsolatedPlayground,
@@ -32,7 +32,7 @@ async function startIsrApp(files: Record<string, string>) {
     await mkdir(dirname(join(playground.root, file)), { recursive: true });
     await writeFile(join(playground.root, file), source);
   }
-  const build = spawn.sync('vp', ['build'], { cwd: playground.root, encoding: 'utf8' });
+  const build = spawnSync('vp', ['build'], { cwd: playground.root, encoding: 'utf8' });
   expect(build.status, `${build.stdout}${build.stderr}`).toBe(0);
   const { base, child } = await startServer(
     (port) => spawnFixtureServer(playground.root, 'preview', port),
@@ -120,7 +120,7 @@ describe('explicit ISR policy in real builds', () => {
           },
         }),
       );
-      const build = spawn.sync('vp', ['build'], {
+      const build = spawnSync('vp', ['build'], {
         cwd: playground.root,
         encoding: 'utf8',
         maxBuffer: 10 * 1024 * 1024,
