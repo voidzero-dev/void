@@ -718,7 +718,7 @@ It applies `routing.rewrites`, so `/~jdoe` matches `pages/people/[username]` whe
 
 Void manages scroll position for Pages automatically:
 
-- **Back/forward navigation and reloads** restore the saved scroll position.
+- **Back/forward navigation and reloads** restore the saved scroll position. If part of the page loads later, such as with `defer()` or a request from the browser, Void keeps scrolling toward that position as the content arrives. It stops after 10 seconds, or as soon as the visitor scrolls, clicks, taps, presses a key, or goes to another page.
 - **New navigation** scrolls to the top of the page.
 - **Actions and forms** keep scroll when updating the current page. Redirects follow normal navigation behavior.
 - **Hash links** (`/docs#api`) scroll to the target element. Same-page hash links (`#section`) skip the server fetch unless you request a fresh page with `preserveState: false`. If the target renders later, such as inside Suspense or after client-side data loads, Void scrolls to it when it appears, unless the visitor turns the mouse wheel, clicks, taps, or presses a key first. It waits up to 10 seconds. The same applies when a visitor opens a URL with a hash directly, as long as the page hasn't scrolled by then.
@@ -758,7 +758,7 @@ main {
 
 Void then treats `<main>` like the window. Scroll down a list in it, open an item and press Back, and you're at the same place in the list. A new page starts at the top, a reload keeps your place, and `preserveScroll` and `scrollRestoration: false` apply to it too. The attribute works the same in Vue, Svelte, and Solid.
 
-Void restores the position when the page renders. An element that renders later starts at the top. If the items of a list load later, such as with `defer()` or a request from the browser, Void can only scroll as far as the content that is already there. To restore the position in a list, return its items from the loader without `defer()`.
+The items of the list can load later, and so can the element itself. Void waits for them up to 10 seconds, as it does for the window. If the list is shorter than before, such as after items were deleted, you end up at its end. If its items can take longer than 10 seconds, return them from the loader without `defer()`, so that the page renders with them.
 
 Give each element on a page a different value. Void uses the value to find the element, so a page can render a new element and still get its position back. Don't leave the value out: in JSX, `data-void-scroll` without a value is the same as `data-void-scroll="true"`, so all such elements have the same name. Leave the attribute off an element that should stay where it is on every page, such as a sidebar in the layout.
 
