@@ -9,8 +9,7 @@ import {
   afterEach,
   vi,
 } from 'vite-plus/test';
-import { createDeployment } from '../../src/db.ts';
-import { getProject } from '../../src/db.ts';
+import { createDeployment, getProject } from '../../src/db.ts';
 import app from '../../src/index.ts';
 import {
   builds,

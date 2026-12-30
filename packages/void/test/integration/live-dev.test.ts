@@ -1,6 +1,6 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import spawn from 'cross-spawn';
+import { spawnSync } from 'cross-spawn';
 import { expect, it, onTestFinished } from 'vite-plus/test';
 import {
   createIsolatedPlayground,
@@ -141,7 +141,7 @@ export const GET = defineHandler(async (c) => {
 });
 `,
   );
-  const build = spawn.sync('vp', ['run', 'build'], {
+  const build = spawnSync('vp', ['run', 'build'], {
     cwd: fixture.root,
     encoding: 'utf8',
     env: { ...process.env, VOID_INSPECTOR_PORT: 'false' },

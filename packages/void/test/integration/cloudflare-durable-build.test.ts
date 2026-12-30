@@ -2,7 +2,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { readBuildOutput } from '@cloudflare/build-output-utils';
 import { parseRootWranglerConfig } from '@void/deploy-cloudflare';
-import spawn from 'cross-spawn';
+import { spawnSync } from 'cross-spawn';
 import { describe, expect, it } from 'vite-plus/test';
 import { createIsolatedPlayground } from '../../../../test/integration-helpers.ts';
 import { analyzeApplicationSync } from '../../src/application-analysis.ts';
@@ -189,7 +189,7 @@ export default defineDurableState({ initialState: { count: 0 }, methods: { incre
           expectedMigrations: durable.migrations,
         };
         const build = async () => {
-          const result = spawn.sync('vp', ['build'], {
+          const result = spawnSync('vp', ['build'], {
             cwd: root,
             encoding: 'utf8',
             timeout: 60_000,
