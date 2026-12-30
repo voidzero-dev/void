@@ -980,61 +980,30 @@ describe('init summary', () => {
     }
   });
 
-  it.each([
-    ['installed', true, 'npm'],
-    ['not installed', false, 'npm'],
-    // Init installs a Vite+ project with vp, so it asks for the same command.
-    ['installed in a Vite+ project', true, 'vp'],
-  ])(
-    'asks for an install after removing a dependency when void is %s',
-    async (_name, voidInstalled, installer) => {
-      const root = await mkdtemp(join(tmpdir(), 'void-init-summary-lockfile-'));
-      const cwd = vi.spyOn(process, 'cwd').mockReturnValue(root);
-      try {
-        await writeFile(
-          join(root, 'package.json'),
-          JSON.stringify({
-            name: 'app',
-            type: 'module',
-            scripts: { dev: 'vite', build: 'vite build' },
-            devDependencies: {
-              '@cloudflare/workers-types': '^4.0.0',
-              vite: '^8.0.0',
-              void: '*',
-              ...(installer === 'vp' ? { 'vite-plus': '*' } : {}),
-            },
-          }) + '\n',
-        );
-        await writeFile(
-          join(root, 'tsconfig.json'),
-          JSON.stringify({ compilerOptions: { types: ['@cloudflare/workers-types'] } }) + '\n',
-        );
-        if (voidInstalled) {
-          writeInstalledVoid(root);
-        }
-        mockSelect.mockResolvedValue('none');
-        mockConfirm.mockResolvedValue(false);
+  it("keeps an app's @cloudflare/workers-types", async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-init-workers-types-'));
+    try {
+      await writeExistingViteApp(root);
+      const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
+      pkg.devDependencies = { ...pkg.devDependencies, '@cloudflare/workers-types': '^5.0.0' };
+      await writeFile(join(root, 'package.json'), JSON.stringify(pkg) + '\n');
+      await writeFile(
+        join(root, 'tsconfig.json'),
+        JSON.stringify({ compilerOptions: { types: ['@cloudflare/workers-types'] } }) + '\n',
+      );
+      mockSelect.mockResolvedValue('none');
+      mockConfirm.mockResolvedValue(false);
 
-        await runInitCommand(root);
+      await runInitCommand(root);
 
-        const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
-        expect(pkg.devDependencies['@cloudflare/workers-types']).toBeUndefined();
-        expect(summaryMessages('✓')[0]).toEqual(
-          expect.arrayContaining([
-            expect.stringMatching(/^~ package\.json +removed @cloudflare\/workers-types$/),
-          ]),
-        );
-        // Init's own install updates the lockfile when void still has to be installed.
-        expect(installCalls()).toHaveLength(voidInstalled ? 0 : 1);
-        expect(summaryMessages('→')).toEqual(
-          voidInstalled ? [`Run \`${installer} install\` to update your lockfile`] : [],
-        );
-      } finally {
-        cwd.mockRestore();
-        await rm(root, { recursive: true, force: true });
-      }
-    },
-  );
+      const after = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
+      expect(after.devDependencies['@cloudflare/workers-types']).toBe('^5.0.0');
+      const tsconfig = JSON.parse(await readFile(join(root, 'tsconfig.json'), 'utf8'));
+      expect(tsconfig.compilerOptions.types).toEqual(['@cloudflare/workers-types', 'void/env']);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 
   it('lists a root Wrangler config that it creates as a new file', async () => {
     const root = await mkdtemp(join(tmpdir(), 'void-init-summary-wrangler-'));
