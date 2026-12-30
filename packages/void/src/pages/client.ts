@@ -11,8 +11,7 @@ import type {
   RouteQuery,
   RouteUrlInput,
 } from 'void/routes';
-import { toUrlString } from '../runtime/routing/route-url.ts';
-import { interpolateRouteParams } from '../runtime/routing/route-url.ts';
+import { toUrlString, interpolateRouteParams } from '../runtime/routing/route-url.ts';
 import { publicRoutePattern } from '../shared/route-segment.ts';
 import { withoutUnsetOptions } from '../shared/unset-options.ts';
 import { withPageQuery } from './action-key.ts';

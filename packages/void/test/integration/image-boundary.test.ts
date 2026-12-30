@@ -1,6 +1,6 @@
 import { mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import spawn from 'cross-spawn';
+import { spawnSync } from 'cross-spawn';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
 import { createPackageFixtureDir } from '../../../../test/fixture-dir.ts';
@@ -47,7 +47,7 @@ async function createApp(
 }
 
 function build(root: string) {
-  const result = spawn.sync('vp', ['build'], {
+  const result = spawnSync('vp', ['build'], {
     cwd: root,
     encoding: 'utf8',
     timeout: 60_000,
@@ -57,7 +57,7 @@ function build(root: string) {
 }
 
 function typecheckApp(root: string) {
-  return spawn.sync(
+  return spawnSync(
     join(packageRoot, 'node_modules/.bin/tsc'),
     ['-p', 'tsconfig.json', '--listFiles'],
     { cwd: root, encoding: 'utf8', timeout: 30_000 },

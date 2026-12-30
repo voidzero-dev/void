@@ -10,8 +10,7 @@ import {
   encodeEmailActions,
   readEmailActions,
 } from '../../../platform/src/email-protocol.ts';
-import { compileRouteTable } from '../../src/router/compile.ts';
-import { compileWorkerEntry } from '../../src/router/compile.ts';
+import { compileRouteTable, compileWorkerEntry } from '../../src/router/compile.ts';
 import { hasEmailHandlers, scanEmailHandlersSync } from '../../src/router/email.ts';
 import {
   buildReplyMessage,

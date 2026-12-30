@@ -2,7 +2,7 @@
  * `beginRequest()` and `waitUntil()` in Workers whose entry the app wrote. Each Worker decides from
  * its own flags and compatibility date whether it can run requests, however it gets the helpers.
  */
-import { cp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { build } from 'esbuild';
 import { describe, expect, it, onTestFinished, vi } from 'vite-plus/test';
@@ -10,6 +10,7 @@ import { execFileAsync } from '../../../../test/child-process.ts';
 import {
   createIsolatedPlayground,
   killChild,
+  linkFixtureDependencies,
   spawnFixtureServer,
   startServer,
 } from '../../../../test/integration-helpers.ts';
@@ -83,15 +84,11 @@ async function installHelpers(root: string, name: string): Promise<void> {
 async function copyVoid(root: string): Promise<void> {
   const directory = join(root, 'node_modules/void');
   await rm(directory, { recursive: true, force: true });
-  await mkdir(directory);
+  await mkdir(join(directory, 'node_modules'), { recursive: true });
   await Promise.all([
     cp(join(packageDir, 'dist'), join(directory, 'dist'), { recursive: true }),
     cp(join(packageDir, 'package.json'), join(directory, 'package.json')),
-    symlink(
-      join(packageDir, 'node_modules'),
-      join(directory, 'node_modules'),
-      process.platform === 'win32' ? 'junction' : 'dir',
-    ),
+    linkFixtureDependencies(join(packageDir, 'node_modules'), join(directory, 'node_modules'), []),
   ]);
 }
 

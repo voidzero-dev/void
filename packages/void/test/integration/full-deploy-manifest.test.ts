@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { copyFile, cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import spawn from 'cross-spawn';
+import { spawnSync } from 'cross-spawn';
 import {
   afterAll,
   afterEach,
@@ -266,7 +266,7 @@ describe('managed deployment manifests (built Worker)', () => {
     fixture = playground.root;
     projectJson = join(fixture, '.void', 'project.json');
 
-    const result = spawn.sync('vp', ['build'], {
+    const result = spawnSync('vp', ['build'], {
       cwd: fixture,
       encoding: 'utf8',
       maxBuffer: 10 * 1024 * 1024,
@@ -418,7 +418,7 @@ export default { plugins: [voidPlugin()], build: { manifest: false } };`,
     );
     await mkdir(join(root, 'routes'));
     await writeFile(join(root, 'routes', 'hello.ts'), 'export const GET = c => c.text("hello");');
-    const build = spawn.sync('vp', ['build'], { cwd: root, encoding: 'utf8' });
+    const build = spawnSync('vp', ['build'], { cwd: root, encoding: 'utf8' });
     expect(build.status, build.stderr + build.stdout).toBe(0);
     const dist = resolveDistDir(root);
     expect(await pathExists(join(dist, resolveWorkerDirName(dist), '.vite', 'manifest.json'))).toBe(
@@ -607,7 +607,7 @@ export default { plugins: [voidPlugin()], build: { sourcemap: false } };`,
     await writeFile(join(root, 'routes', 'hello.ts'), 'export const GET = c => c.text("hello");');
     await mkdir(join(root, '.void'));
     await writeFile(join(root, '.void', 'project.json'), await readFile(projectJson));
-    const build = spawn.sync('vp', ['build'], { cwd: root, encoding: 'utf8' });
+    const build = spawnSync('vp', ['build'], { cwd: root, encoding: 'utf8' });
     expect(build.status, build.stderr + build.stdout).toBe(0);
     const dist = resolveDistDir(root);
     expect(
