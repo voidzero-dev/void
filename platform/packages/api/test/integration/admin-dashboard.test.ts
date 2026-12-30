@@ -62,6 +62,7 @@ import {
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
 import { nativeFormSubmission } from './native-form-browser.ts';
+import { installPlatformRecord } from './security-fixtures.ts';
 import { createUsageCounterFixture } from './usage-counter-fixture.ts';
 
 let env: TestEnv;
@@ -492,6 +493,9 @@ describe('auth middleware', () => {
   ])(
     'renders all system-status checks before polling (installed: $installed)',
     async ({ installed, names }) => {
+      if (installed) {
+        await installPlatformRecord(env, 'health-fixture');
+      }
       const admin = await createTestUser(
         env.db,
         'health-admin',
@@ -504,7 +508,7 @@ describe('auth middleware', () => {
         new Request('http://localhost/admin/', {
           headers: { Cookie: `admin_token=${admin.adminJwt}` },
         }),
-        { ...env, PLATFORM_INSTALLATION_ID: installed ? 'inst_test' : undefined },
+        { ...env, PLATFORM_INSTALLATION_ID: installed ? 'health-fixture' : undefined },
       );
       expect(response.status).toBe(200);
       const html = visibleMarkup(await response.text());

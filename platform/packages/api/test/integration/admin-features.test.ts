@@ -434,10 +434,13 @@ it('shows Security and its warning as soon as security audits are on, and hides 
   await expect.poll(() => audits.isChecked()).toBe(true);
   await link.waitFor();
   await warning.waitFor();
-  // Another page loads its own, while a Worker can still have the setting from before.
+  // The other pages say the same, while a Worker can still have the setting from before.
   await page.getByRole('link', { name: 'Plans' }).click();
-  await page.getByRole('heading', { name: 'Plans', level: 1 }).waitFor();
-  await link.waitFor();
+  await page.getByRole('columnheader', { name: 'Security scan cap' }).waitFor();
+  await link.click();
+  await page.getByRole('heading', { name: 'Security', level: 1 }).waitFor();
+  expect(await page.getByText('not installed').count()).toBe(0);
+  await warning.waitFor();
 
   await page.getByRole('link', { name: 'Features' }).click();
   await audits.click();
