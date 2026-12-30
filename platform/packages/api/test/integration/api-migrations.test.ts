@@ -3407,7 +3407,7 @@ describe('POST /projects/:id/migrations/rename', () => {
       env,
     );
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ ok: true });
+    expect(await res.json()).toEqual({ ok: true, database: 'DB' });
     expect(state.trackingRows.has('001_init.sql')).toBe(false);
     expect(state.trackingRows.has('002_alter.sql')).toBe(false);
     expect(state.trackingRows.get('001_create_users.sql')).toBe('2024-01-01T00:00:00Z');
