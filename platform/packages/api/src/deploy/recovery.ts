@@ -48,8 +48,9 @@ import {
   queueRouteKey,
   queueRouteRecord,
 } from '../routing-records.ts';
-import { domainRouteKey, projectRouteKey } from '../routing.ts';
 import {
+  domainRouteKey,
+  projectRouteKey,
   buildRoutingJson,
   buildStaticRoutingJson,
   computeDispatchLimits,

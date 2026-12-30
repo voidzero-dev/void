@@ -1,13 +1,12 @@
 import { createDb, getProjectUsageOwnershipSnapshot, getUser } from './db.ts';
 import type { ApiEnv } from './env.ts';
 import { getCurrentBillingPeriodStart } from './tiers.ts';
-import type { UsageEventSource } from './usage-auth.ts';
+import type { UsageEventSource, UsageEvent } from './usage-auth.ts';
 import {
   ensureUsageSigningKey,
   SANDBOX_USAGE_RETENTION_MS,
   verifyUsageEnvelope,
 } from './usage-auth.ts';
-import type { UsageEvent } from './usage-auth.ts';
 import { hasNoMeteredFields, METERED_USAGE, meteredUsageKindForSource } from './usage-metered.ts';
 
 const PLATFORM_STATIC_ASSET_FAILURES: ReadonlySet<NonNullable<UsageEvent['failureKind']>> = new Set(

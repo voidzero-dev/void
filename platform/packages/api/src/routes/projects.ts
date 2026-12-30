@@ -174,8 +174,6 @@ import {
   isDomainRouteKey,
   projectRouteKey,
   initializeNewProjectUsagePolicy,
-} from '../routing.ts';
-import {
   buildRoutingJson,
   buildStaticRoutingJson,
   subdomainRouteFields,
