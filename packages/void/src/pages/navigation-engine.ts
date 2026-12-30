@@ -38,9 +38,11 @@ import { resolveRoutingRules } from './routing-rules.ts';
 import type { ClientRoutingRule } from './routing-rules.ts';
 import {
   createScrollRestoration,
+  forgetLateScroll,
   isUnscrolled,
   keepNamedElementScroll,
   scrollNamedElementsToTop,
+  scrollToLateContent,
   scrollToSaved,
 } from './scroll-restoration.ts';
 import type { RestoredScroll, ScrollPosition } from './scroll-restoration.ts';
@@ -527,7 +529,7 @@ function restoreScroll(
   hash: string,
   waitForTarget = true,
 ): void {
-  stopLateScroll();
+  forgetLateScroll();
   if (scrollPosition) {
     scrollToSaved(scrollPosition);
     return;
@@ -2273,6 +2275,9 @@ export async function createPageNavigationEngine<Component>(
       _committedShared = result.pageData.shared;
       _committedSession = commitTarget.session;
       _defaultHead = result.pageData.defaultHead ?? result.pageData.head;
+      if (!preserveScroll || commitTarget.fetchUrl !== _currentFetchUrl) {
+        forgetLateScroll();
+      }
       _currentFetchUrl = commitTarget.fetchUrl;
       _currentUrl = commitTarget.fetchUrl;
       scrollRestoration.commit();
@@ -2371,8 +2376,11 @@ export async function createPageNavigationEngine<Component>(
     initialLayouts,
 
     prepareVisit(url, options = {}) {
-      // A late hash target of the page being left must not scroll the next one.
-      stopLateScroll();
+      // Late content of the page being left must not scroll the next one. A refresh and a shallow
+      // visit stay on the page.
+      if (!options._refresh && !options.shallow) {
+        stopLateScroll();
+      }
       if (!options._popstate) {
         // Capture the departing page before an adapter replaces or shrinks its DOM.
         scrollRestoration.save();
@@ -2471,11 +2479,13 @@ export async function createPageNavigationEngine<Component>(
           _scrollNavigationId = id;
           // A shallow history entry can replace a keyed panel when the adapter publishes
           // the URL. Restore only replacements after render, leaving retained panes alone.
-          if (options._popstate && options._scrollPosition?.elements?.length) {
-            const restore = keepNamedElementScroll(options._scrollPosition.elements);
+          const scrollPosition = options._popstate ? options._scrollPosition : null;
+          if (scrollPosition?.elements?.length) {
+            const restore = keepNamedElementScroll(scrollPosition.elements);
             requestAnimationFrame(() => {
               if (_scrollNavigationId === id) {
                 restore();
+                scrollToLateContent(scrollPosition);
               }
             });
           }
