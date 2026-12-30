@@ -68,7 +68,7 @@ export function FeaturesPage({ path, platformName, username }: AdminPageProps) {
   if (!data) {
     throw new Error('Features are unavailable.');
   }
-  const { features, readOnlyReason, events, signIn, tokensUrl, tz } = data;
+  const { features, readOnlyReason, events, signIn, tokensUrl, securityChrome, tz } = data;
 
   // `refetch` joins a request that is already running, whose response can be from before a change. So
   // each one starts after the last.
@@ -133,7 +133,12 @@ export function FeaturesPage({ path, platformName, username }: AdminPageProps) {
   );
 
   return (
-    <Layout title="Features" platformName={platformName} username={username}>
+    <Layout
+      title="Features"
+      platformName={platformName}
+      username={username}
+      securityChrome={securityChrome}
+    >
       <PageStack>
         <header className="void-features-header">
           <SectionStack as="div" gap={2}>

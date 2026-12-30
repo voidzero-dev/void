@@ -9,6 +9,7 @@ import type { Context } from 'hono';
 import { securityAuditsEnabled } from '../capabilities.ts';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
+import { isFeatureOnInRecord } from '../installation-record.ts';
 import { OperatorError } from '../operator/common.ts';
 import { getPlatformSetting, setPlatformSetting } from '../platform-settings.ts';
 import { projectAuditEvents, projects } from '../schema.ts';
@@ -162,17 +163,18 @@ function utcLabel(iso: string): string {
 }
 
 /**
- * The banner and badge shown on every admin page. Nothing is read while the capability
- * is off, and a failure here never breaks a page.
+ * The banner and badge shown on every admin page. Only the setting is read while security
+ * audits are off, and a failure here never breaks a page. It reads the saved setting, because
+ * the `env` of a request can have the one from before an administrator changed it.
  */
 export async function loadSecurityChrome(
   context: Pick<AdminContext, 'env' | 'get'>,
 ): Promise<SecurityChrome | null> {
-  if (!securityAuditsEnabled(context.env)) {
-    return null;
-  }
   try {
     const db = context.get('db');
+    if (!(await isFeatureOnInRecord(db, context.env, 'securityAudits'))) {
+      return null;
+    }
     const user = context.get('user');
     const now = Date.now();
     const policy = await readSecurityPolicyLenient(db);

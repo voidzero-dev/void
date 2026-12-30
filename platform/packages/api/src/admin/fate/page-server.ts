@@ -248,6 +248,7 @@ const featuresDataView = dataView<FeaturesRecord>('AdminFeatures')({
   events: true,
   signIn: true,
   tokensUrl: true,
+  securityChrome: true,
   tz: true,
 });
 const customDomainsDataView = dataView<CustomDomainsRecord>('AdminCustomDomains')({

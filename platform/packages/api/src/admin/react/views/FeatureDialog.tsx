@@ -76,8 +76,15 @@ export const FEATURE_GROUPS: Readonly<
 };
 
 /** What the dialog shows, and sends back when it is confirmed. */
-export type FeatureChangePreview = Omit<PlatformFeatureConfirmation, 'projects' | 'repair'> &
-  Readonly<{ projects: ReadonlyArray<PlatformFeatureProject> }>;
+export type FeatureChangePreview = Omit<
+  PlatformFeatureConfirmation,
+  'needs' | 'projects' | 'repair'
+> &
+  Readonly<{
+    projects: ReadonlyArray<PlatformFeatureProject>;
+    /** The feature that this one is a part of, while that one is off. */
+    needs: Readonly<{ name: string; title: string }> | null;
+  }>;
 export type FeatureChangeDialog = Readonly<{
   feature: FeatureRowData;
   on: boolean;
@@ -158,7 +165,7 @@ export function FeatureAvatar({ name }: { name: string }) {
 export function FeatureDialog({
   feature,
   on,
-  preview: { current, projects, work },
+  preview: { current, projects, work, needs },
   tz,
   onClose,
   onFailed,
@@ -186,7 +193,12 @@ export function FeatureDialog({
     setError(null);
     const result = await postFeature<{ published: boolean }>(name, {
       state: on ? 'on' : 'off',
-      confirmed: { current, projects: projects.map(({ id }) => id), work },
+      confirmed: {
+        current,
+        projects: projects.map(({ id }) => id),
+        work,
+        needs: needs?.name ?? null,
+      },
     });
     setBusy(false);
     if (result.ok) {
@@ -255,7 +267,7 @@ export function FeatureDialog({
           {on ? (
             <TurnOnFacts feature={feature} work={work} />
           ) : (
-            <TurnOffFacts feature={feature} count={projects.length} />
+            <TurnOffFacts feature={feature} needs={needs} count={projects.length} />
           )}
         </ul>
         {mustType && (
@@ -336,8 +348,16 @@ function TurnOnFacts({ feature, work }: { feature: FeatureRowData; work: Readonl
   );
 }
 
-function TurnOffFacts({ feature, count }: { feature: FeatureRowData; count: number }) {
-  const { title, needs, whenOff } = feature;
+function TurnOffFacts({
+  feature: { title, whenOff },
+  needs,
+  count,
+}: {
+  feature: FeatureRowData;
+  /** From the preview, because another administrator can have turned it on since the page loaded. */
+  needs: FeatureChangePreview['needs'];
+  count: number;
+}) {
   if (!whenOff) {
     return null;
   }

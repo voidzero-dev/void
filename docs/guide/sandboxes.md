@@ -9,7 +9,7 @@ Use a Cloudflare Sandbox to run commands, work with files, and connect to server
 
 ## Requirements
 
-Cloudflare deployments require [Workers Paid](https://dash.cloudflare.com/?to=/:account/workers/plans) and Containers access. Direct deployments that build an image need Docker. Locally, `void dev` runs without Docker, but sandboxes need it; see [Local development](#local-development). A team platform's runtime token needs Account / Containers: Edit and Account / Cloudchamber: Edit.
+Cloudflare deployments require [Workers Paid](https://dash.cloudflare.com/?to=/:account/workers/plans) and Containers access. Direct deployments that build an image need Docker. Locally, `vp dev` runs without Docker, but sandboxes need it; see [Local development](#local-development). A team platform's runtime token needs Account / Containers: Edit and Account / Cloudchamber: Edit.
 
 ## Run a command
 
@@ -31,9 +31,9 @@ Importing from `void/sandbox` enables the required resources. Local development,
 
 ## Local development
 
-Sandboxes run in a container that `void dev` builds with Docker. Start Docker before the dev server to use them.
+Sandboxes run in a container that `vp dev` builds with Docker. Start Docker before the dev server to use them.
 
-Without Docker, `void dev` still starts, and the rest of the app works as usual, so you can work on other routes and run its tests. The dev server prints this at startup:
+Without Docker, `vp dev` still starts, and the rest of the app works as usual, so you can work on other routes and run its tests. The dev server prints this at startup:
 
 ```txt
 [void] Docker isn't running, so sandboxes are unavailable. Start Docker and restart the dev server to use them.
@@ -168,7 +168,7 @@ export async function buildWithFallback(user: string) {
 
 If the size in `void.config.ts` is over the plan's limit, `void deploy` stops with the same message. When an administrator lowers the limit, larger Sandboxes that already run stop within about 30 seconds.
 
-`void dev` checks sizes but doesn't apply them: each Sandbox can use your whole machine.
+The dev server checks sizes but doesn't apply them: each Sandbox can use your whole machine.
 
 Picking a size in code needs an upgraded platform and a fresh deployment. Until then, the `instanceType` option rejects with `SandboxUnavailableError`. Upgrading the platform to the release with sizes stops every Sandbox of an app until you [deploy the app again](./platform/installation/maintenance.md#upgrade-the-platform).
 
@@ -216,7 +216,7 @@ export const POST = defineHandler(async (c) => {
 
 Without `image`, or with `image: 'default'`, a Sandbox starts from the default. Each listed image takes the same fields as the default: `image`, `imageBuildContext` and `platformImage`. A name starts with a lowercase letter and has up to 32 lowercase letters, digits and hyphens. Every image [needs the helper](#configuration).
 
-Your editor knows the names once `void dev` or `void prepare` has run. A name that comes from a request is a plain string for TypeScript, so cast it:
+Your editor knows the names once `vp dev` or `void prepare` has run. A name that comes from a request is a plain string for TypeScript, so cast it:
 
 ```ts
 import type { SandboxImageName } from 'void/sandbox';
@@ -235,7 +235,7 @@ TypeError: Unknown Sandbox image "pyton". This deployment lists default, browser
 
 A Sandbox keeps the image it started from until it stops. If you ask for another while it runs, its next start uses it. To switch now, call `destroy()` first. With the image in the ID, as above, you never need to switch.
 
-`void dev` builds every listed image when it starts. `void deploy --platform cloudflare` builds and pushes them all.
+`vp dev` builds every listed image when it starts. `void deploy --platform cloudflare` builds and pushes them all.
 
 On a Void platform, each image needs its own `platformImage`, [pushed to the platform's registry](#configuration). Cloudflare's 50 GB of image storage is for the whole account, so all projects on the platform share it. Void never deletes an image. Keep each one until no deployment you'd roll back to lists it: a rollback can stop when one of its images is gone, and then leaves the live app as it is. It doesn't always notice, because Cloudflare can go on using a deleted image for a while.
 

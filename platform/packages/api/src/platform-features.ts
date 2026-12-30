@@ -2,6 +2,7 @@ import {
   apiPath,
   assertWorkerRoutesWritable,
   CloudflareApiError,
+  isDefinitiveCloudflareRefusal,
 } from '@void/deploy-cloudflare/api';
 import type { CloudflareApi } from '@void/deploy-cloudflare/api';
 import { isRecord } from '@void/deploy-core';
@@ -91,12 +92,19 @@ export type PlatformFeatureConfirmation = Readonly<{
    * sends the `work` of the preview back without showing it, so `work` doesn't confirm a repair.
    */
   repair: boolean;
+  /**
+   * The feature that this one is a part of, such as `ai`, if it was off. This one then didn't work,
+   * so turning it off stopped nothing. The CLI always says what it stops, and leaves this out.
+   */
+  needs: string | null;
 }>;
 
 /** What a change does, apart from the setting itself. */
 type PlatformFeatureImpact = Readonly<{
   projects: ReadonlyArray<PlatformFeatureProject>;
   work: ReadonlyArray<string>;
+  /** The feature that this one is a part of, while that one is off. */
+  needs: PlatformCapabilityName | null;
 }>;
 
 export type PlatformFeatureChangeResult = Readonly<{
@@ -390,8 +398,9 @@ export function runtimeTokenApi(env: FeatureEnv, budget: ReadBudget): Cloudflare
   });
 }
 
+/** A proxy in front of Cloudflare's API can respond with a 403 too, and says nothing about the token. */
 function isTokenRefusal(error: unknown): boolean {
-  return error instanceof CloudflareApiError && (error.status === 401 || error.status === 403);
+  return isDefinitiveCloudflareRefusal(error) && (error.status === 401 || error.status === 403);
 }
 
 function tokenPermissionMissing(name: PlatformCapabilityName, permission: string): OperatorError {
@@ -423,7 +432,13 @@ export async function checkRuntimeToken(
         ? apiPath`/accounts/${env.CF_ACCOUNT_ID}`
         : apiPath`/zones/${env.CF_ZONE_ID}`;
     const found = await api.request<unknown>('GET', `${base}${read}`);
-    if (refuse?.when !== 'found' || !Array.isArray(found) || found.length === 0) {
+    if (refuse?.when !== 'found') {
+      return;
+    }
+    if (!Array.isArray(found)) {
+      throw new TypeError(`Cloudflare's response to ${read} has no list.`);
+    }
+    if (found.length === 0) {
       return;
     }
   } catch (error) {
@@ -454,8 +469,10 @@ async function readFeatureImpact(
   { name, on }: PlatformFeatureChange,
 ): Promise<PlatformFeatureImpact> {
   const projects = (await readPlatformFeatureProjects(db, deployment)).get(name) ?? [];
+  const { partOf } = PLATFORM_FEATURES[name];
+  const needs = partOf && !deployment.capabilities[partOf] ? partOf : null;
   if (!on) {
-    return { projects, work: [] };
+    return { projects, work: [], needs };
   }
   const parts = PLATFORM_SWITCH_FEATURES.filter(
     (part) => PLATFORM_FEATURES[part].partOf === name && deployment.capabilities[part],
@@ -469,7 +486,7 @@ async function readFeatureImpact(
       work.push(`starts scanning again with the saved mode, ${SECURITY_MODE_LABELS[mode]}`);
     }
   }
-  return { projects, work };
+  return { projects, work, needs };
 }
 
 function isTextList(list: unknown): list is Array<string> {
@@ -485,7 +502,7 @@ export function parseFeatureConfirmation(value: unknown): PlatformFeatureConfirm
       'confirmation_required',
     );
   }
-  const { current, projects, work, repair } = isRecord(value) ? value : {};
+  const { current, projects, work, repair, needs } = isRecord(value) ? value : {};
   if ((current !== 'on' && current !== 'off') || !isTextList(projects) || !isTextList(work)) {
     throw new OperatorError(
       400,
@@ -493,7 +510,13 @@ export function parseFeatureConfirmation(value: unknown): PlatformFeatureConfirm
       'invalid_argument',
     );
   }
-  return { current, projects, work, repair: repair === true };
+  return {
+    current,
+    projects,
+    work,
+    repair: repair === true,
+    needs: typeof needs === 'string' ? needs : null,
+  };
 }
 
 /** Throws when the CLI is from before repairs, so it didn't show the one that it sends back. */
@@ -515,10 +538,10 @@ function assertRepairShown(
 function assertFeatureChangeConfirmed(
   { name, on }: PlatformFeatureChange,
   confirmed: PlatformFeatureConfirmation,
-  { projects, work }: PlatformFeatureImpact,
+  { projects, work, needs }: PlatformFeatureImpact,
   hasSetOrigin: boolean,
 ): void {
-  const { title, plural } = PLATFORM_FEATURES[name];
+  const { title, plural, partOf } = PLATFORM_FEATURES[name];
   const confirmedIds = new Set(confirmed.projects);
   const newProjects = on ? [] : projects.filter(({ id }) => !confirmedIds.has(id));
   const newWork = work.filter((entry) => !confirmed.work.includes(entry));
@@ -530,6 +553,9 @@ function assertFeatureChangeConfirmed(
       ? [`more projects use ${title}: ${newProjects.map(({ slug }) => slug).join(', ')}`]
       : []),
     ...(newWork.length > 0 ? [`this now also ${newWork.join(' and ')}`] : []),
+    ...(!on && partOf && confirmed.needs !== null && needs === null
+      ? [`${PLATFORM_FEATURES[partOf].title} is on now, so projects can use ${title}`]
+      : []),
   ];
   if (changes.length > 0) {
     throw previewChangedError(
@@ -546,8 +572,9 @@ export async function previewPlatformFeature(
   budget: ReadBudget,
   { name, on }: PlatformFeatureChange,
 ): Promise<
-  PlatformFeatureImpact &
+  Omit<PlatformFeatureImpact, 'needs'> &
     Readonly<{
+      needs: Readonly<{ name: string; title: string }> | null;
       current: PlatformFeatureConfirmation['current'];
       changed: boolean;
       /** What the platform's token was checked for. */
@@ -585,6 +612,10 @@ export async function previewPlatformFeature(
     // What starts with the feature isn't left to do when it is on already.
     work: [...(changed ? impact.work : []), ...originWork],
     ...(setsFallbackOrigin ? { setsFallbackOrigin } : {}),
+    needs: impact.needs && {
+      name: platformFeatureSlug(impact.needs),
+      title: PLATFORM_FEATURES[impact.needs].title,
+    },
     projects:
       name === 'images' && !on && impact.projects.length > 0
         ? await withImagesThisMonth(env, budget, impact.projects)

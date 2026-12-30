@@ -56,15 +56,19 @@ export function Layout({
   title,
   platformName,
   username,
+  securityChrome: ownSecurityChrome,
   children,
 }: {
   title: string;
   platformName: string;
   username?: string;
+  /** From a page that can change it. The shared one is from when the page loaded. */
+  securityChrome?: SecurityChrome | null;
   children: ReactNode;
 }) {
   const routerPath = useRouter().path;
-  const { newVersion, securityChrome, selfHosted } = useAdminChrome() ?? {};
+  const { newVersion, securityChrome: loadedSecurityChrome, selfHosted } = useAdminChrome() ?? {};
+  const securityChrome = ownSecurityChrome === undefined ? loadedSecurityChrome : ownSecurityChrome;
   const path = useNavigation().location?.pathname ?? routerPath;
   const [collapsed, setCollapsed] = useState(isSideNavCollapsed);
   const logoutForm = useRef<HTMLFormElement>(null);

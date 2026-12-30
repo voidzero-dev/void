@@ -313,8 +313,13 @@ export async function verifyPlatformRuntimeTokenPermissions(
         const base = scope === 'account' ? apiPath`/accounts/${id}` : apiPath`/zones/${id}`;
         try {
           const found = await client.request<unknown>(`${base}${read}`);
-          if (refuse?.when === 'found' && Array.isArray(found) && found.length > 0) {
-            refusal = refuse.message;
+          if (refuse?.when === 'found') {
+            if (!Array.isArray(found)) {
+              throw new TypeError(`Cloudflare's response to ${read} has no list.`);
+            }
+            if (found.length > 0) {
+              refusal = refuse.message;
+            }
           }
         } catch (error) {
           // The token was accepted, and the rest can be set up after the install or upgrade.
