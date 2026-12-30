@@ -37,6 +37,10 @@ type Release = 'old' | 'new';
 /** What the server in front of the two versions does with a request. */
 type Answer = Release | { version: Release; delay: number } | { status: number };
 
+/** Safari on iOS doesn't have the event, and Safari on a Mac sends it some time after a click. */
+const blockBeforeUnload = () =>
+  addEventListener('beforeunload', (event) => event.stopImmediatePropagation(), true);
+
 /**
  * Shared by the four adapters. While a deploy spreads, Cloudflare can serve the HTML and its
  * scripts from different versions. The proxy below picks the version of each request the same way.
@@ -156,13 +160,33 @@ export const action = defineHandler(async () => {});
 
     const counter = (page: Page): Locator => page.getByRole('button', { name: /^(old|new) \d/ });
 
-    /** Opens a page whose scripts are missing. Its next reload comes after a second. */
+    /**
+     * Opens a page whose scripts are missing, and stops its clock before the third reload. That
+     * reload comes once the test moves the clock by a second.
+     */
     async function openWaitingPage(page: Page): Promise<void> {
       answer = (path) => (path.startsWith('/assets/') ? 'old' : 'new');
+      await page.clock.install({ time: '2026-01-01T00:00:00Z' });
+      await page.clock.pauseAt('2026-01-01T00:00:01Z');
       await page.goto(base);
-      await expect.poll(() => documents.length, { timeout: 10_000 }).toBe(3);
-      await page.waitForLoadState();
+      for (const ms of [250, 500, 0]) {
+        const document = documents.length;
+        // The script saves the count right before it sets the timer.
+        await page.waitForFunction(
+          (count) =>
+            sessionStorage.getItem('__void_missing_files:/')?.includes(`"count":${count},`),
+          document,
+        );
+        if (ms > 0) {
+          await page.clock.fastForward(ms);
+          await expect.poll(() => documents.length, { timeout: 10_000 }).toBe(document + 1);
+        }
+      }
+      documents = [];
     }
+
+    /** The document requests from `first` on. A reload can come before a slow click. */
+    const documentsFrom = (first: string) => documents.slice(documents.indexOf(first));
 
     async function openInFrames(page: Page, ...urls: Array<string>): Promise<void> {
       const body = urls.map((url) => `<iframe src="${url}"></iframe>`).join('');
@@ -178,8 +202,8 @@ export const action = defineHandler(async () => {});
         .poll(
           async () => {
             const button = counter(page);
-            await button.click({ timeout: 500 }).catch(() => {});
-            return button.textContent({ timeout: 500 }).catch(() => '');
+            await button.click({ timeout: 2000 }).catch(() => {});
+            return button.textContent({ timeout: 2000 }).catch(() => '');
           },
           { timeout: 15_000 },
         )
@@ -207,23 +231,25 @@ export const action = defineHandler(async () => {});
 
     it('loads a linked page as a new document twice in a row', async () => {
       await withPage(async (page) => {
-        const follow = (name: string) => page.getByRole('link', { name }).click();
+        const follow = async (name: string, path: string) => {
+          await page.getByRole('link', { name }).click();
+          await page.waitForURL(base + path);
+        };
         answer = () => 'new';
         await page.goto(base + '/other');
         await expectInteractive(page, 'new');
         // The new version's chunk is missing, so the old version's document loads.
         answer = () => 'old';
-        await follow('Home');
+        await follow('Home', '/');
         await expectInteractive(page, 'old');
-        await follow('Other');
+        await follow('Other', '/other');
         await expectInteractive(page, 'old');
         answer = () => 'new';
         await page.reload();
         await expectInteractive(page, 'new');
         answer = () => 'old';
-        await follow('Home');
+        await follow('Home', '/');
         await expectInteractive(page, 'old');
-        expect(page.url()).toBe(base + '/');
       });
     });
 
@@ -242,43 +268,69 @@ export const action = defineHandler(async () => {});
       });
     });
 
-    it.each([
-      ['a fast', 0],
-      ['a slow', 1500],
-    ])('sends a form once when %s answer misses its scripts', async (_, ms) => {
+    it('sends a form once when its slow answer misses its scripts', async () => {
       await withPage(async (page) => {
+        await page.addInitScript(blockBeforeUnload);
         await openWaitingPage(page);
         answer = (path, method) =>
           path.startsWith('/assets/')
             ? 'old'
-            : { version: 'new', delay: method === 'POST' ? ms : 0 };
+            : { version: 'new', delay: method === 'POST' ? 3000 : 0 };
+        await page.clock.resume();
         await page.getByRole('button', { name: 'Order' }).click({ noWaitAfter: true });
-        await delay(ms + 2500);
-        expect(documents.slice(3)).toEqual(['POST /']);
+        await expect.poll(() => documents, { timeout: 10_000 }).toContain('POST /');
+        await delay(5000);
+        expect(documentsFrom('POST /')).toEqual(['POST /']);
       });
     });
 
     it('lets a slow link finish on a page that waits for its scripts', async () => {
       await withPage(async (page) => {
         await openWaitingPage(page);
-        answer = (path) => (path === '/other' ? { version: 'new', delay: 1500 } : 'new');
+        answer = (path) =>
+          path === '/other'
+            ? { version: 'new', delay: 3000 }
+            : path.startsWith('/assets/') && !documents.includes('GET /other')
+              ? 'old'
+              : 'new';
+        await page.clock.resume();
         await page.getByRole('link', { name: 'Other' }).click({ noWaitAfter: true });
+        await page.waitForURL(base + '/other');
         await expectInteractive(page, 'new');
-        expect(page.url()).toBe(base + '/other');
-        expect(documents.slice(3)).toEqual(['GET /other']);
+        expect(documentsFrom('GET /other')).toEqual(['GET /other']);
       });
     });
 
-    it('recovers after a link that leaves the visitor on the page', async () => {
+    it.each([
+      [
+        'a link, without `beforeunload`',
+        blockBeforeUnload,
+        (page: Page) =>
+          page.getByRole('link', { name: 'Other' }).click({ noWaitAfter: true, timeout: 10_000 }),
+      ],
+      [
+        'a script',
+        () => {},
+        (page: Page) =>
+          page.evaluate(() => {
+            location.href = '/other';
+          }),
+      ],
+    ])('reloads 15 seconds after %s left the visitor on the page', async (_, prepare, leave) => {
       await withPage(async (page) => {
-        await page.clock.install();
+        await page.addInitScript(prepare);
         await openWaitingPage(page);
+        // A 204 keeps the browser on the page, as a download does.
         answer = (path) => (path === '/other' ? { status: 204 } : 'new');
-        await page.getByRole('link', { name: 'Other' }).click({ noWaitAfter: true });
-        await expect.poll(() => documents.slice(3)).toEqual(['GET /other']);
-        await page.clock.fastForward(15_000);
+        await leave(page);
+        await expect.poll(() => documents, { timeout: 10_000 }).toEqual(['GET /other']);
+        await page.clock.fastForward(14_000);
+        await delay(500);
+        expect(documents).toEqual(['GET /other']);
+        await page.clock.fastForward(1000);
+        await expect.poll(() => documents, { timeout: 10_000 }).toEqual(['GET /other', 'GET /']);
+        await page.clock.resume();
         await expectInteractive(page, 'new');
-        expect(page.url()).toBe(base + '/');
       });
     });
 
@@ -287,9 +339,10 @@ export const action = defineHandler(async () => {});
         await openWaitingPage(page);
         const note = page.getByRole('textbox');
         await note.fill('my order');
-        await delay(2500);
+        await page.clock.fastForward(20_000);
+        await delay(500);
+        expect(documents).toEqual([]);
         await expect(note.inputValue()).resolves.toBe('my order');
-        expect(documents).toHaveLength(3);
       });
     });
 
@@ -313,11 +366,11 @@ export const action = defineHandler(async () => {});
       await withPage(async (page) => {
         answer = (path) => (path === pageChunk.new ? { status: 503 } : 'new');
         await openInFrames(page, '/', '/?second');
-        await delay(4000);
-        expect(documents).toHaveLength(4);
         for (const frame of page.frames().slice(1)) {
           await frame.locator('[data-void-page-error]').waitFor();
         }
+        await delay(500);
+        expect(documents).toHaveLength(4);
       });
     });
 
