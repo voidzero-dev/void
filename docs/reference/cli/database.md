@@ -284,7 +284,15 @@ The rename is unfinished if `void db status` does one of these:
 
 If the project is deployed to a Void platform, check that the list has a `remote` column. Without it, Void couldn't read the names in the deployed database.
 
-Don't run `void db rename-migrations` again with an older version. It usually fails, and it can change the order of your migrations. Keep every file in `db/migrations/`, and [open an issue](https://github.com/voidzero-dev/void/issues/new) with the output of `void db status`.
+How to continue depends on the version of Void that started the rename:
+
+- **1.22.0:** run the command again with that version. It finishes the rename.
+
+  ```sh
+  npx void@1.22.0 db rename-migrations
+  ```
+
+- **1.21.1 or older:** don't run the command again with any version. It usually fails, and it can change the order of your migrations. Keep every file in `db/migrations/`, and [open an issue](https://github.com/voidzero-dev/void/issues/new) with the output of `void db status`.
 
 ## `void db connect` {#void-db-connect}
 
