@@ -129,7 +129,35 @@ export function liveStream(): LiveClient {
 }
 ```
 
-Then each component turns `onStatus` into state. Here the post's title updates live, and when `missed` is `true` the component fetches the title again. Effects don't run during server rendering, so the `EventSource` only opens in the browser.
+When `missed` is true, fetch the title again. A live event can arrive while that request is in flight. Give each update a revision so a slow response can't overwrite a newer title.
+
+```ts
+// src/posts-client.ts, alongside your fetchTitle(postId) function
+export function titleUpdates(
+  postId: string,
+  signal: AbortSignal,
+  setTitle: (title: string) => void,
+) {
+  let revision = 0;
+  return {
+    set(title: string) {
+      revision++;
+      setTitle(title);
+    },
+    async refresh() {
+      const request = ++revision;
+      try {
+        const title = await fetchTitle(postId);
+        if (!signal.aborted && request === revision) setTitle(title);
+      } catch (error) {
+        if (!signal.aborted && request === revision) console.error(error);
+      }
+    },
+  };
+}
+```
+
+Create one `titleUpdates` per subscription and use `onStatus` to show the connection state. Effects run in the browser, so the `EventSource` stays closed during server rendering.
 
 ::: code-group
 
@@ -138,7 +166,7 @@ Then each component turns `onStatus` into state. Here the post's title updates l
 import { useEffect, useState } from 'react';
 import type { LiveSubscriptionStatus } from 'void/live/client';
 import { liveStream } from '../../src/live-client';
-import { fetchTitle } from '../../src/posts-client';
+import { titleUpdates } from '../../src/posts-client';
 import { StatusPill } from './StatusPill';
 
 export function PostTitle({ postId, initial }: { postId: string; initial: string }) {
@@ -147,15 +175,16 @@ export function PostTitle({ postId, initial }: { postId: string; initial: string
 
   useEffect(() => {
     const controller = new AbortController();
+    const updates = titleUpdates(postId, controller.signal, setTitle);
     liveStream()
       .subscribe<{ title: string }>({
         id: `post-title:${postId}`,
         topic: `post:${postId}`,
         signal: controller.signal,
-        onEvent: (event) => setTitle(event.data.title),
+        onEvent: (event) => updates.set(event.data.title),
         onStatus: (next) => {
           setStatus(next);
-          if (next.state === 'live' && next.missed) void fetchTitle(postId).then(setTitle);
+          if (next.state === 'live' && next.missed) void updates.refresh();
         },
       })
       .catch(() => {}); // a refusal is already in `status`
@@ -175,7 +204,7 @@ export function PostTitle({ postId, initial }: { postId: string; initial: string
 import type { LiveSubscriptionStatus } from 'void/live/client';
 import { onBeforeUnmount, onMounted, ref, shallowRef } from 'vue';
 import { liveStream } from '../src/live-client';
-import { fetchTitle } from '../src/posts-client';
+import { titleUpdates } from '../src/posts-client';
 
 export function usePostTitle(postId: string, initial: string) {
   const title = ref(initial);
@@ -183,21 +212,16 @@ export function usePostTitle(postId: string, initial: string) {
   const controller = new AbortController();
 
   onMounted(() => {
+    const updates = titleUpdates(postId, controller.signal, (value) => (title.value = value));
     liveStream()
       .subscribe<{ title: string }>({
         id: `post-title:${postId}`,
         topic: `post:${postId}`,
         signal: controller.signal,
-        onEvent: (event) => {
-          title.value = event.data.title;
-        },
+        onEvent: (event) => updates.set(event.data.title),
         onStatus: (next) => {
           status.value = next;
-          if (next.state === 'live' && next.missed) {
-            void fetchTitle(postId).then((value) => {
-              title.value = value;
-            });
-          }
+          if (next.state === 'live' && next.missed) void updates.refresh();
         },
       })
       .catch(() => {});
@@ -213,7 +237,7 @@ export function usePostTitle(postId: string, initial: string) {
 <script lang="ts">
   import type { LiveSubscriptionStatus } from 'void/live/client';
   import { liveStream } from '../../src/live-client';
-  import { fetchTitle } from '../../src/posts-client';
+  import { titleUpdates } from '../../src/posts-client';
   import StatusPill from './StatusPill.svelte';
 
   let { postId, initial }: { postId: string; initial: string } = $props();
@@ -222,16 +246,16 @@ export function usePostTitle(postId: string, initial: string) {
 
   $effect(() => {
     const controller = new AbortController();
+    const updates = titleUpdates(postId, controller.signal, (value) => (title = value));
     liveStream()
       .subscribe<{ title: string }>({
         id: `post-title:${postId}`,
         topic: `post:${postId}`,
         signal: controller.signal,
-        onEvent: (event) => (title = event.data.title),
+        onEvent: (event) => updates.set(event.data.title),
         onStatus: (next) => {
           status = next;
-          if (next.state === 'live' && next.missed)
-            void fetchTitle(postId).then((v) => (title = v));
+          if (next.state === 'live' && next.missed) void updates.refresh();
         },
       })
       .catch(() => {});
@@ -247,7 +271,7 @@ export function usePostTitle(postId: string, initial: string) {
 import { createEffect, createSignal, onCleanup } from 'solid-js';
 import type { LiveSubscriptionStatus } from 'void/live/client';
 import { liveStream } from '../../src/live-client';
-import { fetchTitle } from '../../src/posts-client';
+import { titleUpdates } from '../../src/posts-client';
 import { StatusPill } from './StatusPill';
 
 export function PostTitle(props: { postId: string; initial: string }) {
@@ -257,15 +281,16 @@ export function PostTitle(props: { postId: string; initial: string }) {
   createEffect(() => {
     const postId = props.postId;
     const controller = new AbortController();
+    const updates = titleUpdates(postId, controller.signal, setTitle);
     liveStream()
       .subscribe<{ title: string }>({
         id: `post-title:${postId}`,
         topic: `post:${postId}`,
         signal: controller.signal,
-        onEvent: (event) => setTitle(event.data.title),
+        onEvent: (event) => updates.set(event.data.title),
         onStatus: (next) => {
           setStatus(next);
-          if (next.state === 'live' && next.missed) void fetchTitle(postId).then(setTitle);
+          if (next.state === 'live' && next.missed) void updates.refresh();
         },
       })
       .catch(() => {});
@@ -342,7 +367,7 @@ Then give `PostTitle` from [Subscription Status](#subscription-status) the time 
 import { useEffect, useState } from 'react';
 import type { LiveSubscriptionStatus } from 'void/live/client';
 import { liveStream } from '../../src/live-client';
-import { fetchTitle } from '../../src/posts-client';
+import { titleUpdates } from '../../src/posts-client';
 import { StatusPill } from './StatusPill';
 
 type PostTitleProps = { postId: string; initial: string; readAt: number };
@@ -354,16 +379,17 @@ export function PostTitle({ postId, initial, readAt }: PostTitleProps) {
 
   useEffect(() => {
     const controller = new AbortController();
+    const updates = titleUpdates(postId, controller.signal, setTitle);
     liveStream()
       .subscribe<{ title: string }>({
         id: `post-title:${postId}`,
         topic: `post:${postId}`,
         since, // [!code highlight]
         signal: controller.signal,
-        onEvent: (event) => setTitle(event.data.title),
+        onEvent: (event) => updates.set(event.data.title),
         onStatus: (next) => {
           setStatus(next);
-          if (next.state === 'live' && next.missed) void fetchTitle(postId).then(setTitle);
+          if (next.state === 'live' && next.missed) void updates.refresh();
         },
       })
       .catch(() => {}); // a refusal is already in `status`
@@ -383,7 +409,7 @@ export function PostTitle({ postId, initial, readAt }: PostTitleProps) {
 import type { LiveSubscriptionStatus } from 'void/live/client';
 import { onBeforeUnmount, onMounted, ref, shallowRef } from 'vue';
 import { liveStream } from '../src/live-client';
-import { fetchTitle } from '../src/posts-client';
+import { titleUpdates } from '../src/posts-client';
 
 // Runs once for each component, so `since` stays the first one after a refresh.
 export function usePostTitle(postId: string, initial: string, since: number) {
@@ -392,22 +418,17 @@ export function usePostTitle(postId: string, initial: string, since: number) {
   const controller = new AbortController();
 
   onMounted(() => {
+    const updates = titleUpdates(postId, controller.signal, (value) => (title.value = value));
     liveStream()
       .subscribe<{ title: string }>({
         id: `post-title:${postId}`,
         topic: `post:${postId}`,
         since, // [!code highlight]
         signal: controller.signal,
-        onEvent: (event) => {
-          title.value = event.data.title;
-        },
+        onEvent: (event) => updates.set(event.data.title),
         onStatus: (next) => {
           status.value = next;
-          if (next.state === 'live' && next.missed) {
-            void fetchTitle(postId).then((value) => {
-              title.value = value;
-            });
-          }
+          if (next.state === 'live' && next.missed) void updates.refresh();
         },
       })
       .catch(() => {});
@@ -424,7 +445,7 @@ export function usePostTitle(postId: string, initial: string, since: number) {
   import { untrack } from 'svelte';
   import type { LiveSubscriptionStatus } from 'void/live/client';
   import { liveStream } from '../../src/live-client';
-  import { fetchTitle } from '../../src/posts-client';
+  import { titleUpdates } from '../../src/posts-client';
   import StatusPill from './StatusPill.svelte';
 
   type PostTitleProps = { postId: string; initial: string; readAt: number };
@@ -436,16 +457,17 @@ export function usePostTitle(postId: string, initial: string, since: number) {
 
   $effect(() => {
     const controller = new AbortController();
+    const updates = titleUpdates(id, controller.signal, (value) => (title = value));
     liveStream()
       .subscribe<{ title: string }>({
         id: `post-title:${id}`,
         topic: `post:${id}`,
         since, // [!code highlight]
         signal: controller.signal,
-        onEvent: (event) => (title = event.data.title),
+        onEvent: (event) => updates.set(event.data.title),
         onStatus: (next) => {
           status = next;
-          if (next.state === 'live' && next.missed) void fetchTitle(id).then((v) => (title = v));
+          if (next.state === 'live' && next.missed) void updates.refresh();
         },
       })
       .catch(() => {});
@@ -461,7 +483,7 @@ export function usePostTitle(postId: string, initial: string, since: number) {
 import { createEffect, createMemo, createSignal, onCleanup, untrack } from 'solid-js';
 import type { LiveSubscriptionStatus } from 'void/live/client';
 import { liveStream } from '../../src/live-client';
-import { fetchTitle } from '../../src/posts-client';
+import { titleUpdates } from '../../src/posts-client';
 import { StatusPill } from './StatusPill';
 
 export function PostTitle(props: { postId: string; initial: string; readAt: number }) {
@@ -473,16 +495,17 @@ export function PostTitle(props: { postId: string; initial: string; readAt: numb
   createEffect(() => {
     const postId = id();
     const controller = new AbortController();
+    const updates = titleUpdates(postId, controller.signal, setTitle);
     liveStream()
       .subscribe<{ title: string }>({
         id: `post-title:${postId}`,
         topic: `post:${postId}`,
         since, // [!code highlight]
         signal: controller.signal,
-        onEvent: (event) => setTitle(event.data.title),
+        onEvent: (event) => updates.set(event.data.title),
         onStatus: (next) => {
           setStatus(next);
-          if (next.state === 'live' && next.missed) void fetchTitle(postId).then(setTitle);
+          if (next.state === 'live' && next.missed) void updates.refresh();
         },
       })
       .catch(() => {});
