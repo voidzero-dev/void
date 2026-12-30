@@ -1,7 +1,7 @@
 <script>
   import { setContext, onDestroy, onMount, untrack } from 'svelte';
-  import { pageBoundarySlots } from 'void/pages-client';
   import {
+    pageBoundarySlots,
     createLivePageQuery,
     createRouterFacade,
     idleNavigationState,

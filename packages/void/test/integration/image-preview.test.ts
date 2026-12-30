@@ -2,7 +2,8 @@ import { readFile, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { inflateSync } from 'node:zlib';
-import spawn from 'cross-spawn';
+import type { spawn } from 'cross-spawn';
+import { spawnSync } from 'cross-spawn';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { execFileAsync } from '../../../../test/child-process.ts';
 import {
@@ -137,7 +138,7 @@ export const loader = defineHandler(async () => {
 }
 `,
     );
-    const result = spawn.sync('vp', ['build'], {
+    const result = spawnSync('vp', ['build'], {
       cwd: fixture.root,
       encoding: 'utf8',
       timeout: 120_000,

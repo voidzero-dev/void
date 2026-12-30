@@ -13,7 +13,7 @@
   },
   "devDependencies": {
     "@react-router/dev": "catalog:",
-    "@types/react": "^19.3.0",
+    "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "vite": "catalog:",
     "vite-plus": "catalog:",
