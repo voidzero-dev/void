@@ -2,7 +2,7 @@
  * `beginRequest()` and `waitUntil()` in Workers whose entry the app wrote. Each Worker decides from
  * its own flags and compatibility date whether it can run requests, however it gets the helpers.
  */
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { build } from 'esbuild';
 import { describe, expect, it, onTestFinished, vi } from 'vite-plus/test';
@@ -60,7 +60,45 @@ export default {
   },
 };`;
 
-async function createApp(files: Record<string, string>): Promise<string> {
+/** Installs a package that bundles its own copy of the helpers. */
+async function installHelpers(root: string, name: string): Promise<void> {
+  await build({
+    stdin: {
+      contents: "export { beginRequest, requestLocal, waitUntil } from 'void/handler';",
+      resolveDir: packageDir,
+    },
+    bundle: true,
+    format: 'esm',
+    platform: 'neutral',
+    external: ['cloudflare:*'],
+    outfile: join(root, 'node_modules', name, 'index.js'),
+  });
+  await writeFile(
+    join(root, 'node_modules', name, 'package.json'),
+    JSON.stringify({ name, version: '1.0.0', type: 'module', exports: './index.js' }),
+  );
+}
+
+/** Puts Void in `node_modules` as a folder, as npm installs it, instead of a link out of the app. */
+async function copyVoid(root: string): Promise<void> {
+  const directory = join(root, 'node_modules/void');
+  await rm(directory, { recursive: true, force: true });
+  await mkdir(directory);
+  await Promise.all([
+    cp(join(packageDir, 'dist'), join(directory, 'dist'), { recursive: true }),
+    cp(join(packageDir, 'package.json'), join(directory, 'package.json')),
+    symlink(
+      join(packageDir, 'node_modules'),
+      join(directory, 'node_modules'),
+      process.platform === 'win32' ? 'junction' : 'dir',
+    ),
+  ]);
+}
+
+async function createApp(
+  files: Record<string, string>,
+  prepare?: (root: string) => Promise<void>,
+): Promise<string> {
   const fixture = await createIsolatedPlayground(
     join(import.meta.dirname, '../../../..'),
     'playground/websockets',
@@ -72,23 +110,10 @@ async function createApp(files: Record<string, string>): Promise<string> {
       rm(join(root, name), { recursive: true, force: true }),
     ),
   );
-  await build({
-    stdin: {
-      contents: "export { beginRequest, requestLocal, waitUntil } from 'void/handler';",
-      resolveDir: packageDir,
-    },
-    bundle: true,
-    format: 'esm',
-    platform: 'neutral',
-    external: ['cloudflare:*'],
-    outfile: join(root, 'node_modules/books/index.js'),
-  });
-  const packageJson = { name: 'books', version: '1.0.0', type: 'module', exports: './index.js' };
+  await Promise.all([installHelpers(root, 'books'), installHelpers(root, 'notes')]);
+  await prepare?.(root);
   await Promise.all(
-    Object.entries({
-      'node_modules/books/package.json': JSON.stringify(packageJson),
-      ...files,
-    }).map(async ([name, source]) => {
+    Object.entries(files).map(async ([name, source]) => {
       await mkdir(dirname(join(root, name)), { recursive: true });
       await writeFile(join(root, name), source);
     }),
@@ -198,6 +223,66 @@ export const GET = defineHandler((c) => c.env[c.req.param('worker')].fetch(c.req
     });
     await expectHelpersToWork(root, auxiliaryWorkers);
   }, 120_000);
+
+  // In dev, this copy's own import of `cloudflare:workers` is still running when the handler calls it.
+  it('keep work right after an import() of a file with its own copy', async () => {
+    const lazy: WorkerCase = { name: 'lazy', from: 'void', begins: false };
+    const root = await createApp({
+      'workers/late.ts': `import { waitUntil } from 'notes';
+export const keep = (work) => waitUntil(work());`,
+      'workers/lazy.ts': `${workerSource(lazy).replace('export default {', 'const handler = {')}
+const fetchRoom = handler.fetch;
+export default {
+  async fetch(request, env) {
+    if (!request.url.endsWith('/late')) return fetchRoom(request, env);
+    const { keep } = await import('./late.ts');
+    const room = env.ROOM.get(env.ROOM.idFromName('a'));
+    keep(() => scheduler.wait(50).then(() => room.store('kept late')));
+    return Response.json(null);
+  },
+};`.replace(
+        '  kept() {',
+        "  store(work) { return this.ctx.storage.put('work', work); }\n  kept() {",
+      ),
+      'void.config.ts': `export default ${JSON.stringify({ cloudflare: workerConfig(lazy) })};`,
+      'vite.config.ts': viteConfig([]),
+    });
+    for (const mode of ['dev', 'preview']) {
+      const { base, child } = await startServer(
+        (port) => spawnFixtureServer(root, mode, port),
+        30_000,
+      );
+      onTestFinished(() => killChild(child));
+      const response = await fetch(`${base}/lazy/late`);
+      expect(response.status, `${mode}: ${await response.text()}`).toBe(200);
+      await vi.waitFor(async () => {
+        const kept = await fetch(`${base}/lazy/kept`);
+        expect(await kept.json(), mode).toBe('kept late');
+      }, 5000);
+    }
+  }, 60_000);
+
+  it("work with a module rule that matches Void's own files", async () => {
+    const ruled: WorkerCase = {
+      name: 'ruled',
+      from: 'void',
+      flags: ['nodejs_als'],
+      begins: true,
+    };
+    const root = await createApp(
+      {
+        'workers/ruled.ts': `import page from './page.mjs';
+${workerSource(ruled).replace("() => 'a request local'", '() => page')}`,
+        'workers/page.mjs': 'a request local',
+        'void.config.ts': `export default ${JSON.stringify({
+          cloudflare: { ...workerConfig(ruled), rules: [{ type: 'Text', globs: ['**/*.mjs'] }] },
+        })};`,
+        'vite.config.ts': viteConfig([]),
+      },
+      copyVoid,
+    );
+    await expectHelpersToWork(root, [ruled]);
+  }, 60_000);
 
   it('leave node:async_hooks out of a Worker that cannot load it', async () => {
     const plain: WorkerCase = { name: 'plain', from: 'void', begins: false };
