@@ -285,7 +285,7 @@ it('tells the room when a member leaves', async () => {
   await ada.close();
 
   expect(grace.received).toContainEqual(
-    expect.objectContaining({ type: 'chat.system', text: 'Ada left lobby' }),
+    expect.objectContaining({ type: 'chat.system', text: 'Ada left lobby', activeConnections: 1 }),
   );
 });
 `,
