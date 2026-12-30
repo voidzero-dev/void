@@ -266,6 +266,11 @@ Older versions of Void named migrations `0001_name.sql`. These names keep workin
 
 Don't rename a migration that was already applied. Void compares file names with the names that a database has recorded, so it would run the migration again.
 
+Void compares file names as text, not as numbers. Names that start with `0` or `1` run before a timestamp. A name that starts with another digit can run after it: a new database runs `20261229000000_insert.sql` before `3_add.sql`. If your project has such names, check the order each time you add a migration:
+
+1. Run `void db status`. It lists the migrations in the order they run.
+2. If the new migration isn't last, rename it before any database applies it, for example to `4_insert.sql`. After `9_name.sql`, continue with `9a_name.sql`, because `10_name.sql` would run first.
+
 ### If `void db rename-migrations` failed or was stopped {#unfinished-rename}
 
 Older versions of Void could change `0001_name.sql` to a timestamp with `void db rename-migrations`. That command was removed. If it finished and you committed the new names, keep them.

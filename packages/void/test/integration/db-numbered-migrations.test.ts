@@ -1,5 +1,5 @@
 import { once } from 'node:events';
-import { mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import type { PGlite } from '@electric-sql/pglite';
@@ -197,5 +197,24 @@ describe('migrations with a number instead of a timestamp', { timeout: 120_000 }
     } finally {
       await database.stop();
     }
+  });
+
+  it('run in the order of their names as text, which `void db status` shows', async () => {
+    await writeFile(join(root, 'void.json'), JSON.stringify({ database: { dialect: 'sqlite' } }));
+    await mkdir(migrationsDir());
+    await writeFile(join(migrationsDir(), '1_create.sql'), 'CREATE TABLE users (name TEXT);\n');
+    await writeFile(join(migrationsDir(), '3_add.sql'), 'CREATE TABLE notes (body TEXT);\n');
+    await runVoid('gen', 'migration', 'insert');
+    const added = (await migrationFiles()).find((name) => name.endsWith('_insert.sql'))!;
+    await writeFile(join(migrationsDir(), added), "INSERT INTO notes VALUES ('one');\n");
+    const listed = async () =>
+      [...(await runVoid('db', 'status')).matchAll(/\S+\.sql(?= +local:)/g)].map(([name]) => name);
+    expect(await listed()).toEqual(['1_create.sql', added, '3_add.sql']);
+
+    await rename(join(migrationsDir(), added), join(migrationsDir(), '4_insert.sql'));
+    const renamed = ['1_create.sql', '3_add.sql', '4_insert.sql'];
+    expect(await listed()).toEqual(renamed);
+    await runVoid('db', 'migrate');
+    expect(await sqlite.query('SELECT body FROM notes')).toEqual([{ body: 'one' }]);
   });
 });
