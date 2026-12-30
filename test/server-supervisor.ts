@@ -14,7 +14,7 @@
  */
 import type { ChildProcess } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
-import crossSpawn from 'cross-spawn';
+import { spawn as crossSpawn } from 'cross-spawn';
 import { execFileAsync } from './child-process.ts';
 
 /** Time the server's processes get to exit after SIGTERM before they are killed. */

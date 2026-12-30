@@ -11,8 +11,7 @@ import type { NotFoundHandling, RoutingConfig } from '../config.ts';
 import { uploadNeededAssets } from './asset-upload.ts';
 import { getTokenSource } from './auth.ts';
 import { DeployConflictError, WorkerModulesMissingError } from './client.ts';
-import type { PlatformClient } from './client.ts';
-import type { ManifestOnlyDeployPayload } from './client.ts';
+import type { PlatformClient, ManifestOnlyDeployPayload } from './client.ts';
 import { resolveDeployConflict } from './deploy-conflict.ts';
 import type { ConflictChoice } from './deploy-conflict.ts';
 import {

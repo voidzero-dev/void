@@ -1,6 +1,10 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import type { CloudflareCommandResult, CloudflareOperation } from '@void/deploy-cloudflare';
+import type {
+  CloudflareCommandResult,
+  CloudflareOperation,
+  CloudflareVersionMetadata,
+} from '@void/deploy-cloudflare';
 import {
   cloudflareVersionAnnotation,
   encodeCloudflareVersionMessage,
@@ -14,7 +18,6 @@ import {
   readWranglerTopLevelString,
   resolveD1MigrateTarget,
 } from '@void/deploy-cloudflare';
-import type { CloudflareVersionMetadata } from '@void/deploy-cloudflare';
 import type { FlagValue } from '@void/deploy-core';
 import { FLAGS_BINDING } from '@void/deploy-core';
 import { join } from 'pathslash';
