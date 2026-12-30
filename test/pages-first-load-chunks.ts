@@ -478,6 +478,31 @@ const text = card();`,
     }
   }, 240_000);
 
+  it('keeps the groups when the app only sets codeSplitting.inlineChunks', async () => {
+    const root = await createFixture(
+      app,
+      `environments: { client: { build: { rolldownOptions: { output: {
+        codeSplitting: { inlineChunks: { maxSize: 16 * 1024 } },
+      } } } } }`,
+    );
+    try {
+      const out = await build(root);
+      const scripts = (name: RegExp) =>
+        out.files.filter((file) => name.test(file) && file.endsWith('.js'));
+      expect(scripts(/^vendor-/)).toHaveLength(1);
+      expect(scripts(/^shell-/)).toHaveLength(1);
+      expect(scripts(/^common-/)).toHaveLength(1);
+      // The module that index and about share has no file of its own. Each page holds a copy.
+      expect(scripts(/^shared-(?!lazy-)/)).toEqual([]);
+      for (const page of ['index', 'about']) {
+        const code = await Promise.all([...out.pageChunks(page)].map(out.text));
+        expect(code.join('\n')).toContain('shared ');
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 240_000);
+
   it('leaves the output to the app when it sets codeSplitting', async () => {
     const root = await createFixture(
       app,

@@ -483,7 +483,11 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
         return {
           ...output,
           strictExecutionOrder: output.strictExecutionOrder ?? true,
-          codeSplitting: firstLoadChunkGroups(clientEntryGraph),
+          codeSplitting: {
+            // The app's `inlineChunks`, if it sets that.
+            ...(typeof output.codeSplitting === 'object' && output.codeSplitting),
+            ...firstLoadChunkGroups(clientEntryGraph),
+          },
         };
       }
     },
