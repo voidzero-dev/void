@@ -106,6 +106,12 @@ type StoredConnection = {
   state?: unknown;
   /** The app that opened this connection with `callApp()`. It has no user. */
   app?: ConnectedApp;
+  /**
+   * Whether the room closed this connection. `readyState` can't tell: a client that closes, or
+   * breaks off, can be past 1 before its last messages are handled. Set from the start, as an
+   * attachment at its size limit couldn't take one more field.
+   */
+  closed?: boolean;
 };
 
 /** `project` is what this app's `callers` gave the name when the connection opened. */
@@ -149,14 +155,6 @@ function refuse(
   return taken
     ? undefined
     : new Response('Only an app that allowApps lists can open this WebSocket.', { status: 403 });
-}
-
-/**
- * Whether to drop a message because its connection is closing. Void does where it ends connections
- * itself, so the app gets no message from a connection that Void has just closed.
- */
-function hasLeft(route: WebSocketRouteMeta, webSocket: WebSocket): boolean {
-  return webSocket.readyState !== 1 && Boolean(route.apps ?? getStoredConnection(webSocket).app);
 }
 
 /** The raw params of `pathname`, or `null` when it doesn't match `pattern`. */
@@ -358,6 +356,12 @@ function setStoredConnection(webSocket: WebSocket, data: StoredConnection): void
 
 type CloseWebSocket = (webSocket: WebSocket, code?: number, reason?: string) => void;
 
+/** Closes a connection for the room. The client may ignore that, so drop what it still sends. */
+const closeForRoom: CloseWebSocket = (webSocket, code, reason) => {
+  webSocket.close(code, reason);
+  setStoredConnection(webSocket, { ...getStoredConnection(webSocket), closed: true });
+};
+
 function createConnection<ServerEvent>(
   webSocket: WebSocket,
   serverSchema: StandardSchemaV1,
@@ -513,7 +517,7 @@ export function createWebSocketDurableObject(
 
     /** Closes a connection. The client may answer late or never, so its place is free from here. */
     readonly #close: CloseWebSocket = (webSocket, code, reason) => {
-      webSocket.close(code, reason);
+      closeForRoom(webSocket, code, reason);
       this.#free(getStoredConnection(webSocket).app);
     };
 
@@ -545,9 +549,9 @@ export function createWebSocketDurableObject(
         }
         ended = true;
         if (admits(route, app)) {
-          socket.close(1012, 'reconnect');
+          closeForRoom(socket, 1012, 'reconnect');
         } else {
-          socket.close(1008, 'not allowed');
+          closeForRoom(socket, 1008, 'not allowed');
         }
         if (app) {
           projects.add(app.project);
@@ -742,6 +746,7 @@ export function createWebSocketDurableObject(
           roomId,
           user,
           authState,
+          closed: false,
           ...(app && { app }),
         };
         return app
@@ -800,7 +805,7 @@ export function createWebSocketDurableObject(
       } catch (error) {
         // The calling app gets an error and no socket, so nothing else would close this end.
         if (stored.app) {
-          server.close(1011, 'onConnect failed');
+          closeForRoom(server, 1011, 'onConnect failed');
         }
         throw error;
       }
@@ -852,7 +857,7 @@ export function createWebSocketDurableObject(
       message: string | ArrayBuffer | ArrayBufferView,
     ): Promise<void> {
       const stored = getStoredConnection(webSocket);
-      if (hasLeft(route, webSocket)) {
+      if (stored.closed) {
         return;
       }
       let parsed: unknown;

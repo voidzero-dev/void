@@ -11,6 +11,7 @@ import {
   expect,
   it,
   onTestFinished,
+  vi,
 } from 'vite-plus/test';
 import { execFileAsync } from '../../../../test/child-process.ts';
 import { createPackageFixtureDir } from '../../../../test/fixture-dir.ts';
@@ -284,6 +285,43 @@ afterAll(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
+/**
+ * A client that sends only the frames a test writes. A sleeping browser never answers a close
+ * either, and a client can choose not to.
+ */
+async function openRawSocket(): Promise<Socket> {
+  const upgrade = httpRequest(new URL('/testing/lobby', await testEnvMiniflare.get(t)?.ready), {
+    headers: {
+      connection: 'Upgrade',
+      upgrade: 'websocket',
+      'sec-websocket-version': '13',
+      'sec-websocket-key': btoa('sixteen bytes ok'),
+      [ROUTE_HEADER]: '/testing/[room]',
+    },
+  }).end();
+  const [, socket] = (await once(upgrade, 'upgrade')) as [unknown, Socket];
+  onTestFinished(() => void socket.destroy());
+  return socket;
+}
+
+/** Client frames with a mask of zeros, so the payload stays readable. */
+const frame = (opcode: number, payload: Uint8Array) =>
+  Uint8Array.of(0x80 | opcode, 0x80 | payload.length, 0, 0, 0, 0, ...payload);
+const textFrame = (text: string) => frame(1, new TextEncoder().encode(text));
+const say = (text: string) => textFrame(JSON.stringify({ type: 'say', text }));
+const closeFrame = (code: number) => frame(8, Uint8Array.of(code >> 8, code & 255));
+
+/** Evicts the lobby from memory and keeps its sockets, as when it hibernates. */
+async function hibernate(): Promise<void> {
+  const [route] = analyzeApplicationSync(root, { config: readConfig(root) }).websockets.filter(
+    (websocket) => websocket.pattern.startsWith('/testing/'),
+  );
+  await testEnvMiniflare.get(t)?.unsafeEvictDurableObject('', route.className, {
+    name: 'room=lobby',
+    webSockets: 'hibernate',
+  });
+}
+
 describe('TestEnv.room()', () => {
   it('runs connect and message hooks and broadcasts to every connection', async () => {
     const lobby = t.room('/testing/[room]', { params: { room: 'lobby' } });
@@ -353,18 +391,7 @@ describe('TestEnv.room()', () => {
 
   it('leaves out a connection the room closed before the browser answers', async () => {
     const lobby = t.room('/testing/[room]', { params: { room: 'lobby' } });
-    // A sleeping browser keeps its socket open and never answers the close.
-    const upgrade = httpRequest(new URL('/testing/lobby', await testEnvMiniflare.get(t)?.ready), {
-      headers: {
-        connection: 'Upgrade',
-        upgrade: 'websocket',
-        'sec-websocket-version': '13',
-        'sec-websocket-key': btoa('sleeping browser'),
-        [ROUTE_HEADER]: '/testing/[room]',
-      },
-    }).end();
-    const [, sleeping] = (await once(upgrade, 'upgrade')) as [unknown, Socket];
-    onTestFinished(() => void sleeping.destroy());
+    await openRawSocket();
     const [closed] = await lobby.actions.closeAll();
     const awake = await lobby.connect();
 
@@ -372,6 +399,59 @@ describe('TestEnv.room()', () => {
     expect(await lobby.actions.has(closed)).toBe(false);
     expect(awake.received).toEqual([{ type: 'said', text: 'hi', userId: null }]);
   });
+
+  describe.each(['awake', 'hibernated'])(
+    'messages around a close, in a room that is %s',
+    (room) => {
+      const lobby = () => t.room('/testing/[room]', { params: { room: 'lobby' } });
+
+      it.each([
+        ['connection.close()', 4001, () => lobby().actions.closeAll()],
+        ['invalid JSON', 1007, (socket: Socket) => socket.write(textFrame('{'))],
+      ] as const)('drops what a client sends after %s closed it', async (_way, code, close) => {
+        const socket = await openRawSocket();
+        socket.write(say('before'));
+        await vi.waitFor(async () =>
+          expect((await lobby().actions.stats()).notes).toEqual(['before']),
+        );
+        const closed = new Promise<void>((resolve) => {
+          // The room's text is ASCII, so this byte only starts a close frame.
+          socket.on('data', (data: Uint8Array) => data.includes(0x88) && resolve());
+        });
+        await close(socket);
+        await closed;
+        if (room === 'hibernated') {
+          await hibernate();
+        }
+
+        // Answering the close at the end runs onClose, after every message.
+        socket.write(Uint8Array.of(...say('after'), ...say('again'), ...closeFrame(code)));
+
+        await vi.waitFor(async () =>
+          expect(await lobby().actions.stats()).toMatchObject({ closes: 1, lastClose: code }),
+        );
+        expect((await lobby().actions.stats()).notes).toEqual(['before']);
+      });
+
+      it('delivers what a client sends right before it closes', async () => {
+        const socket = await openRawSocket();
+        if (room === 'hibernated') {
+          await hibernate();
+        }
+
+        socket.write(
+          Uint8Array.of(...say('one'), ...say('two'), ...say('three'), ...closeFrame(1000)),
+        );
+
+        await vi.waitFor(async () =>
+          expect(await lobby().actions.stats()).toMatchObject({
+            closes: 1,
+            notes: ['one', 'two', 'three'],
+          }),
+        );
+      });
+    },
+  );
 
   it('closes a connection that sends an invalid message', async () => {
     const lobby = t.room('/testing/[room]', { params: { room: 'lobby' } });
@@ -472,15 +552,6 @@ describe('TestEnv.room()', () => {
   });
 
   describe('after the room hibernates', () => {
-    const hibernate = async () => {
-      const [route] = analyzeApplicationSync(root, { config: readConfig(root) }).websockets.filter(
-        (websocket) => websocket.pattern.startsWith('/testing/'),
-      );
-      await testEnvMiniflare.get(t)?.unsafeEvictDurableObject('', route.className, {
-        name: 'room=lobby',
-        webSockets: 'hibernate',
-      });
-    };
     const lobby = () => t.room('/testing/[room]', { params: { room: 'lobby' } });
 
     it('keeps settling', async () => {

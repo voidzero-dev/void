@@ -151,6 +151,37 @@ it.each([3, 2])(
   },
 );
 
+// In dev, a client's close can be handled before the messages it sent ahead of it (readyState 2).
+// workerd does the same when a connection breaks (3).
+it.each([
+  [2, undefined],
+  [3, undefined],
+  [2, { 'front-door': 'front-door' }],
+  [3, { 'front-door': 'front-door' }],
+])(
+  'delivers the last messages of a client that left, in readyState %i with allowApps %o',
+  async (readyState, apps) => {
+    const onMessage = vi.fn();
+    const DurableObject = createWebSocketDurableObject(
+      defineRoom({ messages: { client: schema, server: schema }, onMessage }),
+      { ...route, apps },
+    );
+    const roomState = fakeWebSocketState({
+      storage: {
+        setAlarm: async () => {},
+        deleteAlarm: async () => {},
+        deleteAll: async () => {},
+        transaction: async () => {},
+      } as unknown as DurableObjectStorage,
+    });
+    const room = new DurableObject(roomState, {});
+
+    await room.webSocketMessage(roomSocket('left', readyState).webSocket, '"last"');
+
+    expect(onMessage).toHaveBeenCalledExactlyOnceWith(expect.anything(), 'last');
+  },
+);
+
 function roomSocket(id: string, readyState: number) {
   const send = vi.fn<(message: string) => void>();
   const webSocket = {
