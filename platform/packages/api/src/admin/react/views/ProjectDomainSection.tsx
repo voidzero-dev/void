@@ -335,12 +335,14 @@ function Step({ state, children }: { state: StepState; children: ReactNode }) {
 
 /**
  * The state of the HTTPS check on this page: not run yet, no certificate, the error that the
- * platform returned for the response, or stopped until the page is loaded again.
+ * platform returned for the response, over because the setup is back at an earlier step, or stopped
+ * until the page is loaded again.
  */
 type HttpsWait = Readonly<
   | { kind: 'unchecked' }
   | { kind: 'certificate' }
   | { kind: 'failed'; reason: string }
+  | { kind: 'restarted' }
   | { kind: 'stopped' }
 >;
 
@@ -447,6 +449,7 @@ export function ProjectDomainSection({
       }
       setDomain(status);
       setFailure(null);
+      setWait({ kind: 'unchecked' });
     }
   };
 
@@ -565,8 +568,12 @@ export function ProjectDomainSection({
         }
         setDomain(status);
         const { setup } = status;
-        const stillWaits = setup.revision === revision && setup.step === 'https';
-        next = { kind: stillWaits ? 'certificate' : 'unchecked' };
+        if (setup.step === 'https') {
+          // Another revision starts its own check right away.
+          next = { kind: setup.revision === revision ? 'certificate' : 'unchecked' };
+        } else {
+          next = { kind: setup.step === 'done' ? 'unchecked' : 'restarted' };
+        }
       } catch (error) {
         if (left) {
           return;
@@ -717,7 +724,7 @@ export function ProjectDomainSection({
               </Step>
             </ol>
           )}
-          {checking && wait.kind !== 'unchecked' && (
+          {checking && (wait.kind === 'certificate' || wait.kind === 'failed') && (
             <Notice
               status="info"
               title={
@@ -751,6 +758,13 @@ export function ProjectDomainSection({
         <>
           {failure?.request !== 'setup' && domain.setup.error && (
             <Notice status="error" title="Setup failed" description={domain.setup.error} />
+          )}
+          {wait.kind === 'restarted' && !failure && !domain.setup.error && (
+            <Notice
+              status="info"
+              title="The setup started again"
+              description="This domain was assigned again, for example in another tab."
+            />
           )}
           <div className="void-admin-team-actions">
             <Button

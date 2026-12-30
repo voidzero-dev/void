@@ -846,6 +846,9 @@ describe('the admin page of a separate project domain', () => {
       const goOn = section.getByRole('button', { name: 'Continue' });
       await goOn.waitFor();
       expect(await section.textContent()).not.toContain('issuing the certificate');
+      const reason = section.getByText('The setup started again', { exact: true });
+      await reason.waitFor();
+      // state: restarted
       expect(zone.writes).toHaveLength(writes);
       expect(await env.db.select().from(operatorEvents)).toHaveLength(entries.length);
       const [row] = await env.db.select().from(domains);
@@ -855,6 +858,7 @@ describe('the admin page of a separate project domain', () => {
       await goOn.click();
 
       await section.getByText('active', { exact: true }).waitFor();
+      expect(await reason.count()).toBe(0);
       expect(zone.records).toHaveLength(2);
     },
     60_000,
