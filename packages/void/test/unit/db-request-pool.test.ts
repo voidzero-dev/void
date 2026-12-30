@@ -207,19 +207,18 @@ describe.each(['postgresql', 'mysql'] as const)('void/db %s across requests', (d
   it('closes the connection of each query in beginRequest() after it', async () => {
     const { db, users, request } = await loadDb(dialect, url);
 
-    const { most, rows } = await beginRequest(() =>
+    const rows = await beginRequest(() =>
       request(async () => {
-        let most = 0;
         for (let query = 0; query < 20; query++) {
           await db.select().from(users);
-          most = Math.max(most, openConnections());
+          // The server sees the connection close a moment later. An idle one stays for a second.
+          await vi.waitFor(() => expect(openConnections()).toBe(0), { timeout: 400, interval: 5 });
         }
-        return { most, rows: await db.transaction(async (tx) => tx.select().from(users)) };
+        return db.transaction(async (tx) => tx.select().from(users));
       }),
     );
 
     expect(rows).toEqual(USERS);
-    expect(most).toBeLessThanOrEqual(2);
   });
 
   /** Loads void/db in an app whose route calls itself with `fetch` from `void/client`. */
