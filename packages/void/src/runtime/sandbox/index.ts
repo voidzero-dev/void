@@ -28,6 +28,16 @@ import { SANDBOX_DEV_UNAVAILABLE_BINDING } from './dev.ts';
 
 // oxlint-disable-next-line import/export -- The resolver misses the sandbox package's conditional exports.
 export * from '@cloudflare/sandbox';
+
+// The package's declarations use these two as global types, which an app doesn't have. Without them,
+// `new Files(container)` would take anything.
+type CloudflareContainer = Container;
+type CloudflareFetcher = Fetcher;
+declare module '@cloudflare/sandbox' {
+  type Container = CloudflareContainer;
+  type Fetcher = CloudflareFetcher;
+}
+
 export type {
   SandboxImageName,
   SandboxInstanceType,
