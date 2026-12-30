@@ -105,13 +105,13 @@ An open stream can have a topic that's still retrying or was refused. Use the su
 
 A subscription is always in one of five states. Pass `onStatus` to show it, and `signal` to clean it up:
 
-| State        | When                                                                                                                                                    |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `connecting` | The subscribe request is on its way.                                                                                                                    |
-| `live`       | The server accepted it. `missed` is `true` when events were published while it wasn't live, or a [relay](#relay-topics-from-another-app) couldn't tell. |
-| `retrying`   | A temporary refusal or a lost connection. It tries again at `retryAt`.                                                                                  |
-| `paused`     | The tab is hidden. It released its connection after `releaseHiddenAfter` (a minute by default), or a retry is waiting for the tab.                      |
-| `refused`    | A permanent refusal. `error.code` says why. It doesn't retry.                                                                                           |
+| State        | When                                                                                                                                                                         |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `connecting` | The subscribe request is on its way.                                                                                                                                         |
+| `live`       | The server accepted it. `missed` is `true` when events were published while it wasn't live or [after `since`](#changes-before-the-first-subscribe), or when Void can't tell. |
+| `retrying`   | A temporary refusal or a lost connection. It tries again at `retryAt`.                                                                                                       |
+| `paused`     | The tab is hidden. It released its connection after `releaseHiddenAfter` (a minute by default), or a retry is waiting for the tab.                                           |
+| `refused`    | A permanent refusal. `error.code` says why. It doesn't retry.                                                                                                                |
 
 `subscribe()` resolves when the subscription is `live`, stays pending while it's `retrying`, and rejects with a `LiveSubscriptionError` when it's `refused`. Aborting the `signal` removes the subscription, even while it retries, and rejects with `signal.reason`.
 
@@ -129,7 +129,35 @@ export function liveStream(): LiveClient {
 }
 ```
 
-Then each component turns `onStatus` into state. Here the post's title updates live, and when `missed` is `true` the component fetches the title again. Effects don't run during server rendering, so the `EventSource` only opens in the browser.
+When `missed` is true, fetch the title again. A live event can arrive while that request is in flight. Give each update a revision so a slow response can't overwrite a newer title.
+
+```ts
+// src/posts-client.ts, alongside your fetchTitle(postId) function
+export function titleUpdates(
+  postId: string,
+  signal: AbortSignal,
+  setTitle: (title: string) => void,
+) {
+  let revision = 0;
+  return {
+    set(title: string) {
+      revision++;
+      setTitle(title);
+    },
+    async refresh() {
+      const request = ++revision;
+      try {
+        const title = await fetchTitle(postId);
+        if (!signal.aborted && request === revision) setTitle(title);
+      } catch (error) {
+        if (!signal.aborted && request === revision) console.error(error);
+      }
+    },
+  };
+}
+```
+
+Create one `titleUpdates` per subscription and use `onStatus` to show the connection state. Effects run in the browser, so the `EventSource` stays closed during server rendering.
 
 ::: code-group
 
@@ -138,7 +166,7 @@ Then each component turns `onStatus` into state. Here the post's title updates l
 import { useEffect, useState } from 'react';
 import type { LiveSubscriptionStatus } from 'void/live/client';
 import { liveStream } from '../../src/live-client';
-import { fetchTitle } from '../../src/posts-client';
+import { titleUpdates } from '../../src/posts-client';
 import { StatusPill } from './StatusPill';
 
 export function PostTitle({ postId, initial }: { postId: string; initial: string }) {
@@ -147,15 +175,16 @@ export function PostTitle({ postId, initial }: { postId: string; initial: string
 
   useEffect(() => {
     const controller = new AbortController();
+    const updates = titleUpdates(postId, controller.signal, setTitle);
     liveStream()
       .subscribe<{ title: string }>({
         id: `post-title:${postId}`,
         topic: `post:${postId}`,
         signal: controller.signal,
-        onEvent: (event) => setTitle(event.data.title),
+        onEvent: (event) => updates.set(event.data.title),
         onStatus: (next) => {
           setStatus(next);
-          if (next.state === 'live' && next.missed) void fetchTitle(postId).then(setTitle);
+          if (next.state === 'live' && next.missed) void updates.refresh();
         },
       })
       .catch(() => {}); // a refusal is already in `status`
@@ -175,7 +204,7 @@ export function PostTitle({ postId, initial }: { postId: string; initial: string
 import type { LiveSubscriptionStatus } from 'void/live/client';
 import { onBeforeUnmount, onMounted, ref, shallowRef } from 'vue';
 import { liveStream } from '../src/live-client';
-import { fetchTitle } from '../src/posts-client';
+import { titleUpdates } from '../src/posts-client';
 
 export function usePostTitle(postId: string, initial: string) {
   const title = ref(initial);
@@ -183,21 +212,16 @@ export function usePostTitle(postId: string, initial: string) {
   const controller = new AbortController();
 
   onMounted(() => {
+    const updates = titleUpdates(postId, controller.signal, (value) => (title.value = value));
     liveStream()
       .subscribe<{ title: string }>({
         id: `post-title:${postId}`,
         topic: `post:${postId}`,
         signal: controller.signal,
-        onEvent: (event) => {
-          title.value = event.data.title;
-        },
+        onEvent: (event) => updates.set(event.data.title),
         onStatus: (next) => {
           status.value = next;
-          if (next.state === 'live' && next.missed) {
-            void fetchTitle(postId).then((value) => {
-              title.value = value;
-            });
-          }
+          if (next.state === 'live' && next.missed) void updates.refresh();
         },
       })
       .catch(() => {});
@@ -213,7 +237,7 @@ export function usePostTitle(postId: string, initial: string) {
 <script lang="ts">
   import type { LiveSubscriptionStatus } from 'void/live/client';
   import { liveStream } from '../../src/live-client';
-  import { fetchTitle } from '../../src/posts-client';
+  import { titleUpdates } from '../../src/posts-client';
   import StatusPill from './StatusPill.svelte';
 
   let { postId, initial }: { postId: string; initial: string } = $props();
@@ -222,16 +246,16 @@ export function usePostTitle(postId: string, initial: string) {
 
   $effect(() => {
     const controller = new AbortController();
+    const updates = titleUpdates(postId, controller.signal, (value) => (title = value));
     liveStream()
       .subscribe<{ title: string }>({
         id: `post-title:${postId}`,
         topic: `post:${postId}`,
         signal: controller.signal,
-        onEvent: (event) => (title = event.data.title),
+        onEvent: (event) => updates.set(event.data.title),
         onStatus: (next) => {
           status = next;
-          if (next.state === 'live' && next.missed)
-            void fetchTitle(postId).then((v) => (title = v));
+          if (next.state === 'live' && next.missed) void updates.refresh();
         },
       })
       .catch(() => {});
@@ -247,7 +271,7 @@ export function usePostTitle(postId: string, initial: string) {
 import { createEffect, createSignal, onCleanup } from 'solid-js';
 import type { LiveSubscriptionStatus } from 'void/live/client';
 import { liveStream } from '../../src/live-client';
-import { fetchTitle } from '../../src/posts-client';
+import { titleUpdates } from '../../src/posts-client';
 import { StatusPill } from './StatusPill';
 
 export function PostTitle(props: { postId: string; initial: string }) {
@@ -257,15 +281,16 @@ export function PostTitle(props: { postId: string; initial: string }) {
   createEffect(() => {
     const postId = props.postId;
     const controller = new AbortController();
+    const updates = titleUpdates(postId, controller.signal, setTitle);
     liveStream()
       .subscribe<{ title: string }>({
         id: `post-title:${postId}`,
         topic: `post:${postId}`,
         signal: controller.signal,
-        onEvent: (event) => setTitle(event.data.title),
+        onEvent: (event) => updates.set(event.data.title),
         onStatus: (next) => {
           setStatus(next);
-          if (next.state === 'live' && next.missed) void fetchTitle(postId).then(setTitle);
+          if (next.state === 'live' && next.missed) void updates.refresh();
         },
       })
       .catch(() => {});
@@ -284,15 +309,15 @@ export function PostTitle(props: { postId: string; initial: string }) {
 
 `StatusPill` is your own component. Suggested copy for each state:
 
-| Status                                  | Label            | Detail                      |
-| --------------------------------------- | ---------------- | --------------------------- |
-| `connecting`                            | Connecting       | Updated 3 min ago           |
-| `live`, `missed: false`                 | Live             | Updated just now            |
-| `live`, `missed: true`                  | Live · refreshed | Changed while you were away |
-| `paused`                                | Paused           | Tab hidden for 60 s         |
-| `retrying` with `TOPIC_FULL`            | Retrying in 4 s  | Lots of readers right now   |
-| `retrying`, other codes                 | Retrying in 4 s  | Updates may be late         |
-| `refused` with `REVOKED` or `FORBIDDEN` | Access removed   | No more updates             |
+| Status                                  | Label            | Detail                    |
+| --------------------------------------- | ---------------- | ------------------------- |
+| `connecting`                            | Connecting       | Updated 3 min ago         |
+| `live`, `missed: false`                 | Live             | Updated just now          |
+| `live`, `missed: true`                  | Live · refreshed | Latest changes loaded     |
+| `paused`                                | Paused           | Tab hidden for 60 s       |
+| `retrying` with `TOPIC_FULL`            | Retrying in 4 s  | Lots of readers right now |
+| `retrying`, other codes                 | Retrying in 4 s  | Updates may be late       |
+| `refused` with `REVOKED` or `FORBIDDEN` | Access removed   | No more updates           |
 
 Count down to `retryAt` for the retry label, and reload your data before showing "Live · refreshed".
 
@@ -311,6 +336,203 @@ Each error code lands in one state:
 Each retry and reconnect waits a random time up to `retryDelay` (default `1000` ms), and that limit doubles after each failure in a row, up to 30 seconds. The random wait keeps tabs that dropped together, such as after a deploy, from retrying together. With `retryDelay: 0` the limit starts at 1 ms and still doubles. When the browser comes back online, a reconnect that's waiting goes at once. `void/ws`'s `connect()` reconnects the same way. A failed request closes the stream too, because the client can't tell what the server applied. A dropped stream or a failed request waits for one reconnect, which restores every subscription in requests as large as the stream allows, and the delay starts over once that succeeds. Requests still out when the stream drops are cancelled, through the `signal` passed to `fetch`, so a slow answer never holds up the restore. One that reaches the server anyway, for example after a slow `onSubscribe`, is refused there, so it can't undo the restore. If a subscription was replaced while its request was out, its `subscribe()` rejects with `CONNECTION_CLOSED`, and the replacement goes out on the new stream. All of this needs the stream's `ready` event to name its generation. Until `ready` arrives, or with a Worker from an earlier Void version that doesn't send one, the server can't tell which stream a request was for, so the client waits for each answer before restoring, as earlier versions did. Subscriptions refused with `TOPIC_FULL` or `INTERNAL_ERROR` share one retry timer, so they retry together in one request. To try a refused subscription again, call `subscribe()` with the same `id`.
 
 Earlier versions rejected `subscribe()` with `TOPIC_FULL`. It now stays pending and retries, so if your code caught `TOPIC_FULL` to retry or show a message, use `onStatus` instead.
+
+### Changes Before The First Subscribe
+
+The server reads a page's data, and the browser subscribes once the page has loaded. If someone saves the post in between, the page keeps the old title and no event tells it. To find out, pass `subscribe()` the time of the read as `since`.
+
+Take the time in the page's [loader](./pages-routing/loaders.md), before the first read:
+
+```ts
+// pages/posts/[id].server.ts
+import { defineHandler } from 'void';
+import type { InferProps } from 'void';
+import { getPost } from '../../src/posts';
+
+export type Props = InferProps<typeof loader>;
+
+export const loader = defineHandler(async (c) => {
+  const readAt = Date.now(); // before the first read
+  const post = await getPost(c.req.param('id') ?? '');
+  return { post, readAt };
+});
+```
+
+Then give `PostTitle` from [Subscription Status](#subscription-status) the time as a `readAt` prop, next to `initial={post.title}`, and pass it to `subscribe()`. When the topic published after that time, the first `live` has `missed: true`, and the component fetches the title again:
+
+::: code-group
+
+```tsx [React]
+// pages/posts/PostTitle.tsx
+import { useEffect, useState } from 'react';
+import type { LiveSubscriptionStatus } from 'void/live/client';
+import { liveStream } from '../../src/live-client';
+import { titleUpdates } from '../../src/posts-client';
+import { StatusPill } from './StatusPill';
+
+type PostTitleProps = { postId: string; initial: string; readAt: number };
+
+export function PostTitle({ postId, initial, readAt }: PostTitleProps) {
+  const [since] = useState(readAt); // the first one, also after a refresh // [!code highlight]
+  const [title, setTitle] = useState(initial);
+  const [status, setStatus] = useState<LiveSubscriptionStatus>({ state: 'connecting' });
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const updates = titleUpdates(postId, controller.signal, setTitle);
+    liveStream()
+      .subscribe<{ title: string }>({
+        id: `post-title:${postId}`,
+        topic: `post:${postId}`,
+        since, // [!code highlight]
+        signal: controller.signal,
+        onEvent: (event) => updates.set(event.data.title),
+        onStatus: (next) => {
+          setStatus(next);
+          if (next.state === 'live' && next.missed) void updates.refresh();
+        },
+      })
+      .catch(() => {}); // a refusal is already in `status`
+    return () => controller.abort();
+  }, [postId, since]);
+
+  return (
+    <h1>
+      {title} <StatusPill status={status} />
+    </h1>
+  );
+}
+```
+
+```ts [Vue]
+// composables/usePostTitle.ts
+import type { LiveSubscriptionStatus } from 'void/live/client';
+import { onBeforeUnmount, onMounted, ref, shallowRef } from 'vue';
+import { liveStream } from '../src/live-client';
+import { titleUpdates } from '../src/posts-client';
+
+// Runs once for each component, so `since` stays the first one after a refresh.
+export function usePostTitle(postId: string, initial: string, since: number) {
+  const title = ref(initial);
+  const status = shallowRef<LiveSubscriptionStatus>({ state: 'connecting' });
+  const controller = new AbortController();
+
+  onMounted(() => {
+    const updates = titleUpdates(postId, controller.signal, (value) => (title.value = value));
+    liveStream()
+      .subscribe<{ title: string }>({
+        id: `post-title:${postId}`,
+        topic: `post:${postId}`,
+        since, // [!code highlight]
+        signal: controller.signal,
+        onEvent: (event) => updates.set(event.data.title),
+        onStatus: (next) => {
+          status.value = next;
+          if (next.state === 'live' && next.missed) void updates.refresh();
+        },
+      })
+      .catch(() => {});
+  });
+  onBeforeUnmount(() => controller.abort());
+
+  return { title, status };
+}
+```
+
+```svelte [Svelte]
+<!-- pages/posts/PostTitle.svelte -->
+<script lang="ts">
+  import { untrack } from 'svelte';
+  import type { LiveSubscriptionStatus } from 'void/live/client';
+  import { liveStream } from '../../src/live-client';
+  import { titleUpdates } from '../../src/posts-client';
+  import StatusPill from './StatusPill.svelte';
+
+  type PostTitleProps = { postId: string; initial: string; readAt: number };
+  let { postId, initial, readAt }: PostTitleProps = $props();
+  const since = untrack(() => readAt); // the first one, also after a refresh // [!code highlight]
+  const id = $derived(postId); // stays the same when a refresh brings an equal id // [!code highlight]
+  let title = $state(initial);
+  let status = $state<LiveSubscriptionStatus>({ state: 'connecting' });
+
+  $effect(() => {
+    const controller = new AbortController();
+    const updates = titleUpdates(id, controller.signal, (value) => (title = value));
+    liveStream()
+      .subscribe<{ title: string }>({
+        id: `post-title:${id}`,
+        topic: `post:${id}`,
+        since, // [!code highlight]
+        signal: controller.signal,
+        onEvent: (event) => updates.set(event.data.title),
+        onStatus: (next) => {
+          status = next;
+          if (next.state === 'live' && next.missed) void updates.refresh();
+        },
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  });
+</script>
+
+<h1>{title} <StatusPill {status} /></h1>
+```
+
+```tsx [Solid]
+// pages/posts/PostTitle.tsx
+import { createEffect, createMemo, createSignal, onCleanup, untrack } from 'solid-js';
+import type { LiveSubscriptionStatus } from 'void/live/client';
+import { liveStream } from '../../src/live-client';
+import { titleUpdates } from '../../src/posts-client';
+import { StatusPill } from './StatusPill';
+
+export function PostTitle(props: { postId: string; initial: string; readAt: number }) {
+  const since = untrack(() => props.readAt); // the first one, also after a refresh // [!code highlight]
+  const id = createMemo(() => props.postId); // stays the same when a refresh brings an equal id // [!code highlight]
+  const [title, setTitle] = createSignal(props.initial);
+  const [status, setStatus] = createSignal<LiveSubscriptionStatus>({ state: 'connecting' });
+
+  createEffect(() => {
+    const postId = id();
+    const controller = new AbortController();
+    const updates = titleUpdates(postId, controller.signal, setTitle);
+    liveStream()
+      .subscribe<{ title: string }>({
+        id: `post-title:${postId}`,
+        topic: `post:${postId}`,
+        since, // [!code highlight]
+        signal: controller.signal,
+        onEvent: (event) => updates.set(event.data.title),
+        onStatus: (next) => {
+          setStatus(next);
+          if (next.state === 'live' && next.missed) void updates.refresh();
+        },
+      })
+      .catch(() => {});
+    onCleanup(() => controller.abort());
+  });
+
+  return (
+    <h1>
+      {title()} <StatusPill status={status()} />
+    </h1>
+  );
+}
+```
+
+:::
+
+Subscribe once, with the first `readAt`, and keep that subscription when `router.refresh()` runs the loader again, as above. Each new subscription checks its `since` again, so `missed` can be `true` again. A page that calls `router.refresh()` when `missed` is `true` would then refresh again and again.
+
+`since` is a number of milliseconds since 1970, from the server's clock. If you take it after the read, or with `Date.now()` in the browser, the page can miss a change. The client sends it until the subscription has been `live` once. After that, `missed` works as it does without `since`. Without `since`, the first `live` has `missed: false` unless the topic is [relayed](#relay-topics-from-another-app).
+
+A topic keeps the time of its last publish in memory only, so `missed` isn't always exact:
+
+- **A change can still be lost** if the topic's Durable Object restarts after the publish and within about 10 seconds of the read, for example during a deploy.
+- **A page can refetch when nothing changed.** If the topic's Durable Object started about 10 seconds or more after the read, it can't tell, so `missed` is `true`. This happens to pages from a cache and pages that load slowly. Void also counts a publish up to one second before `since`, because servers' clocks differ a little.
+- **The read has to return current data.** If it can be behind, such as a KV read, subtract the longest delay from `readAt`.
+
+With a Worker from an earlier Void version, which doesn't know `since`, the first `live` always has `missed: true`.
 
 ### Hidden Tabs
 
@@ -553,6 +775,6 @@ The other app has to allow it. [Live subscriptions](./calling-another-app.md#liv
 
 Events are ordered within a topic and delivered at most once. That holds for large topics too: Void sends each event to every part before it sends the next, so subscribers in different parts may receive an event a few milliseconds apart, each in publish order. Deploys, rollbacks, restarts, and reconnects can drop live state, so clients may miss events. A connection or part of a large topic that doesn't answer in time misses that event, and `publish()` still resolves: retrying would deliver it twice to everyone else. `revoke()` rejects instead when a part doesn't answer, because a revoke must hold, so call it again. Raw HTTP clients must resubscribe after reconnecting.
 
-Each event carries a `cursor`. A raw HTTP client can resubscribe with `resume` set to the last cursor it saw. The result then has `missed: true` when the topic published since, or when Void can't tell, for example after the topic restarted. When `revoke()` removes a subscription, its connection receives a `revoked` event whose data is `{ subscriptionId, topic, code: 'REVOKED' }`. When a relayed topic can't tell what it missed, each of its subscriptions receives a `missed` event whose data is `{ subscriptionId, topic }`. Each stream starts with a `ready` event whose data is `{ maxOperationsPerControlRequest, generation }`, so a client can size its control requests to the stream's limit. Send `generation` back in each control request body, next to `connectionId` and `operations`. A request for a stream that has since closed or reconnected is then refused with `CONNECTION_CLOSED` before it changes any subscription, so a slow request can't undo what the client subscribed to on the new stream. Without `generation`, the server applies the request to whichever stream is open when it arrives, so wait for its answer before you send requests on a new stream.
+Each event carries a `cursor`. A raw HTTP client can resubscribe with `resume` set to the last cursor it saw. The result then has `missed: true` when the topic published since, or when Void can't tell, for example after the topic restarted. For its first subscribe, the client can send [`since`](#changes-before-the-first-subscribe) instead, the time when the server read its data. If the operation has both, Void uses `resume`. If `since` isn't a number of at least 0, the result is `BAD_REQUEST`. If you sent `since` and the result has no `missed`, the Worker has an earlier Void version, so fetch the data again. When `revoke()` removes a subscription, its connection receives a `revoked` event whose data is `{ subscriptionId, topic, code: 'REVOKED' }`. When a relayed topic can't tell what it missed, each of its subscriptions receives a `missed` event whose data is `{ subscriptionId, topic }`. Each stream starts with a `ready` event whose data is `{ maxOperationsPerControlRequest, generation }`, so a client can size its control requests to the stream's limit. Send `generation` back in each control request body, next to `connectionId` and `operations`. A request for a stream that has since closed or reconnected is then refused with `CONNECTION_CLOSED` before it changes any subscription, so a slow request can't undo what the client subscribed to on the new stream. Without `generation`, the server applies the request to whichever stream is open when it arrives, so wait for its answer before you send requests on a new stream.
 
 For replay, store events in your application and use `eventId` and `lastEventId` to resume. Void does not store events or manage client state.
