@@ -57,6 +57,7 @@ import { computePagesBuildId, endPagesBuild } from './pages/build-id-source.ts';
 import type { VoidMdPlugin } from './pages/islands-plugin.ts';
 import { buildIdExcludes, clientBuildInputs, sortedEntries } from './pages/plugin.ts';
 import { scanMisplacedPageMiddleware } from './pages/scan.ts';
+import { isVitestServer } from './plugin-dev-config.ts';
 import { readProjectPaths } from './project-paths.ts';
 import { onProjectChange } from './project/index.ts';
 import { readDeployBuildQueueNames } from './queues/cloudflare-names.ts';
@@ -1129,7 +1130,9 @@ export function routingPlugin(
                   consumer: 'server' as const,
                   dev: {
                     createEnvironment: (name: string, config: ResolvedConfig) => {
-                      Object.assign(config.environments[name].resolve, authConfigExternals);
+                      if (isVitestServer(config)) {
+                        Object.assign(config.environments[name].resolve, authConfigExternals);
+                      }
                       // Void invalidates it on saves; no HMR client to run.
                       return createRunnableDevEnvironment(name, config, {
                         hot: false,
