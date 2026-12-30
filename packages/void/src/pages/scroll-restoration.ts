@@ -104,12 +104,13 @@ function isPast(left: number, top: number, { left: savedLeft, top: savedTop }: L
 
 /** Whether something other than Void, or the content getting shorter, moved a scroller. */
 function isMoved({ last }: LateScroller, now: ScrollMeasure): boolean {
-  const { left, top } = last?.element === now.element ? last : { left: 0, top: 0 };
+  const { element, left, top } = last ?? { element: null, left: 0, top: 0 };
   return (
     now.left > left + 1 ||
     now.top > top + 1 ||
-    now.left < Math.min(left, now.maxLeft) - 1 ||
-    now.top < Math.min(top, now.maxTop) - 1
+    // A new element starts at the top, or where a refresh left the one it replaces.
+    (now.element === element &&
+      (now.left < Math.min(left, now.maxLeft) - 1 || now.top < Math.min(top, now.maxTop) - 1))
   );
 }
 

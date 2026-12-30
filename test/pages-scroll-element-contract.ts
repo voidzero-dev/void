@@ -559,6 +559,19 @@ export default function Panels() {
 
         it.runIf(mode === 'preview')('finds an element that renders late', async () => {
           const page = await returnToEmpty();
+          await fill(page, 'list', 700);
+          await paint(page);
+          await page.locator('#list').evaluate((list) => {
+            // A refresh gives a new element the position of the one it replaces.
+            const { scrollTop } = list;
+            const next = list.cloneNode(true);
+            list.insertAdjacentElement('afterend', next as Element);
+            list.remove();
+            (next as Element).scrollTop = scrollTop;
+          });
+          await fill(page, 'list', 200);
+          await paint(page);
+          expect((await offsets(page)).list).toBe(800);
           await page.locator('#list').evaluate((list) => {
             list.remove();
           });
