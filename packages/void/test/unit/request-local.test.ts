@@ -110,6 +110,34 @@ describe('beginRequest', () => {
       expect(query.run).toHaveBeenCalledTimes(1);
     });
 
+    it('starts work that a `then` getter starts once', async () => {
+      // A valid thenable, whose getter is what starts its work.
+      const lazy = () => {
+        const run = vi.fn(() => Promise.resolve(id.get()));
+        const query = {
+          name: 'insert',
+          get then() {
+            const row = run();
+            return function (this: { name: string }, resolve: (value: string) => void) {
+              void row.then((value) => resolve(`${this.name} ${value}`));
+            };
+          },
+        };
+        return { run, query: query as unknown as PromiseLike<string> };
+      };
+      const fresh = lazy();
+      expect(await beginRequest(() => fresh.query)).toMatch(/^insert ./);
+      expect(fresh.run).toHaveBeenCalledTimes(1);
+
+      const existing = lazy();
+      const [outer, started] = withRuntimeEnv({}, () => [
+        id.get(),
+        beginRequest(() => existing.query),
+      ]);
+      expect(await started).toBe(`insert ${outer}`);
+      expect(existing.run).toHaveBeenCalledTimes(1);
+    });
+
     it("runs it in the new request inside another, not in that one's", async () => {
       await beginRequest(async () => {
         const outer = id.get();

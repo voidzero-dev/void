@@ -152,11 +152,12 @@ export type BeginRequestResult<T> = T extends PromiseLike<unknown> ? Promise<Awa
  * calls its `then()`, and that would be the caller, in another request or none.
  */
 function startResult<T>(result: T): BeginRequestResult<T> {
-  const { then } = (result ?? {}) as { then?: unknown };
+  const { then } = (result ?? {}) as Partial<PromiseLike<unknown>>;
   return (
     typeof then === 'function'
       ? new Promise((resolve, reject) => {
-          (result as PromiseLike<unknown>).then(resolve, reject);
+          // A getter may start the work, so `then` is only read once.
+          then.call(result as PromiseLike<unknown>, resolve, reject);
         })
       : result
   ) as BeginRequestResult<T>;
