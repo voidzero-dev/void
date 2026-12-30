@@ -4,7 +4,13 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path/posix';
+import { PLATFORM_CAPABILITY_NAMES } from '../../packages/platform/src/features.ts';
 import { platformDatabaseSchemaDigest } from '../../packages/platform/src/installer.ts';
+import { parsePlatformReleaseNotes } from '../../platform/packages/api/src/platform-release-notes.ts';
+import type {
+  PlatformReleaseNotes,
+  PlatformReleaseUpgrade,
+} from '../../platform/packages/api/src/platform-release-notes.ts';
 import { publicPackages, releasePolicy } from './release-policy.ts';
 
 const pins = 'platform/packages/api/src/security/scanner-images.json';
@@ -37,39 +43,51 @@ export function changesSince(
   };
 }
 
-// Post-success rollback checks the exact version and digest even without new SQL.
-export function checkUpgrade(
-  tags: Array<string>,
-  readHistory: (...args: Array<string>) => string = git,
-): void {
-  const root = 'platform/packages/api/drizzle/';
-  const journal = root + 'meta/_journal.json';
-  const { lineage, rollbackSafeFrom } = json(root + 'compatibility.json') as {
-    lineage: string;
-    rollbackSafeFrom: Array<{ platformVersion: string; schemaDigest: string }>;
-  };
-  const previous = readHistory('show', tags[0] + ':' + journal);
-  const entries = (
-    JSON.parse(previous) as { entries: Array<{ idx: number; tag: string; when: number }> }
-  ).entries;
-  const current = json(journal).entries as typeof entries;
-  assert.deepEqual(current.slice(0, entries.length), entries, 'Released migrations changed');
-  assert.equal(
-    readHistory('diff', '--name-only', '--diff-filter=MD', tags[0], 'HEAD', '--', root + '*.sql'),
-    '',
-    'Released SQL changed',
-  );
-  const digest = platformDatabaseSchemaDigest(
+const drizzle = 'platform/packages/api/drizzle/';
+type Migration = { idx: number; tag: string; when: number };
+type Compatibility = {
+  lineage: string;
+  rollbackSafeFrom: Array<{ platformVersion: string; schemaDigest: string }>;
+};
+
+const schemaDigest = (lineage: string, entries: Array<Migration>) =>
+  platformDatabaseSchemaDigest(
     lineage,
     entries.map(({ idx, tag, when }) => ({
       index: idx,
       tag,
       timestampMillis: when,
       sha256: createHash('sha256')
-        .update(readFileSync(root + tag + '.sql'))
+        .update(readFileSync(drizzle + tag + '.sql'))
         .digest('hex'),
     })),
   );
+
+// Post-success rollback checks the exact version and digest even without new SQL.
+export function checkUpgrade(
+  tags: Array<string>,
+  readHistory: (...args: Array<string>) => string = git,
+): void {
+  const journal = drizzle + 'meta/_journal.json';
+  const { lineage, rollbackSafeFrom } = json(drizzle + 'compatibility.json') as Compatibility;
+  const previous = readHistory('show', tags[0] + ':' + journal);
+  const { entries } = JSON.parse(previous) as { entries: Array<Migration> };
+  const current = json(journal).entries as Array<Migration>;
+  assert.deepEqual(current.slice(0, entries.length), entries, 'Released migrations changed');
+  assert.equal(
+    readHistory(
+      'diff',
+      '--name-only',
+      '--diff-filter=MD',
+      tags[0],
+      'HEAD',
+      '--',
+      drizzle + '*.sql',
+    ),
+    '',
+    'Released SQL changed',
+  );
+  const digest = schemaDigest(lineage, entries);
   const missing = [];
   for (const tag of tags) {
     if (readHistory('show', tag + ':' + journal) !== previous) {
@@ -144,7 +162,47 @@ export async function available(version: string): Promise<void> {
   );
 }
 
-export function plan(version: string, previous: string, server: boolean): Map<string, string> {
+/** The notes that administrators read before they upgrade a platform to the release. */
+export function upgradeNotes(file: string | undefined): PlatformReleaseNotes {
+  assert(
+    file,
+    'Expected --notes <file>: a JSON file that says what the release changes for a platform. ' +
+      'See platform/meta/operations.md#write-the-upgrade-notes',
+  );
+  try {
+    const notes = parsePlatformReleaseNotes(json(file));
+    const all = [...notes.new, ...notes.fixed, ...notes.afterwards];
+    assert(all.length, 'expected at least one note');
+    for (const { title, when } of all) {
+      assert(
+        when === undefined || (PLATFORM_CAPABILITY_NAMES as ReadonlyArray<string>).includes(when),
+        'unknown "when" for "' + title + '". Use one of ' + PLATFORM_CAPABILITY_NAMES.join(', '),
+      );
+    }
+    return notes;
+  } catch (error) {
+    throw new Error('Invalid upgrade notes in ' + file + ': ' + (error as Error).message, {
+      cause: error,
+    });
+  }
+}
+
+function upgradeRecord(notes: PlatformReleaseNotes): PlatformReleaseUpgrade {
+  const { lineage, rollbackSafeFrom } = json(drizzle + 'compatibility.json') as Compatibility;
+  const upgradesFrom: Record<string, Array<string>> = {};
+  for (const { platformVersion, schemaDigest: digest } of rollbackSafeFrom) {
+    (upgradesFrom[digest] ??= []).push(platformVersion);
+  }
+  const { entries } = json(drizzle + 'meta/_journal.json') as { entries: Array<Migration> };
+  return { ...notes, schemaDigest: schemaDigest(lineage, entries), upgradesFrom };
+}
+
+export function plan(
+  version: string,
+  previous: string,
+  server: boolean,
+  notes: PlatformReleaseNotes,
+): Map<string, string> {
   const packages = publicPackages();
   releasePolicy(
     'v' + version,
@@ -158,8 +216,13 @@ export function plan(version: string, previous: string, server: boolean): Map<st
   for (const pkg of packages) {
     const file = 'packages/' + pkg.directory + '/package.json';
     const text = read(file);
-    const next = text.replace('"version": "' + pkg.version + '"', '"version": "' + version + '"');
-    assert.deepEqual(JSON.parse(next), { ...json(file), version });
+    const bumped = text.replace('"version": "' + pkg.version + '"', '"version": "' + version + '"');
+    const manifest = JSON.parse(bumped) as Record<string, unknown>;
+    assert.deepEqual(manifest, { ...json(file), version });
+    const next =
+      pkg.name === '@void/platform'
+        ? JSON.stringify({ ...manifest, voidUpgrade: upgradeRecord(notes) }, null, 2) + '\n'
+        : bumped;
     if (next !== text) {
       changes.set(file, next);
     }
@@ -258,7 +321,9 @@ function rehearse(sha: string, changes: Map<string, string>, server: boolean): v
 export async function prepare(
   version: string,
   mode: 'plan' | 'mock' | 'prepare',
+  notesFile: string | undefined,
 ): Promise<string | undefined> {
+  const notes = upgradeNotes(notesFile);
   assert.equal(git('branch', '--show-current'), 'main');
   if (mode !== 'plan') {
     assert.equal(git('status', '--porcelain'), '', 'Start with a clean checkout');
@@ -278,7 +343,7 @@ export async function prepare(
     .filter((tag) => /^v\d+\.\d+\.\d+$/.test(tag));
   assert(tags.length, 'Missing release history');
   const { server, scanner } = changesSince(tags[0]);
-  const changes = plan(version, tags[0].slice(1), server);
+  const changes = plan(version, tags[0].slice(1), server, notes);
   // A replacement candidate at the same npm version still needs a fresh staging run.
   changes.set(
     '.github/release.json',

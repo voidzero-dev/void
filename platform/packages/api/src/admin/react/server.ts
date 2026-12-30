@@ -4,6 +4,7 @@ import type { PageObject } from 'void/pages-protocol';
 import type { ApiEnv } from '../../env.ts';
 import { formatPlatformPageTitle } from '../../platform-identity.ts';
 import type { createAdminFateClient } from '../fate/client.ts';
+import { loadNewPlatformVersion } from '../platform-upgrade.ts';
 import { loadSecurityChrome } from '../security-data.ts';
 import { adminComponents, adminLayoutTree } from './pages.ts';
 import type { AdminPageId } from './pages.ts';
@@ -23,6 +24,7 @@ export async function renderAdminPage(
   const platformName = String(props.platformName ?? 'Void');
   // Banners and the nav badge for security audits; `null` while the capability is off.
   const securityChrome = context.get('user') ? await loadSecurityChrome(context) : null;
+  const newVersion = context.get('user') ? await loadNewPlatformVersion(context) : null;
   const { pathname, search } = new URL(context.req.url);
   const pageObj: PageObject = {
     component,
@@ -33,6 +35,7 @@ export async function renderAdminPage(
       selfHosted: !!context.env?.PLATFORM_INSTALLATION_ID,
       adminPageUrl: pathname + search,
       ...(securityChrome ? { securityChrome } : {}),
+      ...(newVersion ? { newVersion } : {}),
       adminFateSession: `${context.get('user')?.id ?? 'guest'}:${context.get('humanSession')?.id ?? 'none'}`,
       ...(options.fateSnapshot ? { adminFateSnapshot: options.fateSnapshot } : {}),
     },

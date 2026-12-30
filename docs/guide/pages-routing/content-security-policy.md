@@ -16,7 +16,7 @@ export default defineConfig({
 });
 ```
 
-Void now makes a nonce for each page request and adds it to the inline scripts and styles it renders, and to those React, Vue, Svelte and Solid render. Start in report-only mode: the browser blocks nothing and reports what it would have blocked. Run `void dev`, click through your app, and read the reports in the terminal.
+Void now makes a nonce for each page request and adds it to the inline scripts and styles it renders, and to those React, Vue, Svelte and Solid render. Start in report-only mode: the browser blocks nothing and reports what it would have blocked. Run `vp dev`, click through your app, and read the reports in the terminal.
 
 ## The default policy
 
@@ -38,7 +38,7 @@ Void now makes a nonce for each page request and adds it to the inline scripts a
 
 There is no `'unsafe-inline'` for scripts or styles, no `'unsafe-eval'` and no `blob:` scripts. `form-action` is left unset, because social sign-in redirects off-site after a form post.
 
-`void dev` also allows the Vite dev server's HMR socket (`ws://localhost:*`) and its reconnect worker (`worker-src blob:`). They never reach a build.
+`vp dev` also allows the Vite dev server's HMR socket (`ws://localhost:*`) and its reconnect worker (`worker-src blob:`). They never reach a build.
 
 ## Allow a host
 
@@ -54,7 +54,7 @@ csp: {
 },
 ```
 
-Directives use the camelCase names and quoting of Hono's [`secureHeaders`](https://hono.dev/docs/middleware/builtin/secure-headers), so a policy written for Hono moves over unchanged. Unknown directives, such as `requireTrustedTypesFor`, pass through. Void only adds three things: the nonce in `script-src` and `style-src`, the Markdown copy button's hash, and the dev server's sources in `void dev`. A source with whitespace, `;` or `,`, or Hono's `NONCE`, fails the build.
+Directives use the camelCase names and quoting of Hono's [`secureHeaders`](https://hono.dev/docs/middleware/builtin/secure-headers), so a policy written for Hono moves over unchanged. Unknown directives, such as `requireTrustedTypesFor`, pass through. Void only adds three things: the nonce in `script-src` and `style-src`, the Markdown copy button's hash, and the dev server's sources in `vp dev`. A source with whitespace, `;` or `,`, or Hono's `NONCE`, fails the build.
 
 ## Enforce the policy
 
@@ -78,7 +78,7 @@ Only HTML responses get the policy. JSON, page data, assets and the report endpo
 
 Browsers send reports to `POST /_void/csp-report`. Void handles it before your middleware, so a signed-out page's reports still arrive, and always answers `204`. Each report becomes one log line with the directive, the blocked origin (or `inline`, `eval`, or just the scheme for `data:`, `blob:` and extensions) and the route pattern. It never logs the page URL or the full blocked URL, which can name a person.
 
-In `void dev`, reports print in the terminal with what to change:
+In `vp dev`, reports print in the terminal with what to change:
 
 ```
 CSP would block style-src-elem https://fonts.googleapis.com on /users/[id]
@@ -293,4 +293,4 @@ export default defineMiddleware(async (c, next) => {
 });
 ```
 
-Use one or the other. With `csp` set, a `secureHeaders` policy built with `NONCE`, or middleware that sets its own `secureHeadersNonce`, is an error in `void dev` and a warning in production, and `void build` warns about middleware that sets `contentSecurityPolicy`. `c.get('secureHeadersNonce')` keeps returning Void's nonce under `csp`.
+Use one or the other. With `csp` set, a `secureHeaders` policy built with `NONCE`, or middleware that sets its own `secureHeadersNonce`, is an error in `vp dev` and a warning in production, and `void build` warns about middleware that sets `contentSecurityPolicy`. `c.get('secureHeadersNonce')` keeps returning Void's nonce under `csp`.

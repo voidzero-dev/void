@@ -23,5 +23,12 @@
     "isolatedDeclarations": true,
     "allowImportingTsExtensions": true
   },
-  "include": ["src", "test", "env.d.ts", "../../test/*.ts", "../../.github/scripts/*.ts"]
+  "include": [
+    "src",
+    "test",
+    "scripts/cloudflare-types.ts",
+    "env.d.ts",
+    "../../test/*.ts",
+    "../../.github/scripts/*.ts"
+  ]
 }

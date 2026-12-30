@@ -24,6 +24,8 @@ const PROJECT_AUDIT_ACTIONS = [
   // Data
   'durable_object_deleted',
   'durable_object_deletion_canceled',
+  'database_restore_started',
+  'database_restore_ended',
   // Security
   'cap_changed',
   'public_requested',
@@ -68,6 +70,11 @@ export type ProjectAuditDetails = Readonly<{
   className?: string;
   /** For `durable_object_deleted`: the deployments that lost rollback with the class. */
   retiredDeployments?: ReadonlyArray<string>;
+  /** For a database restore: the bookmark or time asked for, and the bookmark that undoes it. */
+  restoredTo?: string;
+  previousBookmark?: string;
+  /** For `database_restore_ended`. An `unconfirmed` restore may have finished. */
+  outcome?: 'restored' | 'refused' | 'unconfirmed';
 }>;
 
 export type ProjectAuditEvent = Readonly<{

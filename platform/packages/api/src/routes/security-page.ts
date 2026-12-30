@@ -10,6 +10,7 @@
  * member check, then the operation the API route calls, then 303 with `?done=`. An
  * unknown project and a hidden one get the same text. Platform Access still applies.
  */
+import { platformFeatureOffMessage } from '@void/platform';
 import { SECURITY_PROVIDER_NOTICE_VERSION } from '@void/platform/security-models';
 import { parseSecurityDigits, parseSecurityUsdText } from '@void/platform/security-policy';
 import { Hono } from 'hono';
@@ -267,7 +268,10 @@ class PageRefusalError extends Error {
 /** `capabilityOff` in `project-security.ts`: model and budget need the capability. */
 function requireCapability(context: Context<ApiEnv>): void {
   if (!securityAuditsEnabled(context.env)) {
-    throw new PageRefusalError('This Void platform does not enable securityAudits.', 501);
+    throw new PageRefusalError(
+      platformFeatureOffMessage('securityAudits', context.env.PLATFORM_INSTALLATION_ID),
+      501,
+    );
   }
 }
 
