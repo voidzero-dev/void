@@ -187,7 +187,7 @@ export const PUT = defineHandler(async (c) => {
 `,
     );
     if (mode === 'preview') {
-      const build = spawn.sync('vp', ['run', 'build'], {
+      const build = spawnSync('vp', ['run', 'build'], {
         cwd: fixture.root,
         encoding: 'utf8',
         env: { ...process.env, VOID_INSPECTOR_PORT: 'false' },
