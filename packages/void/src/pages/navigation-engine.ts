@@ -24,6 +24,7 @@ import { initClientHead, applyClientHead } from './head-client.ts';
 import { createHistoryTraversalGuard, currentHistoryEntry, isSameEntry } from './history-entry.ts';
 import type { HistoryEntryPosition, HistoryTraversalGuard } from './history-entry.ts';
 import { isRecoverableHttpException } from './http-exception.ts';
+import { scrollOnceLoaded, stopLateScroll } from './late-scroll.ts';
 import { allowUnload, hasUnsavedChanges } from './leave-confirmation.ts';
 import type { LeaveConsent } from './leave-confirmation.ts';
 import { matchRouterPage } from './match.ts';
@@ -521,59 +522,12 @@ function findHashTarget(fragment: string): HTMLElement | null {
   }
 }
 
-/**
- * How long a navigation or the first render keeps looking for a #hash target that is not
- * rendered yet, such as one inside Suspense or data fetched on the client.
- */
-const HASH_TARGET_WAIT_MS = 10_000;
-/** Input that shows the reader has moved on, so a late target must not move the page. */
-const HASH_TARGET_WAIT_CANCEL_EVENTS = ['wheel', 'keydown', 'pointerdown'];
-let stopHashTargetWait: (() => void) | null = null;
-
-function cancelHashTargetWait(): void {
-  stopHashTargetWait?.();
-}
-
-function waitForHashTarget(fragment: string): void {
-  if (typeof MutationObserver === 'undefined' || !document.body) {
-    return;
-  }
-  const observer = new MutationObserver(() => {
-    const target = findHashTarget(fragment);
-    if (target) {
-      stop();
-      target.scrollIntoView();
-    }
-  });
-  const listeners = new AbortController();
-  const timeout = setTimeout(stop, HASH_TARGET_WAIT_MS);
-  function stop(): void {
-    if (stopHashTargetWait !== stop) {
-      return;
-    }
-    stopHashTargetWait = null;
-    observer.disconnect();
-    clearTimeout(timeout);
-    listeners.abort();
-  }
-  stopHashTargetWait = stop;
-  observer.observe(document.body, {
-    childList: true,
-    subtree: true,
-    attributes: true,
-    attributeFilter: ['id'],
-  });
-  for (const type of HASH_TARGET_WAIT_CANCEL_EVENTS) {
-    window.addEventListener(type, stop, { capture: true, passive: true, signal: listeners.signal });
-  }
-}
-
 function restoreScroll(
   scrollPosition: VisitOptions['_scrollPosition'],
   hash: string,
   waitForTarget = true,
 ): void {
-  cancelHashTargetWait();
+  stopLateScroll();
   if (scrollPosition) {
     scrollToSaved(scrollPosition);
     return;
@@ -592,7 +546,11 @@ function restoreScroll(
   }
   if (fragment && waitForTarget) {
     // The target may render after the page commits. Scroll to it once it appears.
-    waitForHashTarget(fragment);
+    scrollOnceLoaded(() => {
+      const target = findHashTarget(fragment);
+      target?.scrollIntoView();
+      return target !== null;
+    });
   }
 }
 
@@ -2414,7 +2372,7 @@ export async function createPageNavigationEngine<Component>(
 
     prepareVisit(url, options = {}) {
       // A late hash target of the page being left must not scroll the next one.
-      cancelHashTargetWait();
+      stopLateScroll();
       if (!options._popstate) {
         // Capture the departing page before an adapter replaces or shrinks its DOM.
         scrollRestoration.save();
