@@ -1,3 +1,4 @@
+import { sleep } from '@void/deploy-core/async';
 import { PLATFORM_DISABLED_KEY } from '@void/platform';
 import { signEmailReceipt } from '@void/platform/email-protocol';
 import { ProxyKeyring } from '@void/platform/platform-key';
@@ -565,6 +566,104 @@ describe('proxy worker', () => {
         }
         await response;
       }
+    });
+
+    describe('read deadline', () => {
+      /**
+       * Sends one of `chunks` every `everyMs`, then ends the body unless `ends` is false.
+       * Returns the response's status and how long the proxy read the body.
+       */
+      async function timeSlowBody(
+        origin: string,
+        chunks: Array<string>,
+        everyMs: number,
+        ends = true,
+      ) {
+        const encoder = new TextEncoder();
+        let onRead = () => {};
+        const reading = new Promise<void>((resolve) => {
+          onRead = resolve;
+        });
+        let next = 0;
+        const body = new ReadableStream(
+          {
+            async pull(controller) {
+              if (next === 0) {
+                onRead();
+              } else {
+                await sleep(everyMs);
+              }
+              if (next < chunks.length) {
+                controller.enqueue(encoder.encode(chunks[next++]));
+              } else if (ends) {
+                controller.close();
+              } else {
+                await new Promise(() => {});
+              }
+            },
+          },
+          { highWaterMark: 0 },
+        );
+        const request = new Request(`${origin}/ai/run`, {
+          method: 'POST',
+          headers: origin.includes('.') ? { authorization: `Bearer ${validToken}` } : {},
+          body,
+          duplex: 'half',
+        } as RequestInit);
+        let started = 0;
+        let ms = 0;
+        const response = Promise.resolve(worker.fetch(request, createEnv())).then((value) => {
+          ms = Date.now() - started;
+          return value;
+        });
+        // The token is checked first, which fake timers don't wait for.
+        await reading;
+        started = Date.now();
+        await vi.advanceTimersByTimeAsync(120_000);
+        return { status: (await response).status, ms };
+      }
+
+      const parts = () =>
+        JSON.stringify({
+          model: 'm',
+          inputs: {},
+          projectId: 'proj_000000000001',
+          aiToken: aiTokens['proj_000000000001'],
+        }).split('');
+
+      beforeEach(() => {
+        vi.useFakeTimers();
+      });
+
+      it('starts again when bytes arrive for a request with a checked token', async () => {
+        const body = parts();
+        const { status } = await timeSlowBody(
+          'https://proxy.void.cloud',
+          [body.slice(0, 9).join(''), ...body.slice(9, 14), body.slice(14).join('')],
+          4000,
+        );
+        expect(status).toBe(200);
+      });
+
+      it('ends a body five seconds after its last bytes', async () => {
+        expect(
+          await timeSlowBody('https://proxy.void.cloud', parts().slice(0, 3), 4000, false),
+        ).toEqual({ status: 408, ms: 13_000 });
+      });
+
+      it('ends a body that keeps arriving after 60 seconds', async () => {
+        expect(await timeSlowBody('https://proxy.void.cloud', parts(), 1000)).toEqual({
+          status: 408,
+          ms: 60_000,
+        });
+      });
+
+      it('ends a body after five seconds in all when it brings its own token', async () => {
+        expect(await timeSlowBody('https://ai-proxy', parts(), 1000)).toEqual({
+          status: 408,
+          ms: 5000,
+        });
+      });
     });
 
     it('allows a larger remote write body through to authentication', async () => {
@@ -1618,8 +1717,8 @@ describe('proxy worker', () => {
 
   describe('AI platform capability', () => {
     it.each(
-      ['/ai/run', '/ai/models', '/ai/toMarkdown', '/ai/provider'].flatMap((path) =>
-        ['project token', 'user token'].map((credential) => ({ path, credential })),
+      ['/ai/run', '/ai/models', '/ai/toMarkdown', '/ai/toMarkdown-files', '/ai/provider'].flatMap(
+        (path) => ['project token', 'user token'].map((credential) => ({ path, credential })),
       ),
     )('denies $path with a valid $credential when AI is disabled', async ({ path, credential }) => {
       const env = { ...createEnv(), PLATFORM_CAPABILITIES: '{"ai":false}' };
@@ -1707,13 +1806,18 @@ describe('proxy worker', () => {
   describe('operator-controlled AI logging', () => {
     const PROJECT = 'proj_000000000042';
     const POLICY_KEY = `ai-logging:${PROJECT}`;
-    const AI_LOGGING_PATHS = ['/ai/run', '/ai/toMarkdown', '/ai/provider'] as const;
+    const AI_LOGGING_PATHS = [
+      '/ai/run',
+      '/ai/toMarkdown',
+      '/ai/toMarkdown-files',
+      '/ai/provider',
+    ] as const;
 
     function aiBody(path: string, extra: Record<string, unknown> = {}) {
       const base: Record<string, unknown> =
         path === '/ai/provider'
           ? { provider: 'openai', providerKey: 'test-key', path: 'chat/completions', body: {} }
-          : { model: 'm', inputs: {} };
+          : { model: 'm', inputs: path === '/ai/toMarkdown-files' ? [] : {} };
       return { projectId: PROJECT, aiToken: aiTokens[PROJECT], ...base, ...extra };
     }
 

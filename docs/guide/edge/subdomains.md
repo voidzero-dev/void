@@ -52,7 +52,7 @@ The app's routes, middleware and files apply to every name, as they do to its ow
 import { defineMiddleware } from 'void';
 import { loadPreview } from '../lib/previews';
 
-// On `void dev`, the names end in `.localhost`.
+// On the dev server, the names end in `.localhost`.
 const NAMES = import.meta.env.DEV ? '.localhost' : '.previews.example.app';
 
 export default defineMiddleware(async (c, next) => {
@@ -70,7 +70,7 @@ export default defineMiddleware(async (c, next) => {
 
 Anyone can make up a name, so answer 404 for the ones you don't know. On a public project the names are public too, so check the visitor here if not everyone may see a page.
 
-On `void dev`, open `http://x7k2.localhost:5173`. It reaches the app without any setup.
+On the dev server, open `http://x7k2.localhost:5173`. It reaches the app without any setup.
 
 ### On a Protected Project
 
