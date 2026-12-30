@@ -17,6 +17,7 @@ import {
 } from 'vite-plus/test';
 import {
   addProjectDomain,
+  continueProjectDomain,
   planProjectDomainRemoval,
   removeProjectDomain,
 } from '../../src/project-domain.ts';
@@ -171,6 +172,15 @@ async function openProject(
     },
     route: async () => JSON.parse((await env.ROUTING.get('previews')) ?? '{}') as object,
   };
+}
+
+/** Assign the domain to the project, as an administrator does in another tab. */
+async function assignInAnotherTab({
+  bindings,
+}: Pick<Awaited<ReturnType<typeof createSubdomainPlatform>>, 'bindings'>): Promise<void> {
+  const assignment = { project: 'previews', hostname: OWN, actorUserId: null };
+  const { state } = await addProjectDomain(bindings, env.db, { ...assignment, expected: null });
+  await addProjectDomain(bindings, env.db, { ...assignment, expected: state });
 }
 
 /** Give the domain to another project, as an administrator does in another tab. */
@@ -518,7 +528,12 @@ describe('the admin page of a separate project domain', () => {
     await section.getByRole('button', { name: 'Assign domain' }).dblclick();
 
     await section.getByText('Cloudflare is still issuing the certificate').waitFor();
-    expect(requests).toEqual(['/domain/plan', '/domain', '/domain/continue', '/domain/continue']);
+    expect(requests.filter((path) => path !== '/domain/continue')).toEqual([
+      '/domain/plan',
+      '/domain',
+    ]);
+    // Two steps, and the first HTTPS check.
+    expect(requests).toHaveLength(5);
     expect(await section.getByRole('alert').count()).toBe(0);
     expect(zone.writes).toHaveLength(4);
   }, 60_000);
@@ -657,7 +672,8 @@ describe('the admin page of a separate project domain', () => {
     expect(await failure.isVisible()).toBe(true);
     respond();
     await section.getByText('Cloudflare is still issuing the certificate').waitFor();
-    expect(requests.length - sent).toBe(1);
+    // The step, and the first HTTPS check.
+    expect(requests.length - sent).toBe(2);
     expect(otherChanges).toEqual([]);
   }, 60_000);
 
@@ -813,27 +829,94 @@ describe('the admin page of a separate project domain', () => {
     60_000,
   );
 
-  it('changes nothing with a check of a setup that started again', async () => {
-    const { zone, page, section, answerWith } = await openProject();
+  it.each(['router', 'none'] as const)(
+    'shows a setup that started again, and changes nothing with a check of the earlier one (%s)',
+    async (answer) => {
+      const { fixture, zone, page, section, answerWith } = await openProject();
+      await page.clock.install();
+      await assign(page);
+      // The DNS step has to create a record again.
+      zone.records.pop();
+      await assignInAnotherTab(fixture);
+      const writes = zone.writes.length;
+      const entries = await env.db.select().from(operatorEvents);
+      answerWith(answer);
+      await page.clock.runFor(15_000);
+
+      const goOn = section.getByRole('button', { name: 'Continue' });
+      await goOn.waitFor();
+      expect(await section.textContent()).not.toContain('issuing the certificate');
+      expect(zone.writes).toHaveLength(writes);
+      expect(await env.db.select().from(operatorEvents)).toHaveLength(entries.length);
+      const [row] = await env.db.select().from(domains);
+      expect(row.zone_setup).toMatchObject({ revision: 2, step: 'access' });
+
+      answerWith('router');
+      await goOn.click();
+
+      await section.getByText('active', { exact: true }).waitFor();
+      expect(zone.records).toHaveLength(2);
+    },
+    60_000,
+  );
+
+  it('checks a setup again that started again and also waits for the HTTPS check', async () => {
+    const { fixture, page, section, answerWith } = await openProject();
     await page.clock.install();
     await assign(page);
-    // The setup starts again in another tab, and its DNS step has to create a record again.
+    await assignInAnotherTab(fixture);
     const [row] = await env.db.select().from(domains);
-    await env.db.update(domains).set({ zone_setup: { ...row.zone_setup!, step: 'dns' } });
-    zone.records.pop();
-    const writes = zone.writes.length;
-    const entries = await env.db.select().from(operatorEvents);
+    const run = { assignment: row.id, revision: 2 };
+    for (const _step of ['access', 'dns']) {
+      await continueProjectDomain(fixture.bindings, env.db, OWN, run);
+    }
+    const revisions: Array<number> = [];
+    page.on('request', (request) => {
+      if (request.url().endsWith('/domain/continue')) {
+        revisions.push((request.postDataJSON() as { revision: number }).revision);
+      }
+    });
     answerWith('router');
     await page.clock.runFor(15_000);
 
-    const goOn = section.getByRole('button', { name: 'Continue' });
-    await goOn.waitFor();
-    expect(zone.writes).toHaveLength(writes);
-    expect(await env.db.select().from(operatorEvents)).toHaveLength(entries.length);
-    expect(await env.db.select().from(domains)).toMatchObject([{ zone_setup: { step: 'dns' } }]);
+    await section.getByText('active', { exact: true }).waitFor();
+    expect(revisions).toEqual([1, 2]);
+  }, 60_000);
 
-    await goOn.click();
+  it('stops waiting for the certificate when another tab removed the domain', async () => {
+    const { fixture, page, requests, section } = await openProject();
+    await page.clock.install();
+    await assign(page);
+    const { state } = await planProjectDomainRemoval(fixture.bindings, env.db, OWN);
+    await removeProjectDomain(fixture.bindings, env.db, OWN, state, null);
+    await page.clock.runFor(15_000);
 
+    const changed = section.getByRole('alert');
+    await changed.waitFor();
+    expect(await changed.textContent()).toContain('The project’s domain has changed');
+    expect(await section.textContent()).not.toContain('issuing the certificate');
+    const sent = requests.length;
+    await page.clock.runFor(60_000);
+    expect(requests).toHaveLength(sent);
+  }, 60_000);
+
+  it('keeps waiting for the certificate while the platform does not respond', async () => {
+    const { page, section, requests, answerWith } = await openProject();
+    await page.clock.install();
+    await assign(page);
+    await page.route('**/domain/continue', (route) => route.abort(), { times: 1 });
+    const sent = requests.length;
+    const failed = page.waitForEvent('requestfailed', (request) =>
+      request.url().endsWith('/domain/continue'),
+    );
+    await page.clock.runFor(15_000);
+    await failed;
+    await page.waitForTimeout(100);
+
+    expect(requests).toHaveLength(sent + 1);
+    expect(await section.textContent()).toContain('Cloudflare is still issuing the certificate');
+    answerWith('router');
+    await page.clock.runFor(15_000);
     await section.getByText('active', { exact: true }).waitFor();
   }, 60_000);
 
@@ -890,11 +973,7 @@ describe('the admin page of a separate project domain', () => {
     await page.route(
       '**/domain',
       async (route) => {
-        const assignment = { project: 'previews', hostname: OWN, actorUserId: null };
-        const add = (expected: Parameters<typeof addProjectDomain>[2]['expected']) =>
-          addProjectDomain(fixture.bindings, env.db, { ...assignment, expected });
-        const { state } = await add(null);
-        await add(state);
+        await assignInAnotherTab(fixture);
         await route.abort();
       },
       { times: 1 },
@@ -933,24 +1012,21 @@ describe('the admin page of a separate project domain', () => {
     it.each(['Review', 'Assign domain'])(
       'is shown as it is after "%s"',
       async (name) => {
-        const { fixture, page, requests, section } = await openProject();
-        const assignInAnotherTab = async () => {
-          const assignment = { project: 'previews', hostname: OWN, actorUserId: null };
-          const add = (expected: Parameters<typeof addProjectDomain>[2]['expected']) =>
-            addProjectDomain(fixture.bindings, env.db, { ...assignment, expected });
-          await add((await add(null)).state);
+        const { fixture, page, section } = await openProject();
+        const assignElsewhere = async () => {
+          await assignInAnotherTab(fixture);
           await env.db.update(domains).set({ zone_setup: other.setup });
         };
         if (name === 'Review') {
           // The page loads its data once more after it opens, and would show the domain then.
           await page.waitForLoadState('networkidle');
-          await assignInAnotherTab();
+          await assignElsewhere();
           await review(page);
         } else {
           await review(page);
           const button = section.getByRole('button', { name });
           await button.waitFor();
-          await assignInAnotherTab();
+          await assignElsewhere();
           await button.click();
         }
 
@@ -965,7 +1041,6 @@ describe('the admin page of a separate project domain', () => {
         );
         expect(await section.getByRole('button', { name: 'Assign domain' }).count()).toBe(0);
         // Looking at the domain runs no step of its setup.
-        expect(requests).not.toContain('/domain/continue');
         const [row] = await env.db.select().from(domains);
         expect(row.zone_setup).toEqual(other.setup);
       },

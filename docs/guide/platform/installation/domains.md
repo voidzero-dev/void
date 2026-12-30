@@ -215,7 +215,7 @@ Void configures Cloudflare Access and routing first. Then it creates the DNS rec
 
 **4. Wait for the certificate.** Cloudflare can take up to 24 hours to issue it for a new domain. The setup is complete when the domain has passed an HTTPS check. Void requests the domain and one of its subdomains. Both must reach this platform directly, without a redirect. The admin page repeats the check while it is open. The command checks once.
 
-**To continue the setup** after an error or later, open the page and choose **Continue** if it is shown. With the CLI, check the changes with `--plan` and run the command again. If another administrator starts the setup again during the HTTPS check, the check changes nothing, and the page shows the current step.
+**To continue the setup** after an error or later, open the page and choose **Continue** if it is shown. With the CLI, check the changes with `--plan` and run the command again. If another administrator starts the setup again while the page waits for the HTTPS check, the check changes nothing, and the page shows the current step.
 
 If the project is protected or has no deployment yet, the page and the command can't read the responses. Void then checks the domain's DNS records, Workers routes, certificates and SSL/TLS encryption mode in Cloudflare instead. It can't read the domain's rules. Make sure that no rule redirects the domain or its subdomains.
 

@@ -549,38 +549,39 @@ export function ProjectDomainSection({
       if (left) {
         return;
       }
-      let next: HttpsWait = { kind: 'certificate' };
-      if (responses) {
-        try {
-          const status = await change<ProjectDomainStatus>(projectId, '/continue', {
-            hostname,
-            assignment,
-            revision,
-            responses,
-          });
-          // The domain that the page shows now can be another assignment.
-          if (left) {
-            return;
-          }
-          setDomain(status);
-          // The setup started again during the check, for example in another tab.
-          next = { kind: 'unchecked' };
-        } catch (error) {
-          if (left) {
-            return;
-          }
-          const failed = errorResponseOf(error);
-          if (failed.code === SESSION_EXPIRED || DOMAIN_CHANGED.has(failed.code)) {
-            setFailure({ response: failed, request: 'setup' });
-            setWait({ kind: 'stopped' });
-            return;
-          }
-          next = { kind: 'failed', reason: failed.message };
+      let next: HttpsWait;
+      try {
+        // Without responses, this only reads the current status. The setup can have started again or
+        // completed meanwhile, for example in another tab.
+        const status = await change<ProjectDomainStatus>(projectId, '/continue', {
+          hostname,
+          assignment,
+          revision,
+          responses: responses ?? undefined,
+        });
+        // The domain that the page shows now can be another assignment.
+        if (left) {
+          return;
         }
+        setDomain(status);
+        const { setup } = status;
+        const stillWaits = setup.revision === revision && setup.step === 'https';
+        next = { kind: stillWaits ? 'certificate' : 'unchecked' };
+      } catch (error) {
+        if (left) {
+          return;
+        }
+        const failed = errorResponseOf(error);
+        if (failed.code === SESSION_EXPIRED || DOMAIN_CHANGED.has(failed.code)) {
+          setFailure({ response: failed, request: 'setup' });
+          setWait({ kind: 'stopped' });
+          return;
+        }
+        next = responses ? { kind: 'failed', reason: failed.message } : { kind: 'certificate' };
       }
       setWait(next);
       // This only runs while the domain still waits for the check: the effect ends with that step.
-      // Without a certificate, no request reaches the platform, so this doesn't wait longer.
+      // Without a certificate, the platform only reads the status, so this doesn't wait longer.
       failures = next.kind === 'failed' ? failures + 1 : 0;
       timer = setTimeout(
         () => void check(),
