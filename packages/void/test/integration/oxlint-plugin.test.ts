@@ -1,8 +1,8 @@
 import { spawn } from 'node:child_process';
-import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, extname, join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
@@ -86,13 +86,13 @@ export default defineConfig({ lint: { jsPlugins: ['void/oxlint-plugin'], categor
 }
 
 /**
- * What the editor shows for `file` when it opens, and after each of `changes` to other files. The
- * language server runs until the end, as in an editor.
+ * What the editor shows for `file` when it opens, and after each of `changes`. A change can return new
+ * text for `file`, which isn't saved. The language server runs until the end, as in an editor.
  */
 async function lintInEditor(
   root: string,
   file: string,
-  changes: Array<() => Promise<void>>,
+  changes: Array<() => Promise<string | void>>,
   env: NodeJS.ProcessEnv = {},
 ): Promise<Array<Array<string>>> {
   const server = spawn(
@@ -148,7 +148,7 @@ async function lintInEditor(
   try {
     const rootUri = pathToFileURL(root).href;
     const uri = pathToFileURL(join(root, file)).href;
-    const text = await readFile(join(root, file), 'utf8');
+    let text = await readFile(join(root, file), 'utf8');
     const params = {
       processId: process.pid,
       rootUri,
@@ -158,10 +158,10 @@ async function lintInEditor(
     };
     await sendAndWait({ id: 1, method: 'initialize', params }, ({ id }) => id === 1);
     send({ method: 'initialized', params: {} });
-    const textDocument = { uri, languageId: 'typescript', version: 1, text };
+    const textDocument = { uri, languageId: extname(file).slice(1), version: 1, text };
     const shown = [await show('textDocument/didOpen', { textDocument })];
     for (const [index, change] of changes.entries()) {
-      await change();
+      text = (await change()) ?? text;
       shown.push(
         await show('textDocument/didChange', {
           textDocument: { uri, version: index + 2 },
@@ -308,7 +308,7 @@ const fixes: Record<string, { before: string; after?: string }> = {
       "import { x } from './plain-value.ts';\r\nexport const f = (b: R2Bucket) => [b, x];\r\n",
     after: `import { x } from './plain-value.ts';\r\n${bucketImport.trimEnd()}\r\nexport const f = (b: R2Bucket) => [b, x];\r\n`,
   },
-  // The import would hide a global value with the same name.
+  // Something else declares the value, and can declare the type too.
   'value.ts': {
     before: `${useBucket}export const isBucket = (b: unknown) => b instanceof R2Bucket;\n`,
   },
@@ -511,43 +511,23 @@ describe('void/import-cloudflare-types', () => {
       `src/script-alias.ts: Write import('void/cloudflare').R2Bucket. ${local}`,
       `src/script-named.mts: Write import('void/cloudflare').DurableObjectId. ${local}`,
       `src/script.ts: Write import('void/cloudflare').KVNamespace, and the same for R2Bucket. ${local}`,
-      "src/value.ts: Import R2Bucket from 'void/cloudflare'.",
     ]);
   });
 
-  it('adds the import to the script block that needs it', async () => {
-    const vue = (first: string, second: string, attributes = '') =>
-      `<script lang="ts">\n${first}</script>\n<script setup lang="ts"${attributes}>\n${second}</script>\n<template><p /></template>\n`;
-    const svelte = (first: string, second: string) =>
-      `<script module lang="ts">\n${first}</script>\n<script lang="ts">\n${second}</script>\n<p />\n`;
-    const first = 'export type First = R2Bucket;\n';
-    const second = '  const b: R2Bucket | undefined = undefined;\n  void b;\n';
-    const other = 'export const a = 1;\n';
-    const imported = `  ${bucketImport}${second}`;
-    const files = {
-      // The blocks share an import, so adding one to each block would be an error.
-      'src/two.vue': vue(first, second),
-      'src/two.svelte': svelte(first, second),
-      'src/imported.vue': vue(first, imported),
-      'src/generic.vue': vue(other, second, ' generic="R2Bucket extends { id: number }"'),
-      'src/one.vue': `<script setup lang="ts">\n${second}</script>\n`,
-      'src/second.vue': vue(other, second),
-      'src/second.svelte': svelte(other, second),
-      'src/astro.astro': `---\n${second}---\n<p />\n<script>\n${second}</script>\n`,
-    };
-    const { reports, read } = await lint('components', rules, files, { args: ['--fix'] });
-    expect(reports).toEqual([]);
-    const written = await Promise.all(
-      Object.keys(files).map(async (file) => [file, await read(file)]),
+  it('adds the import to each script of an Astro page', async () => {
+    const script = '  const b: R2Bucket | undefined = undefined;\n  void b;\n';
+    const imported = `  ${bucketImport}${script}`;
+    const { reports, read } = await lint(
+      'astro',
+      rules,
+      { 'src/page.astro': `---\n${script}---\n<p />\n<script>\n${script}</script>\n` },
+      { args: ['--fix'] },
     );
-    expect(Object.fromEntries(written)).toEqual({
-      ...files,
-      'src/one.vue': `<script setup lang="ts">\n${imported}</script>\n`,
-      'src/second.vue': vue(other, imported),
-      'src/second.svelte': svelte(other, imported),
-      // Each script of an Astro page is a module.
-      'src/astro.astro': `---\n${imported}---\n<p />\n<script>\n${imported}</script>\n`,
-    });
+    expect(reports).toEqual([]);
+    // Each script of a page is a module.
+    expect(await read('src/page.astro')).toBe(
+      `---\n${imported}---\n<p />\n<script>\n${imported}</script>\n`,
+    );
   });
 
   it('reports nothing in a repository that declares the type or uses the global types', async () => {
@@ -616,7 +596,7 @@ describe('void/import-cloudflare-types', () => {
       'use-in-declarations': {
         'src/env.ts': '// The type R2Bucket\nexport interface Env { STORAGE: number }\n',
         'src/imported.ts':
-          "import { type R2Bucket } from 'void/cloudflare';\nexport { type R2Bucket };\n",
+          "import { type R2Bucket } from 'void/cloudflare';\nexport type Files = R2Bucket;\n",
         // The folder of a route can have a name like a file.
         'src/routes/feed.ts/index.ts': 'export const a = 1;\n',
       },
@@ -631,8 +611,6 @@ describe('void/import-cloudflare-types', () => {
       ...member,
       'other/.void/db.d.ts': `/// <reference types="${globalTypes}" />\n`,
     };
-    // Builds write ignored files, which the rule may not be able to read.
-    reported.locked = { '.gitignore': 'dist' };
     // A home folder can be a repository, with apps that have nothing to do with each other.
     const files: Record<string, string> = {
       'home/.git/HEAD': '',
@@ -640,7 +618,12 @@ describe('void/import-cloudflare-types', () => {
       'home/app/package.json': '{"type":"module"}',
       'home/app/src/index.ts': useBucket,
     };
-    for (const [name, app] of Object.entries({ ...quiet, linked: {}, ...reported })) {
+    for (const [name, app] of Object.entries({
+      ...quiet,
+      linked: {},
+      'broken-link': {},
+      ...reported,
+    })) {
       const all = {
         '.git/HEAD': '',
         'package.json': '{"type":"module"}',
@@ -651,7 +634,7 @@ describe('void/import-cloudflare-types', () => {
         files[`${name}/${file}`] = source;
       }
     }
-    // A link to a file that Git doesn't have, and one to a file that is gone.
+    // A link to a file outside the repository.
     const linked = join(playground.root, '.tmp-lint-packages/linked/src');
     await mkdir(linked, { recursive: true });
     await writeFile(join(playground.root, '.tmp-linked-types.d.ts'), ownType);
@@ -660,15 +643,13 @@ describe('void/import-cloudflare-types', () => {
       join(linked, 'env.d.ts'),
       'file',
     );
-    await symlink(join(playground.root, '.tmp-missing.d.ts'), join(linked, 'missing.d.ts'), 'file');
-    const locked = join(playground.root, '.tmp-lint-packages/locked/dist/index.d.ts');
-    await mkdir(dirname(locked), { recursive: true });
-    await writeFile(locked, 'export {};\n');
-    await chmod(locked, 0);
+    // A file that the rule can't read could declare the type.
+    const broken = join(playground.root, '.tmp-lint-packages/broken-link/src');
+    await mkdir(broken, { recursive: true });
+    await symlink(join(playground.root, '.tmp-missing.d.ts'), join(broken, 'env.d.ts'), 'file');
     const { reports } = await lint('packages', rules, files);
     expect(reports).toEqual([
       "home/app/src/index.ts: Import R2Bucket from 'void/cloudflare'.",
-      "locked/src/index.ts: Import R2Bucket from 'void/cloudflare'.",
       "old-void/app/src/index.ts: Import R2Bucket from 'void/cloudflare'.",
       "old-void/src/index.ts: Import R2Bucket from 'void/cloudflare'.",
       "use-in-declarations/src/index.ts: Import R2Bucket from 'void/cloudflare'.",
@@ -701,15 +682,18 @@ describe('void/import-cloudflare-types', () => {
       library: 'export type A = 1;\nexport /*1*/ as /*2*/ namespace /*3*/ R2Bucket;\n',
       // The rule can't tell what this file declares.
       broken: 'type R2Bucket = { tenant: ;\n',
-    };
-    const reported: Record<string, string> = {
+      'global-list':
+        "export {};\ndeclare global { export type { /*1*/ R2Bucket } from './files.ts' }\n",
+      // The rule doesn't tell these from a declaration.
       strings:
         'export const text = [\'interface R2Bucket {}\', "type R2Bucket = 1", `class R2Bucket {}`];\n',
       comments:
         '// interface R2Bucket {}\n/* type R2Bucket = 1 */\n/** class R2Bucket {} */\nexport {};\n',
+      reexport: "export type { Files as R2Bucket } from './files.ts';\n",
+    };
+    const reported: Record<string, string> = {
       members:
         'export const list = { type: R2BucketList, interface: 1 };\ndeclare const R2BucketList: 1;\n',
-      reexport: "export type { Files as R2Bucket } from './files.ts';\n",
       // A generated file with more levels than a recursive function can enter.
       deep: `// R2Bucket\nexport const text = ${Array.from({ length: 20_000 }, () => '"a"').join('+')};\n`,
     };
@@ -726,10 +710,12 @@ describe('void/import-cloudflare-types', () => {
         'src/A.astro':
           '---\ndeclare global { type R2Bucket /* a */ = { a: 1 } }\nif (Astro.url) return Astro.redirect("/");\n---\n<p />\n',
       },
+    };
+    const reportedComponents: Record<string, Record<string, string>> = {
       'astro-text': {
-        'src/A.astro': '---\nconst a = 1;\n---\n<p>The interface R2Bucket {a}</p>\n',
+        'src/A.astro': '---\nconst a = 1;\n---\n<p>The R2Bucket {a}</p>\n',
       },
-      'vue-text': { 'src/A.vue': '<template><p>The interface R2Bucket</p></template>\n' },
+      'vue-text': { 'src/A.vue': '<template><p>The R2Bucket</p></template>\n' },
     };
     const apps = {
       ...Object.fromEntries(
@@ -739,6 +725,7 @@ describe('void/import-cloudflare-types', () => {
         ]),
       ),
       ...components,
+      ...reportedComponents,
     };
     const all: Record<string, string> = {};
     for (const [name, app] of Object.entries(apps)) {
@@ -763,7 +750,7 @@ describe('void/import-cloudflare-types', () => {
         (await read(`${name}/src/index.ts`)) === useBucket ? [] : [name],
       ),
     );
-    expect(fixed.flat()).toEqual([...Object.keys(reported), 'astro-text', 'vue-text']);
+    expect(fixed.flat()).toEqual([...Object.keys(reported), ...Object.keys(reportedComponents)]);
   });
 
   it('reads the workspace of an app that has no Git repository', async () => {
@@ -813,11 +800,57 @@ describe('void/import-cloudflare-types', () => {
       'nested-config': { 'src/tsconfig.json': '{ "include": [".", "../../shared"] }' },
       reference: { 'src/env.d.ts': '/// <reference path="../../shared/globals.d.ts" />\n' },
       import: { 'src/env.ts': "import '../../shared/globals.d.ts';\n" },
+      'reference-types': { 'src/env.d.ts': '/// <reference types="../../shared" />\n' },
+      'import-comment': {
+        'src/env.ts': "import /* shared globals */ '../../shared/globals.d.ts';\n",
+      },
+      'import-lines': { 'src/env.ts': "import // shared\n  '../../shared/globals.d.ts';\n" },
+      'reference-name': { 'src/env.d.ts': '/// <reference types="@acme/shared" />\n' },
+      'import-name': { 'src/env.ts': "import '@acme/shared/globals';\n" },
+      'reference-installed': {
+        'src/env.d.ts': '/// <reference path="../node_modules/@acme/shared/globals.d.ts" />\n',
+      },
+      'reference-absolute': { 'src/env.d.ts': '/// <reference path="/shared/globals.d.ts" />\n' },
+      types: {
+        'tsconfig.json': '{ "compilerOptions": { "types": ["void/env", "@acme/shared"] } }',
+      },
+      'types-path': { 'tsconfig.json': '{ "compilerOptions": { "types": ["../shared"] } }' },
+      'type-roots': { 'tsconfig.json': '{ "compilerOptions": { "typeRoots": ["../shared"] } }' },
+      'type-roots-installed': {
+        'tsconfig.json': '{ "compilerOptions": { "typeRoots": ["./node_modules/@acme"] } }',
+      },
+      paths: {
+        'tsconfig.json':
+          '{ "compilerOptions": { "paths": { "shared": ["../shared/globals.d.ts"] } } }',
+      },
+      'extends-name': { 'tsconfig.json': '{ "extends": ["@acme/tsconfig/base.json"] }' },
+      // The rule only reads configs with the usual name.
+      'extends-file': { 'tsconfig.json': '{ "extends": "./typescript.json" }' },
+      absolute: { 'tsconfig.json': '{ "files": ["/shared/globals.d.ts"] }' },
+      dependency: {
+        'package.json':
+          '{ "type": "module", "dependencies": { "@acme/shared": "file:../shared" } }',
+      },
+      submodule: {
+        'libs/shared/.git': 'gitdir: ../../../.git/modules/shared\n',
+        'libs/shared/globals.d.ts': sharedTypes,
+      },
     };
     const reported: Record<string, Record<string, string>> = {
       inside: {
         'src/tsconfig.json': '{ "extends": "../tsconfig.json", "include": ["../src", "..name"] }',
         'src/env.ts': "import '../src/index.ts';\n",
+      },
+      // These packages have no global type with one of the names. A stylesheet has no types.
+      known: {
+        'tsconfig.json':
+          '{ "extends": ["astro/tsconfigs/strict", "./.void/tsconfig.json"], "compilerOptions": { "types": ["vite/client", "void/env", "node"] } }',
+        'src/env.d.ts': '/// <reference types="vite/client" />\n',
+        'src/style.ts': "import './style.css';\nimport '@acme/ui/style.css';\n",
+        '.react-router/types/+routes.ts': 'import "react-router"\n',
+        '.astro/types.d.ts':
+          '/// <reference types="@astrojs/cloudflare/types.d.ts" />\n/// <reference path="content.d.ts" />\n',
+        'src/main.server.ts': "import '@angular/platform-server/init';\n",
       },
     };
     const files: Record<string, string> = {};
@@ -835,10 +868,24 @@ describe('void/import-cloudflare-types', () => {
         files[`${name}/frontend/${file}`] = source;
       }
     }
-    const { reports } = await lint('outside', rules, files);
-    expect(reports).toEqual([
-      "inside/frontend/src/index.ts: Import R2Bucket from 'void/cloudflare'.",
-    ]);
+    const link = join(playground.root, '.tmp-lint-outside/linked-folder/frontend');
+    await mkdir(link, { recursive: true });
+    await symlink(
+      join(playground.root, '.tmp-lint-outside/linked-folder/shared'),
+      join(link, 'shared'),
+      'junction',
+    );
+    files['linked-folder/.git/HEAD'] = '';
+    files['linked-folder/shared/globals.d.ts'] = sharedTypes;
+    files['linked-folder/frontend/package.json'] = '{"type":"module"}';
+    files['linked-folder/frontend/src/index.ts'] = useBucket;
+    const { read } = await lint('outside', rules, files, { args: ['--fix'] });
+    const fixed = await Promise.all(
+      [...Object.keys(quiet), 'linked-folder', ...Object.keys(reported)].map(async (name) =>
+        (await read(`${name}/frontend/src/index.ts`)) === useBucket ? [] : [name],
+      ),
+    );
+    expect(fixed.flat()).toEqual(Object.keys(reported));
   });
 
   it('reads a package.json that is not strict JSON', async () => {
@@ -867,7 +914,7 @@ describe('void/import-cloudflare-types', () => {
       'src/own.ts': 'declare global { const R2Bucket: 1 }\nexport default R2Bucket;\n',
     };
     const { reports, read } = await lint('values', rules, files, { args: ['--fix'] });
-    expect(reports).toEqual(["src/both.ts: Import R2Bucket from 'void/cloudflare'."]);
+    expect(reports).toEqual([]);
     for (const [file, source] of Object.entries(files)) {
       expect(await read(file)).toBe(source);
     }
@@ -900,6 +947,33 @@ describe('void/import-cloudflare-types', () => {
       async () => await write('interface Another { mine: true }\n'),
     ]);
     expect(shown).toEqual([missing, [], missing]);
+  });
+
+  it('reports nothing about a component with an unsaved script', async () => {
+    const script = '<script setup lang="ts">\ndefineProps<{ bucket: R2Bucket }>();\n</script>\n';
+    const own = "import type { UserBucket as R2Bucket } from './user-bucket.ts';\n";
+    const { root } = await lint('unsaved', rules, {
+      'src/user-bucket.ts': 'export interface UserBucket { tenant: string }\n',
+      'src/Bucket.vue': script,
+      'src/Bucket.svelte': script.replace(' setup', ''),
+      'src/env.d.ts': 'export {};\n',
+      'src/global.ts': useBucket,
+    });
+    for (const [file, first] of Object.entries({
+      'src/Bucket.vue': '<script lang="ts">',
+      'src/Bucket.svelte': '<script module lang="ts">',
+    })) {
+      const saved = await readFile(join(root, file), 'utf8');
+      const shown = await lintInEditor(root, file, [
+        async () => `${first}\n${own}</script>\n${saved}`,
+      ]);
+      expect(shown.at(-1)).toEqual([]);
+    }
+    // The file itself can have an unsaved global type.
+    const shown = await lintInEditor(root, 'src/global.ts', [
+      async () => `${useBucket}declare global { interface R2Bucket { tenant: string } }\n`,
+    ]);
+    expect(shown).toEqual([["Import R2Bucket from 'void/cloudflare'."], []]);
   });
 
   it('keeps the types of a repository that takes long to read', async () => {

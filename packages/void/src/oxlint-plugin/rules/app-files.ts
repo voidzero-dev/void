@@ -1,19 +1,31 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { parse, visit } from 'jsonc-parser';
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { parse } from 'jsonc-parser';
 import { dirname, join, relative, resolve } from 'pathslash';
-import { readDeclaredTypes } from './declared-types.ts';
+import { findDeclaredNames, GAP } from './declared-types.ts';
 
 /** What makes Cloudflare's types global. `wrangler types` writes the second one, often not to Git. */
 const GLOBAL_TYPES_SOURCE = /["'/]@cloudflare\/workers-types["'/]|worker-configuration/;
+/** Packages that declare no global type with a name that the rule reports. */
+const KNOWN_PACKAGE =
+  /^(?:void|@void\/[^/]+|vite|vite-plus|node|astro|@astrojs\/cloudflare|@angular\/[^/]+|react-router|\$app)(?:[/:]|$)/;
+const STYLESHEET = /\.(?:css|less|pcss|s[ac]ss|styl|stylus)(?:\?|$)/;
 const SOURCE_FILE = /\.(?:[cm]?ts|tsx|vue|svelte|astro)$/;
 const CONFIG_FILE = /^(?:package|tsconfig.*)\.json$/;
 const TSCONFIG_FILE = /\/tsconfig[^/]*\.json$/;
 /** Void writes `.void`. Its older versions wrote a reference to all of Cloudflare's types there. */
 const SKIPPED_FOLDER = /^(?:node_modules|\.git|\.void)$/;
-const PARENT_IMPORT = /\b(?:from|import|require|path)\s*[=(]?\s*["'](\.\.\/[^"'\n]+)["']/g;
 
-type WorkspaceTypes = { expiresAt: number; declared: ReadonlySet<string> | undefined };
-const workspaces = new Map<string, WorkspaceTypes>();
+/** A string with a relative path, or the path of a reference, which can start without a dot. */
+const RELATIVE_PATH =
+  /["'`](?:[a-z]+:)?(\.\.?(?:[\\/][^"'`\n]*)?)["'`]|<reference\s[^>]*?\bpath\s*=\s*["']([^"'\n]*)["']/g;
+/** A reference, or an import without names. An app uses these for a package's global types. */
+const PACKAGE_GLOBALS = new RegExp(
+  String.raw`(?:<reference\s[^>]*?\btypes\s*=\s*|\bimport${GAP}*)["']([^"'.][^"'\n]*)["']`,
+  'g',
+);
+
+type AppTypes = { expiresAt: number; declared: ReadonlySet<string> | undefined };
+const apps = new Map<string, AppTypes>();
 
 export function findPackageRoot(directory: string): string | undefined {
   if (existsSync(join(directory, 'package.json'))) {
@@ -21,17 +33,6 @@ export function findPackageRoot(directory: string): string | undefined {
   }
   const parent = dirname(directory);
   return parent === directory ? undefined : findPackageRoot(parent);
-}
-
-type AppManifest = {
-  type?: string;
-  dependencies?: Record<string, string>;
-  devDependencies?: Record<string, string>;
-};
-
-/** The `package.json` in `packageRoot`. An editor can have saved it with a syntax error. */
-export function readManifest(packageRoot: string): AppManifest {
-  return (parse(readFileSync(join(packageRoot, 'package.json'), 'utf8')) ?? {}) as AppManifest;
 }
 
 /** A pnpm workspace doesn't need a `package.json` at its root. */
@@ -67,109 +68,114 @@ function findWorkspaceRoot(packageRoot: string): string {
   }
 }
 
-/** What `read` returns, or nothing if a build has just removed the file, or it isn't readable. */
-function readIfPossible<Content>(read: () => Content): Content | undefined {
-  try {
-    return read();
-  } catch {
-    return undefined;
-  }
+/** Another branch of the repository, which isn't part of the app. */
+function isWorktree(folder: string): boolean {
+  const git = join(folder, '.git');
+  return (
+    existsSync(git) && statSync(git).isFile() && readFileSync(git, 'utf8').includes('/worktrees/')
+  );
 }
 
-function findFiles(folder: string, configs: Array<string>, sources: Array<string>): void {
-  for (const entry of readIfPossible(() => readdirSync(folder, { withFileTypes: true })) ?? []) {
+type AppFiles = { configs: Array<string>; sources: Array<string>; links: Array<string> };
+
+function findFiles(folder: string, files: AppFiles): void {
+  for (const entry of readdirSync(folder, { withFileTypes: true })) {
     const { name } = entry;
     const path = join(folder, name);
-    if (!entry.isDirectory()) {
-      if (CONFIG_FILE.test(name)) {
-        configs.push(path);
-      } else if (SOURCE_FILE.test(name)) {
-        sources.push(path);
+    if (SKIPPED_FOLDER.test(name)) {
+      continue;
+    }
+    if (entry.isSymbolicLink()) {
+      files.links.push(path);
+    } else if (entry.isDirectory()) {
+      if (!isWorktree(path)) {
+        findFiles(path, files);
       }
-      // A folder with its own `.git` is another repository, or a worktree with another branch.
-    } else if (!SKIPPED_FOLDER.test(name) && !existsSync(join(path, '.git'))) {
-      findFiles(path, configs, sources);
+    } else if (CONFIG_FILE.test(name)) {
+      files.configs.push(path);
+    } else if (SOURCE_FILE.test(name)) {
+      files.sources.push(path);
     }
   }
 }
 
-/**
- * Whether a tsconfig names a path outside `root`, or a source file imports or references one. The app
- * can then get global types from a file that the rule doesn't read.
- */
-function usesFilesOutside(root: string, file: string, source: string): boolean {
-  const paths: Array<string> = [];
-  if (TSCONFIG_FILE.test(file)) {
-    visit(source, {
-      onLiteralValue(value: unknown) {
-        paths.push(String(value).replace(/^\$\{configDir\}\//, ''));
-      },
-    });
-  } else if (SOURCE_FILE.test(file)) {
-    paths.push(...Array.from(source.matchAll(PARENT_IMPORT), ([, path = '']) => path));
-  }
-  return paths.some((path) => /^\.\.(?:\/|$)/.test(relative(root, resolve(dirname(file), path))));
+function isOutside(root: string, path: string): boolean {
+  return /^\.\.(?:\/|$)|^[a-z]:|(?:^|\/)node_modules\/[\w@]/i.test(relative(root, path));
 }
 
-/**
- * The files that mention one of `names`, which few do. It's `undefined` if the app can have global types
- * that these files don't declare.
- */
-function findMentions(
-  root: string,
-  names: ReadonlySet<string>,
-): Array<{ file: string; source: string; mentioned: Array<string> }> | undefined {
-  const anyName = new RegExp(String.raw`\b(?:${[...names].join('|')})\b`, 'g');
-  const mentions: Array<{ file: string; source: string; mentioned: Array<string> }> = [];
-  const configs: Array<string> = [];
-  const sources: Array<string> = [];
-  findFiles(root, configs, sources);
-  // A config file often ends the search, before all sources are read.
-  for (const file of [...configs, ...sources]) {
-    const source = readIfPossible(() => readFileSync(file, 'utf8')) ?? '';
-    if (GLOBAL_TYPES_SOURCE.test(source) || usesFilesOutside(root, file, source)) {
+type TypeScriptConfig = {
+  extends?: string | Array<string>;
+  compilerOptions?: { types?: Array<string> };
+};
+
+/** Whether `file` can bring in global types that the app's own files don't declare. */
+function usesOtherTypes(root: string, file: string, source: string): boolean {
+  if (GLOBAL_TYPES_SOURCE.test(source)) {
+    return true;
+  }
+  const isPathOutside = (path: string) => isOutside(root, resolve(dirname(file), path));
+  if (TSCONFIG_FILE.test(file)) {
+    const config = (parse(source) ?? {}) as TypeScriptConfig;
+    // The rule doesn't read a config with another name.
+    const bases = [config.extends ?? []].flat();
+    const types = [config.compilerOptions?.types ?? []].flat();
+    const values = JSON.stringify(config).matchAll(/"(?:\$\{configDir\}\/)?([^"]*)"/g);
+    return (
+      bases.some((base) => !KNOWN_PACKAGE.test(base) && !/^\..*\/tsconfig[^/]*$/.test(base)) ||
+      types.some((name) => !KNOWN_PACKAGE.test(name) && !name.startsWith('.')) ||
+      [...values].some(([, value = '']) => isPathOutside(value))
+    );
+  }
+  return (
+    [...source.matchAll(RELATIVE_PATH)].some(([, path, reference]) =>
+      isPathOutside(path ?? reference ?? ''),
+    ) ||
+    [...source.matchAll(PACKAGE_GLOBALS)].some(
+      ([, name = '']) => !KNOWN_PACKAGE.test(name) && !STYLESHEET.test(name),
+    )
+  );
+}
+
+function readTypes(root: string): ReadonlySet<string> | undefined {
+  const files: AppFiles = { configs: [], sources: [], links: [] };
+  const declared = new Set<string>();
+  try {
+    findFiles(root, files);
+    const target = realpathSync(root);
+    if (files.links.some((link) => isOutside(target, realpathSync(link)))) {
       return undefined;
     }
-    const mentioned = SOURCE_FILE.test(file) ? source.match(anyName) : null;
-    if (mentioned) {
-      mentions.push({ file, source, mentioned });
+    // A config file often ends the search, before all sources are read.
+    for (const file of [...files.configs, ...files.sources]) {
+      const source = readFileSync(file, 'utf8');
+      if (usesOtherTypes(root, file, source)) {
+        return undefined;
+      }
+      for (const name of findDeclaredNames(source)) {
+        declared.add(name);
+      }
     }
+  } catch {
+    // A file that the rule can't read could declare any type.
+    return undefined;
   }
-  return mentions;
+  return declared;
 }
 
 /**
- * Which of `names` the package in `packageRoot` and the other packages of its repository
- * declare. It's `undefined` if they can have other global types, such as all of Cloudflare's.
+ * The names of the types that the app and the other packages of its repository declare. It's `undefined`
+ * if the app can have other global types, so that a missing name may not be Cloudflare's.
  */
-export function findDeclaredTypes(
-  packageRoot: string,
-  names: ReadonlySet<string>,
-): ReadonlySet<string> | undefined {
+export function findAppTypes(packageRoot: string): ReadonlySet<string> | undefined {
   const root = findWorkspaceRoot(packageRoot);
-  let types = workspaces.get(root);
+  let types = apps.get(root);
   const start = Date.now();
   if (!types || start > types.expiresAt) {
-    const mentions = findMentions(root, names);
+    const declared = readTypes(root);
     // An editor sees a change after a second. A large repository takes seconds to read, so a lint run
     // reads it once.
-    const validFor = Math.max(1000, 20 * (Date.now() - start));
-    // A file with a syntax error can declare any name that it mentions.
-    const declared = mentions?.flatMap(({ file, source, mentioned }) => [
-      ...(readDeclaredTypes(file, source) ?? mentioned),
-    ]);
-    types = { declared: declared && new Set(declared), expiresAt: Date.now() + validFor };
-    workspaces.set(root, types);
+    types = { declared, expiresAt: Date.now() + Math.max(1000, 20 * (Date.now() - start)) };
+    apps.set(root, types);
   }
   return types.declared;
-}
-
-/**
- * A Vue or Svelte component without `block`. Its script blocks share their names, and an attribute
- * can declare type parameters for them. oxlint checks one block at a time.
- */
-export function readOtherParts(filename: string, block: string): string {
-  return /\.(?:vue|svelte)$/.test(filename)
-    ? readFileSync(filename, 'utf8').replace(block, () => '')
-    : '';
 }

@@ -67,8 +67,8 @@ Choose the relevant page under that docs root.
   `globalOutbound: null`, and never pass the code your whole `c.env`.
 - Import Cloudflare types such as `KVNamespace` with `import type` from `void/cloudflare`. They are
   not global. See `guide/type-safety.md#cloudflare-types`, also for `HTMLRewriter`.
-  `vp lint --fix` adds a missing import for names such as `KVNamespace` and `R2Bucket`. Run the type
-  check to find the others.
+  `vp lint --fix` adds a missing import for names such as `KVNamespace` and `R2Bucket`, if it's sure
+  that the name is Cloudflare's. Run the type check to find the others.
 - Turn on Void's lint rules with `lint: { extends: [voidLint] }` in `vite.config.ts`. Import `voidLint`
   from `void/oxlint-plugin`. List a single rule in `rules` only to change its level. See
   `reference/lint-rules.md`.

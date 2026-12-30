@@ -691,8 +691,8 @@ Or [add `@cloudflare/workers-types` and turn on `skipLibCheck`](#global-cloudfla
 Void 1.21 and earlier made all of Cloudflare's types global. After you upgrade:
 
 1. Run `void prepare` in each app of your repository to update the files in `.void/`.
-2. Turn on [Void's lint rules](../reference/lint-rules.md) with `extends: [voidLint]`, and run `vp lint --fix` in each app. The rule `void/import-cloudflare-types` imports the types whose name clearly belongs to Cloudflare, such as `KVNamespace`, `R2Bucket` and `DurableObjectNamespace`.
-3. Run your type check. TypeScript reports the other types, such as `ExecutionContext`, `Queue` and `WorkflowInstance`, with `Cannot find name 'ExecutionContext'`. Add the import yourself: `import type { ExecutionContext } from 'void/cloudflare'`.
+2. Turn on [Void's lint rules](../reference/lint-rules.md) with `extends: [voidLint]`, and run `vp lint --fix` in each app. The rule `void/import-cloudflare-types` imports the types whose name clearly belongs to Cloudflare, such as `KVNamespace`, `R2Bucket` and `DurableObjectNamespace`. It says nothing in Vue and Svelte components, and in [apps that can have other global types](../reference/lint-rules.md#import-cloudflare-types).
+3. Run your type check. TypeScript reports every type that is still missing, such as `ExecutionContext`, `Queue` and `WorkflowInstance`, with `Cannot find name 'ExecutionContext'`. Add the import yourself: `import type { ExecutionContext } from 'void/cloudflare'`.
 4. Check your own `.d.ts` files, such as `env.d.ts`. With `skipLibCheck`, TypeScript doesn't report a missing type there and uses `any`. Run `npx tsc --noEmit --skipLibCheck false` once, ignore the errors in `node_modules`, and add the missing imports. If the file has no imports or exports, write `import('void/cloudflare').KVNamespace` instead. An import would make the file a module, and its declarations would no longer be global.
 5. If your `lib` doesn't include `DOM`, [add it](#without-the-dom-library).
 6. Fix the other type errors:

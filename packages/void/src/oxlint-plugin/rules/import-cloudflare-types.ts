@@ -1,8 +1,10 @@
 import { readFileSync } from 'node:fs';
-import { dirname } from 'pathslash';
+import { parse } from 'jsonc-parser';
+import { dirname, join } from 'pathslash';
 import type { Context, ESTree, Rule, SourceCode } from 'vite-plus/lint/plugins';
 import { addTypeImport, TYPES_SOURCE } from './add-type-import.ts';
-import { findDeclaredTypes, findPackageRoot, readManifest, readOtherParts } from './app-files.ts';
+import { findAppTypes, findPackageRoot } from './app-files.ts';
+import { findDeclaredNames } from './declared-types.ts';
 
 /** With one of these, TypeScript may not report the missing type, or expect the error. */
 const CHECK_COMMENT = /@(?:ts|vue)-(?:expect-error|ignore|nocheck)/;
@@ -43,18 +45,26 @@ function isInModuleDeclaration(node: ESTree.Node): boolean {
   return false;
 }
 
-/** The first use of each Cloudflare type that the file neither imports nor declares, by name. */
+/**
+ * The first use of each Cloudflare type that the file neither imports nor declares, by name. If the file
+ * also uses the name as a value, something else declares it.
+ */
 function findMissingTypes({ scopeManager }: SourceCode): Map<string, ESTree.Node> {
   const { globalScope } = scopeManager;
   const names = readCloudflareTypeNames();
   const declared = globalScope?.childScopes.find(({ type }) => type === 'module')?.set;
   const missing = new Map<string, ESTree.Node>();
-  for (const reference of (globalScope?.through ?? []) as Array<TypeReference>) {
-    const { identifier } = reference;
+  const references = (globalScope?.through ?? []) as Array<TypeReference>;
+  const values = new Set(
+    references
+      .filter((reference) => !isTypeOnly(reference))
+      .map(({ identifier }) => identifier.name),
+  );
+  for (const { identifier } of references) {
     const { name } = identifier;
     if (
-      isTypeOnly(reference) &&
       names.has(name) &&
+      !values.has(name) &&
       !declared?.has(name) &&
       !missing.has(name) &&
       !isInModuleDeclaration(identifier)
@@ -65,20 +75,13 @@ function findMissingTypes({ scopeManager }: SourceCode): Map<string, ESTree.Node
   return missing;
 }
 
-/** Whether the file also uses one of `names` as a value. A type import would hide that value. */
-function usesAsValue({ scopeManager }: SourceCode, names: Array<string>): boolean {
-  return ((scopeManager.globalScope?.through ?? []) as Array<TypeReference>).some(
-    (reference) => !isTypeOnly(reference) && names.includes(reference.identifier.name),
-  );
-}
-
 /**
  * Whether the file has its own scope, so that an import doesn't change what is global. An `.mts` file
  * without an import or export can be global too, with `"moduleDetection": "legacy"`.
  */
 function isModule(filename: string, { ast }: SourceCode): boolean {
   return (
-    /\.(?:vue|svelte|astro)$/.test(filename) ||
+    filename.endsWith('.astro') ||
     ast.body.some(
       (node) =>
         /^(?:Import|Export|TSExportAssignment)/.test(node.type) ||
@@ -88,36 +91,47 @@ function isModule(filename: string, { ast }: SourceCode): boolean {
   );
 }
 
-/** Whether TypeScript can refuse the import: with `"module": "Node16"`, it does in CommonJS. */
+/**
+ * Whether TypeScript can refuse the import: with `"module": "Node16"`, it does in CommonJS. An editor can
+ * have saved `package.json` with a syntax error.
+ */
 function isCommonJs(filename: string, root: string): boolean {
-  return (
-    filename.endsWith('.cts') || (/\.tsx?$/.test(filename) && readManifest(root).type !== 'module')
-  );
+  if (!/\.tsx?$/.test(filename)) {
+    return filename.endsWith('.cts');
+  }
+  const manifest = parse(readFileSync(join(root, 'package.json'), 'utf8')) as
+    | { type?: string }
+    | undefined;
+  return manifest?.type !== 'module';
 }
 
-/** Reports a Cloudflare type that is used as if it were global, and adds the import. */
+/**
+ * Reports a Cloudflare type that is used as if it were global, and adds the import. It says nothing if
+ * the type could be another one, because TypeScript reports a missing type itself.
+ */
 export const importCloudflareTypesRule: Rule = {
   meta: { type: 'problem', fixable: 'code' },
   create(context: Context) {
     return {
       'Program:exit'() {
         const { sourceCode, filename } = context;
+        // The script blocks of a component share their names, and oxlint only shows the current one.
+        if (/\.(?:vue|svelte)$/.test(filename)) {
+          return;
+        }
         const missing = findMissingTypes(sourceCode);
         if (missing.size === 0 || CHECK_COMMENT.test(sourceCode.text)) {
           return;
         }
         const root = findPackageRoot(dirname(filename));
-        const declared =
-          root === undefined ? undefined : findDeclaredTypes(root, readCloudflareTypeNames());
+        const declared = root === undefined ? undefined : findAppTypes(root);
         if (root === undefined || !declared) {
           return;
         }
-        // Another part of the component can import or declare the type for this one.
-        const otherParts = readOtherParts(filename, sourceCode.text);
+        // An editor may not have saved this file.
+        const unsaved = findDeclaredNames(sourceCode.text);
         const names = [...missing.keys()]
-          .filter(
-            (name) => !declared.has(name) && !new RegExp(String.raw`\b${name}\b`).test(otherParts),
-          )
+          .filter((name) => !declared.has(name) && !unsaved.includes(name))
           .sort();
         const node = missing.get(names[0] ?? '');
         if (!node) {
@@ -135,10 +149,7 @@ export const importCloudflareTypesRule: Rule = {
         context.report({
           node,
           message: `Import ${names.join(', ')} from '${TYPES_SOURCE}'.`,
-          fix:
-            isCommonJs(filename, root) || usesAsValue(sourceCode, names)
-              ? undefined
-              : addTypeImport(sourceCode, names),
+          fix: isCommonJs(filename, root) ? undefined : addTypeImport(sourceCode, names),
         });
       },
     };
