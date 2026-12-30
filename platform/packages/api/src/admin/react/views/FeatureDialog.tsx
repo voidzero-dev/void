@@ -129,6 +129,16 @@ export async function postFeature<T>(name: string, body: object): Promise<Featur
   }
 }
 
+export function previewFeature(name: string, on: boolean) {
+  return postFeature<FeatureChangePreview & { changed: boolean }>(name, {
+    state: on ? 'on' : 'off',
+    dryRun: true,
+  });
+}
+
+/** The end of the API's message about a conflict. The dialog has previewed the change again by then. */
+const PREVIEW_AGAIN = ' Preview the change again, then confirm it.';
+
 /** What a page says when a setting is saved, and the platform's Workers don't have it yet. */
 export function savedButNotPublished(on: boolean): string {
   return `Saved as ${on ? 'on' : 'off'}, but Void couldn’t tell the platform’s Workers yet. It tries again within a few minutes.`;
@@ -165,7 +175,7 @@ export function FeatureAvatar({ name }: { name: string }) {
 export function FeatureDialog({
   feature,
   on,
-  preview: { current, projects, work, needs },
+  preview: firstPreview,
   tz,
   onClose,
   onFailed,
@@ -181,6 +191,8 @@ export function FeatureDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [typed, setTyped] = useState('');
+  const [preview, setPreview] = useState(firstPreview);
+  const { current, projects, work, needs } = preview;
   const mustType = !on && whenOff?.applies === 'now' && projects.length > 0;
   const isReady = !mustType || typed.trim() === name;
 
@@ -200,13 +212,20 @@ export function FeatureDialog({
         needs: needs?.name ?? null,
       },
     });
-    setBusy(false);
     if (result.ok) {
+      setBusy(false);
       await onChanged(result.body.published);
-    } else {
-      setError(result.message);
-      await onFailed();
+      return;
     }
+    // Someone changed the platform since this preview, so the next click confirms a new one.
+    const next = result.error === 'preview_changed' ? await previewFeature(name, on) : null;
+    if (next?.ok) {
+      setPreview(next.body);
+      setTyped('');
+    }
+    setError(next?.ok ? result.message.replace(PREVIEW_AGAIN, '') : result.message);
+    setBusy(false);
+    await onFailed();
   }
 
   return (

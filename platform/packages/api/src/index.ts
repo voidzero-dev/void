@@ -72,6 +72,7 @@ import { ErrorAlertMonitor } from './error-alert-monitor.ts';
 import { armFastMaintenance, fastMaintenanceArmedAt } from './fast-maintenance.ts';
 import { withFeatureSettings } from './feature-settings.ts';
 import { cancelContainerBuildDos } from './github/cancel-builds.ts';
+import { withFeatureSettingsInRecord } from './installation-record.ts';
 import { ManagedWorkflowControl, reapWorkflowRuns } from './managed-workflow-control.ts';
 import { authMiddleware } from './middleware/auth.ts';
 import { platformAccessProtection } from './middleware/platform-access.ts';
@@ -697,6 +698,11 @@ app.route('/operator/v1', operatorApi);
 app.route('/admin', adminLogin);
 app.get('/admin', (context) => context.redirect(`/admin/${new URL(context.req.url).search}`, 308));
 app.use('/admin/*', adminAuthMiddleware);
+// An administrator can open any page right after they change a feature on another one.
+app.use('/admin/*', async (context, next) => {
+  context.env = await withFeatureSettingsInRecord(context.get('db'), context.env);
+  await next();
+});
 app.use('/admin/*', adminCsrfMiddleware);
 app.post('/admin/fate', adminFateHandler);
 app.get('/admin/', dashboardHandler);

@@ -31,10 +31,10 @@ import {
   FeatureDialog,
   FeatureIcon,
   permissionNames,
-  postFeature,
+  previewFeature,
   savedButNotPublished,
 } from './FeatureDialog.tsx';
-import type { FeatureChangeDialog, FeatureChangePreview } from './FeatureDialog.tsx';
+import type { FeatureChangeDialog } from './FeatureDialog.tsx';
 import { formatEventAge, formatNumber } from './format.ts';
 import { InlineCode } from './InlineCode.tsx';
 import { Layout } from './Layout.tsx';
@@ -92,10 +92,7 @@ export function FeaturesPage({ path, platformName, username }: AdminPageProps) {
     isChecking.current = true;
     setChecking(feature.name);
     setMessage(null);
-    const result = await postFeature<FeatureChangePreview & { changed: boolean }>(feature.name, {
-      state: on ? 'on' : 'off',
-      dryRun: true,
-    });
+    const result = await previewFeature(feature.name, on);
     isChecking.current = false;
     setChecking(null);
     if (!result.ok) {

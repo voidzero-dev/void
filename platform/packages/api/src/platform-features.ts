@@ -31,18 +31,14 @@ import {
   tryInstallationLifecycleLock,
   waitForInstallationLifecycleLock,
 } from './auth/configuration.ts';
-import { versionUsesFeature } from './capabilities.ts';
+import { getPlatformCapabilities, versionUsesFeature } from './capabilities.ts';
 import type { DeployedVersionFeatures } from './capabilities.ts';
 import { platformCloudflareApi } from './cloudflare-client.ts';
 import { PlatformBusyError } from './cloudflare-read-budget.ts';
 import type { ReadBudget } from './cloudflare-read-budget.ts';
 import type { Db, DbOrTx } from './db.ts';
 import type { ApiEnv } from './env.ts';
-import {
-  readCapabilitiesInRecord,
-  readInstallationRecord,
-  readRollbackWait,
-} from './installation-record.ts';
+import { readInstallationRecord, readRollbackWait } from './installation-record.ts';
 import type { InstallationRecord } from './installation-record.ts';
 import { OperatorError, operatorBusyError, previewChangedError } from './operator/common.ts';
 import { hasSqlState } from './pg-errors.ts';
@@ -194,13 +190,15 @@ export type PlatformFeatureSettings = Readonly<{
   projects: Awaited<ReturnType<typeof readPlatformFeatureProjects>>;
 }>;
 
-/** Whether projects can use each feature, in table order, and which ones do. */
+/**
+ * Whether projects can use each feature, in table order, and which ones do. The `env` of an admin page
+ * has the saved settings.
+ */
 export async function readPlatformFeatureSettings(
   db: DbOrTx,
   env: Pick<FeatureEnv, 'PLATFORM_CAPABILITIES' | 'PLATFORM_INSTALLATION_ID'>,
 ): Promise<PlatformFeatureSettings> {
-  // Works for a record from a newer CLI too, whose other fields this version can't parse.
-  const capabilities = await readCapabilitiesInRecord(db, env);
+  const capabilities = getPlatformCapabilities(env);
   return {
     features: PLATFORM_SWITCH_FEATURES.map((name) => {
       const { partOf } = PLATFORM_FEATURES[name];

@@ -113,6 +113,18 @@ export async function readCapabilitiesInRecord(
     : deployed;
 }
 
+/** `env` with the settings in the record, for requests that must not use a copy from a minute ago. */
+export async function withFeatureSettingsInRecord<T extends InstallationRecordEnv>(
+  db: DbOrTx,
+  env: T,
+): Promise<T> {
+  if (!env.PLATFORM_INSTALLATION_ID) {
+    return env;
+  }
+  const saved = await readCapabilitiesInRecord(db, env);
+  return { ...env, PLATFORM_CAPABILITIES: serializePlatformCapabilities(saved) };
+}
+
 /**
  * `env`, with the settings in the record when its copy has `name` off. Work that ends for good when a
  * feature is off, or that nothing tries again, asks this first: right after a feature is turned on,
@@ -121,11 +133,9 @@ export async function readCapabilitiesInRecord(
 export async function confirmFeatureSettings<
   T extends InstallationRecordEnv & Pick<ApiEnv['Bindings'], 'HYPERDRIVE'>,
 >(env: T, name: PlatformCapabilityName): Promise<T> {
-  if (!env.PLATFORM_INSTALLATION_ID || getPlatformCapabilities(env)[name]) {
-    return env;
-  }
-  const saved = await readCapabilitiesInRecord(createDb(env.HYPERDRIVE.connectionString), env);
-  return { ...env, PLATFORM_CAPABILITIES: serializePlatformCapabilities(saved) };
+  return !env.PLATFORM_INSTALLATION_ID || getPlatformCapabilities(env)[name]
+    ? env
+    : withFeatureSettingsInRecord(createDb(env.HYPERDRIVE.connectionString), env);
 }
 
 export async function isFeatureOnInRecord(

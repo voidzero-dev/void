@@ -6,10 +6,12 @@ import { operatorEvents } from '../../src/schema.ts';
 import { routeAdminToApp } from './admin-browser.ts';
 import { clearTables, createTestUser, setupEnv, teardownEnv } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
+import { createInstallationTable } from './security-fixtures.ts';
 
 let env: TestEnv;
 beforeAll(async () => {
   env = await setupEnv();
+  await createInstallationTable(env);
 });
 afterAll(teardownEnv);
 
