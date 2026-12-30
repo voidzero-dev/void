@@ -107,20 +107,16 @@ async function installHost(nodeModules: string): Promise<void> {
   );
 }
 
-/** Installs a package that bundles the built `void/auth` and `void/handler` of this version. */
-async function installDependency(nodeModules: string): Promise<void> {
-  const directory = join(nodeModules, 'books');
-  await mkdir(directory);
+/** Installs a package that bundles what `contents` exports from this version, and builds the app. */
+async function buildWithDependency(contents: string): Promise<void> {
+  const directory = join(fixture.root, 'node_modules/books');
+  await mkdir(directory, { recursive: true });
   await writeFile(
     join(directory, 'package.json'),
     JSON.stringify({ name: 'books', version: '1.0.0', type: 'module', exports: './index.js' }),
   );
   await build({
-    stdin: {
-      contents: `export { beginRequest, requestLocal, waitUntil } from 'void/handler';
-export { getUser } from 'void/auth';`,
-      resolveDir: packageDir,
-    },
+    stdin: { contents, resolveDir: packageDir },
     bundle: true,
     format: 'esm',
     platform: 'node',
@@ -128,6 +124,9 @@ export { getUser } from 'void/auth';`,
     external: ['cloudflare:*'],
     outfile: join(directory, 'index.js'),
   });
+  // The dev server's optimized copy of the package that an earlier test installed.
+  await rm(join(fixture.root, 'node_modules/.vite'), { recursive: true, force: true });
+  await execFileAsync('vp', ['build'], { cwd: fixture.root, stdio: 'pipe' });
 }
 
 let fixture: IsolatedPlayground;
@@ -147,9 +146,7 @@ beforeAll(async () => {
     join(import.meta.dirname, '../../../..'),
     'playground/pg-api-test',
   );
-  const nodeModules = join(fixture.root, 'node_modules');
-  await installHost(nodeModules);
-  await installDependency(nodeModules);
+  await installHost(join(fixture.root, 'node_modules'));
   await Promise.all(
     Object.entries({ ...files, '.env': `DATABASE_URL=${databaseUrl}\n` }).map(
       async ([name, source]) => {
@@ -158,7 +155,6 @@ beforeAll(async () => {
       },
     ),
   );
-  await execFileAsync('vp', ['build'], { cwd: fixture.root, stdio: 'pipe' });
 }, 120_000);
 
 afterAll(async () => {
@@ -167,39 +163,52 @@ afterAll(async () => {
   await fixture?.cleanup();
 });
 
-describe.each(['dev', 'preview'])('a dependency with this version of Void in %s', (mode) => {
-  let server: StartedServer;
-  const get = async <T>(path: string): Promise<T> => {
-    const response = await fetch(new URL(path, server.base));
-    const body = await response.text();
-    expect(response.status, body).toBe(200);
-    return JSON.parse(body) as T;
-  };
-  // Each method has an object of its own, so one that hangs doesn't block the others.
-  const call = <T>(method: string, name = method) =>
-    get<T>(`/library?name=${mode} ${name}&call=${method}`);
+const helpers = "export { beginRequest, requestLocal, waitUntil } from 'void/handler';";
 
-  beforeAll(async () => {
-    server = await startServer((port) => spawnFixtureServer(fixture.root, mode, port), 30_000);
-  }, 40_000);
+// Only `void/auth` brings a request scope of this version, which has `AsyncLocalStorage`.
+describe.each([
+  { bundles: 'void/handler', contents: helpers },
+  {
+    bundles: 'void/handler and void/auth',
+    contents: `${helpers}\nexport { getUser } from 'void/auth';`,
+  },
+])('a dependency with $bundles of this version', ({ contents }) => {
+  beforeAll(() => buildWithDependency(contents), 60_000);
 
-  afterAll(async () => {
-    await (server && killChild(server.child));
-  });
+  describe.each(['dev', 'preview'])('in %s', (mode) => {
+    let server: StartedServer;
+    const get = async <T>(path: string): Promise<T> => {
+      const response = await fetch(new URL(path, server.base));
+      const body = await response.text();
+      expect(response.status, body).toBe(200);
+      return JSON.parse(body) as T;
+    };
+    // Each method has an object of its own, so one that hangs doesn't block the others.
+    const call = <T>(method: string, name = method) =>
+      get<T>(`/library?name=${mode} ${name}&call=${method}`);
 
-  it('fails in beginRequest() before it runs the function', async () => {
-    expect(await call('queryThenBlock')).toEqual({
-      ran: false,
-      message: expect.stringContaining('the app may need a newer version of void') as string,
+    beforeAll(async () => {
+      server = await startServer((port) => spawnFixtureServer(fixture.root, mode, port), 30_000);
+    }, 40_000);
+
+    afterAll(async () => {
+      await (server && killChild(server.child));
     });
-  }, 10_000);
 
-  it("runs in a request that the app's version began", async () => {
-    expect(await get('/shared')).toEqual({ same: true, newer: true, said: 'answered', kept: 1 });
-  });
+    it('fails in beginRequest() before it runs the function', async () => {
+      expect(await call('queryThenBlock')).toEqual({
+        ran: false,
+        message: expect.stringContaining('the app may need a newer version of void') as string,
+      });
+    }, 10_000);
 
-  it('finishes waitUntil() work outside a request', async () => {
-    await call('keep');
-    await vi.waitFor(async () => expect(await call('kept', 'keep')).toBe(true), 5000);
+    it("runs in a request that the app's version began", async () => {
+      expect(await get('/shared')).toEqual({ same: true, newer: true, said: 'answered', kept: 1 });
+    });
+
+    it('finishes waitUntil() work outside a request', async () => {
+      await call('keep');
+      await vi.waitFor(async () => expect(await call('kept', 'keep')).toBe(true), 5000);
+    });
   });
 });

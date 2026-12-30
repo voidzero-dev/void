@@ -324,7 +324,7 @@ In a request that Void started, nothing changes for `fn`. `beginRequest()` doesn
 A package you install can bundle its own copy of Void and call `beginRequest()` from it. With void 1.21 or older in your app, it throws before it runs `fn`:
 
 ```txt
-Error: beginRequest() needs Void's server runtime, which isn't loaded here. In tests, call it inside testEnv.run(). If a dependency calls it, the app may need a newer version of void.
+Error: beginRequest() needs Void's server runtime, which isn't loaded here. A Worker with its own entry needs the nodejs_als or nodejs_compat flag. In tests, call it inside testEnv.run(). If a dependency calls it, the app may need a newer version of void.
 ```
 
 With void 1.17 to 1.21, it still works inside a request that Void started, such as a route. Update `void` in your app to use it anywhere else. The `void/db` of an older version keeps one PostgreSQL or MySQL connection for the whole request, and a query on it inside `ctx.blockConcurrencyWhile()` would wait until that call ends.
