@@ -426,8 +426,8 @@ export class LiveTopic {
     }
     const { LiveRelay: Relay } = await loadRelay();
     const source: RelaySource = { streamId, topic, topicKey, target, limits };
-    this.relay = this.startRelay(Relay, source, stored);
-    if (!stored || stored.refusedAt !== undefined) {
+    this.relay = this.startRelay(Relay, source, stored?.refusedAt);
+    if (!stored) {
       await this.state.storage.put(key, source);
     }
   }
@@ -437,16 +437,16 @@ export class LiveTopic {
     this.relay = null;
   }
 
-  /** Starts the relay. With `stored`, it replaces one that a restart lost or a refusal stopped. */
   private startRelay(
     Relay: typeof LiveRelay,
     source: RelaySource,
-    stored: RelaySource | undefined,
+    refusedAt: number | undefined,
   ): LiveRelay {
     const { streamId, topic, topicKey, limits } = source;
-    if (stored?.refusedAt !== undefined) {
+    let retrying = refusedAt !== undefined;
+    if (refusedAt !== undefined) {
       console.info(
-        `live: trying the relay of "${topic}" from app "${source.target.app}" again, ${Math.round((Date.now() - stored.refusedAt) / 1000)} seconds after it was refused.`,
+        `live: trying the relay of "${topic}" from app "${source.target.app}" again, ${Math.round((Date.now() - refusedAt) / 1000)} seconds after it was refused.`,
       );
     }
     const relay: LiveRelay = new Relay(source.target, {
@@ -469,6 +469,11 @@ export class LiveTopic {
       },
       onMissed: () => {
         void this.missed({ streamId, topicKey });
+        // The first live answer ends the gap. Until then, joining tabs still need to refetch.
+        if (retrying && this.relay === relay && !relay.refused) {
+          retrying = false;
+          void this.state.storage.put(relayKey(streamId, topicKey), source);
+        }
       },
       onRefused: () => {
         // A relay closed since has no stored source left to mark.
@@ -524,8 +529,8 @@ export class LiveTopic {
     const wanted = connected || answers.some((answer) => answer.summary?.connected);
     return await this.changeRelay(async () => {
       await this.closeUnusedRelay(asked);
-      const [[key, stored] = []] = await this.storedRelays();
-      if (!key || !stored) {
+      const [stored] = (await this.storedRelays()).values();
+      if (!stored) {
         return false;
       }
       if (
@@ -537,10 +542,7 @@ export class LiveTopic {
       }
       const { LiveRelay: Relay } = await loadRelay();
       const { refusedAt, ...source } = stored;
-      this.relay = this.startRelay(Relay, source, stored);
-      if (refusedAt !== undefined) {
-        await this.state.storage.put(key, source);
-      }
+      this.relay = this.startRelay(Relay, source, refusedAt);
       return true;
     });
   }

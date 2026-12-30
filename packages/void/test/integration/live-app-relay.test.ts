@@ -983,6 +983,42 @@ describe('live subscriptions between two built apps', () => {
     await returned.unsubscribe();
   }, 60_000);
 
+  it('reports missed to a tab joining while a refused relay retries', async () => {
+    await control({ deny: { status: 403, method: 'GET' } });
+    onTestFinished(async () => {
+      await control({ deny: null, release: true });
+    });
+    const topic = 'dashboard:Person:refused-retry';
+    const name = await topicObject(topic);
+    const first = await openTab(inboxUrl.href, ALICE).subscribe(topic);
+    await waitFor(
+      () => refusedAt(name),
+      (at) => at !== undefined,
+      'the refusal',
+    );
+    const since = Date.now();
+    expect(await publish('Person:refused-retry', { name: 'unseen' })).toBe('published');
+
+    // A tab starts a retry, but the dashboard hasn't accepted the relay yet.
+    const { connects } = await stats();
+    await control({ deny: null, hold: true });
+    await liveObject(name, 'age-refusal', 30_000);
+    const retry = await openTab(inboxUrl.href, ALICE).subscribe(topic, since);
+    await waitFor(stats, (s) => s.connects > connects, 'the relay to retry');
+    const joining = await openTab(inboxUrl.href, ALICE).subscribe(topic, since);
+    expect(missedAnswers(retry)).toEqual([true]);
+    expect(missedAnswers(joining)).toEqual([true]);
+
+    await control({ release: true });
+    await waitFor(
+      () => refusedAt(name),
+      (at) => at === undefined,
+      'the refusal to clear',
+    );
+    await Promise.all([first, retry, joining].map((tab) => tab.unsubscribe()));
+    await waitFor(stats, (s) => s.open === 0, 'the upstream to close');
+  }, 60_000);
+
   it('waits out a refusal after the last tab leaves, then forgets it', async () => {
     expect(await route('rebuilt')).toBe('rebuilt');
     onTestFinished(() => route('current').then(() => {}));
