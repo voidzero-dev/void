@@ -95,12 +95,12 @@ export function assertPlatformRuntimeSupportsDeployment(
   }
 }
 
-/** Refuses a rollback target that lacks a protocol the installed `deployment` needs. */
+/** Refuses a rollback target that lacks a protocol the installed `deployment` needs there. */
 export function assertRollbackTargetSupportsDeployment(
   deployment: PlatformDeploymentManifest,
   target: Readonly<Partial<Record<PlatformRuntimeProtocol, 1>>>,
 ): void {
-  const unsupported = unsupportedPlatformRuntimeRequirement(deployment, target);
+  const unsupported = unsupportedPlatformRuntimeRequirement(deployment, target, true);
   if (unsupported) {
     throw new Error(`platform: ${unsupported.rollback ?? unsupported.unsupported}`);
   }

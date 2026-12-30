@@ -70,9 +70,33 @@ export { canonicalIsrPathname, denormalizeIsrPath, normalizeIsrPath } from './in
  * edge-cache keys use the `deploymentId` option. Both hold the same value.
  */
 
+/** What ISR uses of a KV namespace. Cloudflare's own type would tie callers to one copy of it. */
+export interface IsrKvStore {
+  getWithMetadata<Metadata>(
+    key: string,
+    type: 'arrayBuffer',
+  ): Promise<{ value: ArrayBuffer | null; metadata: Metadata | null }>;
+  put(
+    key: string,
+    value: string | ArrayBuffer | ArrayBufferView,
+    options?: { metadata?: unknown },
+  ): Promise<void>;
+  list(options: { prefix: string; limit?: number; cursor?: string }): Promise<{
+    keys: Array<{ name: string }>;
+    list_complete: boolean;
+    cursor?: string | undefined;
+  }>;
+  delete(key: string): Promise<void>;
+}
+
+/** What ISR uses of a Worker's execution context. */
+export interface IsrContext {
+  waitUntil(promise: Promise<unknown>): void;
+}
+
 /** Env fields ISR reads. Both are optional: without them ISR fails open. */
 export interface IsrCacheEnv {
-  ISR_CACHE?: KVNamespace | undefined;
+  ISR_CACHE?: IsrKvStore | undefined;
   __VOID_ISR_DEPLOYMENT_ID?: string | undefined;
 }
 
@@ -222,7 +246,7 @@ export async function writeIsrCache(
 }
 
 async function isVariantWriteAllowed(
-  kv: KVNamespace,
+  kv: IsrKvStore,
   deploymentId: string,
   host: string,
   pathname: string,
@@ -241,7 +265,7 @@ async function isVariantWriteAllowed(
 /** `${id}/${host}` pairs this isolate has registered: one registry write per pair, not per page. */
 const registeredHosts = new Set<string>();
 
-async function registerIsrHost(kv: KVNamespace, deploymentId: string, host: string): Promise<void> {
+async function registerIsrHost(kv: IsrKvStore, deploymentId: string, host: string): Promise<void> {
   const guardKey = `${deploymentId}/${host}`;
   if (registeredHosts.has(guardKey)) {
     return;
@@ -260,13 +284,13 @@ async function registerIsrHost(kv: KVNamespace, deploymentId: string, host: stri
  * List every host registered for a deployment. A registry read error returns
  * the hosts collected so far instead of throwing.
  */
-export async function listIsrHosts(kv: KVNamespace, deploymentId: string): Promise<Array<string>> {
+export async function listIsrHosts(kv: IsrKvStore, deploymentId: string): Promise<Array<string>> {
   const prefix = `void-isr-hosts/${deploymentId}/`;
   const hosts: Array<string> = [];
   try {
     let cursor: string | undefined;
     do {
-      const list = await kv.list({ prefix, cursor });
+      const list = await kv.list(cursor ? { prefix, cursor } : { prefix });
       for (const key of list.keys) {
         hosts.push(key.name.slice(prefix.length));
       }
@@ -572,7 +596,7 @@ async function revalidateInBackground(
 export async function handleFrameworkIsr(
   request: Request,
   env: IsrCacheEnv,
-  ctx: ExecutionContext,
+  ctx: IsrContext,
   options: HandleIsrOptions,
   render: RenderFn,
 ): Promise<Response | null> {
@@ -597,7 +621,7 @@ export async function handleFrameworkIsr(
 export async function handleIsr(
   request: Request,
   env: IsrCacheEnv,
-  ctx: ExecutionContext,
+  ctx: IsrContext,
   options: HandleIsrOptions,
   render: RenderFn,
 ): Promise<Response | null> {
@@ -607,7 +631,7 @@ export async function handleIsr(
 async function handleIsrInternal(
   request: Request,
   env: IsrCacheEnv,
-  ctx: ExecutionContext,
+  ctx: IsrContext,
   options: HandleIsrOptions,
   render: RenderFn,
   htmlOnly: boolean,

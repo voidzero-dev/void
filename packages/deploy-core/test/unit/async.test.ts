@@ -395,6 +395,33 @@ describe('readBytes', () => {
     expect(cancelled).toHaveBeenCalledWith(new Error('timed out'));
   });
 
+  it('cancels a stream that sends nothing for the idle time', async () => {
+    vi.useFakeTimers();
+    try {
+      const cancelled = vi.fn();
+      const slow = new ReadableStream<Uint8Array>({
+        async start(controller) {
+          for (let i = 0; i < 3; i++) {
+            await sleep(80);
+            controller.enqueue(new Uint8Array(1));
+          }
+        },
+        cancel: cancelled,
+      });
+      const started = Date.now();
+      const error = readBytes(slow, {
+        limit: 10,
+        idle: { ms: 100, reason: () => new Error('stalled') },
+      }).catch((reason: unknown) => ({ reason, ms: Date.now() - started }));
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(await error).toEqual({ reason: new Error('stalled'), ms: 340 });
+      expect(cancelled).toHaveBeenCalledWith(new Error('stalled'));
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('reads a body of known size into one buffer, copying each chunk as it arrives', async () => {
     // One buffer refilled for every chunk: a reader that kept chunks would see the last one repeated.
     const chunk = new Uint8Array(4);

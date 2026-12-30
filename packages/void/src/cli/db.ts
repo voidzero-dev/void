@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   readdirSync,
@@ -10,7 +11,9 @@ import {
 } from 'node:fs';
 import { createRequire } from 'node:module';
 import type { Writable } from 'node:stream';
+import { setImmediate } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
+import { isD1Bookmark } from '@void/deploy-cloudflare/api';
 import { escape } from 'minimatch';
 import { basename, dirname, extname, join, relative, resolve } from 'pathslash';
 import type { QueryResult } from 'pg';
@@ -30,7 +33,6 @@ import {
   assertFlatMigrationLayout,
   collectMigrations,
   mergedMigrationsHint,
-  readJournal,
   stripSqlExt,
   writeJournal,
 } from '../migrations/collect.ts';
@@ -52,7 +54,12 @@ import {
   PlatformSignInCancelledError,
   retryWithAccessSignIn,
 } from './cf-access.ts';
-import { PlatformApiError, PlatformClient, isPlatformBusyError } from './client.ts';
+import {
+  PlatformApiError,
+  PlatformClient,
+  isPlatformBusyError,
+  parsePlatformErrorBody,
+} from './client.ts';
 import type { DbArgs } from './db-args.ts';
 import {
   formatStatementResults,
@@ -79,6 +86,7 @@ import type { SeedModuleImporter } from './db-seed-loader.ts';
 import { discardResponse } from './discard-response.ts';
 import { formatTimestamp } from './gen.ts';
 import { confirm, isCancel, outro, log, text } from './interactive-prompts.ts';
+import { catchInterrupt } from './interrupt.ts';
 import { KeychainUnavailableError } from './keyring.ts';
 import { Buffer } from './node-buffer.ts';
 import {
@@ -86,11 +94,16 @@ import {
   formatCount,
   formatUrl,
   getErrorMessage,
+  note,
   pc,
+  printCommand,
+  printNextStep,
   printSuccess,
   unwrappedOutput,
 } from './output.ts';
 import { readDeploymentPlatform, readProjectConfig } from './project.ts';
+import { getRequestedProjectSlug, requireProjectBySlug } from './resolve-project.ts';
+import { printRestorePoint, projectRestoreCommand } from './restore-point.ts';
 import { drizzleKitBin } from './yarn-pnp.ts';
 
 const DEFAULT_SEED_FILES = [...SCRIPT_EXTENSIONS, 'sql'].map((ext) => `db/seed.${ext}`);
@@ -1721,6 +1734,7 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
       }
       const {
         applyCloudflareD1Migrations,
+        readCloudflareD1Bookmark,
         readCloudflareD1Migrations,
         resolveCloudflareD1Context,
       } = await import('./cloudflare-operations.ts');
@@ -1761,6 +1775,16 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
       if (!applySet.ok) {
         throw new Error(applySet.reason);
       }
+      let bookmark: string;
+      try {
+        bookmark = await readCloudflareD1Bookmark(context);
+      } catch (error) {
+        throw new Error(
+          `db: Could not save a D1 restore point, so no migration was applied. Try again once Cloudflare can be reached. ${getErrorMessage(error)}`,
+          { cause: error },
+        );
+      }
+      printRestorePoint('migrations', `void db restore --bookmark=${bookmark}`);
       await applyCloudflareD1Migrations(context);
       const remoteAfter = new Set(await readCloudflareD1Migrations(context));
       const unapplied = rawMigrations.filter((migration) => !remoteAfter.has(migration.name));
@@ -1799,8 +1823,10 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
     // This is required — if we can't determine what's already applied, we must
     // abort rather than risk validating (and rejecting) already-applied migrations.
     let remoteApplied: Set<string>;
+    let binding: string | undefined;
     try {
       const status = await client.getMigrationStatus(config.projectId, dialect);
+      binding = status.database;
       remoteApplied = new Set(status.applied.map((m) => m.name));
     } catch (err) {
       if (isPlatformBusyError(err)) {
@@ -1829,7 +1855,38 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
       });
     }
 
-    const result = await client.applyRemoteMigrations(config.projectId, pendingMigrations);
+    const canRestore = await client.supports('databaseRestore').catch(() => false);
+    const requestedAt = platformTime(client);
+    let result: Awaited<ReturnType<PlatformClient['applyRemoteMigrations']>>;
+    try {
+      result = await client.applyRemoteMigrations(
+        config.projectId,
+        pendingMigrations,
+        [...remoteApplied],
+        binding,
+      );
+    } catch (error) {
+      // Earlier migrations of the batch may have been applied.
+      printMigrationRestorePoint(readErrorBookmark(error, 'restorePoint'), config.slug);
+      if (saysWhatHappened(error)) {
+        throw error;
+      }
+      if (canRestore) {
+        note(
+          'The command below undoes the migrations. It discards every later write, and can discard those from the second before the migrations.',
+          'The migrations may have been applied',
+        );
+        printCommand(
+          `To undo them in ${binding ? `D1 database ${binding}` : 'the D1 database'}`,
+          `void db restore --project=${config.slug} --timestamp=${requestedAt}`,
+        );
+      }
+      throw new Error(
+        `db: The platform did not confirm the migrations, so it may have applied them: ${withoutPeriod(getErrorMessage(error))}. Run \`void db status\` before you run it again.`,
+        { cause: error },
+      );
+    }
+    printMigrationRestorePoint(result.restorePoint, config.slug);
 
     if (!result.ok) {
       throw new Error(
@@ -1924,42 +1981,221 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
   }
 }
 
+/** Name the bookmark that a migration of a project's deployed D1 database saved first. */
+function printMigrationRestorePoint(bookmark: string | undefined, projectSlug: string): void {
+  if (isD1Bookmark(bookmark)) {
+    printRestorePoint('migrations', projectRestoreCommand(projectSlug, bookmark));
+  }
+}
+
+/** The bookmark that the platform added to an error answer. */
+function readErrorBookmark(
+  error: unknown,
+  field: 'restorePoint' | 'previousBookmark',
+): string | undefined {
+  const bookmark =
+    error instanceof PlatformApiError ? parsePlatformErrorBody(error.body)?.[field] : undefined;
+  return isD1Bookmark(bookmark) ? bookmark : undefined;
+}
+
+/** Now, by the clock that Cloudflare reads a restore time with. This computer's may be wrong. */
+function platformTime(client: PlatformClient): string {
+  return new Date(Date.now() + client.clockSkewMs).toISOString();
+}
+
+/** Server errors whose message says whether the database changed. */
+const DATABASE_OUTCOME_CODES = new Set<string | undefined>([
+  'migration_failed',
+  'platform_busy',
+  'platform_disabled',
+  'restore_point_failed',
+  'restore_unconfirmed',
+  'restored_database_unreadable',
+]);
+
+/** Whether a failed migration or restore says what happened. Any other error can follow it. */
+function saysWhatHappened(error: unknown): boolean {
+  return (
+    error instanceof PlatformApiError &&
+    (error.status < 500 || DATABASE_OUTCOME_CODES.has(error.code))
+  );
+}
+
+/** The deployed D1 database that `void db restore` changes. */
+type RestorableDatabase = {
+  /** As prompts and errors name it. */
+  label: string;
+  /** Goes in a `void db restore` that must reach the same database. */
+  restoreFlags: string;
+  /** Goes in a `void deploy` that must reach the same database. */
+  deployFlags: string;
+  /** Whether `void db status` reads this database. */
+  hasStatus: boolean;
+  restore: (target: { bookmark: string } | { timestamp: string }) => Promise<{
+    previousBookmark: string | undefined;
+    /** The migrations the restored database has. */
+    readApplied: () => Promise<ReadonlyArray<string>>;
+  }>;
+};
+
+async function openCloudflareRestore(
+  root: string,
+  savedOnCloudflare: boolean,
+): Promise<RestorableDatabase> {
+  const { readCloudflareD1Migrations, resolveCloudflareD1Context, restoreCloudflareD1Database } =
+    await import('./cloudflare-operations.ts');
+  const binding = configuredD1Binding(root);
+  const context = resolveCloudflareD1Context(root, binding);
+  const label = `D1 database ${context.migrateToken} (${binding})`;
+  // `--platform cloudflare` always reaches this database; the bare commands follow the saved
+  // platform.
+  const flags = savedOnCloudflare ? '' : ' --platform cloudflare';
+  return {
+    label,
+    restoreFlags: flags,
+    deployFlags: flags,
+    hasStatus: savedOnCloudflare,
+    restore: async (target) => ({
+      previousBookmark: await restoreCloudflareD1Database(context, target),
+      readApplied: () => readCloudflareD1Migrations(context),
+    }),
+  };
+}
+
+/** For a message that goes on after it. The platform's messages end in a period, Cloudflare's don't. */
+function withoutPeriod(message: string): string {
+  return message.replace(/\.$/, '');
+}
+
+/**
+ * The binding of the D1 database that a restore changes, if the project has one. A database that
+ * can't be read may need the restore, so the platform names it in that error too. Any other error
+ * stops the restore: the user could not know which database they confirm.
+ */
+async function readRestoreBinding(
+  client: PlatformClient,
+  projectId: string,
+): Promise<string | undefined> {
+  try {
+    const { database } = await client.getMigrationStatus(projectId, 'sqlite');
+    return database;
+  } catch (error) {
+    const binding =
+      error instanceof PlatformApiError ? parsePlatformErrorBody(error.body)?.database : undefined;
+    if (binding) {
+      return binding;
+    }
+    throw saysWhatHappened(error)
+      ? error
+      : new Error(
+          `db: Nothing was restored, because the platform did not say which D1 database is live: ${withoutPeriod(getErrorMessage(error))}. Try again.`,
+          { cause: error },
+        );
+  }
+}
+
+async function openPlatformRestore(
+  root: string,
+  requestedSlug: string | null,
+  savedOnCloudflare: boolean,
+): Promise<RestorableDatabase> {
+  const linked = readProjectConfig(root);
+  const slug = requestedSlug ?? linked?.slug;
+  if (!slug) {
+    throw new Error(
+      'db: `void db restore` restores the D1 database of a deployed project, and none is linked here. ' +
+        'Link one with `void project link`, or pass `--project <slug>`. After a one-off `void deploy --platform cloudflare`, run it with `--platform cloudflare`.',
+    );
+  }
+  const token = getToken(root);
+  if (!token) {
+    throw new Error('Not logged in. Run `void account login` first.');
+  }
+  const client = new PlatformClient(token, { root });
+  await client.requireCapability(
+    'databaseRestore',
+    'db: This Void platform cannot restore a D1 database. Ask its administrator to upgrade with `void platform upgrade`.',
+  );
+  const project = linked?.slug === slug ? linked : await requireProjectBySlug(client, slug);
+  const binding = await readRestoreBinding(client, project.projectId);
+  if (!binding) {
+    throw new Error(`db: Project ${project.slug} has no D1 database to restore.`);
+  }
+  const restoreFlags = ` --project=${slug}`;
+  return {
+    label: `D1 database ${binding} of project ${project.slug}`,
+    restoreFlags,
+    // Without the platform, a checkout that is set to Cloudflare refuses `--project`.
+    deployFlags: ` --platform void${restoreFlags}`,
+    hasStatus: !savedOnCloudflare && project.projectId === linked?.projectId,
+    restore: async (target) => {
+      const requestedAt = platformTime(client);
+      const restored = await client
+        .restoreDatabase(project.projectId, target, binding)
+        .catch((error: unknown) => {
+          if (saysWhatHappened(error)) {
+            throw error;
+          }
+          note(
+            "Check the data. If the restore finished, the command below undoes it. A platform administrator can also read the exact bookmark in the project's audit log.",
+            'The restore may have finished',
+          );
+          printCommand(
+            `To undo it in D1 database ${binding}`,
+            `void db restore${restoreFlags} --timestamp=${requestedAt}`,
+          );
+          throw new Error(
+            `db: The platform did not confirm the restore, so it may have finished: ${withoutPeriod(getErrorMessage(error))}. Check the data before you run it again.`,
+            { cause: error },
+          );
+        });
+      return {
+        previousBookmark: isD1Bookmark(restored.previousBookmark)
+          ? restored.previousBookmark
+          : undefined,
+        readApplied: async () => {
+          if (!restored.applied) {
+            throw new Error(restored.migrationsError ?? 'The platform did not list them.');
+          }
+          return restored.applied;
+        },
+      };
+    },
+  };
+}
+
 async function runRestore(
   root: string,
   dialect: DatabaseDialect,
-  { target, platform: explicitPlatform, yes }: Extract<DbArgs, { action: 'restore' }>,
+  { target, platform: explicitPlatform, project, yes }: Extract<DbArgs, { action: 'restore' }>,
 ): Promise<void> {
   // `.void` is not checked in, so a fresh checkout or CI shows a direct deploy only through its
   // Cloudflare config. A one-off `deploy --platform cloudflare` keeps the saved platform, so its
   // restore command passes the platform explicitly.
   const platform = readDeploymentPlatform(root);
+  const requestedSlug = getRequestedProjectSlug({ projectSlug: project });
   const directCloudflare =
-    explicitPlatform === 'cloudflare' ||
-    platform === 'cloudflare' ||
-    (platform === null && !readProjectConfig(root) && (await hasDeployedCloudflareDatabase(root)));
+    !project &&
+    (explicitPlatform === 'cloudflare' ||
+      platform === 'cloudflare' ||
+      (platform === null &&
+        !requestedSlug &&
+        !readProjectConfig(root) &&
+        (await hasDeployedCloudflareDatabase(root))));
   if (dialect !== 'sqlite') {
     throw new Error('db: `void db restore` restores D1 databases only.');
   }
-  if (!directCloudflare) {
-    throw new Error(
-      'db: `void db restore` restores the D1 database of a direct Cloudflare deploy. ' +
-        'After a one-off `void deploy --platform cloudflare`, run it with `--platform cloudflare`.',
-    );
-  }
-  const { readCloudflareD1Migrations, resolveCloudflareD1Context, restoreCloudflareD1Database } =
-    await import('./cloudflare-operations.ts');
-  const binding = configuredD1Binding(root);
-  const context = resolveCloudflareD1Context(root, binding);
-  const database = `D1 database ${context.migrateToken} (${binding})`;
+  const database = directCloudflare
+    ? await openCloudflareRestore(root, platform === 'cloudflare')
+    : await openPlatformRestore(root, requestedSlug, platform === 'cloudflare');
+  const { label, restoreFlags, deployFlags, hasStatus } = database;
   const point = 'bookmark' in target ? `bookmark ${target.bookmark}` : target.timestamp;
   if (!yes) {
     if (!process.stdin.isTTY) {
-      throw new Error(
-        `db: Refusing to restore ${database} without confirmation. Re-run with --yes.`,
-      );
+      throw new Error(`db: Refusing to restore ${label} without confirmation. Re-run with --yes.`);
     }
     const ok = await confirm({
-      message: `This restores ${database} to ${point} and discards every write made after it. Continue?`,
+      message: `This restores ${label} to ${point} and discards every write made after it. Continue?`,
       initialValue: false,
     });
     if (isCancel(ok) || !ok) {
@@ -1968,47 +2204,62 @@ async function runRestore(
     }
   }
 
-  let previousBookmark: string | undefined;
+  const printUndo = (bookmark: string) => {
+    printNextStep(
+      `To undo this restore, run \`void db restore${restoreFlags} --bookmark=${bookmark}\`.`,
+      { wrap: false },
+    );
+  };
+  let restored: Awaited<ReturnType<RestorableDatabase['restore']>>;
   try {
-    previousBookmark = await restoreCloudflareD1Database(context, target);
+    restored = await database.restore(target);
   } catch (error) {
+    // The platform says itself when it refused, or when the restore may have finished.
+    if (
+      !directCloudflare &&
+      !(error instanceof PlatformApiError && error.code === 'restore_refused')
+    ) {
+      const undo = readErrorBookmark(error, 'previousBookmark');
+      if (undo) {
+        printUndo(undo);
+        log.info(
+          'Keep that command. If you run the restore again, the command it prints only goes back to this restore.',
+        );
+      }
+      throw error;
+    }
     throw new Error(
-      `db: Could not restore ${database} to ${point}: ${getErrorMessage(error)}\n` +
+      `db: Could not restore ${label} to ${point}: ${getErrorMessage(error)}\n` +
         'Restore points expire after 7 days on Workers Free and 30 days on Workers Paid. ' +
         'To undo an older migration, write a new migration that reverses it.',
       { cause: error },
     );
   }
-  // `--platform cloudflare` always reaches this database; the bare commands follow the saved
-  // platform.
-  const platformFlag = platform === 'cloudflare' ? '' : ' --platform cloudflare';
-  if (previousBookmark) {
-    log.info(
-      `To undo this restore, run \`void db restore${platformFlag} --bookmark=${previousBookmark}\`.`,
-    );
+  if (restored.previousBookmark) {
+    printUndo(restored.previousBookmark);
   }
   // A restore also rewinds the migration table, so the next deploy applies those files again.
   const paths = readProjectPaths(root);
   try {
-    const applied = new Set(await readCloudflareD1Migrations(context));
+    const applied = new Set(await restored.readApplied());
     const unapplied = collectMigrations(paths.migrationsDir).filter(
       (migration) => !applied.has(migration.name),
     );
     if (unapplied.length > 0) {
       log.warn(
         `The remote database does not have these migrations applied: ${unapplied.map((migration) => migration.name).join(', ')}. ` +
-          `The next \`void deploy${platformFlag}\` applies them. Fix or remove a migration that caused the problem before you deploy.`,
+          `The next \`void deploy${deployFlags}\` applies them. Fix or remove a migration that caused the problem before you deploy. If the live app fails without them, roll back or deploy a fix.`,
       );
     }
   } catch (error) {
     log.warn(
-      `Could not read the applied migrations after the restore: ${getErrorMessage(error)}. ` +
-        (platformFlag
-          ? `The next \`void deploy${platformFlag}\` applies any migration the restore rewound.`
-          : 'Run `void db status` to check them.'),
+      `Could not read the applied migrations after the restore: ${withoutPeriod(getErrorMessage(error))}. ` +
+        (hasStatus
+          ? 'Run `void db status` to check them.'
+          : `The next \`void deploy${deployFlags}\` applies any migration the restore rewound.`),
     );
   }
-  printSuccess(`Restored ${database} to ${point}.`);
+  printSuccess(`Restored ${label} to ${point}.`);
 }
 
 async function runStudio(root: string, dialect: DatabaseDialect, remote?: boolean): Promise<void> {
@@ -2097,6 +2348,112 @@ async function hasDeployedCloudflareDatabase(root: string): Promise<boolean> {
 // Drizzle-kit finds a snapshot by the part of the journal tag before the first underscore.
 const snapshotPrefix = (tag: string): string => tag.split('_')[0];
 
+type MigrationRename = { from: string; to: string };
+
+/**
+ * The new name depends only on the old one. So each run and each checkout gives a file the same
+ * name, whatever else is in the folder. `_` sorts after the digits. Reading the prefix as a base 11
+ * number with `_` as the highest digit keeps the order of the files.
+ */
+function timestampMigrationName(name: string): string {
+  const [prefix] = name.split('_');
+  const seconds = Array.from(prefix.padEnd(4, '_')).reduce(
+    (value, digit) => value * 11 + (digit === '_' ? 10 : Number(digit)),
+    0,
+  );
+  const timestamp = formatTimestamp(new Date(Date.UTC(2000, 0, 1) + seconds * 1000));
+  return `${timestamp}${name.slice(prefix.length)}`;
+}
+
+/**
+ * Opens the local database, then calls `work` with a function that renames its records in one
+ * transaction. The connection stays open, so the records of the database that was checked change,
+ * also if `.env` names another one by then. A record that already has its new name is done.
+ */
+async function withLocalMigrationRecords(
+  root: string,
+  dialect: DatabaseDialect,
+  renames: ReadonlyArray<MigrationRename>,
+  work: (renameRecords: () => Promise<void>) => Promise<void>,
+): Promise<void> {
+  if (dialect === 'postgresql') {
+    await withPgClient(root, (client) =>
+      work(async () => {
+        const tableCheck = await client.query(
+          `SELECT 1 FROM information_schema.tables WHERE table_name = '_void_migrations' LIMIT 1`,
+        );
+        if (tableCheck.rows.length === 0) {
+          return;
+        }
+        // Closing the connection after an error rolls back.
+        await client.query('BEGIN');
+        for (const { from, to } of renames) {
+          await client.query(
+            'UPDATE _void_migrations SET name = $1 WHERE name = $2 AND NOT EXISTS (SELECT 1 FROM _void_migrations WHERE name = $1)',
+            [to, from],
+          );
+        }
+        await client.query('COMMIT');
+      }),
+    );
+  } else if (dialect === 'mysql') {
+    await withMySqlClient(root, (client) =>
+      work(async () => {
+        const rows = await client.query<Array<{ table_name: string }>>(
+          "SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = '_void_migrations' LIMIT 1",
+        );
+        if (rows.length === 0) {
+          return;
+        }
+        // Closing the connection after an error rolls back.
+        await client.query('START TRANSACTION');
+        for (const { from, to } of renames) {
+          await client.query('UPDATE IGNORE `_void_migrations` SET `name` = ? WHERE `name` = ?', [
+            to,
+            from,
+          ]);
+        }
+        await client.query('COMMIT');
+      }),
+    );
+  } else {
+    const { openSqliteDatabase } = await import('../migrations/runner.ts');
+    const { databasePath } = getLocalD1Target(root);
+    if (!existsSync(databasePath)) {
+      await work(async () => {});
+      return;
+    }
+    const db = await openSqliteDatabase(databasePath);
+    try {
+      await work(async () => {
+        const table = db
+          .prepare<{ name: string }>(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('_void_migrations', '_migrations') ORDER BY name DESC",
+          )
+          .get();
+        if (!table) {
+          return;
+        }
+        const update = db.prepare(`UPDATE OR IGNORE ${table.name} SET name = ? WHERE name = ?`);
+        db.transaction(() => {
+          for (const { from, to } of renames) {
+            update.run(to, from);
+          }
+        })();
+      });
+    } finally {
+      db.close();
+    }
+  }
+}
+
+/** An earlier run, or another one at the same time, can have moved the file already. */
+function moveMigrationFile({ from, to }: MigrationRename): void {
+  if (existsSync(from)) {
+    renameSync(from, to);
+  }
+}
+
 async function runRenameMigrations(root: string, dialect: DatabaseDialect): Promise<void> {
   const paths = readProjectPaths(root);
   const migrationsDir = paths.migrationsDir;
@@ -2107,9 +2464,16 @@ async function runRenameMigrations(root: string, dialect: DatabaseDialect): Prom
     return;
   }
 
-  // Refuse drift or a partial drizzle-kit state before changing anything, local or remote.
-  const currentMigrations = collectMigrations(migrationsDir);
-  assertJournalCoherence(migrationsDir, currentMigrations, paths.sourceRelative);
+  // Refuse drift or a partial drizzle-kit state before changing anything, local or remote. An
+  // earlier run that stopped after the journal left the old file names.
+  const validatedJournal = () =>
+    assertJournalCoherence(
+      migrationsDir,
+      collectMigrations(migrationsDir),
+      paths.sourceRelative,
+      timestampMigrationName,
+    );
+  const journal = validatedJournal();
 
   // The bundled `migrations.js` imports each `.sql` file by name, so renaming would break it.
   if (existsSync(join(migrationsDir, 'migrations.js'))) {
@@ -2127,7 +2491,12 @@ async function runRenameMigrations(root: string, dialect: DatabaseDialect): Prom
     .sort();
 
   const oldStyleFiles = files.filter((f) => /^\d{1,4}_/.test(f));
-  if (oldStyleFiles.length === 0) {
+  const renames = oldStyleFiles.map((from): MigrationRename => ({
+    from,
+    to: timestampMigrationName(from),
+  }));
+  const last = renames.at(-1);
+  if (!last) {
     log.info('No migrations with numeric prefixes found. Nothing to rename.');
 
     return;
@@ -2156,289 +2525,141 @@ async function runRenameMigrations(root: string, dialect: DatabaseDialect): Prom
     );
   }
 
-  // Renamed files sort just before the earliest existing timestamped migration.
-  const timestampFiles = files.filter((f) => /^\d{14}_/.test(f));
-
-  let baseTime: Date;
-  if (timestampFiles.length > 0) {
-    const earliest = timestampFiles[0].slice(0, 14);
-    const year = +earliest.slice(0, 4);
-    const monthIndex = +earliest.slice(4, 6) - 1;
-    const day = +earliest.slice(6, 8);
-    const hour = +earliest.slice(8, 10);
-    const minute = +earliest.slice(10, 12);
-    const second = +earliest.slice(12, 14);
-    baseTime = new Date(
-      Date.UTC(year, monthIndex, day, hour, minute, second - oldStyleFiles.length),
+  const earlier = files.find((file) => /^[01]\d{13}_/.test(file));
+  if (earlier) {
+    throw new Error(
+      `db: Cannot rename migrations, because the timestamp of ${dir}/${earlier} is before 2000, so the renamed migrations would run after it. Keep the current file names.`,
     );
-  } else {
-    baseTime = new Date(Date.now() - oldStyleFiles.length * 1000);
-  }
-
-  const renames: Array<{ from: string; to: string }> = [];
-  for (let fileIndex = 0; fileIndex < oldStyleFiles.length; fileIndex++) {
-    const oldName = oldStyleFiles[fileIndex];
-    const description = oldName.replace(/^\d+_/, '');
-    const ts = new Date(baseTime.getTime() + fileIndex * 1000);
-    const newName = `${formatTimestamp(ts)}_${description}`;
-    renames.push({ from: oldName, to: newName });
   }
 
   const metaDir = join(migrationsDir, 'meta');
-  const journalPath = join(metaDir, '_journal.json');
-  const originalJournalBytes: Buffer | null = existsSync(journalPath)
-    ? readFileSync(journalPath)
-    : null;
-  const journal = readJournal(migrationsDir, paths.sourceRelative);
   const snapshotPathFor = (tag: string): string =>
     join(metaDir, `${snapshotPrefix(tag)}_snapshot.json`);
 
-  // Without its snapshot, drizzle-kit cannot find a renamed entry. Check before the remote
-  // rename, so a failure leaves nothing to undo.
+  const snapshotMoves = renames.map(({ from, to }) => ({
+    from: snapshotPathFor(from),
+    to: snapshotPathFor(to),
+  }));
+  const fileMoves = renames.map(({ from, to }) => ({
+    from: join(migrationsDir, from),
+    to: join(migrationsDir, to),
+  }));
+
+  // Without its snapshot, drizzle-kit cannot find a renamed entry. An earlier run that stopped
+  // can have renamed the snapshot already.
   if (journal && journal.entries.length > 0) {
-    const missingSnapshots: Array<string> = [];
-    for (const { from } of renames) {
-      const fromTag = stripSqlExt(from);
-      const snapshotFrom = snapshotPathFor(fromTag);
-      if (!existsSync(snapshotFrom)) {
-        missingSnapshots.push(`meta/${snapshotPrefix(fromTag)}_snapshot.json`);
-      }
-    }
+    const missingSnapshots = snapshotMoves.filter(
+      ({ from, to }) => !existsSync(from) && !existsSync(to),
+    );
     if (missingSnapshots.length > 0) {
       throw new Error(
         [
           'db: Cannot rename migrations because one or more Drizzle snapshot files are missing:',
-          ...missingSnapshots.map((p) => `  - ${dir}/${p}`),
+          ...missingSnapshots.map(({ from }) => `  - ${dir}/meta/${basename(from)}`),
           '\nRestore the missing snapshot(s) from version control, or reset the migration directory with `void db generate`, then retry.',
         ].join('\n'),
       );
     }
   }
+  // Windows can report an overlong path component as missing instead of ENAMETOOLONG.
+  if (process.platform === 'win32') {
+    const overlong = renames.find(({ to }) => to.length > 255);
+    if (overlong) {
+      throw new Error(`db: Cannot rename ${overlong.from} because its new filename is too long.`);
+    }
+  }
+  // Unlike existsSync, lstat reports an invalid destination (e.g. ENAMETOOLONG) before we
+  // update either database. A dangling symlink is also an existing destination.
+  const conflict = [...snapshotMoves, ...fileMoves].find(
+    ({ from, to }) => existsSync(from) && lstatSync(to, { throwIfNoEntry: false }),
+  );
+  if (conflict) {
+    throw new Error(
+      `db: Cannot rename ${relative(root, conflict.from)}, because ${relative(root, conflict.to)} already exists. Delete one of them, then run \`void db rename-migrations\` again.`,
+    );
+  }
 
-  // Update remote tracking first. If this fails, nothing local has changed yet.
+  // An interrupted run may have already moved a prefix of the files. A timestamp between
+  // the remaining destinations, however, would change the order on a fresh database.
+  const interleaved = files.find(
+    (file) => /^\d{14}_/.test(file) && file > renames[0].to && file < last.to,
+  );
+  if (interleaved) {
+    throw new Error(
+      `db: Cannot rename migrations because ${dir}/${interleaved} would run between renamed migrations. Keep the current file names.`,
+    );
+  }
+
   const token = config ? getToken(root) : null;
-  let remoteRenamed = false;
   if (config && !token) {
     throw new Error(
       'Project is linked but you are not logged in.\n' +
         'Run `void account login` first so remote migration records can be updated.',
     );
   }
-  if (token && config) {
-    try {
-      const client = new PlatformClient(token, { root });
-      await client.renameMigrations(config.projectId, renames);
-      remoteRenamed = true;
-      log.info('Remote migration records updated.');
-    } catch (err) {
-      throw new Error(
-        'db: Failed to update remote migration records. No local changes were made.\n' +
-          'Fix the connection and run `void db rename-migrations` again.\n' +
-          String(err),
-        { cause: err },
-      );
-    }
-  }
 
-  let journalRewritten = false;
-  const renamed: Array<{ from: string; to: string }> = [];
-  const renamedSnapshots: Array<{ from: string; to: string }> = [];
+  // Every step can be repeated, so nothing is undone. The .sql files come last, because their old
+  // names tell the next run what is left.
+  const unfinished =
+    'db: The rename of the migrations is not finished.\n' +
+    'Run `void db rename-migrations` again to finish it.\n' +
+    'Do not deploy or migrate from this checkout before that, because applied migrations could run again.';
+  using interrupt = catchInterrupt();
+  interrupt.signal.addEventListener('abort', () => {
+    log.error(unfinished);
+    process.exit(130);
+  });
 
-  // Best-effort undo of every completed step, then fail with the error.
-  const rollback = async (message: string, err: unknown): Promise<never> => {
-    for (const { from, to } of renamedSnapshots) {
-      try {
-        renameSync(to, from);
-      } catch (error) {
-        log.warn(
-          `db: Could not reverse snapshot rename for '${from}'. ` +
-            'The meta/ directory may be in a partial state.',
-        );
-        log.warn(String(error));
-      }
-    }
-    for (const { from, to } of renamed) {
-      try {
-        renameSync(join(migrationsDir, to), join(migrationsDir, from));
-      } catch {
-        // Keep reverting the remaining files.
-      }
-    }
-    if (journalRewritten && originalJournalBytes !== null) {
-      try {
-        writeFileSync(journalPath, originalJournalBytes);
-      } catch (error) {
-        log.warn(
-          `Could not restore ${dir}/meta/_journal.json after rollback. ` +
-            'The journal may be in a partial state.\n' +
-            'Regenerate it with `void db generate`, or restore it from version control.',
-        );
-        log.warn(String(error));
-      }
-    }
-    if (remoteRenamed && token && config) {
-      try {
-        const client = new PlatformClient(token, { root });
-        const reversed = renames.map(({ from, to }) => ({ from: to, to: from }));
-        await client.renameMigrations(config.projectId, reversed);
-      } catch {
-        log.warn('db: Could not reverse remote rename. Run `void deploy` to sync remote records.');
-      }
-    }
-    throw new Error(`${message}\n${String(err)}`, { cause: err });
-  };
-
+  let failure = 'db: Could not open the local database. This run changed nothing.';
   try {
-    for (const { from, to } of renames) {
-      renameSync(join(migrationsDir, from), join(migrationsDir, to));
-      renamed.push({ from, to });
-      log.step(`${from} → ${to}`);
-
-      const snapshotFrom = snapshotPathFor(stripSqlExt(from));
-      const snapshotTo = snapshotPathFor(stripSqlExt(to));
-      if (existsSync(snapshotFrom)) {
-        renameSync(snapshotFrom, snapshotTo);
-        renamedSnapshots.push({ from: snapshotFrom, to: snapshotTo });
+    await withLocalMigrationRecords(root, dialect, renames, async (renameRecords) => {
+      failure = unfinished;
+      if (token && config) {
+        try {
+          await new PlatformClient(token, { root }).renameMigrations(config.projectId, renames);
+        } catch (err) {
+          // After a conflict, the platform can have renamed some of the records.
+          if (err instanceof PlatformApiError && err.status < 500 && err.status !== 409) {
+            failure =
+              'db: The platform did not rename the migration records. This run changed nothing.';
+          }
+          throw err;
+        }
+        log.info('Remote migration records updated.');
       }
+      await renameRecords();
+    });
+
+    // Another command may have generated a migration while we waited for the platform.
+    const current = validatedJournal();
+    snapshotMoves.forEach(moveMigrationFile);
+    if (current) {
+      const tags = new Map(renames.map(({ from, to }) => [stripSqlExt(from), stripSqlExt(to)]));
+      writeJournal(migrationsDir, {
+        ...current,
+        entries: current.entries.map((entry) => ({
+          ...entry,
+          tag: tags.get(entry.tag) ?? entry.tag,
+        })),
+      });
+    }
+    fileMoves.forEach(moveMigrationFile);
+    for (const { from, to } of renames) {
+      log.step(`${from} → ${to}`);
     }
   } catch (err) {
-    await rollback('db: Failed to rename migration files. All changes have been reverted.', err);
+    throw new Error(`${failure}\n${String(err)}`, { cause: err });
   }
 
-  // Rewrite journal tags before the tracking tables, so a tracking failure also restores it.
-  if (journal) {
-    try {
-      const current = readJournal(migrationsDir, paths.sourceRelative);
-      if (!current) {
-        throw new Error(
-          `db: ${dir}/meta/_journal.json disappeared mid-run. File renames will be reverted.`,
-        );
-      }
-      const renameMap = new Map<string, string>();
-      for (const { from, to } of renames) {
-        renameMap.set(stripSqlExt(from), stripSqlExt(to));
-      }
-      const updatedEntries = current.entries.map((entry) => {
-        const next = renameMap.get(entry.tag);
-        return next ? { ...entry, tag: next } : entry;
-      });
-      // Set before writing, so a partial write is still restored.
-      journalRewritten = true;
-      writeJournal(migrationsDir, {
-        version: current.version,
-        dialect: current.dialect,
-        entries: updatedEntries,
-      });
-    } catch (err) {
-      await rollback(
-        `db: Failed to update ${dir}/meta/_journal.json. File renames have been reverted.`,
-        err,
-      );
-    }
-  }
-
-  if (dialect === 'postgresql') {
-    try {
-      await withPgClient(root, async (client) => {
-        const tableCheck = await client.query(
-          `SELECT 1 FROM information_schema.tables WHERE table_name = '_void_migrations' LIMIT 1`,
-        );
-        if (tableCheck.rows.length === 0) {
-          return;
-        }
-        await client.query('BEGIN');
-        try {
-          for (const { from, to } of renames) {
-            await client.query('UPDATE _void_migrations SET name = $1 WHERE name = $2', [to, from]);
-          }
-          await client.query('COMMIT');
-        } catch (err) {
-          await client.query('ROLLBACK');
-          throw err;
-        }
-      });
-    } catch (err) {
-      await rollback(
-        'db: Failed to update PostgreSQL tracking table. File renames have been reverted.\n' +
-          'Fix the database connection and run `void db rename-migrations` again.',
-        err,
-      );
-    }
-  } else if (dialect === 'mysql') {
-    try {
-      await withMySqlClient(root, async (client) => {
-        const rows = await client.query<Array<{ table_name: string }>>(
-          "SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = '_void_migrations' LIMIT 1",
-        );
-        if (rows.length === 0) {
-          return;
-        }
-        await client.query('START TRANSACTION');
-        try {
-          for (const { from, to } of renames) {
-            await client.query('UPDATE `_void_migrations` SET `name` = ? WHERE `name` = ?', [
-              to,
-              from,
-            ]);
-          }
-          await client.query('COMMIT');
-        } catch (err) {
-          // A lost connection also rolls back on the server, so report the first error.
-          await client.query('ROLLBACK').catch(() => {});
-          throw err;
-        }
-      });
-    } catch (err) {
-      await rollback(
-        'db: Failed to update MySQL tracking table. File renames have been reverted.\n' +
-          'Fix the database connection and run `void db rename-migrations` again.',
-        err,
-      );
-    }
-  } else {
-    const { openSqliteDatabase } = await import('../migrations/runner.ts');
-    const { databasePath: dbPath } = getLocalD1Target(root);
-    if (existsSync(dbPath)) {
-      try {
-        const db = await openSqliteDatabase(dbPath);
-        try {
-          const hasNew = db
-            .prepare(
-              "SELECT name FROM sqlite_master WHERE type='table' AND name='_void_migrations'",
-            )
-            .get();
-          const hasLegacy = db
-            .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='_migrations'")
-            .get();
-          const tableName = hasNew ? '_void_migrations' : hasLegacy ? '_migrations' : null;
-          if (tableName) {
-            const updateStmt = db.prepare(`UPDATE ${tableName} SET name = ? WHERE name = ?`);
-            const applyRenames = db.transaction(() => {
-              for (const { from, to } of renames) {
-                updateStmt.run(to, from);
-              }
-            });
-            applyRenames();
-          }
-        } finally {
-          db.close();
-        }
-      } catch (err) {
-        await rollback(
-          'db: Failed to update SQLite tracking table. File renames have been reverted.\n' +
-            'Fix the database issue and run `void db rename-migrations` again.',
-          err,
-        );
-      }
-    }
-  }
-
+  // Node reports a Ctrl+C from the synchronous steps in the next turn of the event loop.
+  await setImmediate();
   printSuccess(`Renamed ${formatCount(renames.length, 'migration')} to timestamp format.`);
 }
 
 // Void and Cloudflare bookkeeping tables. A full export skips them; app tables starting with `_` stay.
 const INTERNAL_TABLES = new Set([
   '_void_migrations',
+  '_void_migration_renames',
   '_void_migration_attempts',
   '_void_migration_lock',
   '_void_migration_fences',

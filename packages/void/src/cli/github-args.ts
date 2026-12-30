@@ -35,16 +35,11 @@ export type GithubArgs =
 
 /**
  * `[project]` and `--project <name>` name the same project, so only one may be given.
- * Values must not be blank and arrive untrimmed unless a command trims them.
+ * Values arrive untrimmed unless a command trims them.
  */
 export function toGithubArgs(input: CliInput): GithubArgs {
   const subcommand = input.path[1] as GithubArgs['subcommand'];
   const values = input.values as Record<string, string | boolean | undefined>;
-  for (const [name, value] of Object.entries(values)) {
-    if (typeof value === 'string' && value.trim() === '') {
-      throw new Error(`github: --${name} requires a value.`);
-    }
-  }
   if (
     subcommand === 'install' ||
     subcommand === 'installations' ||

@@ -1,4 +1,5 @@
 import { sql as drizzleSql } from 'drizzle-orm';
+import { PlatformBusyError } from '../cloudflare-read-budget.ts';
 import { getDomain, getProject, updateDomainStatus, updateDomainVerificationData } from '../db.ts';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
@@ -13,48 +14,83 @@ import {
 } from '../zero-trust/routing.ts';
 import { getCustomHostname, patchCustomHostname } from './cloudflare-api.ts';
 import type { CfFetchOptions, CustomHostnameInfo } from './cloudflare-api.ts';
+import {
+  confirmCustomDomainRoute,
+  CustomDomainRouteError,
+  syncCustomDomainRoute,
+} from './custom-domain-routes.ts';
+import { RouterRoutes } from './router-routes.ts';
 
 export type ActivateDomainResult = Readonly<{
   cf: CustomHostnameInfo;
   gateOk: boolean;
   activated: boolean; // true iff THIS call wrote KV + flipped status -> active
   awaitingDeployment: boolean; // gate passed but project has no slug routing yet
+  /** Why the platform couldn't create the domain's Workers route. An active domain stays active. */
+  routeProblem?: string;
 }>;
+
+/**
+ * Why an active domain has no route, after a check of the route failed. The domain can work, so
+ * a failure of Cloudflare is only logged: the hourly job creates a missing route. A rate limit is
+ * thrown, because it blocks every other request of the platform too.
+ */
+function activeRouteProblem(domain: Domain, error: unknown): string | undefined {
+  if (error instanceof CustomDomainRouteError) {
+    return error.message;
+  }
+  if (error instanceof PlatformBusyError) {
+    throw error;
+  }
+  console.error(`[activate-domain] couldn't check the route of ${domain.hostname}:`, error);
+  return undefined;
+}
 
 // Polls CF, evaluates the activation gate, and — when satisfied and the project
 // has live slug routing — copies the slug routing entry to `domain:<host>` in KV
 // and flips the DB row to active. Also refreshes verification_data. Mutates the
 // passed `domain` object's `status`/`verification_data` in place so a caller can
-// spread it directly. Shared by the status route and the reconciliation cron so
+// spread it directly. Shared by the status route and the scheduled maintenance so
 // the security gate has ONE definition. Note: when `wasPending` is false (domain
 // already active), `slugRouting` is not fetched and `awaitingDeployment` is
 // therefore always false — callers should pass pending rows.
 //
-// `options.retriggerDcv` gates the best-effort HTTP-DCV re-trigger PATCH (see the
-// PATCH block below). It defaults to OFF: the status route and the janitor never
-// PATCH. Only the HOURLY reconcile tier passes `true`, which bounds the
+// `options.retriggerDcv` gates the HTTP-DCV re-trigger PATCH (see the
+// PATCH block below). It defaults to OFF: the status route never
+// PATCHes. Only the HOURLY reconcile tier passes `true`, which bounds the
 // per-account CF custom-hostname API load — a burst of young pending domains on
 // the every-2-min fast tier would otherwise fire ~N PATCH/2min and risk 429ing
 // other tenants' hostname operations, while CF's own sub-minute early retries
 // already cover that window. The PATCH's real value (re-triggering the long tail
 // + resetting CF's decaying 7-day backoff) is fully served by the hourly cadence.
 //
-// `options.checkResponse` sees the raw custom-hostname read response; the
-// status route passes the read budget's check so a 429 is recorded.
+// `options.requests` counts every request to Cloudflare for the domain and sees
+// its raw response: the status route passes the read budget, so a 429 is
+// recorded, and the hourly job its own limit. Their `PlatformBusyError` ends
+// the activation, also after the domain became active.
+// `options.routes` lets a job that activates many domains list the zone's routes once.
+// `options.cf` is the custom hostname, when the caller has just read it.
 export async function tryActivateDomain(
   env: ApiEnv['Bindings'],
   db: Db,
   domain: Domain,
   project: Project,
-  options?: { retriggerDcv?: boolean; checkResponse?: CfFetchOptions['checkResponse'] },
+  options?: {
+    retriggerDcv?: boolean;
+    requests?: CfFetchOptions;
+    routes?: RouterRoutes;
+    cf?: CustomHostnameInfo;
+  },
 ): Promise<ActivateDomainResult> {
   // Capture original pending status before any mutation so awaitingDeployment
   // is computed against the pre-mutation state.
   const wasPending = domain.status === 'pending';
 
-  const cf = await getCustomHostname(env.CF_ZONE_ID, env.CF_API_TOKEN, domain.cf_hostname_id, {
-    checkResponse: options?.checkResponse,
-  });
+  const requests = options?.requests;
+  const routes = options?.routes ?? new RouterRoutes(env, env.CF_ZONE_ID, requests);
+  const cf =
+    options?.cf ??
+    (await getCustomHostname(env.CF_ZONE_ID, env.CF_API_TOKEN, domain.cf_hostname_id, requests));
 
   // Custom-hostname validation has two independent axes:
   //   - Hostname OWNERSHIP — the input to the top-level `status`. CF accepts
@@ -95,12 +131,27 @@ export async function tryActivateDomain(
   // actually happened (activation also requires `domain.status === 'pending'`).
   let slugRouting: string | null = null;
   let activated = false;
+  let routeProblem: string | undefined;
   if (gateOk && wasPending) {
     // A protected project needs an exact-host Access application and its
     // audience in dispatch routing before this custom hostname can become
     // reachable. Reconciliation is idempotent and fails closed: a Cloudflare
     // API failure leaves the domain pending with no routing entry.
     await reconcileProjectZeroTrustDomains(env, db, project.id, { verifiedDomainId: domain.id });
+  }
+  // Before the routing entry, so a domain only becomes active with a route. An active domain can
+  // have lost its route in Cloudflare.
+  if (gateOk || !wasPending) {
+    try {
+      await syncCustomDomainRoute(env, db, routes, domain.hostname, domain.id);
+    } catch (error) {
+      if (wasPending && !(error instanceof CustomDomainRouteError)) {
+        throw error;
+      }
+      routeProblem = activeRouteProblem(domain, error);
+    }
+  }
+  if (gateOk && wasPending && !routeProblem) {
     await db.transaction(async (tx) => {
       await tx.execute(drizzleSql`SELECT id FROM projects WHERE id = ${project.id} FOR UPDATE`);
       const [lockedProject, lockedDomain] = await Promise.all([
@@ -140,7 +191,15 @@ export async function tryActivateDomain(
     });
   }
 
-  const awaitingDeployment = gateOk && wasPending && !slugRouting;
+  if (activated) {
+    try {
+      await confirmCustomDomainRoute(env, db, routes, domain.hostname);
+    } catch (error) {
+      routeProblem = activeRouteProblem(domain, error);
+    }
+  }
+
+  const awaitingDeployment = gateOk && wasPending && !routeProblem && !slugRouting;
 
   if (cf.ownership_verification || cf.ssl.validation_records) {
     const verificationData: DomainVerificationData = {
@@ -151,7 +210,7 @@ export async function tryActivateDomain(
     domain.verification_data = verificationData;
   }
 
-  // Best-effort re-trigger of HTTP DCV for an add-first domain that hasn't yet
+  // Re-trigger of HTTP DCV for an add-first domain that hasn't yet
   // validated. Void creates the CF hostname with `ssl.method:'http'` before the
   // user points the CNAME at `cname.void.app`; per CF's Create Custom Hostname
   // API docs the PATCH method must be used once the domain is pointing at the
@@ -167,16 +226,11 @@ export async function tryActivateDomain(
   //     flow, user still publishing `_acme-challenge` records) must keep its
   //     existing method — switching it to HTTP-DCV would discard the user's
   //     in-progress validation and break the no-migration guarantee.
-  // Fully isolated — a PATCH failure must never throw or affect the result.
+  // It comes last, and a failure is thrown so that it counts toward the limit of
+  // the scheduled run. The next hourly run sends the PATCH again.
   if (options?.retriggerDcv && wasPending && !gateOk && cf.ssl.method === 'http') {
-    await patchCustomHostname(env.CF_ZONE_ID, env.CF_API_TOKEN, domain.cf_hostname_id).catch(
-      (err: unknown) =>
-        console.error(
-          `[activate-domain] failed to re-trigger HTTP DCV for ${domain.hostname}:`,
-          err,
-        ),
-    );
+    await patchCustomHostname(env.CF_ZONE_ID, env.CF_API_TOKEN, domain.cf_hostname_id, requests);
   }
 
-  return { cf, gateOk, activated, awaitingDeployment };
+  return { cf, gateOk, activated, awaitingDeployment, routeProblem };
 }
