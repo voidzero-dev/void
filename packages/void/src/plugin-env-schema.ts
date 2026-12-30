@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { parseEnv } from 'node:util';
 import { join, resolve } from 'pathslash';
 import { loadEnv, normalizePath, resolveEnvPrefix } from 'vite';
@@ -38,10 +38,9 @@ type EnvSchemaPlugin = Plugin & {
 export type EnvSchemaPluginOptions = {
   /**
    * Called after env.ts is imported with the structural facts needed to
-   * configure production bindings, or undefined when the app has no schema.
-   * Values never cross this callback.
+   * configure production bindings. Values never cross this callback.
    */
-  onSchema?: (facts: EnvSchemaFacts | undefined) => void;
+  onSchema?: (facts: EnvSchemaFacts) => void;
 };
 
 export type EnvSchemaFacts = {
@@ -220,7 +219,6 @@ export function envSchemaPlugin(
   async function emitSchemaFacts() {
     const { schema } = appEnv;
     if (!schema || !options.onSchema) {
-      options.onSchema?.(undefined);
       return;
     }
     const keys = Object.keys(schema);
@@ -239,14 +237,12 @@ export function envSchemaPlugin(
   }
 
   function regenerateTypes() {
-    const typesFile = join(outDir, 'env.d.ts');
     if (!envFile) {
-      rmSync(typesFile, { force: true });
       return;
     }
     mkdirSync(outDir, { recursive: true });
     const { dts } = generateEnvTypes(envFile, outDir);
-    writeFileIfChanged(typesFile, dts);
+    writeFileIfChanged(join(outDir, 'env.d.ts'), dts);
   }
 
   async function importUserEnv(strict = false) {

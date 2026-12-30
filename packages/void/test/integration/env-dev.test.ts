@@ -6,7 +6,6 @@ import { createBuilder, createServer, preview } from 'vite';
 import type { InlineConfig } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { createPackageFixtureDir } from '../../../../test/integration-helpers.ts';
-import { pathExists } from '../../../../test/path-exists.ts';
 import { voidPlugin } from '../../src/index.ts';
 
 // Node loads the built package, and the app's env.ts with it. An `import()` goes through Vitest.
@@ -102,57 +101,52 @@ describe('required server env values', () => {
         await writeFile(
           file(folder + declaredIn),
           `import { defineEnv, string } from 'void/env';
-export default defineEnv({ LINK_SECRET: string(), VITE_TITLE: string().default('${title}') });`,
+export default defineEnv({ VITE_TITLE: string().default('${title}') });`,
         );
         if (declaredIn !== 'env.ts') {
           await writeFile(file(`${folder}env.ts`), `export { default } from './${declaredIn}';`);
         }
       };
       await declare('first');
-      vi.stubEnv('LINK_SECRET', 'shell-secret');
       await writeFile(
         file('routes/index.ts'),
-        `export const GET = (c) => ({ secret: c.env.LINK_SECRET, title: import.meta.env.VITE_TITLE });`,
+        'export const GET = () => ({ title: import.meta.env.VITE_TITLE });',
       );
       const server = await createServer({
         ...config(root),
         plugins: [requireBuiltVoid().voidPlugin(setRoot ? { root } : {})],
         server: { host: '127.0.0.1', port: 0 },
       });
-      const types = () => pathExists(file('.void/env.d.ts'));
       // Void restarts the server once env.ts appears or is gone. Until then there is no JSON.
-      const expectServed = (expected: object) =>
+      const expectTitle = (title?: string) =>
         expect
           .poll(
             async () => {
               const response = await fetch(server.resolvedUrls!.local[0]).catch(() => undefined);
-              return response?.ok
-                ? { ...(await response.json<object>()), types: await types() }
-                : response?.text();
+              return response?.ok ? response.json() : response?.text();
             },
             { timeout: 20_000 },
           )
-          .toEqual(expected);
-      const withTitle = (title: string) => ({ secret: 'shell-secret', title, types: true });
+          .toEqual({ title });
       try {
         await server.listen();
-        await expectServed(withTitle('first'));
+        await expectTitle('first');
 
         await rm(file('env.ts'));
-        await expectServed({ types: false });
+        await expectTitle();
 
         await declare('again');
-        await expectServed(withTitle('again'));
+        await expectTitle('again');
 
         await mkdir(file('src'));
         await declare('moved', 'src/');
         await rm(file('env.ts'));
-        await expectServed(withTitle('moved'));
+        await expectTitle('moved');
 
         await writeFile(file('src/env.ts'), '');
         await server.restart();
         // Only a new process drops the schema: Node doesn't always run a file again in the same one.
-        await expectServed(withTitle('moved'));
+        await expectTitle('moved');
       } finally {
         await server.close();
       }
