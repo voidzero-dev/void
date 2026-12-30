@@ -718,7 +718,7 @@ async function withFallbackOrigin<T>(
     }
     throw new OperatorError(
       502,
-      `Cloudflare didn't confirm the fallback origin${reason ? `: ${reason}` : '.'} Void doesn't know if it is ${customDomainTarget(env)}. ${customDomainsWithoutOrigin(env, isFeatureOn)} Try again.`,
+      `Cloudflare didn't confirm the fallback origin${reason ? `: ${reason}` : '.'} Void doesn't know if it is ${customDomainTarget(env)}. ${customDomainsWithoutOrigin(env, isFeatureOn)} Try again. If this happens again, open SSL/TLS → Custom Hostnames in the Cloudflare dashboard. If the zone has no fallback origin there, set it to ${customDomainTarget(env)}, then try again.`,
       'operator_error',
     );
   }
@@ -783,7 +783,7 @@ export async function changePlatformFeature(
       }
       throw new OperatorError(
         error.status,
-        `${error.message} ${published ? "Void sent the saved setting to the platform's Workers." : "Void couldn't send the saved setting to the platform's Workers yet. It tries again within a few minutes."}`,
+        `${error.message} The setting was already saved as on${published ? ", and the platform's Workers have it now." : ", but Void couldn't send it to the platform's Workers yet. It tries again within a few minutes."}`,
         error.code,
         error.details,
       );

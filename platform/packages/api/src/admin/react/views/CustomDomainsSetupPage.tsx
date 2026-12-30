@@ -544,7 +544,14 @@ function fallbackOriginNote({
         ),
       }
     : {
-        text: 'Cloudflare didn’t respond, so Void doesn’t know if the fallback origin is set.',
+        opens: 'saas',
+        text: (
+          <>
+            Cloudflare didn’t confirm the fallback origin, so Void doesn’t know if it is{' '}
+            <b>{target}</b>. Check again in a minute. If this happens again, open Cloudflare. If{' '}
+            {zone} has no fallback origin there, set it to <b>{target}</b>.
+          </>
+        ),
       };
 }
 

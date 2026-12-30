@@ -219,7 +219,7 @@ test('built CLI publishes custom domains that are on while Cloudflare does not r
 
   const output = await run(['feature', 'custom-domains', 'on', '--yes']);
   expect(output.code).toBe(1);
-  expect(oneLine(output.stderr)).toContain('Void sent the saved setting to the platform s Workers');
+  expect(oneLine(output.stderr)).toContain('and the platform s Workers have it now');
   expect(JSON.parse((await published())!)).toMatchObject({
     deployment: { capabilities: { customDomains: true } },
   });

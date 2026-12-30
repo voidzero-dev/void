@@ -630,6 +630,30 @@ it.each([
   }
   expect(put).not.toHaveBeenCalled();
   expect(await savedCapabilities()).toMatchObject({ customDomains: false });
+
+  // Trying again can give the same response, so the message says what an administrator can do.
+  const { body } = await setFeature('custom-domains', 'on', confirmedOrigin);
+  expect(body.message).toContain(
+    'open SSL/TLS → Custom Hostnames in the Cloudflare dashboard. If the zone has no fallback origin there, set it to cname.example.app, then try again.',
+  );
+  answerCloudflare = zoneAnswers({ origin: 'cname.example.app', status: 'active' }, put);
+  expect(await setFeature('custom-domains', 'on', confirmedOrigin)).toMatchObject({
+    status: 200,
+    body: { changed: true },
+  });
+  expect(put).not.toHaveBeenCalled();
+});
+
+it("doesn't say that it changed nothing and that it sent the setting", async () => {
+  await installed({ customDomains: true });
+  answerCloudflare = zoneAnswers(null, () => cfSuccess({}));
+  const { status, body } = await setFeature('custom-domains', 'on', {
+    confirmed: { current: 'on' },
+  });
+  expect({ status, error: body.error }).toEqual({ status: 409, error: 'preview_changed' });
+  expect(body.message).toMatch(
+    /Void changed nothing\. .* The setting was already saved as on, and the platform's Workers have it now\.$/,
+  );
 });
 
 it.each([
@@ -693,7 +717,9 @@ it.each([
 
   const retried = await setFeature('custom-domains', 'on', { confirmed: { current: 'on' } });
   expect(retried.status).toBeGreaterThanOrEqual(400);
-  expect(retried.body.message).toMatch(/ Void sent the saved setting to the platform's Workers\.$/);
+  expect(retried.body.message).toMatch(
+    / The setting was already saved as on, and the platform's Workers have it now\.$/,
+  );
   expect(await publishedCapabilities()).toMatchObject({ customDomains: true });
 });
 

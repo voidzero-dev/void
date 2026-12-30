@@ -633,6 +633,36 @@ it('sets a missing fallback origin when custom domains are already on', async ()
   expect(pageErrors).toEqual([]);
 }, 30_000);
 
+it('says how to set the fallback origin by hand when Cloudflare doesn’t confirm it', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  let isSet = false;
+  answerCloudflare = readyZone(() =>
+    isSet
+      ? cfSuccess({ origin: 'cname.example.app', status: 'active' })
+      : cfError('Not found', 404, 7003),
+  );
+  await installed({});
+  await page.goto(`${ORIGIN}/admin/features/custom-domains`);
+  await featureSwitch('Custom domains').click();
+  await lastStep()
+    .getByRole('alert')
+    .getByText('If the zone has no fallback origin there, set it to cname.example.app')
+    .waitFor();
+
+  await saveSetting('customDomains', true);
+  await page.reload();
+  const note = lastStep().getByRole('status');
+  await note.getByText('Cloudflare didn’t confirm the fallback origin').waitFor();
+  expect(await note.textContent()).toContain(
+    'If example.app has no fallback origin there, set it to cname.example.app.',
+  );
+  await note.getByRole('button', { name: 'Open in Cloudflare' }).waitFor();
+  isSet = true;
+  await note.getByRole('button', { name: 'Check again' }).click();
+  await expect.poll(() => page.getByLabel('Done').count()).toBe(4);
+  expect(pageErrors).toEqual([]);
+}, 30_000);
+
 it.each([
   ['without a dedicated zone', { dedicated: false }, false, 1],
   ['when the zone setting doesn’t say', {}, false, 1],
