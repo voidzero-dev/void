@@ -5,6 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { build as bundle } from 'esbuild';
 import type { Browser } from 'playwright';
 import { build, createServer } from 'vite';
 import type { Plugin, ViteDevServer } from 'vite';
@@ -30,6 +31,8 @@ const voidRedirect: Plugin = {
 const pages = {
   void: `import { defer, requestLocal, waitUntil } from 'void';\ndocument.body.dataset.loaded = [defer, requestLocal, waitUntil].map((helper) => typeof helper).join(' ');\n`,
   'void/handler': `import { defer, requestLocal, waitUntil } from 'void/handler';\ndocument.body.dataset.loaded = [defer, requestLocal, waitUntil].map((helper) => typeof helper).join(' ');\n`,
+  // A package that bundles and minifies its own copy.
+  books: `import { defer, requestLocal, waitUntil } from 'books';\ndocument.body.dataset.loaded = [defer, requestLocal, waitUntil].map((helper) => typeof helper).join(' ');\n`,
 };
 
 async function writeApp(): Promise<void> {
@@ -38,6 +41,22 @@ async function writeApp(): Promise<void> {
     join(import.meta.dirname, '..', '..'),
     join(root, 'node_modules', 'void'),
     process.platform === 'win32' ? 'junction' : 'dir',
+  );
+  const books = join(root, 'node_modules/books');
+  await bundle({
+    stdin: {
+      contents: "export { defer, requestLocal, waitUntil } from 'void/handler';",
+      resolveDir: join(import.meta.dirname, '../..'),
+    },
+    bundle: true,
+    minify: true,
+    format: 'esm',
+    platform: 'neutral',
+    outfile: join(books, 'index.js'),
+  });
+  await writeFile(
+    join(books, 'package.json'),
+    JSON.stringify({ name: 'books', type: 'module', exports: './index.js' }),
   );
   await Promise.all(
     Array.from(Object.entries(pages).entries(), async ([index, [specifier, source]]) => {

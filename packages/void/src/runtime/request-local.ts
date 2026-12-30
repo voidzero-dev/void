@@ -2,8 +2,9 @@
  * Request-scoped state and background work, as app code sees them.
  *
  * Page modules import from `void` beside their loaders, so this module also loads in the
- * browser and imports nothing. It reads what `request-scope.ts` keeps on `globalThis`. Only
- * that server-only module opens a request, so without it there is none.
+ * browser. It has no static imports, and loads `cloudflare:workers` only in a Worker. It reads what
+ * `request-scope.ts` keeps on `globalThis`. Only that server-only module opens a request, so without
+ * it there is none.
  */
 
 /** A value that lives for one request. */
@@ -52,12 +53,12 @@ export type RequestScopeView = {
 type ScopeStore = { getStore(): RequestScopeView | undefined };
 
 /**
- * @internal The `globalThis` key of {@link RequestServerApi}. The first copy of `request-scope.ts`
- * that has it creates it for every copy, so only add optional fields.
+ * @internal The `globalThis` key of {@link RequestServerApi}. The first copy of Void that has it
+ * creates it for every copy, so only add optional fields.
  */
 export const REQUEST_SERVER_API_SYMBOL: unique symbol = Symbol.for('void.requestServerApi.v1');
 
-/** @internal What `request-scope.ts` does for this module, which can't import it. */
+/** @internal What this module needs on a server, and can't import because it also loads in browsers. */
 export type RequestServerApi = {
   /**
    * Runs `fn` as a new, empty request. Missing until `request-support.ts` of the app's version of
@@ -66,6 +67,8 @@ export type RequestServerApi = {
    * its answer.
    */
   begin?: (<T>(fn: () => T) => T) | undefined;
+  /** Cloudflare's own `waitUntil`, which works in any handler. Only workerd has it. */
+  waitUntil?: ((promise: Promise<unknown>) => void) | undefined;
 };
 
 function serverApi(): RequestServerApi | undefined {
@@ -200,40 +203,44 @@ function logBackgroundError(error: unknown): void {
   console.error('[void] waitUntil() work failed:', error);
 }
 
-type CloudflareWorkersModule = {
-  specifier: string;
-  waitUntil?: (promise: Promise<unknown>) => void;
-};
-
 /**
- * Cloudflare's own `waitUntil`, which works in any handler. Every copy of this module loads it for
- * itself, so a dependency that bundles `void/handler` needs nothing from the app's version of Void.
+ * Every copy of this module loads Cloudflare's `waitUntil` for itself, so a dependency that bundles
+ * `void/handler` needs nothing from the app's version of Void. They share it, because a handler in
+ * `vp dev` can import a file with a copy of its own, and call it before that copy has loaded it.
  */
-const cloudflareWorkers: CloudflareWorkersModule = /* @__PURE__ */ loadCloudflareWorkers();
+const cloudflareWorkers: { specifier: string; api: RequestServerApi } =
+  /* @__PURE__ */ loadCloudflareWaitUntil();
 
-function loadCloudflareWorkers(): CloudflareWorkersModule {
+function loadCloudflareWaitUntil(): typeof cloudflareWorkers {
   // Only workerd has this module. A bundler for the browser fails on an import that names it, even on
-  // a branch that never runs there, and a minifier would put a constant back into the import.
-  const loaded: CloudflareWorkersModule = { specifier: 'cloudflare:workers' };
+  // a branch that never runs there. A minifier puts a constant back into the import, but not a field
+  // of an object that this function returns.
+  const workers = {
+    specifier: 'cloudflare:workers',
+    api: ((globalThis as { [REQUEST_SERVER_API_SYMBOL]?: RequestServerApi })[
+      REQUEST_SERVER_API_SYMBOL
+    ] ??= {}),
+  };
   if (onWorkerd()) {
-    (import(/* @vite-ignore */ loaded.specifier) as Promise<CloudflareWorkersModule>)
+    (import(/* @vite-ignore */ workers.specifier) as Promise<Pick<RequestServerApi, 'waitUntil'>>)
       .then(({ waitUntil }) => {
-        loaded.waitUntil = waitUntil;
+        workers.api.waitUntil = waitUntil;
       })
       .catch(() => {});
   }
-  return loaded;
+  return workers;
 }
 
 /** @internal Hands `work` to Cloudflare where no entry point's `waitUntil` is known. */
 export function keepInvocationAlive(work: Promise<void>): void {
-  if (!cloudflareWorkers.waitUntil) {
+  const { waitUntil: keep } = cloudflareWorkers.api;
+  if (!keep) {
     throw outsideRequestError(
       'waitUntil()',
       'Call it inside a handler. At the top of a file, start the promise without waitUntil().',
     );
   }
-  cloudflareWorkers.waitUntil(work);
+  keep(work);
 }
 
 /**
