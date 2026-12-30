@@ -71,7 +71,8 @@ import { callApp } from 'void/apps';
 
 export const GET = defineHandler(async (c) => {
   const res = await callApp('inbox', '/api/notifications/count');
-  return c.json(await res.json<{ unread: number }>());
+  const { unread }: { unread: number } = await res.json();
+  return c.json({ unread });
 });
 ```
 
@@ -443,7 +444,8 @@ try {
   const res = await callApp('inbox', '/api/notifications/count', {
     signal: AbortSignal.timeout(1000),
   });
-  unread = (await res.json<{ unread: number }>()).unread;
+  const body: { unread: number } = await res.json();
+  unread = body.unread;
 } catch (error) {
   if (!(error instanceof AppCallError)) throw error;
 }

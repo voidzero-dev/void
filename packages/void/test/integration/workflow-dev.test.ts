@@ -49,7 +49,7 @@ async function checkTypes(root: string, allowJs?: boolean) {
         noEmit: true,
         allowImportingTsExtensions: true,
         target: 'ES2022',
-        lib: ['ES2022'],
+        lib: ['ES2022', 'DOM'],
         module: 'NodeNext',
         jsx: 'preserve',
         allowJs,
@@ -277,6 +277,7 @@ export default defineWorkflowEntrypoint({ class: Bill });`,
     `import Notify from './workflows/notify.ts';
 import type { WorkflowBinding } from 'void/workflows';
 import type { CloudBindings } from 'void/handler';
+import type { WorkflowBatchCreateResult, WorkflowInstance } from 'void/cloudflare';
 declare const env: CloudBindings;
 const notify = env.WORKFLOW_NOTIFY;
 const options = { params: { id: '1' } };

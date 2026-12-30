@@ -45,7 +45,7 @@ Add `void/env` to your TypeScript types:
 }
 ```
 
-This provides binding and Workers runtime types. For custom bindings in `void.config.ts`, run `void prepare` or start the dev server or build to type them on `c.env`. See [Custom Binding Types](../guide/type-safety.md#custom-binding-types) for RPC methods on service and Durable Object bindings.
+This adds types for your bindings and for the `cloudflare:workers` module. To name one of Cloudflare's types, such as `D1Database`, [import it from `void/cloudflare`](../guide/type-safety.md#cloudflare-types). For custom bindings in `void.config.ts`, run `void prepare` or start the dev server or build to type them on `c.env`. See [Custom Binding Types](../guide/type-safety.md#custom-binding-types) for RPC methods on service and Durable Object bindings.
 
 ### Available bindings
 
