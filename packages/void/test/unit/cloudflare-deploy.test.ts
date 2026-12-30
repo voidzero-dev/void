@@ -4185,7 +4185,7 @@ const KITCHEN_SINK_NON_ID_BINDINGS = {
   migrations: [{ tag: 'v1', new_sqlite_classes: ['Sandbox'] }],
   containers: [{ class_name: 'Sandbox', image: './Dockerfile' }],
   vars: { __VOID_AI_GATEWAY: 'my-gateway', PUBLIC_FLAG: 'on' },
-  assets: { directory: '../client', binding: 'ASSETS' },
+  assets: { directory: './dist/client', binding: 'ASSETS' },
   triggers: { crons: ['0 0 * * *'] },
   rules: [{ type: 'ESModule', globs: ['**/*.js'] }],
   observability: { enabled: true },
@@ -5402,39 +5402,6 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
     expect(trace).toContain('upload');
     expect(trace).not.toContain('provision');
     expect(wranglerArgs.filter(isUpload).at(-1)).toContain(toSlash(generatedStaticConfig(root)));
-  });
-
-  it('uploads a Vite SPA from the folder that its build put it in', async () => {
-    const root = await makeProject({
-      'package.json': JSON.stringify({ name: 'viteapp', dependencies: { vite: '6.0.0' } }),
-      'void.json': JSON.stringify({}),
-      'wrangler.jsonc': JSON.stringify({ account_id: 'acc123' }),
-      'index.html': '<!doctype html><div id="app"></div>',
-      'vite.config.ts':
-        "import { voidPlugin } from 'void'; export default { build: { outDir: 'out' }, plugins: [voidPlugin()] };",
-      'dist/client/index.html': '<h1>Built before</h1>',
-      'dist/ssr/wrangler.json': '{"assets":{"directory":"../client"}}',
-      '.void/preview-deploy-config.json': '{"configPath":"../../dist/ssr/wrangler.json"}',
-    });
-    const { deps, exitCalls } = harness({
-      runStaticBuild: async () => {
-        await mkdir(join(root, 'out/client'), { recursive: true });
-        await writeFile(join(root, 'out/client/index.html'), '<h1>Built now</h1>');
-        await writeFile(
-          join(root, 'dist/ssr/wrangler.json'),
-          '{"assets":{"directory":"../../out/client"}}',
-        );
-      },
-    });
-    await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
-
-    expect(exitCalls).toEqual([]);
-    const configPath = generatedStaticConfig(root);
-    const { assets } = JSON.parse(await readFile(configPath, 'utf8')) as {
-      assets: { directory: string };
-    };
-    const deployed = join(dirname(configPath), assets.directory, 'index.html');
-    expect(await readFile(deployed, 'utf8')).toBe('<h1>Built now</h1>');
   });
 
   it('scrubs stale managed markers from a native static build', async () => {
@@ -9691,7 +9658,6 @@ describe('runCloudflareDeploy — id-bearing binding identity pin', () => {
     generated: Record<string, unknown>,
   ): Promise<void> {
     await mkdir(join(root, '.wrangler', 'deploy'), { recursive: true });
-    await mkdir(join(root, 'dist', 'client'), { recursive: true });
     await mkdir(join(root, 'dist', 'ssr'), { recursive: true });
     await writeFile(
       join(root, '.wrangler', 'deploy', 'config.json'),

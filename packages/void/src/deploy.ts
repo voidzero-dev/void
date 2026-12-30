@@ -1,10 +1,10 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { createDeployArtifact } from '@void/deploy-core';
 import type { DeployArtifact, DeployManifest } from '@void/deploy-core';
-import { resolve } from 'pathslash';
+import { resolve, join } from 'pathslash';
 import { analyzeApplication } from './application-routing.ts';
 import { hasApiRoutes, hasDocumentRoutes } from './asset-routing.ts';
-import { resolveBuildOutputDirs } from './cli/build-output-dir.ts';
+import { resolveDistDir, resolveWorkerDirName } from './cli/build-output-dir.ts';
 import { prepareCfBuildOutput as prepareInternalCfBuildOutput } from './cli/cf-build-output.ts';
 import {
   resolveDeployedAssetConfig,
@@ -30,7 +30,7 @@ import {
 import { resolveManagedCloudflareSettings } from './cli/managed-cloudflare-support.ts';
 import { buildStaticManifest, collectAndHashAssets, collectWorkerFiles } from './cli/package.ts';
 import { detectPreset } from './cli/preset.ts';
-import { findBuiltStaticOutput } from './cli/static-output.ts';
+import { findStaticOutputProblem } from './cli/static-output.ts';
 import { resolveAppLiveBindingConfig } from './cli/wrangler.ts';
 import { readHashedAssetsPrefix } from './client-asset-manifest.ts';
 import { readConfig, isNodeTarget } from './config.ts';
@@ -152,12 +152,15 @@ export async function prepareDeployArtifact(
     }
   }
   if (preset) {
-    const outputDir = findBuiltStaticOutput(root, preset);
-    if (!existsSync(outputDir)) {
+    const outputProblem = findStaticOutputProblem(root, preset.outputDir);
+    if (outputProblem) {
+      throw new Error(outputProblem);
+    }
+    if (!existsSync(preset.outputDir)) {
       throw new Error('Static build output is missing. Run the app build first.');
     }
-    const rules = mergeAndLintRoutingRules(outputDir, config.routing);
-    const { assetManifest, assetPaths } = await collectAndHashAssets(outputDir);
+    const rules = mergeAndLintRoutingRules(preset.outputDir, config.routing);
+    const { assetManifest, assetPaths } = await collectAndHashAssets(preset.outputDir);
     if (!assetPaths.size) {
       throw new Error('Static build output is empty. Run the app build first.');
     }
@@ -165,7 +168,7 @@ export async function prepareDeployArtifact(
       appType: preset.appType,
       alwaysUseHttps: config.routing?.alwaysUseHttps,
       subdomains: config.routing?.subdomains,
-      hashedAssetsPrefix: readHashedAssetsPrefix(outputDir),
+      hashedAssetsPrefix: readHashedAssetsPrefix(preset.outputDir),
       notFound: config.routing?.notFound,
       sendsFilesFirst: options.filesFirst,
       ...rules,
@@ -195,7 +198,9 @@ export async function prepareDeployArtifact(
       'Artifact preparation requires a build without remote data or deploy-time prerendering.',
     );
   }
-  const { serverDir: workerDir, clientDir } = resolveBuildOutputDirs(root);
+  const dist = resolveDistDir(root);
+  const workerDir = join(dist, resolveWorkerDirName(dist));
+  const clientDir = join(dist, 'client');
   const { paths, dialect, bindings, authEnabled, scan } = analysis;
   const { gate, webSockets: websockets } = deployedAppCalls(workerDir, analysis);
   const builtMiddleware = readBuiltMiddleware(workerDir);

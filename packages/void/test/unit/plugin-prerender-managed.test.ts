@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it } from 'vite-plus/test';
-import { CLOUDFLARE_OUTPUT_PLUGIN } from '../../src/plugin-cloudflare.ts';
 import { prerenderPlugin } from '../../src/plugin-prerender.ts';
 
 describe('managed static prerender isolation', () => {
@@ -19,11 +18,6 @@ describe('managed static prerender isolation', () => {
     const hook = plugin.buildApp;
     const handler = typeof hook === 'function' ? hook : hook?.handler;
     expect(handler).toBeTypeOf('function');
-    const missing = '/path/that/must/not/be-read';
-    const output = {
-      name: CLOUDFLARE_OUTPUT_PLUGIN,
-      api: { outputDirs: () => ({ serverDir: missing, clientDir: missing }) },
-    };
-    await handler!.call({} as never, { config: { plugins: [output] } } as never);
+    await handler!.call({} as never, {} as never);
   });
 });

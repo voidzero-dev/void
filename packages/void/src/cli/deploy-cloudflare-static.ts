@@ -80,7 +80,7 @@ import { readWranglerHtmlHandling } from './package.ts';
 import { detectPreset } from './preset.ts';
 import type { StaticPreset, FrameworkPreset } from './preset.ts';
 import { deleteEnvVarCaseAware } from './provision.ts';
-import { findBuiltStaticOutput, findStaticOutputProblem } from './static-output.ts';
+import { findStaticOutputProblem } from './static-output.ts';
 import type { AssetConfig } from './types.ts';
 import { readWranglerManagedQueueCleanupCandidates } from './wrangler.ts';
 
@@ -298,7 +298,6 @@ export async function resolveCloudflareVoidStaticPreset(
   return {
     buildCommand: resolveFullDeployBuildCommand(root, voidConfig.inference?.build).command,
     outputDir: join(root, 'dist', 'client'),
-    isVoidBuild: true,
     appType: 'static',
   };
 }
@@ -507,9 +506,8 @@ export async function runCloudflareStaticDeploy(
   }
   progress.start('prepare');
   log.step(withDeployStep(progress, 'Preparing deployment...'));
-  const outputDir = findBuiltStaticOutput(root, preset);
-  if (!existsSync(outputDir)) {
-    log.error(`deploy: Output directory '${outputDir}' not found. Run the build first.`);
+  if (!existsSync(preset.outputDir)) {
+    log.error(`deploy: Output directory '${preset.outputDir}' not found. Run the build first.`);
     return exit(1);
   }
   if (!assertUploaderStillPinned()) {
@@ -527,7 +525,7 @@ export async function runCloudflareStaticDeploy(
   }
 
   const edgeRouting = planStaticEdgeRouting({
-    outputDir,
+    outputDir: preset.outputDir,
     appType: preset.appType,
     routing: voidConfig.routing,
     htmlHandling: readWranglerHtmlHandling(rootConfig),
@@ -557,7 +555,7 @@ export async function runCloudflareStaticDeploy(
     name: workerName,
     accountId,
     main: relative(dirname(staticConfigPath), entryPath),
-    assetsDirectory: relative(dirname(staticConfigPath), outputDir),
+    assetsDirectory: relative(dirname(staticConfigPath), preset.outputDir),
     compatibilityDate:
       voidConfig.worker?.compatibility_date ??
       readWranglerTopLevelString(rootConfig, 'compatibility_date') ??
@@ -598,7 +596,7 @@ export async function runCloudflareStaticDeploy(
 
   const stagedAssetsDirectory = join(stagingDirectory, 'assets');
   stageCloudflareStaticAssets({
-    sourceDirectory: outputDir,
+    sourceDirectory: preset.outputDir,
     destinationDirectory: stagedAssetsDirectory,
     headers: edgeRouting.assetHeaders,
     // Both uploaders read this staged copy: Wrangler applies only its own ignore rules, which

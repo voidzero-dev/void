@@ -137,4 +137,4 @@ export default defineConfig({
 ```
 
 - `inference.appType`: `"void"`, `"framework"`, `"spa"`, or `"static"`
-- `inference.outputDir`: output directory for static app types (relative to project root). Defaults to `"dist"`. In an app with `voidPlugin()`, it defaults to the folder that the last build wrote the browser files to: `dist/client`, unless the Vite config moves it
+- `inference.outputDir`: output directory for static app types (relative to project root). Defaults to `"dist"`, or `"dist/client"` when the project depends on `void`, because `voidPlugin()` writes browser files there

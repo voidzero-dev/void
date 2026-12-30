@@ -240,8 +240,6 @@ export function nodeTargetPlugin(
           build: { outDir: 'dist/client' },
           environments: {
             ssr: { build: ssrBuildOptions },
-            // The server looks for the files here, so an app can't move them.
-            client: { build: { outDir: 'dist/client' } },
           },
           // Opt into Vite's multi-environment builder (without this,
           // Vite uses the legacy single-environment builder).

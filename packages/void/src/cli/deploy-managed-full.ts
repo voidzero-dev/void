@@ -36,7 +36,7 @@ import { buildEnv } from '../shared/untrusted-env.ts';
 import { hasWorkerReadiness } from '../shared/worker-readiness.ts';
 import { validateSsrEntry } from '../ssr/entry.ts';
 import { managedWorkflowDefinitions } from '../workflows/config.ts';
-import { resolveBuildOutputDirs } from './build-output-dir.ts';
+import { resolveDistDir, resolveWorkerDirName } from './build-output-dir.ts';
 import type { PlatformClient, ProjectSubdomains } from './client.ts';
 import { buildOrExit, runDeployBuild } from './deploy-build.ts';
 import {
@@ -189,11 +189,10 @@ export async function runFullDeploy(
   const frameworkBuildCmd = fwPreset
     ? formatProjectCommand(root, fwPreset.buildCommand)
     : undefined;
-  const { serverDir: workerDir, clientDir } = resolveBuildOutputDirs(
-    root,
-    fwPreset,
-    frameworkBuildCmd,
-  );
+  const distDir = resolveDistDir(root, fwPreset, frameworkBuildCmd);
+  const workerDirName = resolveWorkerDirName(distDir, fwPreset, frameworkBuildCmd);
+
+  const outputDir = join(distDir, 'client');
 
   // Class A framework mode, detected by runDeploy.
   const isFrameworkMode = detected !== null && detected !== undefined;
@@ -206,13 +205,13 @@ export async function runFullDeploy(
     const result = isNodeTarget(voidConfig.target)
       ? await prerenderPagesNode({
           root,
-          ssrDir: workerDir,
-          clientDir,
+          ssrDir: join(distDir, 'ssr'),
+          clientDir: join(distDir, 'client'),
         })
       : await prerenderPages({
           root,
-          workerDir,
-          clientDir,
+          workerDir: join(distDir, workerDirName),
+          clientDir: join(distDir, 'client'),
           persistDir: join(root, '.void'),
           remoteMode: resolveRemoteMode(voidConfig.remote),
           projectId: config.projectId,
@@ -229,7 +228,7 @@ export async function runFullDeploy(
   const analysis = await analyzeApplication(root, { config: voidConfig, environment: 'prod' });
   const { paths, dialect, bindings, authEnabled, scan: routeScan } = analysis;
   // Check the same grants we send, including the source fallback for older builds.
-  const { gate: appCalls, webSockets } = deployedAppCalls(workerDir, analysis);
+  const { gate: appCalls, webSockets } = deployedAppCalls(join(distDir, workerDirName), analysis);
   await requireAppCallSockets(appCalls);
 
   if (isFrameworkMode && authEnabled) {
@@ -248,6 +247,7 @@ export async function runFullDeploy(
 
   // Merge user/framework `_headers` / `_redirects` in the built client dir with
   // `void.config.ts` routing rules.
+  const clientDir = join(distDir, 'client');
   const { headerRules, redirectRules, fallbackRules } = mergeAndLintRoutingRules(
     clientDir,
     voidConfig.routing,
@@ -367,12 +367,12 @@ export async function runFullDeploy(
       : isNodeTarget(voidConfig.target)
         ? await collectPrerenderPathsNode({
             root,
-            ssrDir: workerDir,
+            ssrDir: join(distDir, 'ssr'),
             clientDir,
           })
         : await collectPrerenderPaths({
             root,
-            workerDir,
+            workerDir: join(distDir, workerDirName),
             clientDir,
             persistDir: join(root, '.void'),
             // Match the runtime remote-mode switch so getPrerenderPaths()
@@ -384,12 +384,17 @@ export async function runFullDeploy(
             voidToken: await client.createPrerenderToken(config.projectId),
           });
 
-  const wranglerCompat = resolveDeployWranglerCompat(root, voidConfig, workerDir, {
-    authEnabled,
-    dialect,
-    needsSandbox: bindings.needsSandbox,
-  });
-  const workerMain = resolveDeployWorkerMain(voidConfig, workerDir);
+  const wranglerCompat = resolveDeployWranglerCompat(
+    root,
+    voidConfig,
+    join(distDir, workerDirName),
+    {
+      authEnabled,
+      dialect,
+      needsSandbox: bindings.needsSandbox,
+    },
+  );
+  const workerMain = resolveDeployWorkerMain(voidConfig, join(distDir, workerDirName));
 
   const s = withDeployEstimate(createSpinner(), progress);
   const onProgress = (msg: string) => s.message(msg);
@@ -409,14 +414,16 @@ export async function runFullDeploy(
   // A framework's build has settings for Cloudflare, which a platform doesn't take.
   const assetConfig = isFrameworkMode
     ? resolveAssetConfig(assetInputs)
-    : resolveDeployedAssetConfig(workerDir, sendsFilesFirst, assetInputs);
+    : resolveDeployedAssetConfig(join(distDir, workerDirName), sendsFilesFirst, assetInputs);
 
-  const builtMiddleware = isFrameworkMode ? undefined : readBuiltMiddleware(workerDir);
+  const builtMiddleware = isFrameworkMode
+    ? undefined
+    : readBuiltMiddleware(join(distDir, workerDirName));
   if (!isFrameworkMode) {
     const deployed = {
       scan: routeScan,
       config: voidConfig,
-      clientDir,
+      clientDir: outputDir,
       runsForStoredPages: sendsFilesFirst,
     };
     const note =
@@ -514,6 +521,7 @@ export async function runFullDeploy(
   if (skipMigrations) {
     manifest.migrationMode = 'skip';
   }
+  const workerDir = join(distDir, workerDirName);
   if (isFrameworkMode) {
     const wrapperFeatures: WrapperFeatures = {
       crons: rawJobs,

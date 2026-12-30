@@ -25,7 +25,7 @@ import {
 } from '../shared/env.ts';
 import { CLOUDFLARE_PRESERVE_BINDINGS_BUILD_ENV } from '../shared/version-metadata.ts';
 import { workerAssetFiles } from '../shared/worker-assets.ts';
-import { resolveBuildOutputDirs } from './build-output-dir.ts';
+import { resolveDistDir, resolveWorkerDirName } from './build-output-dir.ts';
 import { prepareCfBuildOutput, prepareCfFrameworkBuildOutput } from './cf-build-output.ts';
 import type { CfBuildOutput } from './cf-build-output.ts';
 import { record } from './cf-config-migrate.ts';
@@ -566,15 +566,17 @@ export async function buildCloudflareWorker(input: {
     return output;
   };
   await native?.output.verifySettings?.();
-  const outputDirs = detectedFramework ? undefined : resolveBuildOutputDirs(root);
-  const builtMiddleware = outputDirs && readBuiltMiddleware(outputDirs.serverDir);
-  if (outputDirs && builtMiddleware) {
+  const distDir = resolveDistDir(root);
+  const builtMiddleware = detectedFramework
+    ? undefined
+    : readBuiltMiddleware(join(distDir, resolveWorkerDirName(distDir)));
+  if (builtMiddleware) {
     const { scan } = await analyzeApplication(root, { config: voidConfig, environment: 'prod' });
     const note = noteMiddlewareStarts({
       middleware: builtMiddleware,
       scan,
       config: voidConfig,
-      clientDir: outputDirs.clientDir,
+      clientDir: join(distDir, 'client'),
       runsForStoredPages: true,
     });
     if (note) {

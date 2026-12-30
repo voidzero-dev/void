@@ -21,7 +21,7 @@ import { createSpinner } from './output.ts';
 import { collectAndHashAssets, buildVoidManifest, buildStaticManifest } from './package.ts';
 import type { StaticPreset } from './preset.ts';
 import type { ProjectConfig } from './project.ts';
-import { findBuiltStaticOutput, findStaticOutputProblem } from './static-output.ts';
+import { findStaticOutputProblem } from './static-output.ts';
 import type { DeployManifest, DevRedirectRule, HeaderRule } from './types.ts';
 
 /**
@@ -133,15 +133,16 @@ export async function runStaticDeploy(
   }
   progress.start('check');
 
-  const outputDir = findBuiltStaticOutput(root, preset);
-  if (!existsSync(outputDir)) {
-    throw new Error(`deploy: Output directory '${outputDir}' not found. Run the build first.`);
+  if (!existsSync(preset.outputDir)) {
+    throw new Error(
+      `deploy: Output directory '${preset.outputDir}' not found. Run the build first.`,
+    );
   }
 
   // Full deploys can supply premerged rules; standalone static deploys still
   // need file-based rules when no routing config was provided.
   if (routing || (!headerRules && !redirectRules && !fallbackRules)) {
-    const merged = mergeAndLintRoutingRules(outputDir, routing);
+    const merged = mergeAndLintRoutingRules(preset.outputDir, routing);
     headerRules = merged.headerRules;
     redirectRules = merged.redirectRules;
     fallbackRules = merged.fallbackRules;
@@ -153,8 +154,8 @@ export async function runStaticDeploy(
   // Preflight: hash assets and check which ones changed. The upload reads
   // the needed ones from `assetPaths` and checks they still match.
   s.start('Checking for changes...');
-  cliLog?.info('preflight_start', { dir: outputDir });
-  const { assetManifest, assetPaths } = await collectAndHashAssets(outputDir, onProgress);
+  cliLog?.info('preflight_start', { dir: preset.outputDir });
+  const { assetManifest, assetPaths } = await collectAndHashAssets(preset.outputDir, onProgress);
   const { needed, skipped } = await client.preflight(config.projectId, assetManifest);
   s.clear();
   cliLog?.info('preflight_end', {
@@ -172,7 +173,7 @@ export async function runStaticDeploy(
     appType: preset.appType,
     alwaysUseHttps: alwaysUseHttps ?? routing?.alwaysUseHttps,
     subdomains: Boolean(subdomains),
-    hashedAssetsPrefix: readHashedAssetsPrefix(outputDir),
+    hashedAssetsPrefix: readHashedAssetsPrefix(preset.outputDir),
     headerRules,
     redirectRules,
     fallbackRules,

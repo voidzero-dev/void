@@ -11,11 +11,8 @@ import type { PluginConfig } from '@cloudflare/vite-plugin';
 import { dirname, isAbsolute, join, relative, resolve } from 'pathslash';
 import type { BuildEnvironment, Plugin } from 'vite';
 import { listPublicFiles } from './app-files.ts';
-import { assertSeparateOutputDirs } from './cli/build-output-dir.ts';
-import type { BuildOutputDirs } from './cli/build-output-dir.ts';
 import { isDockerReachable } from './cli/container-image.ts';
 import { readGeneratedWranglerConfigFile } from './cli/generated-wrangler-config.ts';
-import { cloudflarePointerFiles } from './cloudflare-config.ts';
 import { bindLocalAiSearch, localAiSearchEntry, localAiSearchWorker } from './local-ai-search.ts';
 import { configuredD1Databases } from './local-d1.ts';
 import { voidWarn } from './log.ts';
@@ -103,7 +100,7 @@ function skipOnVitestServer(plugins: Array<Plugin>): Array<Plugin> {
  * environment, so any config hook's value, top-level or per environment, still wins. The client is
  * not a Worker environment, so public assets get no maps.
  */
-function withWorkerSourcemaps(root: string, plugins: Array<Plugin>): Array<Plugin> {
+function withWorkerSourcemaps(plugins: Array<Plugin>): Array<Plugin> {
   const plugin = plugins.find((candidate) => candidate.name === 'vite-plugin-cloudflare:config');
   const config = plugin?.config;
   if (!plugin || !config) {
@@ -179,7 +176,7 @@ function withWorkerSourcemaps(root: string, plugins: Array<Plugin>): Array<Plugi
           }
           // Each environment builds with its own plugin instances, so the Worker's buildApp step
           // reads these files to write the artifact.
-          const pending = pendingOriginalSourcesDir(root);
+          const pending = pendingOriginalSourcesDir(config.root);
           mkdirSync(pending, { recursive: true });
           const outDir = resolve(config.root, config.build.outDir);
           writeFileAtomic(join(pending, `${name}.json`), JSON.stringify({ outDir, maps }));
@@ -192,8 +189,6 @@ function withWorkerSourcemaps(root: string, plugins: Array<Plugin>): Array<Plugi
 export const CLOUDFLARE_OUTPUT_PLUGIN = 'void:cloudflare-build-output';
 
 export type CloudflareOutputApi = {
-  /** Where the build puts the Worker and the client files. */
-  outputDirs(): BuildOutputDirs;
   /** Works out the file rules again and copies the client output, after a step added files to it. */
   finalizeAssets(): void;
 };
@@ -380,9 +375,6 @@ export function cloudflare(options: {
           ),
         );
       }
-      if (environment.command === 'build') {
-        assertSeparateOutputDirs(root, outputDirs());
-      }
       // Use Vite's publicDir for a standalone Worker's prebuilt assets. A client
       // entry builds its own output and may start without an assets directory.
       const directory = workerConfig?.assets?.directory;
@@ -446,19 +438,11 @@ export function cloudflare(options: {
       });
     },
   };
-  function outputDirs(): BuildOutputDirs {
-    const serverDir = outputDirectories.get(options.viteEnvironment.name ?? 'ssr');
-    const clientDir = outputDirectories.get('client');
-    if (!serverDir || !clientDir) {
-      throw new Error('Void requires configured Worker and client output directories.');
-    }
-    return { serverDir, clientDir };
-  }
   let finalizeAssets: (() => void) | undefined;
   const output: Plugin<CloudflareOutputApi> = {
     name: CLOUDFLARE_OUTPUT_PLUGIN,
     enforce: 'post',
-    api: { outputDirs, finalizeAssets: () => finalizeAssets?.() },
+    api: { finalizeAssets: () => finalizeAssets?.() },
     writeBundle: {
       order: 'post',
       handler() {
@@ -492,7 +476,11 @@ export function cloudflare(options: {
         }
         const worker = built.workers.default;
         const environment = options.viteEnvironment.name ?? 'ssr';
-        const { serverDir: destination, clientDir: client } = outputDirs();
+        const destination = outputDirectories.get(environment);
+        const client = outputDirectories.get('client');
+        if (!destination || !client) {
+          throw new Error('Void requires configured Worker and client output directories.');
+        }
         if (!worker.bundleDir || !worker.config.manifest) {
           throw new Error('Void requires a built Cloudflare Worker.');
         }
@@ -625,11 +613,11 @@ export function cloudflare(options: {
           );
         }
         // Existing framework tooling still locates its built Worker through this pointer.
-        const [pointer, previewPointer] = cloudflarePointerFiles(root);
+        const pointer = join(root, '.wrangler/deploy/config.json');
         const pointerDestination =
           existsSync(join(root, 'void.config.ts')) &&
           process.env[CLOUDFLARE_DEPLOY_BUILD_ENV] !== '1'
-            ? previewPointer
+            ? join(root, '.void/preview-deploy-config.json')
             : pointer;
         mkdirSync(dirname(pointerDestination), { recursive: true });
         writeFileAtomic(
@@ -673,7 +661,6 @@ export function cloudflare(options: {
     directories,
     ...withLocalPreviewBindings(
       withWorkerSourcemaps(
-        root,
         cloudflareV2({
           inspectorPort: options.inspectorPort,
           persistState: options.persistState,

@@ -27,7 +27,7 @@ import type { CliLogger } from './log-file.ts';
 import { pc } from './output.ts';
 import {
   isStaticAppType,
-  defaultViteOutput,
+  defaultViteClientDir,
   detectPreset,
   formatProjectCommand,
   resolveProjectCommand,
@@ -371,11 +371,9 @@ export function resolveStaticDeployPreset(
     return {
       appType,
       buildCommand: detected?.buildCommand ?? null,
-      ...(outputDir
-        ? { outputDir: resolve(root, outputDir) }
-        : detected
-          ? { outputDir: detected.outputDir, isVoidBuild: detected.isVoidBuild }
-          : defaultViteOutput(root)),
+      outputDir: outputDir
+        ? resolve(root, outputDir)
+        : (detected?.outputDir ?? defaultViteClientDir(root)),
     };
   }
 

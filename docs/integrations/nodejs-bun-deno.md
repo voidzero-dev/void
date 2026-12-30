@@ -58,7 +58,7 @@ deno run -A dist/ssr/index.js
 
 Run these commands from your app directory. The server listens on `PORT` (env variable) or `3000` by default.
 
-Deploy `dist/ssr` and `dist/client` together. A build for these targets always uses these folders. `outDir` in the Vite config doesn't move them.
+Deploy `dist/ssr` and `dist/client` together.
 
 ## Build Output
 

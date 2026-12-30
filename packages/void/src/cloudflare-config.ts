@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { isRecord } from '@void/deploy-core';
-import { dirname, join } from 'pathslash';
+import { join } from 'pathslash';
 import { parseJsoncObject } from './cli/generated-wrangler-config.ts';
 import { withPipelineStreams } from './cli/pipeline-streams.ts';
 import { TYPED_CONFIG_FILE } from './config-loader.ts';
@@ -12,6 +12,7 @@ import { WRANGLER_JSON_FILES } from './shared/wrangler-config-files.ts';
 
 export const MATERIALIZED_CLOUDFLARE_FILE = '.void-wrangler.jsonc';
 export const VOID_LOCK_FILE = 'void.lock.json';
+const PREVIEW_POINTER_FILE = 'preview-deploy-config.json';
 
 /** Add the generated Cloudflare config to `.gitignore` unless a line already ignores it. */
 export function ignoreMaterializedCloudflareConfig(root: string): void {
@@ -146,33 +147,26 @@ function writeState(root: string, state: CloudflareState): void {
   writeFileAtomic(path, content);
 }
 
-/**
- * The files that have the path of the built Worker's `wrangler.json`: the one that Wrangler deploys,
- * and Void's own, which only a preview uses.
- */
-export const cloudflarePointerFiles = (root: string): [deploy: string, preview: string] => [
-  join(root, '.wrangler/deploy/config.json'),
-  join(root, '.void/preview-deploy-config.json'),
-];
-
 /** Keep Vite preview usable without leaving Wrangler's implicit deploy pointer after a build. */
 export function stashCloudflareDeployPointer(root: string): void {
-  const [pointer, saved] = cloudflarePointerFiles(root);
+  const pointer = join(root, '.wrangler', 'deploy', 'config.json');
   if (!existsSync(pointer)) {
     return;
   }
-  mkdirSync(dirname(saved), { recursive: true });
-  writeFileAtomic(saved, readFileSync(pointer, 'utf8'));
+  const directory = join(root, '.void');
+  mkdirSync(directory, { recursive: true });
+  writeFileAtomic(join(directory, PREVIEW_POINTER_FILE), readFileSync(pointer, 'utf8'));
   rmSync(pointer, { force: true });
 }
 
 export function restoreCloudflarePreviewPointer(root: string): boolean {
-  const [pointer, saved] = cloudflarePointerFiles(root);
+  const saved = join(root, '.void', PREVIEW_POINTER_FILE);
   if (!existsSync(saved)) {
     return false;
   }
-  mkdirSync(dirname(pointer), { recursive: true });
-  writeFileAtomic(pointer, readFileSync(saved, 'utf8'));
+  const directory = join(root, '.wrangler', 'deploy');
+  mkdirSync(directory, { recursive: true });
+  writeFileAtomic(join(directory, 'config.json'), readFileSync(saved, 'utf8'));
   return true;
 }
 
