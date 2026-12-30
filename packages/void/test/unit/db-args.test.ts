@@ -248,6 +248,13 @@ describe('parseDbArgs', () => {
     });
   });
 
+  it('parses a restore of a named project', () => {
+    expect(parseDbArgs(['restore', '--project=staging', '--bookmark=0085-024c'])).toMatchObject({
+      project: 'staging',
+      target: { bookmark: '0085-024c' },
+    });
+  });
+
   it('parses an explicit Cloudflare restore after a one-off deploy', () => {
     expect(
       parseDbArgs(['restore', '--platform', 'cloudflare', '--bookmark', '00000085-0000024c']),
@@ -266,8 +273,12 @@ describe('parseDbArgs', () => {
     [['--timestamp', '2026-10-16T09:30:00.123456Z'], 'at most millisecond precision'],
     [['--platform', 'void', '--bookmark', '00000085-0000024c'], '--platform must be cloudflare'],
     [['--bookmark=--dry-run'], '--bookmark must be a D1 restore point'],
-    [['--bookmark', 'not-hex'], '--bookmark must be a D1 restore point'],
+    [['--bookmark', 'not-hex'], 'printed by `void deploy` or `void db migrate --remote`'],
     [['--remote', '--bookmark', '00000085-0000024c'], "Unknown option '--remote'"],
+    [
+      ['--project=staging', '--platform=cloudflare', '--bookmark', '00000085-0000024c'],
+      '--project names a project on a Void platform',
+    ],
   ])('rejects restore %j', (args, message) => {
     expect(() => parseDbArgs(['restore', ...args])).toThrow(message);
   });

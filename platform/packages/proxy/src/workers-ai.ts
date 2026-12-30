@@ -1,4 +1,5 @@
 import { isRecord } from '@void/deploy-core';
+import { platformFeatureOffMessage } from '@void/platform';
 import { isProjectId } from '@voidcloud/api/id';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { readProjectAiLoggingMode } from './ai-logging.ts';
@@ -33,7 +34,7 @@ async function admitWorkersAi(env: Env, projectId: unknown): Promise<string> {
     throw new Error('Platform disabled');
   }
   if (!proxyCapabilityEnabled(env.PLATFORM_CAPABILITIES, 'ai')) {
-    throw new Error('This Void platform does not enable AI.');
+    throw new Error(platformFeatureOffMessage('ai', env.PLATFORM_INSTALLATION_ID));
   }
   if (await isUsageBlocked(env, 'ai', projectId)) {
     throw new Error(WORKERS_AI_USAGE_LIMIT_MESSAGE);
@@ -92,9 +93,7 @@ export class WorkersAi extends WorkerEntrypoint<Env, WorkersAiProps> {
     // Hosted Void Cloud sets no capabilities, which turns the older ones on. This one is off there.
     const { PLATFORM_CAPABILITIES } = this.env;
     if (!PLATFORM_CAPABILITIES || !proxyCapabilityEnabled(PLATFORM_CAPABILITIES, 'webSearch')) {
-      throw new Error(
-        'This Void platform does not enable Web Search. Ask its administrator to run `void platform upgrade --web-search`.',
-      );
+      throw new Error(platformFeatureOffMessage('webSearch', this.env.PLATFORM_INSTALLATION_ID));
     }
     if (!isRecord(request)) {
       throw new TypeError('Workers AI websearch() needs an object with a query.');

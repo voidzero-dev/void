@@ -43,7 +43,7 @@ A project with no `callers`, and a route file with no `allowApps`, accept no cal
 
 The inbox decides which route a call may run. Before any handler or middleware of yours runs, the inbox checks the route its own router matched for that path and method, and runs the call only when that route file's `allowApps` names the caller. `allowApps` in `routes/api/items/[id].ts` doesn't open `routes/api/items/archived.ts`, which answers `/api/items/archived` first, and `allowApps` in `routes/[...path].ts` doesn't open `routes/files/[...].ts`, which also answers `/files`. Better Auth's `/api/auth/*`, Void's own `/__void/*` endpoints and pages never take calls, even where a route file with `allowApps` would match the same path.
 
-On Void Cloud the platform also checks the call before the inbox runs. Whichever check refuses it, `callApp()` throws `AppCallError` with the code `refused`, on Void Cloud, on a native Cloudflare deploy, on `void dev` and in `createTestApp()`.
+On Void Cloud the platform also checks the call before the inbox runs. Whichever check refuses it, `callApp()` throws `AppCallError` with the code `refused`, on Void Cloud, on a native Cloudflare deploy, on the dev server and in `createTestApp()`.
 
 Rewrites, redirects and fallbacks from `routing` in `void.config.ts` don't apply to a call, so the route that's checked is the one that runs. A `c.rewrite()` in a handler that took the call is the inbox's own decision, so the route it rewrites to runs the call even without `allowApps`.
 
@@ -86,7 +86,7 @@ There's no flag to set. When the dashboard's request comes from a person Void ve
 - a dashboard that signs people in some other way, such as GitHub through Better Auth;
 - a request that is itself a call from another app. Calls for a person don't chain: if the inbox calls a third app while it handles the dashboard's call, that call goes as the inbox alone.
 
-The 60 seconds are the same on a Void platform, on [native Cloudflare](#native-cloudflare) and in `void dev`. When work for a person takes longer, split it up and have the page send a new request for each part. Every request from the person starts a new 60 seconds.
+The 60 seconds are the same on a Void platform, on [native Cloudflare](#native-cloudflare) and on the dev server. When work for a person takes longer, split it up and have the page send a new request for each part. Every request from the person starts a new 60 seconds.
 
 A call for a person only needs the person to be using the dashboard right now. They don't need a session in the inbox, and they never see a sign-in prompt for it.
 
@@ -453,7 +453,7 @@ Calls nest at most 4 deep: an app called by an app called by an app can't call a
 
 ## Local Development
 
-In `void dev`, an app has no target, so `callApp()` throws `not_configured` and your app runs on its own. With a target whose dev server isn't running, it throws `unavailable`. To call another app's dev server, set `VOID_APP_<NAME>_URL`, and tell the other dev server which project you are with `VOID_PROJECT`, the value its `callers` names. A linked project's slug works too:
+In `vp dev`, an app has no target, so `callApp()` throws `not_configured` and your app runs on its own. With a target whose dev server isn't running, it throws `unavailable`. To call another app's dev server, set `VOID_APP_<NAME>_URL`, and tell the other dev server which project you are with `VOID_PROJECT`, the value its `callers` names. A linked project's slug works too:
 
 ```sh
 # The inbox, with callers: { dashboard: 'dashboard-prod' }

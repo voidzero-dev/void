@@ -460,6 +460,12 @@ export function validateManifestShape(manifest: unknown): string | null {
         return 'invalid manifest shape: migrations.pending must be a non-negative integer';
       }
     }
+    if (
+      mig.names !== undefined &&
+      (!Array.isArray(mig.names) || mig.names.some((name) => typeof name !== 'string'))
+    ) {
+      return 'invalid manifest shape: migrations.names must be an array of strings';
+    }
     if (mig.protocolVersion !== undefined && mig.protocolVersion !== 2) {
       return 'invalid manifest shape: migrations.protocolVersion must be 2';
     }

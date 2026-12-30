@@ -1740,7 +1740,7 @@ describe('proxy worker', () => {
       expect(await res.json()).toEqual({
         error: 'platform capability unavailable',
         capability: 'ai',
-        message: 'This Void platform does not enable AI.',
+        message: 'This Void platform does not enable Workers AI.',
       });
       for (const binding of Object.values(env.AI)) {
         expect(binding).not.toHaveBeenCalled();
