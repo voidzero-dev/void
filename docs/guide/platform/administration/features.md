@@ -97,10 +97,10 @@ With `custom-domains` off, existing domains keep working, and projects can still
 
 Features also can't change after a newer CLI saved settings that the platform's version doesn't know, such as after a rollback. The command then says to upgrade the platform.
 
-- **Upgrade with a current CLI.** A CLI from before `void platform feature` turns Sandboxes on again when it upgrades a platform. With security audits off, uninstalling with CLI 1.21.1 leaves the scanner in the Cloudflare account. The current CLI removes it.
+- **Upgrade with a current CLI.** A CLI from before `void platform feature` turns Sandboxes on again when it upgrades a platform. With security audits off, uninstalling with CLI 1.22.0 or earlier leaves the scanner in the Cloudflare account. The current CLI removes it.
 - **Roll back to a version that lacks a feature.** The rollback stops and says which feature to turn off first. `void platform rollback --plan` does too.
 - **Projects that have something of that feature block the rollback too, also when it's off.** This applies to Vectorize and AI Search indexes, Basin Pipelines, Artifacts repositories and feature flags, because the older version can't delete them. The error lists the projects. Delete each with `void project delete <name>`, wait a few minutes until the platform has deleted what they had, and roll back again. If you want to keep the projects, stay on a version that supports the feature.
-- **Roll back with a current CLI.** CLI 1.21.1 only checks which features are on. It rolls back although projects still have indexes or pipelines, and the older version then can't delete them.
+- **Roll back with a current CLI.** CLI 1.22.0 and earlier only check which features are on. They roll back although projects still have indexes or pipelines, and the older version then can't delete them.
 - **Don't roll platform Workers back in the Cloudflare dashboard.** A version from before this setting uses the features it was deployed with. Use `void platform rollback`.
 
 If a platform is too old for `void platform feature`, the command says how to upgrade it.
