@@ -11,7 +11,7 @@ import {
   projectDomainStatus,
   removeProjectDomain,
 } from '../project-domain.ts';
-import type { ProjectDomainState } from '../project-domain.ts';
+import type { ProjectDomainSetupRun, ProjectDomainState } from '../project-domain.ts';
 import { ZeroTrustUnavailableError } from '../zero-trust/errors.ts';
 import { OperatorError, dryRun, preview, readBody, stringField } from './common.ts';
 import { zeroTrustOperatorError } from './zero-trust-routes.ts';
@@ -51,6 +51,20 @@ export function expectedDomainState(body: Record<string, unknown>): ProjectDomai
     );
   }
   return body.expected as ProjectDomainState;
+}
+
+/** The run of the setup that the caller continues. */
+export function projectDomainSetupRun(body: Record<string, unknown>): ProjectDomainSetupRun {
+  const assignment = stringField(body, 'assignment');
+  const { revision } = body;
+  if (typeof revision !== 'number') {
+    throw new OperatorError(
+      400,
+      'revision must be the revision from the setup of the domain.',
+      'invalid_argument',
+    );
+  }
+  return { assignment, revision };
 }
 
 /** The caller's HTTPS check, or null without one. */
@@ -102,7 +116,8 @@ projectDomainOperatorRoutes.post('/projects/:id/domain', async (context) => {
   return context.json(plan ? preview(action, target, result) : { action, target, ...result });
 });
 /**
- * Run the next step of the setup of one `assignment`, so a client can show each step. The last step
+ * Run the next step of the setup of one `assignment`, so a client can show each step. If the setup in
+ * the response has another `revision`, it started again and this changed nothing. The last step
  * needs `responses`: what `PROJECT_DOMAIN_CHECK_PATH` returned on the domain and on a subdomain.
  */
 projectDomainOperatorRoutes.post('/project-domains/:hostname/continue', async (context) => {
@@ -112,7 +127,7 @@ projectDomainOperatorRoutes.post('/project-domains/:hostname/continue', async (c
       context.env,
       context.get('db'),
       hostnameParam(context),
-      stringField(body, 'assignment'),
+      projectDomainSetupRun(body),
       projectDomainCheckResponses(body),
     ),
   });

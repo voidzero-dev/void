@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vite-plus/test';
 import { computeAssetHash } from '../../src/assets.ts';
 import { getDeployment, getProjectBySlug } from '../../src/db.ts';
 import app from '../../src/index.ts';
+import type { ProjectDomainSetupRun } from '../../src/project-domain.ts';
 import type { ProjectDomainRoute } from '../../src/routing-records.ts';
 import { domains, projectCleanupJobs } from '../../src/schema.ts';
 import type { DeployManifest } from '../../src/types.ts';
@@ -43,7 +44,7 @@ type Hostname = (typeof HOSTNAMES)[number];
 
 type Operation =
   | { do: 'assign'; project: Slug; hostname: Hostname }
-  /** With the assignment that a client saw before the last one, and what it got then, when `late`. */
+  /** With the setup that a client saw before the last one, and what it got then, when `late`. */
   | { do: 'confirm'; hostname: Hostname; late: boolean }
   | { do: 'remove'; hostname: Hostname }
   | { do: 'remove on an older version'; hostname: Hostname }
@@ -88,7 +89,7 @@ const withDomain = (model: Model, hostname: Hostname, domain: ModelDomain | null
 const domainOf = (model: Model, slug: Slug) =>
   HOSTNAMES.find((hostname) => model.domains[hostname]?.project === slug);
 
-/** What the docs promise after one operation. `isCurrent`: a confirmation is for this assignment. */
+/** What the docs promise after one operation. `isCurrent`: a confirmation is for this setup. */
 function expected(model: Model, operation: Operation, isCurrent: boolean): Model {
   switch (operation.do) {
     case 'assign': {
@@ -273,8 +274,8 @@ async function realPlatform() {
     await reconcileProjectZeroTrust(fixture.bindings, env.db, project.id);
   };
   await createProject('docs');
-  /** The assignments that an open page or a running command can still confirm, with their zone. */
-  const seen = new Map<Hostname, Array<{ assignment: string; zone: string }>>(
+  /** The setups that an open page or a running command can still confirm, with their zone. */
+  const seen = new Map<Hostname, Array<{ run: ProjectDomainSetupRun; zone: string }>>(
     HOSTNAMES.map((hostname) => [hostname, []]),
   );
   const project = async (slug: Slug) => (await getProjectBySlug(env.db, slug))!;
@@ -286,8 +287,8 @@ async function realPlatform() {
       case 'assign': {
         const { hostname } = operation;
         const zone = zoneOf(hostname).id;
-        const assignment = await operator.assign(operation.project, { hostname, confirms: false });
-        seen.get(hostname)!.push({ assignment, zone });
+        const setup = await operator.assign(operation.project, { hostname, confirms: false });
+        seen.get(hostname)!.push({ run: setup, zone });
         return;
       }
       case 'confirm': {
@@ -307,7 +308,7 @@ async function realPlatform() {
               ? { ...FROM_PLATFORM, hostname }
               : 'unreadable';
           await operator.confirmAssignment(
-            last.assignment,
+            last.run,
             { domain: response, subdomain: response },
             hostname,
           );
@@ -418,7 +419,7 @@ async function realPlatform() {
 
 type RealPlatform = Awaited<ReturnType<typeof realPlatform>>;
 
-/** Whether a confirmation of the assignment that this client saw is for the current one. */
+/** Whether a confirmation of the setup that this client saw is for the current one. */
 async function isCurrent(platform: RealPlatform, operation: Operation): Promise<boolean> {
   if (operation.do !== 'confirm') {
     return false;
@@ -427,7 +428,10 @@ async function isCurrent(platform: RealPlatform, operation: Operation): Promise<
   const [domain] = await env.db.select().from(domains).where(eq(domains.hostname, hostname));
   const seen = platform.seen.get(hostname)!.at(late ? -2 : -1);
   return (
-    domain !== undefined && domain.id === seen?.assignment && domain.cf_hostname_id === seen.zone
+    domain !== undefined &&
+    domain.id === seen?.run.assignment &&
+    domain.zone_setup?.revision === seen.run.revision &&
+    domain.cf_hostname_id === seen.zone
   );
 }
 

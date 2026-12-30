@@ -98,6 +98,7 @@ describe('assigning a domain to a project', () => {
         { kind: 'route', name: `${OWN_NAMES}/*` },
       ],
       active: false,
+      setup: null,
       state: {
         project: fixture.project.id,
         assignment: null,
@@ -119,6 +120,7 @@ describe('assigning a domain to a project', () => {
 
     await fixture.add();
     expect(await fixture.next()).toEqual({
+      revision: 1,
       step: 'dns',
       error: null,
       activatedAt: null,
@@ -139,6 +141,7 @@ describe('assigning a domain to a project', () => {
     }
 
     expect(await fixture.confirm()).toEqual({
+      revision: 1,
       step: 'done',
       error: null,
       activatedAt: expect.any(String),
@@ -811,7 +814,7 @@ describe('a domain that is removed during a setup step', () => {
     const removed = await fixture.row();
     await fixture.remove();
 
-    await createProjectDomainTraffic(fixture.bindings, env.db, removed);
+    await createProjectDomainTraffic(fixture.bindings, env.db, removed, removed.zone_setup!);
 
     expect(fixture.zone.writes).toEqual([]);
   });
@@ -884,6 +887,7 @@ describe('cleanup jobs of assigned domains', () => {
         cf_hostname_id: ZONE,
         status: 'active' as const,
         zone_setup: {
+          revision: 1,
           step: 'done' as const,
           error: null,
           activatedAt: null,
@@ -977,7 +981,7 @@ describe('a change that no longer matches what the administrator confirmed', () 
     await fixture.add();
 
     expect(await request(REMOVE, { expected: confirmed.state })).toMatchObject(changed);
-    expect(await request(CONTINUE, { assignment })).toMatchObject(changed);
+    expect(await request(CONTINUE, { assignment, revision: 1 })).toMatchObject(changed);
 
     expect((await fixture.row())?.zone_setup).toMatchObject({ step: 'access' });
   });
@@ -1049,6 +1053,7 @@ describe('a change that no longer matches what the administrator confirmed', () 
     ['remove', REMOVE, {}],
     ['remove with null', REMOVE, { expected: null }],
     ['continue', CONTINUE, {}],
+    ['continue without a revision', CONTINUE, { assignment: 'dom_123' }],
   ])('needs to know what was confirmed: %s', async (_name, path, body) => {
     const fixture = await platform({ zeroTrust: false });
     const request = await operatorApi(env, fixture);
@@ -1171,7 +1176,7 @@ it('accepts a space after the domain in every request of the operator API', asyn
   await request('projects/previews/domain', { hostname: `${OWN} `, expected: plan.state });
   const { assignment } = (await planProjectDomainRemoval(fixture.bindings, env.db, OWN)).state;
 
-  expect(await request(`${path}/continue`, { assignment })).toMatchObject({
+  expect(await request(`${path}/continue`, { assignment, revision: 1 })).toMatchObject({
     status: 200,
     body: { domain: { hostname: OWN, setup: { step: 'dns' } } },
   });
@@ -1192,6 +1197,7 @@ describe('the HTTPS check of the operator API', () => {
       expect(
         await request(`project-domains/${OWN}/continue`, {
           assignment: (await fixture.row()).id,
+          revision: 1,
           responses: { domain: json, subdomain: json },
         }),
       ).toMatchObject({
@@ -1435,10 +1441,11 @@ it('sends no other request after a rate limit on a new DNS record', async () => 
     init?.method === 'POST' ? new Response('Slow down', { status: 429 }) : answer(url, init),
   );
   await fixture.add();
+  const domain = await fixture.row();
   const requests = vi.spyOn(globalThis, 'fetch');
 
   await expect(
-    createProjectDomainTraffic(fixture.bindings, env.db, await fixture.row()),
+    createProjectDomainTraffic(fixture.bindings, env.db, domain, domain.zone_setup!),
   ).rejects.toMatchObject({ status: 429 });
   // Three reads and the new record.
   expect(requests.mock.calls).toHaveLength(4);

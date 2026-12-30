@@ -69,6 +69,123 @@ const COMPLETE = {
   routes: [`${OWN_NAMES}/*`, `${OWN}/*`].sort(),
 };
 
+describe('work for a setup that started again', () => {
+  it('does not complete the new setup with the HTTPS check of the earlier one', async () => {
+    const fixture = await platform({ zeroTrust: false });
+    await fixture.deploy(true);
+    const earlier = await fixture.assign('previews', { confirms: false });
+    // Someone deletes a record, and an administrator assigns the domain again to repair it.
+    fixture.zone.records.splice(0, 1);
+    const current = await fixture.assign('previews', { confirms: false });
+    expect(traffic(fixture)).toEqual(COMPLETE);
+
+    const wrong = { ...FROM_PLATFORM, installationId: 'installation-other' };
+    for (const responses of [RESPONSES, { domain: wrong, subdomain: wrong }]) {
+      expect(await fixture.confirmAssignment(earlier, responses)).toMatchObject({
+        status: 200,
+        body: {
+          domain: { setup: { step: 'https', activatedAt: null, revision: current.revision } },
+        },
+      });
+    }
+
+    expect(await fixture.route()).toMatchObject({
+      subdomains: true,
+      projectDomain: { redirectsOldSubdomains: false },
+    });
+    expect(await fixture.confirmAssignment(current, RESPONSES)).toMatchObject({
+      status: 200,
+      body: { domain: { setup: { step: 'done' } } },
+    });
+  });
+
+  it('does not run a step of the new setup for the HTTPS check of the earlier one', async () => {
+    const fixture = await platform({ zeroTrust: false });
+    const earlier = await fixture.assign('previews', { confirms: false });
+    await fixture.add();
+
+    for (const responses of [RESPONSES, undefined]) {
+      expect(await fixture.continueSetup(earlier, responses)).toMatchObject({
+        status: 200,
+        body: { domain: { setup: { step: 'access', activatedAt: null } } },
+      });
+    }
+
+    expect((await fixture.row()).zone_setup).toMatchObject({ step: 'access' });
+  });
+
+  it('creates no record with an earlier setup before Access of the new one is ready', async () => {
+    const fixture = await platform({ zeroTrust: false });
+    await fixture.add();
+    await fixture.next();
+    const { transaction } = env.db;
+    vi.spyOn(env.db, 'transaction').mockImplementationOnce(async (...input) => {
+      await fixture.add();
+      return transaction.apply(env.db, input);
+    });
+
+    expect(await fixture.next()).toMatchObject({ step: 'access', error: null });
+
+    expect(fixture.zone.writes).toEqual([]);
+  });
+
+  it.each(['passes', 'fails'] as const)(
+    'returns the new setup when it started during a check at Cloudflare that %s',
+    async (result) => {
+      const fixture = await platform({ zeroTrust: false });
+      const earlier = await fixture.assign('previews', { confirms: false });
+      if (result === 'fails') {
+        fixture.zone.certificate = null;
+      }
+      let restarted = false;
+      fixture.zone.hold = async () => {
+        await fixture.add();
+        await fixture.settle();
+        restarted = true;
+      };
+
+      // Without a deployment, the client can't read a response.
+      expect(await fixture.confirmAssignment(earlier, UNREADABLE)).toMatchObject({
+        status: 200,
+        body: { domain: { setup: { step: 'https', activatedAt: null } } },
+      });
+
+      expect(restarted).toBe(true);
+    },
+  );
+
+  it.each([false, true])(
+    'does not save the result of a step of the earlier setup (fails: %s)',
+    async (fails) => {
+      const fixture = await platform({ zeroTrust: false });
+      await fixture.add();
+      await fixture.next();
+      fixture.zone.fail = fails ? { at: 0, applied: false } : undefined;
+      // The step creates the records in a transaction. After it, the setup starts again and gets as
+      // far, before the step saves its result.
+      const { transaction } = env.db;
+      vi.spyOn(env.db, 'transaction').mockImplementationOnce(async (...input) => {
+        try {
+          return await transaction.apply(env.db, input);
+        } finally {
+          fixture.zone.fail = undefined;
+          await fixture.add();
+          await fixture.next();
+        }
+      });
+
+      await fixture.next().catch((error: unknown) => {
+        expect(fails).toBe(true);
+        expect(error).toMatchObject({ code: 'project_domain_step_failed' });
+      });
+
+      expect((await fixture.row()).zone_setup).toMatchObject({ step: 'dns', error: null });
+      await fixture.settle();
+      expect(traffic(fixture)).toEqual(COMPLETE);
+    },
+  );
+});
+
 describe('work for an assignment that ended', () => {
   it.each(['route', 'DNS records'] as const)(
     "keeps the domain of another project when a project's deletion runs twice (stops before the %s)",

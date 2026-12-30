@@ -45,7 +45,7 @@ export async function createProjectDomain(
       project_id: projectId,
       hostname,
       cf_hostname_id: zoneId,
-      zone_setup: { step: 'access', error: null, activatedAt: null },
+      zone_setup: { revision: 1, step: 'access', error: null, activatedAt: null },
       status: 'active',
     })
     .returning();
