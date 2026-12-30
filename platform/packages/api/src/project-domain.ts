@@ -567,7 +567,8 @@ async function saveSetup(db: DbOrTx, domainId: string, setup: ProjectDomainSetup
 }
 
 /**
- * Save the result of the step in `setup`, unless the setup went past it or started again meanwhile.
+ * Save the result of the step in `setup`. Returns false, and saves nothing, if the setup went past the
+ * step or started again meanwhile.
  * If the assignment ended during the step, this fails, and its cleanup job deletes what the step
  * created.
  */
@@ -577,7 +578,7 @@ async function saveStep(
   setup: ProjectDomainSetup,
   step: ProjectDomainSetup['step'],
   error: string | null,
-): Promise<void> {
+): Promise<boolean> {
   const saved = await db
     .update(domains)
     .set({
@@ -588,6 +589,7 @@ async function saveStep(
   if (saved.length === 0 && !(await getDomain(db, domain.id))) {
     throw removedDuringStep(domain.hostname);
   }
+  return saved.length > 0;
 }
 
 function removedDuringStep(hostname: string): ProjectDomainError {
@@ -686,8 +688,12 @@ async function runSetupStep(
         ? ` ${error.details.conflicts.map(({ type, name, target }) => `${type} ${name} ${target}`).join(', ')}`
         : '';
     const failure = stepFailure(env, hostname, error);
-    await saveStep(db, domain, setup, step, `${failure.message}${conflicts}`.slice(0, 700));
-    throw failure;
+    const message = `${failure.message}${conflicts}`.slice(0, 700);
+    if (await saveStep(db, domain, setup, step, message)) {
+      throw failure;
+    }
+    // Nothing tries this step again, so the caller gets the current status instead of the failure.
+    return;
   }
   const next = step === 'access' ? 'dns' : setup.activatedAt === null ? 'https' : 'done';
   await saveStep(db, domain, setup, next, null);

@@ -174,10 +174,8 @@ describe('work for a setup that started again', () => {
         }
       });
 
-      await fixture.next().catch((error: unknown) => {
-        expect(fails).toBe(true);
-        expect(error).toMatchObject({ code: 'project_domain_step_failed' });
-      });
+      // The new setup repeats the step, so a failure of the earlier one no longer matters.
+      expect(await fixture.next()).toMatchObject({ revision: 2, step: 'dns', error: null });
 
       expect((await fixture.row()).zone_setup).toMatchObject({ step: 'dns', error: null });
       await fixture.settle();
