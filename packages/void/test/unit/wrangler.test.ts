@@ -853,6 +853,7 @@ describe('syncFrameworkCompatibility', () => {
         compatibilityDate: '2026-03-24',
         workerFlags: ['nodejs_compat'],
         requiredFlags: ['nodejs_als'],
+        command: 'serve',
       }),
     ).toBe(true);
     expect(JSON.parse(await readRaw('wrangler.jsonc')).compatibility_flags).toEqual([
@@ -860,6 +861,19 @@ describe('syncFrameworkCompatibility', () => {
       'nodejs_compat',
       'nodejs_als',
     ]);
+  });
+
+  it('does not write generated framework flags into a legacy build config', async () => {
+    await setup('wrangler.jsonc', '{ "compatibility_date": "2026-03-24" }');
+    expect(
+      syncFrameworkCompatibility(tmpDir, {
+        compatibilityDate: '2026-03-24',
+        workerFlags: undefined,
+        requiredFlags: ['nodejs_als'],
+        command: 'build',
+      }),
+    ).toBe(false);
+    expect(JSON.parse(await readRaw('wrangler.jsonc')).compatibility_flags).toBeUndefined();
   });
 });
 

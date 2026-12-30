@@ -960,6 +960,7 @@ export function syncFrameworkCompatibility(
     cloudflareFlags?: ReadonlyArray<string>;
     requiredFlags?: ReadonlyArray<string>;
     onlyWhenTracked?: boolean;
+    command?: 'serve' | 'build' | 'deploy';
   },
 ): boolean {
   const workerFlags = stringFlags(options.workerFlags, 'worker.compatibility_flags');
@@ -978,7 +979,14 @@ export function syncFrameworkCompatibility(
       state?.resolved.compatibility_flags,
       'resolved compatibility_flags',
     );
-    const desiredFrameworkFlags = [...new Set([...workerFlags, ...requiredFlags])];
+    const nonFrameworkFlags = existingFlags.filter((flag) => !previousFlags.includes(flag));
+    const importedFlags = nonFrameworkFlags.filter(
+      (flag) => !cloudflareFlags.includes(flag) && !workerFlags.includes(flag),
+    );
+    const unsatisfiedRequiredFlags = requiredFlags.filter(
+      (flag) => !frameworkFlagsSatisfyRequirements(importedFlags, [flag]),
+    );
+    const desiredFrameworkFlags = [...new Set([...workerFlags, ...unsatisfiedRequiredFlags])];
     const removeFlags = previousFlags.filter(
       (flag) => !desiredFrameworkFlags.includes(flag) && !cloudflareFlags.includes(flag),
     );
@@ -994,19 +1002,16 @@ export function syncFrameworkCompatibility(
       ]),
     ];
     const authoredEmptyArray = options.cloudflareFlags !== undefined;
-    const workerOverrideActive = options.workerFlags !== undefined;
+    const workerEmptyOverrideActive = options.workerFlags !== undefined && workerFlags.length === 0;
     const nextFrameworkFlags =
       contributedFlags.length > 0
         ? contributedFlags
-        : workerOverrideActive && !authoredEmptyArray
+        : workerEmptyOverrideActive && !authoredEmptyArray
           ? []
           : undefined;
-    const keepEmptyArray = authoredEmptyArray || workerOverrideActive;
+    const keepEmptyArray = authoredEmptyArray || workerEmptyOverrideActive;
     const removed = new Set(removeFlags);
-    const resultingFlags = [
-      ...existingFlags.filter((flag) => !removed.has(flag)),
-      ...addFlags.filter((flag) => !existingFlags.includes(flag) || removed.has(flag)),
-    ];
+    const resultingFlags = [...existingFlags.filter((flag) => !removed.has(flag)), ...addFlags];
     const result = writeProvisionedWranglerConfig(root, {
       ...(options.compatibilityDate !== undefined
         ? { setCompatibilityDate: options.compatibilityDate }
@@ -1025,9 +1030,10 @@ export function syncFrameworkCompatibility(
   if (options.onlyWhenTracked || options.compatibilityDate === undefined) {
     return false;
   }
+  const legacyRequiredFlags = options.command === 'serve' ? requiredFlags : [];
   return writeProvisionedWranglerConfig(root, {
     setCompatibilityDate: options.compatibilityDate,
-    compatibilityFlags: [...workerFlags, ...requiredFlags],
+    compatibilityFlags: [...workerFlags, ...legacyRequiredFlags],
   }).modified;
 }
 

@@ -207,6 +207,7 @@ export function createFrameworkPlugins(input: {
       workerFlags: config.worker?.compatibility_flags,
       cloudflareFlags: config.cloudflare?.compatibility_flags,
       requiredFlags: frameworkRequiredCompatibilityFlags(detected.name, command),
+      command,
     });
     if (synced) {
       voidLog('Synced compatibility settings to Cloudflare config');
