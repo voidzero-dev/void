@@ -32,10 +32,6 @@ export function toEmailArgs(input: CliInput): EmailArgs {
   const subcommand = input.path[1] as EmailSubcommand;
   const projectSlug = input.values.project as string | undefined;
   const platform = input.values.platform as EmailArgs['platform'];
-  // A blank value (an empty shell variable) would skip `VOID_PROJECT` and use the linked project.
-  if (projectSlug !== undefined && projectSlug.trim() === '') {
-    throw new Error('email: --project requires a value.');
-  }
   // `--platform cloudflare` reads the local project and the developer's own Cloudflare
   // session; only `status` and `setup` support it.
   if (platform === 'cloudflare' && subcommand !== 'status' && subcommand !== 'setup') {

@@ -19,12 +19,16 @@ Use the checkout's Node version, Vite+ and GitHub CLI. Preserve unrelated change
   Improved and Fixed bullets. For performance claims compare the same workload on the
   final revision. State what was measured. Use short examples and documentation links
   for substantial new features. Give concrete migration steps under Upgrade Guide.
+- Write the [upgrade notes](../../../platform/meta/operations.md#write-the-upgrade-notes) too. They
+  are a JSON file that platforms show their administrators: what changes for a platform, and what to
+  do after the upgrade. Every release needs them, and `prepare`, `mock` and `run` take the file as
+  `--notes <file>`. Leave out changes that only app developers see.
 - Verify contributor handles and omit employees. Return copyable Markdown. Leave posting
   the notes to the requester unless explicitly authorized.
 
 ## Rehearse
 
-For a mock release, run `node .github/scripts/release.ts mock X.Y.Z` on clean main.
+For a mock release, run `node .github/scripts/release.ts mock X.Y.Z --notes <file>` on clean main.
 Use an available version. It builds an isolated copy and runs npm offline in dry-run mode.
 Check actual CI times separately. Identify the live steps left untested, including scanner
 publication, rollout and npm authentication. A rehearsal never authorizes shipping.
@@ -49,15 +53,16 @@ publication, rollout and npm authentication. A rehearsal never authorizes shippi
 
 1. Review main, recent CI failures, server changes, migration compatibility, due fallback
    removals and the planned CLI minimum. Resolve any unavailable or uncertain version.
-   Run `node .github/scripts/release.ts prepare X.Y.Z --dry-run`.
+   Run `node .github/scripts/release.ts prepare X.Y.Z --notes <file> --dry-run`.
 2. When authorized to ship the version end to end, run
-   `node --use-system-ca .github/scripts/release.ts run X.Y.Z` after the checks above. It prepares
+   `node --use-system-ca .github/scripts/release.ts run X.Y.Z --notes <file>` after the checks above. It prepares
    the candidate, watches main, then ships that exact SHA as soon as the gate passes. Monitor
    the run through npm verification. If interrupted, inspect the printed SHA and resume with
    the appropriate step below. Do not prepare a second candidate just to retry.
-3. For preparation alone, run `node .github/scripts/release.ts prepare X.Y.Z`
-   on clean, up-to-date main. This publishes any needed scanner images and pushes a candidate
-   to main. Draft the notes while CI, staging and the full packed tests run.
+3. For preparation alone, run `node .github/scripts/release.ts prepare X.Y.Z --notes <file>`
+   on clean, up-to-date main. The upgrade notes must exist before this command. It publishes any
+   needed scanner images and pushes a candidate to main. Draft the release notes while CI,
+   staging and the full packed tests run.
 4. Watch the main push runs and app checks for the printed SHA. Inspect failures before
    retrying jobs. Use `node .github/scripts/release.ts ready SHA` to confirm the candidate.
    Stop here unless the user has authorized shipping. New source changes require a fresh

@@ -46,6 +46,10 @@ For a separate frontend build, keep `cloudflare.assets.directory` outside the Wo
 
 For native Void apps, move named Worker exports to `worker.exports.ts`. List each name explicitly. Void supplies the default handler. See `integrations/cloudflare.md`.
 
+Keep `@cloudflare/workers-types` or the output of `wrangler types` if the app uses them.
+Their types are global and change the browser's, so an app with browser code is better off
+importing types from `void/cloudflare`. See `guide/type-safety.md#cloudflare-types`.
+
 Preserve configured bindings and resource IDs. Use `void.config.ts` for authored
 settings and `void.lock.json` for provisioned state. Let Void migrate supported
 root Cloudflare configuration rather than deleting it before the handoff.

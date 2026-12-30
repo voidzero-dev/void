@@ -470,6 +470,7 @@ function toMigrationsManifest(
       ? {
           classifierVersion: planBundle.classifierVersion,
           migrationListHash: planBundle.migrationListHash,
+          names: migrations.map((migration) => migration.name),
           protocolVersion: planBundle.protocolVersion,
           stability: planBundle.plans.some((plan) => plan.stability === 'legacy')
             ? 'legacy'

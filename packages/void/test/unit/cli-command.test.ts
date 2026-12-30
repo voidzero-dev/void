@@ -103,6 +103,20 @@ describe('parseCliArgs', () => {
     expect(parse('copy', '--', '-x').args).toEqual({ from: '-x', to: undefined });
   });
 
+  // A shell variable that holds only spaces, such as `--project="$PROJECT"`.
+  it.each([
+    ['db', 'restore', '--timestamp=2026-10-16T09:30:00Z', '--project= '],
+    ['db', 'restore', '--timestamp=2026-10-16T09:30:00Z', '--platform', ' '],
+    ['project', 'durable-objects', 'delete', 'Room', '--project= '],
+    ['project', 'team', 'remove', 'ada', '--project= '],
+    ['domain', 'delete', 'example.com', '--project= '],
+    ['secret', 'delete', 'KEY', '--project= '],
+    ['project', 'security', 'scan', '--project=\t'],
+    ['deploy', '--project= '],
+  ])('rejects a blank option value in void %s', (...argv) => {
+    expect(() => parseCliArgs(voidCommand, argv)).toThrow(/--(project|platform) requires a value/);
+  });
+
   it('accepts an empty value only where the option allows it', () => {
     expect(parse('copy', 'a', '--note', '').values.note).toBe('');
   });
@@ -112,6 +126,7 @@ describe('parseCliArgs', () => {
     ['platform', 'config', 'auth', 'disable', ''],
     ['secret', 'sync', '', '--yes'],
     ['project', 'delete', '', '--force'],
+    ['project', 'delete', ' ', '--force'],
     ['project', 'security', 'resolve', 'F-1', '', '--reason', 'fixed'],
   ])('rejects an empty argument in void %s', (...argv) => {
     expect(() => parseCliArgs(voidCommand, argv)).toThrow(/can't be empty\. Usage: void/);

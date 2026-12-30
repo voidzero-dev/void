@@ -913,13 +913,12 @@ function defaultPackageName(root: string): string {
   );
 }
 
-/** Returns whether it removed a dependency from package.json, which leaves the lockfile stale. */
 function setupTsconfig(
   root: string,
   state: ProjectState,
   report: InitReport,
   pagesFramework?: ScaffoldFramework,
-): boolean {
+): void {
   const tsconfigPath = join(root, 'tsconfig.json');
 
   if (state.hasTsconfig) {
@@ -933,7 +932,7 @@ function setupTsconfig(
       tsconfig = parsed;
     } catch {
       log.warn('Could not parse tsconfig.json, skipping');
-      return false;
+      return;
     }
 
     // Recorded only after the file is written, so that a failed write lists nothing.
@@ -974,13 +973,6 @@ function setupTsconfig(
       changes.push('added void/env to types');
     }
 
-    // Remove @cloudflare/workers-types — void/env includes it
-    const cfIdx = types.indexOf('@cloudflare/workers-types');
-    if (cfIdx !== -1) {
-      types.splice(cfIdx, 1);
-      changes.push('removed @cloudflare/workers-types from types');
-    }
-
     compilerOptions.types = types;
 
     const existingFiles = uniqueStrings(existingPatch.files);
@@ -1011,33 +1003,6 @@ function setupTsconfig(
         report.updated('tsconfig.json', change);
       }
     }
-
-    // Remove @cloudflare/workers-types from package.json — void/env includes it
-    let dependencyRemoved = false;
-    try {
-      const pkgPath = join(root, 'package.json');
-      const pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as {
-        dependencies?: Record<string, string>;
-        devDependencies?: Record<string, string>;
-      };
-      let pkgUpdated = false;
-      if (pkg.dependencies?.['@cloudflare/workers-types']) {
-        delete pkg.dependencies['@cloudflare/workers-types'];
-        pkgUpdated = true;
-      }
-      if (pkg.devDependencies?.['@cloudflare/workers-types']) {
-        delete pkg.devDependencies['@cloudflare/workers-types'];
-        pkgUpdated = true;
-      }
-      if (pkgUpdated) {
-        writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + '\n');
-        report.updated('package.json', 'removed @cloudflare/workers-types');
-        dependencyRemoved = true;
-      }
-    } catch {
-      // no package.json or parse error — skip
-    }
-    return dependencyRemoved;
   } else {
     // Case B: no tsconfig — create recommended one
     const tsconfig = {
@@ -1060,7 +1025,6 @@ function setupTsconfig(
     if (!state.hasTypescript) {
       report.next('Install typescript as a dev dependency');
     }
-    return false;
   }
 }
 
@@ -3145,10 +3109,9 @@ async function runInitSteps(root: string, report: InitReport, initArgs?: InitArg
     }
   }
 
-  let packageDependencyRemoved = false;
   if (!targeted || initArgs?.tsconfig) {
     state.typescriptWanted = true;
-    packageDependencyRemoved = setupTsconfig(root, state, report, pagesFramework);
+    setupTsconfig(root, state, report, pagesFramework);
   }
 
   // Generate .void/tsconfig.json so the root tsconfig can extend it
@@ -3351,11 +3314,6 @@ async function runInitSteps(root: string, report: InitReport, initArgs?: InitArg
     if (workflowCreated && state.packageManager === 'pnpm') {
       patchWorkflowPnpmVersion(root);
     }
-  } else if (packageDependencyRemoved && !workspaceSubpackageSkip) {
-    // The project is installed, so its user has a way to run the installer.
-    const installer = projectInstaller(readPackageJson(root), state.packageManager);
-    const manualInstall = commandInProject(root, `${installer} install`);
-    report.next(`Run \`${manualInstall}\` to update your lockfile`);
   }
   if (migrationMode && initArgs?.install === false) {
     report.next(`Run \`${commandInProject(root, manualMigration)}\` to finish setup`);

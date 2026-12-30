@@ -48,14 +48,14 @@ if (!response.ok) {
 
 These failures pass on their own. Wait, then send the same request again.
 
-| Code                             | Status | When                                                             | Extra fields                                                  |
-| -------------------------------- | ------ | ---------------------------------------------------------------- | ------------------------------------------------------------- |
-| `platform_busy`                  | 503    | The platform has spent its Cloudflare read budget for now        | `retryAfterSeconds`, also sent as the `Retry-After` header    |
-| `platform_disabled`              | 503    | An administrator paused the platform, or it is mid-upgrade       | `reason: 'maintenance'` while an upgrade or repair is running |
-| `deployment_in_progress`         | 409    | Another deploy or rollback of the project is running             | `deployment`, the ID of the running deployment                |
-| `deployment_canceling`           | 409    | The previous deploy is still being canceled                      | `deployment`                                                  |
-| `branch_head_check_failed`       | 503    | GitHub did not confirm the branch head for a managed build       |                                                               |
-| `concurrent_build_limit_reached` | 429    | The platform is already running as many managed builds as it can |                                                               |
+| Code                             | Status | When                                                             | Extra fields                                                    |
+| -------------------------------- | ------ | ---------------------------------------------------------------- | --------------------------------------------------------------- |
+| `platform_busy`                  | 503    | The platform has spent its Cloudflare read budget for now        | `retryAfterSeconds`, also sent as the `Retry-After` header      |
+| `platform_disabled`              | 503    | An administrator paused the platform, or it is mid-upgrade       | `reason: 'maintenance'` while an upgrade or repair is running   |
+| `deployment_in_progress`         | 409    | Another deploy, rollback or D1 restore of the project is running | `deployment`, the ID of the running deployment, if there is one |
+| `deployment_canceling`           | 409    | The previous deploy is still being canceled                      | `deployment`                                                    |
+| `branch_head_check_failed`       | 503    | GitHub did not confirm the branch head for a managed build       |                                                                 |
+| `concurrent_build_limit_reached` | 429    | The platform is already running as many managed builds as it can |                                                                 |
 
 ## Sign-in and Credentials
 
@@ -71,14 +71,14 @@ These failures pass on their own. Wait, then send the same request again.
 
 ## Access
 
-| Code                              | Status | When                                                                                                   |
-| --------------------------------- | ------ | ------------------------------------------------------------------------------------------------------ |
-| `project_not_found`               | 404    | The project doesn't exist, or you can't see it                                                         |
-| `forbidden`                       | 403    | Your role on the project doesn't allow this. `message` names the role you need                         |
-| `project_owner_suspended`         | 403    | The project's owner is suspended                                                                       |
-| `platform_administrator_required` | 403    | Only a platform administrator can do this                                                              |
-| `capability_unavailable`          | 501    | The platform doesn't enable this feature. `capability` names it, such as `customDomains` or `flagship` |
-| `cli_outdated`                    | 426    | The CLI is older than the platform supports. `minVersion`, if present, is the oldest it accepts        |
+| Code                              | Status | When                                                                                                                                                                           |
+| --------------------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `project_not_found`               | 404    | The project doesn't exist, or you can't see it                                                                                                                                 |
+| `forbidden`                       | 403    | Your role on the project doesn't allow this. `message` names the role you need                                                                                                 |
+| `project_owner_suspended`         | 403    | The project's owner is suspended                                                                                                                                               |
+| `platform_administrator_required` | 403    | Only a platform administrator can do this                                                                                                                                      |
+| `capability_unavailable`          | 501    | The platform doesn't enable this feature. `capability` names it, such as `customDomains` or `flagship`, and the message includes the command that turns it on, if there is one |
+| `cli_outdated`                    | 426    | The CLI is older than the platform supports. `minVersion`, if present, is the oldest it accepts                                                                                |
 
 ## Projects
 
@@ -94,15 +94,28 @@ These failures pass on their own. Wait, then send the same request again.
 
 ## Deploys and Rollbacks
 
-| Code                       | Status | When                                                                                                |
-| -------------------------- | ------ | --------------------------------------------------------------------------------------------------- |
-| `worker_modules_missing`   | 409    | Some uploaded Worker modules expired. `missing` lists them; upload them and deploy again            |
-| `deploy_build_inactive`    | 403    | The build behind this deploy token has finished or been canceled. Start a new build                 |
-| `destructive_rollback`     | 400    | The rollback would undo migrations. `destructiveMigrations` lists them; confirm to roll back anyway |
-| `deployment_not_found`     | 404    | The deployment isn't part of this project                                                           |
-| `subdomains_unavailable`   | 409    | The project can't have names below its own, for example on a platform without a domain              |
-| `certificate_missing`      | 409    | No certificate covers the project's names. A platform administrator can order one                   |
-| `certificate_check_failed` | 503    | Cloudflare didn't answer the certificate check. Try again                                           |
+| Code                              | Status | When                                                                                                                                                                                   |
+| --------------------------------- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `worker_modules_missing`          | 409    | Some uploaded Worker modules expired. `missing` lists them; upload them and deploy again                                                                                               |
+| `deploy_build_inactive`           | 403    | The build behind this deploy token has finished or been canceled. Start a new build                                                                                                    |
+| `destructive_rollback`            | 400    | The database has migrations that the target deployment doesn't. `destructiveMigrations` lists them. A rollback doesn't undo them; confirm to roll back anyway                          |
+| `rollback_migrations_unconfirmed` | 409    | After a restore, the database doesn't list migrations that the deployment may need. `missingMigrations` lists them. Send exactly those in `allowMissingMigrations` to roll back anyway |
+| `applied_migrations_changed`      | 409    | The database lost migrations that this request builds on, for example in a restore. `missingMigrations` lists them. Read the applied migrations again                                  |
+| `d1_database_ambiguous`           | 409    | The project has more than one D1 database, and no live deployment says which one it uses. Deploy the app, then try again                                                               |
+| `bookmark_of_another_database`    | 409    | The D1 bookmark belongs to a database that the live deployment doesn't use. Nothing was restored                                                                                       |
+| `live_database_changed`           | 409    | Another D1 database became live after an earlier request read or named one. Nothing was migrated, renamed or restored. Run the command again                                           |
+| `d1_database_unconfirmed`         | 409    | The project has more than one D1 database, and an older CLI didn't say which one it read. No migration was applied. Update the CLI                                                     |
+| `restore_point_failed`            | 502    | Cloudflare gave no D1 bookmark, so this request migrated or restored nothing. Try again                                                                                                |
+| `restore_refused`                 | 400    | Cloudflare refused the D1 restore, for example because the bookmark expired                                                                                                            |
+| `restore_rate_limited`            | 429    | Cloudflare allows 10 restores of a database in 10 minutes. Try again later                                                                                                             |
+| `restore_unconfirmed`             | 502    | The D1 restore may have finished. `previousBookmark` undoes it                                                                                                                         |
+| `restored_database_unreadable`    | 502    | After a restore, Void could not read which migrations the D1 database has. Nothing was deployed or migrated. Try again                                                                 |
+| `deployment_not_found`            | 404    | The deployment isn't part of this project                                                                                                                                              |
+| `subdomains_unavailable`          | 409    | The project can't have names below its own, for example on a platform without a domain                                                                                                 |
+| `certificate_missing`             | 409    | No certificate covers the project's names. A platform administrator can order one                                                                                                      |
+| `certificate_check_failed`        | 503    | Cloudflare didn't answer the certificate check. Try again                                                                                                                              |
+
+If Void could not read the D1 database for a rollback, it compares with the list of migrations that it saved last. `destructive_rollback` and `rollback_migrations_unconfirmed` then name the database in `unreadDatabase`.
 
 When Cloudflare doesn't let the platform's token read certificates, because it's invalid or lacks the permission, the platform doesn't refuse [`routing.subdomains`](../guide/edge/subdomains.md). `GET /projects/:id/deploy/subdomains` and a rollback then answer with a `certificateWarning` to show the person who deploys. `POST /projects/:id/deploy` doesn't repeat it, so a client that deploys without the Void CLI should ask first. Platforms up to 1.21 refuse the setting then, with `certificate_check_failed` and status 409.
 
@@ -131,12 +144,12 @@ Read `GET /projects/:id/durable-objects/:className/deletion` before you delete a
 
 ## Custom Domains
 
-| Code                   | Status | When                                                         |
-| ---------------------- | ------ | ------------------------------------------------------------ |
-| `invalid_hostname`     | 400    | The hostname is malformed, or is a subdomain of the platform |
-| `hostname_in_use`      | 409    | Another project uses the hostname                            |
-| `domain_limit_reached` | 409    | A protected project has reached its custom domain limit      |
-| `domain_not_found`     | 404    | The domain isn't attached to this project                    |
+| Code                   | Status | When                                                    |
+| ---------------------- | ------ | ------------------------------------------------------- |
+| `invalid_hostname`     | 400    | The hostname is malformed, or belongs to the platform   |
+| `hostname_in_use`      | 409    | Another project uses the hostname                       |
+| `domain_limit_reached` | 409    | A protected project has reached its custom domain limit |
+| `domain_not_found`     | 404    | The domain isn't attached to this project               |
 
 ## Team
 

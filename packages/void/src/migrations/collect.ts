@@ -1,6 +1,7 @@
-import { mkdirSync, readFileSync, readdirSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, existsSync } from 'node:fs';
 import { dirname, join } from 'pathslash';
 import { listDirectoryFiles } from '../project/source-tree.ts';
+import { writeFileAtomic } from '../shared/atomic-write.ts';
 import { deriveFromSource } from '../shared/source-analysis-cache.ts';
 
 export function assertFlatMigrationLayout(migrationsDir: string): void {
@@ -90,7 +91,7 @@ export function readJournal(
 export function writeJournal(migrationsDir: string, journal: DrizzleJournal): void {
   const journalPath = join(migrationsDir, 'meta', '_journal.json');
   mkdirSync(dirname(journalPath), { recursive: true });
-  writeFileSync(journalPath, JSON.stringify(journal, null, 2) + '\n');
+  writeFileAtomic(journalPath, JSON.stringify(journal, null, 2) + '\n');
 }
 
 /**

@@ -52,7 +52,7 @@ The app's routes, middleware and files apply to every name, as they do to its ow
 import { defineMiddleware } from 'void';
 import { loadPreview } from '../lib/previews';
 
-// On `void dev`, the names end in `.localhost`.
+// On the dev server, the names end in `.localhost`.
 const NAMES = import.meta.env.DEV ? '.localhost' : '.previews.example.app';
 
 export default defineMiddleware(async (c, next) => {
@@ -72,13 +72,13 @@ Anyone can make up a name, so answer 404 for the ones you don't know. On a publi
 
 ### In Development
 
-On `void dev`, open `http://x7k2.localhost:5173`. It reaches the app without any setup. With `routing.subdomains`, every request for a subdomain goes to your app, as it does once deployed. That includes `/src/main.tsx`, `/@vite/client` and WebSockets, so middleware can show another dev server there. Paths under `/__void/` and some under `/cdn-cgi/` never reach your middleware.
+On the dev server, open `http://x7k2.localhost:5173`. It reaches the app without any setup. With `routing.subdomains`, every request for a subdomain goes to your app, as it does once deployed. That includes `/src/main.tsx`, `/@vite/client` and WebSockets, so middleware can show another dev server there. Paths under `/__void/` and some under `/cdn-cgi/` never reach your middleware.
 
-When your middleware calls `next()`, your app answers with its own pages and Vite's modules, and the pages hot reload. After you stop `void dev` and start it again, reload these pages yourself.
+When your middleware calls `next()`, your app answers with its own pages and Vite's modules, and the pages hot reload. After you stop `vp dev` and start it again, reload these pages yourself.
 
 Your middleware also runs for every source module there, so a page with many modules loads more slowly than on `localhost`. [Redirects](./redirects.md) and [header rules](./headers.md) such as `/*` apply to the modules too.
 
-If a sign-in check covers every path, leave out the folder of the build's files with [`paths`](../server-routing.md#global-middleware). On `void dev`, the check then also skips the modules that Vite serves, so the login page can load its scripts:
+If a sign-in check covers every path, leave out the folder of the build's files with [`paths`](../server-routing.md#global-middleware). On the dev server, the check then also skips the modules that Vite serves, so the login page can load its scripts:
 
 ```ts [middleware/02.auth.ts]
 import { defineMiddleware } from 'void';

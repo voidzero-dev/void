@@ -1,4 +1,5 @@
 import { createPlatformDeploymentManifest, readPlatformApplicationInput } from './manifest.ts';
+import { record, requiredString } from './validate.ts';
 
 /** Public application addressing, independent of the platform API's origin. */
 export type PlatformApplication = Readonly<{
@@ -10,6 +11,43 @@ export type PlatformApplication = Readonly<{
   /** Retained after adding a domain so existing test URLs keep working. */
   workersDev?: Readonly<{ subdomain: string; installationId: string }>;
 }>;
+
+/** The Cloudflare zone of the application domain, which also holds the custom hostnames. */
+export type PlatformZone = Readonly<{
+  name: string;
+  /** All of the zone's traffic goes to the router, so a custom domain needs no route of its own. */
+  dedicated: boolean;
+}>;
+
+/** The zone of an application; null while it only has workers.dev. */
+export function platformZone(
+  application: Pick<PlatformApplication, 'zoneName' | 'dedicatedZone'>,
+): PlatformZone | null {
+  return application.zoneName
+    ? { name: application.zoneName, dedicated: application.dedicatedZone }
+    : null;
+}
+
+/**
+ * The zone of the running platform. Null on Void Cloud, on workers.dev, and until an upgrade writes
+ * `PLATFORM_ZONE`. `PLATFORM_APPLICATION` can't hold it for every platform: it marks those that
+ * started on workers.dev, which an older version also relies on after a rollback.
+ */
+export function readPlatformZone(
+  env: Readonly<{ PLATFORM_APPLICATION?: string; PLATFORM_ZONE?: string }>,
+): PlatformZone | null {
+  if (env.PLATFORM_APPLICATION) {
+    return platformZone(readPlatformApplication(env));
+  }
+  if (!env.PLATFORM_ZONE) {
+    return null;
+  }
+  const zone = record(JSON.parse(env.PLATFORM_ZONE), 'PLATFORM_ZONE');
+  return {
+    name: requiredString(zone.name, 'PLATFORM_ZONE.name'),
+    dedicated: zone.dedicated === true,
+  };
+}
 
 export type PlatformApplicationProject = Readonly<{ id: string; slug: string }>;
 
