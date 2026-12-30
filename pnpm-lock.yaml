@@ -657,13 +657,13 @@ importers:
 
   packages/isr:
     dependencies:
-      '@cloudflare/workers-types':
-        specifier: 'catalog:'
-        version: 5.20261217.1
       '@void/edge':
         specifier: workspace:*
         version: link:../edge
     devDependencies:
+      '@cloudflare/workers-types':
+        specifier: 'catalog:'
+        version: 5.20261217.1
       tsrs:
         specifier: 'catalog:'
         version: 7.1.0
@@ -861,9 +861,6 @@ importers:
       '@cloudflare/workers-auth':
         specifier: 'catalog:'
         version: 0.20.4(@vitest/browser-preview@5.1.2)(@vitest/ui@5.1.2)(@voidzero-dev/vite-plus-core@8.4.5000(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.4)(tsx@4.23.16)(typescript@7.1.2)(yaml@2.9.1))(vitest@5.1.2)
-      '@cloudflare/workers-types':
-        specifier: 'catalog:'
-        version: 5.20261217.1
       '@cloudflare/workers-utils':
         specifier: 'catalog:'
         version: 0.67.1(@vitest/browser-preview@5.1.2)(@vitest/ui@5.1.2)(@voidzero-dev/vite-plus-core@8.4.5000(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.4)(tsx@4.23.16)(typescript@7.1.2)(yaml@2.9.1))(vitest@5.1.2)
@@ -976,6 +973,9 @@ importers:
       '@cloudflare/autoconfig':
         specifier: 'catalog:'
         version: 0.22.0(@vitest/browser-preview@5.1.2)(@vitest/ui@5.1.2)(@voidzero-dev/vite-plus-core@8.4.5000(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.4)(tsx@4.23.16)(typescript@7.1.2)(yaml@2.9.1))(vitest@5.1.2)
+      '@cloudflare/workers-types':
+        specifier: 'catalog:'
+        version: 5.20261217.1
       '@electric-sql/pglite':
         specifier: 'catalog:'
         version: 0.5.17

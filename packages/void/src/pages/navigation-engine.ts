@@ -298,6 +298,8 @@ export type PageNavigationEngine<Component = unknown> = {
   matchPage(url: string): PageRouteMatch | null;
   setPopStateHandler(handler: (url: string, options: VisitOptions) => void): void;
   setTraversalGuard(guard: PageTraversalGuard): void;
+  /** Whether Back or Forward moved the address bar to an entry whose page isn't on screen yet. */
+  addressIsAhead(this: void): boolean;
   /** Returns the address bar to the page on screen, if Back or Forward moved it ahead. */
   returnToShownEntry(): Promise<void>;
   /**
@@ -2706,6 +2708,8 @@ export async function createPageNavigationEngine<Component>(
     setTraversalGuard(guard) {
       pageTraversalGuard = guard;
     },
+
+    addressIsAhead,
 
     async returnToShownEntry() {
       // Otherwise the entry in the address bar is this page's, even one the app added itself.

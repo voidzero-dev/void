@@ -26,7 +26,6 @@
  * Bindings (`DB`, `KV`, `STORAGE`, `AI`, queue handlers) and other env keys
  * not declared in the schema pass through unchanged.
  */
-/// <reference types="@cloudflare/workers-types" />
 
 import { isUnmaskActive, redactMessage } from '../../shared/env-mask.ts';
 import { ENV_REGISTRY_KEY } from '../../shared/env-registry.ts';
@@ -556,8 +555,7 @@ export async function validateAllEnv(
 export { string, number, boolean, url, email, oneOf, json, type EnvSchema } from './helpers.ts';
 
 // Ambient Cloudflare.Env declarations so user tsconfigs that include
-// `types: ["void/env"]` expose D1/KV/R2 globals plus the auto-inferred Void
-// framework bindings.
+// `types: ["void/env"]` type the env of `cloudflare:workers` with Void's bindings.
 declare global {
   namespace Cloudflare {
     interface Env {

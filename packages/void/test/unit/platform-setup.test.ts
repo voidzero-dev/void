@@ -354,6 +354,24 @@ describe('platform credential setup links', () => {
       type: 'edit',
     });
   });
+  it.each([
+    ['its own route for each domain', false, true],
+    ['a dedicated zone', true, false],
+  ])('asks for Workers Routes with %s: %s', (_label, dedicatedZone, asked) => {
+    const original = plan('example.com');
+    const { deployment } = original;
+    const { runtime } = platformSetupPages({
+      ...original,
+      deployment: {
+        ...deployment,
+        application: { ...deployment.application, dedicatedZone },
+        capabilities: { ...deployment.capabilities, customDomains: true },
+      },
+    });
+    expect(permissionGroupKeys(runtime.url).some(({ key }) => key === 'workers_routes')).toBe(
+      asked,
+    );
+  });
   it.each([false, true])(
     'requests Containers and Cloudchamber only for managed Sandbox, enabled: %s',
     (sandbox) => {
