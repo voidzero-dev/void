@@ -1,7 +1,7 @@
 import { readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { join, normalize } from 'node:path';
 import { parseRootWranglerConfig } from '@void/deploy-cloudflare';
-import spawn from 'cross-spawn';
+import { spawnSync } from 'cross-spawn';
 import { toSlash } from 'pathslash';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { createIsolatedPlayground } from '../../../../test/integration-helpers.ts';
@@ -106,7 +106,7 @@ describe('playground/kitchen-sink --platform cloudflare real-build deploy guard'
       expectedCrons,
     };
 
-    const result = spawn.sync('vp', ['build'], {
+    const result = spawnSync('vp', ['build'], {
       cwd: pg,
       encoding: 'utf8',
       maxBuffer: 10 * 1024 * 1024,

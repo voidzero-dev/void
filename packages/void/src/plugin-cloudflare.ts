@@ -31,8 +31,8 @@ import type {
   AuxiliaryWorkerConfig,
   LocalQueueProducers,
   WorkerConfig,
+  D1PreviewIds,
 } from './plugin-cloudflare-config.ts';
-import type { D1PreviewIds } from './plugin-cloudflare-config.ts';
 import { D1_PREVIEW_FILE, withLocalPreviewBindings } from './plugin-cloudflare-preview.ts';
 import { isVitestServer } from './plugin-dev-config.ts';
 import { createWorkerRequestSupportPlugin } from './plugin-worker-environment.ts';

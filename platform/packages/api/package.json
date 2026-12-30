@@ -56,14 +56,14 @@
     "react-dom": "catalog:",
     "react-fate": "catalog:",
     "shiki": "catalog:",
-    "valibot": "^1.5.0",
+    "valibot": "^1.6.0",
     "void": "workspace:*"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "catalog:platform",
     "@electric-sql/pglite": "catalog:",
     "@types/pg": "8.23.1",
-    "@types/react": "^19.3.0",
+    "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@voidzero-dev/vite-plus-prompts": "catalog:",
     "drizzle-kit": "^0.31.11",

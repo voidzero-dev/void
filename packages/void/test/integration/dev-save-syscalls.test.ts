@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import spawn from 'cross-spawn';
+import { spawnSync } from 'cross-spawn';
 import { expect, it } from 'vite-plus/test';
 import { createIsolatedPlayground } from '../../../../test/integration-helpers.ts';
 
@@ -10,7 +10,7 @@ const repository = join(import.meta.dirname, '..', '..', '..', '..');
 it('reads no directories when a dev save only changes file contents', async () => {
   const fixture = await createIsolatedPlayground(repository, 'playground/react-pages');
   try {
-    const result = spawn.sync(
+    const result = spawnSync(
       process.execPath,
       [join(import.meta.dirname, '..', 'fixtures', 'dev-save-syscalls.mjs'), fixture.root],
       {

@@ -1,7 +1,8 @@
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
-import spawn from 'cross-spawn';
+import type { spawn } from 'cross-spawn';
+import { spawnSync } from 'cross-spawn';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import {
   createIsolatedPlayground,
@@ -173,7 +174,7 @@ describe('playground/node-app build + production', () => {
     await mkdir(publicAssets, { recursive: true });
     await writeFile(join(publicAssets, 'release.json'), '{}');
     await writeFile(join(publicAssets, 'release.json.gz'), authoredArchive);
-    const build = spawn.sync('vp', ['build'], {
+    const build = spawnSync('vp', ['build'], {
       cwd: playground.root,
       encoding: 'utf8',
       timeout: 60_000,
