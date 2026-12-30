@@ -45,6 +45,7 @@ export default defineConfig({
       'src/runtime/auth/better-auth-postgres.ts',
       'src/runtime/auth/better-auth-mysql.ts',
       'src/runtime/env/host.ts',
+      'src/runtime/request-support.ts',
       'src/runtime/env/public.ts',
       'src/runtime/env/public-client.ts',
       'src/runtime/db/index.ts',

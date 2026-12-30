@@ -145,32 +145,30 @@ export function createBareVoidRedirectPlugin(): Plugin {
   };
 }
 
-const OWN_ENTRY_HANDLER_ID = '\0void:own-entry-handler';
-
 /**
- * Load the app's `void/_env` with the handler helpers (`void` and `void/handler`) in an app that
- * keeps its own Worker entry. In every other app the entry that Void generates loads it, and
- * `beginRequest()` and `waitUntil()` outside a request need it. A Worker that doesn't import the
- * helpers stays as it is. For one without `AsyncLocalStorage`, which can't load `void/_env` or run a
- * request, use {@link createBareVoidRedirectPlugin}.
+ * Let `beginRequest()` begin requests in a Worker whose entry the app wrote: the main Worker of an app
+ * with `cloudflare.main`, and every auxiliary Worker. The entry that Void generates for `generatedEntry`
+ * does so itself.
+ *
+ * Cloudflare's plugin starts each Worker at this module, before the app's entry, so it doesn't
+ * matter how the helpers get into the Worker, such as bundled in a dependency. A request needs
+ * `AsyncLocalStorage`. The same plugin lists `node:async_hooks` as a builtin of a Worker that has it,
+ * from the final flags and compatibility date. The others stay as they are.
  */
-export function createOwnEntryHandlerPlugin(): Plugin {
+export function createWorkerRequestSupportPlugin(generatedEntry?: string): Plugin {
   return {
-    name: 'void:own-entry-handler',
-    resolveId: {
-      order: 'pre',
-      filter: { id: /^void(?:\/handler)?$/ },
-      handler() {
-        return this.environment.config.consumer === 'client' ? undefined : OWN_ENTRY_HANDLER_ID;
-      },
+    name: 'void:worker-request-support',
+    applyToEnvironment(environment) {
+      return (
+        environment.name !== generatedEntry &&
+        environment.config.resolve.builtins.includes('node:async_hooks')
+      );
     },
-    load: {
-      filter: { id: /^\0void:own-entry-handler$/ },
-      handler() {
-        const [env, helpers] = ['#self/_env', '#self/handler'].map((specifier) =>
-          JSON.stringify(fileURLToPath(import.meta.resolve(specifier))),
-        );
-        return `import ${env};\nexport * from ${helpers};`;
+    transform: {
+      filter: { id: /^\0virtual:cloudflare\/worker-entry$/ },
+      handler(code) {
+        const support = fileURLToPath(import.meta.resolve('#self/runtime/request-support'));
+        return { code: `import ${JSON.stringify(support)};\n${code}`, map: null };
       },
     },
   };

@@ -35,6 +35,7 @@ import type {
 import type { D1PreviewIds } from './plugin-cloudflare-config.ts';
 import { D1_PREVIEW_FILE, withLocalPreviewBindings } from './plugin-cloudflare-preview.ts';
 import { isVitestServer } from './plugin-dev-config.ts';
+import { createWorkerRequestSupportPlugin } from './plugin-worker-environment.ts';
 import {
   SANDBOX_DEV_UNAVAILABLE_BINDING,
   SANDBOX_DOCKER_UNAVAILABLE_MESSAGE,
@@ -587,6 +588,9 @@ export function cloudflare(options: {
     },
   );
   return skipOnVitestServer([
+    createWorkerRequestSupportPlugin(
+      options.workerEntry ? undefined : (options.viteEnvironment.name ?? 'ssr'),
+    ),
     bridge,
     directories,
     ...withLocalPreviewBindings(
