@@ -189,25 +189,29 @@ export const dbCommand: CliCommand = defineCommand({
       run: runDb,
     }),
     restore: defineCommand({
-      description: 'Restore the deployed D1 database to an earlier point (direct Cloudflare)',
-      summary:
-        'Restore the deployed D1 database of a direct Cloudflare deploy to an earlier point. Discards every later write.',
+      description: 'Restore the deployed D1 database to an earlier point',
+      summary: 'Restore the deployed D1 database to an earlier point. Discards every later write.',
       usage: [
-        'void db restore --bookmark <bookmark> [--platform cloudflare] [--yes]',
-        'void db restore --timestamp <iso-time> [--platform cloudflare] [--yes]',
+        'void db restore --bookmark <bookmark> [options]',
+        'void db restore --timestamp <iso-time> [options]',
       ],
       options: {
         bookmark: {
           type: 'string',
           value: '<bookmark>',
           prompt: true,
-          description: 'Restore point printed by deploy',
+          description: 'Restore point printed by deploy or migrate --remote',
         },
         timestamp: {
           type: 'string',
           value: '<iso-time>',
           prompt: true,
           description: 'Time with Z or an offset (7 days back on Workers Free, 30 on Paid)',
+        },
+        project: {
+          type: 'string',
+          value: '<slug>',
+          description: 'Project on a Void platform (else VOID_PROJECT, then the linked one)',
         },
         platform: {
           type: 'string',

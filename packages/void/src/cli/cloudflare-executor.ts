@@ -10,6 +10,7 @@ import {
   CloudflareApiTimeoutError,
   apiPath,
   cloudflareApiWithSignal,
+  isD1Bookmark,
 } from '@void/deploy-cloudflare/api';
 import type { CloudflareApi, CloudflareApiResult } from '@void/deploy-cloudflare/api';
 import { setFlagValue } from '@void/deploy-cloudflare/flags';
@@ -19,7 +20,6 @@ import { resolve } from 'pathslash';
 import type { CloudflareConfig } from '../config.ts';
 import { workflowSettingsFit } from '../workflows/limits.ts';
 import type { CfBuildOutput } from './cf-build-output.ts';
-import { isD1Bookmark } from './cf-command-values.ts';
 import { importD1SqlFile } from './cf-d1-import.ts';
 import { cloudflareApiForCredentials, cloudflareApiForToken } from './cloudflare-api-client.ts';
 import { applyD1Migrations, listPendingD1Migrations } from './cloudflare-d1-migrations.ts';

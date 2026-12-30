@@ -506,6 +506,9 @@ function auditTarget(
   if (segments[0] === 'system' && segments[1] === 'backfill-queue-tokens') {
     return JSON.stringify({ entries: 'queue:*' });
   }
+  if (segments[0] === 'system' && segments[1] === 'daily-version-check') {
+    return JSON.stringify({ installation: 'platform', on: body.on === true });
+  }
   if (segments[0] === 'system' && segments[1] === 'sandbox-drain') {
     return JSON.stringify({ applications: 'managed-sandbox-containers' });
   }

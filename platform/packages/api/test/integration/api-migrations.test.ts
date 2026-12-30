@@ -35,6 +35,7 @@ import {
   mockCfApi,
   cfSuccess,
   cfError,
+  MOCK_D1_BOOKMARK,
   readBudgetNamespace,
   withTestTransaction,
 } from './helpers.ts';
@@ -231,20 +232,30 @@ function makeQueryD1(state: D1MockState) {
       return cfSuccess([{ results }]);
     }
 
-    // UPDATE rename
-    if (/UPDATE\s+_void_migrations\s+SET\s+name\s*=\s*\?\s+WHERE\s+name\s*=\s*\?/i.test(sql)) {
+    // The log of renames. Nothing in these tests goes back to an earlier state of it.
+    if (/CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+_void_migration_renames/i.test(sql)) {
+      return cfSuccess([{ results: [] }]);
+    }
+    if (/^SELECT\s[\s\S]*FROM\s+_void_migration_renames/i.test(sql)) {
+      return cfSuccess([{ results: [] }]);
+    }
+
+    // UPDATE rename, in one transaction with its log
+    const rename =
+      /UPDATE\s+_void_migrations\s+SET\s+name\s*=\s*'((?:[^']|'')*)'\s+WHERE\s+name\s*=\s*'((?:[^']|'')*)'/i.exec(
+        sql,
+      );
+    if (rename) {
       if (!state.voidTableExists) {
         return noVoidTable();
       }
       let changes = 0;
-      if (Array.isArray(params) && typeof params[0] === 'string' && typeof params[1] === 'string') {
-        const [to, from] = params as [string, string];
-        const appliedAt = state.trackingRows.get(from);
-        if (appliedAt !== undefined) {
-          state.trackingRows.delete(from);
-          state.trackingRows.set(to, appliedAt);
-          changes = 1;
-        }
+      const [to, from] = rename.slice(1).map((name) => name.replaceAll("''", "'"));
+      const appliedAt = state.trackingRows.get(from);
+      if (appliedAt !== undefined) {
+        state.trackingRows.delete(from);
+        state.trackingRows.set(to, appliedAt);
+        changes = 1;
       }
       return cfSuccess([{ results: [], meta: { changes } }]);
     }
@@ -465,6 +476,7 @@ describe('GET /projects/:id/migrations', () => {
         { name: '001_create.sql', applied_at: '2025-01-01T00:00:00Z' },
         { name: '002_alter.sql', applied_at: '2025-01-02T00:00:00Z' },
       ],
+      database: 'DB',
     });
   });
 
@@ -520,6 +532,7 @@ describe('GET /projects/:id/migrations', () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({
       applied: [{ name: '001_init.sql', applied_at: '2024-06-01T00:00:00Z' }],
+      database: 'DB',
     });
   });
 
@@ -725,6 +738,7 @@ describe('GET /projects/:id/migrations', () => {
       expect(await res.json()).toEqual({
         error: 'platform_busy',
         message: 'The platform is busy right now. Try again in about 2 minutes.',
+        database: 'DB',
         retryAfterSeconds: 120,
       });
       expect(calls).toBe(1);
@@ -1109,6 +1123,7 @@ describe('POST /projects/:id/migrations/apply', () => {
       ok: true,
       applied: ['001_init.sql'],
       skipped: [],
+      restorePoint: MOCK_D1_BOOKMARK,
     });
     expect(state.trackingRows.has('001_init.sql')).toBe(true);
   });
@@ -1140,6 +1155,7 @@ describe('POST /projects/:id/migrations/apply', () => {
       ok: true,
       applied: ['002_new.sql'],
       skipped: ['001_init.sql'],
+      restorePoint: MOCK_D1_BOOKMARK,
     });
   });
 
@@ -1170,6 +1186,7 @@ describe('POST /projects/:id/migrations/apply', () => {
       ok: true,
       applied: ['002_posts.sql'],
       skipped: ['001_init.sql'],
+      restorePoint: MOCK_D1_BOOKMARK,
     });
     // Legacy table was dropped and row was migrated into _void_migrations
     expect(state.legacyRows).toBeUndefined();
@@ -1309,6 +1326,7 @@ describe('POST /projects/:id/migrations/apply', () => {
       ok: true,
       applied: ['002_posts.sql'],
       skipped: ['001_init.sql'],
+      restorePoint: MOCK_D1_BOOKMARK,
     });
     // The winner's row is still there and the new migration was tracked.
     expect(state.trackingRows.get('001_init.sql')).toBe('2024-01-01T00:00:00Z');
@@ -1479,6 +1497,7 @@ describe('POST /projects/:id/migrations/apply', () => {
       ok: true,
       applied: ['001_audit.sql'],
       skipped: [],
+      restorePoint: MOCK_D1_BOOKMARK,
     });
   });
 
@@ -1521,6 +1540,7 @@ describe('POST /projects/:id/migrations/apply', () => {
       ok: true,
       applied: ['001_triggers.sql'],
       skipped: [],
+      restorePoint: MOCK_D1_BOOKMARK,
     });
 
     const dropped = await apply([
@@ -1591,6 +1611,7 @@ describe('POST /projects/:id/migrations/apply', () => {
       ok: true,
       applied: ['001_drop.sql'],
       skipped: [],
+      restorePoint: MOCK_D1_BOOKMARK,
     });
   });
 
@@ -2309,6 +2330,7 @@ describe('POST /projects/:id/migrations/apply', () => {
       ok: true,
       applied: ['002_add.sql'],
       skipped: ['001_drop.sql'],
+      restorePoint: MOCK_D1_BOOKMARK,
     });
   });
 
@@ -2488,6 +2510,7 @@ describe('POST /projects/:id/migrations/apply', () => {
       ok: true,
       applied: ['001_trigger.sql', '002_temp_trigger.sql'],
       skipped: [],
+      restorePoint: MOCK_D1_BOOKMARK,
     });
   });
 
@@ -2549,6 +2572,7 @@ describe('POST /projects/:id/migrations/apply', () => {
       ok: true,
       applied: ['001_delete.sql'],
       skipped: [],
+      restorePoint: MOCK_D1_BOOKMARK,
     });
   });
 
@@ -2582,6 +2606,7 @@ describe('POST /projects/:id/migrations/apply', () => {
       ok: true,
       applied: ['001_update.sql'],
       skipped: [],
+      restorePoint: MOCK_D1_BOOKMARK,
     });
   });
 
@@ -2615,6 +2640,7 @@ describe('POST /projects/:id/migrations/apply', () => {
       ok: true,
       applied: ['001_insert.sql'],
       skipped: [],
+      restorePoint: MOCK_D1_BOOKMARK,
     });
   });
 
@@ -2649,6 +2675,7 @@ describe('POST /projects/:id/migrations/apply', () => {
       ok: true,
       applied: ['001_audit.sql'],
       skipped: [],
+      restorePoint: MOCK_D1_BOOKMARK,
     });
   });
 
@@ -2682,6 +2709,7 @@ describe('POST /projects/:id/migrations/apply', () => {
       ok: true,
       applied: ['001_benign_trigger.sql'],
       skipped: [],
+      restorePoint: MOCK_D1_BOOKMARK,
     });
   });
 
@@ -2715,6 +2743,7 @@ describe('POST /projects/:id/migrations/apply', () => {
       ok: true,
       applied: ['001_delete.sql'],
       skipped: [],
+      restorePoint: MOCK_D1_BOOKMARK,
     });
     expect(state.queries.find((q) => /DELETE\s+FROM\s+users/i.test(q.sql))).toBeDefined();
     expect(state.trackingRows.has('001_delete.sql')).toBe(true);
@@ -3135,6 +3164,7 @@ describe('POST /projects/:id/migrations/apply', () => {
       ok: true,
       applied: ['001_init.sql'],
       skipped: [],
+      restorePoint: MOCK_D1_BOOKMARK,
     });
   });
 
@@ -3377,7 +3407,7 @@ describe('POST /projects/:id/migrations/rename', () => {
       env,
     );
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ ok: true });
+    expect(await res.json()).toEqual({ ok: true, database: 'DB' });
     expect(state.trackingRows.has('001_init.sql')).toBe(false);
     expect(state.trackingRows.has('002_alter.sql')).toBe(false);
     expect(state.trackingRows.get('001_create_users.sql')).toBe('2024-01-01T00:00:00Z');
@@ -3846,11 +3876,7 @@ describe('POST /projects/:id/migrations/rename', () => {
         const parsed = init?.body ? JSON.parse(String(init.body)) : {};
         const sql = String(parsed.sql ?? '');
         const params = parsed.params;
-        if (
-          /UPDATE\s+_void_migrations\s+SET\s+name\s*=\s*\?\s+WHERE\s+name\s*=\s*\?/i.test(sql) &&
-          Array.isArray(params) &&
-          params[0] === 'to_b'
-        ) {
+        if (sql.includes("UPDATE _void_migrations SET name = 'to_b'")) {
           state.queries.push({ sql, params });
           // Do NOT actually mutate state.trackingRows — simulate the row
           // already being gone (winner renamed old.sql → to_a before us).
@@ -3927,11 +3953,7 @@ describe('POST /projects/:id/migrations/rename', () => {
         const parsed = init?.body ? JSON.parse(String(init.body)) : {};
         const sql = String(parsed.sql ?? '');
         const params = parsed.params;
-        if (
-          /UPDATE\s+_void_migrations\s+SET\s+name\s*=\s*\?\s+WHERE\s+name\s*=\s*\?/i.test(sql) &&
-          Array.isArray(params) &&
-          params[0] === 'b1.sql'
-        ) {
+        if (sql.includes("UPDATE _void_migrations SET name = 'b1.sql'")) {
           state.queries.push({ sql, params });
           // Simulate a concurrent winner having renamed `b.sql` to some
           // OTHER target out from under us. The recheck for (b.sql, b1.sql)
@@ -4034,13 +4056,7 @@ describe('POST /projects/:id/migrations/rename', () => {
         const parsed = init?.body ? JSON.parse(String(init.body)) : {};
         const sql = String(parsed.sql ?? '');
         const params = parsed.params;
-        if (
-          interceptFires === 0 &&
-          /UPDATE\s+_void_migrations\s+SET\s+name\s*=\s*\?\s+WHERE\s+name\s*=\s*\?/i.test(sql) &&
-          Array.isArray(params) &&
-          params[0] === 'b1.sql' &&
-          params[1] === 'b.sql'
-        ) {
+        if (interceptFires === 0 && sql.includes("UPDATE _void_migrations SET name = 'b1.sql'")) {
           interceptFires++;
           state.queries.push({ sql, params });
           // Do NOT mutate trackingRows — leave `b.sql` in place so the
@@ -4107,7 +4123,7 @@ describe('POST /projects/:id/migrations/rename', () => {
     // Pair 2's real UPDATE fired this time. Pair 1 must NOT have fired
     // again — the audit log classifies it as idempotent.
     const updateCalls = state.queries.filter((q) =>
-      /UPDATE\s+_void_migrations\s+SET\s+name\s*=\s*\?\s+WHERE\s+name\s*=\s*\?/i.test(q.sql),
+      q.sql.includes('UPDATE _void_migrations SET name = '),
     );
     // Exactly 3 UPDATE-shaped calls total across both requests:
     //   1. first request pair 1 (a → a1) committed
@@ -4116,9 +4132,8 @@ describe('POST /projects/:id/migrations/rename', () => {
     // Pair 1 on the retry must be skipped before any D1 UPDATE fires.
     expect(updateCalls.length).toBe(3);
     expect(
-      updateCalls.filter(
-        (q) => Array.isArray(q.params) && q.params[0] === 'a1.sql' && q.params[1] === 'a.sql',
-      ).length,
+      updateCalls.filter(({ sql }) => sql.includes("SET name = 'a1.sql' WHERE name = 'a.sql'"))
+        .length,
     ).toBe(1);
 
     // Final D1 state: both renames landed.

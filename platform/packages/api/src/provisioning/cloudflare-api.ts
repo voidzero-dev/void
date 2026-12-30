@@ -37,6 +37,8 @@ export type CfFetchInit = Readonly<{
 }>;
 
 export type CfFetchOptions = Readonly<{
+  /** Runs before the request, for a caller that counts its requests. A throw stops the call. */
+  beforeCall?: () => Promise<void>;
   /**
    * Sees the raw response before its body is parsed and returns the one to parse; a throw
    * stops the call.
@@ -61,12 +63,13 @@ export async function cfFetch<T>(
   return result;
 }
 
-function cfFetchEnvelope<T>(
+async function cfFetchEnvelope<T>(
   url: string,
   apiToken: string,
   init: CfFetchInit = {},
   options: CfFetchOptions = {},
 ): Promise<CloudflareEnvelope<T>> {
+  await options.beforeCall?.();
   return platformCloudflareApi(apiToken).requestEnvelope<T>(
     init.method ?? 'GET',
     url.slice(CLOUDFLARE_API_BASE_URL.length),
@@ -646,6 +649,8 @@ export type CustomHostnameInfo = Readonly<{
         status?: string;
       }>
     >;
+    /** Why the certificate can't be issued, such as a CAA record that forbids it. */
+    validation_errors?: ReadonlyArray<Readonly<{ message: string }>>;
   }>;
   ownership_verification?: Readonly<{
     type: 'txt';
@@ -729,6 +734,7 @@ export async function patchCustomHostname(
   zoneId: string,
   apiToken: string,
   hostnameId: string,
+  options?: CfFetchOptions,
 ): Promise<CustomHostnameInfo> {
   return cfFetch<CustomHostnameInfo>(
     `${CF_ZONE_API_BASE}/${zoneId}/custom_hostnames/${hostnameId}`,
@@ -737,6 +743,7 @@ export async function patchCustomHostname(
       method: 'PATCH',
       body: JSON.stringify({ ssl: { method: 'http', type: 'dv' } }),
     },
+    options,
   );
 }
 
@@ -744,10 +751,14 @@ export async function deleteCustomHostname(
   zoneId: string,
   apiToken: string,
   hostnameId: string,
+  options?: CfFetchOptions,
 ): Promise<void> {
-  await cfFetch(`${CF_ZONE_API_BASE}/${zoneId}/custom_hostnames/${hostnameId}`, apiToken, {
-    method: 'DELETE',
-  });
+  await cfFetch(
+    `${CF_ZONE_API_BASE}/${zoneId}/custom_hostnames/${hostnameId}`,
+    apiToken,
+    { method: 'DELETE' },
+    options,
+  );
 }
 
 // --- Hyperdrive ---

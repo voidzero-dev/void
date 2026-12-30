@@ -65,10 +65,14 @@ issued under ends.
 
 Service-binding bodies are bounded before their project token is checked:
 control routes accept up to 1 MiB, while `/ai/run`, `/ai/provider`,
-`/ai/toMarkdown`, `/kv/put`, and R2 put routes accept up to 8 MiB. Email sends
+`/ai/toMarkdown`, `/ai/toMarkdown-files`, `/kv/put`, and R2 put routes accept up to 8 MiB. Email sends
 retain their 8 MiB envelope limit and receipt verification accepts up to 2 KiB.
-A stalled body times out after five seconds; non-email routes return 413 for
-oversized bodies and 408 for timeouts.
+A body times out when nothing arrives for five seconds. It also has a limit in
+all: 60 seconds for a request with a bearer token, which is checked before the
+body is read, and five seconds for a service-binding request, whose project
+token is in the body. Non-email routes return 413 for oversized bodies and 408
+for timeouts. The 413 from `/ai/toMarkdown-files` has
+`maxFileBytes`, the size of the files that fit into the limit as base64.
 
 ### Keys
 
@@ -138,16 +142,17 @@ That value never leaves the platform.
 
 ### AI
 
-| Endpoint              | Body                                                                             | Notes                                                |
-| --------------------- | -------------------------------------------------------------------------------- | ---------------------------------------------------- |
-| `POST /ai/run`        | `{ model, inputs?, options?, projectId, aiToken? }`                              | Cloudflare AI binding inference                      |
-| `POST /ai/provider`   | `{ provider, path, method?, headers?, body?, providerKey, projectId, aiToken? }` | Provider-native AI Gateway call                      |
-| `POST /ai/models`     | `{ inputs?, projectId, aiToken? }`                                               | List models                                          |
-| `POST /ai/toMarkdown` | `{ inputs, options?, projectId, aiToken? }`                                      | `AI.toMarkdown()` through the project-tagged gateway |
+| Endpoint                    | Body                                                                             | Notes                                                                                                                           |
+| --------------------------- | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /ai/run`              | `{ model, inputs?, options?, projectId, aiToken? }`                              | Cloudflare AI binding inference                                                                                                 |
+| `POST /ai/provider`         | `{ provider, path, method?, headers?, body?, providerKey, projectId, aiToken? }` | Provider-native AI Gateway call                                                                                                 |
+| `POST /ai/models`           | `{ inputs?, projectId, aiToken? }`                                               | List models                                                                                                                     |
+| `POST /ai/toMarkdown`       | `{ inputs?, options?, projectId, aiToken? }`                                     | `AI.toMarkdown()` without files, through the project-tagged gateway                                                             |
+| `POST /ai/toMarkdown-files` | `{ inputs, options?, projectId, aiToken? }`                                      | `AI.toMarkdown()` with files. `inputs` is one `{ name, blob: { __voidFile: true, type?, data } }` with base64 `data`, or a list |
 
 `/ai/*` also checks `ROUTING` for `ai-block:{projectId}` before forwarding.
 
-`/ai/run`, `/ai/provider`, and `/ai/toMarkdown` read the project's AI Gateway
+`/ai/run`, `/ai/provider`, `/ai/toMarkdown`, and `/ai/toMarkdown-files` read the project's AI Gateway
 logging mode from `ROUTING` key `ai-logging:{projectId}` (`cacheTtl: 30`) after
 the body is checked. The API publishes it; the proxy never asks the API.
 

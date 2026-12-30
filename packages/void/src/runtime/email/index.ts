@@ -292,7 +292,7 @@ function missingEmailBinding(): SendEmailResult {
     'BINDING_MISSING',
     'email: neither SEND_EMAIL nor __VOID_PROXY is available, so nothing was sent. Deploy via Void to bind the platform proxy, ' +
       'or set `email.from` in void.config.ts, run `void email setup --platform cloudflare`, and redeploy. ' +
-      'Under `void dev` messages are captured by the local inbox at /__void/inbox instead — reaching this error there means ' +
+      'On the dev server, messages are captured by the local inbox at /__void/inbox instead — reaching this error there means ' +
       'that path was bypassed by the deprecated `sendInDev: true` (it never delivers) or unavailable ' +
       '(the worker has no assets binding to reach the dev server through).',
   );
@@ -735,7 +735,7 @@ export async function sendEmail(opts: SendEmailOptions): Promise<SendEmailResult
     if (delivered.ok) {
       return capturedResult(normalized, captured.id);
     }
-    const message = `email: the void dev inbox at ${DEV_INBOX_CAPTURE_URL} is unreachable (${delivered.reason}), so nothing was captured and nothing was sent.`;
+    const message = `email: the dev server's inbox at ${DEV_INBOX_CAPTURE_URL} is unreachable (${delivered.reason}), so nothing was captured and nothing was sent.`;
     console.warn(`[void/email] ${message}`);
     return err('UPSTREAM_ERROR', message);
   }

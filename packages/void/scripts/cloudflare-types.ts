@@ -16,8 +16,9 @@ const TYPES_FILE = 'cloudflare.d.mts';
  */
 const OWN_TYPES_FILE = 'cloudflare-own.d.mts';
 const OWN_TYPES_MODULE = './cloudflare-own.mjs';
-/** Only Void's own declarations can import it: `cloudflare:workers` exports values, and this file has none. */
-const OWN_TYPES_IMPORT = '#self/cloudflare-own';
+// The ambient module needs the class values, which void/cloudflare only re-exports as types.
+// A declaration-only export also resolves when the app disables package.json imports.
+const OWN_TYPES_IMPORT = 'void/_cloudflare-workers';
 const MODULES_FILE = 'cloudflare-modules.d.ts';
 /** The names that `void/import-cloudflare-types` reports. */
 const NAMES_FILE = 'cloudflare-type-names.json';
@@ -571,6 +572,13 @@ export function cloudflareTypesPlugin(): CloudflareTypesPlugin {
       this.emitFile({ type: 'asset', fileName: OWN_TYPES_FILE, source: own });
       this.emitFile({ type: 'asset', fileName: MODULES_FILE, source: modules });
       this.emitFile({ type: 'asset', fileName: NAMES_FILE, source: JSON.stringify(reported) });
+      // Only export the namespace so inferred library declarations still use void/cloudflare
+      // for types that must adapt to the consuming app's globals.
+      this.emitFile({
+        type: 'asset',
+        fileName: 'cloudflare-workers.d.mts',
+        source: `export { ${MODULES_NAMESPACE} } from '${OWN_TYPES_MODULE}';\n`,
+      });
     },
   };
 }

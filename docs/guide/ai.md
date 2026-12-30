@@ -92,11 +92,49 @@ const textModels = await ai.models({ task: 'Text Generation' });
 
 ## Markdown Conversion
 
-Use `ai.toMarkdown()` to convert documents to markdown:
+Use `ai.toMarkdown()` to convert documents to Markdown. Pass each document as a `Blob` or `File` with its type:
 
 ```ts
-const result = await ai.toMarkdown([{ name: 'document.pdf', blob: pdfBytes }]);
+import { defineHandler } from 'void';
+import { ai } from 'void/ai';
+
+export const POST = defineHandler(async (c) => {
+  const pdfBytes = await c.req.arrayBuffer();
+  const blob = new Blob([pdfBytes], { type: 'application/pdf' });
+
+  return ai.toMarkdown([{ name: 'document.pdf', blob }]);
+});
 ```
+
+Bytes that aren't in a `Blob`, such as an `ArrayBuffer` or `Uint8Array`, throw a `TypeError`. Cloudflare lists the [supported formats](https://developers.cloudflare.com/workers-ai/features/markdown-conversion/).
+
+On a team platform that can't convert files yet, `ai.toMarkdown()` throws an error that asks for `void platform upgrade`. The files in one call count toward the platform's [request limit](#request-limit).
+
+## Files as Model Input
+
+Models that read audio or images take them as a base64 string or an array of numbers. The model's page in the [Workers AI catalog](https://developers.cloudflare.com/workers-ai/models/) shows which one:
+
+```ts
+const audio = Array.from(new Uint8Array(await c.req.arrayBuffer()));
+const result = await ai.run('@cf/openai/whisper', { audio });
+```
+
+A `Uint8Array` isn't an array of numbers: JSON turns it into an object. Convert it with `Array.from(bytes)`.
+
+On a direct deployment, some models also take `{ body: stream, contentType }`. This doesn't work on a team platform, because it sends every call through AI Gateway, which doesn't accept streams.
+
+On a team platform, `ai.run()`, `ai.stream()` and `ai.image()` throw a `TypeError` for a stream, `FormData`, `Blob`, `ArrayBuffer` or `DataView`.
+
+## Request Limit on a Team Platform {#request-limit}
+
+A team platform accepts up to 8 MiB of JSON in one AI call. How much of a file fits depends on how it is sent:
+
+| Sent as          | Used by                                                                                        | Fits        |
+| ---------------- | ---------------------------------------------------------------------------------------------- | ----------- |
+| Base64           | `ai.toMarkdown()`, files and streams in `ai.provider().fetch()`, base64 strings in model input | about 6 MiB |
+| Array of numbers | Model input                                                                                    | about 2 MiB |
+
+In `vp dev`, a call to a linked platform also fails if its upload takes longer than 60 seconds or stops for five.
 
 ## Calling the Binding Directly
 
@@ -112,6 +150,8 @@ export default defineConfig({
 ```
 
 Then `c.env.AI.run()` works on a direct deployment and on a team platform. On a team platform, the binding goes through the platform, like `void/ai`: `run()`, `models()` and `toMarkdown()` work and share the same allowance and gateway, while `gateway()` and `autorag()` throw. [`websearch()`](#web-search) needs its own switch. Over the allowance, a call rejects with the error `AI usage limit exceeded`. The platform must enable AI, or `void deploy` stops before building.
+
+On a team platform, `toMarkdown()` on the binding takes a `Blob` but not a `File`. Convert a `File` first with `new Blob([file], { type: file.type })`.
 
 ## Usage Limits
 
@@ -165,7 +205,7 @@ const result = await ai.run('google/gemini-2.5-flash', {
 
 Pass AI Gateway options as the third argument: `ai.run(model, inputs, { gateway: { skipCache: true } })`.
 
-On a team platform, Void selects the gateway and request metadata, and administrators control the [logging policy](./platform/administration/projects.md#ai-logging). Apps can still set cache options such as `skipCache` and `cacheTtl`. The same logging policy applies during `void dev` for a linked project. An unlinked project uses your own Cloudflare account and gateway settings.
+On a team platform, Void selects the gateway and request metadata, and administrators control the [logging policy](./platform/administration/projects.md#ai-logging). Apps can still set cache options such as `skipCache` and `cacheTtl`. The same logging policy applies in `vp dev` for a linked project. An unlinked project uses your own Cloudflare account and gateway settings.
 
 For provider-native requests on a direct deployment, configure [`ai.gateway`](../integrations/cloudflare.md#ai-self-host).
 
@@ -309,6 +349,8 @@ export const POST = defineHandler(async (c) => {
   return ai.provider('openai').fetch('/images/edits', { body: form });
 });
 ```
+
+The body can also be a `Blob`, bytes or a `ReadableStream`. On a team platform, Void reads the stream before sending the request. If the stream exceeds 6 MiB, Void cancels it and throws an error. Even a smaller stream can exceed the [8 MiB request limit](#request-limit) after base64 encoding and JSON metadata. In that case, `fetch()` returns a response with status `413`. Check `response.ok` before reading the result.
 
 ### Provider Key Convention
 

@@ -2,6 +2,7 @@ import {
   mapPlatformCapabilities,
   PLATFORM_CAPABILITY_NAMES,
   PLATFORM_FEATURES,
+  platformFeatureOffMessage,
   readPlatformCapabilities,
 } from '@void/platform';
 import type { PlatformCapabilities, PlatformDeployCapability } from '@void/platform';
@@ -59,7 +60,7 @@ export function securityAuditsEnabled(env: Pick<ApiEnv['Bindings'], 'PLATFORM_CA
   }
 }
 
-/** The standard 501 body of a route whose capability is off. */
+/** The standard 501 answer of a route whose capability is off, with who can turn it on and how. */
 export function capabilityUnavailable(
   context: Context<ApiEnv>,
   capability: keyof PlatformCapabilities,
@@ -68,7 +69,7 @@ export function capabilityUnavailable(
     context,
     501,
     'capability_unavailable',
-    `This Void platform does not enable ${PLATFORM_FEATURES[capability].label}.`,
+    platformFeatureOffMessage(capability, context.env.PLATFORM_INSTALLATION_ID),
     { capability },
   );
 }

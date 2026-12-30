@@ -142,7 +142,7 @@ export default defineAuth(({ defaults }) => ({
 | -------------- | ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `teamDomain`   | `string`                           | Your Zero Trust team domain, an `https` origin with no path. Anything else throws when auth starts.                                                                                                                  |
 | `audience`     | `string \| ReadonlyArray<string>`  | The AUD tag of the Access application, or several. A token must carry one. When it's empty, nobody can sign in.                                                                                                      |
-| `devUser`      | `{ email: string; name?: string }` | Optional. Signed in on `void dev` when a request has no Access token. Production builds ignore it.                                                                                                                   |
+| `devUser`      | `{ email: string; name?: string }` | Optional. Signed in on the dev server when a request has no Access token. Production builds ignore it.                                                                                                               |
 | `appCallUsers` | `'existing' \| 'create'`           | Optional. Whether a [call from another app](../../guide/calling-another-app.md#local-users-in-the-called-app) gets a local user for its person. Omitted, `getUser()` is `null` on app calls. Any other value throws. |
 
 The app serves only the `get-session` and `sign-out` auth endpoints while the plugin is active.
@@ -155,7 +155,7 @@ function cloudflareAccess(options: CloudflareAccessOptions): BetterAuthPlugin;
 
 ## `getAccessIdentity(request)` {#getaccessidentity-request}
 
-Returns the visitor that a Void platform verified with Cloudflare Access for this project, without Void auth. It returns `null` on a public project, on a host whose Access application the platform doesn't manage, and outside a Void platform. On `void dev`, in apps that use Void's routes, `VOID_DEV_ACCESS_EMAIL` supplies the identity; framework apps such as Astro don't get a dev identity yet. See [What Your App Receives](../../guide/platform/administration/zero-trust.md#what-your-app-receives).
+Returns the visitor that a Void platform verified with Cloudflare Access for this project, without Void auth. It returns `null` on a public project, on a host whose Access application the platform doesn't manage, and outside a Void platform. On the dev server, in apps that use Void's routes, `VOID_DEV_ACCESS_EMAIL` supplies the identity; framework apps such as Astro don't get a dev identity yet. See [What Your App Receives](../../guide/platform/administration/zero-trust.md#what-your-app-receives).
 
 ```ts
 import { defineHandler, getAccessIdentity, type AccessIdentity } from 'void';

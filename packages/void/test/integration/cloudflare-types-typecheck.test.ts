@@ -570,6 +570,35 @@ describe("Cloudflare's types in an app", () => {
     expect(await typecheck('app', app)).toEqual([]);
   });
 
+  it.each([
+    ['7', typescript7],
+    ['6', typescript6],
+  ])(
+    'resolves Worker classes without package imports on TypeScript %s',
+    async (version, compiler) => {
+      const source = `
+      import { WorkerEntrypoint, env } from 'cloudflare:workers';
+      declare global { namespace Cloudflare { interface Env { OK: string } } }
+      export class Api extends WorkerEntrypoint {
+        run() {
+          this.ctx.waitUntil(Promise.resolve());
+          return env.OK;
+        }
+      }
+      // @ts-expect-error undeclared bindings must still be rejected
+      env.NOT_REAL;
+    `;
+      expect(
+        await typecheck(
+          `no-package-imports-${version}`,
+          { 'app.ts': source },
+          { module: 'ESNext', moduleResolution: 'Bundler', resolvePackageJsonImports: false },
+          compiler,
+        ),
+      ).toEqual([]);
+    },
+  );
+
   it('lets an app dispose of RPC results and Workflow subscriptions', async () => {
     expect(
       await typecheck('dispose', disposableCode, {
