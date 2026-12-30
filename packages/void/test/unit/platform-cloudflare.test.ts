@@ -961,6 +961,9 @@ describe('platform Cloudflare client', () => {
     expect(await probe(false, registered)).toEqual({ failure: null, asked: false });
     expect((await probe(true, registered)).failure).toContain('AI Search service token');
     expect((await probe(true, denied)).failure).toContain('Account → AI Search → Write');
+    // Without a list, nothing says that the account has no service token.
+    const unclear = () => Response.json({ success: true, result: null });
+    expect((await probe(true, unclear)).failure).toContain('Account → AI Search → Write');
   });
 
   it.each([401, 403, 404, 429, 500, 503])(

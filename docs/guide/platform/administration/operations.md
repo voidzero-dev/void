@@ -70,6 +70,7 @@ Deploy the app again. The binding appears on the next production Worker deployme
 ```ts
 // bindings.d.ts
 import type {} from 'void';
+import type { Fetcher } from 'void/cloudflare';
 
 declare module 'void' {
   interface CloudBindings {

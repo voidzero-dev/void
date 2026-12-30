@@ -65,6 +65,8 @@ Choose the relevant page under that docs root.
   `guide/video.md`. To search the web, read `guide/ai.md#web-search`.
 - To run code a user or a model wrote, read `guide/dynamic-workers.md`. Always set
   `globalOutbound: null`, and never pass the code your whole `c.env`.
+- Import Cloudflare types such as `KVNamespace` with `import type` from `void/cloudflare`. They are
+  not global. See `guide/type-safety.md#cloudflare-types`, also for `HTMLRewriter`.
 - For per-request state, read `guide/request-state.md`. Use `requestLocal()` from `void`, not
   `authContext` or a new `AsyncLocalStorage`.
 - Global middleware and routes don't run for cron jobs or queue batches. Put their logging or

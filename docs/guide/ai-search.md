@@ -30,6 +30,7 @@ Run `void prepare` or start the dev server to generate the type for `c.env.SEARC
 ```ts
 // src/message-index.ts
 import { openSearchInstance } from 'void/ai-search';
+import type { AiSearchNamespace } from 'void/cloudflare';
 
 export const openMessageIndex = (search: AiSearchNamespace) =>
   openSearchInstance(search, {

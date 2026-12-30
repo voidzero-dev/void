@@ -133,7 +133,7 @@ const routingEntries: Record<string, Record<string, unknown>> = {};
 /** Runs a Node script, as `vp` and the Void CLI are, in `cwd`. */
 function runNode(cwd: string, args: Array<string>, env: Record<string, string>): Promise<void> {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath as string, args, {
+    const child = spawn(process.execPath, args, {
       cwd,
       env: { ...process.env, NODE_ENV: 'production', ...env },
       stdio: ['ignore', 'pipe', 'pipe'],

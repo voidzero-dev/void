@@ -65,6 +65,7 @@ describe('generated env types in a consumer project', () => {
       join(root, 'handler.ts'),
       'import { defineHandler } from "void";\n' +
         'import type { CloudBindings } from "void";\n' +
+        'import type { Fetcher } from "void/cloudflare";\n' +
         'declare module "void" { interface CloudBindings { AUTH: Fetcher & { check(): Promise<boolean> } } }\n' +
         'import { env } from "void/env";\n' +
         'const direct: string = env.API_SECRET;\n' +
