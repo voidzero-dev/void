@@ -893,7 +893,10 @@ describe('platform Cloudflare client', () => {
     const denied = new PlatformCloudflareClient('token', {
       fetcher: async (input) =>
         new URL(String(input)).pathname.includes('/artifacts/')
-          ? Response.json({ success: false, errors: [] }, { status: 403 })
+          ? Response.json(
+              { success: false, errors: [{ code: 10_000, message: 'Authentication error' }] },
+              { status: 403 },
+            )
           : Response.json({ success: true, result: [] }),
     });
     const failure = await verifyPlatformRuntimeTokenPermissions(denied, {
@@ -916,7 +919,10 @@ describe('platform Cloudflare client', () => {
           const { pathname } = new URL(String(input));
           requests.push(pathname);
           return pathname.includes(path)
-            ? Response.json({ success: false, errors: [] }, { status: 403 })
+            ? Response.json(
+                { success: false, errors: [{ code: 10_000, message: 'Authentication error' }] },
+                { status: 403 },
+              )
             : Response.json({ success: true, result: [] });
         },
       });
@@ -955,7 +961,11 @@ describe('platform Cloudflare client', () => {
     const none = () => Response.json({ success: true, result: [] });
     // Any project could index every R2 bucket in the account through a service token.
     const registered = () => Response.json({ success: true, result: [{ id: 'service-token' }] });
-    const denied = () => Response.json({ success: false, errors: [] }, { status: 403 });
+    const denied = () =>
+      Response.json(
+        { success: false, errors: [{ code: 10_000, message: 'Authentication error' }] },
+        { status: 403 },
+      );
 
     expect(await probe(true, none)).toEqual({ failure: null, asked: true });
     expect(await probe(false, registered)).toEqual({ failure: null, asked: false });
@@ -973,7 +983,7 @@ describe('platform Cloudflare client', () => {
       const client = new PlatformCloudflareClient(secret, {
         fetcher: async () =>
           Response.json(
-            { success: false, errors: [{ message: `upstream echoed ${secret}` }] },
+            { success: false, errors: [{ code: 10_000, message: `upstream echoed ${secret}` }] },
             { status },
           ),
       });
@@ -1003,6 +1013,26 @@ describe('platform Cloudflare client', () => {
         expect(message).not.toContain('Cloudflare denied');
       }
       expect((failure as Error).cause).toBeInstanceOf(PlatformCloudflareApiError);
+    },
+  );
+
+  it.each([401, 403])(
+    'does not blame the token when a proxy responds with a %s',
+    async (status) => {
+      const client = new PlatformCloudflareClient('synthetic-runtime-secret', {
+        fetcher: async (input) =>
+          String(input).includes('/vectorize/')
+            ? new Response('<html>Forbidden</html>', { status })
+            : Response.json({ success: true, result: [] }),
+      });
+      const failure = await verifyPlatformRuntimeTokenPermissions(client, {
+        accountId: 'account',
+        applicationDomain: '',
+        capabilities: { vectorize: true },
+        zoneId: null,
+      }).then(() => '', String);
+      expect(failure).toContain('does not establish that a permission is missing');
+      expect(failure).not.toContain('Cloudflare denied');
     },
   );
 
@@ -1080,7 +1110,10 @@ describe('platform Cloudflare client', () => {
       const { client } = emailClient((pathname) =>
         pathname === path
           ? Response.json(
-              { success: false, errors: [{ message: 'upstream echoed synthetic-runtime-secret' }] },
+              {
+                success: false,
+                errors: [{ code: 10_000, message: 'upstream echoed synthetic-runtime-secret' }],
+              },
               { status: 403 },
             )
           : Response.json({ success: true, result: [] }),
@@ -1138,7 +1171,10 @@ describe('platform Cloudflare client', () => {
       // they can use a different token.
       const { client } = emailClient((pathname) =>
         pathname.endsWith('/email/routing/rules')
-          ? Response.json({ success: false, errors: [] }, { status: 403 })
+          ? Response.json(
+              { success: false, errors: [{ code: 10_000, message: 'Authentication error' }] },
+              { status: 403 },
+            )
           : Response.json({ success: true, result: [] }),
       );
       const check = (savedToken?: boolean) =>
@@ -1164,7 +1200,10 @@ describe('platform Cloudflare client', () => {
       const { client, requests } = emailClient((pathname) =>
         pathname.endsWith('/hyperdrive/configs')
           ? Response.json({ success: true, result: [] })
-          : Response.json({ success: false, errors: [] }, { status: 401 }),
+          : Response.json(
+              { success: false, errors: [{ code: 10_000, message: 'Authentication error' }] },
+              { status: 401 },
+            ),
       );
 
       await expect(verifyEmail(client)).rejects.toThrow(
@@ -1185,6 +1224,18 @@ describe('platform Cloudflare client', () => {
         await expect(withoutRetryBackoff(() => verifyEmail(client))).resolves.toBeUndefined();
         // Each of the four email reads is tried four times before it counts as inconclusive.
         expect(requests).toHaveLength(1 + 4 * 4);
+      },
+    );
+
+    it.each([401, 403])(
+      'does not treat a %s from a proxy as a missing email permission',
+      async (status) => {
+        const { client } = emailClient((pathname) =>
+          pathname.endsWith('/hyperdrive/configs')
+            ? Response.json({ success: true, result: [] })
+            : new Response('<html>Forbidden</html>', { status }),
+        );
+        await expect(verifyEmail(client)).resolves.toBeUndefined();
       },
     );
 
@@ -2286,7 +2337,7 @@ describe('naming the Cloudflare credential in errors', () => {
       const { pathname } = new URL(String(input));
       return deny(pathname)
         ? Response.json(
-            { success: false, errors: [{ message: 'Authentication error' }] },
+            { success: false, errors: [{ code: 10_000, message: 'Authentication error' }] },
             { status },
           )
         : Response.json({ success: true, result: [] });
@@ -2334,7 +2385,7 @@ describe('naming the Cloudflare credential in errors', () => {
     const client = new PlatformCloudflareClient('token', { fetcher: denyingFetcher(403) });
     const error = await failure(client.listQueues('account', 'usage'));
     expect(error.message).toBe(
-      'Cloudflare API error: Authentication error (HTTP 403; GET /accounts/account/queues).',
+      'Cloudflare API error: Authentication error (code 10000) (HTTP 403; GET /accounts/account/queues).',
     );
   });
 

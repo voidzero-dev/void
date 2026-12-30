@@ -33,13 +33,13 @@ import {
 } from './platform-cli-version.ts';
 import {
   hyperdriveOriginLocationMatches,
+  isPlatformTokenDenial,
   PlatformCloudflareClient,
-  PlatformCloudflareApiError,
   PlatformRuntimeTokenEmailPermissionError,
   verifyPlatformRuntimeTokenPermissions,
   PlatformCloudflarePrerequisiteError,
 } from './platform-cloudflare.ts';
-import type { CloudflareAccount } from './platform-cloudflare.ts';
+import type { CloudflareAccount, PlatformCloudflareApiError } from './platform-cloudflare.ts';
 import { platformCredentialHelp } from './platform-credential-label.ts';
 import {
   assertPlatformRuntimeSupportsDeployment,
@@ -1603,8 +1603,7 @@ function findPlatformTokenAuthorizationError(
 ): PlatformCloudflareApiError | undefined {
   for (let depth = 0; depth < 5 && error instanceof Error; depth++, error = error.cause) {
     if (
-      error instanceof PlatformCloudflareApiError &&
-      [401, 403].includes(error.status) &&
+      isPlatformTokenDenial(error) &&
       (!requestPathIncludes || error.requestPath?.includes(requestPathIncludes))
     ) {
       return error;

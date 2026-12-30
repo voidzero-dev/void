@@ -150,7 +150,7 @@ vi.mock('../../src/cli/platform-cloudflare.ts', async (importOriginal) => {
           credential: this.options?.credential as never,
           fetcher: async () =>
             Response.json(
-              { success: false, errors: [{ message: 'Authentication error' }] },
+              { success: false, errors: [{ code: 10_000, message: 'Authentication error' }] },
               { status: state.aiGatewayStatus || 401 },
             ),
         }).withAiGatewayToken(token, credential);
@@ -349,6 +349,7 @@ import {
   writeInstallationManifest,
   writePendingInstallationSecrets,
 } from '../../src/cli/platform-registry.ts';
+import { tokenDenial } from '../helpers/token-denial.ts';
 
 const expectedRejection = (): never => {
   throw new Error('expected a rejection');
@@ -614,7 +615,7 @@ describe('installed platform upgrade', () => {
           : resource === 'workers'
             ? state.listWorkerNames
             : state.request;
-      check.mockRejectedValueOnce(new PlatformCloudflareApiError('Authentication error', 403));
+      check.mockRejectedValueOnce(tokenDenial(403));
       await expect(upgrade()).rejects.toThrow('HTTP 403');
       expect(acquirePlatformLifecycleLock).not.toHaveBeenCalled();
       expect(acquirePlatformDatabaseLifecycleLock).not.toHaveBeenCalled();
@@ -662,12 +663,8 @@ describe('installed platform upgrade', () => {
         },
         '2026-09-14T00:00:03.000Z',
       );
-      state.listWorkerNames.mockRejectedValueOnce(
-        new PlatformCloudflareApiError('Authentication error', 403),
-      );
-      state.request.mockRejectedValueOnce(
-        new PlatformCloudflareApiError('Authentication error', 403),
-      );
+      state.listWorkerNames.mockRejectedValueOnce(tokenDenial(403));
+      state.request.mockRejectedValueOnce(tokenDenial(403));
       const failure = await upgrade().then(expectedRejection, (error: unknown) => error);
       assert.instanceOf(failure, Error);
       expect(failure.message).toContain(
@@ -2793,11 +2790,7 @@ describe('installed platform upgrade', () => {
       async (status) => {
         state.request.mockImplementation(async (path: string) => {
           if (path === customHostnamePath) {
-            throw new PlatformCloudflareApiError(
-              'upstream echoed saved-runtime-token',
-              status,
-              path,
-            );
+            throw tokenDenial(status, path, 'upstream echoed saved-runtime-token');
           }
           return [];
         });
@@ -2935,7 +2928,7 @@ describe('installed platform upgrade', () => {
       state.request.mockImplementation(async (path: string) => {
         state.events.push(`request:${path}`);
         if (path.includes('/email/routing')) {
-          throw new PlatformCloudflareApiError('Authentication error', 403, path);
+          throw tokenDenial(403, path);
         }
         return { name: 'assets' };
       });
@@ -2972,10 +2965,10 @@ describe('installed platform upgrade', () => {
       state.request.mockImplementation(async (path: string) => {
         state.events.push(`request:${path}`);
         if (path === '/zones/mail-zone') {
-          throw new PlatformCloudflareApiError('Invalid access token', 403, path);
+          throw tokenDenial(403, path, 'Invalid access token');
         }
         if (path.includes('/email/routing')) {
-          throw new PlatformCloudflareApiError('Authentication error', 401, path);
+          throw tokenDenial(401, path);
         }
         return { name: 'assets' };
       });
