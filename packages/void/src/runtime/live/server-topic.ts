@@ -560,11 +560,12 @@ export class LiveTopic {
     return `${this.cursor.epoch}:${this.cursor.seq}`;
   }
 
-  private accepted(request: RegisterRequest, part: number, count: number): Response {
+  private async accepted(request: RegisterRequest, part: number, count: number): Promise<Response> {
+    const cannotTell = await this.asksWhileRefused(request);
     // The cursor is read once the row is in place, so an event published before then counts as
     // missed rather than being lost silently.
     const cursor = this.position();
-    const missed = missedEvents(request, { cursor, ...this.times });
+    const missed = cannotTell || missedEvents(request, { cursor, ...this.times });
     return Response.json({
       ok: true,
       part,
@@ -572,6 +573,18 @@ export class LiveTopic {
       cursor,
       ...(missed !== undefined && { missed }),
     } satisfies RegisterResponse);
+  }
+
+  /**
+   * Whether the subscribe has `since` and the other app refused the topic's relay, so nobody here
+   * knows what it published. Read from storage: the relay is gone once the last tab leaves.
+   */
+  private async asksWhileRefused(request: RegisterRequest): Promise<boolean> {
+    if (request.since === undefined || request.resume !== undefined || !request.relay) {
+      return false;
+    }
+    const key = relayKey(request.streamId, request.topicKey);
+    return (await this.state.storage.get<RelaySource>(key))?.refusedAt !== undefined;
   }
 
   private async tryPart(request: RegisterRequest, part: number): Promise<Response | null> {

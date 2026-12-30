@@ -458,6 +458,11 @@ async function waitFor<T>(
   return value;
 }
 
+/** What each `live` status of a tab's subscription said about missed events. */
+function missedAnswers(tab: { statuses: Array<LiveSubscriptionStatus> }): Array<boolean> {
+  return tab.statuses.flatMap((status) => (status.state === 'live' ? [status.missed] : []));
+}
+
 /** One tab of the inbox, through the real `void/live` client. */
 function openTab(base: string, email?: string) {
   const headers = email ? { [VoidHeader.PersonAuth.name]: grantFor(email) } : {};
@@ -812,24 +817,22 @@ describe('live subscriptions between two built apps', () => {
 
   it('answers since on a relayed topic by when its relay opened and what it brought', async () => {
     const topic = 'dashboard:Person:org:since';
-    const missed = (tab: { statuses: Array<LiveSubscriptionStatus> }) =>
-      tab.statuses.flatMap((status) => (status.state === 'live' ? [status.missed] : []));
     const beforeOpen = Date.now();
     // Its relay is closed, so the tab hears that it may have missed events once the relay is open.
     const first = await openTab(inboxUrl.href, ALICE).subscribe(topic, beforeOpen);
     await waitFor(
-      () => missed(first),
+      () => missedAnswers(first),
       (answers) => answers.at(-1) === true,
       'the first tab to report missed',
     );
     const early = await openTab(inboxUrl.href, ALICE).subscribe(topic, beforeOpen);
-    expect(missed(early)).toEqual([true]);
+    expect(missedAnswers(early)).toEqual([true]);
 
     // Past the second that the server takes off `since`.
     await delay(1100);
     const readAt = Date.now();
     const quiet = await openTab(inboxUrl.href, ALICE).subscribe(topic, readAt);
-    expect(missed(quiet)).toEqual([false]);
+    expect(missedAnswers(quiet)).toEqual([false]);
     expect(await publish('Person:org:since', { name: 'Ada' })).toBe('published');
     await waitFor(
       () => first.events.length,
@@ -837,7 +840,7 @@ describe('live subscriptions between two built apps', () => {
       'the relayed event',
     );
     const late = await openTab(inboxUrl.href, ALICE).subscribe(topic, readAt);
-    expect(missed(late)).toEqual([true]);
+    expect(missedAnswers(late)).toEqual([true]);
     await Promise.all([first, early, quiet, late].map((tab) => tab.unsubscribe()));
     await waitFor(stats, (s) => s.open === 0, 'the upstream to close');
   }, 60_000);
@@ -956,6 +959,28 @@ describe('live subscriptions between two built apps', () => {
     expect(first.statuses).toContainEqual({ state: 'live', missed: true });
     await Promise.all([first, late, ...burst].map((tab) => tab.unsubscribe()));
     await waitFor(stats, (s) => s.open === 0, 'the upstream to close');
+  }, 60_000);
+
+  it('answers missed: true to since while the relay is refused, since nobody can tell', async () => {
+    expect(await route('rebuilt')).toBe('rebuilt');
+    onTestFinished(() => route('current').then(() => {}));
+    const topic = 'dashboard:Person:refused-since';
+    const name = await topicObject(topic);
+    const first = await openTab(inboxUrl.href, ALICE).subscribe(topic);
+    await waitFor(
+      () => refusedAt(name),
+      (at) => at !== undefined,
+      'the refusal',
+    );
+    const withSince = await openTab(inboxUrl.href, ALICE).subscribe(topic, Date.now());
+    const without = await openTab(inboxUrl.href, ALICE).subscribe(topic);
+    expect([withSince, without].map(missedAnswers)).toEqual([[true], [false]]);
+
+    // The topic drops the relay with its last tab, and remembers only the refusal.
+    await Promise.all([first, withSince, without].map((tab) => tab.unsubscribe()));
+    const returned = await openTab(inboxUrl.href, ALICE).subscribe(topic, Date.now());
+    expect(missedAnswers(returned)).toEqual([true]);
+    await returned.unsubscribe();
   }, 60_000);
 
   it('waits out a refusal after the last tab leaves, then forgets it', async () => {
