@@ -1,0 +1,60 @@
+diff --git a/dist/index.mjs b/dist/index.mjs
+index e99418afdec439e23cdeb4fbb2c860ce71213520..91e033aa60ca47983db8adbc2959fcd972b644c1 100644
+--- a/dist/index.mjs
++++ b/dist/index.mjs
+@@ -1314,16 +1314,10 @@ const spinner = ({ indicator = "dots", onCancel, output = process.stdout, cancel
+ 		process.removeListener("exit", handleExit);
+ 		if (signal) signal.removeEventListener("abort", signalEventHandler);
+ 	};
+-	const clearPrevMessage = () => {
+-		if (_prevMessage === void 0) return;
+-		if (isCI$1) return;
+-		const prevLines = wrapAnsi(_prevMessage, columns, {
+-			hard: true,
+-			trim: false
+-		}).split("\n");
+-		if (prevLines.length > 1) output.write(cursor.up(prevLines.length - 1));
+-		output.write(cursor.to(0));
+-		output.write(erase.down());
++	const clearSequence = () => {
++		if (_prevMessage === void 0 || isCI$1) return "";
++		const rows = _prevMessage.split("\n").length;
++		return (rows > 1 ? cursor.up(rows - 1) : "") + cursor.to(0) + erase.down();
+ 	};
+ 	const hasGuide = getGuide(opts);
+ 	const startLoop = () => {
+@@ -1334,10 +1328,10 @@ const spinner = ({ indicator = "dots", onCancel, output = process.stdout, cancel
+ 		if (hasGuide) output.write(`${color.gray(S_BAR)}\n`);
+ 		let frameIndex = 0;
+ 		let indicatorTimer = 0;
++		let previousText;
+ 		registerHooks();
+ 		const renderFrame = () => {
+ 			if (isCI$1 && _prevMessage !== void 0) return;
+-			clearPrevMessage();
+ 			const frame = styleFn(frames[frameIndex] ?? (unicode ? "◒" : "o"));
+ 			let outputMessage;
+ 			if (isCI$1) outputMessage = `${frame} ${_message}...`;
+@@ -1350,7 +1344,12 @@ const spinner = ({ indicator = "dots", onCancel, output = process.stdout, cancel
+ 				hard: true,
+ 				trim: false
+ 			});
+-			output.write(isCI$1 ? `${wrapped}\n` : wrapped);
++			// Only overwrite the leading spinner on a stable single line. Send a
++			// changed or wrapped message in the same write as the erase sequence.
++			const text = wrapped.includes("\n") ? void 0 : outputMessage.slice(frame.length);
++			if (text !== void 0 && text === previousText) output.write(cursor.to(0) + frame);
++			else output.write(isCI$1 ? `${wrapped}\n` : clearSequence() + wrapped);
++			previousText = text;
+ 			_prevMessage = wrapped;
+ 			frameIndex = frameIndex + 1 < frames.length ? frameIndex + 1 : 0;
+ 			indicatorTimer = indicatorTimer < 4 ? indicatorTimer + .125 : 0;
+@@ -1372,7 +1371,7 @@ const spinner = ({ indicator = "dots", onCancel, output = process.stdout, cancel
+ 		isSpinnerActive = false;
+ 		isCancelled = code === 1;
+ 		clearInterval(loop);
+-		clearPrevMessage();
++		if (!isCI$1) output.write(clearSequence());
+ 		const step = code === 0 ? completeColor(S_STEP_SUBMIT) : code === 1 ? color.red(S_STEP_CANCEL) : color.red(S_STEP_ERROR);
+ 		_message = msg ?? _message;
+ 		if (!silent) {

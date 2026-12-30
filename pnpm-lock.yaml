@@ -504,6 +504,9 @@ overrides:
 
 packageExtensionsChecksum: sha256-T0jkxX6fqJfCOMTcyxXs/6UVxcSHqljxEy4ZLWBZUS4=
 
+patchedDependencies:
+  '@voidzero-dev/vite-plus-prompts@1.12.0': 72bac4b053d214d46a1ae3d524de92955087ad0365aeca16dd94ddcce8aa98bf
+
 importers:
 
   .:
@@ -588,7 +591,7 @@ importers:
         version: 26.6.12
       '@voidzero-dev/vite-plus-prompts':
         specifier: 'catalog:'
-        version: 1.12.0
+        version: 1.12.0(patch_hash=72bac4b053d214d46a1ae3d524de92955087ad0365aeca16dd94ddcce8aa98bf)
       pathslash:
         specifier: 'catalog:'
         version: 0.1.0
@@ -1005,7 +1008,7 @@ importers:
         version: 4.1.4
       '@voidzero-dev/vite-plus-prompts':
         specifier: 'catalog:'
-        version: 1.12.0
+        version: 1.12.0(patch_hash=72bac4b053d214d46a1ae3d524de92955087ad0365aeca16dd94ddcce8aa98bf)
       arktype:
         specifier: 'catalog:'
         version: 3.0.11
@@ -1211,7 +1214,7 @@ importers:
         version: 19.3.0(@types/react@19.3.4)
       '@voidzero-dev/vite-plus-prompts':
         specifier: 'catalog:'
-        version: 1.12.0
+        version: 1.12.0(patch_hash=72bac4b053d214d46a1ae3d524de92955087ad0365aeca16dd94ddcce8aa98bf)
       drizzle-kit:
         specifier: ^0.31.11
         version: 0.31.11
@@ -15922,7 +15925,7 @@ snapshots:
   '@voidzero-dev/vite-plus-linux-x64-musl@1.12.0':
     optional: true
 
-  '@voidzero-dev/vite-plus-prompts@1.12.0':
+  '@voidzero-dev/vite-plus-prompts@1.12.0(patch_hash=72bac4b053d214d46a1ae3d524de92955087ad0365aeca16dd94ddcce8aa98bf)':
     dependencies:
       '@clack/core': 1.6.1
       picocolors: 1.1.1
