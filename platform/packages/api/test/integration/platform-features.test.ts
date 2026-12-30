@@ -88,7 +88,7 @@ function installation(capabilities: Partial<PlatformCapabilities>): PlatformInst
       deployment,
       id: INSTALLATION_ID,
       ownershipNonce: 'private-owner-nonce-0123456789abcdef',
-      platformVersion: '1.22.0',
+      platformVersion: '1.23.0',
     }),
     status: 'installed',
   };
@@ -488,8 +488,8 @@ it.each([
       operation: {
         id: 'operation',
         action,
-        fromVersion: '1.21.0',
-        toVersion: '1.22.0',
+        fromVersion: '1.22.0',
+        toVersion: '1.23.0',
         phase,
         startedAt: UPDATED,
         updatedAt: UPDATED,
