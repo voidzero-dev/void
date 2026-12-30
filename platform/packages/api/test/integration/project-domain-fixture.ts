@@ -12,6 +12,7 @@ import {
   planProjectDomainRemoval,
   removeProjectDomain,
 } from '../../src/project-domain.ts';
+import type { ProjectDomainSetupRun } from '../../src/project-domain.ts';
 import { reconcileProjectCleanupJobs } from '../../src/provisioning/cleanup.ts';
 import type { ProjectDomainRoute } from '../../src/routing-records.ts';
 import { domains, projectCleanupJobs } from '../../src/schema.ts';
@@ -172,8 +173,11 @@ export async function createProjectDomainPlatform(
       expected: (await plan(project)).state,
       actorUserId: null,
     });
-  const next = async (responses?: ProjectDomainCheckResponses) =>
-    (await continueProjectDomain(bindings, env.db, OWN, (await row()).id, responses)).setup;
+  const next = async (responses?: ProjectDomainCheckResponses) => {
+    const { id: assignment, zone_setup } = await row();
+    const run = { assignment, revision: Number(zone_setup?.revision) };
+    return (await continueProjectDomain(bindings, env.db, OWN, run, responses)).setup;
+  };
   /** All steps except the last one, which needs a response from the domain. */
   const settle = async () => {
     while (!['https', 'done'].includes((await next()).step)) {
@@ -266,10 +270,10 @@ export async function operatorDomains(env: TestEnv, fixture: Parameters<typeof o
   const planAssignment = (project: string, hostname = OWN) =>
     request(`projects/${project}/domain`, { hostname, dryRun: true });
   const confirmAssignment = (
-    assignment: string,
+    run: ProjectDomainSetupRun,
     responses: ProjectDomainCheckResponses,
     hostname = OWN,
-  ) => request(`project-domains/${hostname}/continue`, { assignment, responses });
+  ) => request(`project-domains/${hostname}/continue`, { ...run, responses });
   const succeeded = ({ status, body }: OperatorResponse) => {
     if (status !== 200) {
       throw new Error(`${status}: ${JSON.stringify(body)}`);
@@ -279,26 +283,31 @@ export async function operatorDomains(env: TestEnv, fixture: Parameters<typeof o
   return {
     planAssignment,
     confirmAssignment,
-    /** Every step, the last one with `confirms`. Returns the ID of the assignment. */
+    continueSetup: (run: ProjectDomainSetupRun, responses?: ProjectDomainCheckResponses) =>
+      request(`project-domains/${OWN}/continue`, { ...run, responses }),
+    /** Every step, the last one with `confirms`. */
     async assign(
       project: string,
       { hostname = OWN, confirms = true }: { hostname?: string; confirms?: boolean } = {},
-    ): Promise<string> {
+    ): Promise<ProjectDomainSetupRun> {
       const { state: expected } = succeeded(await planAssignment(project, hostname));
-      const { state } = succeeded(
+      const { state, setup } = succeeded(
         await request(`projects/${project}/domain`, { hostname, expected }),
       );
-      const { assignment } = state as { assignment: string };
+      const run = {
+        assignment: (state as { assignment: string }).assignment,
+        revision: (setup as { revision: number }).revision,
+      };
       for (const _step of ['access', 'dns']) {
-        succeeded(await request(`project-domains/${hostname}/continue`, { assignment }));
+        succeeded(await request(`project-domains/${hostname}/continue`, run));
       }
       if (confirms) {
         const response = { ...FROM_PLATFORM, hostname };
         succeeded(
-          await confirmAssignment(assignment, { domain: response, subdomain: response }, hostname),
+          await confirmAssignment(run, { domain: response, subdomain: response }, hostname),
         );
       }
-      return assignment;
+      return run;
     },
     async remove(hostname = OWN): Promise<void> {
       const { state: expected } = succeeded(

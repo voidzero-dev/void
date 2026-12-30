@@ -20,6 +20,7 @@ import type { ProjectDomainConflict, ProjectDomainPermission } from './project-d
 import type { CfFetchOptions } from './provisioning/cloudflare-api.ts';
 import { isCloudflareDenied, isRateLimit, RouterRoutes } from './provisioning/router-routes.ts';
 import { domains, projectCleanupJobs, projects } from './schema.ts';
+import type { ProjectDomainSetup } from './schema.ts';
 import type { Domain, Project } from './types.ts';
 import { installationId } from './zero-trust/state.ts';
 
@@ -291,6 +292,13 @@ async function isAssigned(tx: Db, assignment: SQL | undefined): Promise<boolean>
   return rows.length > 0;
 }
 
+/** The setup of the domain is still the same run and at the same step as in `setup`. */
+export const isAtSetupStep = (id: string, { revision, step }: ProjectDomainSetup) =>
+  and(
+    eq(domains.id, id),
+    sql`${domains.zone_setup} @> ${JSON.stringify({ revision, step })}::jsonb`,
+  );
+
 /**
  * Throw if the zone's SSL/TLS mode is Off, because then the domain doesn't work over HTTPS. Void
  * doesn't require a permission to read the mode, so this ignores a token that can't.
@@ -348,18 +356,20 @@ export async function projectDomainTrafficIsReady(
 }
 
 /**
- * Send the domain and its subdomains to dispatch, unless the assignment ended. A create whose
- * response was lost is found again by the next run, because each one first reads what is there.
+ * Send the domain and its subdomains to dispatch, unless the assignment ended or its setup started
+ * again. A create whose response was lost is found again by the next run, because each one first
+ * reads what is there.
  */
 export async function createProjectDomainTraffic(
   env: TrafficEnv,
   db: Db,
   { id, hostname, cf_hostname_id }: Pick<Domain, 'id' | 'hostname' | 'cf_hostname_id'>,
+  setup: ProjectDomainSetup,
   requests: CfFetchOptions = {},
 ): Promise<void> {
   await db.transaction(async (tx) => {
     await lockProjectDomainTraffic(tx, hostname);
-    if (await isAssigned(tx, eq(domains.id, id))) {
+    if (await isAssigned(tx, isAtSetupStep(id, setup))) {
       await createTraffic(env, { id: cf_hostname_id, name: hostname }, requests);
     }
   });

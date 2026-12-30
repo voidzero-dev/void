@@ -915,17 +915,17 @@ describe('the admin page of a separate project domain', () => {
   // Another administrator assigns the domain, and its setup gets this far.
   describe.each([
     {
-      setup: { step: 'done', error: null, activatedAt: '2026-01-02T03:04:05.000Z' },
+      setup: { revision: 1, step: 'done', error: null, activatedAt: '2026-01-02T03:04:05.000Z' },
       shown: ['active', 'Active since', 'Redirects'],
       canContinue: false,
     },
     {
-      setup: { step: 'https', error: null, activatedAt: null },
+      setup: { revision: 1, step: 'https', error: null, activatedAt: null },
       shown: ['waiting for the certificate', 'Redirects once active'],
       canContinue: false,
     },
     {
-      setup: { step: 'dns', error: 'Cloudflare refused.', activatedAt: null },
+      setup: { revision: 1, step: 'dns', error: 'Cloudflare refused.', activatedAt: null },
       shown: ['setup failed', 'Redirects once active'],
       canContinue: true,
     },

@@ -72,7 +72,7 @@ import { defineMiddleware } from 'void';
 import { loadPreview } from '../lib/previews';
 
 // The second suffix is only for a project with a separate domain.
-// With `void dev`, subdomains end in `.localhost`.
+// On the dev server, subdomains end in `.localhost`.
 const SUFFIXES = import.meta.env.DEV
   ? ['.localhost']
   : ['.previews.example.app', '.example-previews.dev'];
@@ -93,7 +93,7 @@ export default defineMiddleware(async (c, next) => {
 
 Anyone can request any subdomain, so return 404 for the ones you don't know. The subdomains of a public project are public too. If not everyone may see a page, check the visitor in this middleware.
 
-With `void dev`, open `http://x7k2.localhost:5173`. This needs no setup.
+On the dev server, open `http://x7k2.localhost:5173`. This needs no setup.
 
 ### Protected Projects
 

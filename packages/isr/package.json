@@ -39,10 +39,10 @@
     "typecheck": "tsrs --noEmit"
   },
   "dependencies": {
-    "@cloudflare/workers-types": "catalog:",
     "@void/edge": "workspace:*"
   },
   "devDependencies": {
+    "@cloudflare/workers-types": "catalog:",
     "tsrs": "catalog:",
     "typescript": "catalog:",
     "vite-plus": "catalog:"

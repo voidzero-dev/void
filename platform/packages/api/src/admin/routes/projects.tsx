@@ -13,11 +13,12 @@ import {
 import type { ApiEnv } from '../../env.ts';
 import { cancelContainerBuildDos } from '../../github/cancel-builds.ts';
 import { executeAuditedMutation, operatorAuditIntent } from '../../operator/audit.ts';
-import { OperatorError, stringField } from '../../operator/common.ts';
+import { OperatorError } from '../../operator/common.ts';
 import {
   expectedDomainState,
   projectDomainCheckResponses,
   projectDomainOperatorError,
+  projectDomainSetupRun,
 } from '../../operator/project-domain-routes.ts';
 import {
   deleteOperatorProject,
@@ -29,7 +30,7 @@ import { getPlatformDisplayName } from '../../platform-identity.ts';
 import {
   addProjectDomain,
   continueProjectDomain,
-  projectDomainPassesCheck,
+  changesProjectDomainSetup,
   projectDomainStatus,
   removeProjectDomain,
 } from '../../project-domain.ts';
@@ -312,15 +313,15 @@ async function domainInput(context: Context<ApiEnv, '/:id/*'>) {
   return { body, project: context.req.param('id'), hostname: hostname.trim().toLowerCase() };
 }
 
-async function currentDomain(context: Context<ApiEnv, '/:id/*'>): Promise<Response> {
-  const db = context.get('db');
-  const project = await getProject(db, context.req.param('id'));
-  return context.json({
-    result: project ? await projectDomainStatus(context.env, db, project) : null,
-  });
-}
-
-app.get('/:id/domain', (context) => respondToDomainSection(context, () => currentDomain(context)));
+app.get('/:id/domain', (context) =>
+  respondToDomainSection(context, async () => {
+    const db = context.get('db');
+    const project = await getProject(db, context.req.param('id'));
+    return context.json({
+      result: project ? await projectDomainStatus(context.env, db, project) : null,
+    });
+  }),
+);
 app.post('/:id/domain/plan', (context) =>
   respondToDomainSection(context, async () => {
     const { project, hostname } = await domainInput(context);
@@ -353,27 +354,20 @@ app.post('/:id/domain', (context) =>
 app.post('/:id/domain/continue', (context) =>
   respondToDomainSection(context, async () => {
     const { body, hostname } = await domainInput(context);
-    const assignment = stringField(body, 'assignment');
+    const run = projectDomainSetupRun(body);
     const responses = projectDomainCheckResponses(body);
-    // An open page repeats the HTTPS check. Only the check that completes the setup is a change. If the
-    // setup started again meanwhile, the check is out of date, and the page only gets the current step.
-    if (
-      responses &&
-      !(await projectDomainPassesCheck(
-        context.env,
-        context.get('db'),
-        hostname,
-        assignment,
-        responses,
-      ))
-    ) {
-      return currentDomain(context);
-    }
-    return auditedDomainChange(
-      context,
-      operatorAuditIntent(`project-domains/${hostname}/continue`),
-      () => continueProjectDomain(context.env, context.get('db'), hostname, assignment, responses),
-    );
+    const { env } = context;
+    const db = context.get('db');
+    const work = () => continueProjectDomain(env, db, hostname, run, responses);
+    // An open page repeats the HTTPS check. Only the check that completes the setup is a change. In any
+    // other case, the page gets the current status, which shows whether the setup started again.
+    return (await changesProjectDomainSetup(env, db, hostname, run, responses))
+      ? auditedDomainChange(
+          context,
+          operatorAuditIntent(`project-domains/${hostname}/continue`),
+          work,
+        )
+      : context.json({ result: await work() });
   }),
 );
 app.post('/:id/domain/remove', (context) =>

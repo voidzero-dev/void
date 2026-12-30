@@ -170,10 +170,10 @@ function setupWithFailingCheck() {
       : steps();
 }
 
-function domainStatus(step: SetupStep, subdomains = false) {
+function domainStatus(step: SetupStep, subdomains = false, revision = 1) {
   return {
     hostname: DOMAIN,
-    setup: { step, error: null },
+    setup: { revision, step, error: null },
     oldSubdomains: '*.previews.example.app',
     state: { ...ASSIGNED, subdomains, oldSubdomainsServed: true },
   };
@@ -184,7 +184,15 @@ const WITH_SUBDOMAINS = { ...PLAN, state: { ...STATE, subdomains: true } };
 /** The plan, and the assignment that follows it. */
 function planned(plan: typeof PLAN | typeof WITH_SUBDOMAINS = PLAN) {
   return ({ dryRun }: Record<string, unknown>) =>
-    Response.json(dryRun ? plan : { ...plan, state: { ...plan.state, assignment: 'dom_1' } });
+    Response.json(
+      dryRun
+        ? { ...plan, setup: null }
+        : {
+            ...plan,
+            setup: { revision: 1, step: 'access', error: null },
+            state: { ...plan.state, assignment: 'dom_1' },
+          },
+    );
 }
 
 /** Answers the question of the command and records what was on the terminal before it. */
@@ -377,13 +385,10 @@ describe('void platform domain add', () => {
       `https <name>.${DOMAIN}/__void/domain-check`,
       `/project-domains/${DOMAIN}/continue ${JSON.stringify({ domain: FROM_PLATFORM, subdomain: FROM_PLATFORM })}`,
     ]);
-    // The assignment that the administrator confirmed, and each step of only this assignment.
+    // The state that the administrator confirmed, and each step of only this setup.
     expect(bodies[1]).toEqual({ hostname: DOMAIN, expected: STATE });
-    expect(bodies.slice(2).map(({ assignment }) => assignment)).toEqual([
-      'dom_1',
-      'dom_1',
-      'dom_1',
-    ]);
+    const setupRun = { assignment: 'dom_1', revision: 1 };
+    expect(bodies.slice(2)).toMatchObject([setupRun, setupRun, setupRun]);
     expect(printed()).toMatch(
       /Cloudflare Access and routing .*DNS records and Workers routes .*HTTPS check for example-previews\.dev/,
     );

@@ -303,7 +303,7 @@ type CspConfig = {
 | `frame-ancestors` | `'self'`                                    |
 | `report-uri`      | `/_void/csp-report`, unless `report: false` |
 
-Void adds the request's nonce to `script-src` and `style-src`, the Markdown copy button's hash to `script-src` when the app has Markdown pages, and the dev server's sources in `void dev`. A source with whitespace, `;` or `,`, a `'nonce-…'` source, or Hono's `NONCE` fails the build.
+Void adds the request's nonce to `script-src` and `style-src`, the Markdown copy button's hash to `script-src` when the app has Markdown pages, and the dev server's sources in `vp dev`. A source with whitespace, `;` or `,`, a `'nonce-…'` source, or Hono's `NONCE` fails the build.
 
 ```ts
 // void.config.ts

@@ -22,6 +22,7 @@ import type {
   ProjectDomainRemoval,
   ProjectDomainStatus,
 } from '../../../project-domain.ts';
+import type { ProjectDomainSetup } from '../../../schema.ts';
 import { formatDateTime } from './format.ts';
 import { FormTextInput } from './FormControls.tsx';
 import { Notice } from './Notice.tsx';
@@ -435,6 +436,7 @@ export function ProjectDomainSection({
         status = await change<ProjectDomainStatus>(projectId, '/continue', {
           hostname: status.hostname,
           assignment: status.state.assignment,
+          revision: status.setup.revision,
         });
       } catch (error) {
         const { code, message } = errorResponseOf(error);
@@ -487,7 +489,7 @@ export function ProjectDomainSection({
   const assign = (planned: ProjectDomainPlan) =>
     attempt('assignment', async (goOnWith) => {
       const { hostname } = planned;
-      let added: ProjectDomainPlan;
+      let added: ProjectDomainPlan & Readonly<{ setup: ProjectDomainSetup }>;
       try {
         added = await change(projectId, '', { hostname, expected: planned.state });
       } catch (error) {
@@ -509,7 +511,7 @@ export function ProjectDomainSection({
         hostname: added.hostname,
         oldSubdomains: added.oldSubdomains,
         state: added.state,
-        setup: { step: 'access', error: null, activatedAt: null },
+        setup: added.setup,
       };
       showDomain(status);
       goOnWith('setup');
@@ -533,6 +535,7 @@ export function ProjectDomainSection({
   const waiting = step === 'https';
   const hostname = domain?.hostname;
   const assignment = domain?.state.assignment;
+  const revision = domain?.setup.revision;
   const paused = wait.kind === 'stopped';
   useEffect(() => {
     if (!waiting || !hostname || paused) {
@@ -552,6 +555,7 @@ export function ProjectDomainSection({
           const status = await change<ProjectDomainStatus>(projectId, '/continue', {
             hostname,
             assignment,
+            revision,
             responses,
           });
           // The domain that the page shows now can be another assignment.
@@ -588,7 +592,7 @@ export function ProjectDomainSection({
       left = true;
       clearTimeout(timer);
     };
-  }, [waiting, hostname, assignment, projectId, paused, setDomain]);
+  }, [waiting, hostname, assignment, revision, projectId, paused, setDomain]);
 
   const stepState = (name: 'access' | 'dns'): StepState => {
     if (active || waiting || (name === 'access' && step === 'dns')) {

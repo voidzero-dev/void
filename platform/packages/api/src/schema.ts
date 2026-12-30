@@ -1140,6 +1140,11 @@ export type DomainVerificationData = Readonly<{
 /** The setup of a domain that an administrator assigned to the project. */
 export type ProjectDomainSetup = Readonly<{
   /**
+   * Which run of the setup this is. Assigning the domain to the same project again starts the next
+   * one, and nothing that belongs to an earlier run may change it.
+   */
+  revision: number;
+  /**
    * The next step: Access and the project's routes, then DNS records and Workers routes, then the
    * HTTPS check. An administrator's browser or CLI does the HTTPS check.
    */

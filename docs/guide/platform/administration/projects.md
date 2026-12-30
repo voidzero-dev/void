@@ -94,7 +94,7 @@ Keep prompt and response bodies out of a project's AI Gateway logs while retaini
 void platform project ai-logging <project-id> metadata
 ```
 
-Only platform administrators can change this setting. It covers the project's AI requests through the platform, including calls with the app's own provider key and calls from `void dev`.
+Only platform administrators can change this setting. It covers the project's AI requests through the platform, including calls with the app's own provider key and calls from the dev server.
 
 Use `off` to store no log entry or `full` to include prompts and responses. Use `inherit` to follow the owner's [plan default](./plans.md#ai-gateway-logging), then the gateway's own setting. A project setting overrides its plan default.
 

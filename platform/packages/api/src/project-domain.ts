@@ -32,6 +32,7 @@ import {
   findProjectDomainZone,
   finishProjectDomainTraffic,
   inspectProjectDomainTraffic,
+  isAtSetupStep,
   lockProjectWithDomain,
   PROJECT_DOMAIN_PERMISSIONS,
   projectDomainTrafficIsReady,
@@ -213,14 +214,16 @@ function projectIsBeingDeleted({ slug }: Project): ProjectDomainError {
 }
 
 /**
- * Change something for a domain while nobody can remove it or delete its project. `work` doesn't run
- * when that has already started. It runs again when Workers KV fails, because KV takes one write a
- * second per key and the caller may have just written the same routes.
+ * Change something for a domain while nobody can remove it, assign it again or delete its project.
+ * `work` doesn't run when the setup started again or went past the step in `expected`. It runs again
+ * when Workers KV fails, because KV takes one write a second per key and the caller may have just
+ * written the same routes.
  */
 async function changeAssignment(
   db: Db,
   { id, hostname, project_id: projectId }: Domain,
-  work: (tx: Db, project: Project, setup: ProjectDomainSetup) => Promise<void>,
+  expected: ProjectDomainSetup,
+  work: (tx: Db, project: Project) => Promise<void>,
 ): Promise<void> {
   await retry(
     () =>
@@ -233,8 +236,11 @@ async function changeAssignment(
         if (project.status === 'deleting') {
           throw projectIsBeingDeleted(project);
         }
+        if (setup.revision !== expected.revision || setup.step !== expected.step) {
+          return;
+        }
         await lockZeroTrustConfiguration(tx, 'shared');
-        await work(tx, project, setup);
+        await work(tx, project);
       }),
     { delays: [1100], retryOn: (error) => !(error instanceof ProjectDomainError) },
   );
@@ -249,9 +255,10 @@ async function publishProjectDomain(
   env: ApiEnv['Bindings'],
   db: Db,
   domain: Domain,
+  setup: ProjectDomainSetup,
 ): Promise<void> {
   const { hostname } = domain;
-  await changeAssignment(db, domain, async (tx, project) => {
+  await changeAssignment(db, domain, setup, async (tx, project) => {
     const routing = await resolveProjectZeroTrustRoutingForPublication(tx, project.id);
     if (!(await projectRoutesAreCurrent(env, tx, project, routing, { hostname }))) {
       await publishProjectRoutesLocked(env, tx, project, routing, { ...everyRoute(), hostname });
@@ -356,6 +363,8 @@ export type ProjectDomainPlan = Readonly<{
   creates: ReadonlyArray<ProjectDomainTraffic>;
   /** The project already has the domain, and the domain passed the HTTPS check. */
   active: boolean;
+  /** The setup of `state.assignment`. Each `continueProjectDomain` for it needs the `revision`. */
+  setup: ProjectDomainSetup | null;
   state: ProjectDomainState;
 }>;
 
@@ -514,7 +523,14 @@ export async function addProjectDomain(
         (await describeProject(env, tx, project, existing)).state,
       );
       if (current?.zone_setup) {
-        await saveSetup(tx, current.id, { ...current.zone_setup, step: 'access', error: null });
+        const setup: ProjectDomainSetup = {
+          ...current.zone_setup,
+          revision: current.zone_setup.revision + 1,
+          step: 'access',
+          error: null,
+        };
+        await saveSetup(tx, current.id, setup);
+        assigned = { ...current, zone_setup: setup };
       } else {
         if (existing) {
           await endAssignment(tx, existing);
@@ -535,6 +551,7 @@ export async function addProjectDomain(
       hostname,
       creates,
       active: current?.zone_setup ? current.zone_setup.activatedAt !== null : false,
+      setup: assigned?.zone_setup ?? null,
     };
   });
 }
@@ -550,13 +567,14 @@ async function saveSetup(db: DbOrTx, domainId: string, setup: ProjectDomainSetup
 }
 
 /**
- * Save the result of a step, unless another run has gone past `from` meanwhile. If the assignment
- * ended during the step, this fails, and its cleanup job deletes what the step created.
+ * Save the result of the step in `setup`, unless the setup went past it or started again meanwhile.
+ * If the assignment ended during the step, this fails, and its cleanup job deletes what the step
+ * created.
  */
 async function saveStep(
   db: Db,
   domain: Domain,
-  from: ProjectDomainSetup['step'],
+  setup: ProjectDomainSetup,
   step: ProjectDomainSetup['step'],
   error: string | null,
 ): Promise<void> {
@@ -565,7 +583,7 @@ async function saveStep(
     .set({
       zone_setup: sql`${domains.zone_setup} || ${JSON.stringify({ step, error })}::jsonb`,
     })
-    .where(and(eq(domains.id, domain.id), sql`${domains.zone_setup}->>'step' = ${from}`))
+    .where(isAtSetupStep(domain.id, setup))
     .returning({ id: domains.id });
   if (saved.length === 0 && !(await getDomain(db, domain.id))) {
     throw removedDuringStep(domain.hostname);
@@ -580,6 +598,14 @@ function removedDuringStep(hostname: string): ProjectDomainError {
   );
 }
 
+/** One run of the setup of an assignment, as a client got it from the platform. */
+export type ProjectDomainSetupRun = Readonly<{
+  /** The ID from `ProjectDomainState`. */
+  assignment: string;
+  /** The `revision` from `ProjectDomainSetup`. */
+  revision: number;
+}>;
+
 /**
  * Run the next setup step of a domain: Access and the project's routes, then DNS records and Workers
  * routes. The domain gets no traffic before Access and the routes are ready. A failure is saved with
@@ -589,19 +615,22 @@ function removedDuringStep(hostname: string): ProjectDomainError {
  * request from outside shows whether it works. So the caller requests the domain and passes the
  * `responses`. Without them, this step doesn't run.
  *
- * `assignment` is the ID from `ProjectDomainState`. Every write of a step uses it, so a step can't
- * change a later assignment of the same domain.
+ * Every write compares the assignment, the run and the step with the database under a lock. So a step
+ * can't change a later assignment or a setup that started again. If the setup started again, or if
+ * `responses` are for a step that is over, this changes nothing and returns the current status.
  */
 export async function continueProjectDomain(
   env: ApiEnv['Bindings'],
   db: Db,
   hostname: string,
-  assignment: string,
+  { assignment, revision }: ProjectDomainSetupRun,
   responses: ProjectDomainCheckResponses | null = null,
   requests: CfFetchOptions = {},
 ): Promise<ProjectDomainStatus> {
   const { domain, setup } = await getAssignment(db, hostname, assignment);
-  await runSetupStep(env, db, domain, setup, responses, requests);
+  if (setup.revision === revision && (!responses || setup.step === 'https')) {
+    await runSetupStep(env, db, domain, setup, responses, requests);
+  }
   const project = await getProject(db, domain.project_id);
   const status = project && (await projectDomainStatus(env, db, project));
   if (status?.state.assignment !== assignment) {
@@ -630,27 +659,32 @@ async function getAssignment(
 }
 
 /**
- * Whether `continueProjectDomain` would complete the setup with these responses. False if the setup
- * doesn't wait for them. Throws the reason if the HTTPS check fails. Changes nothing.
+ * Whether `continueProjectDomain` would change the setup. False if the setup started again, or if it
+ * waits for `responses` that the caller doesn't have. This throws the reason if the HTTPS check
+ * fails.
  */
-export async function projectDomainPassesCheck(
+export async function changesProjectDomainSetup(
   env: ApiEnv['Bindings'],
   db: Db,
   hostname: string,
-  assignment: string,
-  responses: ProjectDomainCheckResponses,
+  { assignment, revision }: ProjectDomainSetupRun,
+  responses: ProjectDomainCheckResponses | null,
 ): Promise<boolean> {
   const { domain, setup } = await getAssignment(db, hostname, assignment);
+  if (setup.revision !== revision || setup.step === 'done') {
+    return false;
+  }
   if (setup.step !== 'https') {
+    return !responses;
+  }
+  if (!responses) {
     return false;
   }
-  await requirePlatformResponses(env, db, domain, responses);
-  const project = await getProject(db, domain.project_id);
-  if (!project) {
-    return false;
-  }
-  await requireSettledProject(db, project);
-  return true;
+  let passes = false;
+  await afterHttpsCheck(env, db, domain, setup, responses, async () => {
+    passes = true;
+  });
+  return passes;
 }
 
 async function runSetupStep(
@@ -668,17 +702,16 @@ async function runSetupStep(
   }
   if (step === 'https') {
     if (responses) {
-      await requirePlatformResponses(env, db, domain, responses);
-      await activateProjectDomain(env, db, domain);
+      await activateProjectDomain(env, db, domain, setup, responses);
     }
     return;
   }
   try {
     if (step === 'access') {
       await settleProjectDomains(env, db, domain.project_id);
-      await publishProjectDomain(env, db, domain);
+      await publishProjectDomain(env, db, domain, setup);
     } else {
-      await createProjectDomainTraffic(env, db, domain, requests);
+      await createProjectDomainTraffic(env, db, domain, setup, requests);
     }
   } catch (error) {
     if (error instanceof PlatformBusyError) {
@@ -690,11 +723,11 @@ async function runSetupStep(
         ? ` ${error.details.conflicts.map(({ type, name, target }) => `${type} ${name} ${target}`).join(', ')}`
         : '';
     const failure = stepFailure(env, hostname, error);
-    await saveStep(db, domain, step, step, `${failure.message}${conflicts}`.slice(0, 700));
+    await saveStep(db, domain, setup, step, `${failure.message}${conflicts}`.slice(0, 700));
     throw failure;
   }
   const next = step === 'access' ? 'dns' : setup.activatedAt === null ? 'https' : 'done';
-  await saveStep(db, domain, step, next, null);
+  await saveStep(db, domain, setup, next, null);
 }
 
 /** The error of a setup step. Its message is also saved, so it's the same after a reload. */
@@ -713,40 +746,61 @@ function stepFailure(env: ApiEnv['Bindings'], hostname: string, error: unknown):
 }
 
 /**
- * The domain and its subdomains must reach this installation, not a server that the domain used
+ * Whether the domain and its subdomains reach this installation, not a server that the domain used
  * before. A response that the client could read has to say so. In place of a response that it couldn't
  * read, this checks everything at Cloudflare that such a response depends on.
  */
-async function requirePlatformResponses(
+async function respondsFromPlatform(
   env: ApiEnv['Bindings'],
   db: Db,
   { project_id: projectId, hostname, cf_hostname_id: zoneId }: Domain,
   { domain, subdomain }: ProjectDomainCheckResponses,
-): Promise<void> {
+): Promise<boolean> {
   const results = [domain, subdomain];
-  let fromPlatform = results.every(
+  const fromPlatform = results.every(
     (response) =>
       response === 'unreadable' ||
       (response.installationId === installationId(env) && response.hostname === hostname),
   );
-  if (fromPlatform && results.includes('unreadable')) {
-    // The client can't read the response behind the sign-in of a protected project, or before the
-    // first deployment, which creates the route.
-    const project = await getProject(db, projectId);
-    fromPlatform =
-      (!project?.active_deployment_id ||
-        (await getProjectZeroTrustState(db, projectId))?.desired_protected === true) &&
-      (await check(env, hostname, () =>
-        projectDomainTrafficIsReady(env, { id: zoneId, name: hostname }),
-      ));
+  if (!fromPlatform || !results.includes('unreadable')) {
+    return fromPlatform;
   }
-  if (!fromPlatform) {
-    throw new ProjectDomainError(
-      409,
-      'https_check_failed',
-      `${hostname} responds over HTTPS, but the response isn't from this Void platform. DNS changes can take a few minutes.`,
-    );
-  }
+  // The client can't read the response behind the sign-in of a protected project, or before the
+  // first deployment, which creates the route.
+  const project = await getProject(db, projectId);
+  return (
+    (!project?.active_deployment_id ||
+      (await getProjectZeroTrustState(db, projectId))?.desired_protected === true) &&
+    (await check(env, hostname, () =>
+      projectDomainTrafficIsReady(env, { id: zoneId, name: hostname }),
+    ))
+  );
+}
+
+/**
+ * Run `work` if the domain passes the HTTPS check, and fail if it doesn't. Neither happens when the
+ * setup started again during the check, because the result says nothing about the new one.
+ */
+async function afterHttpsCheck(
+  env: ApiEnv['Bindings'],
+  db: Db,
+  domain: Domain,
+  setup: ProjectDomainSetup,
+  responses: ProjectDomainCheckResponses,
+  work: (tx: Db, project: Project) => Promise<void>,
+): Promise<void> {
+  const passed = await respondsFromPlatform(env, db, domain, responses);
+  await changeAssignment(db, domain, setup, async (tx, project) => {
+    if (!passed) {
+      throw new ProjectDomainError(
+        409,
+        'https_check_failed',
+        `${domain.hostname} responds over HTTPS, but the response isn't from this Void platform. DNS changes can take a few minutes.`,
+      );
+    }
+    await requireSettledProject(tx, project);
+    await work(tx, project);
+  });
 }
 
 /** The domain passed the HTTPS check, so redirect the old subdomains to it. */
@@ -754,13 +808,12 @@ async function activateProjectDomain(
   env: ApiEnv['Bindings'],
   db: Db,
   domain: Domain,
+  setup: ProjectDomainSetup,
+  responses: ProjectDomainCheckResponses,
 ): Promise<void> {
-  await changeAssignment(db, domain, async (tx, project, setup) => {
-    if (setup.step !== 'https') {
-      return;
-    }
-    await requireSettledProject(tx, project);
+  await afterHttpsCheck(env, db, domain, setup, responses, async (tx, project) => {
     await saveSetup(tx, domain.id, {
+      ...setup,
       step: 'done',
       error: null,
       activatedAt: new Date().toISOString(),
@@ -822,9 +875,10 @@ async function repairProjectDomains(
 const continueSetup = (
   env: ApiEnv['Bindings'],
   db: Db,
-  { hostname, id }: Domain,
+  { hostname, id: assignment }: Domain,
+  { revision }: ProjectDomainSetup,
   requests: DomainRequestLimit,
-) => continueProjectDomain(env, db, hostname, id, null, requests.options);
+) => continueProjectDomain(env, db, hostname, { assignment, revision }, null, requests.options);
 
 /** Each takes at most 10 requests, so this is less than half of the hourly run's limit. */
 const SETUPS_PER_RUN = 14;
@@ -861,9 +915,9 @@ export async function reconcileProjectDomains(
         }
         setups += 1;
         await requests.forDomain(async () => {
-          const { setup: next } = await continueSetup(env, db, domain, requests);
+          const { setup: next } = await continueSetup(env, db, domain, setup, requests);
           if (next.step === 'dns') {
-            await continueSetup(env, db, domain, requests);
+            await continueSetup(env, db, domain, setup, requests);
           }
         });
       } else {

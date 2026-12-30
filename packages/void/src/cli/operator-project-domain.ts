@@ -22,8 +22,12 @@ type ProjectDomainPlan = {
 };
 /** In the order in which they run. */
 const SETUP_STEPS = ['access', 'dns', 'https', 'done'] as const;
+/** What the platform returns once the project has the domain. */
+type AssignedProjectDomain = ProjectDomainPlan & { setup: ProjectDomainSetup };
+/** The platform increases `revision` each time the setup starts again. */
+type ProjectDomainSetup = { revision: number; step: (typeof SETUP_STEPS)[number] };
 type ProjectDomainStatus = {
-  setup: { step: (typeof SETUP_STEPS)[number] };
+  setup: ProjectDomainSetup;
   oldSubdomains: string | null;
   state: ProjectDomainState;
 };
@@ -282,7 +286,7 @@ async function addProjectDomain(client: OperatorClient, args: OperatorArgs): Pro
   if (!confirmed) {
     return;
   }
-  const assigned = await request<ProjectDomainPlan>(client, args, path, {
+  const assigned = await request<AssignedProjectDomain>(client, args, path, {
     hostname,
     expected: preview.state,
   });
@@ -291,7 +295,7 @@ async function addProjectDomain(client: OperatorClient, args: OperatorArgs): Pro
       client,
       args,
       `/project-domains/${encodeURIComponent(hostname)}/continue`,
-      { assignment: assigned.state.assignment, ...body },
+      { assignment: assigned.state.assignment, revision: assigned.setup.revision, ...body },
     );
     return domain;
   };

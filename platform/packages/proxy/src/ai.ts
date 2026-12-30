@@ -2,6 +2,7 @@ import { isRecord } from '@void/deploy-core';
 import type { AiLoggingMode } from '@void/platform/ai-logging';
 import { deriveAiUsageTag } from '@voidcloud/api/proxy-token';
 import { Hono } from 'hono';
+import type { Context } from 'hono';
 import {
   aiLoggingRefusalResponse,
   applyAiLoggingHeaders,
@@ -74,6 +75,20 @@ function base64ToBytes(base64: string): Uint8Array<ArrayBuffer> {
     bytes[i] = binary.charCodeAt(i);
   }
   return bytes;
+}
+
+function blobFromSerializedFile(file: SerializedFileInput, defaultType?: string): Blob {
+  return new Blob([base64ToBytes(file.data)], { type: file.type ?? defaultType });
+}
+
+/** A document from `void/ai`, as Cloudflare's `toMarkdown()` takes it. Drops the encoded file. */
+function takeMarkdownDocument(document: unknown) {
+  if (!isRecord(document) || !isSerializedFileInput(document.blob)) {
+    throw new BadRequestError('invalid file');
+  }
+  const blob = blobFromSerializedFile(document.blob);
+  document.blob = undefined;
+  return { name: document.name, blob };
 }
 
 function gatewayEndpointUrl(baseUrl: string, endpoint: string): string {
@@ -152,10 +167,11 @@ function appendSerializedFormValue(
   value: string | SerializedFileInput,
 ): void {
   if (typeof value !== 'string') {
-    const blob = new Blob([base64ToBytes(value.data)], {
-      type: value.type ?? 'application/octet-stream',
-    });
-    form.append(name, blob, value.name ?? name);
+    form.append(
+      name,
+      blobFromSerializedFile(value, 'application/octet-stream'),
+      value.name ?? name,
+    );
     return;
   }
   form.append(name, value);
@@ -620,22 +636,42 @@ ai.post('/models', async (context) => {
   }
 });
 
-ai.post('/toMarkdown', async (context) => {
-  const body = context.get('body');
-  const projectId = context.get('projectId');
-  const gateway = await projectGatewayOptions(context.env, projectId, body.options);
+async function toMarkdown(context: Context<ProxyEnv>, files: unknown): Promise<Response> {
+  const gateway = await projectGatewayOptions(
+    context.env,
+    context.get('projectId'),
+    context.get('body').options,
+  );
   if (!gateway.ok) {
     return aiLoggingRefusalResponse(context, gateway.refusal);
   }
   const { options } = gateway;
   try {
-    const result = await context.env.AI.toMarkdown(body.inputs, options);
+    const result = await context.env.AI.toMarkdown(files, options);
     return context.json(result);
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    console.error('AI inference error:', message);
-    return context.json({ error: 'inference error' }, 502);
+    console.error('AI inference error:', messageFromThrown(err));
+    return responseFromAiError(err);
   }
+}
+
+// An older SDK sends its files here as `{}`, so only a call without files works.
+ai.post('/toMarkdown', (context) => toMarkdown(context, context.get('body').inputs));
+
+// Every input is a document from `void/ai`, one or a list, so app data can't be mistaken for one.
+// The proxy serves every project, so a request must not hold its files twice while they convert.
+ai.post('/toMarkdown-files', async (context) => {
+  const { inputs } = context.get('body');
+  let files: unknown;
+  try {
+    files = Array.isArray(inputs) ? inputs.map(takeMarkdownDocument) : takeMarkdownDocument(inputs);
+  } catch (err) {
+    if (err instanceof BadRequestError) {
+      return context.json({ error: err.message }, 400);
+    }
+    throw err;
+  }
+  return await toMarkdown(context, files);
 });
 
 export { ai };
