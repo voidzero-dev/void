@@ -37,8 +37,8 @@ import {
   platformAccessPublicApplication,
 } from '../../src/cli/platform-access-provision.ts';
 import type { AiLoggingProjectionKv } from '../../src/cli/platform-ai-logging-projection.ts';
-import { PlatformCloudflareApiError } from '../../src/cli/platform-cloudflare.ts';
 import {
+  PlatformCloudflareApiError,
   hyperdriveOriginConfigHash,
   hyperdriveOriginFromConnectionString,
   PlatformCloudflareClient,

@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import crossSpawn from 'cross-spawn';
+import { spawn as crossSpawn } from 'cross-spawn';
 import { expect, it } from 'vite-plus/test';
 import { execFileAsync } from '../../../../test/child-process.ts';
 import { configureVitePlusScaffold } from '../../src/cli/init-vite-plus.ts';
@@ -117,10 +117,10 @@ it('installs the tested Vite+ pair even when newer CLI and core releases are ava
       { cwd: project, env: { ...process.env, NODE_ENV: 'development' }, stdio: 'pipe' },
     );
     let output = '';
-    child.stdout!.on('data', (chunk) => {
+    child.stdout.on('data', (chunk) => {
       output += String(chunk);
     });
-    child.stderr!.on('data', (chunk) => {
+    child.stderr.on('data', (chunk) => {
       output += String(chunk);
     });
     const timeout = setTimeout(() => child.kill(), 30_000);

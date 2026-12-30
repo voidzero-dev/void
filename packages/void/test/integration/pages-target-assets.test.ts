@@ -1,6 +1,7 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import spawn from 'cross-spawn';
+import type { spawn } from 'cross-spawn';
+import { spawnSync } from 'cross-spawn';
 import { chromium } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { execFileAsync } from '../../../../test/child-process.ts';
@@ -26,12 +27,12 @@ for (const { target, command, args } of targets) {
   // an availability subprocess would time out. Only Bun and Deno are optional.
   let available =
     target === 'node' ||
-    spawn.sync(command, ['--version'], { timeout: 10_000, killSignal: 'SIGKILL' }).status === 0;
+    spawnSync(command, ['--version'], { timeout: 10_000, killSignal: 'SIGKILL' }).status === 0;
   if (target === 'deno' && available) {
     // Deno resolves the user's npm configuration before evaluating even a
     // no-import script. Check that optional runtime without altering registries;
     // failures in the built app still fail normally after this probe succeeds.
-    const probe = spawn.sync(
+    const probe = spawnSync(
       command,
       ['eval', '--no-config', '--no-npm', '--no-remote', 'void 0;'],
       { encoding: 'utf8', timeout: 10_000 },

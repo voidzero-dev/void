@@ -10,8 +10,8 @@ import {
   matchResolvedLink,
 } from '../../src/pages/client.ts';
 import type { NavigationMethod, VoidRouter } from '../../src/pages/client.ts';
-import { navigationPendingPath } from '../../src/pages/link.ts';
 import {
+  navigationPendingPath,
   handleLinkClick,
   LINK_VISIBLE_PREFETCH_DELAY,
   linkActiveAttributes,

@@ -46,7 +46,7 @@
     "typecheck": "tsrs --noEmit --rootDir ../.."
   },
   "dependencies": {
-    "@sveltejs/vite-plugin-svelte": "^7.3.2"
+    "@sveltejs/vite-plugin-svelte": "catalog:"
   },
   "devDependencies": {
     "@types/node": "catalog:",
