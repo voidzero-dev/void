@@ -6,7 +6,6 @@ import { buildSync, transformSync } from 'esbuild';
 import { createPathsMatcher, getTsconfig } from 'get-tsconfig';
 import { createJiti } from 'jiti';
 import { basename, dirname, extname, isAbsolute, join, toSlash } from 'pathslash';
-import { registerHooks } from '../host/register-hooks.ts';
 import { isDeclarationFile } from '../shared/file-extensions.ts';
 
 export type SeedModuleImporter = (path: string) => Promise<Record<string, unknown>>;
@@ -182,7 +181,8 @@ export function createSeedModuleLoader(root: string, seed: string): SeedModuleLo
     tsconfigPaths: false,
   });
   // Bun has no `registerHooks`; there jiti loads the seed and Bun applies the tsconfig paths itself.
-  if (!match || !registerHooks) {
+  const { registerHooks } = nodeModule as Partial<typeof nodeModule>;
+  if (!match || typeof registerHooks !== 'function') {
     return { importModule: (path) => jiti.import<Record<string, unknown>>(path), close: () => {} };
   }
   const owns = seedScope(root, seed);

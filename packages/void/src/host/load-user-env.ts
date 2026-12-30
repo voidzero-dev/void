@@ -16,10 +16,10 @@
  * Node-only (lives under `host/`). Must not be imported from anything
  * that ships in worker bundles.
  */
+import nodeModule from 'node:module';
 import { pathToFileURL } from 'node:url';
 import type { AppEnvSchema } from '../runtime/env/public.ts';
 import { aliasHint } from './alias-hint.ts';
-import { registerHooks } from './register-hooks.ts';
 
 let loadCounter = 0;
 
@@ -71,6 +71,8 @@ export function loadAppEnvSchema(envFile: string): Promise<AppEnvSchema | null> 
 async function runAnew(envFile: string): Promise<void> {
   const url = envFileUrl(envFile);
   const { search } = new URL(url);
+  // Bun has no `registerHooks`, and an import of the name itself would fail there.
+  const { registerHooks } = nodeModule as Partial<typeof nodeModule>;
   const hooks = registerHooks?.({
     resolve(specifier, context, nextResolve) {
       const resolved = nextResolve(specifier, context);
