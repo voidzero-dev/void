@@ -1,4 +1,5 @@
 import { LIVE_TOPIC_MAX_PARTS, LIVE_TOPIC_PART_SIZE, internalUrl } from './names.ts';
+import { missedEvents } from './server-missed.ts';
 import {
   encodedIdBytes,
   encodedLiveEventSize,
@@ -93,6 +94,11 @@ export class LiveTopic {
   private publishChain: Promise<void> = Promise.resolve();
   /** The root's position: a random epoch per instance and a sequence bumped on each publish. */
   private readonly cursor = { epoch: crypto.randomUUID().slice(0, 8), seq: 0 };
+  /**
+   * What a subscribe with `since` is answered from. Only in memory: storing it would write a row for
+   * every publish, also to a topic without subscribers.
+   */
+  private readonly times = { startedAt: Date.now(), publishedAt: -Infinity };
   /** Parts in the root's directory, the root included. */
   private parts: { count: number } | null = null;
   private readonly partStates = new Map<number, PartState>();
@@ -244,7 +250,7 @@ export class LiveTopic {
     }
     // Numbered before the rows are read, so a subscriber stored after that starts after this
     // event. A refused publish leaves a gap, which a resume reports as missed.
-    const event = { ...message, cursor: `${this.cursor.epoch}:${++this.cursor.seq}` };
+    const event = { ...message, cursor: this.advance() };
     const rows = await this.rows(message);
     const parts = await this.loadParts(message.streamId, message.topicKey);
     // Every subscriber gets the event or none does: check it against the longest subscription id
@@ -305,7 +311,7 @@ export class LiveTopic {
       return Response.json({ ok: true });
     }
     // Before the rows are read, so a subscriber stored after that reads the new cursor.
-    this.cursor.seq++;
+    this.advance();
     const parts = await this.loadParts(topic.streamId, topic.topicKey);
     await Promise.all([
       notify(),
@@ -543,16 +549,28 @@ export class LiveTopic {
     return await this.state.storage.list<RelaySource>({ prefix: RELAY_PREFIX });
   }
 
+  /** Moves the position on for an event, or for events a relay may have missed. */
+  private advance(): string {
+    this.times.publishedAt = Date.now();
+    this.cursor.seq++;
+    return this.position();
+  }
+
+  private position(): string {
+    return `${this.cursor.epoch}:${this.cursor.seq}`;
+  }
+
   private accepted(request: RegisterRequest, part: number, count: number): Response {
     // The cursor is read once the row is in place, so an event published before then counts as
     // missed rather than being lost silently.
-    const cursor = `${this.cursor.epoch}:${this.cursor.seq}`;
+    const cursor = this.position();
+    const missed = missedEvents(request, { cursor, ...this.times });
     return Response.json({
       ok: true,
       part,
       count,
       cursor,
-      ...(request.resume !== undefined && { missed: request.resume !== cursor }),
+      ...(missed !== undefined && { missed }),
     } satisfies RegisterResponse);
   }
 
@@ -564,7 +582,13 @@ export class LiveTopic {
     const state = this.partState(part);
     const placement = { idBytes: encodedIdBytes(request.subscriptionId) };
     state.pending.add(placement);
-    const { resume: _resume, replacingPart: _replacing, relay: _relay, ...forwarded } = request;
+    const {
+      resume: _resume,
+      since: _since,
+      replacingPart: _replacing,
+      relay: _relay,
+      ...forwarded
+    } = request;
     let response: Response | undefined;
     try {
       response = await this.toPart('/register', forwarded, part);

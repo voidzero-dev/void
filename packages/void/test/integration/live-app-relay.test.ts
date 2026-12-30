@@ -482,12 +482,13 @@ function openTab(base: string, email?: string) {
   onTestFinished(() => client.close());
   return {
     client,
-    async subscribe(topic: string) {
+    async subscribe(topic: string, since?: number) {
       const events: Array<LiveClientEvent> = [];
       const statuses: Array<LiveSubscriptionStatus> = [];
       const unsubscribe = await client.subscribe({
         id: topic,
         topic,
+        since,
         onEvent: (event) => events.push(event),
         onStatus: (status) => statuses.push(status),
       });
@@ -806,6 +807,38 @@ describe('live subscriptions between two built apps', () => {
     expect([first, second, late].map(missed)).toEqual([1, 1, 0]);
     expect((await stats()).connects).toBe(connects + 1);
     await Promise.all([first, second, late].map((tab) => tab.unsubscribe()));
+    await waitFor(stats, (s) => s.open === 0, 'the upstream to close');
+  }, 60_000);
+
+  it('answers since on a relayed topic by when its relay opened and what it brought', async () => {
+    const topic = 'dashboard:Person:org:since';
+    const missed = (tab: { statuses: Array<LiveSubscriptionStatus> }) =>
+      tab.statuses.flatMap((status) => (status.state === 'live' ? [status.missed] : []));
+    const beforeOpen = Date.now();
+    // Its relay is closed, so the tab hears that it may have missed events once the relay is open.
+    const first = await openTab(inboxUrl.href, ALICE).subscribe(topic, beforeOpen);
+    await waitFor(
+      () => missed(first),
+      (answers) => answers.at(-1) === true,
+      'the first tab to report missed',
+    );
+    const early = await openTab(inboxUrl.href, ALICE).subscribe(topic, beforeOpen);
+    expect(missed(early)).toEqual([true]);
+
+    // Past the second that the server takes off `since`.
+    await delay(1100);
+    const readAt = Date.now();
+    const quiet = await openTab(inboxUrl.href, ALICE).subscribe(topic, readAt);
+    expect(missed(quiet)).toEqual([false]);
+    expect(await publish('Person:org:since', { name: 'Ada' })).toBe('published');
+    await waitFor(
+      () => first.events.length,
+      (n) => n === 1,
+      'the relayed event',
+    );
+    const late = await openTab(inboxUrl.href, ALICE).subscribe(topic, readAt);
+    expect(missed(late)).toEqual([true]);
+    await Promise.all([first, early, quiet, late].map((tab) => tab.unsubscribe()));
     await waitFor(stats, (s) => s.open === 0, 'the upstream to close');
   }, 60_000);
 
