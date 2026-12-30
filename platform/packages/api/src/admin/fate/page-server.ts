@@ -246,6 +246,7 @@ const featuresDataView = dataView<FeaturesRecord>('AdminFeatures')({
   events: true,
   signIn: true,
   tokensUrl: true,
+  securityChrome: true,
   tz: true,
 });
 const zeroTrustDataView = dataView<ZeroTrustRecord>('AdminZeroTrust')({

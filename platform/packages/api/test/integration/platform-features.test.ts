@@ -149,7 +149,12 @@ function fetchApi(path: string, token: string, body?: unknown): Promise<Response
   );
 }
 
-type Confirmed = { current: string; projects: Array<string>; work: Array<string> };
+type Confirmed = {
+  current: string;
+  projects: Array<string>;
+  work: Array<string>;
+  needs?: string | null;
+};
 
 /** Asks for a change, as confirmed from a preview of a feature that no project uses. */
 async function setFeature(
@@ -1221,6 +1226,31 @@ it('asks before it starts the parts of a feature again that are saved as on', as
   expect((await previewFeature('ai', 'on')).work).toEqual([]);
   expect(await setFeature('ai', 'on')).toMatchObject({ status: 200 });
   expect(await savedCapabilities()).toMatchObject({ ai: true, webSearch: false });
+});
+
+it('asks again when a part of a feature works again since the preview', async () => {
+  await installed({ ai: false, webSearch: true });
+  const { status, body } = await setFeature('web-search', 'off', { dryRun: true });
+  expect({ status, body }).toMatchObject({
+    status: 200,
+    body: { needs: { name: 'ai', title: 'AI' } },
+  });
+  // Another administrator turns AI on in between.
+  await saveRecord(installation({ ai: true, webSearch: true }));
+
+  expect(await setFeature('web-search', 'off', { confirmed: { needs: 'ai' } })).toMatchObject({
+    status: 409,
+    body: {
+      error: 'preview_changed',
+      message: expect.stringContaining('AI is on now, so projects can use Web Search'),
+    },
+  });
+  expect(await savedCapabilities()).toMatchObject({ ai: true, webSearch: true });
+  expect(await setFeature('web-search', 'off', { dryRun: true })).toMatchObject({
+    body: { needs: null },
+  });
+  // The CLI always says that projects lose it, and doesn't send whether it worked.
+  expect(await setFeature('web-search', 'off')).toMatchObject({ body: { changed: true } });
 });
 
 it('still cleans up earlier scans after security audits are turned off', async () => {

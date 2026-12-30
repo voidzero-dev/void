@@ -77,12 +77,19 @@ export type PlatformFeatureConfirmation = Readonly<{
   projects: ReadonlyArray<string>;
   /** What the change does besides the setting, as the preview worded it. */
   work: ReadonlyArray<string>;
+  /**
+   * The feature that this one is a part of, such as `ai`, if it was off. This one then didn't work,
+   * so turning it off stopped nothing. The CLI always says what it stops, and leaves this out.
+   */
+  needs: string | null;
 }>;
 
 /** What a change does, apart from the setting itself. */
 type PlatformFeatureImpact = Readonly<{
   projects: ReadonlyArray<PlatformFeatureProject>;
   work: ReadonlyArray<string>;
+  /** The feature that this one is a part of, while that one is off. */
+  needs: PlatformCapabilityName | null;
 }>;
 
 export type PlatformFeatureChangeResult = Readonly<{
@@ -408,8 +415,10 @@ async function readFeatureImpact(
   { name, on }: PlatformFeatureChange,
 ): Promise<PlatformFeatureImpact> {
   const projects = (await readPlatformFeatureProjects(db, deployment)).get(name) ?? [];
+  const { partOf } = PLATFORM_FEATURES[name];
+  const needs = partOf && !deployment.capabilities[partOf] ? partOf : null;
   if (!on) {
-    return { projects, work: [] };
+    return { projects, work: [], needs };
   }
   const parts = PLATFORM_SWITCH_FEATURES.filter(
     (part) => PLATFORM_FEATURES[part].partOf === name && deployment.capabilities[part],
@@ -423,7 +432,7 @@ async function readFeatureImpact(
       work.push(`starts scanning again with the saved mode, ${SECURITY_MODE_LABELS[mode]}`);
     }
   }
-  return { projects, work };
+  return { projects, work, needs };
 }
 
 function isTextList(list: unknown): list is Array<string> {
@@ -439,7 +448,7 @@ export function parseFeatureConfirmation(value: unknown): PlatformFeatureConfirm
       'confirmation_required',
     );
   }
-  const { current, projects, work } = isRecord(value) ? value : {};
+  const { current, projects, work, needs } = isRecord(value) ? value : {};
   if ((current !== 'on' && current !== 'off') || !isTextList(projects) || !isTextList(work)) {
     throw new OperatorError(
       400,
@@ -447,16 +456,16 @@ export function parseFeatureConfirmation(value: unknown): PlatformFeatureConfirm
       'invalid_argument',
     );
   }
-  return { current, projects, work };
+  return { current, projects, work, needs: typeof needs === 'string' ? needs : null };
 }
 
 /** Throws when a change would do something that the preview didn't show. */
 function assertFeatureChangeConfirmed(
   { name, on }: PlatformFeatureChange,
   confirmed: PlatformFeatureConfirmation,
-  { projects, work }: PlatformFeatureImpact,
+  { projects, work, needs }: PlatformFeatureImpact,
 ): void {
-  const { title, plural } = PLATFORM_FEATURES[name];
+  const { title, plural, partOf } = PLATFORM_FEATURES[name];
   const confirmedIds = new Set(confirmed.projects);
   const newProjects = on ? [] : projects.filter(({ id }) => !confirmedIds.has(id));
   const newWork = work.filter((entry) => !confirmed.work.includes(entry));
@@ -468,6 +477,9 @@ function assertFeatureChangeConfirmed(
       ? [`more projects use ${title}: ${newProjects.map(({ slug }) => slug).join(', ')}`]
       : []),
     ...(newWork.length > 0 ? [`this now also ${newWork.join(' and ')}`] : []),
+    ...(!on && partOf && confirmed.needs !== null && needs === null
+      ? [`${PLATFORM_FEATURES[partOf].title} is on now, so projects can use ${title}`]
+      : []),
   ];
   if (changes.length > 0) {
     throw new OperatorError(
@@ -485,8 +497,9 @@ export async function previewPlatformFeature(
   budget: ReadBudget,
   { name, on }: PlatformFeatureChange,
 ): Promise<
-  PlatformFeatureImpact &
+  Omit<PlatformFeatureImpact, 'needs'> &
     Readonly<{
+      needs: Readonly<{ name: string; title: string }> | null;
       current: PlatformFeatureConfirmation['current'];
       changed: boolean;
       /** What the platform's token was checked for. */
@@ -519,6 +532,10 @@ export async function previewPlatformFeature(
     uncheckedPermissions: permissions.unchecked,
     // What starts with the feature isn't left to do when it is on already.
     work: changed ? impact.work : [],
+    needs: impact.needs && {
+      name: platformFeatureSlug(impact.needs),
+      title: PLATFORM_FEATURES[impact.needs].title,
+    },
     projects:
       name === 'images' && !on && impact.projects.length > 0
         ? await withImagesThisMonth(env, budget, impact.projects)

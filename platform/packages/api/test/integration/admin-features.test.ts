@@ -379,6 +379,75 @@ it('says that Web Search starts again with AI, and can turn it off before that',
   expect(await dialog.getByText('Web Search').count()).toBe(0);
 }, 30_000);
 
+/** What another administrator saves while this page is open. */
+async function saveSetting(name: string, on: boolean): Promise<void> {
+  await env.db.execute(sql`UPDATE __void_platform_installation SET lifecycle_manifest =
+    jsonb_set(lifecycle_manifest, ARRAY['deployment', 'capabilities', ${name}::text], to_jsonb(${on}::boolean))`);
+}
+
+it('says that turning off Web Search stops it after someone else turned on AI', async () => {
+  await installed({ ai: false, webSearch: true });
+  await page.goto(`${ORIGIN}/admin/features`);
+  await row('Web Search').getByText('Saved as on.').waitFor();
+  await saveSetting('ai', true);
+
+  await featureSwitch('Web Search').click();
+  const dialog = page.getByRole('dialog', { name: 'Turn off Web Search?' });
+  await dialog.getByText('Projects stop searching the web within about a minute.').waitFor();
+  expect(await dialog.getByText('doesn’t work now').count()).toBe(0);
+  await dialog.getByRole('button', { name: 'Turn off' }).click();
+  await dialog.waitFor({ state: 'detached' });
+  expect(await savedCapabilities()).toMatchObject({ ai: true, webSearch: false });
+}, 30_000);
+
+it('keeps Web Search on when AI was turned on after the dialog said that it doesn’t work', async () => {
+  await installed({ ai: false, webSearch: true });
+  await page.goto(`${ORIGIN}/admin/features`);
+  await featureSwitch('Web Search').click();
+  const dialog = page.getByRole('dialog', { name: 'Turn off Web Search?' });
+  await dialog.getByText('Web Search doesn’t work now, because AI is off.').waitFor();
+  await saveSetting('ai', true);
+  await dialog.getByRole('button', { name: 'Turn off' }).click();
+  await dialog.getByText('AI is on now, so projects can use Web Search.').waitFor();
+  expect(await savedCapabilities()).toMatchObject({ ai: true, webSearch: true });
+
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await featureSwitch('Web Search').click();
+  await dialog.getByText('Projects stop searching the web within about a minute.').waitFor();
+}, 30_000);
+
+it('shows Security and its warning as soon as security audits are on, and hides them after', async () => {
+  await installed({});
+  await saveSecurityPolicy(env, {
+    mode: 'all',
+    entitlement: { ...freshEntitlement(), ok: false, missing: ['container'] },
+  });
+  await page.goto(`${ORIGIN}/admin/features`);
+  const link = page.getByRole('link', { name: 'Security', exact: true });
+  const warning = page.getByText('New deploys are not being scanned.');
+  expect([await link.count(), await warning.count()]).toEqual([0, 0]);
+
+  const audits = featureSwitch('Security audits');
+  await audits.click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: 'Turn on', exact: true }).click();
+  await expect.poll(() => audits.isChecked()).toBe(true);
+  await link.waitFor();
+  await warning.waitFor();
+  // Another page loads its own, while a Worker can still have the setting from before.
+  await page.getByRole('link', { name: 'Plans' }).click();
+  await page.getByRole('heading', { name: 'Plans', level: 1 }).waitFor();
+  await link.waitFor();
+
+  await page.getByRole('link', { name: 'Features' }).click();
+  await audits.click();
+  await dialog.getByRole('button', { name: 'Turn off', exact: true }).click();
+  await expect.poll(() => audits.isChecked()).toBe(false);
+  await link.waitFor({ state: 'detached' });
+  expect(await warning.count()).toBe(0);
+  expect(pageErrors).toEqual([]);
+}, 30_000);
+
 it('says what Web Search needs while AI is off', async () => {
   await installed({ ai: false, webSearch: false });
   await page.goto(`${ORIGIN}/admin/features`);

@@ -22,6 +22,7 @@ import { getAuthenticationConfiguration } from '../operator/auth-config.ts';
 import { readPlatformFeatureSettings, readTokenProblems } from '../platform-features.ts';
 import type { FeatureTokenProblem } from '../platform-features.ts';
 import { usesCustomDomainRoutes } from '../provisioning/custom-domain-routes.ts';
+import { loadSecurityChrome } from './security-data.ts';
 
 export type FeatureRowData = PlatformFeatureNotice &
   Readonly<{
@@ -59,11 +60,12 @@ export type FeatureEventData = Readonly<{
 export async function loadFeatures(context: Context<ApiEnv>) {
   const { env } = context;
   const db = context.get('db');
-  const [settings, tokenProblems, events, authentication] = await Promise.all([
+  const [settings, tokenProblems, events, authentication, securityChrome] = await Promise.all([
     readPlatformFeatureSettings(db, env),
     readTokenProblems(db),
     readFeatureEvents(db),
     getAuthenticationConfiguration(context),
+    loadSecurityChrome(context),
   ]);
   const features: Array<FeatureRowData> = settings.features.map(({ name, on, saved, needs }) => {
     const users = settings.projects.get(name) ?? [];
@@ -97,6 +99,8 @@ export async function loadFeatures(context: Context<ApiEnv>) {
     readOnlyReason: settings.readOnlyReason,
     events,
     signIn: { github: signsInWith('github'), google: signsInWith('google') },
+    /** Turning security audits on or off changes the navigation and the banners. */
+    securityChrome,
     tokensUrl: `https://dash.cloudflare.com/?to=/${encodeURIComponent(env.CF_ACCOUNT_ID)}/api-tokens`,
   };
 }

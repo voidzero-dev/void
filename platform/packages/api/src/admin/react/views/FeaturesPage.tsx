@@ -101,8 +101,12 @@ const FEATURE_GROUPS: Readonly<
 };
 
 /** What the dialog shows, and sends back when it is confirmed. */
-type FeatureChangePreview = Omit<PlatformFeatureConfirmation, 'projects'> &
-  Readonly<{ projects: ReadonlyArray<PlatformFeatureProject> }>;
+type FeatureChangePreview = Omit<PlatformFeatureConfirmation, 'needs' | 'projects'> &
+  Readonly<{
+    projects: ReadonlyArray<PlatformFeatureProject>;
+    /** The feature that this one is a part of, while that one is off. */
+    needs: Readonly<{ name: string; title: string }> | null;
+  }>;
 type FeatureChangeDialog = Readonly<{
   feature: FeatureRowData;
   on: boolean;
@@ -152,7 +156,7 @@ export function FeaturesPage({ path, platformName, username }: AdminPageProps) {
   if (!data) {
     throw new Error('Features are unavailable.');
   }
-  const { features, readOnlyReason, events, signIn, tokensUrl, tz } = data;
+  const { features, readOnlyReason, events, signIn, tokensUrl, securityChrome, tz } = data;
 
   // `refetch` joins a request that is already running, whose response can be from before a change. So
   // each one starts after the last.
@@ -212,7 +216,12 @@ export function FeaturesPage({ path, platformName, username }: AdminPageProps) {
   );
 
   return (
-    <Layout title="Features" platformName={platformName} username={username}>
+    <Layout
+      title="Features"
+      platformName={platformName}
+      username={username}
+      securityChrome={securityChrome}
+    >
       <PageStack>
         <header className="void-features-header">
           <SectionStack as="div" gap={2}>
@@ -580,7 +589,7 @@ function FeaturesElsewhere({ signIn }: { signIn: Readonly<{ github: boolean; goo
 function FeatureDialog({
   feature,
   on,
-  preview: { current, projects, work },
+  preview: { current, projects, work, needs },
   tz,
   onClose,
   onFailed,
@@ -608,7 +617,12 @@ function FeatureDialog({
     setError(null);
     const result = await postFeature<{ published: boolean }>(name, {
       state: on ? 'on' : 'off',
-      confirmed: { current, projects: projects.map(({ id }) => id), work },
+      confirmed: {
+        current,
+        projects: projects.map(({ id }) => id),
+        work,
+        needs: needs?.name ?? null,
+      },
     });
     setBusy(false);
     if (result.ok) {
@@ -677,7 +691,7 @@ function FeatureDialog({
           {on ? (
             <TurnOnFacts feature={feature} work={work} />
           ) : (
-            <TurnOffFacts feature={feature} count={projects.length} />
+            <TurnOffFacts feature={feature} needs={needs} count={projects.length} />
           )}
         </ul>
         {mustType && (
@@ -758,8 +772,16 @@ function TurnOnFacts({ feature, work }: { feature: FeatureRowData; work: Readonl
   );
 }
 
-function TurnOffFacts({ feature, count }: { feature: FeatureRowData; count: number }) {
-  const { title, needs, whenOff } = feature;
+function TurnOffFacts({
+  feature: { title, whenOff },
+  needs,
+  count,
+}: {
+  feature: FeatureRowData;
+  /** From the preview, because another administrator can have turned it on since the page loaded. */
+  needs: FeatureChangePreview['needs'];
+  count: number;
+}) {
   if (!whenOff) {
     return null;
   }

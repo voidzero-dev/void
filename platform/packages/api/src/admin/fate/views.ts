@@ -372,6 +372,7 @@ export const FeaturesView = view<AdminFeatures>()({
   events: true,
   signIn: true,
   tokensUrl: true,
+  securityChrome: true,
   tz: true,
 });
 export const featuresRequest = (path: string) =>
