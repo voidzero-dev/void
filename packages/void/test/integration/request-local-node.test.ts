@@ -33,7 +33,7 @@ it("says that beginRequest() needs Void's server runtime, and works in testEnv.r
   expect(status, stderr).toBe(0);
   expect(JSON.parse(stdout)).toEqual({
     alone:
-      "beginRequest() needs Void's server runtime, which isn't loaded here. In tests, call it inside testEnv.run(). If a dependency calls it, the app may need a newer version of void.",
+      "beginRequest() needs Void's server runtime, which isn't loaded here. A Worker with its own entry needs the nodejs_als or nodejs_compat flag. In tests, call it inside testEnv.run(). If a dependency calls it, the app may need a newer version of void.",
     background:
       'waitUntil() ran outside a request. Call it inside a handler. At the top of a file, start the promise without waitUntil(). Void begins one for an HTTP request, cron run, queue batch, email, WebSocket route event, Durable State call or workflow step. In tests, call it inside testEnv.run().',
     inTest: 'hello',

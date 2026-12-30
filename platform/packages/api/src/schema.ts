@@ -1010,6 +1010,7 @@ export const projectCleanupJobs = pgTable(
         | 'routing-key'
         | 'routing-put'
         | 'cron'
+        | 'custom-domain-route'
         | 'custom-hostname'
         | 'project-ingress'
         | 'proxy-token-rotation'
@@ -1558,19 +1559,11 @@ export const authCodes = pgTable('auth_codes', {
 });
 
 // ---------------------------------------------------------------------------
-// migration_renames — audit log of successfully committed `/migrations/rename`
-// pairs. Written inside the same locked transaction as the D1 UPDATE +
-// `renameAppliedMigrationsForProject` healing write, so a row exists iff
-// both the D1 UPDATE and the pg rewrite have committed.
+// migration_renames — renames that an older platform logged for a whole project
 //
-// This table is a durable, rename-specific second corroboration source for
-// same-payload retries after a partial-failure heal: a matching row means
-// "this exact (project_id, from, to) rename was already committed here, so
-// an idempotent retry that observes `to` in D1 and not `from` is genuine
-// rather than a fat-fingered request against an unrelated existing migration".
-// It is needed because the heal rewrites the active deployment's
-// `applied_migrations` to the new name, erasing the active-deployment-based
-// corroboration that would otherwise classify the retry.
+// Each D1 database has its own list now, in its resource (see `migrations/database-migrations.ts`).
+// The rows move there when the project has one database. The table stays because an older platform
+// writes to it after a rollback.
 // ---------------------------------------------------------------------------
 export const migrationRenames = pgTable(
   'migration_renames',

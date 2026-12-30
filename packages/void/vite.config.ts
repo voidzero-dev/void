@@ -1,66 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { defineConfig } from 'vite-plus';
 import packageJson from './package.json' with { type: 'json' };
-
-const WORKERS_TYPES_REFERENCE = '/// <reference types="@cloudflare/workers-types" />';
-
-type BundleOutput =
-  | {
-      fileName: string;
-      type: 'asset';
-      source?: string | Uint8Array;
-    }
-  | {
-      fileName: string;
-      type: 'chunk';
-      code?: string;
-    };
-
-function injectWorkersTypesReferencePlugin() {
-  return {
-    name: 'void:inject-workers-types-reference',
-    // tsdown's declaration emit currently drops source-level triple-slash references.
-    // Our public handler types use Cloudflare global types (D1Database, KVNamespace, etc.),
-    // so we inject the reference into the emitted .d.mts to keep consumer DX zero-config.
-    generateBundle(_options: unknown, bundle: Record<string, BundleOutput>) {
-      for (const output of Object.values(bundle)) {
-        // Patch declaration entrypoints whose source uses Cloudflare globals.
-        const targets = new Set([
-          'runtime/handler/index.d.mts',
-          'runtime/db/index.d.mts',
-          'runtime/env/public.d.mts',
-          'runtime/sandbox/index.d.mts',
-          'runtime/sandbox/container.d.mts',
-          'runtime/live/index.d.mts',
-          'runtime/live/server.d.mts',
-          'runtime/email/index.d.mts',
-          'runtime/email/testing.d.mts',
-          'runtime/workflows/index.d.mts',
-          'runtime/flags/index.d.mts',
-          'runtime/ai-search/index.d.mts',
-        ]);
-        if (!targets.has(output.fileName)) {
-          continue;
-        }
-
-        if (output.type === 'asset') {
-          const source = String(output.source ?? '');
-          if (!source.startsWith(WORKERS_TYPES_REFERENCE)) {
-            output.source = `${WORKERS_TYPES_REFERENCE}\n${source}`;
-          }
-          continue;
-        }
-
-        if (output.type === 'chunk') {
-          const code = String(output.code ?? '');
-          if (!code.startsWith(WORKERS_TYPES_REFERENCE)) {
-            output.code = `${WORKERS_TYPES_REFERENCE}\n${code}`;
-          }
-        }
-      }
-    },
-  };
-}
+import { cloudflareTypesPlugin } from './scripts/cloudflare-types.ts';
 
 export default defineConfig({
   pack: {
@@ -104,6 +45,7 @@ export default defineConfig({
       'src/runtime/auth/better-auth-postgres.ts',
       'src/runtime/auth/better-auth-mysql.ts',
       'src/runtime/env/host.ts',
+      'src/runtime/request-support.ts',
       'src/runtime/env/public.ts',
       'src/runtime/env/public-client.ts',
       'src/runtime/db/index.ts',
@@ -184,7 +126,7 @@ export default defineConfig({
           },
         },
       },
-      injectWorkersTypesReferencePlugin(),
+      cloudflareTypesPlugin(),
     ],
     deps: {
       resolveDepSubpath: true,

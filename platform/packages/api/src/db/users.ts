@@ -355,6 +355,8 @@ export async function countUserDeploymentsToday(db: Db, userId: string): Promise
         sql`COALESCE(${deployments.billing_user_id}, ${projects.user_id}) = ${userId}`,
         sql`${deployments.created_at} >= CURRENT_DATE`,
         isNotNull(deployments.manifest),
+        // Not a deployment, but the lock of a rollback or a restore. An unconfirmed one can stay.
+        sql`${deployments.source} IS DISTINCT FROM 'rollback-lease'`,
       ),
     );
   return result?.count ?? 0;

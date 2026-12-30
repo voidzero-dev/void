@@ -45,6 +45,24 @@ export function formatDateTime(iso: string, tz?: string) {
   );
 }
 
+/** `today`, `yesterday` or `3 days ago`, by the calendar and not by hours. */
+export function formatDay(iso: string, tz = 'UTC'): string {
+  const dayNumber = (date: Date) =>
+    Date.parse(date.toLocaleDateString('en-CA', { timeZone: tz })) / 86_400_000;
+  const days = dayNumber(new Date()) - dayNumber(parseUtcDate(iso));
+  return days <= 0 ? 'today' : days === 1 ? 'yesterday' : `${days} days ago`;
+}
+
+/** `today, 06:00` */
+export function formatDayAndTime(iso: string, tz = 'UTC'): string {
+  const time = parseUtcDate(iso).toLocaleTimeString('en-GB', {
+    timeZone: tz,
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  return `${formatDay(iso, tz)}, ${time}${tz === 'UTC' ? ' UTC' : ''}`;
+}
+
 export function formatBytes(n: number): string {
   if (n === 0) {
     return '0 B';

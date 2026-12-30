@@ -45,7 +45,7 @@ Add `void/env` to your TypeScript types:
 }
 ```
 
-This provides binding and Workers runtime types. For custom bindings in `void.config.ts`, run `void prepare` or start the dev server or build to type them on `c.env`. See [Custom Binding Types](../guide/type-safety.md#custom-binding-types) for RPC methods on service and Durable Object bindings.
+This adds types for your bindings and for the `cloudflare:workers` module. To name one of Cloudflare's types, such as `D1Database`, [import it from `void/cloudflare`](../guide/type-safety.md#cloudflare-types). For custom bindings in `void.config.ts`, run `void prepare` or start the dev server or build to type them on `c.env`. See [Custom Binding Types](../guide/type-safety.md#custom-binding-types) for RPC methods on service and Durable Object bindings.
 
 ### Available bindings
 
@@ -119,7 +119,7 @@ import { voidPlugin } from 'void';
 export default { plugins: [voidPlugin()] };
 ```
 
-Your Worker can import helpers such as [`beginRequest()`](../reference/api/handlers.md#beginrequest-fn) and [`waitUntil()`](../reference/api/handlers.md#waituntil-promise) from `void`, also in its Durable Object classes. Both need `nodejs_als` or `nodejs_compat` in `cloudflare.compatibility_flags`.
+Your Worker can import helpers such as [`beginRequest()`](../reference/api/handlers.md#beginrequest-fn) and [`waitUntil()`](../reference/api/handlers.md#waituntil-promise) from `void`, also in its Durable Object classes. `beginRequest()` needs the `nodejs_als` or `nodejs_compat` compatibility flag. From compatibility date 2026-08-04, `nodejs_compat` is on by default. Workers in [`auxiliaryWorkers`](../reference/api/plugin.md) can use the helpers too, each with its own flags.
 
 Run your existing frontend build first if your Worker imports its output. Void uploads files matched by `Text` and `Data` rules as separate Worker modules. Imports still return strings and ArrayBuffers, even when a `Text` rule matches a JavaScript file. You can still use the `ASSETS` name for your own binding, such as an R2 bucket.
 
@@ -409,7 +409,7 @@ Void deploys native apps, static sites, SPAs, supported SSGs, and Cloudflare bui
 - `--skip-build` works for existing static output. Worker apps require a fresh build.
 - `--preview` works for static sites and SPAs only.
 - Named Cloudflare environments aren't supported. Use a separate Void project config for each target.
-- Sandbox requires Workers Paid, and deploying it builds the image with Docker. `void dev` runs without Docker, but sandboxes need it locally. See [Sandbox requirements](../guide/sandboxes.md#requirements) for plan and token permissions.
+- Sandbox requires Workers Paid, and deploying it builds the image with Docker. `vp dev` runs without Docker, but sandboxes need it locally. See [Sandbox requirements](../guide/sandboxes.md#requirements) for plan and token permissions.
 - Email to arbitrary recipients, and all sending from apps without `email/` handlers, requires Workers Paid. Apps with handlers keep inbound mail and verified recipients on Workers Free. See [Email](../guide/email/domains.md#your-own-cloudflare-account).
 - Node.js, Bun, and Deno use their [own deployment path](./nodejs-bun-deno.md).
 

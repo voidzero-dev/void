@@ -58,6 +58,7 @@ const state = vi.hoisted(() => ({
     >(),
   prepareDatabase: vi.fn(),
   assertRollbackSafe: vi.fn(),
+  assertPlanRollbackSafe: vi.fn(),
   preflightDatabaseUpgrade: vi.fn(),
   publishAiLogging: vi.fn(),
   readAdministratorSetup: vi.fn(),
@@ -264,6 +265,7 @@ vi.mock('../../src/cli/platform-installer.ts', async (importOriginal) => {
     }),
     loadPlatformRuntime: vi.fn(() => state.runtime),
     readPlatformDatabaseLifecycleManifest: state.readDatabaseManifest,
+    assertPlatformRollbackSafe: state.assertPlanRollbackSafe,
     readPlatformProjectZeroTrustState: state.readPlanZeroTrust,
     resolveBootstrapGitHubId: vi.fn(),
   };
@@ -1210,6 +1212,69 @@ describe('installed platform upgrade', () => {
         yes: true,
       });
       expect(installPlatform).toHaveBeenCalledOnce();
+    });
+  });
+
+  describe('rolling back to a version without a Sandbox size limit', () => {
+    const rollback = (plan: boolean, unreachable?: Error) => {
+      const installed = state.runtime!;
+      const { database } = installed.manifest;
+      const { sandboxSizeLimit: _limit, ...withoutLimit } = installed.manifest;
+      const target = { ...installed, manifest: { ...withoutLimit, platformVersion: '1.21.1' } };
+      const source = {
+        ...installed,
+        manifestSha256: 'e'.repeat(64),
+        manifest: {
+          ...installed.manifest,
+          platformVersion: '1.22.0',
+          database: {
+            ...database,
+            rollbackSafeFrom: [{ platformVersion: '1.21.1', schemaDigest: database.schemaDigest }],
+          },
+        },
+      };
+      state.manifest = {
+        ...state.manifest!,
+        platformVersion: '1.22.0',
+        databaseSchemaDigest: database.schemaDigest,
+        runtime: { manifestSha256: source.manifestSha256, source: 'package', sourceRevision: null },
+      };
+      if (unreachable) {
+        state.readDatabaseManifest.mockRejectedValue(unreachable);
+      } else {
+        state.readDatabaseManifest.mockResolvedValue(state.manifest);
+      }
+      vi.mocked(loadPlatformRuntime).mockReturnValueOnce(target).mockReturnValueOnce(source);
+      return runInstalledPlatformCommand({
+        givenOptions: {},
+        subcommand: 'rollback',
+        selector: state.manifest.id,
+        plan,
+        runtime: './earlier',
+        fromRuntime: '',
+        yes: true,
+      });
+    };
+
+    it('fails in the plan too while a plan has the limit', async () => {
+      const left = new Error('platform: A plan on this installation limits the Sandbox size');
+      state.assertPlanRollbackSafe.mockRejectedValueOnce(left);
+      await expect(rollback(true)).rejects.toThrow(left);
+      expect(state.assertPlanRollbackSafe.mock.lastCall?.at(-1)).toEqual(['sandboxSizeLimit']);
+      expect(acquirePlatformDatabaseLifecycleLock).not.toHaveBeenCalled();
+
+      state.assertRollbackSafe.mockRejectedValueOnce(left);
+      await expect(rollback(false)).rejects.toThrow(left);
+      expect(state.assertRollbackSafe).toHaveBeenCalledExactlyOnceWith(['sandboxSizeLimit']);
+      expect(installPlatform).not.toHaveBeenCalled();
+    });
+
+    it('says in a plan without the database that this is not checked', async () => {
+      const { PlatformDatabaseUnreachableError } =
+        await import('../../src/cli/platform-installer-database.ts');
+      await rollback(true, new PlatformDatabaseUnreachableError('platform: connection refused'));
+      expect(state.assertPlanRollbackSafe).not.toHaveBeenCalled();
+      expect(log.warn).toHaveBeenCalledWith(expect.stringContaining('The rollback checks it.'));
     });
   });
 
@@ -2663,6 +2728,42 @@ describe('installed platform upgrade', () => {
         state.events.push(`request:${path}`);
         return [];
       });
+    });
+
+    it('also checks Workers Routes on a platform without a dedicated zone', async () => {
+      state.manifest = {
+        ...state.manifest!,
+        deployment: createPlatformDeploymentManifest({
+          ...state.manifest!.deployment,
+          application: { baseDomain: 'example.com', zoneName: 'example.com' },
+        }),
+      };
+      await upgrade({ customDomains: true });
+      const probe = state.events.findIndex((event) =>
+        event.startsWith('request:/zones/zone/workers/routes/'),
+      );
+      expect(probe).toBeGreaterThan(-1);
+      expect(probe).toBeLessThan(state.events.indexOf('installer-start'));
+    });
+
+    it('fails when the runtime creates no routes for custom domains', async () => {
+      state.runtime = {
+        ...state.runtime!,
+        manifest: { ...state.runtime!.manifest, customDomainRoutes: undefined },
+      };
+      await upgrade({ customDomains: true });
+      expect(installPlatform).toHaveBeenCalledOnce();
+
+      state.manifest = {
+        ...state.manifest!,
+        deployment: createPlatformDeploymentManifest({
+          ...state.manifest!.deployment,
+          application: { baseDomain: 'example.com', zoneName: 'example.com' },
+          capabilities: { ...state.manifest!.deployment.capabilities, customDomains: true },
+        }),
+      };
+      await expect(upgrade()).rejects.toThrow('does not create Workers routes');
+      expect(installPlatform).toHaveBeenCalledOnce();
     });
 
     it.each(['upgrade', 'repair'] as const)(

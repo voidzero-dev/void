@@ -322,6 +322,7 @@ describe('void db studio and push (local)', () => {
         additionalSchemas: undefined,
         tablesFilter: [
           '!_void_migrations',
+          '!_void_migration_renames',
           '!_void_migration_attempts',
           '!_void_migration_lock',
           '!_void_migration_fences',

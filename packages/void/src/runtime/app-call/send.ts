@@ -138,7 +138,7 @@ export async function sendAppCall(
     throw new AppCallError(
       'not_configured',
       dev
-        ? `callApp("${name}"): set ${appCallDevUrlVariable(name)} to the URL of "${name}"'s void dev server to call it from void dev.`
+        ? `callApp("${name}"): set ${appCallDevUrlVariable(name)} to the URL of "${name}"'s dev server to call it from this one.`
         : `callApp("${name}"): this app has no target for "${name}". Declare it in \`apps\` in void.config.ts with the project to call.`,
     );
   }

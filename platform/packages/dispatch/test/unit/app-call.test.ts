@@ -260,6 +260,34 @@ describe('AppCallDispatcher', () => {
     expect(delivered.headers.has(VoidHeader.PersonAuth.name)).toBe(false);
   });
 
+  it('delivers a call for a person who signed in on the caller’s custom domain', async () => {
+    const { kv, env, received, call } = createInstallation();
+    // Cloudflare Access gives a custom domain an application, and so an audience, of its own.
+    for (const slug of ['dashboard', 'inbox']) {
+      const zeroTrust = {
+        teamDomain,
+        audiences: [{ hostname: `${slug}.corp.test`, audience: 'wildcard-audience' }],
+      };
+      kv[`domain:${slug}.corp.test`] = JSON.stringify({ ...JSON.parse(kv[slug]), zeroTrust });
+    }
+    await app.fetch(
+      new Request('https://dashboard.corp.test/', {
+        headers: { 'Cf-Access-Jwt-Assertion': token },
+      }),
+      env,
+      { waitUntil() {} } as unknown as ExecutionContext,
+    );
+    const grant = received['worker-dashboard'][0].headers.get(VoidHeader.PersonAuth.name)!;
+    const response = await call('/api/notifications', {
+      headers: { [VoidHeader.PersonAuth.name]: grant },
+    });
+    expect(await response.text()).toBe('inbox says hi');
+    expect(callerHeaders(received['worker-inbox'][0])).toMatchObject({
+      [VoidHeader.CallerApp.name.toLowerCase()]: 'dashboard',
+      [VoidHeader.CallerEmail.name.toLowerCase()]: 'alice@company.com',
+    });
+  });
+
   it('delivers a call as the app alone without a grant', async () => {
     const installation = createInstallation();
     await installation.call('/api/n/42/read', { method: 'POST', body: 'x' });

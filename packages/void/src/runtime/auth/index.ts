@@ -1,9 +1,6 @@
 import type { Auth, BetterAuthOptions, Session, User } from 'better-auth';
 import type { Context, Env } from 'hono';
 import { HTTPException } from 'hono/http-exception';
-// `state.ts` reads the request without this module, for `void/apps`. Loading it here lets `waitUntil()`
-// work outside a request in an app, or a dependency's copy of Void, that uses `void/auth`.
-import '../request-scope.ts';
 import { readAuthState } from './state.ts';
 
 /**

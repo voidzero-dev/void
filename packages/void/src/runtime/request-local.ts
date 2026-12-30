@@ -60,13 +60,12 @@ export const REQUEST_SERVER_API_SYMBOL: unique symbol = Symbol.for('void.request
 /** @internal What `request-scope.ts` does for this module, which can't import it. */
 export type RequestServerApi = {
   /**
-   * Runs `fn` as a new, empty request. Missing until `env/host.ts` of the app's version of Void sets
-   * it, and always missing in an app on void 1.21 or older. That `void/db` keeps one connection for
-   * the whole request, where a query in a Durable Object's critical section never gets its answer.
+   * Runs `fn` as a new, empty request. Missing until `request-support.ts` of the app's version of
+   * Void sets it, and always missing in an app on void 1.21 or older. That `void/db` keeps one
+   * connection for the whole request, where a query in a Durable Object's critical section never gets
+   * its answer.
    */
   begin?: (<T>(fn: () => T) => T) | undefined;
-  /** Keeps `promise` running where no request is. Only Cloudflare can, so only workerd has it. */
-  waitUntil?: ((promise: Promise<unknown>) => void) | undefined;
 };
 
 function serverApi(): RequestServerApi | undefined {
@@ -84,14 +83,6 @@ function outsideRequestError(caller: string, fix: string, exception = ''): Error
     `${caller} ran outside a request. ${fix} Void begins one for an HTTP request, cron run, queue ` +
       `batch, email, WebSocket route event, Durable State call or workflow step${exception}. In ` +
       'tests, call it inside testEnv.run().',
-  );
-}
-
-/** @internal The error for `waitUntil()` with no request running, on a target that needs one. */
-export function waitUntilOutsideRequestError(): Error {
-  return outsideRequestError(
-    'waitUntil()',
-    'Call it inside a handler. At the top of a file, start the promise without waitUntil().',
   );
 }
 
@@ -161,11 +152,12 @@ export type BeginRequestResult<T> = T extends PromiseLike<unknown> ? Promise<Awa
  * calls its `then()`, and that would be the caller, in another request or none.
  */
 function startResult<T>(result: T): BeginRequestResult<T> {
-  const { then } = (result ?? {}) as { then?: unknown };
+  const { then } = (result ?? {}) as Partial<PromiseLike<unknown>>;
   return (
     typeof then === 'function'
       ? new Promise((resolve, reject) => {
-          (result as PromiseLike<unknown>).then(resolve, reject);
+          // A getter may start the work, so `then` is only read once.
+          then.call(result as PromiseLike<unknown>, resolve, reject);
         })
       : result
   ) as BeginRequestResult<T>;
@@ -188,11 +180,60 @@ export function beginRequest<T>(fn: () => T): BeginRequestResult<T> {
   const begin = serverApi()?.begin;
   if (!begin) {
     throw new Error(
-      "beginRequest() needs Void's server runtime, which isn't loaded here. In tests, call it " +
-        'inside testEnv.run(). If a dependency calls it, the app may need a newer version of void.',
+      "beginRequest() needs Void's server runtime, which isn't loaded here. A Worker with its own " +
+        'entry needs the nodejs_als or nodejs_compat flag. In tests, call it inside testEnv.run(). ' +
+        'If a dependency calls it, the app may need a newer version of void.',
     );
   }
   return begin(() => startResult(fn()));
+}
+
+/** @internal Resolves once `promise` settles. A failure goes to `onError`. */
+export function settled(
+  promise: Promise<unknown>,
+  onError: (error: unknown) => void = logBackgroundError,
+): Promise<void> {
+  return Promise.resolve(promise).then(() => {}, onError);
+}
+
+function logBackgroundError(error: unknown): void {
+  console.error('[void] waitUntil() work failed:', error);
+}
+
+type CloudflareWorkersModule = {
+  specifier: string;
+  waitUntil?: (promise: Promise<unknown>) => void;
+};
+
+/**
+ * Cloudflare's own `waitUntil`, which works in any handler. Every copy of this module loads it for
+ * itself, so a dependency that bundles `void/handler` needs nothing from the app's version of Void.
+ */
+const cloudflareWorkers: CloudflareWorkersModule = /* @__PURE__ */ loadCloudflareWorkers();
+
+function loadCloudflareWorkers(): CloudflareWorkersModule {
+  // Only workerd has this module. A bundler for the browser fails on an import that names it, even on
+  // a branch that never runs there, and a minifier would put a constant back into the import.
+  const loaded: CloudflareWorkersModule = { specifier: 'cloudflare:workers' };
+  if (onWorkerd()) {
+    (import(/* @vite-ignore */ loaded.specifier) as Promise<CloudflareWorkersModule>)
+      .then(({ waitUntil }) => {
+        loaded.waitUntil = waitUntil;
+      })
+      .catch(() => {});
+  }
+  return loaded;
+}
+
+/** @internal Hands `work` to Cloudflare where no entry point's `waitUntil` is known. */
+export function keepInvocationAlive(work: Promise<void>): void {
+  if (!cloudflareWorkers.waitUntil) {
+    throw outsideRequestError(
+      'waitUntil()',
+      'Call it inside a handler. At the top of a file, start the promise without waitUntil().',
+    );
+  }
+  cloudflareWorkers.waitUntil(work);
 }
 
 /**
@@ -202,9 +243,10 @@ export function beginRequest<T>(fn: () => T): BeginRequestResult<T> {
  * it throws outside a request.
  */
 export function waitUntil(promise: Promise<unknown>): void {
-  const keeper = currentScope() ?? serverApi();
-  if (!keeper?.waitUntil) {
-    throw waitUntilOutsideRequestError();
+  const scope = currentScope();
+  if (scope) {
+    scope.waitUntil(promise);
+  } else {
+    keepInvocationAlive(settled(promise));
   }
-  keeper.waitUntil(promise);
 }

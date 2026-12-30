@@ -549,7 +549,7 @@ export async function runFullDeploy(
   assertCloudflareBindingsProvided?.(manifest);
   const result = await streamDirectR2Deploy({
     client,
-    projectId: config.projectId,
+    project: config,
     manifest,
     assetManifest,
     assetPaths,

@@ -1,3 +1,6 @@
+import { within } from './deadline.ts';
+import type { DeadlineLimit } from './deadline.ts';
+
 /** A body read past its limit. `status` is the HTTP status to answer with. */
 export class BodyTooLarge extends Error {
   readonly status = 413;
@@ -35,6 +38,8 @@ export type BodyReadLimits = (
 ) & {
   /** Stops the read: the stream is cancelled and the read rejects with its reason. */
   signal?: AbortSignal | undefined;
+  /** How long to wait for each chunk. A stream that sends nothing for that long is cancelled. */
+  idle?: DeadlineLimit | undefined;
 };
 
 function streamOf(source: BodySource): ReadableStream<Uint8Array> | null | undefined {
@@ -49,7 +54,7 @@ function streamOf(source: BodySource): ReadableStream<Uint8Array> | null | undef
  */
 async function drain(
   stream: ReadableStream<Uint8Array>,
-  signal: AbortSignal | undefined,
+  { signal, idle }: Pick<BodyReadLimits, 'signal' | 'idle'>,
   take: (chunk: Uint8Array) => boolean,
 ): Promise<void> {
   const reader = stream.getReader();
@@ -63,7 +68,7 @@ async function drain(
   }
   try {
     for (;;) {
-      const { done, value } = await reader.read();
+      const { done, value } = await (idle ? within(idle, () => reader.read()) : reader.read());
       signal?.throwIfAborted();
       if (done) {
         return;
@@ -108,7 +113,7 @@ export async function readBytes(source: BodySource, limits: BodyReadLimits): Pro
   if (limits.size !== undefined) {
     const bytes = new Uint8Array(limits.size);
     let offset = 0;
-    await drain(stream, signal, (chunk) => {
+    await drain(stream, limits, (chunk) => {
       if (offset + chunk.byteLength > bytes.byteLength) {
         throw new BodyTooLarge(bytes.byteLength);
       }
@@ -120,7 +125,7 @@ export async function readBytes(source: BodySource, limits: BodyReadLimits): Pro
   }
   const chunks: Array<Uint8Array> = [];
   let size = 0;
-  await drain(stream, signal, (chunk) => {
+  await drain(stream, limits, (chunk) => {
     size += chunk.byteLength;
     if (size > limit) {
       throw new BodyTooLarge(limit);
@@ -166,7 +171,7 @@ export async function readTextPrefix(
   let size = 0;
   if (stream) {
     try {
-      await drain(stream, signal, (chunk) => {
+      await drain(stream, { signal }, (chunk) => {
         const taken = chunk.subarray(0, limit - size);
         bytes.set(taken, size);
         size += taken.byteLength;

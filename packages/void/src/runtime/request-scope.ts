@@ -9,10 +9,11 @@
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import {
+  keepInvocationAlive,
   onWorkerd,
   REQUEST_SCOPE_SYMBOL,
   REQUEST_SERVER_API_SYMBOL,
-  waitUntilOutsideRequestError,
+  settled,
 } from './request-local.ts';
 import type { RequestResources, RequestScopeView, RequestServerApi } from './request-local.ts';
 import { readBodyInRequest } from './response-body.ts';
@@ -61,26 +62,17 @@ const shared = globalThis as {
 shared[REQUEST_SCOPE_SYMBOL] ??= new AsyncLocalStorage<RuntimeRequestScope>();
 const requestScopeStorage: AsyncLocalStorage<RuntimeRequestScope> = shared[REQUEST_SCOPE_SYMBOL];
 
-function logBackgroundError(error: unknown): void {
-  console.error('[void] waitUntil() work failed:', error);
-}
-
-/** Resolves once `promise` settles. A failure goes to `onError`. */
-function settled(promise: Promise<unknown>, onError = logBackgroundError): Promise<void> {
-  return Promise.resolve(promise).then(() => {}, onError);
-}
-
 function trackBackgroundWork(scope: RuntimeRequestScope, promise: Promise<unknown>): void {
+  const work = settled(promise, scope.onBackgroundError);
   // workerd cancels a request's work once the response ends unless a `waitUntil` holds it. At
   // module scope there is none. Node targets need none: the server process keeps the work running.
-  const keeper = scope.host ?? serverApi;
-  if (!keeper.waitUntil && onWorkerd()) {
-    throw waitUntilOutsideRequestError();
+  if (scope.host) {
+    scope.host.waitUntil(work);
+  } else if (onWorkerd()) {
+    keepInvocationAlive(work);
   }
-  const work = settled(promise, scope.onBackgroundError);
   scope.background.add(work);
   void work.then(() => scope.background.delete(work));
-  keeper.waitUntil?.(work);
 }
 
 /** @internal The current scope, if any. */
@@ -111,19 +103,6 @@ const serverApi: RequestServerApi = (shared[REQUEST_SERVER_API_SYMBOL] ??= {});
 export function allowBeginRequest(): void {
   serverApi.begin = (fn) =>
     requestScopeStorage.run({ ...createScope(false, undefined), startedByApp: true }, fn);
-}
-
-if (onWorkerd()) {
-  // Only workerd has this module, so a static import would fail on every other target.
-  (
-    import('cloudflare:workers') as Promise<{
-      waitUntil: (promise: Promise<unknown>) => void;
-    }>
-  )
-    .then(({ waitUntil }) => {
-      serverApi.waitUntil = (promise) => waitUntil(settled(promise));
-    })
-    .catch(() => {});
 }
 
 async function settleBackground(scope: RuntimeRequestScope): Promise<void> {

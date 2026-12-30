@@ -29,6 +29,7 @@
   "imports": {
     "#self/_env": "./dist/runtime/env/host.mjs",
     "#self/ai-search-local": "./dist/runtime/ai-search/local-worker.mjs",
+    "#self/runtime/request-support": "./dist/runtime/request-support.mjs",
     "#self/runtime/db-session": "./dist/runtime/db/session.mjs",
     "#self/email": "./dist/runtime/email/index.mjs",
     "#self/env": "./dist/runtime/env/public.mjs",
@@ -84,6 +85,15 @@
       "types": "./dist/runtime/app-call/apps.d.mts",
       "import": "./dist/runtime/app-call/apps.mjs",
       "require": "./dist/runtime/app-call/apps.mjs"
+    },
+    "./_cloudflare-workers": {
+      "types": "./dist/cloudflare-workers.d.mts"
+    },
+    "./cloudflare": {
+      "types": {
+        "types": "./dist/cloudflare.d.mts",
+        "default": "./dist/cloudflare-own.d.mts"
+      }
     },
     "./response": {
       "types": "./dist/runtime/handler/response.d.mts",
@@ -430,7 +440,6 @@
     "@cloudflare/test-server": "catalog:",
     "@cloudflare/vite-plugin": "catalog:",
     "@cloudflare/workers-auth": "catalog:",
-    "@cloudflare/workers-types": "catalog:",
     "@cloudflare/workers-utils": "catalog:",
     "@hono/bun": "catalog:",
     "@hono/deno": "catalog:",
@@ -472,6 +481,7 @@
   "devDependencies": {
     "@astrojs/cloudflare": "catalog:",
     "@cloudflare/autoconfig": "catalog:",
+    "@cloudflare/workers-types": "catalog:",
     "@electric-sql/pglite": "catalog:",
     "@types/better-sqlite3": "^9.6.0",
     "@types/node": "catalog:",

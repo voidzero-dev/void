@@ -23,7 +23,8 @@
     "health": "node packages/api/scripts/health.ts",
     "health:staging": "node packages/api/scripts/health.ts --staging",
     "lint": "vp lint",
-    "test": "vp test run"
+    "test": "vp test run",
+    "typecheck": "tsc --noEmit --project scripts"
   },
   "devDependencies": {
     "@void/platform": "workspace:*",

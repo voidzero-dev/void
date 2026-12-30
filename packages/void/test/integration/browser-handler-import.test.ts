@@ -28,8 +28,8 @@ const voidRedirect: Plugin = {
 };
 
 const pages = {
-  void: `import { defer, requestLocal } from 'void';\ndocument.body.dataset.loaded = typeof defer + ' ' + typeof requestLocal;\n`,
-  'void/handler': `import { defer, requestLocal } from 'void/handler';\ndocument.body.dataset.loaded = typeof defer + ' ' + typeof requestLocal;\n`,
+  void: `import { defer, requestLocal, waitUntil } from 'void';\ndocument.body.dataset.loaded = [defer, requestLocal, waitUntil].map((helper) => typeof helper).join(' ');\n`,
+  'void/handler': `import { defer, requestLocal, waitUntil } from 'void/handler';\ndocument.body.dataset.loaded = [defer, requestLocal, waitUntil].map((helper) => typeof helper).join(' ');\n`,
 };
 
 async function writeApp(): Promise<void> {
@@ -76,7 +76,7 @@ async function expectPagesToLoad(origin: string): Promise<void> {
         timeout: 10_000,
       });
       expect(await page.evaluate(() => document.body.dataset.loaded), specifier).toBe(
-        'function function',
+        'function function function',
       );
       expect(errors, `${specifier}\n${diagnostics()}`).toEqual([]);
     } catch (error) {

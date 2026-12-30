@@ -262,10 +262,10 @@ export async function createPlatformInstallPlan(
     ...(enableEmail ? { email: true } : {}),
     ...input.features,
   };
-  // Custom hostnames reach dispatch through the dedicated zone's catch-all routes.
-  if (capabilities.customDomains && (testing || !input.dedicatedZone)) {
+  // Cloudflare for SaaS runs on the application zone, which a workers.dev platform doesn't have.
+  if (capabilities.customDomains && testing) {
     throw new Error(
-      'platform: Custom domains need a dedicated application zone. Install with a domain and --dedicated-zone.',
+      'platform: This platform only has a workers.dev address. Before you turn on custom domains, add a domain with `void platform domain set <domain>`.',
     );
   }
   if (capabilities.email && options?.includeEmailGateway !== false && !enableEmail) {
@@ -675,6 +675,19 @@ export async function createPlatformInstallPlan(
           resource.state === 'ready',
       );
     if (addingApiHostname) {
+      // The API gives a custom domain this route, also when the hostname is in another zone.
+      const customDomainRoutes = zone ? await client.listWorkerRoutes(zone.id) : [];
+      if (
+        customDomainRoutes.some(
+          (route) =>
+            route.pattern === `${apiHostname}/*` &&
+            route.script === deployment.resources.dispatchWorker,
+        )
+      ) {
+        throw new Error(
+          `platform: A project uses ${apiHostname} as a custom domain. Delete it from the project with \`void domain delete ${apiHostname}\`, then run the upgrade again. If no project has it, delete the route \`${apiHostname}/*\` in Cloudflare.`,
+        );
+      }
       if (!controlPlaneZone || !matchingDomain || !ownedApiWorker) {
         throw new Error(
           `platform: First attach ${apiHostname} as a Custom Domain on the installation's ${expectedWorker} Worker and verify HTTPS. Then rerun the upgrade.`,

@@ -1,7 +1,7 @@
 import { mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { readBuildOutput } from '@cloudflare/build-output-utils';
-import { expect, it, onTestFinished, vi } from 'vite-plus/test';
+import { expect, it, onTestFinished } from 'vite-plus/test';
 import { execFileAsync, spawnAsync } from '../../../../test/child-process.ts';
 import {
   createIsolatedPlayground,
@@ -173,67 +173,6 @@ it('deploys an existing module Worker with its own handlers, bindings and module
     owner: 'app',
   });
 }, 60_000);
-
-// `void/_env` needs `node:async_hooks`, which a Worker without a Node.js flag doesn't have.
-it.each([
-  { flags: ['nodejs_als'], begun: 'a request local', kept: 'kept' },
-  { flags: [], begun: expect.stringContaining("needs Void's server runtime") as string },
-])(
-  'runs the helpers of void in an existing Worker with flags $flags',
-  async ({ flags, begun, kept }) => {
-    const root = await workerFixture();
-    const cloudflare = {
-      name: 'module-worker',
-      main: 'worker.ts',
-      compatibility_date: '2026-02-24',
-      compatibility_flags: flags,
-      durable_objects: { bindings: [{ name: 'ROOM', class_name: 'Room' }] },
-      migrations: [{ tag: 'v1', new_sqlite_classes: ['Room'] }],
-    };
-    await writeFile(
-      join(root, 'void.config.ts'),
-      'export default ' + JSON.stringify({ cloudflare }),
-    );
-    await writeFile(
-      join(root, 'vite.config.ts'),
-      "import {voidPlugin} from 'void'; export default {plugins:[voidPlugin()]};",
-    );
-    await writeFile(
-      join(root, 'worker.ts'),
-      `import { DurableObject } from 'cloudflare:workers';
-import { beginRequest, requestLocal, waitUntil } from 'void';
-const greeting = requestLocal(() => 'a request local');
-export class Room extends DurableObject {
-  begin() {
-    try { return beginRequest(() => greeting.get()); } catch (error) { return error.message; }
-  }
-  keep() { waitUntil(scheduler.wait(20).then(() => this.ctx.storage.put('work', 'kept'))); }
-  kept() { return this.ctx.storage.get('work'); }
-}
-export default {
-  async fetch(request, env) {
-    const room = env.ROOM.get(env.ROOM.idFromName('a'));
-    return Response.json((await room[new URL(request.url).pathname.slice(1)]()) ?? null);
-  },
-};`,
-    );
-    await execFileAsync('vp', ['build'], { cwd: root, stdio: 'pipe' });
-    for (const mode of ['dev', 'preview']) {
-      const { base, child } = await startServer(
-        (port) => spawnFixtureServer(root, mode, port),
-        30_000,
-      );
-      onTestFinished(() => killChild(child));
-      const call = async (method: string) => (await fetch(`${base}/${method}`)).json();
-      expect(await call('begin'), mode).toEqual(begun);
-      if (kept) {
-        await call('keep');
-        await vi.waitFor(async () => expect(await call('kept'), mode).toBe(kept), 5000);
-      }
-    }
-  },
-  60_000,
-);
 
 // Neither Cloudflare's plugin nor cf's build format knows these fields.
 it('carries the settings of a Vectorize index through the build to both deploys', async () => {

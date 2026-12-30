@@ -331,7 +331,8 @@ try {
           // A standalone Workflow can be the only Void import in a worker project.
           writeFileSync(
             join(fixture, 'workflow.mts'),
-            `import { defineWorkflow } from 'void/workflows';
+            `import type { Workflow } from 'void/cloudflare';
+import { defineWorkflow } from 'void/workflows';
 const job = defineWorkflow<{ id: string }>({
   async run(event, step, { env }) { return step.do('lookup', () => env.KV.get(event.payload.id)); },
 });
@@ -353,7 +354,7 @@ export default job;`,
               '--target',
               'ES2022',
               '--lib',
-              'ES2022',
+              'ES2022,DOM',
               '--typeRoots',
               './no-ambient-types',
               'workflow.mts',

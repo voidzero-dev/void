@@ -84,7 +84,6 @@ import { routingPlugin } from './plugin-routing.ts';
 import { mergeWorkerBindings } from './plugin-worker-bindings.ts';
 import {
   createBareVoidRedirectPlugin,
-  createOwnEntryHandlerPlugin,
   createServerRuntimeOptimizerPlugin,
   DEV_ASSET_ROUTING_EXCLUSIONS,
   coversSourceModules,
@@ -877,12 +876,9 @@ export function voidPlugin(options?: {
   };
 
   if (standalone) {
-    const hasAsyncLocalStorage = wranglerCompat?.compatibilityFlags?.some((flag) =>
-      /^nodejs_(?:als|compat(?:_v2)?)$/.test(flag),
-    );
     return [
       createCloudflareBuiltinsExternalPlugin(),
-      hasAsyncLocalStorage ? createOwnEntryHandlerPlugin() : createBareVoidRedirectPlugin(),
+      createBareVoidRedirectPlugin(),
       createDefaultWorkerEnvironmentPlugin(),
       envPlugin,
       envSchemaPlugin(root, { onSchema: applyEnvSchema }),
