@@ -218,13 +218,13 @@ it('changes nothing when a project started to use the feature after the preview'
   await dialog.waitFor();
   await deployProject('gallery', { images: 'IMAGES' });
   await dialog.getByRole('button', { name: 'Turn off' }).click();
-  await dialog.getByText('gallery').waitFor();
-  await dialog.getByText('Preview the change again').waitFor();
+  await dialog.getByText('more projects use Images: gallery. Void changed nothing.').waitFor();
+  // The dialog shows the project now, so nobody has to preview the change again.
+  await dialog.getByRole('listitem').filter({ hasText: 'gallery' }).waitFor();
+  expect(await dialog.getByText('Preview the change again').count()).toBe(0);
   expect(await savedCapabilities()).toMatchObject({ images: true });
 
-  await dialog.getByRole('button', { name: 'Cancel' }).click();
-  await row('Images').getByText('1 project').waitFor();
-  await featureSwitch('Images').click();
+  expect(await dialog.getByRole('button', { name: 'Turn off' }).isDisabled()).toBe(true);
   await dialog.getByRole('textbox').fill('images');
   await dialog.getByRole('button', { name: 'Turn off' }).click();
   await dialog.waitFor({ state: 'detached' });
@@ -400,7 +400,7 @@ it('says that turning off Web Search stops it after someone else turned on AI', 
   expect(await savedCapabilities()).toMatchObject({ ai: true, webSearch: false });
 }, 30_000);
 
-it('keeps Web Search on when AI was turned on after the dialog said that it doesn’t work', async () => {
+it('shows what turning off Web Search stops when AI was turned on since the dialog opened', async () => {
   await installed({ ai: false, webSearch: true });
   await page.goto(`${ORIGIN}/admin/features`);
   await featureSwitch('Web Search').click();
@@ -409,11 +409,13 @@ it('keeps Web Search on when AI was turned on after the dialog said that it does
   await saveSetting('ai', true);
   await dialog.getByRole('button', { name: 'Turn off' }).click();
   await dialog.getByText('AI is on now, so projects can use Web Search.').waitFor();
+  await dialog.getByText('Projects stop searching the web within about a minute.').waitFor();
+  expect(await dialog.getByText('because AI is off').count()).toBe(0);
   expect(await savedCapabilities()).toMatchObject({ ai: true, webSearch: true });
 
-  await dialog.getByRole('button', { name: 'Cancel' }).click();
-  await featureSwitch('Web Search').click();
-  await dialog.getByText('Projects stop searching the web within about a minute.').waitFor();
+  await dialog.getByRole('button', { name: 'Turn off' }).click();
+  await dialog.waitFor({ state: 'detached' });
+  expect(await savedCapabilities()).toMatchObject({ ai: true, webSearch: false });
 }, 30_000);
 
 it('shows Security and its warning as soon as security audits are on, and hides them after', async () => {
