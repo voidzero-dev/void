@@ -8,11 +8,11 @@ import type {
 } from './index.ts';
 
 /**
- * Where a subscription stands. `live` carries `missed`: whether the topic published while this
- * subscription wasn't live, after a reconnect or a hidden tab, or whether a relayed topic can't
- * tell. The first `live` of a topic of this app is `missed` only with `since`: when the topic
- * published after that time, or can't tell. A relayed topic can also be `missed` the first time
- * without `since`, because its relay opens after its first subscriber.
+ * Where a subscription stands. `missed` is `true` when the topic published, or can't tell:
+ *
+ * - after a reconnect or a hidden tab: while the subscription wasn't live
+ * - on the first `live`: after `since`. Without `since`, it's `false`
+ * - on a relayed topic also when its relay opens, which is after its first subscriber
  */
 export type LiveSubscriptionStatus =
   | { state: 'connecting' }

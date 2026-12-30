@@ -7,7 +7,7 @@ const CLOCK_DIFFERENCE_MS = 1000;
 const MIN_IDLE_IN_MEMORY_MS = 10_000;
 
 /** What a topic knows about its publishes. Only in memory, so nothing from before `startedAt`. */
-export type TopicPublishes = {
+type TopicPublishes = {
   cursor: string;
   /** When the topic's object started. */
   startedAt: number;
@@ -30,7 +30,8 @@ export function missedEvents(
     return undefined;
   }
   const from = since - CLOCK_DIFFERENCE_MS;
-  // An object that published after `from` was still in memory 10 seconds after `from`. So one that
-  // started before then follows no such publish, unless a deploy or a crash restarted the topic.
+  // An object that published after `from` stays in memory for 10 more seconds. So if this one started
+  // less than 10 seconds after `from`, there was no such publish before it, unless a deploy or a
+  // crash restarted the topic.
   return topic.publishedAt >= from || topic.startedAt >= from + MIN_IDLE_IN_MEMORY_MS;
 }
