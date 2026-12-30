@@ -284,15 +284,15 @@ export function PostTitle(props: { postId: string; initial: string }) {
 
 `StatusPill` is your own component. Suggested copy for each state:
 
-| Status                                  | Label            | Detail                      |
-| --------------------------------------- | ---------------- | --------------------------- |
-| `connecting`                            | Connecting       | Updated 3 min ago           |
-| `live`, `missed: false`                 | Live             | Updated just now            |
-| `live`, `missed: true`                  | Live · refreshed | Changed while you were away |
-| `paused`                                | Paused           | Tab hidden for 60 s         |
-| `retrying` with `TOPIC_FULL`            | Retrying in 4 s  | Lots of readers right now   |
-| `retrying`, other codes                 | Retrying in 4 s  | Updates may be late         |
-| `refused` with `REVOKED` or `FORBIDDEN` | Access removed   | No more updates             |
+| Status                                  | Label            | Detail                    |
+| --------------------------------------- | ---------------- | ------------------------- |
+| `connecting`                            | Connecting       | Updated 3 min ago         |
+| `live`, `missed: false`                 | Live             | Updated just now          |
+| `live`, `missed: true`                  | Live · refreshed | Latest changes loaded     |
+| `paused`                                | Paused           | Tab hidden for 60 s       |
+| `retrying` with `TOPIC_FULL`            | Retrying in 4 s  | Lots of readers right now |
+| `retrying`, other codes                 | Retrying in 4 s  | Updates may be late       |
+| `refused` with `REVOKED` or `FORBIDDEN` | Access removed   | No more updates           |
 
 Count down to `retryAt` for the retry label, and reload your data before showing "Live · refreshed".
 
@@ -328,32 +328,186 @@ export type Props = InferProps<typeof loader>;
 
 export const loader = defineHandler(async (c) => {
   const readAt = Date.now(); // before the first read
-  const post = await getPost(c.req.param('id'));
+  const post = await getPost(c.req.param('id') ?? '');
   return { post, readAt };
 });
 ```
 
-In the browser, pass it on. When the topic published after that time, the first `live` has `missed: true`, and the page fetches the title again:
+Then give `PostTitle` from [Subscription Status](#subscription-status) the time as a `readAt` prop, next to `initial={post.title}`, and pass it to `subscribe()`. When the topic published after that time, the first `live` has `missed: true`, and the component fetches the title again:
 
-```ts
-await liveStream().subscribe<{ title: string }>({
-  id: `post-title:${post.id}`,
-  topic: `post:${post.id}`,
-  since: readAt,
-  onEvent: (event) => setTitle(event.data.title),
-  onStatus(status) {
-    if (status.state === 'live' && status.missed) void fetchTitle(post.id).then(setTitle);
-  },
-});
+::: code-group
+
+```tsx [React]
+// pages/posts/PostTitle.tsx
+import { useEffect, useState } from 'react';
+import type { LiveSubscriptionStatus } from 'void/live/client';
+import { liveStream } from '../../src/live-client';
+import { fetchTitle } from '../../src/posts-client';
+import { StatusPill } from './StatusPill';
+
+type PostTitleProps = { postId: string; initial: string; readAt: number };
+
+export function PostTitle({ postId, initial, readAt }: PostTitleProps) {
+  const [since] = useState(readAt); // the first one, also after a refresh // [!code highlight]
+  const [title, setTitle] = useState(initial);
+  const [status, setStatus] = useState<LiveSubscriptionStatus>({ state: 'connecting' });
+
+  useEffect(() => {
+    const controller = new AbortController();
+    liveStream()
+      .subscribe<{ title: string }>({
+        id: `post-title:${postId}`,
+        topic: `post:${postId}`,
+        since, // [!code highlight]
+        signal: controller.signal,
+        onEvent: (event) => setTitle(event.data.title),
+        onStatus: (next) => {
+          setStatus(next);
+          if (next.state === 'live' && next.missed) void fetchTitle(postId).then(setTitle);
+        },
+      })
+      .catch(() => {}); // a refusal is already in `status`
+    return () => controller.abort();
+  }, [postId, since]);
+
+  return (
+    <h1>
+      {title} <StatusPill status={status} />
+    </h1>
+  );
+}
 ```
 
-`since` is a number of milliseconds since 1970, from the server's clock. If you take it after the read, or with `Date.now()` in the browser, the page can miss a change. The client sends it until the subscription has been `live` once. After that, `missed` is about the time the subscription wasn't live, as without `since`. Without `since`, the first `live` has `missed: false` unless the topic is [relayed](#relay-topics-from-another-app).
+```ts [Vue]
+// composables/usePostTitle.ts
+import type { LiveSubscriptionStatus } from 'void/live/client';
+import { onBeforeUnmount, onMounted, ref, shallowRef } from 'vue';
+import { liveStream } from '../src/live-client';
+import { fetchTitle } from '../src/posts-client';
+
+// Runs once for each component, so `since` stays the first one after a refresh.
+export function usePostTitle(postId: string, initial: string, since: number) {
+  const title = ref(initial);
+  const status = shallowRef<LiveSubscriptionStatus>({ state: 'connecting' });
+  const controller = new AbortController();
+
+  onMounted(() => {
+    liveStream()
+      .subscribe<{ title: string }>({
+        id: `post-title:${postId}`,
+        topic: `post:${postId}`,
+        since, // [!code highlight]
+        signal: controller.signal,
+        onEvent: (event) => {
+          title.value = event.data.title;
+        },
+        onStatus: (next) => {
+          status.value = next;
+          if (next.state === 'live' && next.missed) {
+            void fetchTitle(postId).then((value) => {
+              title.value = value;
+            });
+          }
+        },
+      })
+      .catch(() => {});
+  });
+  onBeforeUnmount(() => controller.abort());
+
+  return { title, status };
+}
+```
+
+```svelte [Svelte]
+<!-- pages/posts/PostTitle.svelte -->
+<script lang="ts">
+  import { untrack } from 'svelte';
+  import type { LiveSubscriptionStatus } from 'void/live/client';
+  import { liveStream } from '../../src/live-client';
+  import { fetchTitle } from '../../src/posts-client';
+  import StatusPill from './StatusPill.svelte';
+
+  type PostTitleProps = { postId: string; initial: string; readAt: number };
+  let { postId, initial, readAt }: PostTitleProps = $props();
+  const since = untrack(() => readAt); // the first one, also after a refresh // [!code highlight]
+  const id = $derived(postId); // stays the same when a refresh brings an equal id // [!code highlight]
+  let title = $state(initial);
+  let status = $state<LiveSubscriptionStatus>({ state: 'connecting' });
+
+  $effect(() => {
+    const controller = new AbortController();
+    liveStream()
+      .subscribe<{ title: string }>({
+        id: `post-title:${id}`,
+        topic: `post:${id}`,
+        since, // [!code highlight]
+        signal: controller.signal,
+        onEvent: (event) => (title = event.data.title),
+        onStatus: (next) => {
+          status = next;
+          if (next.state === 'live' && next.missed) void fetchTitle(id).then((v) => (title = v));
+        },
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  });
+</script>
+
+<h1>{title} <StatusPill {status} /></h1>
+```
+
+```tsx [Solid]
+// pages/posts/PostTitle.tsx
+import { createEffect, createMemo, createSignal, onCleanup, untrack } from 'solid-js';
+import type { LiveSubscriptionStatus } from 'void/live/client';
+import { liveStream } from '../../src/live-client';
+import { fetchTitle } from '../../src/posts-client';
+import { StatusPill } from './StatusPill';
+
+export function PostTitle(props: { postId: string; initial: string; readAt: number }) {
+  const since = untrack(() => props.readAt); // the first one, also after a refresh // [!code highlight]
+  const id = createMemo(() => props.postId); // stays the same when a refresh brings an equal id // [!code highlight]
+  const [title, setTitle] = createSignal(props.initial);
+  const [status, setStatus] = createSignal<LiveSubscriptionStatus>({ state: 'connecting' });
+
+  createEffect(() => {
+    const postId = id();
+    const controller = new AbortController();
+    liveStream()
+      .subscribe<{ title: string }>({
+        id: `post-title:${postId}`,
+        topic: `post:${postId}`,
+        since, // [!code highlight]
+        signal: controller.signal,
+        onEvent: (event) => setTitle(event.data.title),
+        onStatus: (next) => {
+          setStatus(next);
+          if (next.state === 'live' && next.missed) void fetchTitle(postId).then(setTitle);
+        },
+      })
+      .catch(() => {});
+    onCleanup(() => controller.abort());
+  });
+
+  return (
+    <h1>
+      {title()} <StatusPill status={status()} />
+    </h1>
+  );
+}
+```
+
+:::
+
+Subscribe once, with the first `readAt`, and keep that subscription when `router.refresh()` runs the loader again, as above. Each new subscription checks its `since` again, so `missed` can be `true` again. A page that calls `router.refresh()` when `missed` is `true` would then refresh again and again.
+
+`since` is a number of milliseconds since 1970, from the server's clock. If you take it after the read, or with `Date.now()` in the browser, the page can miss a change. The client sends it until the subscription has been `live` once. After that, `missed` works as it does without `since`. Without `since`, the first `live` has `missed: false` unless the topic is [relayed](#relay-topics-from-another-app).
 
 A topic keeps the time of its last publish in memory only, so `missed` isn't always exact:
 
-- **A change can still be lost** if the topic's Durable Object restarts in the seconds between the publish and the subscribe, for example during a deploy.
+- **A change can still be lost** if the topic's Durable Object restarts after the publish and within about 10 seconds of the read, for example during a deploy.
 - **A page can refetch when nothing changed.** If the topic's Durable Object started about 10 seconds or more after the read, it can't tell, so `missed` is `true`. This happens to pages from a cache and pages that load slowly. Void also counts a publish up to one second before `since`, because servers' clocks differ a little.
-- **The read has to return current data.** If it can be behind, such as a KV read, take the longest delay off `readAt`.
+- **The read has to return current data.** If it can be behind, such as a KV read, subtract the longest delay from `readAt`.
 
 With a Worker from an earlier Void version, which doesn't know `since`, the first `live` always has `missed: true`.
 
