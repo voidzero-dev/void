@@ -27,7 +27,7 @@ void platform install [options] [--yes]
 | `--zone <domain>`                         | Cloudflare zone containing the application domain                                                                    |
 | `--dedicated-zone`                        | Add zone-wide catch-all routes; valid only when the app domain is the whole zone                                     |
 | `--no-dedicated-zone`                     | Skip zone-wide application catch-all routes                                                                          |
-| `--custom-domains`                        | Let projects add their own domains; needs a dedicated zone                                                           |
+| `--custom-domains`                        | Let projects use their own domains. Not available with `--workers-dev`                                               |
 | `--security-audits`                       | Allow [security audits](./platform-security.md#enable); needs Containers and Workers AI                              |
 | `--images`                                | Let projects bind [Images](../../guide/images.md#void-platform), metered by plan                                     |
 | `--artifacts`                             | Give each project [Artifacts](../../guide/artifacts.md#void-platform) namespaces                                     |

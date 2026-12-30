@@ -193,7 +193,8 @@ export async function updateProjectState(
   return row;
 }
 
-function urlHostnames(values: ReadonlyArray<string | undefined>): ReadonlyArray<string> {
+/** The hostnames of the platform's own URLs that are set. An installation may lack some. */
+export function urlHostnames(values: ReadonlyArray<string | undefined>): ReadonlyArray<string> {
   return values.flatMap((value) =>
     !!value && URL.canParse(value) ? [new URL(value).hostname.toLowerCase()] : [],
   );

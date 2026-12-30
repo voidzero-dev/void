@@ -9,14 +9,11 @@ import {
   afterEach,
   vi,
 } from 'vite-plus/test';
-import {
-  getPendingDomains,
-  getPendingDomainsNewerThan,
-  getPendingDomainsOlderThan,
-} from '../../src/db.ts';
 import type { ApiEnv } from '../../src/env.ts';
-import app, { scheduled, cleanupStalePendingDomains, FAST_CRON } from '../../src/index.ts';
+import app, { scheduled, FAST_CRON } from '../../src/index.ts';
 import { tryActivateDomain } from '../../src/provisioning/activate-domain.ts';
+import { maintainCustomDomains } from '../../src/provisioning/custom-domain-maintenance.ts';
+import { DomainRequestLimit } from '../../src/provisioning/domain-request-limit.ts';
 import {
   domains,
   platformSettings,
@@ -652,7 +649,8 @@ describe('POST /projects/:id/domains', () => {
     expect(res.status).toBe(400);
     expect(await res.json()).toEqual({
       error: 'invalid_hostname',
-      message: 'Custom domains cannot be void.app subdomains.',
+      message:
+        'bad.void.app is a subdomain of void.app, which this platform uses. Choose a domain outside void.app.',
     });
   });
 
@@ -691,7 +689,8 @@ describe('POST /projects/:id/domains', () => {
     expect(rejected.status).toBe(400);
     expect(await rejected.json()).toEqual({
       error: 'invalid_hostname',
-      message: 'Custom domains cannot be apps.example.com subdomains.',
+      message:
+        'bad.apps.example.com is a subdomain of apps.example.com, which this platform uses. Choose a domain outside apps.example.com.',
     });
 
     const added = await addDomain('www.example.com');
@@ -1714,8 +1713,10 @@ describe('DELETE /projects/:id/domains/:domainId', () => {
     expect(res.status).toBe(200);
     const body = await res.json<{ ok: boolean; warnings: Array<string> }>();
     expect(body.ok).toBe(true);
-    expect(body.warnings).toHaveLength(1);
-    expect(body.warnings[0]).toContain('CF API down');
+    // Cloudflare's own message is only in the API's log.
+    expect(body.warnings).toEqual([
+      'The domain was deleted, but Cloudflare still has the custom hostname cf-fail.example.com. A platform administrator can delete it in Cloudflare.',
+    ]);
 
     const [row] = await env.db.select().from(domains).where(eq(domains.id, 'dom_cf_fail'));
     expect(row).toBeUndefined();
@@ -1769,7 +1770,10 @@ describe('scheduled() — stale pending domain janitor', () => {
     });
 
     const { queries } = await captureQueries(env.db, () =>
-      cleanupStalePendingDomains(makeBindings(env), env.db, nowMs),
+      maintainCustomDomains(makeBindings(env), env.db, {
+        nowMs,
+        requests: new DomainRequestLimit('hourly'),
+      }),
     );
     expect(queries.some((query) => /from\s+"?projects"?.*for update/i.test(query))).toBe(true);
 
@@ -1937,7 +1941,10 @@ describe('scheduled() — stale pending domain janitor', () => {
     ).toBe(true);
 
     customHostnameStatus = 'pending';
-    await cleanupStalePendingDomains(bindings, env.db, nowMs);
+    await maintainCustomDomains(bindings, env.db, {
+      nowMs,
+      requests: new DomainRequestLimit('hourly'),
+    });
 
     const [deletedDomain] = await env.db
       .select()
@@ -2084,11 +2091,7 @@ describe('scheduled() — stale pending domain janitor', () => {
     expect(deletes).toHaveLength(1);
   });
 
-  it('ACTIVATES a stale (>7d) pending domain that CF reports active + gated (backlog starvation gap)', async () => {
-    // A verified-but-pending domain can age past 7 days into the janitor when
-    // the reconcile backlog exceeds MAX_PENDING_RECONCILE_PER_RUN. The janitor
-    // activates it when CF reports active + the gate is satisfied + slug
-    // routing exists, instead of leaving it unrouted forever.
+  it('ACTIVATES a stale (>7d) pending domain that CF reports active + gated', async () => {
     const user = await createTestUser(env.db);
     const project = await createTestProject(env.db, user.id, 'janitor-activate');
     mockCfApi({
@@ -2115,12 +2118,10 @@ describe('scheduled() — stale pending domain janitor', () => {
       JSON.stringify({ workerName: 'user-janitor-activate', projectId: project.id }),
     );
 
-    // Call the janitor in isolation. The full hourly scheduled() runs reconcile
-    // first, which would activate this gate-passing domain before the janitor
-    // saw it — masking the branch under test. Calling the janitor directly
-    // reproduces the >200-backlog case where the domain was excluded from
-    // reconcile and only the janitor can activate it.
-    await cleanupStalePendingDomains(makeBindings(env), env.db, Date.now());
+    await maintainCustomDomains(makeBindings(env), env.db, {
+      nowMs: Date.now(),
+      requests: new DomainRequestLimit('hourly'),
+    });
 
     // DB row activated (not deleted).
     const [row] = await env.db
@@ -2171,8 +2172,10 @@ describe('scheduled() — stale pending domain janitor', () => {
       JSON.stringify({ workerName: 'user-janitor-activate-suspended', projectId: project.id }),
     );
 
-    // Janitor in isolation (see the activate test above for why).
-    await cleanupStalePendingDomains(makeBindings(env), env.db, Date.now());
+    await maintainCustomDomains(makeBindings(env), env.db, {
+      nowMs: Date.now(),
+      requests: new DomainRequestLimit('hourly'),
+    });
 
     // Not activated, not deleted — still pending.
     const [row] = await env.db
@@ -2191,11 +2194,7 @@ describe('scheduled() — stale pending domain janitor', () => {
     expect(deletes).toHaveLength(0);
   });
 
-  it('retries the CF delete once when the first DELETE fails non-404, then removes the row', async () => {
-    // The DB row is claimed (deleted) before the CF DELETE, so a non-404 CF
-    // failure orphans the CF hostname. The janitor retries the DELETE once to
-    // shrink that orphan window; a retry that succeeds must leave the row gone
-    // and emit no fatal/orphan error.
+  it('keeps the row when the CF delete fails, and the next run deletes both', async () => {
     const user = await createTestUser(env.db);
     const project = await createTestProject(env.db, user.id, 'janitor-delete-retry');
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -2228,22 +2227,22 @@ describe('scheduled() — stale pending domain janitor', () => {
       created_at: eightDaysAgo,
     });
 
-    // Janitor in isolation so the DELETE retry count isn't influenced by other
-    // hourly maintenance.
-    await cleanupStalePendingDomains(makeBindings(env), env.db, Date.now());
+    await maintainCustomDomains(makeBindings(env), env.db, {
+      nowMs: Date.now(),
+      requests: new DomainRequestLimit('hourly'),
+    });
 
-    // Row removed.
-    const [row] = await env.db.select().from(domains).where(eq(domains.id, 'dom_del_retry'));
-    expect(row).toBeUndefined();
+    errSpy.mockRestore();
+    expect(deleteAttempts).toBe(1);
+    const row = () => env.db.select().from(domains).where(eq(domains.id, 'dom_del_retry'));
+    expect(await row()).toHaveLength(1);
 
-    // Exactly two DELETE attempts (first 500, retry succeeded).
+    await maintainCustomDomains(makeBindings(env), env.db, {
+      nowMs: Date.now(),
+      requests: new DomainRequestLimit('hourly'),
+    });
     expect(deleteAttempts).toBe(2);
-
-    // No orphan error logged — the retry succeeded.
-    const errMessages = errSpy.mock.calls.map((call) =>
-      call.map((arg) => (arg instanceof Error ? arg.message : String(arg))).join(' '),
-    );
-    expect(errMessages.some((msg) => msg.includes('ORPHANED'))).toBe(false);
+    expect(await row()).toEqual([]);
   });
 });
 
@@ -2987,68 +2986,6 @@ describe('scheduled() — cron-driven auto-activation reconciliation', () => {
       workerName: 'user-claim-first-positive',
       projectId: project.id,
     });
-  });
-
-  it('getPendingDomains(limit) returns exactly `limit` rows oldest-first', async () => {
-    const user = await createTestUser(env.db);
-    const project = await createTestProject(env.db, user.id, 'limit-ordering');
-
-    const baseMs = Date.now() - 10 * 60 * 60 * 1000;
-    // Insert 5 pending domains with distinct, increasing created_at.
-    for (let i = 0; i < 5; i++) {
-      await env.db.insert(domains).values({
-        id: `dom_limit_${i}`,
-        project_id: project.id,
-        hostname: `limit-${i}.example.com`,
-        cf_hostname_id: `ch-limit-${i}`,
-        status: 'pending',
-        created_at: new Date(baseMs + i * 60 * 1000).toISOString(),
-      });
-    }
-
-    const got = await getPendingDomains(env.db, 3);
-    expect(got.length).toBe(3);
-    // Oldest-first: ids 0,1,2.
-    expect(got.map((d) => d.id)).toEqual(['dom_limit_0', 'dom_limit_1', 'dom_limit_2']);
-
-    // Same ordering/cap semantics for the fast-tier query (all 5 are within the
-    // window since the cutoff is well before baseMs).
-    const cutoff = new Date(baseMs - 60 * 60 * 1000).toISOString();
-    const young = await getPendingDomainsNewerThan(env.db, cutoff, 2);
-    expect(young.length).toBe(2);
-    expect(young.map((d) => d.id)).toEqual(['dom_limit_0', 'dom_limit_1']);
-  });
-
-  it('getPendingDomainsOlderThan(cutoff, limit) returns exactly `limit` rows oldest-first', async () => {
-    const user = await createTestUser(env.db);
-    const project = await createTestProject(env.db, user.id, 'stale-limit-ordering');
-
-    // Use a cutoff in the future relative to the inserted rows so all rows are
-    // "older than" the cutoff. Insert N rows with distinct, increasing created_at.
-    const N = 5;
-    const baseMs = Date.now() - 20 * 24 * 60 * 60 * 1000; // 20 days ago
-    for (let i = 0; i < N; i++) {
-      await env.db.insert(domains).values({
-        id: `dom_stale_limit_${i}`,
-        project_id: project.id,
-        hostname: `stale-limit-${i}.example.com`,
-        cf_hostname_id: `ch-stale-limit-${i}`,
-        status: 'pending',
-        created_at: new Date(baseMs + i * 60 * 1000).toISOString(),
-      });
-    }
-
-    const cutoff = new Date(baseMs + N * 60 * 1000).toISOString(); // after all rows
-
-    // k < N → returns exactly k, oldest-first.
-    const k = 3;
-    const got = await getPendingDomainsOlderThan(env.db, cutoff, k);
-    expect(got.length).toBe(k);
-    expect(got.map((d) => d.id)).toEqual([
-      'dom_stale_limit_0',
-      'dom_stale_limit_1',
-      'dom_stale_limit_2',
-    ]);
   });
 });
 
