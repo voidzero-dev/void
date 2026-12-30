@@ -45,6 +45,10 @@ type ProjectDomainRemoval = {
 
 const text = sanitizeTerminalText;
 
+const SETUP_RESTARTED = 'setup_restarted';
+/** The setup that this command runs is over. */
+const SETUP_ENDED = new Set(['preview_changed', 'domain_not_found', SETUP_RESTARTED]);
+
 /**
  * The domain can belong to another project by the time the command runs again. `--yes` would then
  * change that project without a question.
@@ -196,9 +200,13 @@ async function confirmChange(
 
 const step = (message: string) => log.message(message, { symbol: pc.green('✔') });
 
+const CERTIFICATE_MISSING =
+  'Cloudflare is still issuing the certificate. This can take up to 24 hours for a new domain.';
+
 /**
  * Run the HTTPS check. `waiting` is the reason if it hasn't passed yet. If the domain doesn't respond,
- * the platform still returns the current status, because someone else can have completed the setup.
+ * this only reads the current status, because someone else can have completed the setup. If the
+ * platform fails to return it, nothing has changed, and the last status still applies.
  */
 async function finishOverHttps(
   hostname: string,
@@ -210,14 +218,14 @@ async function finishOverHttps(
     const checked = await continueSetup(responses ? { responses } : {});
     return {
       status: checked,
-      waiting:
-        checked.setup.step === 'done'
-          ? null
-          : 'Cloudflare is still issuing the certificate. This can take up to 24 hours for a new domain.',
+      waiting: checked.setup.step === 'done' ? null : CERTIFICATE_MISSING,
     };
   } catch (error) {
     if (error instanceof OperatorClientError && error.code === 'https_check_failed') {
       return { status, waiting: text(error.message) };
+    }
+    if (!responses && error instanceof OperatorClientError && !SETUP_ENDED.has(error.code)) {
+      return { status, waiting: CERTIFICATE_MISSING };
     }
     throw error;
   }
@@ -294,6 +302,7 @@ async function addProjectDomain(client: OperatorClient, args: OperatorArgs): Pro
     if (domain.setup.revision !== revision) {
       throw new OperatorClientError(
         `The setup started again while this command ran. ${CHECK_THEN_FINISH}`,
+        SETUP_RESTARTED,
       );
     }
     return domain;

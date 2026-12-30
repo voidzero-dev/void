@@ -369,7 +369,10 @@ describe('void platform domain add', () => {
 
         await expect(
           run('add', DOMAIN, '--project', 'previews', '--yes', ...flags),
-        ).rejects.toThrow(`The setup started again while this command ran. ${CHECK_THEN_FINISH}`);
+        ).rejects.toMatchObject({
+          message: `The setup started again while this command ran. ${CHECK_THEN_FINISH}`,
+          code: 'setup_restarted',
+        });
 
         expect(printed()).not.toMatch(
           /already active|"active"|are redirected\. *$|HTTPS check|certificate/,
@@ -377,6 +380,77 @@ describe('void platform domain add', () => {
       }
     });
   });
+
+  describe.each<[failure: string, answer: () => Response]>([
+    [
+      'has an internal error',
+      () => Response.json({ error: 'internal_error', message: 'Internal error.' }, { status: 500 }),
+    ],
+    ['returns an error page', () => new Response('<h1>502</h1>', { status: 502 })],
+    [
+      'does not respond',
+      () => {
+        throw new TypeError('fetch failed');
+      },
+    ],
+  ])('if the platform %s at the HTTPS check', (_failure, answer) => {
+    const failsAtTheCheck = () => {
+      const steps = setupSteps('dns', 'https');
+      return {
+        [`/project-domains/${DOMAIN}/continue`]: () => (requests.length < 5 ? steps() : answer()),
+      };
+    };
+
+    it('still waits for the certificate when the domain does not respond', async () => {
+      servePlatform(
+        { '/projects/previews/domain': planned(WITH_SUBDOMAINS), ...failsAtTheCheck() },
+        null,
+      );
+
+      await run('add', DOMAIN, '--project', 'previews', '--yes', '--json');
+
+      expect(requests.at(-1)).toBe(`/project-domains/${DOMAIN}/continue`);
+      expect(JSON.parse(output)).toMatchObject({
+        active: false,
+        waiting: expect.stringContaining('Cloudflare is still issuing the certificate'),
+      });
+    });
+
+    it('fails when it got the responses of the domain', async () => {
+      servePlatform({
+        '/projects/previews/domain': planned(WITH_SUBDOMAINS),
+        ...failsAtTheCheck(),
+      });
+
+      await expect(run('add', DOMAIN, '--project', 'previews', '--yes')).rejects.toThrow(
+        `The change may have been made. ${CHECK_THEN_FINISH}`,
+      );
+    });
+  });
+
+  it.each(['domain_not_found', 'preview_changed'])(
+    'fails if the domain was removed or replaced while it does not respond (%s)',
+    async (error) => {
+      const steps = setupSteps('dns', 'https');
+      servePlatform(
+        {
+          '/projects/previews/domain': planned(),
+          [`/project-domains/${DOMAIN}/continue`]: () =>
+            requests.length < 5
+              ? steps()
+              : Response.json(
+                  { error, message: 'The domain changed.' },
+                  { status: error === 'domain_not_found' ? 404 : 409 },
+                ),
+        },
+        null,
+      );
+
+      await expect(run('add', DOMAIN, '--project', 'previews', '--yes')).rejects.toMatchObject({
+        code: error,
+      });
+    },
+  );
 
   it('is done if an open page completed the setup and the domain does not respond here', async () => {
     servePlatform(
