@@ -7,6 +7,7 @@ import {
   createCloudflareApi,
   listZoneWorkerRoutes,
   hasActiveCertificateForHostname,
+  isDefinitiveCloudflareRefusal,
 } from '@void/deploy-cloudflare/api';
 import type {
   CloudflareApi,
@@ -235,6 +236,18 @@ export type PlatformRuntimeTokenPreflightClient = Pick<
   'listHyperdriveConfigs' | 'request'
 >;
 
+/**
+ * Whether Cloudflare itself denied the token. A proxy in front of its API can respond with a 401 or
+ * 403 too, and says nothing about the token.
+ */
+export function isPlatformTokenDenial(error: unknown): error is PlatformCloudflareApiError {
+  return (
+    error instanceof PlatformCloudflareApiError &&
+    isDefinitiveCloudflareRefusal(error) &&
+    (error.status === 401 || error.status === 403)
+  );
+}
+
 export async function verifyPlatformRuntimeTokenPermissions(
   client: PlatformRuntimeTokenPreflightClient,
   input: {
@@ -270,10 +283,7 @@ export async function verifyPlatformRuntimeTokenPermissions(
     try {
       await action();
     } catch (error) {
-      if (
-        error instanceof PlatformCloudflareApiError &&
-        (error.status === 401 || error.status === 403)
-      ) {
+      if (isPlatformTokenDenial(error)) {
         // Two checks can read with one permission.
         if (!denials.some((denial) => denial.permission === permission)) {
           denials.push({ error, permission, status: error.status });
@@ -407,10 +417,7 @@ export async function verifyPlatformRuntimeTokenEmailPermissions(
     } catch (error) {
       // Only an authorization answer shows a missing permission. A rate limit,
       // a Cloudflare outage or a network failure does not stop the command.
-      if (
-        error instanceof PlatformCloudflareApiError &&
-        (error.status === 401 || error.status === 403)
-      ) {
+      if (isPlatformTokenDenial(error)) {
         denials.push({ permission, status: error.status });
         denial ??= error;
         // A token that is not valid gets 403 on the zone read, but 401 on

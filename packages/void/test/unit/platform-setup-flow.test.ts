@@ -43,6 +43,7 @@ import {
   savePlatformSetupDraft,
 } from '../../src/cli/platform-setup-draft.ts';
 import { platformAccessFixture } from '../fixtures/platform-access.ts';
+import { tokenDenial } from '../helpers/token-denial.ts';
 
 type Prompts = typeof import('@voidzero-dev/vite-plus-prompts');
 type InstallPlatform = typeof import('../../src/cli/platform-installer.ts').installPlatform;
@@ -982,7 +983,7 @@ describe('platform credential onboarding', () => {
     );
     fetcher.mockResolvedValueOnce(
       Response.json(
-        { success: false, errors: [{ message: 'Authentication error' }] },
+        { success: false, errors: [{ code: 10_000, message: 'Authentication error' }] },
         { status: 403 },
       ),
     );
@@ -1045,7 +1046,7 @@ describe('platform credential onboarding', () => {
       );
       fetcher.mockResolvedValueOnce(
         Response.json(
-          { success: false, errors: [{ message: 'Authentication error' }] },
+          { success: false, errors: [{ code: 10_000, message: 'Authentication error' }] },
           { status: 403 },
         ),
       );
@@ -1094,13 +1095,13 @@ describe('platform credential onboarding', () => {
         accounts.mockResolvedValueOnce([{ id: 'other', name: 'Other' }]);
       }
       if (reason === 'unauthorized') {
-        accounts.mockRejectedValueOnce(new PlatformCloudflareApiError('expired', 401));
+        accounts.mockRejectedValueOnce(tokenDenial(401, undefined, 'expired'));
       }
       if (reason === 'plan denied') {
         const original = mocks.plan.getMockImplementation()!;
         mocks.plan
           .mockImplementationOnce(original)
-          .mockRejectedValueOnce(new PlatformCloudflareApiError('denied', 403));
+          .mockRejectedValueOnce(tokenDenial(403, undefined, 'denied'));
       }
       mocks.password.mockResolvedValueOnce('replacement-secret');
       await runPlatformLifecycleCommand(
@@ -1129,7 +1130,7 @@ describe('platform credential onboarding', () => {
     });
     vi.mocked(PlatformCloudflareClient.prototype.listAccounts)
       .mockResolvedValueOnce([{ id: 'account', name: 'Account' }])
-      .mockRejectedValueOnce(new PlatformCloudflareApiError('expired', 401));
+      .mockRejectedValueOnce(tokenDenial(401, undefined, 'expired'));
     mocks.password.mockResolvedValueOnce(CANCEL_SYMBOL);
     await expect(
       runPlatformLifecycleCommand(
@@ -1190,7 +1191,7 @@ describe('platform credential onboarding', () => {
       if (failure === 'wrong account') {
         accounts.mockResolvedValueOnce([{ id: 'other', name: 'Other' }]);
       } else {
-        accounts.mockRejectedValueOnce(new PlatformCloudflareApiError('denied', 403));
+        accounts.mockRejectedValueOnce(tokenDenial(403, undefined, 'denied'));
       }
       mocks.password.mockResolvedValueOnce('wrong-secret').mockResolvedValueOnce('correct-secret');
       await runPlatformLifecycleCommand(parsePlatformArgs(args));
@@ -1278,7 +1279,7 @@ describe('platform credential onboarding', () => {
       'fetch',
       vi.fn<typeof fetch>(async () =>
         Response.json(
-          { success: false, errors: [{ message: 'Authentication error' }] },
+          { success: false, errors: [{ code: 10_000, message: 'Authentication error' }] },
           { status: 403 },
         ),
       ),
@@ -1888,9 +1889,7 @@ describe('platform credential onboarding', () => {
       const manifest = await interruptedInstall();
       vi.spyOn(log, 'warn').mockImplementation(() => {});
       stubEnvironment('');
-      mocks.preflight.mockRejectedValueOnce(
-        new PlatformCloudflareApiError('Authentication error', 403),
-      );
+      mocks.preflight.mockRejectedValueOnce(tokenDenial(403));
       mocks.password.mockResolvedValueOnce(replacement);
       await resume(manifest);
       expect(mocks.preflight).toHaveBeenCalledTimes(2);
@@ -1904,9 +1903,7 @@ describe('platform credential onboarding', () => {
       const manifest = await interruptedInstall();
       vi.spyOn(log, 'warn').mockImplementation(() => {});
       stubEnvironment('');
-      mocks.preflight.mockRejectedValueOnce(
-        new PlatformCloudflareApiError('Authentication error', 401),
-      );
+      mocks.preflight.mockRejectedValueOnce(tokenDenial(401));
       mocks.password.mockResolvedValueOnce(CANCEL_SYMBOL);
       await expect(resume(manifest)).rejects.toThrow('Cancelled');
       expect(readPendingInstallationSecrets(manifest)?.cloudflareApiToken).toBe(
@@ -1915,12 +1912,25 @@ describe('platform credential onboarding', () => {
       expect(mocks.install).not.toHaveBeenCalled();
     });
 
+    it('keeps the saved token when a proxy responds with a 403', async () => {
+      const manifest = await interruptedInstall();
+      stubEnvironment('');
+      mocks.preflight.mockRejectedValueOnce(
+        new Error('Could not complete the check', {
+          cause: new PlatformCloudflareApiError('Cloudflare API error: <html>Forbidden', 403),
+        }),
+      );
+      await expect(resume(manifest)).rejects.toThrow('Could not complete the check');
+      expect(mocks.password).not.toHaveBeenCalled();
+      expect(readPendingInstallationSecrets(manifest)?.cloudflareApiToken).toBe(
+        'saved-runtime-token',
+      );
+    });
+
     it('fails without a prompt when Cloudflare rejects an explicit token', async () => {
       const manifest = await interruptedInstall();
       stubEnvironment(replacement);
-      mocks.preflight.mockRejectedValueOnce(
-        new PlatformCloudflareApiError('Authentication error', 403),
-      );
+      mocks.preflight.mockRejectedValueOnce(tokenDenial(403));
       await expect(resume(manifest)).rejects.toThrow('Authentication error');
       expect(mocks.password).not.toHaveBeenCalled();
       expect(readPendingInstallationSecrets(manifest)?.cloudflareApiToken).toBe(
@@ -1945,7 +1955,7 @@ describe('platform credential onboarding', () => {
     const warn = vi.spyOn(log, 'warn').mockImplementation(() => {});
     mocks.preflight.mockRejectedValueOnce(
       new Error('Preflight failed', {
-        cause: new PlatformCloudflareApiError('Authentication error', 403),
+        cause: tokenDenial(403),
       }),
     );
     await runPlatformLifecycleCommand(parsePlatformArgs(['install']));
@@ -1969,9 +1979,7 @@ describe('platform credential onboarding', () => {
 
   it('does not retain a rejected cached token if replacement input is cancelled', async () => {
     const draft = await savedSetup();
-    mocks.preflight.mockRejectedValueOnce(
-      new PlatformCloudflareApiError('Authentication error', 401),
-    );
+    mocks.preflight.mockRejectedValueOnce(tokenDenial(401));
     mocks.password.mockResolvedValueOnce(CANCEL_SYMBOL);
     await expect(runPlatformLifecycleCommand(parsePlatformArgs(['install']))).rejects.toThrow(
       'Cancelled',
@@ -2012,9 +2020,7 @@ describe('platform credential onboarding', () => {
           },
         ],
       }))
-      .mockRejectedValueOnce(
-        new PlatformCloudflareApiError('Operator session expired', 403, '/accounts'),
-      );
+      .mockRejectedValueOnce(tokenDenial(403, '/accounts', 'Operator session expired'));
     await expect(runPlatformLifecycleCommand(parsePlatformArgs(['install']))).rejects.toThrow(
       'Operator session expired',
     );
@@ -2027,9 +2033,7 @@ describe('platform credential onboarding', () => {
   it('does not replace an explicit environment token or clear a different saved token', async () => {
     const draft = await savedSetup();
     vi.stubEnv('VOID_PLATFORM_RUNTIME_CLOUDFLARE_API_TOKEN', 'environment-token');
-    mocks.preflight.mockRejectedValueOnce(
-      new PlatformCloudflareApiError('Authentication error', 403),
-    );
+    mocks.preflight.mockRejectedValueOnce(tokenDenial(403));
     await expect(runPlatformLifecycleCommand(parsePlatformArgs(['install']))).rejects.toThrow(
       'Authentication error',
     );
@@ -2048,7 +2052,10 @@ describe('platform credential onboarding', () => {
           fetcher: async (request) =>
             new URL(String(request)).pathname.endsWith('/email/routing/addresses')
               ? Response.json(
-                  { success: false, errors: [{ message: 'upstream echoed saved-runtime-token' }] },
+                  {
+                    success: false,
+                    errors: [{ code: 10_000, message: 'upstream echoed saved-runtime-token' }],
+                  },
                   { status: 403 },
                 )
               : Response.json({ success: true, result: {} }),
