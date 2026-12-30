@@ -273,47 +273,18 @@ Void compares file names as text, not as numbers. Names that start with `0` or `
 
 ### If `void db rename-migrations` failed or was stopped {#unfinished-rename}
 
-Older versions of Void could change `0001_name.sql` to a timestamp with `void db rename-migrations`. That command was removed. If it finished and you committed the new names, keep them.
+Older versions of Void could change `0001_name.sql` to a timestamp with `void db rename-migrations`. That command was removed. If it finished and you committed the new names, keep them. Another checkout can still have the old names in its local database. After you pull the new files there, run `void db reset` if you don't need its local data.
 
-If it failed or was stopped, some of your files and databases can have the new names and others the old ones. Applied migrations can then run again. Don't deploy, run `void db migrate` or start the dev server until you have put the old names back:
+If it failed or was stopped, your files, your local database and the deployed database can have different names for the same migration. Applied migrations can then run again. Before you deploy, run `void db migrate` or start the dev server, run `void db status`. It changes no files and no database.
 
-1. If you generated migrations since your last commit, copy their SQL out of `db/migrations/`. The next step deletes them.
-2. Restore the folder from your last commit, and delete the files with new names:
+The rename is unfinished if `void db status` does one of these:
 
-   ```sh
-   git restore --staged --worktree db/migrations
-   git clean -f db/migrations
-   ```
+- It shows a migration as `pending` that was applied before the rename, under `local` or `remote`.
+- It says that `db/migrations/` and `meta/_journal.json` don't match, and they did before the rename.
 
-   If you committed the new names, revert that commit instead.
+If the project is deployed to a Void platform, check that the list has a `remote` column. Without it, Void couldn't read the names in the deployed database.
 
-3. If the project is on a Void platform, list the names in the deployed database:
-
-   ```sh
-   void db execute --remote "SELECT name FROM _void_migrations ORDER BY name"
-   ```
-
-   If a migration has a timestamp here and a number in `db/migrations/`, send its old name to the platform. Put all of them in one request. `void account token` copies your token, and `.void/project.json` contains the `platformUrl` and `projectId`:
-
-   ```sh
-   curl -X POST "$PLATFORM_URL/projects/$PROJECT_ID/migrations/rename" \
-     -H "Authorization: Bearer $VOID_TOKEN" \
-     -H "Content-Type: application/json" \
-     -d '{"renames": [{"from": "20260410161500_create.sql", "to": "0001_create.sql"}]}'
-   ```
-
-   The platform answers `{"ok":true}`. If Cloudflare Access protects the platform, also send the `CF-Access-Client-Id` and `CF-Access-Client-Secret` headers of a service token. Don't change the names in the deployed database with SQL. The platform keeps its own list, which rollbacks and restores use.
-
-4. List the names in your local database, and change them back in the same way:
-
-   ```sh
-   void db execute "SELECT name FROM _void_migrations ORDER BY name"
-   void db execute "UPDATE _void_migrations SET name = '0001_create.sql' WHERE name = '20260410161500_create.sql'"
-   ```
-
-5. Run `void db status`. It lists every migration that ran before the rename as `applied`. Then run `void db generate` if you copied SQL out in step 1.
-
-If the rename finished, another checkout can still have the old names in its local database. After you pull the new files there, change the names in that database to the new ones as in step 4, before you migrate or start the dev server.
+Don't run `void db rename-migrations` again with an older version. It usually fails, and it can change the order of your migrations. Keep every file in `db/migrations/`, and [open an issue](https://github.com/voidzero-dev/void/issues/new) with the output of `void db status`.
 
 ## `void db connect` {#void-db-connect}
 
