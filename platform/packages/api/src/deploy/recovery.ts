@@ -46,8 +46,13 @@ import {
   queueRouteKey,
   queueRouteRecord,
 } from '../routing-records.ts';
-import { domainRouteKey, projectRouteKey } from '../routing.ts';
-import { buildRoutingJson, buildStaticRoutingJson, computeDispatchLimits } from '../routing.ts';
+import {
+  domainRouteKey,
+  projectRouteKey,
+  buildRoutingJson,
+  buildStaticRoutingJson,
+  computeDispatchLimits,
+} from '../routing.ts';
 import { deployments, projects } from '../schema.ts';
 import { enqueueSecurityScanInTx } from '../security/enqueue.ts';
 import type { SecurityScanEnqueued } from '../security/enqueue.ts';

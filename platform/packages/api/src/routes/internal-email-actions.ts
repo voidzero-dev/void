@@ -11,8 +11,7 @@ import {
   recordEmailReceipt,
   transitionEmailRecipients,
 } from '../email/admission.ts';
-import type { EmailReceiptRouteFence } from '../email/admission.ts';
-import type { EmailAdmissionInput } from '../email/admission.ts';
+import type { EmailReceiptRouteFence, EmailAdmissionInput } from '../email/admission.ts';
 import type { ApiEnv } from '../env.ts';
 
 const app = new Hono<ApiEnv>();
