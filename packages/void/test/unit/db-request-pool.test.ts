@@ -290,7 +290,7 @@ describe.each(['postgresql', 'mysql'] as const)('void/db %s across requests', (d
       const reader = body.getReader();
       const first = await reader.read();
       expect(JSON.parse(new TextDecoder().decode(first.value))).toEqual(USERS);
-      expect(openConnections()).toBe(1);
+      await expectOpen(1);
       await reader.cancel();
       await expectOpen(0);
     });
