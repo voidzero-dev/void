@@ -23,6 +23,7 @@ import {
   resolveStaticDeployPreset,
   getGitCommit,
   resolveStaticBuildCommand,
+  WORKERD_DEPLOY_ERROR,
 } from './deploy-helpers.ts';
 import { runFrameworkDeploy } from './deploy-managed-framework.ts';
 import { runFullDeploy } from './deploy-managed-full.ts';
@@ -222,6 +223,10 @@ async function runManagedDeploy(
       appType: config.inference?.appType,
       output: config.output,
     });
+    // Before the refused keys: their error says how to deploy, which this target can't do.
+    if (config.target === 'workerd') {
+      throw new Error(WORKERD_DEPLOY_ERROR);
+    }
     const refused = findRefusedManagedCloudflareKeys(config);
     const refusal = managedCloudflareRefusal(refused);
     if (refusal) {

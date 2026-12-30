@@ -1056,7 +1056,9 @@ export function createModuleLoader<T>(load: () => Promise<T>, cache = true): () 
 export {
   createAssetFallback,
   createBindingFilter,
+  createServerEnvLoader,
   createWorkerFetch,
+  loadServerEnvFirst,
   prerenderPathsResponse,
 } from './worker.ts';
 export { hasRuntimeCredential } from './void-header-boundary.ts';

@@ -20,7 +20,7 @@ For a release tag, build in a separate worktree. If the tag predates the measure
 ## Update the graph and starters
 
 - Use Vite+ to update direct and transitive dependencies within the requested scope. Preserve compatible published ranges, `workspace:*`, and intentional TypeScript or Svelte constraints. Check package-extension selectors and overrides against the new versions.
-- Coordinate the exact pins in `pnpm-workspace.yaml` for `cf`, `@cloudflare/vite-plugin`, `@cloudflare/test-server`, `miniflare`, `@cloudflare/config`, `@cloudflare/build-output-utils`, and `@cloudflare/runtime-types`. Inspect the candidate releases’ dependencies with `npm view <package>@<version> dependencies`, including Wrangler and workerd. Check dist-tags when following a beta. If the newest releases require incompatible runtimes, hold back the package that would introduce a second copy. Keep prerender redesigns separate from dependency updates.
+- Coordinate the exact pins in `pnpm-workspace.yaml` for `cf`, `@cloudflare/vite-plugin`, `@cloudflare/test-server`, `miniflare`, `@cloudflare/config`, `@cloudflare/build-output-utils`, and `@cloudflare/runtime-types`. Inspect the candidate releases’ dependencies with `npm view <package>@<version> dependencies`, including Wrangler and workerd. The `workerd` entry serves `playground/workerd-app`: keep it equal to the version Miniflare depends on. Check dist-tags when following a beta. If the newest releases require incompatible runtimes, hold back the package that would introduce a second copy. Keep prerender redesigns separate from dependency updates.
 - When `@cloudflare/test-server` changes, compare the remote-only binding lists in `packages/void/src/testing/app.ts` with its `BINDING_LOCAL_SUPPORT`, then run `vp test run packages/void/test/integration/testing-app.test.ts`.
 - Carry Vite+ updates through both `void init` and `create-void`. Check bootstrap versions and the generated commands. When upgrading the React plugin, check its compiler peer range. For Sandbox upgrades, keep the SDK, Docker helper and verified helper layer aligned.
 
@@ -38,7 +38,7 @@ Review the `packageManager` version in `package.json` and the changes to `pnpm-l
 
 ## Verify and report
 
-Follow [the repository testing guide](../../../TESTING.md) for focused tests and final checks. After the update, rebuild and exercise fresh npm and pnpm apps across React, Vue, Svelte and Solid, including the generated Vite+ commands.
+Follow [the repository testing guide](../../../TESTING.md) for focused tests and final checks. After the update, rebuild and exercise fresh npm and pnpm apps across React, Vue, Svelte and Solid, including the generated Vite+ commands. After a workerd update, also build and run the Dockerfile of the [workerd guide](../../../docs/integrations/workerd.md#run-in-a-container) by hand.
 
 ```sh
 vp run build

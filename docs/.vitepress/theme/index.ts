@@ -2,6 +2,7 @@ import monoIcon from '@assets/icons/void-mono.svg';
 import logoDark from '@assets/logos/void-dark.svg';
 import logoLight from '@assets/logos/void-light.svg';
 import footerBg from '@assets/void/footer-background.jpg';
+import { addIcon } from '@iconify/vue';
 import BaseTheme, { themeContextKey } from '@voidzero-dev/vitepress-theme';
 import type { Theme } from 'vitepress';
 import { h } from 'vue';
@@ -16,6 +17,18 @@ import RoutesFileTree from './RoutesFileTree.vue';
 import VoidAppFileTree from './VoidAppFileTree.vue';
 import voidzeroLogoDark from './voidzero-logo-dark.svg';
 import voidzeroLogoLight from './voidzero-logo-light.svg';
+import workerdIcon from './workerd-icon.svg?raw';
+
+// The theme shows the icons of Iconify by their names, and no Iconify set has the mark of
+// workerd. So the sidebar gets the favicon of https://workerd.dev/ under a name of its own.
+// The theme knows the name because it loads the same copy of `@iconify/vue` as this file.
+addIcon('local:workerd', {
+  // The `viewBox` of the file, and what its `<svg>` element holds.
+  top: -6.4,
+  width: 43.2,
+  height: 43.2,
+  body: workerdIcon.replaceAll(/^[\s\S]*?<svg[^>]*>|<\/svg>\s*$/g, ''),
+});
 
 function AsideCredit() {
   return h(

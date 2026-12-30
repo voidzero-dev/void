@@ -191,7 +191,7 @@ describe('routing.subdomains', () => {
       '"routing.subdomains" in void.json must be a boolean.',
     );
   });
-  it.each(['node', 'bun', 'deno'])('needs a Void platform, not target %s', (target) => {
+  it.each(['node', 'bun', 'deno', 'workerd'])('needs a Void platform, not target %s', (target) => {
     expect(() => validateConfig({ target, routing: { subdomains: true } })).toThrow(
       `"routing.subdomains" in void.json needs a Void platform with a domain. It is not available with target: "${target}".`,
     );
@@ -1071,7 +1071,7 @@ describe('readConfig migration errors', () => {
 
 describe('readConfig target', () => {
   it('accepts valid target values', async () => {
-    for (const target of ['cloudflare', 'node', 'bun', 'deno']) {
+    for (const target of ['cloudflare', 'node', 'bun', 'deno', 'workerd']) {
       await setup(JSON.stringify({ target }));
       const config = readConfig(tmpDir);
       expect(config.target).toBe(target);
@@ -1081,7 +1081,9 @@ describe('readConfig target', () => {
 
   it('rejects invalid target value', async () => {
     await setup(JSON.stringify({ target: 'lambda' }));
-    expect(() => readConfig(tmpDir)).toThrow('"target" in void.json must be one of');
+    expect(() => readConfig(tmpDir)).toThrow(
+      '"target" in void.json must be one of: cloudflare, node, bun, deno, workerd.',
+    );
     await cleanup();
   });
 
@@ -1091,6 +1093,8 @@ describe('readConfig target', () => {
     expect(isNodeTarget('deno')).toBe(true);
     expect(isNodeTarget(undefined)).toBe(false);
     expect(isNodeTarget('cloudflare')).toBe(false);
+    // workerd runs the Worker of the Cloudflare build.
+    expect(isNodeTarget('workerd')).toBe(false);
   });
 });
 

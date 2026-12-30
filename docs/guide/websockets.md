@@ -7,7 +7,7 @@ outline: deep
 
 Give each chat room a URL such as `/chat/lobby`. People connected to that URL can send each other typed messages, and each room keeps its own state in a Cloudflare Durable Object.
 
-WebSocket routes require a native Void app targeting Cloudflare.
+WebSocket routes require a native Void app targeting Cloudflare or [workerd](../integrations/workerd.md).
 
 ## Route files
 
