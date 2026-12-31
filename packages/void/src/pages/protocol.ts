@@ -1382,12 +1382,15 @@ async function runPageMutation(
 
   // `c` has one status. App middleware and the loader set the page's own there, the action and its
   // middleware set theirs.
-  let statusBefore: StatusCode = 200;
-  try {
-    statusBefore = c.newResponse(null).status as StatusCode;
-  } catch {
-    // App middleware set a status that no response can have, such as 103. The action still runs.
+  function currentStatus(): StatusCode | undefined {
+    try {
+      return c.newResponse(null).status as StatusCode;
+    } catch {
+      // Middleware can set a status that no response can have, such as 103.
+      return undefined;
+    }
   }
+  const statusBefore = currentStatus() ?? 200;
   let actionStatus = 200;
   const setStatus = c.status.bind(c);
   const restoreStatusMethod = replaceContextMethod(c, 'status', (status) => {
@@ -1397,9 +1400,15 @@ async function runPageMutation(
 
   /** Re-run the GET loader and respond with the page, optionally carrying validation errors. */
   async function respondWithPage(errors: Record<string, string> | null): Promise<Response> {
+    // Middleware may have saved c.status before we wrapped it. Read the effective status
+    // before the loader runs, keeping explicit calls even when they repeat the page status.
+    const effective = currentStatus();
+    if (effective !== undefined && effective !== statusBefore) {
+      actionStatus = effective;
+    }
     // The page and a loader's `c.json()` have a body, which these statuses don't allow. An action
     // that sets one counts as one that sets none.
-    if (actionStatus < 200 || [204, 205, 304].includes(actionStatus)) {
+    if (effective === undefined || [204, 205, 304].includes(actionStatus)) {
       setStatus(statusBefore);
       actionStatus = 200;
     }
@@ -1419,7 +1428,11 @@ async function runPageMutation(
             // The router reads a 4xx or 5xx as the action's failure, so a page's own 403 or 503
             // gives way to the action's status.
             const pageStatus = c.newResponse(null).status;
-            return pageJsonResponse(c, pageObj, pageStatus < 400 ? pageStatus : routerStatus);
+            return pageJsonResponse(
+              c,
+              pageObj,
+              routerStatus >= 400 || pageStatus >= 400 ? routerStatus : pageStatus,
+            );
           }
           const { html, assetTags } = await renderPageHtml(
             c,

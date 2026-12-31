@@ -3871,6 +3871,30 @@ describe('page loaders and actions composed with defineHandler middleware', () =
     },
   );
 
+  it.each([undefined, 200, 503] as const)(
+    'keeps an action conflict set through a saved status setter when the loader sets %s',
+    async (pageStatus) => {
+      let markConflict: () => void;
+      const app = createPageApp(
+        {
+          loader: defineHandler((c) => {
+            if (pageStatus) {
+              c.status(pageStatus);
+            }
+            return { notes: ['unchanged'] };
+          }),
+          actions: { create: defineHandler(() => markConflict()) },
+        },
+        async (c, next) => {
+          const { status } = c;
+          markConflict = () => status(409);
+          await next();
+        },
+      );
+      expect((await post(app, {})).status).toBe(409);
+    },
+  );
+
   it.each([103, 204, 205, 304] as const)(
     'renders the page after an action sets %i, which allows no body',
     async (status) => {
