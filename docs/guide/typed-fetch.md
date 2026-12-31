@@ -111,9 +111,9 @@ export default defineRender(async (c, assetTags) => {
 });
 ```
 
-Server-side calls that a request makes to your app run as its visitor. They forward the incoming request's `cookie` and `authorization` headers, the `cf-access-jwt-assertion` header of [Cloudflare Access](./auth.md#cloudflare-access), and the `void-access-*` headers that a Void platform adds for a [visitor it verified](./platform/administration/zero-trust.md#what-your-app-receives). Explicit headers take precedence. For an external `baseURL`, supply authentication headers explicitly.
+Server-side calls that a request makes to your app run as its visitor. Each of these headers that a call doesn't set comes from the incoming request: `cookie` and `authorization`, the `cf-access-jwt-assertion` header of [Cloudflare Access](./auth.md#cloudflare-access), and the `void-access-*` headers that a Void platform adds for a [visitor it verified](./platform/administration/zero-trust.md#what-your-app-receives). For an external `baseURL`, supply authentication headers explicitly.
 
-A call that sets an Access header of another user gets none of the visitor's cookies or Access headers. When Access signs a user in for a call, the sign-in lasts for that call only: it saves no session, and ends none.
+A call that sets an Access header of another user gets none of the visitor's cookies or Access headers. It still gets the visitor's `authorization`, unless it sets its own. When Access signs a user in for a call, the sign-in lasts for that call only: it saves [no session](./auth.md#cloudflare-access), and ends none.
 
 A call has no more rights than the request that made it. In an app that uses `void/auth`, a `POST` or other write, or a WebSocket connection, from another origin doesn't sign the visitor in. Its calls then forward no Access headers and no cookies, including your own cookies, because Void can't tell which ones sign someone in. To allow an origin, add it to [`trustedOrigins`](./auth.md#customization). Calls that your auth configuration makes before Void has decided who is signed in, such as in a `trustedOrigins` function, don't forward them either.
 
@@ -135,6 +135,8 @@ export const GET = defineHandler(async () => {
   return { reports, name: getUser()?.name }; // still the visitor's name
 });
 ```
+
+This call sets only `authorization`, so it also sends the visitor's `cookie`. With Void's auth, `getUser()` in `/api/reports` is then the visitor too, and your own code checks the token.
 
 To give a route a value from the caller, send it in the request. The call uses the same D1 session as its caller, and work that it passes to `waitUntil()` keeps running as long as the caller's own.
 
