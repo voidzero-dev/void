@@ -168,6 +168,21 @@ export const GET = defineHandler(() => new Response(new ReadableStream({
   },
 }, { highWaterMark: 0 })));
 `,
+  // A byte stream that ends on the `pull()` after its only part.
+  'routes/bytes.ts': `import { defineHandler } from 'void';
+import { see } from '../src/who.ts';
+export const GET = defineHandler(() => {
+  let sent = false;
+  return new Response(new ReadableStream({
+    type: 'bytes',
+    pull(controller) {
+      if (sent) return controller.close();
+      sent = true;
+      controller.enqueue(new TextEncoder().encode(JSON.stringify(see())));
+    },
+  }));
+});
+`,
   'routes/upload.ts': `import { defineHandler } from 'void';
 import { see } from '../src/who.ts';
 export const POST = defineHandler(async (c) => {
@@ -197,6 +212,7 @@ export const POST = defineHandler(async (c) => {
     }
   }
   const stream = () => new ReadableStream({
+    ...(kind === 'byte stream' && { type: 'bytes' }),
     pull(controller) {
       seen.push(see());
       if (seen.length < 3) return controller.enqueue(encode(String(seen.length)));
@@ -409,7 +425,7 @@ describe.each(targets)('$target', ({ node, start }) => {
     expect((await app.fetch('/me')).status).toBe(200);
   });
 
-  it.each(['/me', '/stream'])(
+  it.each(['/me', '/stream', '/bytes'])(
     'runs a call of %s without credentials for the visitor',
     async (path) => {
       const ada = seen('ada');
@@ -417,7 +433,7 @@ describe.each(targets)('$target', ({ node, start }) => {
     },
   );
 
-  it.each(['/me', '/stream'])(
+  it.each(['/me', '/stream', '/bytes'])(
     'runs a call of %s with other credentials for their user, and keeps the visitor',
     async (path) => {
       for (const [visitor, other] of [
@@ -501,7 +517,7 @@ describe.each(targets)('$target', ({ node, start }) => {
     };
     const ada = seen('ada');
     const by = seen('bob');
-    for (const kind of ['stream', 'generator']) {
+    for (const kind of ['stream', 'byte stream', 'generator']) {
       expect(await send(kind, '/upload'), kind).toEqual({
         inner: { text: '12', by },
         seen: [ada, ada, ada],

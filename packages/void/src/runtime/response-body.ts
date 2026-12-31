@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { onWorkerd } from './request-local.ts';
 
 /**
  * A body's length in bytes, if workerd knows it. workerd sends it as `Content-Length`, and has it
@@ -13,18 +14,24 @@ function knownLength(body: ReadableStream<unknown>): unknown {
   return key && Object.getOwnPropertyDescriptor(ReadableStream.prototype, key)?.get?.call(body);
 }
 
-/** Reads `body` in larger parts than workerd's default of 4 KB, if it's a byte stream. */
+/**
+ * Reads `body` in parts. workerd's default is 4 KB, so there a byte stream gets a larger buffer to fill.
+ * Elsewhere that read never ends if the source closes the stream without answering it.
+ */
 function readParts(body: ReadableStream<unknown>) {
-  try {
-    const reader = body.getReader({ mode: 'byob' });
-    return {
-      read: () => reader.read(new Uint8Array(64 * 1024)),
-      cancel: (reason: unknown) => reader.cancel(reason),
-    };
-  } catch {
-    const reader = body.getReader();
-    return { read: () => reader.read(), cancel: (reason: unknown) => reader.cancel(reason) };
+  if (onWorkerd()) {
+    try {
+      const reader = body.getReader({ mode: 'byob' });
+      return {
+        read: () => reader.read(new Uint8Array(64 * 1024)),
+        cancel: (reason: unknown) => reader.cancel(reason),
+      };
+    } catch {
+      // Not a byte stream.
+    }
   }
+  const reader = body.getReader();
+  return { read: () => reader.read(), cancel: (reason: unknown) => reader.cancel(reason) };
 }
 
 /**
