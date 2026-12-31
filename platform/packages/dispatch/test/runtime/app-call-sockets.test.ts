@@ -70,7 +70,7 @@ const manifests = {} as Record<Slug, DeployArtifact['manifest']>;
 
 function runNode(cwd: string, args: Array<string>): Promise<void> {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath as string, args, {
+    const child = spawn(process.execPath, args, {
       cwd,
       env: { ...process.env, NODE_ENV: 'production', VOID_DEPLOY_BUILD: '1' },
       stdio: ['ignore', 'pipe', 'pipe'],

@@ -863,7 +863,7 @@ Import a page's own stylesheets last. In a build, they load after shared stylesh
 
 The groups reach the root layout's imports because the build adds the layout as an entry. See [How the root layout loads](./layouts.md#how-the-root-layout-loads).
 
-A change to a shell module changes the whole shell file, not one small chunk. A deploy that only changes pages leaves the shell alone. If you deploy shell changes many times a day and would rather keep Rolldown's default splitting, set `codeSplitting` yourself. Void leaves the client output alone when your config sets `codeSplitting`, `advancedChunks` or `manualChunks`:
+A change to a shell module changes the whole shell file. If you deploy shell changes many times a day, you may prefer Rolldown's default splitting. Set `codeSplitting: true` to turn off Void's groups for that output.
 
 ```ts
 // vite.config.ts
@@ -881,6 +881,10 @@ export default defineConfig({
   },
 });
 ```
+
+An empty `codeSplitting: {}` keeps Void's groups. So does setting only `codeSplitting.inlineChunks` or its deprecated alias `experimentalInlineCommonChunks`. This option copies small shared chunks into the files that import them and leaves the group files alone. See Rolldown's [inline chunks](https://rolldown.rs/in-depth/inline-chunks) guide.
+
+Void leaves the output's splitting and stylesheet order to you when you set any other `codeSplitting` option, `advancedChunks`, or `manualChunks`.
 
 To choose your own groups instead, list them. Void adds none of its own, and doesn't turn on `strictExecutionOrder` either. Set it yourself if your groups take what the root layout imports, so a throw there still shows your error page. Set it too if pages share a stylesheet they import directly, such as `import '../src/theme.css'`. Without it, that stylesheet loads after the page's own.
 

@@ -1,6 +1,6 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import spawn from 'cross-spawn';
+import { spawnSync } from 'cross-spawn';
 import { describe, expect, it } from 'vite-plus/test';
 import { createIsolatedPlayground } from '../../../../test/integration-helpers.ts';
 import { pathExists } from '../../../../test/path-exists.ts';
@@ -28,7 +28,7 @@ describe('explicit ISR policy in real builds', () => {
           },
         }),
       );
-      const build = spawn.sync('vp', ['build'], {
+      const build = spawnSync('vp', ['build'], {
         cwd: playground.root,
         encoding: 'utf8',
         maxBuffer: 10 * 1024 * 1024,

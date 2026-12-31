@@ -152,8 +152,8 @@ function refuse(
 }
 
 /**
- * Whether a closing connection counts as gone. It does where Void itself ends connections, so the
- * app sees none that Void has just closed, nor the messages they still had on the way.
+ * Whether to drop a message because its connection is closing. Void does where it ends connections
+ * itself, so the app gets no message from a connection that Void has just closed.
  */
 function hasLeft(route: WebSocketRouteMeta, webSocket: WebSocket): boolean {
   return webSocket.readyState !== 1 && Boolean(route.apps ?? getStoredConnection(webSocket).app);
@@ -384,31 +384,29 @@ function createConnection<ServerEvent>(
 }
 
 function createRoomController<ServerEvent>(
-  route: WebSocketRouteMeta,
   state: DurableObjectState,
   serverSchema: StandardSchemaV1,
   closeWebSocket: CloseWebSocket,
 ): RoomController<ServerEvent> {
-  const connectedSockets = () => state.getWebSockets().filter((socket) => !hasLeft(route, socket));
+  // workerd keeps a closing socket in getWebSockets() (the one in onClose, or one this room just
+  // closed), and send() throws on it. It has left the room.
+  const openSockets = () => state.getWebSockets().filter((socket) => socket.readyState === 1);
   const connectionOf = (socket: WebSocket) =>
     createConnection<ServerEvent>(socket, serverSchema, closeWebSocket);
   return {
     async broadcast(event, excludeIds = []) {
       const payload = await serializeServerEvent(serverSchema, event);
-      for (const socket of state.getWebSockets()) {
-        // workerd keeps a closing socket in getWebSockets() (the one in onClose, or one this
-        // room just closed), and send() throws on it. It has left the room, so skip it.
-        if (socket.readyState !== 1 || excludeIds.includes(getStoredConnection(socket).id)) {
-          continue;
+      for (const socket of openSockets()) {
+        if (!excludeIds.includes(getStoredConnection(socket).id)) {
+          socket.send(payload);
         }
-        socket.send(payload);
       }
     },
     getConnections() {
-      return connectedSockets().map(connectionOf);
+      return openSockets().map(connectionOf);
     },
     getConnection(id) {
-      const socket = connectedSockets().find((item) => getStoredConnection(item).id === id);
+      const socket = openSockets().find((item) => getStoredConnection(item).id === id);
       return socket ? connectionOf(socket) : undefined;
     },
   };
@@ -416,7 +414,6 @@ function createRoomController<ServerEvent>(
 
 function createHookContext(
   definition: AnyWebSocketDefinition,
-  route: WebSocketRouteMeta,
   state: DurableObjectState,
   env: Record<string, unknown>,
   request: Request,
@@ -437,7 +434,7 @@ function createHookContext(
   return definition.__kind === 'room'
     ? {
         ...base,
-        room: createRoomController<unknown>(route, state, serverSchema, closeWebSocket),
+        room: createRoomController<unknown>(state, serverSchema, closeWebSocket),
         connection,
       }
     : { ...base, socket: connection };
@@ -673,7 +670,6 @@ export function createWebSocketDurableObject(
             env: this.env as CloudEnv['Bindings'],
             storage: this.state.storage,
             room: createRoomController<unknown>(
-              route,
               this.state,
               definition.messages.server,
               this.#close,
@@ -696,7 +692,6 @@ export function createWebSocketDurableObject(
     ): RoomContext | SocketContext {
       return createHookContext(
         definition,
-        route,
         this.state,
         this.env,
         request,

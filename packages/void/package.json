@@ -1,6 +1,6 @@
 {
   "name": "void",
-  "version": "1.21.1",
+  "version": "1.22.0",
   "description": "Full-stack framework and deployment CLI for Cloudflare Workers, powered by Vite.",
   "homepage": "https://void.cloud",
   "bugs": {
@@ -84,6 +84,15 @@
       "types": "./dist/runtime/app-call/apps.d.mts",
       "import": "./dist/runtime/app-call/apps.mjs",
       "require": "./dist/runtime/app-call/apps.mjs"
+    },
+    "./_cloudflare-workers": {
+      "types": "./dist/cloudflare-workers.d.mts"
+    },
+    "./cloudflare": {
+      "types": {
+        "types": "./dist/cloudflare.d.mts",
+        "default": "./dist/cloudflare-own.d.mts"
+      }
     },
     "./response": {
       "types": "./dist/runtime/handler/response.d.mts",
@@ -430,7 +439,6 @@
     "@cloudflare/test-server": "catalog:",
     "@cloudflare/vite-plugin": "catalog:",
     "@cloudflare/workers-auth": "catalog:",
-    "@cloudflare/workers-types": "catalog:",
     "@cloudflare/workers-utils": "catalog:",
     "@hono/bun": "catalog:",
     "@hono/deno": "catalog:",
@@ -456,7 +464,7 @@
     "hono": "catalog:",
     "ignore": "catalog:",
     "jiti": "^2.7.0",
-    "jose": "^6.3.0",
+    "jose": "^6.3.1",
     "jsonc-parser": "^3.3.1",
     "mime": "catalog:",
     "miniflare": "catalog:",
@@ -472,6 +480,7 @@
   "devDependencies": {
     "@astrojs/cloudflare": "catalog:",
     "@cloudflare/autoconfig": "catalog:",
+    "@cloudflare/workers-types": "catalog:",
     "@electric-sql/pglite": "catalog:",
     "@types/better-sqlite3": "^9.6.0",
     "@types/node": "catalog:",
@@ -481,9 +490,9 @@
     "arktype": "catalog:",
     "ci-info": "catalog:",
     "estree-walker": "^3.0.3",
-    "fast-wrap-ansi": "^0.2.2",
+    "fast-wrap-ansi": "^0.2.4",
     "magic-string": "catalog:",
-    "nitro": "^3.0.261211-rc",
+    "nitro": "^3.0.26122300",
     "ofetch": "2.0.0-alpha.3",
     "pathslash": "catalog:",
     "pglite-server": "0.1.6",
@@ -491,7 +500,7 @@
     "tinyglobby": "^0.2.17",
     "tsrs": "catalog:",
     "typescript": "catalog:",
-    "valibot": "^1.5.0",
+    "valibot": "^1.6.0",
     "vite": "catalog:",
     "vite-plus": "catalog:",
     "wrangler": "catalog:",

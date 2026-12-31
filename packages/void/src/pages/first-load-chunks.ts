@@ -276,13 +276,22 @@ export function orderStyles(bundle: Rolldown.OutputBundle, graph: ClientEntryGra
   }
 }
 
+/**
+ * The `codeSplitting` options that work alongside Void's groups. They copy small chunks that are in
+ * no group. The other options are defaults for every group, so they would change Void's.
+ */
+const INLINE_CHUNKS_OPTIONS = new Set(['inlineChunks', 'experimentalInlineCommonChunks']);
+
 /** Whether the app chose how its client output splits, so Void adds no groups. */
 export function appSetsCodeSplitting(output: Rolldown.OutputOptions): boolean {
-  return (
-    output.codeSplitting !== undefined ||
-    output.advancedChunks !== undefined ||
-    output.manualChunks !== undefined
-  );
+  const { codeSplitting } = output;
+  const setsSplitting =
+    typeof codeSplitting === 'object'
+      ? Object.entries(codeSplitting).some(
+          ([name, value]) => value !== undefined && !INLINE_CHUNKS_OPTIONS.has(name),
+        )
+      : codeSplitting !== undefined;
+  return setsSplitting || output.advancedChunks !== undefined || output.manualChunks !== undefined;
 }
 
 /**

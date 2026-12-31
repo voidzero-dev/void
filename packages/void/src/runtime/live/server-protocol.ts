@@ -72,6 +72,7 @@ export type RegisterRequest = SubscriberRow & {
   limits: LiveLimits;
   authorizedAt?: number;
   resume?: string;
+  since?: number;
   /** Set by the root when it forwards the subscription to one of its parts. */
   part?: number;
   /** The part holding the row this subscribe replaces on the same topic. */

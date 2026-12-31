@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import spawn from 'cross-spawn';
+import { spawn } from 'cross-spawn';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { build } from 'vite';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
@@ -362,8 +362,8 @@ export default defineRoom({
             timeout: process.platform === 'win32' ? 40_000 : 20_000,
           });
           let output = '';
-          child.stdout!.on('data', (chunk: Buffer) => (output += String(chunk)));
-          child.stderr!.on('data', (chunk: Buffer) => (output += String(chunk)));
+          child.stdout.on('data', (chunk: Buffer) => (output += String(chunk)));
+          child.stderr.on('data', (chunk: Buffer) => (output += String(chunk)));
           child.on('error', reject);
           child.on('close', (status) => resolve({ status, output }));
         },

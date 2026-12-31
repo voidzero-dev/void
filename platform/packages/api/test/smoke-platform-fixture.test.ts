@@ -1,6 +1,6 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import spawn from 'cross-spawn';
+import { spawnSync } from 'cross-spawn';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { analyzeApplicationSync } from '../../../../packages/void/src/application-analysis.ts';
 import { readConfig } from '../../../../packages/void/src/config.ts';
@@ -10,7 +10,7 @@ import { prepareKitchenSinkPlatformFixture } from '../../../scripts/kitchen-sink
 
 // The CLI manifest builder runs in Node; keep its Node types out of the API's Worker context.
 function readDeployManifest(root: string) {
-  const result = spawn.sync(
+  const result = spawnSync(
     process.execPath,
     [
       '--input-type=module',
@@ -192,7 +192,7 @@ export const POST = () => sendEmail({ to: 'test@example.com', subject: 'Test', t
   });
 
   it('builds the hosted app with its supported bindings and no Sandbox container', async () => {
-    const build = spawn.sync('vp', ['build'], {
+    const build = spawnSync('vp', ['build'], {
       cwd: fixture.root,
       encoding: 'utf8',
       timeout: 120_000,
@@ -221,7 +221,7 @@ export const POST = () => sendEmail({ to: 'test@example.com', subject: 'Test', t
     });
     try {
       for (const args of [['build'], ['exec', 'tsrs', '--noEmit']]) {
-        const result = spawn.sync('vp', args, {
+        const result = spawnSync('vp', args, {
           cwd: acceptanceFixture.root,
           encoding: 'utf8',
           timeout: 120_000,

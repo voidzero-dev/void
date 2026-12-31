@@ -17,6 +17,8 @@ Choose the relevant page under that docs root.
   for authored settings. Feature guides live under `guide/`.
 - See `guide/auth.md#4-sign-out` for how the Void auth client clears page data and reloads other Pages tabs after a session change.
 - For live updates, read `guide/live.md`. Use `connectLiveStream()`'s `onStatus` for the shared stream and `subscribe()`'s `onStatus` for one topic.
+  When a loader read the data, return `Date.now()` from before the first read and pass it as `since`, then refetch on `live` with `missed: true`.
+  Subscribe once with the first time and keep that subscription across `router.refresh()`. Subscribing again after each refresh can refresh without end. In Svelte and Solid, read the topic's id through `$derived` or `createMemo`, or each refresh runs the effect again.
 - For an existing Worker service or Secrets Store entry on a self-hosted platform, read
   `guide/platform/administration/operations.md#project-bindings`. Ask an admin for a project
   grant and redeploy. Prefer a service when the app should never read the credential.
@@ -65,6 +67,8 @@ Choose the relevant page under that docs root.
   `guide/video.md`. To search the web, read `guide/ai.md#web-search`.
 - To run code a user or a model wrote, read `guide/dynamic-workers.md`. Always set
   `globalOutbound: null`, and never pass the code your whole `c.env`.
+- Import Cloudflare types such as `KVNamespace` with `import type` from `void/cloudflare`. They are
+  not global. See `guide/type-safety.md#cloudflare-types`, also for `HTMLRewriter`.
 - For per-request state, read `guide/request-state.md`. Use `requestLocal()` from `void`, not
   `authContext` or a new `AsyncLocalStorage`.
 - Global middleware and routes don't run for cron jobs or queue batches. Put their logging or

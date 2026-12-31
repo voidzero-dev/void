@@ -1,7 +1,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
-import spawn from 'cross-spawn';
+import { spawn } from 'cross-spawn';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { execFileAsync } from '../../../../test/child-process.ts';
 import { createIsolatedPlayground } from '../../../../test/integration-helpers.ts';
@@ -285,7 +285,7 @@ it('tells the room when a member leaves', async () => {
   await ada.close();
 
   expect(grace.received).toContainEqual(
-    expect.objectContaining({ type: 'chat.system', text: 'Ada left lobby' }),
+    expect.objectContaining({ type: 'chat.system', text: 'Ada left lobby', activeConnections: 1 }),
   );
 });
 `,

@@ -9,8 +9,7 @@ import type { QueueDefinition } from '../queues/scan.ts';
 import { resolveSandboxConfig, sandboxImagesWithoutPlatformImage } from '../sandbox/config.ts';
 import type { ResolvedSandboxConfig } from '../sandbox/config.ts';
 import { buildEnv } from '../shared/untrusted-env.ts';
-import type { PlatformClient } from './client.ts';
-import type { ProjectResponse } from './client.ts';
+import type { PlatformClient, ProjectResponse } from './client.ts';
 import { formatCloudflareUserMessage, logCloudflareUserError } from './cloudflare-user-output.ts';
 import { promptAndCreateProject, reportProjectCreationWarnings } from './create-project.ts';
 import type {
