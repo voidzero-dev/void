@@ -501,6 +501,21 @@ describe('authoritative email admission', () => {
     expect(await fromCustomDomain('custom-shared', 'other@mail.example.com')).toBe(
       'UNVERIFIED_DESTINATION',
     );
+    // Cloudflare delivers a reply to mail for the shared address only to a verified recipient.
+    await recordEmailReceipt(env.db, {
+      receiptId: 'shared-receipt',
+      projectId: project.id,
+      status: 'handler_completed',
+      route: receiptRoute(),
+    });
+    const reply = await admitEmailAction(env.db, {
+      ...input(project.id, 'custom-reply', ['new@elsewhere.example']),
+      from: 'support@brand.example.com',
+      kind: 'reply',
+      transport: 'native_reply',
+      receiptId: 'shared-receipt',
+    });
+    expect(reply.recipients).toMatchObject([{ errorCode: 'UNVERIFIED_DESTINATION' }]);
     await env.db
       .update(emailDomainRoutes)
       .set({ outbound_status: 'verified_only' })
@@ -526,7 +541,7 @@ describe('authoritative email admission', () => {
         },
       }),
     ).rejects.toMatchObject({ code: 'INVALID_STATE' });
-    expect(await env.db.select().from(emailReceipts)).toHaveLength(0);
+    expect(await env.db.select().from(emailReceipts)).toMatchObject([{ id: 'shared-receipt' }]);
   });
 
   it('does not start a reserved custom send after the stored token expires', async () => {
@@ -751,15 +766,22 @@ describe('authoritative email admission', () => {
     ]);
   });
 
-  it("applies the monthly and per-minute limits under a project's `any`", async () => {
+  it.each([
+    ['monthly', { monthly: 1 }],
+    ['per-minute', { burst: 1 }],
+  ])("applies the %s limit under a project's `any`", async (_label, limits) => {
     const project = await fixture();
-    await setProjectEmailLimits(env.db, project.id, { burst: 1 });
+    await setProjectEmailLimits(env.db, project.id, limits);
     await setProjectPolicy(project.id, ANY);
     const action = await admitEmailAction(env.db, input(project.id, 'burst', [partner, elsewhere]));
-    expect(action.recipients).toMatchObject([
-      { state: 'reserved' },
-      { state: 'rejected', errorCode: 'QUOTA_EXCEEDED' },
-    ]);
+    // The recipients come back in no fixed order.
+    expect(action.recipients).toHaveLength(2);
+    expect(action.recipients).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ state: 'reserved' }),
+        expect.objectContaining({ state: 'rejected', errorCode: 'QUOTA_EXCEEDED' }),
+      ]),
+    );
   });
 
   it.runIf(Boolean(process.env.VOID_TEST_DATABASE_URL)).each([
