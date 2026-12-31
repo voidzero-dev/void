@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -18,8 +18,8 @@ const postgres = vi.hoisted(() => ({
   database: undefined as PGlite | undefined,
   /** Accepts connections and answers no query. */
   silent: false,
-  /** Runs right before the CLI counts the running deployments. */
-  onDeploymentCount: undefined as (() => Promise<void>) | undefined,
+  /** Runs right before the CLI reads the deployments that haven't ended. */
+  onDeploymentRead: undefined as (() => Promise<void>) | undefined,
 }));
 
 // The installer's one connection to PostgreSQL. Everything else runs as in the released CLI.
@@ -36,7 +36,7 @@ vi.mock('pg', async (importOriginal) => ({
       return {
         query: async (...args: Parameters<typeof query>) => {
           if (args[0].includes('FROM deployment_operations')) {
-            await postgres.onDeploymentCount?.();
+            await postgres.onDeploymentRead?.();
           }
           return query(...args);
         },
@@ -107,7 +107,8 @@ afterEach(async () => {
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
   await postgres.database?.close();
-  postgres.onDeploymentCount = undefined;
+  postgres.onDeploymentRead = undefined;
+  vi.useRealTimers();
   for (const directory of directories.splice(0)) {
     rmSync(directory, { recursive: true, force: true });
   }
@@ -181,13 +182,16 @@ async function installPlatformWithCli() {
     INSERT INTO users (id, email, provider, provider_id) VALUES ('user', 'a@example.test', 'github', '1');
     INSERT INTO projects (id, user_id, slug) VALUES ('project', 'user', 'search');
   `);
-  /** A deployment that runs until `end`. */
-  const startDeployment = async () => {
-    await postgres.database!.exec(`
-      INSERT INTO deployment_operations
-        (id, project_id, actor_id, idempotency_key, input_digest, input_prefix, payload)
-        VALUES ('running', 'project', 'user', 'key', 'digest', 'prefix', '{}');
-    `);
+  /** A deployment that a Worker runs until `end`, or one in another state. */
+  const startDeployment = async (status = 'running', leaseMinutes: number | null = 18) => {
+    await postgres.database!.query(
+      `INSERT INTO deployment_operations
+         (id, project_id, actor_id, idempotency_key, input_digest, input_prefix, payload, status,
+          lease_expires_at)
+         VALUES ($1, 'project', 'user', $1, 'digest', 'prefix', '{}', $2,
+           now() + make_interval(mins => $3))`,
+      [randomUUID(), status, leaseMinutes],
+    );
     return {
       end: () => postgres.database!.exec("UPDATE deployment_operations SET status = 'terminal'"),
     };
@@ -284,10 +288,10 @@ it('installs, upgrades, repairs, rolls back and uninstalls a platform with custo
   const cannotDelete = "The chosen runtime can't delete Vectorize indexes";
   let recordWhileWaiting: unknown;
   const deployment = await startDeployment();
-  let counts = 0;
-  postgres.onDeploymentCount = async () => {
-    counts++;
-    if (counts === 1) {
+  let reads = 0;
+  postgres.onDeploymentRead = async () => {
+    reads++;
+    if (reads === 1) {
       recordWhileWaiting = await readRecord();
       await createIndex();
     } else {
@@ -295,7 +299,7 @@ it('installs, upgrades, repairs, rolls back and uninstalls a platform with custo
     }
   };
   await expect(run(...rollback)).rejects.toThrow(cannotDelete);
-  expect(counts).toBe(2);
+  expect(reads).toBe(2);
   expect(cloudflare.variable(api, 'PLATFORM_VERSION')).toBe(deployed);
   expect(await recordedStatus()).toBe('installed');
 
@@ -389,7 +393,7 @@ it('changes nothing when a rollback stops while it waits for a deployment', asyn
   // Ctrl+C while it waits, with a new GitHub OAuth App for the platform.
   vi.stubEnv('VOID_PLATFORM_GITHUB_CLIENT_ID', 'canceled-id');
   vi.stubEnv('VOID_PLATFORM_GITHUB_CLIENT_SECRET', 'canceled-secret');
-  postgres.onDeploymentCount = async () => {
+  postgres.onDeploymentRead = async () => {
     process.emit('SIGINT');
   };
   await expect(run(...rollback, '--from-runtime', runtimes.newer)).rejects.toThrow(
@@ -404,24 +408,89 @@ it('changes nothing when a rollback stops while it waits for a deployment', asyn
   await deployment.end();
 }, 120_000);
 
+/** Moves the clock of the CLI ahead by `minutes` before each read of the open deployments. */
+function passMinutesPerRead(minutes: number, onRead: (read: number) => Promise<void>) {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  let reads = 0;
+  postgres.onDeploymentRead = async () => {
+    reads++;
+    if (reads > 1) {
+      vi.setSystemTime(Date.now() + minutes * 60_000);
+    }
+    await onRead(reads);
+  };
+  return () => reads;
+}
+
+it.each([
+  { title: 'was never started', deployments: [['queued', null]], reads: 3 },
+  {
+    title: 'lost its Worker, or whose cleanup keeps failing',
+    deployments: [
+      ['running', -1],
+      ['recovering', 1],
+      ['cleaning', 1],
+    ],
+    reads: 1,
+  },
+] as const)(
+  'leaves a deployment to the older version when it $title',
+  async ({ deployments, reads }) => {
+    const { api, cloudflare, run, runtimes, startDeployment } = await installPlatformWithCli();
+    for (const [status, leaseMinutes] of deployments) {
+      await startDeployment(status, leaseMinutes);
+    }
+    const readCount = passMinutesPerRead(3, async () => {});
+    await run('rollback', 'team', '--runtime', runtimes.older, '--from-runtime', runtimes.newer);
+    expect(readCount()).toBe(reads);
+    expect(cloudflare.variable(api, 'PLATFORM_VERSION')).toBe('1.0.0');
+  },
+  120_000,
+);
+
+it('waits for a queued deployment that starts during the wait', async () => {
+  const { api, cloudflare, recordedStatus, run, runtimes, startDeployment } =
+    await installPlatformWithCli();
+  const deployed = cloudflare.variable(api, 'PLATFORM_VERSION');
+  const deployment = await startDeployment('queued', null);
+  const readCount = passMinutesPerRead(4, async (read) => {
+    if (read === 2) {
+      await postgres.database!.exec(`
+        UPDATE deployment_operations
+          SET status = 'running', lease_expires_at = now() + interval '18 minutes';
+        INSERT INTO resources (id, project_id, type, cf_id, binding_name)
+          VALUES ('index', 'project', 'vectorize', 'void-index', 'VECTORS');
+      `);
+    } else if (read === 4) {
+      await deployment.end();
+    }
+  });
+  await expect(
+    run('rollback', 'team', '--runtime', runtimes.older, '--from-runtime', runtimes.newer),
+  ).rejects.toThrow("The chosen runtime can't delete Vectorize indexes");
+  expect(readCount()).toBe(4);
+  expect(cloudflare.variable(api, 'PLATFORM_VERSION')).toBe(deployed);
+  expect(await recordedStatus()).toBe('installed');
+}, 120_000);
+
 it('waits for deployments only for what a platform loses, also while it is disabled', async () => {
   const { api, cloudflare, readRecord, run, runtimes } = await installPlatformWithCli();
-  const countDeployments = vi.fn(async () => {});
-  postgres.onDeploymentCount = countDeployments;
+  const readDeployments = vi.fn(async () => {});
+  postgres.onDeploymentRead = readDeployments;
 
   // A disabled platform on workers.dev has no public address left that responds.
   await run('disable', 'team');
   await run('repair', 'team', '--runtime', runtimes.newer);
-  expect(countDeployments).not.toHaveBeenCalled();
+  expect(readDeployments).not.toHaveBeenCalled();
   await run('rollback', 'team', '--runtime', runtimes.older, '--from-runtime', runtimes.newer);
-  expect(countDeployments).toHaveBeenCalledOnce();
+  expect(readDeployments).toHaveBeenCalledOnce();
   expect(cloudflare.variable(api, 'PLATFORM_VERSION')).toBe('1.0.0');
   expect((await readRecord()).desiredState).toBe('disabled');
 
   // The older version lacks protocols that every command checks, but it doesn't lose them again.
   await run('repair', 'team', '--runtime', runtimes.older);
   await run('enable', 'team', '--runtime', runtimes.older);
-  expect(countDeployments).toHaveBeenCalledOnce();
+  expect(readDeployments).toHaveBeenCalledOnce();
   expect((await readRecord()).status).toBe('installed');
 }, 120_000);
 

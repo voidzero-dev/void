@@ -30,6 +30,7 @@ import type {
   InstallationCheckpointWriter,
   PlatformDatabaseState,
   PlatformDatabaseMigrationResult,
+  PlatformOpenDeployment,
   PlatformSandboxDrainPreparation,
 } from './platform-installer-types.ts';
 import type { PlatformInstallPlan } from './platform-plan.ts';
@@ -881,11 +882,18 @@ export async function acquirePlatformDatabaseLifecycleLockConnection(
     );
   release.prepareSandboxDrain = (requiredAdmissionProtocol) =>
     preparePlatformSandboxDrainConnection(client, requiredAdmissionProtocol);
-  release.countRunningDeployments = async () => {
-    const { rows } = await client.query<{ running: number }>(
-      `SELECT count(*)::int AS running FROM deployment_operations WHERE status <> 'terminal'`,
+  release.readOpenDeployments = async () => {
+    // Cleaning up after a lost deployment takes a lease too, so the lease alone doesn't say that one
+    // is running.
+    const { rows } = await client.query<PlatformOpenDeployment>(
+      `SELECT projects.slug, CASE
+         WHEN operation.status = 'queued' THEN 'queued'
+         WHEN operation.status = 'running' AND operation.lease_expires_at > now() THEN 'running'
+         ELSE 'abandoned' END AS state
+       FROM deployment_operations operation JOIN projects ON projects.id = operation.project_id
+       WHERE operation.status <> 'terminal' ORDER BY projects.slug`,
     );
-    return rows[0].running;
+    return rows;
   };
   release.assertRollbackSafe = (target, protocols) => assertRollbackSafe(client, target, protocols);
   release.verifyDatabase = (runtimeDirectory, database) =>

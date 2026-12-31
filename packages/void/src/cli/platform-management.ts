@@ -942,13 +942,13 @@ export async function runInstalledPlatformCommand(
       acquireDatabaseLifecycleLock: async () =>
         Object.assign(async () => {}, {
           checkpoint: databaseLock?.checkpoint,
-          countRunningDeployments: databaseLock?.countRunningDeployments,
           assertRollbackSafe: databaseLock?.assertRollbackSafe,
           liftProjectZeroTrustFence: databaseLock?.liftProjectZeroTrustFence,
           prepareDatabase: databaseLock?.prepareDatabase,
           prepareSandboxDrain: databaseLock?.prepareSandboxDrain,
           publishAiLogging: databaseLock?.publishAiLogging,
           readAuthenticationState: databaseLock?.readAuthenticationState,
+          readOpenDeployments: databaseLock?.readOpenDeployments,
           requiredSafetyProtocols: databaseLock?.requiredSafetyProtocols,
           verifyDatabase: databaseLock?.verifyDatabase,
         }),
