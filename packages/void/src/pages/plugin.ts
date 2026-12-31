@@ -634,12 +634,13 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
       });
       const withBuildId = (resolved: UserConfig | void): UserConfig | void => {
         // The dev server serves a single build, so a tab never outlives the chunks
-        // it imported, and an app without a client entry has no tab to recover.
-        // Leaving the id undefined keeps every build check a no-op there.
+        // it imported. Leaving the id undefined keeps every build check a no-op there.
+        // An app that only has island pages needs the id too: it has no `resolved` config
+        // here, but its pages load the islands client.
         if (dev) {
           return mergeConfig(resolved ?? {}, DEV_CLIENT_CONFIG);
         }
-        if (resolved === null || resolved === undefined || options.deployRecovery === false) {
+        if (options.deployRecovery === false) {
           return resolved;
         }
         // An explicit app define pins the id, for a fixture or for one that
@@ -658,7 +659,7 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
         return {
           ...resolved,
           define: {
-            ...resolved.define,
+            ...resolved?.define,
             [PAGES_BUILD_ID_DEFINE]: JSON.stringify(buildId),
           },
         };
