@@ -113,6 +113,7 @@ import {
   writeInstallationManifest,
   writePendingInstallationSecrets,
 } from './platform-registry.ts';
+import { readEmailPolicyRollbackWarning } from './platform-rollback-email-policy.ts';
 import {
   shouldUpdateProjectWorkerRuntimeLogs,
   updateProjectWorkerRuntimeLogs,
@@ -455,6 +456,20 @@ export async function runInstalledPlatformCommand(
         log.warn(
           "Removed custom domains can still have Workers routes in your zone. The older version doesn't delete them. The next upgrade does, and so does `void platform uninstall --purge-resources`.",
         );
+      }
+    }
+    if (
+      rollbackSourceRuntime?.manifest.projectEmailPolicy === 1 &&
+      runtime?.manifest.projectEmailPolicy !== 1 &&
+      assertRollbackSafe
+    ) {
+      const warning = await readEmailPolicyRollbackWarning(
+        databaseUrl,
+        manifest.id,
+        manifest.ownershipNonce,
+      );
+      if (warning) {
+        log.warn(warning);
       }
     }
     if (args.subcommand === 'disable') {

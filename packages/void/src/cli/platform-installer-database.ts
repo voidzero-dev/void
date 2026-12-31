@@ -380,7 +380,7 @@ function checkpointReadFailure(error: unknown): string {
 }
 
 /** Plans hold no lifecycle lock, so verify the installation claim before reading. */
-async function readClaimedPlatformDatabase<T>(
+export async function readClaimedPlatformDatabase<T>(
   databaseUrl: string,
   installationId: string,
   ownershipNonce: string,
