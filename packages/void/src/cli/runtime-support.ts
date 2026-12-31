@@ -20,7 +20,7 @@ export const NODE_ENGINES = '^24.22.0 || >=26.12.0';
  */
 export const BUN_MINIMUM = '1.4.0';
 
-type Version = [major: number, minor: number, patch: number];
+export type Version = [major: number, minor: number, patch: number];
 
 export type RuntimeVersions = { readonly node?: string; readonly bun?: string };
 
@@ -60,7 +60,7 @@ export function parseVersion(text: string): Version | null {
   return [Number(parts[0]), Number(parts[1]), Number(parts[2])];
 }
 
-function compareVersions(a: Version, b: Version): number {
+export function compareVersions(a: Version, b: Version): number {
   return a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
 }
 

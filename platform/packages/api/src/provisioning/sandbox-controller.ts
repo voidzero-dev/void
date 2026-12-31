@@ -1122,6 +1122,9 @@ async function setCleanupComplete(db: Db, deploymentId: string, complete: boolea
  * Bounded, repeatable recovery for failed provider deletes after a deployment
  * stops serving: eviction, a failed or canceled deploy, or a cutover that left
  * its candidate controller behind.
+ *
+ * The CLI's `FEATURE_LEFTOVERS` (platform-installer-database.ts) repeats which deployments can have a
+ * controller, so change both.
  */
 export async function retrySandboxControllerCleanup(
   db: Db,

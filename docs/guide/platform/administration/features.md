@@ -89,7 +89,7 @@ Features also can't change after a newer CLI saved settings that the platform's 
 
 - **Upgrade with a current CLI.** A CLI from before `void platform feature` turns Sandboxes on again when it upgrades a platform. With security audits off, uninstalling with CLI 1.22.0 or earlier leaves the scanner in the Cloudflare account. The current CLI removes it.
 - **Roll back to a version that lacks a feature.** The rollback stops and says which feature to turn off first. `void platform rollback --plan` does too.
-- **Projects that have something of that feature block the rollback too, also when it's off.** This applies to Vectorize and AI Search indexes, Basin Pipelines, Artifacts repositories and feature flags, because the older version can't delete them. The error lists the projects. Delete each with `void project delete <name>`, wait a few minutes until the platform has deleted what they had, and roll back again. If you want to keep the projects, stay on a version that supports the feature.
+- **A rollback also stops while projects still have something of that feature, even if it's off.** This applies to Vectorize and AI Search indexes, Basin Pipelines, Artifacts repositories and feature flags, because the older version can't delete them. The error lists the projects. Delete each with `void project delete <name>`, wait a few minutes until the platform has deleted what they had, and roll back again. If you want to keep the projects, stay on a version that supports the feature.
 - **Roll back with a current CLI.** CLI 1.22.0 and earlier only check which features are on. They roll back although projects still have indexes or pipelines, and the older version then can't delete them. They also don't check features that are off.
 - **Don't roll platform Workers back in the Cloudflare dashboard.** A version from before this setting uses the features it was deployed with. Use `void platform rollback`.
 
@@ -104,7 +104,9 @@ A version from before `void platform feature` only manages a feature while it's 
 | `sandbox`                                                                                          | Sandbox containers and snapshots                                      | Delete the projects.                                                                      |
 | `ai-search`, `vectorize`, `media`, `analytics-engine`, `pipelines`, `artifacts`, `dynamic-workers` | A deployed version that uses the feature and can still be rolled back | Delete the projects.                                                                      |
 
-The error lists the projects. You can also turn the feature on and roll back again. To keep scans from starting after you turn `security-audits` on, first [set the scan mode](./security-audits.md) to Off.
+The error lists the projects. You can also turn the feature on and roll back again. If you turn `security-audits` on for this, scans start with the saved mode. [Set the scan mode](./security-audits.md) to Off right after, because it can't be changed while audits are off.
+
+If the platform is [disabled](../installation/uninstall.md), run `void platform enable` first. A disabled platform doesn't end or delete scans, and it rejects the commands that delete domains and projects or turn a feature on.
 
 If a platform is too old for `void platform feature`, the command says how to upgrade it.
 

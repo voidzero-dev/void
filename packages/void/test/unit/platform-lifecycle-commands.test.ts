@@ -495,7 +495,7 @@ it('waits for deployments only for what a platform loses, also while it is disab
 }, 120_000);
 
 it('rolls back only when no feature that is off has something that the older version leaves alone', async () => {
-  const { api, cloudflare, readRecord, run, runtimes, saveFeature } =
+  const { api, cloudflare, readRecord, run, runtimes, saveFeature, writeRecord } =
     await installPlatformWithCli();
   const database = postgres.database!;
   const { id } = await readRecord();
@@ -536,7 +536,35 @@ it('rolls back only when no feature that is off has something that the older ver
       `Turn Vectorize on with \`void platform feature vectorize on --connection ${id}\`, or delete`,
     );
   }
+  // Every command that installs a runtime checks it, and so does its plan.
+  const installPrevious = async () => {
+    const record = await readRecord();
+    for (const command of ['upgrade', 'repair', 'enable']) {
+      if (command === 'enable') {
+        await writeRecord({ ...record, desiredState: 'disabled' });
+      }
+      for (const flags of [['--plan'], []]) {
+        await expect(
+          run(command, 'team', '--runtime', runtimes.previous, ...flags),
+          [command, ...flags].join(' '),
+        ).rejects.toThrow('4 things prevent this rollback');
+      }
+    }
+    await writeRecord(record);
+  };
+  await installPrevious();
+  // A CLI from before feature settings drops their marker when it saves the record.
+  const { featureSettings, ...olderRecord } = await readRecord();
+  expect(featureSettings).toBe(1);
+  await writeRecord(olderRecord);
+  await installPrevious();
   expect(cloudflare.variable(api, 'PLATFORM_VERSION')).toBe(deployed);
+  // A disabled platform rejects what the messages say to do.
+  await writeRecord({ ...olderRecord, desiredState: 'disabled' });
+  await expect(run(...rollback, runtimes.previous, '--plan')).rejects.toThrow(
+    `The platform is disabled, so run \`void platform enable ${id}\` first.`,
+  );
+  await writeRecord(olderRecord);
 
   // What the messages say to do: turn the feature on, or delete what is left.
   await saveFeature('sandbox', true);
