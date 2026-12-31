@@ -358,8 +358,6 @@ Keeps the current invocation alive until `promise` settles, without delaying the
 
 If it throws, a database query that you passed to it hasn't run, so you can catch the error and await the query instead.
 
-If a package you install brings its own copy of Void and your app uses void 1.22 or older, import the package at the top of your Worker. When it loads during a request instead, its first `waitUntil()` outside a request that Void started throws.
-
 ```ts
 import { defineHandler, waitUntil } from 'void';
 
