@@ -547,8 +547,14 @@ function restoreScroll(
     scrollNamedElementsToTop();
   }
   if (fragment && waitForTarget) {
-    // The target may render after the page commits. Scroll to it once it appears.
+    // The target may render after the page commits. Scroll to it once it appears, unless
+    // something moves the page down first. It can still be on its way up when it scrolls smoothly.
+    let top = window.scrollY;
     scrollOnceLoaded(() => {
+      if (window.scrollY > top) {
+        return true;
+      }
+      top = window.scrollY;
       const target = findHashTarget(fragment);
       target?.scrollIntoView();
       return target !== null;

@@ -469,7 +469,7 @@ export default function Panels() {
           const page = await returnToEmpty();
           await fill(page, 'list', 700);
           await paint(page);
-          // Dragging a scrollbar, find in page and focus fire no event that tells them apart.
+          // As find in page and `focus()` do. No event tells them apart from Void's own scrolling.
           await page.evaluate(() => {
             window.scrollBy(0, -50);
           });
@@ -480,6 +480,48 @@ export default function Panels() {
           expect(await offsets(page)).toEqual({ ...SCROLLED_LATE, window: left });
           await page.close();
         });
+
+        it.runIf(mode === 'preview')(
+          'does not scroll to a late hash target once the page has moved',
+          async () => {
+            const page = await browser.newPage();
+            await page.goto(`${base}/empty#late`, { waitUntil: 'networkidle' });
+            await fill(page, 'empty', 5000);
+            const response = page.waitForResponse(/\/empty/);
+            await page
+              .getByRole('button', { name: 'refresh' })
+              .evaluate((button: HTMLElement) => button.click());
+            await response;
+            await page.evaluate(() => {
+              window.scrollTo(0, 1200);
+            });
+            await paint(page);
+            await page.locator('#empty').evaluate((empty) => {
+              empty.insertAdjacentHTML('beforeend', '<h2 id="late">late</h2>');
+            });
+            await paint(page);
+            expect((await offsets(page)).window).toBe(1200);
+            await page.close();
+          },
+        );
+
+        it.runIf(mode === 'preview')(
+          'waits for a hash target while the page scrolls smoothly to the top',
+          async () => {
+            const page = await browser.newPage();
+            await page.goto(`${base}/empty`, { waitUntil: 'networkidle' });
+            await fill(page, 'empty', 5000);
+            await scrollAll(page, { window: 3000, nav: 0, main: 0, list: 0 });
+            await page.addStyleTag({ content: 'html { scroll-behavior: smooth; }' });
+            await page.getByTestId('late-anchor').click();
+            await expect.poll(async () => (await offsets(page)).window).toBe(0);
+            await page.locator('#empty').evaluate((empty) => {
+              empty.insertAdjacentHTML('beforeend', '<h2 id="late">late</h2>');
+            });
+            await expect.poll(async () => (await offsets(page)).window).toBeGreaterThan(4500);
+            await page.close();
+          },
+        );
 
         it.runIf(mode === 'preview')('stays put once the visitor presses a key', async () => {
           const page = await returnToEmpty();
