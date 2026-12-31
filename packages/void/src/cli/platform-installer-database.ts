@@ -27,6 +27,8 @@ import type {
 } from './platform-installer-types.ts';
 import type { PlatformInstallPlan } from './platform-plan.ts';
 import { writeInstallationManifest } from './platform-registry.ts';
+import { readLoosenedEmailPoliciesConnection } from './platform-rollback-email-policy.ts';
+import type { LoosenedEmailPolicies } from './platform-rollback-email-policy.ts';
 import type { PendingProjectCleanup } from './platform-teardown.ts';
 import {
   fencePlatformProjectZeroTrustConnection,
@@ -380,7 +382,7 @@ function checkpointReadFailure(error: unknown): string {
 }
 
 /** Plans hold no lifecycle lock, so verify the installation claim before reading. */
-export async function readClaimedPlatformDatabase<T>(
+async function readClaimedPlatformDatabase<T>(
   databaseUrl: string,
   installationId: string,
   ownershipNonce: string,
@@ -434,6 +436,20 @@ export function readPendingProjectCleanup(
     installationId,
     ownershipNonce,
     readPendingProjectCleanupConnection,
+  );
+}
+
+/** Read the projects that a version without project email policies lets email more people, for a plan. */
+export function readLoosenedEmailPolicies(
+  databaseUrl: string,
+  installationId: string,
+  ownershipNonce: string,
+): Promise<LoosenedEmailPolicies | null> {
+  return readClaimedPlatformDatabase(
+    databaseUrl,
+    installationId,
+    ownershipNonce,
+    readLoosenedEmailPoliciesConnection,
   );
 }
 
@@ -818,6 +834,7 @@ export async function acquirePlatformDatabaseLifecycleLockConnection(
   release.readProjectZeroTrust = () => readPlatformProjectZeroTrustStateConnection(client);
   release.readProjects = () => readPlatformProjectSlugsConnection(client);
   release.readPendingCleanup = () => readPendingProjectCleanupConnection(client);
+  release.readLoosenedEmailPolicies = () => readLoosenedEmailPoliciesConnection(client);
   release.readConnectionSlots = () => readPlatformDatabaseConnectionSlotsConnection(client);
   release.publishAiLogging = (kv, onProgress) =>
     projectPlatformAiLoggingConnection(client, kv, { onProgress });

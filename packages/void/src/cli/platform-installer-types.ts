@@ -32,6 +32,7 @@ import type {
 } from './platform-installer-health.ts';
 import type { runPlatformWrangler } from './platform-installer-workers.ts';
 import type { PlatformInstallPlan, PlatformInstallPlanAction } from './platform-plan.ts';
+import type { LoosenedEmailPolicies } from './platform-rollback-email-policy.ts';
 import type { PendingProjectCleanup } from './platform-teardown.ts';
 import type { PlatformProjectZeroTrustState } from './platform-zero-trust-uninstall.ts';
 
@@ -156,6 +157,8 @@ export type PlatformDatabaseLifecycleLock = (() => Promise<void>) & {
   readProjects?: () => Promise<ReadonlyArray<string>>;
   /** Cleanup jobs deleted projects left behind, which --purge-resources requires to be empty. */
   readPendingCleanup?: () => Promise<ReadonlyArray<PendingProjectCleanup>>;
+  /** Slugs of the projects that a version without project email policies lets email more people. */
+  readLoosenedEmailPolicies?: () => Promise<LoosenedEmailPolicies | null>;
   /** Block Zero Trust writers in the API until the returned release runs. */
   lockProjectZeroTrust?: () => Promise<() => Promise<void>>;
   /** Make API Zero Trust writers refuse until the fence is lifted. */

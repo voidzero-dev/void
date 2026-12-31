@@ -74,6 +74,7 @@ import {
   loadPlatformRuntime,
   PLAN_DATABASE_TIMEOUTS,
   PlatformDatabaseUnreachableError,
+  readLoosenedEmailPolicies,
   readPendingProjectCleanup,
   readPlatformDatabaseLifecycleManifest,
   readPlatformProjectSlugs,
@@ -113,7 +114,7 @@ import {
   writeInstallationManifest,
   writePendingInstallationSecrets,
 } from './platform-registry.ts';
-import { readEmailPolicyRollbackWarning } from './platform-rollback-email-policy.ts';
+import { loosenedEmailPoliciesWarning } from './platform-rollback-email-policy.ts';
 import {
   shouldUpdateProjectWorkerRuntimeLogs,
   updateProjectWorkerRuntimeLogs,
@@ -458,18 +459,13 @@ export async function runInstalledPlatformCommand(
         );
       }
     }
-    if (
-      rollbackSourceRuntime?.manifest.projectEmailPolicy === 1 &&
-      runtime?.manifest.projectEmailPolicy !== 1 &&
-      assertRollbackSafe
-    ) {
-      const warning = await readEmailPolicyRollbackWarning(
-        databaseUrl,
-        manifest.id,
-        manifest.ownershipNonce,
-      );
-      if (warning) {
-        log.warn(warning);
+    // `upgrade` and `repair` can install an older version too, with `--runtime`.
+    if (runtime && runtime.manifest.projectEmailPolicy !== 1 && assertRollbackSafe) {
+      const loosened = databaseLock
+        ? await databaseLock.readLoosenedEmailPolicies?.()
+        : await readLoosenedEmailPolicies(databaseUrl, manifest.id, manifest.ownershipNonce);
+      if (loosened) {
+        log.warn(loosenedEmailPoliciesWarning(loosened, manifest.desiredState === 'disabled'));
       }
     }
     if (args.subcommand === 'disable') {

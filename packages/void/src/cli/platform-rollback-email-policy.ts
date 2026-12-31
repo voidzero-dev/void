@@ -1,12 +1,16 @@
 // A platform version without project email policies applies the platform's policy to every project.
-// The rollback warns about the projects that could then email more people.
+// Installing one warns about the projects that could then email more people.
 
-import { readClaimedPlatformDatabase } from './platform-installer-database.ts';
 import type { QueryConnection } from './platform-zero-trust-uninstall.ts';
 
 type StoredEmailPolicy = Readonly<{
   mode: 'verified' | 'domains' | 'any';
   domains: ReadonlyArray<string>;
+}>;
+
+export type LoosenedEmailPolicies = Readonly<{
+  platform: StoredEmailPolicy;
+  projects: ReadonlyArray<string>;
 }>;
 
 /** Whether `next` allows a recipient that `current` doesn't. */
@@ -21,11 +25,19 @@ function allowsMoreRecipients(current: StoredEmailPolicy, next: StoredEmailPolic
   );
 }
 
-function describePolicy({ mode, domains }: StoredEmailPolicy): string {
-  return mode === 'domains' ? `domains (${domains.join(', ')})` : mode;
-}
-
-export async function emailPolicyRollbackWarning(client: QueryConnection): Promise<string | null> {
+/** Null when no project could email more people under the platform's policy than under its own. */
+export async function readLoosenedEmailPoliciesConnection(
+  client: QueryConnection,
+): Promise<LoosenedEmailPolicies | null> {
+  // The database is older when the platform never ran a version with project policies.
+  const columns = await client.query(
+    `SELECT 1 FROM information_schema.columns
+     WHERE table_schema = 'public' AND table_name = 'email_project_controls'
+       AND column_name = 'recipient_policy'`,
+  );
+  if (columns.rows.length === 0) {
+    return null;
+  }
   const settings = await client.query<{ value: StoredEmailPolicy }>(
     `SELECT "value" FROM "platform_settings" WHERE "key" = 'email.recipientPolicy'`,
   );
@@ -34,33 +46,32 @@ export async function emailPolicyRollbackWarning(client: QueryConnection): Promi
   if (!platform) {
     return null;
   }
-  const projects = await client.query<{ slug: string; policy: StoredEmailPolicy }>(
+  const own = await client.query<{ slug: string; policy: StoredEmailPolicy }>(
     `SELECT p."slug", c."recipient_policy" AS "policy"
      FROM "email_project_controls" c JOIN "projects" p ON p."id" = c."project_id"
      WHERE c."recipient_policy" IS NOT NULL
      ORDER BY p."slug"`,
   );
-  const affected: Array<string> = [];
-  for (const { slug, policy } of projects.rows) {
+  const projects: Array<string> = [];
+  for (const { slug, policy } of own.rows) {
     if (allowsMoreRecipients(policy, platform)) {
-      affected.push(slug);
+      projects.push(slug);
     }
   }
-  return affected.length === 0
-    ? null
-    : `The older version ignores the email recipient policy of a single project and applies the platform's policy, ${describePolicy(platform)}. These projects can then email more people: ${affected.join(', ')}. To prevent that, set a stricter policy for the platform with \`void platform email policy-set\` before you roll back.`;
+  return projects.length === 0 ? null : { platform, projects };
 }
 
-/** Reads the warning on a connection of its own. A plan holds no lifecycle lock. */
-export function readEmailPolicyRollbackWarning(
-  databaseUrl: string,
-  installationId: string,
-  ownershipNonce: string,
-): Promise<string | null> {
-  return readClaimedPlatformDatabase(
-    databaseUrl,
-    installationId,
-    ownershipNonce,
-    emailPolicyRollbackWarning,
-  );
+export function loosenedEmailPoliciesWarning(
+  { platform: { mode, domains }, projects }: LoosenedEmailPolicies,
+  isDisabled: boolean,
+): string {
+  const policy = mode === 'domains' ? `domains (${domains.join(', ')})` : mode;
+  const setPolicy = 'set a stricter policy for the platform with `void platform email policy-set`';
+  return [
+    `The version to install ignores the email recipient policy of a single project and applies the platform's policy, ${policy}.`,
+    `These projects can then email more people: ${projects.join(', ')}.`,
+    isDisabled
+      ? `To prevent that, first enable the platform with \`void platform enable\`, and then ${setPolicy}.`
+      : `To prevent that, first ${setPolicy}.`,
+  ].join(' ');
 }

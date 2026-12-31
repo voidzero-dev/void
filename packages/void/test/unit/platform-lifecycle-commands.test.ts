@@ -48,7 +48,7 @@ function runtimeCopy(manifest: PlatformRuntimeManifest): string {
 }
 
 /**
- * Two releases, as far as a rollback can tell: the older one has no Workers routes for custom
+ * Releases, as far as a rollback can tell: the older one has no Workers routes for custom
  * domains and no email policies for single projects, and the newer one lists it as safe to roll
  * back to.
  */
@@ -62,6 +62,12 @@ function twoRuntimes() {
   const { schemaDigest } = manifest.database;
   return {
     older: runtimeCopy({ ...olderManifest, platformVersion: '1.0.0' }),
+    /** The newer version without email policies for single projects. */
+    withoutEmailPolicies: runtimeCopy({
+      ...olderManifest,
+      customDomainRoutes,
+      platformVersion: '2.0.0',
+    }),
     newer: runtimeCopy({
       ...manifest,
       platformVersion: '2.0.0',
@@ -109,7 +115,7 @@ it('installs, upgrades, repairs, rolls back and uninstalls a platform with custo
   const run = (...args: Array<string>) =>
     runPlatformLifecycleCommand(parsePlatformArgs([...args, '--yes']));
 
-  const { older, newer } = twoRuntimes();
+  const { older, withoutEmailPolicies, newer } = twoRuntimes();
   await run(
     'install',
     '--name=team',
@@ -197,12 +203,29 @@ it('installs, upgrades, repairs, rolls back and uninstalls a platform with custo
     ),
   ]);
   await setPlatformPolicy({ mode: 'any', domains: [] });
+  // The other commands that can install an older version.
+  for (const command of ['upgrade', 'repair']) {
+    warn.mockClear();
+    await run(command, 'team', '--runtime', withoutEmailPolicies, '--plan');
+    expect(emailWarnings(), command).toEqual([expect.stringContaining('handbook, wiki.')]);
+    warn.mockClear();
+    await run(command, 'team', '--runtime', newer, '--plan');
+    expect(emailWarnings(), command).toEqual([]);
+  }
+  // The API of a disabled platform refuses to change the policy.
+  await run('disable', 'team');
+  warn.mockClear();
+  await rollback('--plan');
+  expect(emailWarnings()).toEqual([
+    expect.stringContaining('first enable the platform with `void platform enable`, and then set'),
+  ]);
+  await run('enable', 'team', '--runtime', newer);
   warn.mockClear();
   await rollback();
   expect(routeWarnings()).toHaveLength(1);
   expect(emailWarnings()).toEqual([
     expect.stringContaining(
-      "applies the platform's policy, any. These projects can then email more people: handbook, wiki.",
+      "applies the platform's policy, any. These projects can then email more people: handbook, wiki. To prevent that, first set a stricter policy for the platform with `void platform email policy-set`.",
     ),
   ]);
   expect(cloudflare.variable(api, 'PLATFORM_VERSION')).toBe('1.0.0');

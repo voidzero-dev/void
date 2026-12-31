@@ -1248,6 +1248,7 @@ export {
   claimPlatformDatabase,
   acquirePlatformDatabaseLifecycleLockConnection,
   readPlatformDatabaseLifecycleManifest,
+  readLoosenedEmailPolicies,
   readPendingProjectCleanup,
   readPlatformProjectSlugs,
   readPlatformProjectZeroTrustState,
