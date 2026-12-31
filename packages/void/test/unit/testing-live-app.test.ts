@@ -221,6 +221,37 @@ describe('testLiveApp() in createTestEnv', () => {
     expect(dashboard.publish('presence', { online: 3 })).toBe(1);
   });
 
+  it('tells the live client in createTestEnv what was published at or after since', async () => {
+    const dashboard = testLiveApp();
+    const env = await createTestEnv({ root, apps: { dashboard } });
+    envs.push(env);
+    const since = Date.now();
+    dashboard.publish('presence', { online: 3 });
+    const missed = async (topic: string) => {
+      const statuses: Array<LiveSubscriptionStatus> = [];
+      await env.run(async () => {
+        const call = (url: string, init: RequestInit) => {
+          const { pathname, search } = new URL(url);
+          return callApp('dashboard', `${pathname}${search}`, init);
+        };
+        const client = connectLiveStream(new URL('https://dashboard.test/live'), {
+          eventSource: fetchEventSource(call),
+          fetch: (input, init) => call(String(input), init ?? {}),
+        });
+        cleanups.push(() => client.close());
+        await client.subscribe({
+          id: topic,
+          topic,
+          since,
+          onStatus: (status) => statuses.push(status),
+        });
+      });
+      return statuses.at(-1);
+    };
+    expect(await missed('presence')).toEqual({ state: 'live', missed: true });
+    expect(await missed('quiet')).toEqual({ state: 'live', missed: false });
+  });
+
   it('reports missed to a subscriber that resumes after the topic published', async () => {
     const dashboard = testLiveApp();
     const response = await dashboard(new Request('https://dashboard.test/live?connectionId=one'));
