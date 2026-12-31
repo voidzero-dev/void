@@ -66,6 +66,7 @@ import { computePagesBuildId, endPagesBuild } from './pages/build-id-source.ts';
 import type { VoidMdPlugin } from './pages/islands-plugin.ts';
 import { buildIdExcludes, clientBuildInputs, sortedEntries } from './pages/plugin.ts';
 import { scanMisplacedPageMiddleware } from './pages/scan.ts';
+import { isVitestServer } from './plugin-dev-config.ts';
 import { readProjectPaths } from './project-paths.ts';
 import { onProjectChange } from './project/index.ts';
 import { readDeployBuildQueueNames } from './queues/cloudflare-names.ts';
@@ -313,6 +314,8 @@ export function routingPlugin(
   const pagesDir = paths.pagesDir;
   const ssrDir = paths.ssrDir;
   const authConfigPaths = new Set(paths.authConfigCandidates.map((path) => normalizePath(path)));
+  // The auth config environment's externals before Vitest replaces them.
+  let authConfigExternals: Pick<ResolvedConfig['resolve'], 'external' | 'noExternal'> | undefined;
   let authConfigEnvironment: RunnableDevEnvironment | undefined;
   // Set when a file the auth config loaded changes, or a load fails, so the
   // next load starts from an empty module graph.
@@ -1330,12 +1333,16 @@ export function routingPlugin(
                 [AUTH_CONFIG_ENVIRONMENT]: {
                   consumer: 'server' as const,
                   dev: {
-                    createEnvironment: (name: string, config: ResolvedConfig) =>
+                    createEnvironment: (name: string, config: ResolvedConfig) => {
+                      if (isVitestServer(config)) {
+                        Object.assign(config.environments[name].resolve, authConfigExternals);
+                      }
                       // Void invalidates it on saves; no HMR client to run.
-                      createRunnableDevEnvironment(name, config, {
+                      return createRunnableDevEnvironment(name, config, {
                         hot: false,
                         runnerOptions: { hmr: false },
-                      }),
+                      });
+                    },
                   },
                 },
               },
@@ -1420,6 +1427,21 @@ export function routingPlugin(
             ? output.generateMap({ hires: 'boundary' })
             : null,
         };
+      },
+    },
+
+    // Vitest inlines every dependency of each server environment from its own post hook, which
+    // runs after this one. Its module runner externalizes packages itself, but the auth config's
+    // runner relies on Vite for that and can't evaluate CommonJS.
+    configEnvironment: {
+      order: 'post',
+      handler(name, { resolve }) {
+        if (name === AUTH_CONFIG_ENVIRONMENT) {
+          authConfigExternals = {
+            external: resolve?.external ?? [],
+            noExternal: resolve?.noExternal ?? [],
+          };
+        }
       },
     },
 
