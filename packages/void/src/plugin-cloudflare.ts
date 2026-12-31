@@ -35,7 +35,7 @@ import type {
   D1PreviewIds,
 } from './plugin-cloudflare-config.ts';
 import { D1_PREVIEW_FILE, withLocalPreviewBindings } from './plugin-cloudflare-preview.ts';
-import { isViteModule, isVitestServer } from './plugin-dev-config.ts';
+import { findViteModule, isVitestServer } from './plugin-dev-config.ts';
 import {
   SANDBOX_DEV_UNAVAILABLE_BINDING,
   SANDBOX_DOCKER_UNAVAILABLE_MESSAGE,
@@ -427,8 +427,8 @@ export function cloudflare(options: {
           next();
           return;
         }
-        void isViteModule(server, url).then((isModule) => {
-          if (!isModule) {
+        void findViteModule(server, url).then((id) => {
+          if (id === undefined) {
             delete req.headers['sec-fetch-dest'];
             req.url = url.replace(VITE_QUERY, '$1').replace(/[?&]$/, '');
           }

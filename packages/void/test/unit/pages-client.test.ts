@@ -46,11 +46,7 @@ import {
 import type { RoutingContext } from '../../src/runtime/routing/index.ts';
 
 /** An app without files. */
-const NO_FILES = {
-  answers: () => false,
-  mayBeInVite: () => false,
-  isInVite: async () => false,
-};
+const NO_FILES = { answers: () => false };
 
 type DeferredTestWindow = Window & {
   __resolveDeferred(group: string, data: unknown): void;

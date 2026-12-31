@@ -67,8 +67,6 @@ import type { StandardSchemaV1 } from '../../src/standard-schema.ts';
 /** An app without files. */
 const NO_FILES = {
   answers: () => false,
-  mayBeInVite: () => false,
-  isInVite: async () => false,
   isBuildFile: () => false,
 };
 

@@ -10,6 +10,7 @@ import { fitsRunWorkerFirst } from './cloudflare-files.ts';
 import { isNodeTarget } from './config.ts';
 import type { DatabaseDialect, readConfig } from './config.ts';
 import { VIRTUAL_DB_ID, VIRTUAL_SCHEMA_DB_ID } from './plugin-drizzle.ts';
+import { VITE_URLS } from './runtime/routing/page-resource.ts';
 
 const CLOUDFLARE_BUILTIN_IMPORT = /^cloudflare:/;
 
@@ -23,16 +24,9 @@ export const DEFAULT_WORKER_ENVIRONMENT_NAME = 'void_worker';
 
 const DEFAULT_WORKER_OUT_DIR = 'dist/ssr';
 
-export const DEV_ASSET_ROUTING_EXCLUSIONS: Array<string> = [
-  '!/@vite/*',
-  '!/@id/*',
-  '!/@fs/*',
-  '!/@react-refresh',
-  '!/@solid-refresh',
-  '!/@svelte/*',
-  '!/node_modules/*',
-  '!/__uno.css',
-];
+export const DEV_ASSET_ROUTING_EXCLUSIONS: ReadonlyArray<string> = VITE_URLS.map(
+  (url) => `!${url}`,
+);
 
 const PLAIN_PATH_SEGMENT = /^[\w.~-]+$/;
 
@@ -41,10 +35,27 @@ const PLAIN_PATH_SEGMENT = /^[\w.~-]+$/;
 // extension is paired with a project directory.
 const SOURCE_MODULE_EXTENSIONS = ['ts', 'tsx', 'jsx', 'vue', 'svelte'];
 
-/** Whether a header rule can match a source module: `/*` and `/*.ts` can, `/*.html` can't. */
-export function coversSourceModules(pattern: string): boolean {
-  const extension = /\.(\w+)$/.exec(pattern)?.[1];
-  return extension === undefined || SOURCE_MODULE_EXTENSIONS.includes(extension);
+/** The pattern of a route, page or rule, and how to match it. */
+export type DevFolderClaim = {
+  pattern: string;
+  matches: (pattern: string, path: string) => boolean;
+};
+
+/**
+ * Whether a pattern can match a source module in a top folder. If that isn't certain, it returns true:
+ * the modules then go through the Worker, which is slower but gives the same response.
+ */
+function claimsFolder({ pattern, matches }: DevFolderClaim, folder: string): boolean {
+  const [first, ...rest] = pattern.replaceAll(/^\/|\/$/g, '').split('/');
+  const last = rest.at(-1) ?? first;
+  // `/*` and `/*.ts` can match one. `/*.html` and `/:user/followers` can't.
+  const extension = /\.(\w+)$/.exec(last)?.[1];
+  if (extension ? !SOURCE_MODULE_EXTENSIONS.includes(extension) : PLAIN_PATH_SEGMENT.test(last)) {
+    return false;
+  }
+  // Only `*` and `:rest{.+}` match more than one segment. `/*.ts` matches `/src/main.ts`.
+  const isDeep = rest.length > 0 || /[*{]/.test(first);
+  return isDeep && (first.includes('%') || matches(`/${first.replace(/\*.*/, '*')}`, `/${folder}`));
 }
 
 /**
@@ -59,29 +70,14 @@ export function coversSourceModules(pattern: string): boolean {
  * skips the Worker already.
  *
  * An excluded path never reaches the Worker: a miss in Vite goes to the asset Worker and 404s.
- * So a directory stays on the Worker when the first segment of a path the Worker answers names
- * it, and every directory does when that segment is dynamic. `claims` are those paths: route and
- * page patterns, redirect, rewrite and fallback sources, and header rule patterns, because the
- * Worker sets those headers.
+ * So a directory stays on the Worker if one of the `claims` can match a source module in it. They
+ * are the patterns of routes and pages, of redirect, rewrite and fallback rules, and of header
+ * rules, because the Worker sets those headers.
  */
 export function resolveDevSourceRoutingExclusions(
   directories: Iterable<string>,
-  claims: Iterable<string>,
+  claims: ReadonlyArray<DevFolderClaim>,
 ): Array<string> {
-  const claimed = new Set<string>();
-  for (const claim of claims) {
-    if (!claim.startsWith('/')) {
-      return [];
-    }
-    const segment = claim.slice(1).split('/', 1)[0];
-    if (segment === '') {
-      continue;
-    }
-    if (!PLAIN_PATH_SEGMENT.test(segment)) {
-      return [];
-    }
-    claimed.add(segment);
-  }
   const exclusions = [...directories]
     .filter(
       (name) =>
@@ -90,7 +86,7 @@ export function resolveDevSourceRoutingExclusions(
         !name.startsWith('.') &&
         !name.startsWith('_') &&
         name !== 'node_modules' &&
-        !claimed.has(name),
+        !claims.some((claim) => claimsFolder(claim, name)),
     )
     .sort()
     .flatMap((name) => SOURCE_MODULE_EXTENSIONS.map((extension) => `!/${name}/*.${extension}`));

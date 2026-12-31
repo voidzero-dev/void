@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { matchHeaderPattern, matchPattern, matchSegmentPattern } from '@void/edge';
 import { join, resolve } from 'pathslash';
 import pc from 'picocolors';
 import type { BuildEnvironment, BuildEnvironmentOptions, Plugin, Rolldown } from 'vite';
@@ -52,6 +53,7 @@ import {
   onServerListening,
   selectVoidCloudflareLogin,
 } from './plugin-dev-config.ts';
+import { devSubdomainsPlugin } from './plugin-dev-subdomains.ts';
 import { devTriggersHintPlugin } from './plugin-dev-triggers-hint.ts';
 import { drizzlePlugin } from './plugin-drizzle.ts';
 import { emailDevInboxPlugin } from './plugin-email-dev-inbox.ts';
@@ -86,7 +88,6 @@ import {
   createBareVoidRedirectPlugin,
   createServerRuntimeOptimizerPlugin,
   DEV_ASSET_ROUTING_EXCLUSIONS,
-  coversSourceModules,
   resolveDevSourceRoutingExclusions,
   createCloudflareBuiltinsExternalPlugin,
   createWorkerEnvironmentSanitizerPlugin,
@@ -1229,15 +1230,17 @@ export function voidPlugin(options?: {
     // Read the rule files each time: a rule added to `public/_redirects` or `public/_headers`
     // while the server runs can claim a directory.
     const rules = mergeRoutingRules({ dir: assetRoutingPublicDir, routing: config.routing });
-    const claims = [
+    const routed = [
       ...application.routes.map((route) => route.pattern),
       ...application.allWebsockets.map((route) => route.pattern),
-      ...[...rules.redirectRules, ...(rules.fallbackRules ?? [])].map((rule) => rule.source),
-      ...rules.headerRules.map((rule) => rule.pattern).filter(coversSourceModules),
-      ...(authEnabled ? ['/api/auth'] : []),
+      ...(authEnabled ? ['/api/auth/*'] : []),
     ];
+    // A rule for another hostname says nothing about this server.
+    const ruled = [...rules.redirectRules, ...(rules.fallbackRules ?? [])].flatMap(
+      ({ host, source }) => (host ? [] : [source]),
+    );
     try {
-      claims.push(...listPagePatternsSync(paths.pagesDir));
+      routed.push(...listPagePatternsSync(paths.pagesDir));
     } catch {
       // A page name the router rejects fails the page scan, which reports it.
       return [];
@@ -1245,7 +1248,11 @@ export function voidPlugin(options?: {
     const directories = readdirSync(root, { withFileTypes: true }).flatMap((entry) =>
       entry.isDirectory() && join(root, entry.name) !== assetRoutingPublicDir ? [entry.name] : [],
     );
-    return resolveDevSourceRoutingExclusions(directories, claims);
+    return resolveDevSourceRoutingExclusions(directories, [
+      ...routed.map((pattern) => ({ pattern, matches: matchSegmentPattern })),
+      ...ruled.map((pattern) => ({ pattern, matches: matchPattern })),
+      ...rules.headerRules.map(({ pattern }) => ({ pattern, matches: matchHeaderPattern })),
+    ]);
   }
 
   function resolveConfiguredAssetRoutingPolicy(): AssetRoutingPolicy {
@@ -1341,6 +1348,10 @@ export function voidPlugin(options?: {
     createUnresolvedImportRecoveryPlugin(),
     createWorkerEnvironmentSanitizerPlugin([DEFAULT_WORKER_ENVIRONMENT_NAME]),
     createWranglerCompatPersistPlugin(root, config),
+    devSubdomainsPlugin({
+      subdomains: config.routing?.subdomains === true,
+      isWorkerFirst: () => devSourceExclusions !== undefined,
+    }),
     devTriggerSecretGuardPlugin(),
     configRestartPlugin(root),
     restartPlugin(),

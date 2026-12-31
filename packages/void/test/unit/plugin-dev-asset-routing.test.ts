@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { matchHeaderPattern, matchPattern, matchSegmentPattern } from '@void/edge';
 import { normalizePath } from 'vite';
 import type { Plugin } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
@@ -407,14 +408,14 @@ describe('voidPlugin dev asset routing', () => {
     expect(assets?.not_found_handling).toBe('none');
   });
 
-  it('lets source modules in each top-level directory bypass the worker unless the app answers paths under it', async () => {
+  it('lets source modules in each top-level directory bypass the worker unless a route or rule can match them', async () => {
     const root = await createPagesProjectRoot();
     await writeFile(
       join(root, 'void.json'),
       JSON.stringify({
         worker: { compatibility_date: '2026-02-24' },
         routing: {
-          redirects: { '/components/old': '/' },
+          redirects: { '/components/*': '/' },
           headers: {
             '/workers/*': ['Cross-Origin-Embedder-Policy: require-corp'],
             '/*.html': ['Cache-Control: no-cache'],
@@ -447,7 +448,7 @@ describe('voidPlugin dev asset routing', () => {
 
     expect(assets?.run_worker_first).toEqual([
       ...viteInternals,
-      ...sourceModules('pages', 'routes', 'src'),
+      ...sourceModules('api', 'docs', 'pages', 'routes', 'src'),
       '/**',
     ]);
   });
@@ -468,7 +469,7 @@ describe('voidPlugin dev asset routing', () => {
   });
 
   it.each([
-    ['a dynamic top-level page', 'pages/[slug].tsx'],
+    ['a page that starts with a parameter', 'pages/[team]/[project].tsx'],
     ['a catch-all route', 'routes/[...path].ts'],
   ])('keeps every directory on the worker for %s', async (_, file) => {
     const root = await createPagesProjectRoot();
@@ -815,11 +816,15 @@ describe('voidPlugin dev asset routing', () => {
 });
 
 describe('resolveDevSourceRoutingExclusions', () => {
-  it('keeps a directory on the worker only when a claim starts with its name', () => {
+  const route = (pattern: string) => ({ pattern, matches: matchSegmentPattern });
+  const rule = (pattern: string) => ({ pattern, matches: matchPattern });
+  const headerRule = (pattern: string) => ({ pattern, matches: matchHeaderPattern });
+
+  it('keeps a directory on the worker only when a claim can match a module in it', () => {
     expect(
       resolveDevSourceRoutingExclusions(
         ['src', 'docs', 'lib'],
-        ['/', '/docs/:slug', '/src.json', '/lib-old/*'],
+        [route('/'), route('/docs/:slug'), rule('/src.json'), rule('/lib-old/*')],
       ),
     ).toEqual(sourceModules('lib', 'src'));
   });
@@ -856,10 +861,37 @@ describe('resolveDevSourceRoutingExclusions', () => {
     }
   });
 
-  it.each(['/:slug', '/*', '/:path{.+}', '/[id].json', '/~[user]', 'docs'])(
-    'keeps every directory on the worker for %s',
-    (claim) => {
-      expect(resolveDevSourceRoutingExclusions(['src'], ['/docs', claim])).toEqual([]);
-    },
-  );
+  it.each([
+    route('/:path{.+}'),
+    route('/:team/:project'),
+    route('/:team/:project/'),
+    route('/s[rest]/[file]'),
+    route('/src/main.ts'),
+    route('/src/my videos/:file'),
+    rule('/*'),
+    rule('/:folder/*'),
+    rule('/s*'),
+    rule('/:path*'),
+    rule('/%73rc/*'),
+    headerRule('*'),
+    headerRule('/*.ts'),
+    headerRule('/src/*.tsx'),
+  ])('keeps src/ on the worker for $pattern', (claim) => {
+    expect(resolveDevSourceRoutingExclusions(['src'], [route('/docs'), claim])).toEqual([]);
+  });
+
+  it.each([
+    route('/:slug'),
+    route('/:slug/'),
+    route('/~[user]'),
+    route('/[id].json'),
+    route('/:user/followers'),
+    route('/lib/:file'),
+    rule('/~:name'),
+    rule('/@:name/posts'),
+    rule('/~:name/*'),
+    headerRule('/*.html'),
+  ])('lets src/ bypass the worker for $pattern', (claim) => {
+    expect(resolveDevSourceRoutingExclusions(['src'], [claim])).toEqual(sourceModules('src'));
+  });
 });

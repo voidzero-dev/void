@@ -212,7 +212,7 @@ export function createPageRouteMarker(
   matchedRoutes: MatchedRoutes,
   options: {
     notFoundPage: false | PagesFallbackRouting;
-    files: Pick<AppFiles, 'answers' | 'mayBeInVite' | 'isInVite'>;
+    files: Pick<AppFiles, 'answers' | 'vite'>;
   },
 ): MiddlewareHandler {
   const { notFoundPage, files } = options;
@@ -239,9 +239,9 @@ export function createPageRouteMarker(
     let page: boolean | undefined;
     installPageRequestKind(c, () => (page ??= !files.answers(c.req.raw) && isPage()));
     const { ASSETS } = (c.env ?? {}) as RuntimeEnvironment;
-    if (ASSETS && files.mayBeInVite(c.req.raw) && isPage()) {
+    if (ASSETS && files.vite?.mayHave(c.req.raw) && isPage()) {
       // Middleware can't wait for the answer, so it has to be there before.
-      page = !(await files.isInVite(c.req.raw, ASSETS));
+      page = !(await files.vite.has(c.req.raw, ASSETS));
     }
     if (actionNameOf(c.req.raw)) {
       const handler = answering();

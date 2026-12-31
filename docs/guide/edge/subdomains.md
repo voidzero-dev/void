@@ -70,7 +70,39 @@ export default defineMiddleware(async (c, next) => {
 
 Anyone can make up a name, so answer 404 for the ones you don't know. On a public project the names are public too, so check the visitor here if not everyone may see a page.
 
-On the dev server, open `http://x7k2.localhost:5173`. It reaches the app without any setup.
+### In Development
+
+On the dev server, open `http://x7k2.localhost:5173`. It reaches the app without any setup. With `routing.subdomains`, every request for a subdomain goes to your app, as it does once deployed. That includes `/src/main.tsx`, `/@vite/client` and WebSockets, so middleware can show another dev server there. Paths under `/__void/` and some under `/cdn-cgi/` never reach your middleware.
+
+When your middleware calls `next()`, your app answers with its own pages and Vite's modules, and the pages hot reload. After you stop `vp dev` and start it again, reload these pages yourself.
+
+Your middleware also runs for every source module there, so a page with many modules loads more slowly than on `localhost`. [Redirects](./redirects.md) and [header rules](./headers.md) such as `/*` apply to the modules too.
+
+If a sign-in check covers every path, leave out the folder of the build's files with [`paths`](../server-routing.md#global-middleware). On the dev server, the check then also skips the modules that Vite serves, so the login page can load its scripts:
+
+```ts [middleware/02.auth.ts]
+import { defineMiddleware } from 'void';
+import { isSignedIn } from '../lib/session';
+
+export const paths = ['/**', '!/assets/**'];
+
+export default defineMiddleware(async (c, next) => {
+  if (c.req.path !== '/login' && !(await isSignedIn(c))) {
+    return c.redirect('/login');
+  }
+  await next();
+});
+```
+
+`isSignedIn` stands for your own code. Keep the check in a separate file from middleware that shows previews, which needs every request.
+
+Vite still serves its own files before your middleware runs in these cases:
+
+- The hostname isn't one level below `localhost` or your `server.host`. Examples are `a.b.localhost` and a hostname from `server.allowedHosts`.
+- Your app uses `cloudflare.routes` instead of `routing.subdomains`.
+- Your app has its own Worker in `cloudflare.main`.
+- Your app uses a [framework](../../integrations/frameworks/overview.md) with its own dev server.
+- Your own server runs Vite in [middleware mode](https://vite.dev/guide/ssr#setting-up-the-dev-server).
 
 ### On a Protected Project
 

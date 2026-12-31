@@ -297,7 +297,34 @@ Without `paths`, middleware runs for every request, including each script, style
 
 Cron jobs, queue batches and Void's other `/__void` endpoints don't go through global middleware or your routes, so a sign-in redirect or a catch-all route can't answer them. To log or time a job, [do it in the handler](./jobs.md#logging-and-timing).
 
-In development, Vite serves its own files and your source modules, such as `/src/main.tsx`, without running middleware. Source modules in a folder that a route, redirect or header rule covers go through it, as do requests for pages, API routes and every other path.
+In development on `localhost`, Vite serves its own files, such as `/@vite/client`, without running middleware. It does the same for the `.ts`, `.tsx`, `.jsx`, `.vue` and `.svelte` files in a folder of your project, such as `/src/main.tsx`, even if the file at that URL is in `public/`. Every other request runs middleware. Source modules run it too in these cases:
+
+- A route, page, redirect, rewrite, fallback or header rule can match a source module in that folder. `/:slug` and `/~:name` can't. `/:team/:project` and `/*` can, for every folder.
+- You open the app on a [subdomain](./edge/subdomains.md#in-development).
+- The [target](../integrations/nodejs-bun-deno.md) is Node.js, Bun or Deno.
+
+If a page with many modules loads slowly in development, start the route with fixed text, such as `/t/:team/:project`.
+
+With `paths = ['/**', '!/assets/**']`, middleware skips the module scripts and workers that Vite serves, because a build puts them in `/assets/`. A sign-in check then doesn't stop the login page's scripts. It still runs for the page's images and `<link>` stylesheets.
+
+If your check leaves out `/assets/` in its code, move the folder to `paths`. In development, the modules have other URLs, such as `/pages/login.tsx`. Where modules run middleware, such as on a subdomain, a check in code redirects them too, and the login page can't start:
+
+```ts
+import { defineMiddleware } from 'void';
+import { isSignedIn } from '../lib/session';
+
+export const paths = ['/**', '!/assets/**']; // [!code ++]
+
+export default defineMiddleware(async (c, next) => {
+  const isOpen = c.req.path === '/login' || c.req.path.startsWith('/assets/'); // [!code --]
+  const isOpen = c.req.path === '/login'; // [!code ++]
+  return isOpen || (await isSignedIn(c)) ? next() : c.redirect('/login');
+});
+```
+
+A route and a file in your project can have the same path, such as `routes/docs/[...path].ts` and `docs/guide.md`. In development, an `import`, a `<script type="module">` or a worker gets the file. Every other request gets the route. A page such as `pages/[...slug].tsx` only answers when the browser opens a page, so its images, styles and `fetch()` calls get the file.
+
+If you open the app from another computer on plain HTTP, the browser doesn't say what it loads. A matching route then also answers an `import`, and a sign-in check also stops the login page's scripts. Use HTTPS there.
 
 Use `basicAuth()` for a temporary site gate. Void's reserved `/__void` endpoints remain accessible for deployment and development tooling. Read credentials through callbacks:
 

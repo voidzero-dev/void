@@ -23,7 +23,8 @@ import type { AssetBinding } from '../env/bindings.ts';
 import { executeComposedHandler, getHandlerComposition } from '../handler/composition.ts';
 import type { CloudContext } from '../handler/index.ts';
 import type { RoutingContext, RoutingRule, RoutingRuntime } from './index.ts';
-import { FILE_IN_VITE, isPageResource } from './page-resource.ts';
+import { FILE_IN_VITE } from './page-resource.ts';
+import type { isModuleImport } from './page-resource.ts';
 import { markServedFile, markStaticAsset } from './static-asset-marker.ts';
 import { fetchStaticAsset, isWebSocketUpgrade } from './worker.ts';
 import type { RuntimeEnvironment } from './worker.ts';
@@ -62,9 +63,14 @@ const STABLE_URL_POLICY: FilePolicy = [['cache-control', PUBLIC_FILE_CACHE_CONTR
 /** Whether an answer is a file, and not a redirect to its own spelling or a failed range. */
 const sendsFile = ({ status }: Response): boolean => [200, 206, 304].includes(status);
 
-/** The binding of an SPA answers a missing path with its shell, and HTML is always listed. */
-const isMissingFile = ({ status, headers }: Response, isListed: boolean): boolean =>
-  status === 404 || (!isListed && headers.get('content-type')?.startsWith('text/html') === true);
+/**
+ * Whether the binding has a file at the URL it was asked for, also one that Vite can't compile. The
+ * binding of an SPA answers a missing path with its shell, and HTML is always listed.
+ */
+export const hasFile = (response: Response, isListed: boolean): boolean =>
+  response.statusText === FILE_IN_VITE ||
+  (response.status !== 404 &&
+    (isListed || !response.headers.get('content-type')?.startsWith('text/html')));
 
 /** Adds a file's headers. */
 function withFilePolicy(response: Response, policy: FilePolicy): Response {
@@ -101,12 +107,16 @@ export function sendRoutedFile(
 }
 
 export type AppFiles = Readonly<{
+  /** In dev, the files and modules that no list has. */
+  vite?: Readonly<{
+    /** Whether a page loads this URL, so that Vite may have it. A page of the app can have it too. */
+    mayHave: (request: Request) => boolean;
+    has: (request: Request, assets: AssetBinding) => Promise<boolean>;
+  }>;
+  /** The file's answer, or undefined when the app has to answer after all. */
+  fetchFile: (c: Context, routing: RoutingRuntime) => Promise<Response | undefined>;
   /** Whether a file, or a missing file of the build, answers this request before any route or page. */
   answers: (request: Request) => boolean;
-  /** Whether `answers()` only goes by the extension. In dev, a page can have such a URL too. */
-  mayBeInVite: (request: Request) => boolean;
-  /** Asks Vite whether it has a file or module for such a request. */
-  isInVite: (request: Request, assets: AssetBinding) => Promise<boolean>;
   /**
    * Whether a path is for a file in the build's folder, whether or not it exists. Only a route or
    * page that is itself in the folder answers there, so not one that matches every path.
@@ -120,13 +130,19 @@ export type AppFiles = Readonly<{
   handler: (routing: RoutingRuntime) => MiddlewareHandler;
 }>;
 
+const assetsOf = (c: Context): AssetBinding | undefined =>
+  (c.env as RuntimeEnvironment | undefined)?.ASSETS;
+
 const readsFile = ({ method }: Request): boolean => method === 'GET' || method === 'HEAD';
 
 /**
  * Decides which requests are for files, from the build's list alone. In dev the list has the names
- * in `public/`, and a page can also load the app's own modules, which only Vite knows.
+ * in `public/`, and `dev` tells which requests can be for a module of the app.
  */
-export function createAppFiles(list: AppFileList, options: { dev?: boolean } = {}): AppFiles {
+export function createAppFiles(
+  list: AppFileList,
+  dev?: Readonly<{ isModuleImport: typeof isModuleImport }>,
+): AppFiles {
   const { buildFolder, htmlHandling } = list;
   const routed = new Set(list.routed);
   const find = (pathname: string) => findDeployFile(list.files, pathname, htmlHandling);
@@ -154,36 +170,33 @@ export function createAppFiles(list: AppFileList, options: { dev?: boolean } = {
     const name = nameOf(pathname);
     return name !== undefined && routed.has(name);
   };
-  const isKnown = (request: Request): boolean => {
+  const answers = (request: Request): boolean => {
     const { pathname } = new URL(request.url);
-    return policy(pathname) !== undefined || isBuildFile(pathname);
+    return (
+      !isWebSocketUpgrade(request) &&
+      (policy(pathname) !== undefined ||
+        isBuildFile(pathname) ||
+        dev?.isModuleImport(request) === true)
+    );
   };
-  const mayBeInVite = (request: Request): boolean =>
-    options.dev === true &&
-    isPageResource(request) &&
-    !isWebSocketUpgrade(request) &&
-    !isKnown(request);
-  const answers = (request: Request): boolean =>
-    mayBeInVite(request) || (!isWebSocketUpgrade(request) && isKnown(request));
-  /** The file's answer, or undefined when the app has to answer after all. */
-  const answerFile = async (
-    c: Context,
-    routing: RoutingRuntime,
-    assets: AssetBinding,
-  ): Promise<Response | undefined> => {
+  const fetchFile: AppFiles['fetchFile'] = async (c, routing) => {
+    const assets = assetsOf(c);
+    if (!assets) {
+      return undefined;
+    }
     const request = c.req.raw;
     const { pathname, search } = new URL(request.url);
     const match = find(pathname);
-    if (options.dev && match && 'redirect' in match && !routing.sendsNamedFile(c)) {
+    if (dev && match && 'redirect' in match && !routing.sendsNamedFile(c)) {
       return c.redirect(match.redirect + search, 307);
     }
     // Vite only knows a file by its name on disk.
-    const name = options.dev && match ? fileName(match) : undefined;
+    const name = dev && match ? fileName(match) : undefined;
     const response = await fetchRequestedFile(assets, c, routing, name);
     if (response.statusText === FILE_IN_VITE) {
       return response;
     }
-    if (!isMissingFile(response, match !== undefined)) {
+    if (hasFile(response, match !== undefined)) {
       // From the context, so headers that middleware set before `next()` stay.
       const { body, status } = response;
       const headers = new Headers(response.headers);
@@ -200,7 +213,7 @@ export function createAppFiles(list: AppFileList, options: { dev?: boolean } = {
         : STABLE_URL_POLICY;
       const file = withFilePolicy(
         answer,
-        options.dev ? [] : own.filter(([header]) => header !== 'set-cookie'),
+        dev ? [] : own.filter(([header]) => header !== 'set-cookie'),
       );
       const type = file.headers.get('content-type');
       if (type && /^text\/[^;]+$/.test(type)) {
@@ -218,21 +231,15 @@ export function createAppFiles(list: AppFileList, options: { dev?: boolean } = {
   };
   return {
     answers,
-    mayBeInVite,
-    isInVite: async (request, assets) => {
-      const response = await fetchStaticAsset(assets, fileRequest(request, 'manual'));
-      await response.body?.cancel();
-      return response.statusText === FILE_IN_VITE || !isMissingFile(response, false);
-    },
+    fetchFile,
     isBuildFile,
     isRouted,
     policy,
     handler: (routing) => async (c, next) => {
       const request = c.req.raw;
       const { pathname } = new URL(request.url);
-      const assets = (c.env as RuntimeEnvironment | undefined)?.ASSETS;
       const built = isBuildFile(pathname) && !isWebSocketUpgrade(request);
-      if (!assets || !(built || answers(request))) {
+      if (!assetsOf(c) || !(built || answers(request))) {
         return next();
       }
       const match = find(pathname);
@@ -245,10 +252,10 @@ export function createAppFiles(list: AppFileList, options: { dev?: boolean } = {
         return next();
       }
       if (isRouted(pathname)) {
-        c.set(ROUTED_FILE_KEY, () => answerFile(c, routing, assets));
+        c.set(ROUTED_FILE_KEY, () => fetchFile(c, routing));
         return next();
       }
-      return (await answerFile(c, routing, assets)) ?? next();
+      return (await fetchFile(c, routing)) ?? next();
     },
   };
 }

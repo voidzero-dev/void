@@ -2,20 +2,24 @@ import { existsSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { pathToFileURL } from 'node:url';
-import { matchLiteralPattern, replaceNotFound, requestsMissingPage } from '@void/edge';
+import { replaceNotFound, requestsMissingPage } from '@void/edge';
 import { dirname, join, relative, resolve } from 'pathslash';
 import { isFileServingAllowed } from 'vite';
 import type { Plugin } from 'vite';
 import { findVoidDependentPackages } from './installed-packages.ts';
-import { isViteModule } from './plugin-dev-config.ts';
+import { findViteModule } from './plugin-dev-config.ts';
 import type { RoutingPluginApi } from './plugin-routing.ts';
-import { DEV_ASSET_ROUTING_EXCLUSIONS } from './plugin-worker-environment.ts';
 import { PRECOMPRESSED_ASSET_DIR, precompressAssets } from './precompress-assets.ts';
 import { readProjectPaths } from './project-paths.ts';
 import type { AssetBinding } from './runtime/env/bindings.ts';
 import type { AppFileList } from './runtime/routing/files.ts';
 import { createNodeAssets } from './runtime/routing/node-files.ts';
-import { FILE_IN_VITE, isPageResource } from './runtime/routing/page-resource.ts';
+import {
+  FILE_IN_VITE,
+  isModuleImport,
+  isPageResource,
+  isViteUrl,
+} from './runtime/routing/page-resource.ts';
 
 /** Imports that require CF bindings and are not available in Node.js mode. */
 const CF_ONLY_IMPORTS: Array<string> = [
@@ -32,9 +36,6 @@ const CF_ONLY_IMPORTS: Array<string> = [
 const CF_ONLY_REGEX = new RegExp(
   `^(${CF_ONLY_IMPORTS.map((s) => s.replace('/', String.raw`\/`)).join('|')})$`,
 );
-
-/** What Vite answers itself on both dev servers. Other paths that start with `/@` are the app's. */
-const VITE_PATHS = DEV_ASSET_ROUTING_EXCLUSIONS.map((rule) => rule.slice(1));
 
 type NodeTarget = 'node' | 'bun' | 'deno';
 type HonoApp = {
@@ -63,10 +64,7 @@ function honoMiddleware(
           : `http://${req.headers.host || 'localhost'}${req.url}`,
       );
       const path = url.pathname;
-      if (
-        path.startsWith('/__') ||
-        VITE_PATHS.some((pattern) => matchLiteralPattern(pattern, path))
-      ) {
+      if (path.startsWith('/__') || isViteUrl(path)) {
         next();
         return;
       }
@@ -308,18 +306,25 @@ export function nodeTargetPlugin(
       // The app asks this binding for files, as it asks `dist/client` in production.
       const assetsFor = (publicFiles: AssetBinding): AssetBinding => ({
         async fetch(request) {
-          if (!isPageResource(request)) {
+          const isImport = isModuleImport(request);
+          if (!isImport && !isPageResource(request)) {
             return publicFiles.fetch(request);
           }
           const { pathname, search, searchParams } = new URL(request.url);
+          const hasModule = async () => {
+            const id = await findViteModule(server, pathname + search);
+            // For an import of `/docs/v1.2`, Vite also finds `docs/v1.2.json`. No other request gets it.
+            const path = pathname.slice(base.length - 1);
+            const isLonger = ['.', '/'].some((next) => id?.includes(path + next));
+            return id !== undefined && (isImport || !isLonger);
+          };
           const inVite = new Response(null, { status: 404, statusText: FILE_IN_VITE });
           // A module that imports a file from `public/` gets a module.
-          if (searchParams.has('import') && (await isViteModule(server, pathname + search))) {
+          if (searchParams.has('import') && (await hasModule())) {
             return inVite;
           }
           const file = await publicFiles.fetch(request);
-          return file.status === 404 &&
-            ((await isOnDisk(request)) || (await isViteModule(server, pathname + search)))
+          return file.status === 404 && ((await isOnDisk(request)) || (await hasModule()))
             ? inVite
             : file;
         },

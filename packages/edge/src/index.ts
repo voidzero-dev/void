@@ -31,6 +31,7 @@ export { decodeFilePath, encodeFilePath } from './file-path.ts';
 export {
   anyMiddlewareMatcher,
   EVERY_PATH,
+  leavesOutFolder,
   middlewarePathMatcher,
   type MiddlewarePathList,
 } from './middleware-paths.ts';
