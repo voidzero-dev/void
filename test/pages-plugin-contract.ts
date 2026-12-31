@@ -10,6 +10,10 @@ export function definePagesPluginTests(
 ): void {
   const TMP = root;
   const PAGES_DIR = join(TMP, 'pages');
+  /** The build of an app without a Pages client. Its pages reload for missing files too. */
+  const ONLY_BUILD_ID: { define: Record<string, unknown> } = {
+    define: { __VOID_PAGES_BUILD_ID__: expect.stringMatching(/^"[0-9a-f]{12}"$/) },
+  };
   type HookWithHandler<T> = { handler: T };
   type PagesPluginHooks = {
     buildStart?: (() => Promise<void>) | HookWithHandler<() => Promise<void>>;
@@ -82,7 +86,7 @@ export function definePagesPluginTests(
       );
 
       const plugin = pagesPlugin(PAGES_DIR) as PagesPluginHooks;
-      expect(await getHookHandler(plugin.config)({}, { command: 'build' })).toBeUndefined();
+      expect(await getHookHandler(plugin.config)({}, { command: 'build' })).toEqual(ONLY_BUILD_ID);
     });
 
     it.each([
@@ -102,7 +106,7 @@ export function definePagesPluginTests(
           build: { rollupOptions: { input: { 'pages-client': 'virtual:void-pages-client' } } },
         });
       } else {
-        expect(config).toBeUndefined();
+        expect(config).toEqual(ONLY_BUILD_ID);
       }
     });
 
@@ -129,7 +133,7 @@ export function definePagesPluginTests(
             build: { rollupOptions: { input: { 'pages-client': 'virtual:void-pages-client' } } },
           });
         } else {
-          expect(config).toBeUndefined();
+          expect(config).toEqual(ONLY_BUILD_ID);
         }
       },
     );
@@ -137,7 +141,7 @@ export function definePagesPluginTests(
     it('omits pages-client for Markdown pages', async () => {
       await writePage('index.md', '# Home');
       const plugin = pagesPlugin(PAGES_DIR) as PagesPluginHooks;
-      expect(await getHookHandler(plugin.config)({}, { command: 'build' })).toBeUndefined();
+      expect(await getHookHandler(plugin.config)({}, { command: 'build' })).toEqual(ONLY_BUILD_ID);
     });
 
     it.each([
@@ -178,7 +182,9 @@ export function definePagesPluginTests(
         await writePage(`index.server.${extension}`, 'export const loader = () => ({ count: 0 });');
 
         const plugin = pagesPlugin(PAGES_DIR) as PagesPluginHooks;
-        expect(await getHookHandler(plugin.config)({}, { command: 'build' })).toBeUndefined();
+        expect(await getHookHandler(plugin.config)({}, { command: 'build' })).toEqual(
+          ONLY_BUILD_ID,
+        );
       },
     );
 

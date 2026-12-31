@@ -361,7 +361,7 @@ describe('markdown-blog playground', () => {
       const res = await fetch(`${PREVIEW_BASE}/posts/client-script-test`);
       const html = await res.text();
       const body = html.match(/<body[^>]*>([\s\S]*)<\/body>/)![1];
-      const tags = body.match(/<script\s+type="module"\s+src="[^"]+"><\/script>/g);
+      const tags = body.match(/<script\s+type="module"\s+src="[^"]+"[^>]*><\/script>/g);
       expect(tags).not.toBeNull();
       expect(tags!.length).toBeGreaterThanOrEqual(2);
 
