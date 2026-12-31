@@ -146,29 +146,28 @@ export function createBareVoidRedirectPlugin(): Plugin {
 }
 
 /**
- * Let `beginRequest()` begin requests in a Worker whose entry the app wrote: the main Worker of an app
- * with `cloudflare.main`, and every auxiliary Worker. The entry that Void generates for `generatedEntry`
- * does so itself.
+ * Prepare every Worker for `waitUntil()`, and each one whose entry the app wrote for
+ * `beginRequest()`: the main Worker of an app with `cloudflare.main`, and every auxiliary Worker. The
+ * entry that Void generates for `generatedEntry` begins requests itself.
  *
  * Cloudflare's plugin starts each Worker at this module, before the app's entry, so it doesn't
- * matter how the helpers get into the Worker, such as bundled in a dependency. A request needs
- * `AsyncLocalStorage`. The same plugin lists `node:async_hooks` as a builtin of a Worker that has it,
- * from the final flags and compatibility date. The others stay as they are.
+ * matter how or when the helpers get into the Worker, such as with a `require()` in a dependency. A
+ * request needs `AsyncLocalStorage`. The same plugin lists `node:async_hooks` as a builtin of a Worker
+ * that has it, from the final flags and compatibility date.
  */
 export function createWorkerRequestSupportPlugin(generatedEntry?: string): Plugin {
   return {
     name: 'void:worker-request-support',
-    applyToEnvironment(environment) {
-      return (
-        environment.name !== generatedEntry &&
-        environment.config.resolve.builtins.includes('node:async_hooks')
-      );
-    },
     transform: {
       filter: { id: /^\0virtual:cloudflare\/worker-entry$/ },
       handler(code) {
-        const support = fileURLToPath(import.meta.resolve('#self/runtime/request-support'));
-        return { code: `import ${JSON.stringify(support)};\n${code}`, map: null };
+        const { name, config } = this.environment;
+        const support = [import.meta.resolve('#self/runtime/cloudflare-wait-until')];
+        if (name !== generatedEntry && config.resolve.builtins.includes('node:async_hooks')) {
+          support.push(import.meta.resolve('#self/runtime/request-support'));
+        }
+        const imports = support.map((url) => `import ${JSON.stringify(fileURLToPath(url))};\n`);
+        return { code: imports.join('') + code, map: null };
       },
     },
   };

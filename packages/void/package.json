@@ -30,6 +30,7 @@
     "#self/_env": "./dist/runtime/env/host.mjs",
     "#self/ai-search-local": "./dist/runtime/ai-search/local-worker.mjs",
     "#self/runtime/request-support": "./dist/runtime/request-support.mjs",
+    "#self/runtime/cloudflare-wait-until": "./dist/runtime/cloudflare-wait-until.mjs",
     "#self/runtime/db-session": "./dist/runtime/db/session.mjs",
     "#self/email": "./dist/runtime/email/index.mjs",
     "#self/env": "./dist/runtime/env/public.mjs",
