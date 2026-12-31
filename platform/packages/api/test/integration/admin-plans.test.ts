@@ -216,6 +216,19 @@ describe('administrator plan dashboard', () => {
     expect((await apply(proposed)).status).toBe(303);
   });
 
+  test('refuses the Images limit of a form that was opened before Images was turned off', async () => {
+    const fields = await editFields('free');
+    const response = await request(`${home}/preview`, {
+      ...fields,
+      action: 'set',
+      id: 'free',
+      revision: '0',
+      imageTransformationsPerMonth: '5',
+    });
+    expect(response.status).toBe(400);
+    expect(await response.text()).toContain('Turn on Cloudflare Images with');
+  });
+
   test('sets the largest Sandbox from the edit form', async () => {
     const html = await (await request(`${home}/pro/edit`)).text();
     expect(html).toContain('Largest Sandbox');
