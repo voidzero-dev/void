@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import type { ErrorHandler } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { except } from 'hono/combine';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
@@ -36,8 +37,8 @@ const operatorBodyLimit = (kibibytes: number) =>
       ),
   });
 
-export const operatorApi = new Hono<ApiEnv>();
-operatorApi.onError((thrown, context) => {
+/** Answers an error as JSON, for the operator API and for requests the admin pages send. */
+export const operatorErrorResponse: ErrorHandler<ApiEnv> = (thrown, context) => {
   const error = asOperatorError(thrown);
   if (error instanceof AuthenticationConfigurationError) {
     return apiError(context, error.status as ContentfulStatusCode, error.code, error.message);
@@ -67,7 +68,10 @@ operatorApi.onError((thrown, context) => {
     'internal_error',
     'The operator request failed. Inspect platform events before retrying a mutation.',
   );
-});
+};
+
+export const operatorApi = new Hono<ApiEnv>();
+operatorApi.onError(operatorErrorResponse);
 operatorApi.use('*', async (context, next) => {
   context.header('Cache-Control', 'no-store');
   context.header('X-Void-Operator-Api-Version', '1');

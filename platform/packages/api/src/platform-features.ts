@@ -13,7 +13,9 @@ import {
   platformDeploymentSchemaVersion,
   platformFeaturePlanNote,
   platformFeatureSlug,
+  platformFeaturePermissions,
   platformFeatureTokenChecks,
+  platformFeatureWorks,
   SECURITY_SCANNER_STEP,
   stoppedRollbackMessage,
 } from '@void/platform';
@@ -24,12 +26,12 @@ import type {
   PlatformTokenCheck,
 } from '@void/platform';
 import { SECURITY_MODE_LABELS } from '@void/platform/security-policy';
-import { sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import {
   tryInstallationLifecycleLock,
   waitForInstallationLifecycleLock,
 } from './auth/configuration.ts';
-import { versionUsesFeature } from './capabilities.ts';
+import { getPlatformCapabilities, versionUsesFeature } from './capabilities.ts';
 import type { DeployedVersionFeatures } from './capabilities.ts';
 import { platformCloudflareApi } from './cloudflare-client.ts';
 import { PlatformBusyError } from './cloudflare-read-budget.ts';
@@ -40,7 +42,10 @@ import { readInstallationRecord, readRollbackWait } from './installation-record.
 import type { InstallationRecord } from './installation-record.ts';
 import { OperatorError, operatorBusyError } from './operator/common.ts';
 import { hasSqlState } from './pg-errors.ts';
+import { setPlatformSetting } from './platform-settings.ts';
 import { usesCustomDomainRoutes } from './provisioning/custom-domain-routes.ts';
+import { queryProjectImages } from './routes/usage.ts';
+import { platformSettings } from './schema.ts';
 import { installationZeroTrustProtects, readSecurityPolicyLenient } from './security/policy.ts';
 import { securityProjectInScopeSql } from './security/project-policy.ts';
 import { assertPublicGateOff } from './security/public-gate.ts';
@@ -54,6 +59,8 @@ export type PlatformFeatureProject = Readonly<{
   id: string;
   slug: string;
   deployedAt: string | null;
+  /** The images the platform made for it this month, when it is about to stop making them. */
+  images?: number | undefined;
 }>;
 
 /**
@@ -67,12 +74,19 @@ export type PlatformFeatureConfirmation = Readonly<{
   projects: ReadonlyArray<string>;
   /** What the change does besides the setting, as the preview worded it. */
   work: ReadonlyArray<string>;
+  /**
+   * The feature that this one is a part of, such as `ai`, if it was off. This one then didn't work,
+   * so turning it off stopped nothing. The CLI always says what it stops, and leaves this out.
+   */
+  needs: string | null;
 }>;
 
 /** What a change does, apart from the setting itself. */
 type PlatformFeatureImpact = Readonly<{
   projects: ReadonlyArray<PlatformFeatureProject>;
   work: ReadonlyArray<string>;
+  /** The feature that this one is a part of, while that one is off. */
+  needs: PlatformCapabilityName | null;
 }>;
 
 export type PlatformFeatureChangeResult = Readonly<{
@@ -83,11 +97,12 @@ export type PlatformFeatureChangeResult = Readonly<{
 }>;
 
 /**
- * What a check of the platform's token responds with when Cloudflare refuses it, and when Cloudflare
- * doesn't say. The audit log keeps the status, which is how the last check of a feature is found.
+ * Why the last check of the platform's token for a feature didn't pass: Cloudflare refused the
+ * token, or didn't say. It stays until a check passes, or the feature changes.
  */
-export const TOKEN_PERMISSION_MISSING_STATUS = 424;
-export const TOKEN_CHECK_FAILED_STATUS = 503;
+export type FeatureTokenProblem = 'missing' | 'unchecked';
+
+const TOKEN_PROBLEM_KEY = 'featureTokenProblem.';
 
 /** The feature a request names, such as `ai-search`. */
 export function parsePlatformFeature(slug: string): PlatformCapabilityName {
@@ -141,6 +156,54 @@ export async function readPlatformFeaturesReadOnlyReason(
   return operation && operation.phase !== 'complete' && operation.phase !== 'failed'
     ? `Features can't change during ${operation.action === 'upgrade' || operation.action === 'install' || operation.action === 'enable' ? 'an' : 'a'} ${operation.action}. Try again when it finishes.`
     : "Features can't change until the last platform command has finished. Run `void platform status` to see what is left.";
+}
+
+export type PlatformFeatureSettings = Readonly<{
+  features: ReadonlyArray<
+    Readonly<{
+      name: PlatformCapabilityName;
+      on: boolean;
+      /** Its own setting. It can be on while the feature that this one is a part of is off. */
+      saved: boolean;
+      /** The feature that this one is a part of, while that one is off. */
+      needs: PlatformCapabilityName | null;
+    }>
+  >;
+  readOnlyReason: string | null;
+  /** The projects that use each feature. */
+  projects: Awaited<ReturnType<typeof readPlatformFeatureProjects>>;
+}>;
+
+/**
+ * Whether projects can use each feature, in table order, and which ones do. The `env` of an admin page
+ * has the saved settings.
+ */
+export async function readPlatformFeatureSettings(
+  db: DbOrTx,
+  env: Pick<FeatureEnv, 'PLATFORM_CAPABILITIES' | 'PLATFORM_INSTALLATION_ID'>,
+): Promise<PlatformFeatureSettings> {
+  const capabilities = getPlatformCapabilities(env);
+  return {
+    features: PLATFORM_SWITCH_FEATURES.map((name) => {
+      const { partOf } = PLATFORM_FEATURES[name];
+      return {
+        name,
+        on: platformFeatureWorks(name, capabilities),
+        saved: capabilities[name] === true,
+        needs: partOf && !capabilities[partOf] ? partOf : null,
+      };
+    }),
+    readOnlyReason: await requireInstallationRecord(db, env).then(
+      ({ manifest }) => readPlatformFeaturesReadOnlyReason(db, manifest),
+      (error: unknown) => {
+        if (error instanceof OperatorError && error.code === 'invalid_installation') {
+          return error.message;
+        }
+        throw error;
+      },
+    ),
+    projects: await readPlatformFeatureProjects(db, { capabilities }),
+  };
 }
 
 /**
@@ -219,6 +282,7 @@ function assertFeatureWouldWork(
 
 /** Throws unless the platform can turn the feature on: what it needs first, then its token. */
 async function assertFeatureCanTurnOn(
+  db: Db,
   env: FeatureEnv,
   budget: ReadBudget,
   { deployment }: PlatformInstallationManifest,
@@ -241,8 +305,48 @@ async function assertFeatureCanTurnOn(
     await budget.spend(checks.length);
     await Promise.all(checks.map((check) => checkRuntimeToken(env, budget, name, check)));
   } catch (error) {
-    throw error instanceof PlatformBusyError ? operatorBusyError(error) : error;
+    // Cloudflare wasn't asked, so what the last check found still holds.
+    if (error instanceof PlatformBusyError) {
+      throw operatorBusyError(error);
+    }
+    if (error instanceof OperatorError) {
+      await saveTokenProblem(
+        db,
+        name,
+        error.code === 'token_permission_missing'
+          ? 'missing'
+          : error.code === 'token_check_failed'
+            ? 'unchecked'
+            : null,
+      );
+    }
+    throw error;
   }
+  await saveTokenProblem(db, name, null);
+}
+
+async function saveTokenProblem(
+  db: DbOrTx,
+  name: PlatformCapabilityName,
+  problem: FeatureTokenProblem | null,
+): Promise<void> {
+  const key = `${TOKEN_PROBLEM_KEY}${name}`;
+  if (problem) {
+    await setPlatformSetting(db, key, problem);
+  } else {
+    await db.delete(platformSettings).where(eq(platformSettings.key, key));
+  }
+}
+
+/** The features whose last token check didn't pass. */
+export async function readTokenProblems(
+  db: DbOrTx,
+): Promise<ReadonlyMap<string, FeatureTokenProblem>> {
+  const { rows } = await db.execute<{ name: string; problem: FeatureTokenProblem }>(sql`
+    SELECT substr(key, ${TOKEN_PROBLEM_KEY.length + 1}::integer) AS name, value #>> '{}' AS problem
+    FROM platform_settings WHERE starts_with(key, ${TOKEN_PROBLEM_KEY})
+  `);
+  return new Map(rows.map(({ name, problem }) => [name, problem]));
 }
 
 async function checkRuntimeToken(
@@ -282,19 +386,20 @@ async function checkRuntimeToken(
       throw new OperatorError(409, refuse.message, 'invalid_state');
     }
     const details = { feature: platformFeatureSlug(name), permission };
+    const { uncheckedPermissions = [] } = PLATFORM_FEATURES[name];
     // A proxy in front of Cloudflare's API can respond with a 403 too, and says nothing about the token.
     if (isDefinitiveCloudflareRefusal(error) && (error.status === 401 || error.status === 403)) {
       const planNote = platformFeaturePlanNote(name);
       throw new OperatorError(
-        TOKEN_PERMISSION_MISSING_STATUS,
-        `Cloudflare refused the platform's token. Add ${permission} to it. The token's value stays the same.${planNote ? ` ${planNote}` : ''}`,
+        424,
+        `Cloudflare refused the platform's token. Add ${[permission, ...uncheckedPermissions].join(' and ')} to it. The token's value stays the same.${planNote ? ` ${planNote}` : ''}`,
         'token_permission_missing',
         details,
       );
     }
     console.error('[features] runtime token check failed:', error);
     throw new OperatorError(
-      TOKEN_CHECK_FAILED_STATUS,
+      503,
       `Cloudflare didn't answer, so Void doesn't know if the token has ${permission}. Nothing changed.`,
       'token_check_failed',
       details,
@@ -309,8 +414,10 @@ async function readFeatureImpact(
   { name, on }: PlatformFeatureChange,
 ): Promise<PlatformFeatureImpact> {
   const projects = (await readPlatformFeatureProjects(db, deployment)).get(name) ?? [];
+  const { partOf } = PLATFORM_FEATURES[name];
+  const needs = partOf && !deployment.capabilities[partOf] ? partOf : null;
   if (!on) {
-    return { projects, work: [] };
+    return { projects, work: [], needs };
   }
   const parts = PLATFORM_SWITCH_FEATURES.filter(
     (part) => PLATFORM_FEATURES[part].partOf === name && deployment.capabilities[part],
@@ -324,7 +431,7 @@ async function readFeatureImpact(
       work.push(`starts scanning again with the saved mode, ${SECURITY_MODE_LABELS[mode]}`);
     }
   }
-  return { projects, work };
+  return { projects, work, needs };
 }
 
 function isTextList(list: unknown): list is Array<string> {
@@ -340,7 +447,7 @@ export function parseFeatureConfirmation(value: unknown): PlatformFeatureConfirm
       'confirmation_required',
     );
   }
-  const { current, projects, work } = isRecord(value) ? value : {};
+  const { current, projects, work, needs } = isRecord(value) ? value : {};
   if ((current !== 'on' && current !== 'off') || !isTextList(projects) || !isTextList(work)) {
     throw new OperatorError(
       400,
@@ -348,16 +455,16 @@ export function parseFeatureConfirmation(value: unknown): PlatformFeatureConfirm
       'invalid_argument',
     );
   }
-  return { current, projects, work };
+  return { current, projects, work, needs: typeof needs === 'string' ? needs : null };
 }
 
 /** Throws when a change would do something that the preview didn't show. */
 function assertFeatureChangeConfirmed(
   { name, on }: PlatformFeatureChange,
   confirmed: PlatformFeatureConfirmation,
-  { projects, work }: PlatformFeatureImpact,
+  { projects, work, needs }: PlatformFeatureImpact,
 ): void {
-  const { title, plural } = PLATFORM_FEATURES[name];
+  const { title, plural, partOf } = PLATFORM_FEATURES[name];
   const confirmedIds = new Set(confirmed.projects);
   const newProjects = on ? [] : projects.filter(({ id }) => !confirmedIds.has(id));
   const newWork = work.filter((entry) => !confirmed.work.includes(entry));
@@ -369,6 +476,9 @@ function assertFeatureChangeConfirmed(
       ? [`more projects use ${title}: ${newProjects.map(({ slug }) => slug).join(', ')}`]
       : []),
     ...(newWork.length > 0 ? [`this now also ${newWork.join(' and ')}`] : []),
+    ...(!on && partOf && confirmed.needs !== null && needs === null
+      ? [`${PLATFORM_FEATURES[partOf].title} is on now, so projects can use ${title}`]
+      : []),
   ];
   if (changes.length > 0) {
     throw new OperatorError(
@@ -386,12 +496,15 @@ export async function previewPlatformFeature(
   budget: ReadBudget,
   { name, on }: PlatformFeatureChange,
 ): Promise<
-  PlatformFeatureImpact &
+  Omit<PlatformFeatureImpact, 'needs'> &
     Readonly<{
+      needs: Readonly<{ name: string; title: string }> | null;
       current: PlatformFeatureConfirmation['current'];
       changed: boolean;
       /** What the platform's token was checked for. */
       permissions: ReadonlyArray<string>;
+      /** What it also needs, which Void can't check. */
+      uncheckedPermissions: ReadonlyArray<string>;
       platform: Readonly<{ name: string; domain: string }>;
     }>
 > {
@@ -401,27 +514,53 @@ export async function previewPlatformFeature(
   const wasOn = manifest.deployment.capabilities[name] === true;
   const changed = wasOn !== on;
   if (changed && on) {
-    await assertFeatureCanTurnOn(env, budget, manifest, name);
+    await assertFeatureCanTurnOn(db, env, budget, manifest, name);
   } else if (changed && name === 'securityAudits') {
     await db.transaction((tx) => assertPublicGateOff(tx));
   }
   const { application, displayName } = manifest.deployment;
-  const { projects, work } = await readFeatureImpact(db, manifest, { name, on });
+  const impact = await readFeatureImpact(db, manifest, { name, on });
+  const permissions = platformFeaturePermissions(name, {
+    customDomainRoutes: usesCustomDomainRoutes(env),
+  });
   return {
     current: wasOn ? 'on' : 'off',
     changed,
     platform: { name: displayName, domain: application.baseDomain },
-    permissions: [
-      ...new Set(
-        platformFeatureTokenChecks(name, { customDomainRoutes: usesCustomDomainRoutes(env) }).map(
-          (check) => check.permission,
-        ),
-      ),
-    ],
-    projects,
+    permissions: permissions.checked,
+    uncheckedPermissions: permissions.unchecked,
     // What starts with the feature isn't left to do when it is on already.
-    work: changed ? work : [],
+    work: changed ? impact.work : [],
+    needs: impact.needs && {
+      name: platformFeatureSlug(impact.needs),
+      title: PLATFORM_FEATURES[impact.needs].title,
+    },
+    projects:
+      name === 'images' && !on && impact.projects.length > 0
+        ? await withImagesThisMonth(env, budget, impact.projects)
+        : impact.projects,
   };
+}
+
+/** Leaves out the counts when they'd be incomplete, or when Cloudflare doesn't answer. */
+async function withImagesThisMonth(
+  env: FeatureEnv,
+  budget: ReadBudget,
+  projects: ReadonlyArray<PlatformFeatureProject>,
+): Promise<ReadonlyArray<PlatformFeatureProject>> {
+  const now = new Date();
+  try {
+    const images = await queryProjectImages(
+      env,
+      projects.map(({ id }) => id),
+      new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth())),
+      budget,
+    );
+    return projects.map((project) => ({ ...project, images: images.get(project.id) }));
+  } catch (error) {
+    console.error('[features] counting images failed:', error);
+    return projects;
+  }
 }
 
 async function assertFeaturesCanChange(
@@ -452,7 +591,7 @@ export async function changePlatformFeature(
   let saved = await savePlatformFeature(db, env, change, confirmed, { tokenChecked: !change.on });
   if (saved.result === 'needs-token-check') {
     // Cloudflare can take seconds to respond, so the lock isn't held for it.
-    await assertFeatureCanTurnOn(env, budget, saved.manifest, change.name);
+    await assertFeatureCanTurnOn(db, env, budget, saved.manifest, change.name);
     saved = await savePlatformFeature(db, env, change, confirmed, { tokenChecked: true });
   }
   const published = await publishSavedFeatures(db, env);
@@ -542,6 +681,11 @@ async function savePlatformFeature(
       )
       WHERE singleton = true
     `);
+    if (!on) {
+      // A check from before it was on says nothing about the token now. In this transaction, because
+      // nothing may fail between saving a setting and publishing it.
+      await saveTokenProblem(tx, name, null);
+    }
     return { result: 'changed', manifest };
   });
 }

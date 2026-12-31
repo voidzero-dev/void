@@ -298,6 +298,48 @@ async function budgetedAnalyticsQuery(
   });
 }
 
+/**
+ * The images that the platform made for each project since `since`. It's empty when the platform has
+ * no image from before, of any project, because it may then have started counting later than `since`.
+ */
+export async function queryProjectImages(
+  env: Pick<
+    ApiEnv['Bindings'],
+    'CF_ACCOUNT_ID' | 'CF_API_TOKEN' | 'REQUESTS_DATASET' | 'PLATFORM_ENV'
+  >,
+  projectIds: ReadonlyArray<string>,
+  since: Date,
+  budget: ReadBudget,
+): Promise<ReadonlyMap<string, number>> {
+  const start = `toDateTime('${formatAnalyticsDate(since)}')`;
+  const query = async <Row>(sql: string): Promise<ReadonlyArray<Row>> => {
+    const text = await budgetedAnalyticsQuery(env.CF_ACCOUNT_ID, env.CF_API_TOKEN, sql, budget);
+    return (JSON.parse(text) as { data: ReadonlyArray<Row> }).data;
+  };
+  const [before, data] = await Promise.all([
+    query<{ earlier: number | string | null }>(`
+      SELECT SUM(_sample_interval) as earlier
+      FROM ${getRequestsDataset(env)}
+      WHERE blob2 = 'images' AND timestamp < ${start}
+    `),
+    query<{ project_id: string; images: number | string }>(`
+      SELECT blob1 as project_id, SUM(_sample_interval) as images
+      FROM ${getRequestsDataset(env)}
+      WHERE blob1 IN (${projectIds.map(analyticsStringLiteral).join(', ')})
+        AND blob2 = 'images' AND timestamp >= ${start}
+      GROUP BY blob1
+    `),
+  ]);
+  if (!before.some(({ earlier }) => Number(earlier) > 0)) {
+    return new Map();
+  }
+  // A project without images has no row.
+  return new Map([
+    ...projectIds.map((id) => [id, 0] as const),
+    ...data.map((row) => [row.project_id, Math.round(Number(row.images))] as const),
+  ]);
+}
+
 async function queryProjectUsage(
   accountId: string,
   apiToken: string,
@@ -652,7 +694,7 @@ async function queryProjectRequestOverview(
     FROM ${requestsDataset}
     WHERE blob1 IN (${inList})
       AND timestamp >= toDateTime('${sinceStr}')
-      AND blob2 != 'browser'
+      AND blob2 NOT IN ('browser', 'images')
     GROUP BY blob1, bucket
     ORDER BY bucket ASC
   `;

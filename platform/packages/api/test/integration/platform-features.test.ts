@@ -23,6 +23,7 @@ import {
   projects,
   sandboxDrainCheckpoints,
   securityScans,
+  platformSettings,
 } from '../../src/schema.ts';
 import { SecurityScanControl } from '../../src/security/control.ts';
 import { securityLocalTreeKey } from '../../src/security/local-check.ts';
@@ -72,7 +73,7 @@ let userJwt: string;
 let userId: string;
 /** Paths of the requests to Cloudflare. */
 let requests: Array<string>;
-let answerCloudflare: (path: string) => Response;
+let answerCloudflare: (path: string, body: string) => Response;
 
 function installation(capabilities: Partial<PlatformCapabilities>): PlatformInstallationManifest {
   const deployment = createPlatformDeploymentManifest({
@@ -148,7 +149,12 @@ function fetchApi(path: string, token: string, body?: unknown): Promise<Response
   );
 }
 
-type Confirmed = { current: string; projects: Array<string>; work: Array<string> };
+type Confirmed = {
+  current: string;
+  projects: Array<string>;
+  work: Array<string>;
+  needs?: string | null;
+};
 
 /** Asks for a change, as confirmed from a preview of a feature that no project uses. */
 async function setFeature(
@@ -272,10 +278,10 @@ beforeEach(async () => {
   userId = user.id;
   requests = [];
   answerCloudflare = () => cfSuccess([]);
-  vi.stubGlobal('fetch', async (input: string | URL | Request) => {
+  vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
     const { pathname } = new URL(input instanceof Request ? input.url : String(input));
     requests.push(pathname);
-    return answerCloudflare(pathname);
+    return answerCloudflare(pathname, typeof init?.body === 'string' ? init.body : '');
   });
 });
 afterEach(() => {
@@ -307,22 +313,69 @@ it('turns a feature on and off without a deploy', async () => {
   });
 });
 
-it('previews a change with the projects whose live version uses the feature', async () => {
+it.each([
+  ['9000', 4120, 0],
+  // The platform started counting this month, so the numbers would be too low.
+  ['0', undefined, undefined],
+])(
+  'previews a change with the projects that use the feature, with %s images before this month',
+  async (earlier, images, imagesOfOther) => {
+    await installed({ images: true });
+    const { project } = await liveProject('web', { bindings: { images: 'IMAGES' } });
+    // Without any image, so Cloudflare has no row for it.
+    const { project: other } = await liveProject('docs', { bindings: { images: 'IMAGES' } });
+
+    answerCloudflare = (path) =>
+      path.endsWith('/analytics_engine/sql')
+        ? Response.json({ data: [{ project_id: project.id, images: '4120', earlier }] })
+        : cfSuccess([]);
+    const preview = await setFeature('images', 'off', { dryRun: true });
+    expect(preview).toMatchObject({
+      status: 200,
+      body: {
+        dryRun: true,
+        changed: true,
+        title: 'Images',
+        platform: { name: 'Example', domain: 'example.app' },
+        whenOff: { applies: 'now' },
+      },
+    });
+    const listed = preview.body.projects as Array<{ id: string; images?: number }>;
+    expect(new Map(listed.map((row) => [row.id, row.images]))).toEqual(
+      new Map([
+        [project.id, images],
+        [other.id, imagesOfOther],
+      ]),
+    );
+    expect(await savedCapabilities()).toMatchObject({ images: true });
+  },
+);
+
+it('counts images when no project that uses them now had one before this month', async () => {
   await installed({ images: true });
   const { project } = await liveProject('web', { bindings: { images: 'IMAGES' } });
-
-  expect(await setFeature('images', 'off', { dryRun: true })).toMatchObject({
-    status: 200,
-    body: {
-      dryRun: true,
-      changed: true,
-      title: 'Images',
-      platform: { name: 'Example', domain: 'example.app' },
-      projects: [{ id: project.id, slug: 'web' }],
-      whenOff: { applies: 'now' },
-    },
-  });
-  expect(await savedCapabilities()).toMatchObject({ images: true });
+  // Its live version no longer uses images. It made all the earlier ones.
+  const { project: former } = await liveProject('gallery', { bindings: {} });
+  const made = [
+    { project: former.id, earlier: true, images: 900 },
+    { project: project.id, earlier: false, images: 12 },
+  ];
+  answerCloudflare = (path, sql) => {
+    if (!path.endsWith('/analytics_engine/sql')) {
+      return cfSuccess([]);
+    }
+    const asked = made.filter((row) => !sql.includes('blob1 IN') || sql.includes(row.project));
+    return Response.json({
+      data: asked.map((row) => ({
+        project_id: row.project,
+        images: row.earlier ? 0 : row.images,
+        earlier: row.earlier ? row.images : 0,
+      })),
+    });
+  };
+  expect((await setFeature('images', 'off', { dryRun: true })).body.projects).toMatchObject([
+    { slug: 'web', images: 12 },
+  ]);
 });
 
 it('previews what to know before a feature is turned on', async () => {
@@ -440,6 +493,35 @@ it('says that Cloudflare for SaaS is off instead of naming a permission', async 
     body: { message: expect.stringContaining("Cloudflare for SaaS isn't on") },
   });
   expect(await savedCapabilities()).toMatchObject({ customDomains: false });
+});
+
+it('turns nothing off when it fails to clear what the last token check found', async () => {
+  await installed({ images: true });
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  await env.db
+    .insert(platformSettings)
+    .values({ key: 'featureTokenProblem.images', value: 'missing' });
+  await env.db.execute(sql`
+    CREATE FUNCTION fail_delete() RETURNS trigger LANGUAGE plpgsql
+      AS $$ BEGIN RAISE EXCEPTION 'delete failed'; END $$`);
+  await env.db.execute(sql`
+    CREATE TRIGGER fail_delete BEFORE DELETE ON platform_settings
+      FOR EACH ROW EXECUTE FUNCTION fail_delete()`);
+  try {
+    expect(await setFeature('images', 'off')).toMatchObject({ status: 500 });
+  } finally {
+    await env.db.execute(sql`DROP FUNCTION fail_delete() CASCADE`);
+  }
+  // The setting and the Workers still agree.
+  expect(await savedCapabilities()).toMatchObject({ images: true });
+  expect(await publishedCapabilities()).toMatchObject({ images: true });
+
+  expect(await setFeature('images', 'off')).toMatchObject({
+    status: 200,
+    body: { changed: true, published: true },
+  });
+  expect(await publishedCapabilities()).toMatchObject({ images: false });
+  expect(await env.db.select().from(platformSettings)).toEqual([]);
 });
 
 it('finishes a change whose publication was lost, when it runs again or at the next cron', async () => {
@@ -1190,6 +1272,31 @@ it('asks before it starts the parts of a feature again that are saved as on', as
   expect((await previewFeature('ai', 'on')).work).toEqual([]);
   expect(await setFeature('ai', 'on')).toMatchObject({ status: 200 });
   expect(await savedCapabilities()).toMatchObject({ ai: true, webSearch: false });
+});
+
+it('asks again when a part of a feature works again since the preview', async () => {
+  await installed({ ai: false, webSearch: true });
+  const { status, body } = await setFeature('web-search', 'off', { dryRun: true });
+  expect({ status, body }).toMatchObject({
+    status: 200,
+    body: { needs: { name: 'ai', title: 'AI' } },
+  });
+  // Another administrator turns AI on in between.
+  await saveRecord(installation({ ai: true, webSearch: true }));
+
+  expect(await setFeature('web-search', 'off', { confirmed: { needs: 'ai' } })).toMatchObject({
+    status: 409,
+    body: {
+      error: 'preview_changed',
+      message: expect.stringContaining('AI is on now, so projects can use Web Search'),
+    },
+  });
+  expect(await savedCapabilities()).toMatchObject({ ai: true, webSearch: true });
+  expect(await setFeature('web-search', 'off', { dryRun: true })).toMatchObject({
+    body: { needs: null },
+  });
+  // The CLI always says that projects lose it, and doesn't send whether it worked.
+  expect(await setFeature('web-search', 'off')).toMatchObject({ body: { changed: true } });
 });
 
 it('still cleans up earlier scans after security audits are turned off', async () => {

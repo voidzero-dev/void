@@ -23,6 +23,7 @@ import type {
   AdminEmailSettings,
   AdminEmailProject,
   AdminBindings,
+  AdminFeatures,
   AdminZeroTrust,
   AdminSecurity,
   AdminBuildLogs,
@@ -363,6 +364,19 @@ export const securityRequest = (path: string) =>
   ({
     security: { view: SecurityView, args: { path } },
   }) as const;
+
+export const FeaturesView = view<AdminFeatures>()({
+  id: true,
+  features: true,
+  readOnlyReason: true,
+  events: true,
+  signIn: true,
+  tokensUrl: true,
+  securityChrome: true,
+  tz: true,
+});
+export const featuresRequest = (path: string) =>
+  ({ features: { view: FeaturesView, args: { path } } }) as const;
 
 export const zeroTrustRequest = (path: string) =>
   ({

@@ -3280,7 +3280,7 @@ const app = new Hono<ApiEnv>()
         timestamp
       FROM ${dataset}
       WHERE blob1 = '${project.id}'
-        AND blob2 != 'browser'
+        AND blob2 NOT IN ('browser', 'images')
         AND timestamp >= toDateTime('${sinceStr}')${statusFilter}
       ORDER BY timestamp DESC
       LIMIT ${limit}

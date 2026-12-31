@@ -104,6 +104,21 @@ function run(...args: Array<string>): Promise<void> {
 
 const printed = () => stripVTControlCharacters(written);
 
+it('names the permissions that the platform can’t check', async () => {
+  for (const { stream } of terminals) {
+    Object.defineProperty(stream, 'isTTY', { value: true, configurable: true });
+  }
+  serve(
+    Response.json({
+      ...PREVIEW,
+      permissions: ['Account → Containers → Edit'],
+      uncheckedPermissions: ['Account → Cloudchamber → Edit'],
+    }),
+  );
+  await run('sandbox', 'on', '--plan');
+  expect(printed()).toMatch(/also needs Account → Cloudchamber → Edit, which Void can't check/);
+});
+
 it('shows what turning a feature on means, asks, and turns it on', async () => {
   for (const { stream } of terminals) {
     Object.defineProperty(stream, 'isTTY', { value: true, configurable: true });

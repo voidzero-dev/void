@@ -76,6 +76,8 @@ export type Env = Readonly<{
   DISPATCH: DispatchNamespace;
   PLATFORM_CAPABILITIES?: string;
   PLATFORM_DISPLAY_NAME?: string;
+  /** Where an administrator turns features on, for the messages of features that are off. */
+  PLATFORM_FEATURES_URL?: string;
   PLATFORM_HEALTH_PROBE_TOKEN?: string;
   PLATFORM_INSTALLATION_ID?: string;
   PLATFORM_TRAFFIC_STATE?: string;

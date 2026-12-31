@@ -35,6 +35,7 @@ const TITLES: Partial<Record<AdminPageId, string>> = {
   emailOperation: 'Email operation',
   invitations: 'Invitations',
   bindings: 'Project bindings',
+  features: 'Features',
   zeroTrust: 'Zero Trust',
 };
 

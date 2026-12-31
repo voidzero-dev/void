@@ -112,6 +112,9 @@ export type PlatformFeatureWhenOff = Readonly<{
   keeps: string;
 }>;
 
+/** A card of the Features page. */
+export type PlatformFeatureGroup = 'ai' | 'code' | 'media' | 'domains';
+
 /** An installation capability: a `capabilities.<name>` boolean in the deployment manifest. */
 export type PlatformFeature = PlatformDeploymentEntry &
   Readonly<{
@@ -125,6 +128,10 @@ export type PlatformFeature = PlatformDeploymentEntry &
      * because it needs bindings or accounts that only an upgrade sets up.
      */
     change?: 'switch';
+    /** The card of the Features page that lists the feature. */
+    group?: PlatformFeatureGroup;
+    /** What the feature gives projects, in one line. */
+    summary?: string;
     /** The feature this one is a part of. While that one is off, this one doesn't work either. */
     partOf?: keyof PlatformCapabilities;
     /** What using it costs, when it isn't billed to the platform's account by use. */
@@ -152,6 +159,8 @@ export type PlatformFeature = PlatformDeploymentEntry &
     runtimeTokenPermissions?: ReadonlyArray<PlatformTokenPermission>;
     /** What the runtime token has to be allowed before the feature can be turned on. */
     tokenChecks?: ReadonlyArray<PlatformTokenCheck>;
+    /** Other permissions it needs, as Cloudflare's dashboard names them, that no check can show. */
+    uncheckedPermissions?: ReadonlyArray<string>;
     /**
      * The permission that the CLI checked before `tokenChecks`, as Cloudflare's dashboard names it.
      *
@@ -195,6 +204,8 @@ const CONTAINERS_CHECKS: ReadonlyArray<PlatformTokenCheck> = [
 export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, PlatformFeature>> = {
   ai: {
     title: 'AI',
+    group: 'ai',
+    summary: 'Workers AI models for every project',
     change: 'switch',
     planLimit: true,
     whenOff: {
@@ -213,6 +224,8 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
   customDomains: {
     title: 'Custom domains',
     plural: true,
+    group: 'domains',
+    summary: 'Projects add domains such as wiki.corp.example',
     change: 'switch',
     cost: '100 domains are included, then $0.10 a month each',
     whenOff: {
@@ -248,6 +261,8 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
   },
   email: {
     title: 'Email',
+    group: 'domains',
+    summary: 'Needs a mail domain and an upgrade',
     label: 'email',
     default: false,
     hosted: true,
@@ -297,6 +312,8 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
   sandbox: {
     title: 'Sandboxes',
     plural: true,
+    group: 'code',
+    summary: 'Containers that run commands for an app',
     change: 'switch',
     planLimit: true,
     needsWorkersPaid: true,
@@ -312,10 +329,13 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
     schemaVersion: 1,
     runtimeTokenPermissions: CONTAINERS_PERMISSIONS,
     tokenChecks: CONTAINERS_CHECKS,
+    uncheckedPermissions: ['Account → Cloudchamber → Edit'],
   },
   securityAudits: {
     title: 'Security audits',
     plural: true,
+    group: 'code',
+    summary: 'Scans each deploy',
     change: 'switch',
     needsWorkersPaid: true,
     planLimit: true,
@@ -341,6 +361,7 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
     // The scanner runs on Containers, as Sandbox does.
     runtimeTokenPermissions: CONTAINERS_PERMISSIONS,
     tokenChecks: CONTAINERS_CHECKS,
+    uncheckedPermissions: ['Account → Cloudchamber → Edit'],
   },
   flagship: {
     title: 'Feature flags',
@@ -358,6 +379,8 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
   images: {
     title: 'Images',
     plural: true,
+    group: 'media',
+    summary: 'Resize and convert images on request',
     change: 'switch',
     planLimit: true,
     whenOff: {
@@ -384,6 +407,8 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
   artifacts: {
     title: 'Artifacts',
     plural: true,
+    group: 'media',
+    summary: 'Git repositories an app can create',
     change: 'switch',
     warning:
       'Workers Free includes 1,000 operations a day for all projects together, so use it with Workers Paid.',
@@ -420,6 +445,8 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
   },
   aiSearch: {
     title: 'AI Search',
+    group: 'ai',
+    summary: 'Search over a project’s own files and pages',
     change: 'switch',
     projectLimit: '100 projects at most, one namespace each.',
     warning:
@@ -469,6 +496,8 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
   },
   analyticsEngine: {
     title: 'Analytics Engine',
+    group: 'media',
+    summary: 'Projects write events. Free for now',
     change: 'switch',
     cost: 'free for now',
     whenOff: { applies: 'next-deploy', keeps: 'Nothing is deleted.' },
@@ -490,6 +519,8 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
   media: {
     title: 'Media Transformations',
     plural: true,
+    group: 'media',
+    summary: 'Cut and resize video. Free while in beta',
     change: 'switch',
     cost: 'free while in beta',
     whenOff: { applies: 'next-deploy', keeps: 'Nothing is deleted.' },
@@ -511,6 +542,8 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
   // A method of the Workers AI binding, so no deploy asks for it.
   webSearch: {
     title: 'Web Search',
+    group: 'ai',
+    summary: 'Lets a model search the web. Needs gateway credits',
     change: 'switch',
     partOf: 'ai',
     warning:
@@ -536,6 +569,8 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
   dynamicWorkers: {
     title: 'Dynamic Workers',
     plural: true,
+    group: 'code',
+    summary: 'An app loads code while it runs',
     change: 'switch',
     needsWorkersPaid: true,
     whenOff: { applies: 'next-deploy', keeps: 'Nothing is deleted.' },
@@ -556,6 +591,8 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
   },
   vectorize: {
     title: 'Vectorize',
+    group: 'ai',
+    summary: 'Vector indexes for each project',
     change: 'switch',
     whenOff: {
       applies: 'next-deploy',
@@ -590,6 +627,8 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
   pipelines: {
     title: 'Basin Pipelines',
     plural: true,
+    group: 'media',
+    summary: 'Streams events to files. 20 projects at most',
     change: 'switch',
     projectLimit: '20 projects at most.',
     warning:
@@ -888,6 +927,24 @@ export function platformFeatureTokenChecks(
   );
 }
 
+/** What the runtime token needs for a feature, as Cloudflare's dashboard names it. */
+export type PlatformFeaturePermissions = Readonly<{
+  /** The ones that Void checks before it turns the feature on. */
+  checked: ReadonlyArray<string>;
+  unchecked: ReadonlyArray<string>;
+}>;
+
+export function platformFeaturePermissions(
+  name: PlatformCapabilityName,
+  options: Readonly<{ customDomainRoutes: boolean }>,
+): PlatformFeaturePermissions {
+  const checks = platformFeatureTokenChecks(name, options);
+  return {
+    checked: [...new Set(checks.map(({ permission }) => permission))],
+    unchecked: PLATFORM_FEATURES[name].uncheckedPermissions ?? [],
+  };
+}
+
 /** What an administrator reads before turning a feature on, in the command and on the page. */
 export type PlatformFeatureNotice = Readonly<{
   cost: string;
@@ -937,6 +994,8 @@ export function platformFeatureOffMessage(
   platform:
     | Readonly<{
         PLATFORM_DISPLAY_NAME?: string | undefined;
+        /** The Features page. A Worker that an older CLI deployed doesn't have it. */
+        PLATFORM_FEATURES_URL?: string | undefined;
         PLATFORM_INSTALLATION_ID?: string | undefined;
       }>
     // The installation's ID, as this function first took it.
@@ -945,8 +1004,10 @@ export function platformFeatureOffMessage(
   { usedByApp = false }: { usedByApp?: boolean } = {},
 ): string {
   const { title, plural, label, change, guide } = PLATFORM_FEATURES[name];
-  const { PLATFORM_DISPLAY_NAME, PLATFORM_INSTALLATION_ID } =
-    typeof platform === 'object' ? platform : { PLATFORM_INSTALLATION_ID: platform };
+  const { PLATFORM_DISPLAY_NAME, PLATFORM_FEATURES_URL, PLATFORM_INSTALLATION_ID } =
+    typeof platform === 'object'
+      ? platform
+      : { PLATFORM_FEATURES_URL: undefined, PLATFORM_INSTALLATION_ID: platform };
   if (!PLATFORM_INSTALLATION_ID) {
     return `This Void platform does not enable ${label}.`;
   }
@@ -954,7 +1015,9 @@ export function platformFeatureOffMessage(
   const off = usedByApp ? `This app uses ${title}, which ${isOff}.` : `${title} ${isOff}.`;
   const turnOn = `A platform administrator can turn ${plural ? 'them' : 'it'} on`;
   if (change === 'switch') {
-    return `${off} ${turnOn} with \`void platform feature ${platformFeatureSlug(name)} on\`.`;
+    return PLATFORM_FEATURES_URL
+      ? `${off} ${turnOn}: ${PLATFORM_FEATURES_URL}`
+      : `${off} ${turnOn} with \`void platform feature ${platformFeatureSlug(name)} on\`.`;
   }
   return guide ? `${off} ${turnOn}. Instructions: ${guide}` : off;
 }

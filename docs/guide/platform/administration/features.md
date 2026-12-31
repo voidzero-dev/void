@@ -1,5 +1,5 @@
 ---
-description: 'Turn parts of your Void platform on or off with void platform feature, see which permission each one needs, and what happens to apps that already use it.'
+description: 'Turn parts of your Void platform on or off in the admin dashboard or with void platform feature, see which permission each one needs, and what happens to apps that already use it.'
 outline: deep
 ---
 
@@ -7,20 +7,20 @@ outline: deep
 
 A platform administrator can turn features such as AI Search, Images and custom domains on or off for the whole platform. The change reaches every location within about a minute. Nothing is deployed and traffic doesn't pause.
 
-Suppose a team wants to use [Vectorize](/guide/vectorize#void-platform). First add **Account → Vectorize → Write** to the platform's runtime token in Cloudflare. The token's value stays the same, so you don't have to save it again. Then [sign in as an administrator](./access.md#signing-in) and run:
+Suppose a team wants to use [Vectorize](/guide/vectorize#void-platform). First add **Account → Vectorize → Write** to the platform's runtime token in Cloudflare. The token's value stays the same, so you don't have to save it again. Then [sign in as an administrator](./access.md#signing-in), open **Platform → Features** in the admin dashboard and use the switch. In a terminal, run:
 
 ```sh
 void platform feature vectorize on
 ```
 
-The command checks the permission, shows what the change means, and asks before it applies it. If the permission is missing, it says which one to add and changes nothing. The check can't tell Read from Write, so check in Cloudflare that Vectorize is **Write**. For Sandboxes and security audits, Cloudflare also refuses the token when the account has no Workers Paid plan.
+Both check the permission, show what the change means, and ask before they apply it. If the permission is missing, they say which one to add and change nothing. The check can't tell Read from Write, so check in Cloudflare that Vectorize is **Write**. It also can't check Cloudchamber, which `sandbox` and `security-audits` need. The page and the command say so. Cloudflare also refuses the token for these two when the account has no Workers Paid plan.
 
-A change does only what the command showed. If another administrator changes the feature before you confirm, or another project starts to use a feature you're turning off, the command fails and changes nothing. Run it again to see the difference.
+A change does only what you saw. If another administrator changes the feature before you confirm, or another project starts to use a feature you're turning off, nothing changes and you're asked to check again.
 
-[`void platform status`](/reference/cli/platform#platform-features) lists every feature. The CLI, the API and your apps' logs use the same message when an app needs a feature that is off:
+The page also shows the projects that use a feature, and the last three changes. [`void platform status`](/reference/cli/platform#platform-features) lists every feature. The CLI, the API and your apps' logs use the same message when an app needs a feature that is off:
 
 ```txt
-This app uses Vectorize, which is off on Example. A platform administrator can turn it on with `void platform feature vectorize on`.
+This app uses Vectorize, which is off on Example. A platform administrator can turn it on: https://api.example.com/admin/features
 ```
 
 ## Every feature {#list}
@@ -61,7 +61,9 @@ See which projects use a feature before you turn it off:
 void platform feature images off --plan
 ```
 
-`Used by` lists the projects whose live version uses the feature. For custom domains, it lists the projects that have one, including projects that were never deployed. For security audits, it lists the projects that the scan mode covers and those with a scan that hasn't finished. Void doesn't know which projects search the web.
+It lists the projects whose live version uses the feature. For custom domains, it lists the projects that have one, including projects that were never deployed. For security audits, it lists the projects that the scan mode covers and those with a scan that hasn't finished. Void doesn't know which projects search the web.
+
+In the admin dashboard, use the switch. For a feature that stops within about a minute, you type its name first when live projects use it. For Images, you also see how many images the platform made for each project this month. The number is missing in the first month that the platform counts them, because it would be too low.
 
 Turning a feature off deletes nothing. When it applies depends on the feature:
 
@@ -71,7 +73,7 @@ Turning a feature off deletes nothing. When it applies depends on the feature:
 | At the next deploy or rollback that uses it | `ai-search`, `vectorize`, `media`, `analytics-engine`, `pipelines`, `artifacts`, `dynamic-workers` |
 | To new domains only                         | `custom-domains`                                                                                   |
 
-With `ai` off, `web-search` doesn't work either. Its own setting stays saved, so turning `ai` on starts it again, and the command says so before it asks. To keep it off, run `void platform feature web-search off` first. You also can't deploy an app that uses AI, or roll back to a version that does. AI Search can still use a gateway.
+With `ai` off, `web-search` doesn't work either. Its own setting stays saved, so turning `ai` on starts it again, and the page and the command say so before they apply it. To keep it off, turn `web-search` off first. You also can't deploy an app that uses AI, or roll back to a version that does. AI Search can still use a gateway.
 
 With `sandbox` off, no new sandbox starts. Running sandboxes continue, and snapshots stay.
 

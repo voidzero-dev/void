@@ -2627,12 +2627,33 @@ describe('platform security commands', () => {
     });
   });
 
-  it('names the upgrade command when security audits are not installed', async () => {
+  it.each([
+    { error: 'platform capability unavailable', capability: 'securityAudits' },
+    {
+      error: 'capability_unavailable',
+      capability: 'securityAudits',
+      message:
+        'Security audits are off on Example. A platform administrator can turn them on: https://api.example.com/admin/features',
+    },
+  ])('names the command that turns security audits on: %j', async (body) => {
     quiet();
-    const body = { error: 'platform capability unavailable', capability: 'securityAudits' };
     serve([Response.json(body, { status: 501 })]);
     await expect(run('probe')).rejects.toThrow(
-      'Security audits are not installed. Run: void platform upgrade --security-audits',
+      /^Security audits are off\. Run: void platform feature security-audits on$/,
+    );
+
+    savePlatformConnection({
+      accountId: null,
+      apiUrl: 'https://two.example',
+      applicationDomain: null,
+      displayName: 'Two',
+      installationId: null,
+      kind: 'connected',
+      proxyUrl: null,
+    });
+    serve([Response.json(body, { status: 501 })]);
+    await expect(run('probe', '--connection', 'https://two.example')).rejects.toThrow(
+      'Run: void platform feature security-audits on --connection https://two.example',
     );
   });
 });

@@ -42,6 +42,7 @@ import { projectUrl, projectWithUrl } from '../../project-url.ts';
 import { invitations, platformLoginTests } from '../../schema.ts';
 import { listPublicRequestsWaitingApproval } from '../../security/public-gate.ts';
 import type { DeployManifest } from '../../types.ts';
+import { loadFeatures } from '../features-data.ts';
 import { loadPublicGateOn } from '../security-data.ts';
 
 type AdminContext = Context<ApiEnv>;
@@ -86,6 +87,11 @@ function pageNumber(url: URL) {
 export async function loadBindingsPage(context: AdminContext, path: string) {
   pageLocation(path, '/admin/bindings');
   return { id: path, ...(await projectBindingSettings(context.get('db'), context.env)) };
+}
+
+export async function loadFeaturesPage(context: AdminContext, path: string) {
+  pageLocation(path, '/admin/features');
+  return { id: path, ...(await loadFeatures(context)), tz: requestTimezone(context) };
 }
 
 export async function loadUsersPage(context: AdminContext, path: string) {

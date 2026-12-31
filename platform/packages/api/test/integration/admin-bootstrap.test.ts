@@ -13,12 +13,14 @@ import { app } from '../../src/index.ts';
 import { oauthAccounts, projects, users } from '../../src/schema.ts';
 import { clearTables, createTestUser, setupEnv, teardownEnv } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
+import { createInstallationTable } from './security-fixtures.ts';
 
 let env: TestEnv;
 let github: { id: number; login: string; email: string | null; verified: boolean };
 
 beforeAll(async () => {
   env = await setupEnv();
+  await createInstallationTable(env);
 });
 beforeEach(async () => {
   await clearTables(env.db);

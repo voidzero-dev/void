@@ -31,6 +31,7 @@ import {
   userDetailRequest,
   usersPageRequest,
   bindingsRequest,
+  featuresRequest,
   zeroTrustRequest,
 } from './views.ts';
 
@@ -77,6 +78,7 @@ export async function renderFateListPage(
     | 'email'
     | 'security'
     | 'bindings'
+    | 'features'
     | 'zeroTrust',
 ): Promise<Response> {
   const title = {
@@ -94,6 +96,7 @@ export async function renderFateListPage(
     email: 'Email',
     security: 'Security',
     bindings: 'Project bindings',
+    features: 'Features',
     zeroTrust: 'Zero Trust',
   }[page];
   const { pathname, search } = new URL(context.req.url);
@@ -133,6 +136,8 @@ export async function renderFateListPage(
       await client.request(securityRequest(path));
     } else if (page === 'bindings') {
       await client.request(bindingsRequest(path));
+    } else if (page === 'features') {
+      await client.request(featuresRequest(path));
     } else if (page === 'zeroTrust') {
       await client.request(zeroTrustRequest(path));
     } else {

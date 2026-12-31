@@ -23,6 +23,7 @@ import {
   ShieldAlert,
   ShieldLock,
   Terminal,
+  ToggleRight,
   Users,
 } from 'lucide-react';
 import { useContext, useEffect, useRef, useState } from 'react';
@@ -35,6 +36,11 @@ import { PageStack } from './PageStack.tsx';
 import { VoidLogo } from './VoidLogo.tsx';
 
 let isSideNavCollapsed = false;
+/**
+ * The path of the page whose menu is open. It's outside React, because the loading page and the page
+ * that replaces it each render a `Layout`, and a menu opened on the first stays open on the second.
+ */
+let menuOpenOn: string | null = null;
 
 /** The navigation fallback renders the shell outside a Void page, where there is no shared data. */
 export function useAdminChrome() {
@@ -50,15 +56,19 @@ export function Layout({
   title,
   platformName,
   username,
+  securityChrome: ownSecurityChrome,
   children,
 }: {
   title: string;
   platformName: string;
   username?: string;
+  /** From a page that can change it. The shared one is from when the page loaded. */
+  securityChrome?: SecurityChrome | null;
   children: ReactNode;
 }) {
   const routerPath = useRouter().path;
-  const { newVersion, securityChrome, selfHosted } = useAdminChrome() ?? {};
+  const { newVersion, securityChrome: loadedSecurityChrome, selfHosted } = useAdminChrome() ?? {};
+  const securityChrome = ownSecurityChrome === undefined ? loadedSecurityChrome : ownSecurityChrome;
   const path = useNavigation().location?.pathname ?? routerPath;
   const [collapsed, setCollapsed] = useState(isSideNavCollapsed);
   const logoutForm = useRef<HTMLFormElement>(null);
@@ -81,8 +91,22 @@ export function Layout({
     return () => document.removeEventListener('submit', onSubmit, true);
   }, []);
 
-  const [mobileOpen, setMobileOpen] = useState(false);
+  const [mobileOpen, setMobileOpen] = useState(menuOpenOn === path);
   const toggle = useRef<HTMLButtonElement>(null);
+  const openMenu = (open: boolean) => {
+    menuOpenOn = open ? path : null;
+    setMobileOpen(open);
+  };
+  useEffect(() => {
+    if (menuOpenOn !== path) {
+      menuOpenOn = null;
+      return;
+    }
+    // The button that had the focus is gone with the loading page.
+    if (document.activeElement === document.body) {
+      toggle.current?.focus();
+    }
+  }, [path]);
 
   const groups = [
     { label: 'Overview', items: [['Dashboard', '/admin/', LayoutDashboard]] },
@@ -106,6 +130,7 @@ export function Layout({
       label: 'Platform',
       items: [
         ['Platform status', '/admin/status', Activity],
+        ...(selfHosted ? [['Features', '/admin/features', ToggleRight] as const] : []),
         ['Plans', '/admin/config/plans', SlidersHorizontal],
         ['Authentication', '/admin/config/auth', ShieldCheck],
         ['Email', '/admin/email', Mail],
@@ -122,7 +147,7 @@ export function Layout({
       data-collapsed={collapsed}
       onKeyDown={(event) => {
         if (event.key === 'Escape' && mobileOpen) {
-          setMobileOpen(false);
+          openMenu(false);
           toggle.current?.focus();
         }
       }}
@@ -136,7 +161,7 @@ export function Layout({
           className="void-mobile"
           aria-controls="admin-sections"
           aria-expanded={mobileOpen}
-          onClick={() => setMobileOpen(!mobileOpen)}
+          onClick={() => openMenu(!mobileOpen)}
           variant="quiet"
           iconOnly
           icon={mobileOpen ? <X /> : <Menu />}
@@ -180,7 +205,7 @@ export function Layout({
                   title={label}
                   aria-label={hasNewVersion ? `${label}, Void ${newVersion.version} is out` : label}
                   aria-current={selected ? 'page' : undefined}
-                  onClick={() => setMobileOpen(false)}
+                  onClick={() => openMenu(false)}
                 >
                   <Icon aria-hidden="true" size={18} strokeWidth={selected ? 2 : 1.75} />
                   <span>{label}</span>

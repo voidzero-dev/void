@@ -169,6 +169,7 @@ export type ApiEnv = Env & {
     REQUESTS_DATASET?: string;
     PLATFORM_ENV?: string;
     PLATFORM_DISPLAY_NAME?: string;
+    PLATFORM_FEATURES_URL?: string;
     PLATFORM_BOOTSTRAP_GITHUB_ID?: string;
     PLATFORM_HEALTH_PROBE_TOKEN?: string;
     PLATFORM_INSTALLATION_ID?: string;

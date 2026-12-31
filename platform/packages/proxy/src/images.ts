@@ -110,7 +110,25 @@ export async function runImageTransformation(
   const output = transformer.output(transformation.output);
   const result = await withImagesErrorCode(() => output);
   admission.bill(waitUntil, (callId) => ({ imagesCallId: callId }), {});
+  recordImage(env, project);
   return result;
+}
+
+/**
+ * Report one image to the requests dataset, like a Browser Run Quick Action: without a request or
+ * bytes, so those totals ignore the row. The Features page counts these rows by project. The limit
+ * is enforced from the usage event.
+ */
+function recordImage(env: Env, projectId: string): void {
+  try {
+    env.ANALYTICS?.writeDataPoint({
+      indexes: [projectId],
+      blobs: [projectId, 'images', '', '200', '', ''],
+      doubles: [0, 0, 0, 0],
+    });
+  } catch (error) {
+    console.error(JSON.stringify({ event: 'image_unreported', projectId }), error);
+  }
 }
 
 /** A transformation's output, read like the native binding's result. */

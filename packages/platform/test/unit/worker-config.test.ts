@@ -91,6 +91,14 @@ describe('what an app is told about a feature that is off', () => {
     expect(platformFeatureOffMessage(name, {})).not.toContain('administrator');
   });
 
+  it('links to the Features page of the platform', () => {
+    for (const { vars } of [workerConfigs().api, workerConfigs().proxy]) {
+      expect(platformFeatureOffMessage('vectorize', vars as Record<string, string>)).toContain(
+        'A platform administrator can turn it on: https://api.example.com/admin/features',
+      );
+    }
+  });
+
   // How the function was called before it knew the platform's display name.
   it('also takes the ID of the installation, or undefined for Void Cloud', () => {
     expect(platformFeatureOffMessage('images', undefined)).toBe(
