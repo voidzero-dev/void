@@ -10,6 +10,7 @@ import { PLATFORM_REMOTE_INSTALLATION_MANIFEST_KEY, projectBindingCatalog } from
 import type { PlatformCapabilities } from '@void/platform';
 import { createDefaultPlanCatalog } from '@void/platform/plans';
 import { ProxyKeyring } from '@void/platform/platform-key';
+import { sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, expect, onTestFinished, test, vi } from 'vite-plus/test';
 import { savePlatformConnection } from '../../../../../packages/void/src/cli/platform-registry.ts';
 import { aiLoggingKey } from '../../src/ai-logging-policy.ts';
@@ -153,7 +154,7 @@ function run(
 /** An installed platform with these features on, whose Workers didn't get the settings yet. */
 async function installFeatures(
   capabilities: Partial<PlatformCapabilities>,
-  answerCloudflare: (path: string, method: string) => Response,
+  answerCloudflare: (path: string, method: string) => Promise<Response> | Response,
 ): Promise<void> {
   const previous = env;
   env = {
@@ -201,6 +202,33 @@ test.each([
     expect(sent).toEqual(writes);
   },
 );
+
+test('built CLI only says that custom domains are off when someone turned them off meanwhile', async () => {
+  let reads = 0;
+  await installFeatures({ customDomains: true }, async (path) => {
+    if (!path.endsWith('/fallback_origin')) {
+      return cfSuccess([]);
+    }
+    reads++;
+    // The first read is for the preview.
+    if (reads === 2) {
+      await env.db.execute(sql`
+        UPDATE __void_platform_installation SET lifecycle_manifest = jsonb_set(
+          lifecycle_manifest, '{deployment,capabilities,customDomains}', 'false'
+        )`);
+    }
+    return cfSuccess({ origin: 'cname.example.app', status: 'active' });
+  });
+  const output = await run(['feature', 'custom-domains', 'on', '--yes']);
+  expect(output.code).toBe(1);
+  const stderr = output.stderr.replaceAll(/\W+/g, ' ');
+  expect(stderr).toContain('Custom domains are off now Void changed nothing');
+  expect(stderr).not.toContain('Workers');
+  const published = await env.ROUTING.get(PLATFORM_REMOTE_INSTALLATION_MANIFEST_KEY);
+  expect(JSON.parse(published!)).toMatchObject({
+    deployment: { capabilities: { customDomains: false } },
+  });
+});
 
 test('built CLI publishes custom domains that are on while Cloudflare does not respond', async () => {
   vi.spyOn(console, 'error').mockImplementation(() => {});

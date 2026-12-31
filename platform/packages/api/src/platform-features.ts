@@ -533,6 +533,11 @@ function assertRepairShown(
   }
 }
 
+function featureIsNow(name: PlatformCapabilityName, on: boolean): string {
+  const { title, plural } = PLATFORM_FEATURES[name];
+  return `${title} ${plural ? 'are' : 'is'} ${on ? 'on' : 'off'} now`;
+}
+
 /** Throws when a change would do something that the preview didn't show. */
 function assertFeatureChangeConfirmed(
   { name, on }: PlatformFeatureChange,
@@ -540,14 +545,12 @@ function assertFeatureChangeConfirmed(
   { projects, work, needs }: PlatformFeatureImpact,
   hasSetOrigin: boolean,
 ): void {
-  const { title, plural, partOf } = PLATFORM_FEATURES[name];
+  const { title, partOf } = PLATFORM_FEATURES[name];
   const confirmedIds = new Set(confirmed.projects);
   const newProjects = on ? [] : projects.filter(({ id }) => !confirmedIds.has(id));
   const newWork = work.filter((entry) => !confirmed.work.includes(entry));
   const changes = [
-    ...((confirmed.current === 'on') === on
-      ? [`${title} ${plural ? 'are' : 'is'} ${on ? 'off' : 'on'} now`]
-      : []),
+    ...((confirmed.current === 'on') === on ? [featureIsNow(name, !on)] : []),
     ...(newProjects.length > 0
       ? [`more projects use ${title}: ${newProjects.map(({ slug }) => slug).join(', ')}`]
       : []),
@@ -768,7 +771,9 @@ export async function changePlatformFeature(
           }),
         );
       }
-      saved = await savePlatformFeature(db, env, change, confirmed, {
+      // What Cloudflare was asked for is only right if the feature is still as it was before.
+      const stillConfirmed = { ...confirmed, current: isFeatureOn ? 'on' : 'off' } as const;
+      saved = await savePlatformFeature(db, env, change, stillConfirmed, {
         tokenChecked: true,
         hasSetOrigin,
       });
@@ -779,7 +784,18 @@ export async function changePlatformFeature(
       // It was saved before, and the Workers may not have it yet. A failed check or repair doesn't
       // stop that.
       const published = await publishSavedFeatures(db, env);
-      if (confirmed.repair || !(error instanceof OperatorError)) {
+      if (!(error instanceof OperatorError) || error.code === 'preview_changed') {
+        throw error;
+      }
+      if (published && published[change.name] !== true) {
+        // The error says that the feature is on, but someone turned it off since. Void may have set
+        // the fallback origin, so this only speaks about the setting.
+        throw previewChangedError(
+          [featureIsNow(change.name, false)],
+          "Void didn't change the setting",
+        );
+      }
+      if (confirmed.repair) {
         throw error;
       }
       throw new OperatorError(

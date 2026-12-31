@@ -644,7 +644,62 @@ it.each([
   expect(put).not.toHaveBeenCalled();
 });
 
-it("doesn't say that it changed nothing and that it sent the setting", async () => {
+it.each([
+  ['the check of the fallback origin', 'GET', 'Void changed nothing.'],
+  ['the change of the fallback origin', 'PUT', 'Void only set the fallback origin.'],
+])(
+  "doesn't turn custom domains on again that someone turned off during %s",
+  async (_name, during, done) => {
+    // The page still shows them as off, and another administrator turned them on since.
+    await installed({ customDomains: true });
+    const active = { origin: 'cname.example.app', status: 'active' };
+    const zone = zoneAnswers(during === 'GET' ? active : null, () => cfSuccess(active));
+    answerCloudflare = async (path, method) => {
+      if (path.endsWith('/fallback_origin') && method === during) {
+        await installed({});
+      }
+      return zone(path, method);
+    };
+    expect(await setFeature('custom-domains', 'on', confirmedOrigin)).toMatchObject({
+      status: 409,
+      body: {
+        error: 'preview_changed',
+        message: `The platform changed after the preview: Custom domains are off now. ${done} Preview the change again, then confirm it.`,
+      },
+    });
+    expect(await savedCapabilities()).toMatchObject({ customDomains: false });
+    expect(await publishedCapabilities()).toMatchObject({ customDomains: false });
+  },
+);
+
+it.each([false, true])(
+  "doesn't say that custom domains are on when someone turned them off during a check that failed (repair: %s)",
+  async (repair) => {
+    await installed({ customDomains: true });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    answerCloudflare = async (path) => {
+      if (!path.endsWith('/fallback_origin')) {
+        return cfSuccess([]);
+      }
+      await installed({});
+      return cfError('Unavailable', 503, 1);
+    };
+    expect(
+      await setFeature('custom-domains', 'on', { confirmed: { current: 'on', repair } }),
+    ).toMatchObject({
+      status: 409,
+      body: {
+        error: 'preview_changed',
+        message: expect.stringContaining(
+          ": Custom domains are off now. Void didn't change the setting.",
+        ),
+      },
+    });
+    expect(await publishedCapabilities()).toMatchObject({ customDomains: false });
+  },
+);
+
+it("only says that it changed nothing when a repair wasn't confirmed", async () => {
   await installed({ customDomains: true });
   answerCloudflare = zoneAnswers(null, () => cfSuccess({}));
   const { status, body } = await setFeature('custom-domains', 'on', {
@@ -652,7 +707,7 @@ it("doesn't say that it changed nothing and that it sent the setting", async () 
   });
   expect({ status, error: body.error }).toEqual({ status: 409, error: 'preview_changed' });
   expect(body.message).toMatch(
-    /Void changed nothing\. .* The setting was already saved as on, and the platform's Workers have it now\.$/,
+    /Void changed nothing\. Preview the change again, then confirm it\.$/,
   );
 });
 
