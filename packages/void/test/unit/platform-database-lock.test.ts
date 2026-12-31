@@ -194,7 +194,7 @@ it.each([
       INSERT INTO projects VALUES ('p1', 'web'), ('p2', 'docs'), ('p3', 'plain');
       INSERT INTO resources VALUES ('p1', '${type}'), ('p2', '${type}'), ('p3', 'kv');
     `);
-    const check = () => assertRollbackSafe(pgQueryConnection(database), [protocol]);
+    const check = () => assertRollbackSafe(pgQueryConnection(database), {}, [protocol]);
     await expect(check()).rejects.toThrow(
       `can't delete ${title}, and these projects have some:\n  docs\n  web\n`,
     );
@@ -229,7 +229,7 @@ it('allows an additive schema rollback until a Workflow, cleanup job or saved Wo
     CREATE TABLE platform_settings (key text, value jsonb);
   `);
   const check = () =>
-    assertRollbackSafe({ query: (text) => database.query(text) }, ['managedWorkflows']);
+    assertRollbackSafe({ query: (text) => database.query(text) }, {}, ['managedWorkflows']);
   await check();
   await database.exec("INSERT INTO resources VALUES ('workflow')");
   await expect(check()).rejects.toThrow('supports managed Workflows');
@@ -259,6 +259,7 @@ it('names every reason against a rollback in one error', async () => {
   `);
   const error = await assertRollbackSafe(
     pgQueryConnection(database),
+    {},
     removedRollbackProtocols({}, []),
   ).catch((error: unknown) => error);
   expect((error as Error).message.split('\n\n')).toEqual([
@@ -274,6 +275,7 @@ it('refuses a rollback past project limits only while the catalog saves one', as
   const check = () =>
     assertRollbackSafe(
       { query: (text, values) => database.query(text, values as Array<unknown>) },
+      {},
       ['projectLimits'],
     );
   await check();
@@ -282,7 +284,7 @@ it('refuses a rollback past project limits only while the catalog saves one', as
     `INSERT INTO platform_settings VALUES ('plans:catalog', '{"plans":[{"id":"standard","limits":{"requestsPerMonth":1}},{"id":"employee","limits":{"maxProjects":20}}]}')`,
   );
   await expect(check()).rejects.toThrow(
-    'The rollback runtime cannot read the project, resource or Sandbox snapshot limits saved on these plans: employee (maxProjects is 20, default 0).',
+    'The rollback runtime cannot read the project, resource, Sandbox snapshot or Images limits saved on these plans: employee (maxProjects is 20, default 0).',
   );
   await database.exec(
     `UPDATE platform_settings SET value = '{"plans":[{"id":"team","limits":{"resourcesPerProject":5}}]}'`,
@@ -299,7 +301,7 @@ it('refuses a rollback past project limits only while the catalog saves one', as
 it('refuses a rollback past Sandbox size limits while a plan has one', async () => {
   await database.exec('CREATE TABLE platform_settings (key text, value jsonb)');
   const check = () =>
-    assertRollbackSafe({ query: (text) => database.query(text) }, ['sandboxSizeLimit']);
+    assertRollbackSafe({ query: (text) => database.query(text) }, {}, ['sandboxSizeLimit']);
   const save = (plans: Array<Record<string, unknown>>) =>
     database.query('INSERT INTO platform_settings VALUES ($1, $2)', [
       'plans:catalog',
@@ -317,9 +319,10 @@ it('refuses a rollback past Sandbox size limits while a plan has one', async () 
 
 it('refuses a rollback past Sandbox snapshot limits only while the catalog saves one', async () => {
   await database.exec('CREATE TABLE platform_settings (key text, value jsonb)');
-  const check = (flags: Parameters<typeof assertRollbackSafe>[1]) =>
+  const check = (flags: Parameters<typeof assertRollbackSafe>[2]) =>
     assertRollbackSafe(
       { query: (text, values) => database.query(text, values as Array<unknown>) },
+      {},
       flags,
     );
   await database.exec(
@@ -327,7 +330,7 @@ it('refuses a rollback past Sandbox snapshot limits only while the catalog saves
   );
   // A runtime that reads project limits but not snapshot limits fails on the capped plan only.
   await expect(check(['sandboxSnapshotLimits'])).rejects.toThrow(
-    'The rollback runtime cannot read the project, resource or Sandbox snapshot limits saved on these plans: sponsored-capped (sandboxMaxSnapshotBytes is 5000000000, default 20000000000).',
+    'The rollback runtime cannot read the project, resource, Sandbox snapshot or Images limits saved on these plans: sponsored-capped (sandboxMaxSnapshotBytes is 5000000000, default 20000000000).',
   );
   // A runtime from before both reads neither.
   await expect(check(['projectLimits', 'sandboxSnapshotLimits'])).rejects.toThrow(

@@ -39,12 +39,7 @@ type FakeCloudflareAccount = {
  * commands, and serves the installed platform's health endpoints from the deployed API Worker's own
  * bindings. A request it doesn't know fails with its method and path.
  */
-export function createFakeCloudflareAccount({
-  readDeployments = async () => ({ admissionClosed: true, pendingDeployments: 0 }),
-}: {
-  /** What the API finds in its database when the CLI asks for the running deployments. */
-  readDeployments?: () => Promise<{ admissionClosed: boolean; pendingDeployments: number }>;
-} = {}): FakeCloudflareAccount {
+export function createFakeCloudflareAccount(): FakeCloudflareAccount {
   const workers = new Map<string, FakeWorker>();
   const kv = new Map<string, { title: string; values: Map<string, string> }>();
   const buckets = new Map<string, { created: string; objects: Map<string, string> }>();
@@ -271,6 +266,7 @@ export function createFakeCloudflareAccount({
           default_environment: { script: { last_deployed_from: 'wrangler', tag: path[2] } },
         };
       case 'workers/tails':
+      case 'vectorize/v2':
         return [];
       case 'workers/domains': {
         if (method === 'DELETE') {
@@ -535,12 +531,6 @@ export function createFakeCloudflareAccount({
           generation: 'generation',
           updatedAt: new Date().toISOString(),
           phase: 'resources',
-        });
-      case '/__void/platform/deployment-execution':
-        return Response.json({
-          protocolVersion: 1,
-          installationId,
-          ...(await readDeployments()),
         });
       default:
         throw new Error(`The fake platform can't serve ${url.href}`);

@@ -4,7 +4,6 @@ import { normalizeApplicationDomain, platformHealthHostname } from '@void/platfo
 import type { PlatformInstallationManifest } from '@void/platform';
 import type { PlatformRuntimeManifest } from '@void/platform/installer';
 import { cfAccessHeaders } from '../shared/cf-access.ts';
-import { getErrorMessage } from './output.ts';
 import {
   isAccessDefaultDeny,
   requestWithAccessPropagation,
@@ -293,131 +292,6 @@ export async function verifyPlatformSandboxDrain(
 }
 
 /** The platform didn't respond, or responded with an error that can pass. */
-class DeploymentStatusUnavailableError extends Error {
-  constructor(
-    readonly reason: string,
-    options?: ErrorOptions,
-  ) {
-    super(
-      `platform: Deployment execution drain probe failed (${reason}). Keep the current runtime until its durable deployment operations have drained.`,
-      options,
-    );
-  }
-}
-
-/** A deployment runs for at most 15 minutes. The API ends one whose Worker was lost after 18. */
-const DEPLOYMENT_DRAIN_WAIT_MS = 25 * 60_000;
-
-/**
- * Waits until every deployment that the platform admitted has ended. Admission has to be closed
- * before, so the answer holds until it opens again. One failed request doesn't end a wait that may have
- * taken minutes.
- */
-export async function verifyPlatformDeploymentExecutionDrain(
-  apiUrl: string,
-  healthProbeToken: string,
-  installationId: string,
-  fetcher: typeof fetch = fetch,
-  {
-    waitMs = DEPLOYMENT_DRAIN_WAIT_MS,
-    pollMs = 2000,
-    signal,
-    onProgress,
-  }: Readonly<{
-    waitMs?: number;
-    pollMs?: number;
-    signal?: AbortSignal;
-    onProgress?: (message: string) => void;
-  }> = {},
-): Promise<void> {
-  const endsAt = Date.now() + waitMs;
-  for (;;) {
-    const pending = await readPendingDeployments(
-      apiUrl,
-      healthProbeToken,
-      installationId,
-      fetcher,
-      signal,
-    ).catch((error: unknown) => {
-      if (error instanceof DeploymentStatusUnavailableError && !signal?.aborted) {
-        return error;
-      }
-      throw error;
-    });
-    if (pending === 0) {
-      return;
-    }
-    let failure: Error;
-    let progress: string;
-    if (pending instanceof DeploymentStatusUnavailableError) {
-      failure = pending;
-      progress = `Couldn't check the running deployments (${pending.reason}). Trying again`;
-    } else {
-      const running = pending === 1 ? '1 deployment' : `${pending} deployments`;
-      failure = new Error(
-        `platform: ${running} didn't end in time. Nothing changed. Try again later.`,
-      );
-      progress = `Waiting for ${running} to end. New ones can't start until then`;
-    }
-    if (Date.now() + pollMs > endsAt) {
-      throw failure;
-    }
-    onProgress?.(progress);
-    await delay(pollMs, undefined, { signal });
-  }
-}
-
-/** How many admitted deployments haven't ended. Throws unless new ones are refused. */
-async function readPendingDeployments(
-  apiUrl: string,
-  healthProbeToken: string,
-  installationId: string,
-  fetcher: typeof fetch,
-  signal: AbortSignal | undefined,
-): Promise<number> {
-  const response = await fetcher(`${apiUrl}/__void/platform/deployment-execution`, {
-    headers: {
-      'X-Void-Platform-Probe': healthProbeToken,
-      ...cfAccessHeaders(process.env, apiUrl),
-    },
-    signal: AbortSignal.any([AbortSignal.timeout(30_000), ...(signal ? [signal] : [])]),
-    redirect: 'manual',
-  }).catch((error: unknown) => {
-    throw new DeploymentStatusUnavailableError(getErrorMessage(error), { cause: error });
-  });
-  if (response.status === 429 || response.status >= 500) {
-    throw new DeploymentStatusUnavailableError(`HTTP ${response.status}`);
-  }
-  if (!response.ok) {
-    throw new Error(
-      `platform: Deployment execution drain probe failed (HTTP ${response.status}). Keep the current runtime until its durable deployment operations have drained.`,
-    );
-  }
-  let value: unknown;
-  try {
-    value = await response.json();
-  } catch {
-    throw new Error('platform: Deployment execution drain probe returned an invalid document.');
-  }
-  const status =
-    value !== null && typeof value === 'object' && !Array.isArray(value)
-      ? (value as Record<string, unknown>)
-      : null;
-  if (
-    status?.protocolVersion !== 1 ||
-    status.installationId !== installationId ||
-    typeof status.admissionClosed !== 'boolean' ||
-    !Number.isSafeInteger(status.pendingDeployments) ||
-    Number(status.pendingDeployments) < 0
-  ) {
-    throw new Error('platform: Deployment execution drain probe returned an invalid document.');
-  }
-  if (!status.admissionClosed) {
-    throw new Error('platform: The platform still accepts new deployments. Try again.');
-  }
-  return Number(status.pendingDeployments);
-}
-
 // The Cloudflare permission that each shared email step uses with the runtime
 // token: Email Routing DNS and settings need Zone Settings, and the sender
 // onboarding needs Email Sending.

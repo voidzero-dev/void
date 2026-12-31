@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import {
   createPlatformDeploymentManifest,
   platformDashboardUrl,
@@ -24,12 +25,10 @@ import {
 import type { InstallationAccessCredentials } from './platform-access-setup.ts';
 import { PlatformAppAccessCredentialError } from './platform-app-access.ts';
 import { PlatformCloudflareApiError } from './platform-cloudflare.ts';
-import { verifyPlatformDeploymentExecutionDrain } from './platform-installer-health.ts';
 import {
   assertRequiredPlatformSecrets,
   secretCheckpoint,
   checkpointAuthenticationResources,
-  createPlatformHealthProbeToken,
 } from './platform-installer-secrets.ts';
 import { mergePlatformLiveAuthenticationDeployment } from './platform-installer-types.ts';
 import type {
@@ -228,24 +227,62 @@ export function reopenDeploymentAdmission(
     : manifest;
 }
 
+/** A deployment runs for at most 15 minutes. The API ends one whose Worker was lost after 18. */
+const DEPLOYMENT_DRAIN_WAIT_MS = 25 * 60_000;
+
+/**
+ * Waits until every deployment that the platform admitted has ended. Admission has to be closed
+ * before, so the answer holds until it opens again.
+ */
+export async function waitForRunningDeployments(
+  countRunningDeployments: () => Promise<number>,
+  {
+    waitMs = DEPLOYMENT_DRAIN_WAIT_MS,
+    pollMs = 2000,
+    signal,
+    onProgress,
+  }: Readonly<{
+    waitMs?: number;
+    pollMs?: number;
+    signal?: AbortSignal;
+    onProgress?: (message: string) => void;
+  }> = {},
+): Promise<void> {
+  const endsAt = Date.now() + waitMs;
+  for (let count = await countRunningDeployments(); count > 0;) {
+    const running = count === 1 ? '1 deployment' : `${count} deployments`;
+    if (Date.now() + pollMs > endsAt) {
+      throw new Error(`platform: ${running} didn't end in time. Nothing changed. Try again later.`);
+    }
+    onProgress?.(`Waiting for ${running} to end. New ones can't start until then`);
+    await delay(pollMs, undefined, { signal });
+    count = await countRunningDeployments();
+  }
+}
+
 /**
  * For a runtime that can't finish or clean up what a deployment does: closes admission, waits for the
  * running deployments, and then runs `check`. Its answer holds while admission is closed, because
  * only a deployment creates what it looks for. When a step fails, or when a signal stops the command,
  * admission opens again.
+ *
+ * Closed admission is the only thing it saves, so the caller must not have saved anything else yet.
  */
-export async function drainDeployments(
-  input: InstallationAuthenticationInput &
-    Readonly<{
-      lock: Pick<PlatformDatabaseLifecycleLock, 'checkpoint' | 'readAuthenticationState'>;
-      check: () => Promise<void>;
-      now: () => string;
-    }>,
-): Promise<void> {
-  const { state, dependencies, lock, check, now } = input;
-  const { checkpoint } = lock;
-  if (!checkpoint) {
-    throw new Error('platform: The database lifecycle lock cannot fence deployment admission.');
+export async function drainDeployments({
+  state,
+  dependencies,
+  lock: { checkpoint, countRunningDeployments },
+  check,
+  now,
+}: Readonly<{
+  state: Pick<PlatformInstallRunState, 'manifest'>;
+  dependencies: Pick<PlatformInstallerDependencies, 'onProgress'>;
+  lock: Pick<PlatformDatabaseLifecycleLock, 'checkpoint' | 'countRunningDeployments'>;
+  check: () => Promise<void>;
+  now: () => string;
+}>): Promise<void> {
+  if (!checkpoint || !countRunningDeployments) {
+    throw new Error('platform: The database lifecycle lock cannot wait for running deployments.');
   }
   const save = async (manifest: PlatformInstallationManifest) => {
     state.manifest = manifest;
@@ -253,28 +290,19 @@ export async function drainDeployments(
     await checkpoint(manifest);
   };
   const before = state.manifest;
-  // The probe needs the credentials for a hostname behind Access.
-  const preview = { ...input, state: { ...state } };
-  applyInstallationAuthentication(preview, await lock.readAuthenticationState?.());
-  activateInstallationAccessCredentials(preview.state);
+  // Admission takes a shared row lock on this record in the transaction that creates its deployment
+  // job, and only `installed` admits one. So saving another status closes it before the count.
+  const admitsDeployments = before.status === 'installed';
   using interrupted = catchStop();
   try {
-    // Admission takes a shared row lock on this record in the transaction that creates its
-    // deployment job, and only `installed` admits one. So this update closes it before the probe
-    // counts jobs.
-    await save(
-      before.status === 'installed'
-        ? transitionInstallation(before, 'provisioning', now())
-        : before,
-    );
+    if (admitsDeployments) {
+      await save(transitionInstallation(before, 'provisioning', now()));
+    }
     dependencies.onProgress?.('Waiting for running deployments to end');
-    await (dependencies.verifyDeploymentExecutionDrain ?? verifyPlatformDeploymentExecutionDrain)(
-      state.plan.apiUrl,
-      createPlatformHealthProbeToken(before.ownershipNonce),
-      before.id,
-      undefined,
-      { signal: interrupted.signal, onProgress: dependencies.onProgress },
-    );
+    await waitForRunningDeployments(countRunningDeployments, {
+      signal: interrupted.signal,
+      onProgress: dependencies.onProgress,
+    });
     await check();
     interrupted.signal.throwIfAborted();
   } catch (error) {
@@ -282,7 +310,9 @@ export async function drainDeployments(
       ? 'platform: Stopped. Nothing changed.'
       : getErrorMessage(error);
     try {
-      await save({ ...before, updatedAt: now() });
+      if (admitsDeployments) {
+        await save({ ...before, updatedAt: now() });
+      }
     } catch (saveError) {
       throw new PlatformUnchangedError(
         `${reason} New deployments still fail, because the platform's record couldn't be saved: ${getErrorMessage(saveError)} Run the command again.`,

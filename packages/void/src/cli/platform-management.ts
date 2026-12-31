@@ -328,8 +328,8 @@ async function readInstallationForPlan(local: PlatformInstallationManifest): Pro
     return {
       manifest: selectAuthoritativePlatformManifest(local, authoritative),
       databaseCheckpointExists: authoritative !== null,
-      assertRollbackSafe: (protocols) =>
-        assertPlatformRollbackSafe(databaseUrl, local.id, local.ownershipNonce, protocols),
+      assertRollbackSafe: (target, protocols) =>
+        assertPlatformRollbackSafe(databaseUrl, local.id, local.ownershipNonce, target, protocols),
     };
   } catch (error) {
     if (!(error instanceof PlatformDatabaseUnreachableError)) {
@@ -419,6 +419,7 @@ export async function runInstalledPlatformCommand(
       assertPlatformRollbackCompatibility(manifest, runtime, rollbackSourceRuntime);
       if (assertRollbackSafe) {
         await assertRollbackSafe(
+          runtime.manifest,
           removedRollbackProtocols(runtime.manifest, [manifest, rollbackSourceRuntime.manifest]),
         );
       } else {
@@ -907,9 +908,6 @@ export async function runInstalledPlatformCommand(
             ? 'Enabling the platform'
             : 'Repairing the platform',
     );
-    if (installation !== manifest) {
-      writeInstallationManifest(installation);
-    }
     // The platform refuses new login settings once an administrator signed in.
     // Keep the saved settings the platform still has, so later lifecycle
     // commands do not resend the refused ones.
@@ -944,6 +942,7 @@ export async function runInstalledPlatformCommand(
       acquireDatabaseLifecycleLock: async () =>
         Object.assign(async () => {}, {
           checkpoint: databaseLock?.checkpoint,
+          countRunningDeployments: databaseLock?.countRunningDeployments,
           assertRollbackSafe: databaseLock?.assertRollbackSafe,
           liftProjectZeroTrustFence: databaseLock?.liftProjectZeroTrustFence,
           prepareDatabase: databaseLock?.prepareDatabase,
