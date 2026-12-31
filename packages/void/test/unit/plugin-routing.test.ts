@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { createServer, normalizePath } from 'vite';
 import type { ConfigEnv, ResolvedConfig, RunnableDevEnvironment, UserConfig } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
+import { createVitest } from 'vite-plus/test/node';
 import { pathExists } from '../../../../test/path-exists.ts';
 import { analyzeApplicationSync } from '../../src/application-analysis.ts';
 import { GENERATED_ASSET_HEADERS_MARKER } from '../../src/asset-worker-bypass.ts';
@@ -1184,6 +1185,80 @@ describe('routingPlugin', () => {
       );
     } finally {
       await server.close();
+    }
+  });
+
+  async function createCommonJSAuthRoot() {
+    const root = await createTempRoot();
+    const packageDir = join(root, 'node_modules', 'cjs-fields');
+    await mkdir(packageDir, { recursive: true });
+    await writeFile(join(packageDir, 'package.json'), '{ "name": "cjs-fields" }');
+    await writeFile(join(packageDir, 'index.js'), "exports.field = 'nickname';");
+    await writeFile(
+      join(root, 'auth.ts'),
+      "export type {} from 'void/auth';\n" +
+        "import { field } from 'cjs-fields';\n" +
+        "export default ({ defaults }) => ({ ...defaults, user: { additionalFields: { [field]: { type: 'string' } } } });",
+    );
+    return root;
+  }
+
+  it('preserves externals added by later plugins to the auth config in Vite', async () => {
+    const root = await createCommonJSAuthRoot();
+    const server = await createServer({
+      root,
+      configFile: false,
+      logLevel: 'silent',
+      server: { middlewareMode: true },
+      resolve: { noExternal: true },
+      plugins: [
+        createRoutingPlugin(root, { isAuthEnabled: () => true }),
+        {
+          name: 'externalize-cjs-fields',
+          enforce: 'post',
+          configEnvironment: {
+            order: 'post',
+            handler(name) {
+              if (name === 'void_auth_config') {
+                return { resolve: { external: ['cjs-fields'] } };
+              }
+            },
+          },
+        },
+      ],
+    });
+    try {
+      expect(await readFile(join(root, '.void', 'better-auth-schema.ts'), 'utf8')).toContain(
+        '"nickname"',
+      );
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('loads a CommonJS package that the auth config imports under Vitest', async () => {
+    const root = await createCommonJSAuthRoot();
+    const vitest = await createVitest(
+      'test',
+      { root, config: false, watch: false },
+      {
+        plugins: [createRoutingPlugin(root, { isAuthEnabled: () => true })],
+        resolve: { external: ['app-external'], noExternal: ['app-inlined'] },
+      },
+    );
+    try {
+      expect(await readFile(join(root, '.void', 'better-auth-schema.ts'), 'utf8')).toContain(
+        '"nickname"',
+      );
+      // Vitest keeps its own externals everywhere else.
+      const { ssr, void_auth_config: auth } = vitest.vite.environments;
+      expect(auth.config.resolve).toMatchObject({
+        external: ['app-external'],
+        noExternal: ['app-inlined'],
+      });
+      expect(ssr.config.resolve.noExternal).toBe(true);
+    } finally {
+      await vitest.close();
     }
   });
 

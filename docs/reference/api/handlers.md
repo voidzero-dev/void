@@ -347,12 +347,18 @@ export async function onTimer() {
 **Signature:**
 
 ```ts
-function beginRequest<T>(fn: () => T): T extends PromiseLike<unknown> ? Promise<Awaited<T>> : T;
+function beginRequest<T>(
+  fn: () => T,
+): T extends { then: (...args: never) => unknown } ? Promise<Awaited<T>> : T;
 ```
 
 ## `waitUntil(promise)` {#waituntil-promise}
 
 Keeps the current invocation alive until `promise` settles, without delaying the response. Works in any code that runs during a request, including cron jobs, queue consumers and WebSocket hooks. On Cloudflare it also works outside one, such as in a native Durable Object class; on other targets it throws there. A rejection is logged, not thrown. See [Background work](../../guide/server-routing.md#background-work).
+
+If it throws, a database query that you passed to it hasn't run, so you can catch the error and await the query instead.
+
+If a package you install brings its own copy of Void and your app uses void 1.22 or older, import the package at the top of your Worker. When it loads during a request instead, its first `waitUntil()` outside a request that Void started throws.
 
 ```ts
 import { defineHandler, waitUntil } from 'void';

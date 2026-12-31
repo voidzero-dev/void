@@ -11,6 +11,7 @@ import type {
   LivePublishOptions,
   LiveReadyEvent,
 } from '../runtime/live/index.ts';
+import { missedEvents } from '../runtime/live/server-missed.ts';
 import { formatSse } from '../runtime/sse/index.ts';
 
 /** A stand-in app whose stream accepts every subscription. Pass it in `apps`. */
@@ -47,6 +48,8 @@ export function testLiveApp(): TestLiveApp {
   const streams = new Map<string, OpenStream>();
   const generations = new Map<string, number>();
   const cursors = new Map<string, number>();
+  const publishedAt = new Map<string, number>();
+  const startedAt = Date.now();
   const epoch = crypto.randomUUID().slice(0, 8);
   const cursorOf = (topic: string) => `${epoch}:${cursors.get(topic) ?? 0}`;
 
@@ -114,13 +117,18 @@ export function testLiveApp(): TestLiveApp {
       }
       stream.subscriptions.set(operation.id, operation.topic);
       const cursor = cursorOf(operation.topic);
+      const missed = missedEvents(operation, {
+        cursor,
+        startedAt,
+        publishedAt: publishedAt.get(operation.topic) ?? -Infinity,
+      });
       return {
         ok: true,
         kind: 'subscribe',
         id: operation.id,
         topic: operation.topic,
         cursor,
-        ...(operation.resume !== undefined && { missed: operation.resume !== cursor }),
+        ...(missed !== undefined && { missed }),
       };
     });
     return Response.json({
@@ -146,6 +154,7 @@ export function testLiveApp(): TestLiveApp {
   return Object.assign(app, {
     publish(topic: string, data: unknown, options: LivePublishOptions = {}): number {
       cursors.set(topic, (cursors.get(topic) ?? 0) + 1);
+      publishedAt.set(topic, Date.now());
       const cursor = cursorOf(topic);
       let reached = 0;
       for (const stream of streams.values()) {

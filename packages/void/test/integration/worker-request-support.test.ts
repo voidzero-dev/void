@@ -19,8 +19,11 @@ const packageDir = join(import.meta.dirname, '../..');
 
 type WorkerCase = {
   name: string;
-  /** Where the Worker imports the helpers from. `books` is a package that bundles them. */
-  from: 'void' | 'void/handler' | 'books';
+  /**
+   * Where the Worker imports the helpers from. `books` is a package that bundles them, and
+   * `journal` one that only loads its bundle once a helper is called.
+   */
+  from: 'void' | 'void/handler' | 'books' | 'journal';
   flags?: Array<string>;
   date?: string;
   /** Whether it has `AsyncLocalStorage`, which a request needs. */
@@ -63,20 +66,43 @@ export default {
 
 /** Installs a package that bundles its own copy of the helpers. */
 async function installHelpers(root: string, name: string): Promise<void> {
+  await bundleHelpers(join(root, 'node_modules', name, 'index.js'), 'esm');
+  await writeFile(
+    join(root, 'node_modules', name, 'package.json'),
+    JSON.stringify({ name, version: '1.0.0', type: 'module', exports: './index.js' }),
+  );
+}
+
+async function bundleHelpers(outfile: string, format: 'cjs' | 'esm'): Promise<void> {
   await build({
     stdin: {
       contents: "export { beginRequest, requestLocal, waitUntil } from 'void/handler';",
       resolveDir: packageDir,
     },
     bundle: true,
-    format: 'esm',
+    format,
     platform: 'neutral',
     external: ['cloudflare:*'],
-    outfile: join(root, 'node_modules', name, 'index.js'),
+    outfile,
   });
+}
+
+/** Installs a CommonJS package that loads its copy of the helpers with `require()` in each helper. */
+async function installLazyHelpers(root: string, name: string): Promise<void> {
+  await bundleHelpers(join(root, 'node_modules', name, 'helpers.js'), 'cjs');
   await writeFile(
     join(root, 'node_modules', name, 'package.json'),
-    JSON.stringify({ name, version: '1.0.0', type: 'module', exports: './index.js' }),
+    JSON.stringify({ name, version: '1.0.0', type: 'commonjs', main: './index.js' }),
+  );
+  await writeFile(
+    join(root, 'node_modules', name, 'index.js'),
+    `exports.beginRequest = (fn) => require('./helpers.js').beginRequest(fn);
+exports.waitUntil = (work) => require('./helpers.js').waitUntil(work);
+exports.requestLocal = (init) => {
+  let local;
+  return { get: () => (local ??= require('./helpers.js').requestLocal(init)).get() };
+};
+`,
   );
 }
 
@@ -107,7 +133,11 @@ async function createApp(
       rm(join(root, name), { recursive: true, force: true }),
     ),
   );
-  await Promise.all([installHelpers(root, 'books'), installHelpers(root, 'notes')]);
+  await Promise.all([
+    installHelpers(root, 'books'),
+    installHelpers(root, 'notes'),
+    installLazyHelpers(root, 'journal'),
+  ]);
   await prepare?.(root);
   await Promise.all(
     Object.entries(files).map(async ([name, source]) => {
@@ -165,6 +195,8 @@ const auxiliaryWorkers: Array<WorkerCase> = [
   { name: 'plainbundled', from: 'books', begins: false },
   { name: 'als', from: 'void', flags: ['nodejs_als'], begins: true },
   { name: 'alsbundled', from: 'books', flags: ['nodejs_als'], begins: true },
+  { name: 'plainlazy', from: 'journal', begins: false },
+  { name: 'alslazy', from: 'journal', flags: ['nodejs_als'], begins: true },
   { name: 'compat', from: 'books', flags: ['nodejs_compat'], begins: true },
   // Cloudflare turns `nodejs_compat` on by itself from 2026-08-04.
   { name: 'dated', from: 'books', date: '2026-08-04', begins: true },
@@ -187,6 +219,10 @@ describe('the helpers of void', () => {
     {
       title: 'a main Worker that gets them from a dependency',
       main: { name: 'main', from: 'books', flags: ['nodejs_als'], begins: true },
+    },
+    {
+      title: 'a main Worker whose dependency loads them on the first call',
+      main: { name: 'main', from: 'journal', begins: false },
     },
     {
       title: 'a main Worker without AsyncLocalStorage',

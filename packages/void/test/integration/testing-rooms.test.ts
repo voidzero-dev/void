@@ -1,6 +1,17 @@
+import { once } from 'node:events';
 import { mkdir, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { request as httpRequest } from 'node:http';
+import type { Socket } from 'node:net';
 import { join } from 'node:path';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vite-plus/test';
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+} from 'vite-plus/test';
 import { execFileAsync } from '../../../../test/child-process.ts';
 import { createPackageFixtureDir } from '../../../../test/fixture-dir.ts';
 import { analyzeApplicationSync } from '../../src/application-analysis.ts';
@@ -10,6 +21,7 @@ import type { AuthState } from '../../src/runtime/auth/index.ts';
 import type { RoomActionContext } from '../../src/runtime/ws/index.ts';
 import { createTestEnv } from '../../src/testing/index.ts';
 import type { TestEnv, TestRoomPath } from '../../src/testing/index.ts';
+import { ROUTE_HEADER } from '../../src/testing/room-build.ts';
 import { testEnvMiniflare } from '../../src/testing/rooms.ts';
 
 declare module 'void/routes' {
@@ -40,6 +52,9 @@ declare module 'void/routes' {
       server: { type: 'said'; text: string; userId: string | null };
       actions: {
         kick: (context: RoomActionContext, userId: string) => { closed: number };
+        closeAll: (context: RoomActionContext) => Array<string>;
+        sendToEach: (context: RoomActionContext) => Promise<number>;
+        has: (context: RoomActionContext, id: string) => boolean;
         whoami: (context: RoomActionContext) => string | null;
         names: (context: RoomActionContext) => Array<string | null>;
         sessions: (context: RoomActionContext) => Array<string | null>;
@@ -119,6 +134,22 @@ export default defineRoom({
     await ctx.storage.put('closes', ((await ctx.storage.get('closes')) ?? 0) + 1);
   },
   actions: {
+    closeAll(ctx) {
+      return ctx.room.getConnections().map((connection) => {
+        connection.close(4001, 'kicked');
+        return connection.id;
+      });
+    },
+    async sendToEach(ctx) {
+      const connections = ctx.room.getConnections();
+      for (const connection of connections) {
+        await connection.send({ type: 'said', text: 'hi', userId: null });
+      }
+      return connections.length;
+    },
+    has(ctx, id) {
+      return ctx.room.getConnection(id) !== undefined;
+    },
     kick(ctx, userId) {
       let closed = 0;
       for (const connection of ctx.room.getConnections()) {
@@ -318,6 +349,28 @@ describe('TestEnv.room()', () => {
     await expect(bystander.send({ type: 'say', text: 'late' })).rejects.toThrow(
       'testing: This connection is closed.',
     );
+  });
+
+  it('leaves out a connection the room closed before the browser answers', async () => {
+    const lobby = t.room('/testing/[room]', { params: { room: 'lobby' } });
+    // A sleeping browser keeps its socket open and never answers the close.
+    const upgrade = httpRequest(new URL('/testing/lobby', await testEnvMiniflare.get(t)?.ready), {
+      headers: {
+        connection: 'Upgrade',
+        upgrade: 'websocket',
+        'sec-websocket-version': '13',
+        'sec-websocket-key': btoa('sleeping browser'),
+        [ROUTE_HEADER]: '/testing/[room]',
+      },
+    }).end();
+    const [, sleeping] = (await once(upgrade, 'upgrade')) as [unknown, Socket];
+    onTestFinished(() => void sleeping.destroy());
+    const [closed] = await lobby.actions.closeAll();
+    const awake = await lobby.connect();
+
+    expect(await lobby.actions.sendToEach()).toBe(1);
+    expect(await lobby.actions.has(closed)).toBe(false);
+    expect(awake.received).toEqual([{ type: 'said', text: 'hi', userId: null }]);
   });
 
   it('closes a connection that sends an invalid message', async () => {
