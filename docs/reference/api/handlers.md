@@ -347,7 +347,9 @@ export async function onTimer() {
 **Signature:**
 
 ```ts
-function beginRequest<T>(fn: () => T): T extends PromiseLike<unknown> ? Promise<Awaited<T>> : T;
+function beginRequest<T>(
+  fn: () => T,
+): T extends { then: (...args: never) => unknown } ? Promise<Awaited<T>> : T;
 ```
 
 ## `waitUntil(promise)` {#waituntil-promise}

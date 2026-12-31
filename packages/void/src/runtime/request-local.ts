@@ -147,7 +147,9 @@ function createRequestLocal<T>(init: () => T, key?: RequestLocal<T>): RequestLoc
 }
 
 /** What `beginRequest()` returns for a function that returns `T`. */
-export type BeginRequestResult<T> = T extends PromiseLike<unknown> ? Promise<Awaited<T>> : T;
+export type BeginRequestResult<T> = T extends { then: (...args: never) => unknown }
+  ? Promise<Awaited<T>>
+  : T;
 
 /**
  * Starts what app code returned while its request runs. A Drizzle query only runs once something
