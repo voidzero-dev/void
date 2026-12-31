@@ -1,11 +1,15 @@
-import { editablePlanLimitKeys, parsePlatformPlanId } from '@void/platform/plans';
+import {
+  parsePlatformPlanId,
+  PLAN_EDITABLE_LIMIT_KEYS,
+  PLAN_LIMIT_FIELDS,
+} from '@void/platform/plans';
 import type { PlatformPlanCatalog } from '@void/platform/plans';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import type { PlanAiLoggingPublishProgress } from '../../ai-logging-plans.ts';
 import { isAiLoggingMode } from '../../ai-logging-policy.ts';
-import { getPlatformCapabilities, securityAuditsEnabled } from '../../capabilities.ts';
+import { securityAuditsEnabled } from '../../capabilities.ts';
 import type { ApiEnv } from '../../env.ts';
 import { executeAuditedMutation, operatorAuditIntent } from '../../operator/audit.ts';
 import { OperatorError, readBody } from '../../operator/common.ts';
@@ -187,9 +191,13 @@ app.post('/preview', async (context) => {
     if (securityCap !== undefined) {
       body.securityCap = securityCap;
     }
-    // The form leaves out limits whose capability is off.
+    // The form leaves out the limit of a feature that is off. If the feature changed since, the edit
+    // itself decides if the limit can change.
+    const keys = PLAN_EDITABLE_LIMIT_KEYS.filter(
+      (key) => !PLAN_LIMIT_FIELDS[key].capability || form[key] !== undefined,
+    );
     body.limits = Object.fromEntries(
-      editablePlanLimitKeys(getPlatformCapabilities(context.env)).map((key) => {
+      keys.map((key) => {
         const value = form[key];
         if (typeof value !== 'string' || !/^\d+$/.test(value)) {
           throw new OperatorError(400, 'Enter a nonnegative whole number for every limit.');
