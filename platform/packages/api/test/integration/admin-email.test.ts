@@ -19,6 +19,7 @@ import {
   setProjectEmailSuspended,
 } from '../../src/email/admission.ts';
 import { emailDomainRoutes, emailZoneConnections } from '../../src/email/connection-schema.ts';
+import { setEmailRecipientPolicy } from '../../src/email/settings.ts';
 import { generateId } from '../../src/id.ts';
 import { app } from '../../src/index.ts';
 import { emailDestinationCleanups, emailDestinations, operatorEvents } from '../../src/schema.ts';
@@ -536,6 +537,16 @@ describe('POST /admin/email/:projectId/policy', () => {
     const listed = await emailPage();
     expect(listed).toContain('Projects with their own policy');
     expect(listed).toMatch(new RegExp(`href="/admin/email/${projectId}"[^>]*>${slug}<`));
+
+    // The platform's own domains, so an administrator sees what going back would allow.
+    expect(await projectPage()).not.toContain("The platform's policy allows");
+    await setEmailRecipientPolicy(env.db, env.ROUTING, {
+      mode: 'domains',
+      domains: ['example.com'],
+    });
+    expect((await projectPage()).replaceAll('&#x27;', "'")).toContain(
+      "The platform's policy allows: example.com",
+    );
 
     // The form still sends the domains that it shows.
     const cleared = await submit(projectId, adminJwt, {

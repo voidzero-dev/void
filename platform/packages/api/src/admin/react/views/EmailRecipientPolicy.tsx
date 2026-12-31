@@ -80,6 +80,12 @@ export function RecipientPolicyFields({
           },
         ]}
       />
+      {inherited?.mode === 'domains' && initialMode !== 'platform' && (
+        <div>
+          {"The platform's policy allows: "}
+          <RecipientPolicyDomains domains={inherited.domains} />
+        </div>
+      )}
       <FormTextArea
         label="Allowed domains"
         name="domains"
