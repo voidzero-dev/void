@@ -31,7 +31,13 @@ Show recent email operation metadata retained for 30 days: timestamp, direction,
 void email destinations [--project <name>]
 ```
 
-List the project's recipient addresses and their state (`verified`, `pending`, or `failed`). Outbound mail is only delivered to verified addresses.
+Show the recipient policy that applies to the project, and list its recipient addresses with their state (`verified`, `pending`, or `failed`):
+
+```
+Recipient policy: verified destinations only (the platform's policy)
+```
+
+The policy decides who mail from the project's shared address can reach. A platform administrator sets it for the platform or [for one project](../../guide/platform/administration/email.md#project-recipient-policy). Under the default policy, that mail is delivered only to verified addresses.
 
 ## `void email allow` {#void-email-allow}
 

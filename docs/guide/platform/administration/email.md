@@ -38,7 +38,7 @@ Platform invitations, welcome mail, and deployment alerts use `noreply@<mail dom
 
 Mail to an address that is not verified needs Cloudflare Email Sending onboarding and [Workers Paid](https://dash.cloudflare.com/?to=/:account/workers/plans).
 
-### Deciding who mail may reach
+### Deciding who mail may reach {#recipient-policy}
 
 By default, mail from the shared sender reaches only the recipients each project has verified. For a team whose applications mainly mail colleagues, widen that once for the whole installation:
 
@@ -55,9 +55,39 @@ Choose a policy in the admin UI's **Email** page or with the commands above:
 - `domains`: verified recipients plus any address on the listed domains.
 - `any`: any recipient.
 
-Unverified recipients still require Cloudflare Email Sending onboarding and [Workers Paid](https://dash.cloudflare.com/?to=/:account/workers/plans). Otherwise those sends return `UNVERIFIED_DESTINATION`. Mail from a project's custom domain, and mail to the platform's own mail domain, always requires recipient verification.
+Unverified recipients still require Cloudflare Email Sending onboarding and [Workers Paid](https://dash.cloudflare.com/?to=/:account/workers/plans). Otherwise those sends return `UNVERIFIED_DESTINATION`.
+
+Some mail needs a verified recipient under every policy:
+
+- mail to the platform's own mail domain, so no project can email another project's inbox without its consent
+- mail that an `email/` handler forwards
+
+The policy doesn't limit mail from a project's [custom domain](#registering-email-domains-for-projects). A custom domain can email anyone once Email Sending is enabled for it in Cloudflare. `void platform email domain-status` then reports its outbound status as `ready`. While the status is `verified_only`, the domain reaches only verified recipients.
 
 Policy changes apply to new sends; admitted attempts may finish.
+
+#### One project {#project-recipient-policy}
+
+If one app has to email people outside your company, give that project its own policy. The other projects keep the platform's policy:
+
+```sh
+void platform email policy-set any --project hr-portal
+void platform email policy-set domains --domains partner.example --project hr-portal
+```
+
+The project's policy replaces the platform's. It can allow more recipients or fewer. The project's [caps](#project-caps) don't change. When you change the platform's policy later, the preview names the projects that keep their own.
+
+`void platform email policy` lists the projects with their own policy, and so does the admin UI's **Email** page. To follow the platform's policy again, clear it:
+
+```sh
+void platform email policy-clear --project hr-portal
+```
+
+You can also change it on the project's email page in the admin UI. Only platform administrators can. The project's members see the policy that applies in [`void email destinations`](../../../reference/cli/email.md#void-email-destinations). Transferring the project to another owner keeps it.
+
+If the platform doesn't support this yet, both commands fail, change nothing and tell you to upgrade the platform.
+
+After a rollback to a release from before this feature, every project follows the platform's policy. `void platform rollback` shows a warning when that lets a project email more people. The projects' own policies apply again after you upgrade.
 
 ### Project caps
 

@@ -433,6 +433,8 @@ Releases from before per-project Sandbox controllers authorize a Sandbox control
 
 Earlier releases also start [WebSocket rooms](/guide/websockets#room-storage) empty on every deploy. After rolling back to one, an app keeps its rooms' data until it is deployed again. That deploy starts the rooms empty and leaves the data aside. After you upgrade again, the next deploy returns to it.
 
+Earlier releases ignore the [email recipient policy of a single project](../administration/email.md#project-recipient-policy) and apply the platform's policy to every project. If that lets a project email more people, the rollback and its `--plan` show a warning with the names of these projects. The rollback still continues. To keep such a project limited, first set a stricter policy for the platform. After you upgrade again, the projects' own policies apply again.
+
 Keep the earlier runtime files if you need rollback. If the installed version is a custom build, also pass its files with `--from-runtime /path/to/current/runtime`. Void checks that the earlier version can run against your current database and refuses incompatible rollbacks. A later `upgrade` can move forward again. See [Platform Development](https://github.com/voidzero-dev/void/blob/main/platform/meta/development/runtime.md#deploying-your-runtime) for working with custom builds.
 
 Once an installation runs a release whose dispatch deletes every forged `Void-` header, Void refuses a rollback or `upgrade --runtime` to a runtime from before it. Projects deployed since then rely on dispatch to delete those headers, so an older dispatch would let forged ones reach them. See [HTTP Headers](../../../reference/headers.md#trust-levels). Roll forward with `void platform upgrade` instead.
