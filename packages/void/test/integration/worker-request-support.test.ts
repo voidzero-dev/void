@@ -1,6 +1,6 @@
 /**
- * `beginRequest()` and `waitUntil()` in Workers whose entry the app wrote. Each Worker decides from
- * its own flags and compatibility date whether it can run requests, however it gets the helpers.
+ * `beginRequest()`, `waitUntil()` and `env` in Workers whose entry the app wrote. Each Worker decides
+ * from its own flags and compatibility date whether it can run requests, however it gets the helpers.
  */
 import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -66,45 +66,48 @@ export default {
 
 /** Installs a package that bundles its own copy of the helpers. */
 async function installHelpers(root: string, name: string): Promise<void> {
-  await bundleHelpers(join(root, 'node_modules', name, 'index.js'), 'esm');
+  await bundleVoid(HELPERS, join(root, 'node_modules', name, 'index.js'), 'esm');
   await writeFile(
     join(root, 'node_modules', name, 'package.json'),
     JSON.stringify({ name, version: '1.0.0', type: 'module', exports: './index.js' }),
   );
 }
 
-async function bundleHelpers(outfile: string, format: 'cjs' | 'esm'): Promise<void> {
+const HELPERS = "export { beginRequest, requestLocal, waitUntil } from 'void/handler';";
+
+async function bundleVoid(contents: string, outfile: string, format: 'cjs' | 'esm'): Promise<void> {
   await build({
-    stdin: {
-      contents: "export { beginRequest, requestLocal, waitUntil } from 'void/handler';",
-      resolveDir: packageDir,
-    },
+    stdin: { contents, resolveDir: packageDir },
     bundle: true,
     format,
     platform: 'neutral',
-    external: ['cloudflare:*'],
+    external: ['cloudflare:*', 'node:*'],
     outfile,
   });
 }
 
-/** Installs a CommonJS package that loads its copy of the helpers with `require()` in each helper. */
-async function installLazyHelpers(root: string, name: string): Promise<void> {
-  await bundleHelpers(join(root, 'node_modules', name, 'helpers.js'), 'cjs');
+/** Installs a CommonJS package that loads its copy of Void with `require('./void.js')` in each call. */
+async function installLazyPackage(
+  root: string,
+  name: string,
+  contents: string,
+  api: string,
+): Promise<void> {
+  await bundleVoid(contents, join(root, 'node_modules', name, 'void.js'), 'cjs');
   await writeFile(
     join(root, 'node_modules', name, 'package.json'),
     JSON.stringify({ name, version: '1.0.0', type: 'commonjs', main: './index.js' }),
   );
-  await writeFile(
-    join(root, 'node_modules', name, 'index.js'),
-    `exports.beginRequest = (fn) => require('./helpers.js').beginRequest(fn);
-exports.waitUntil = (work) => require('./helpers.js').waitUntil(work);
+  await writeFile(join(root, 'node_modules', name, 'index.js'), api);
+}
+
+const LAZY_HELPERS = `exports.beginRequest = (fn) => require('./void.js').beginRequest(fn);
+exports.waitUntil = (work) => require('./void.js').waitUntil(work);
 exports.requestLocal = (init) => {
   let local;
-  return { get: () => (local ??= require('./helpers.js').requestLocal(init)).get() };
+  return { get: () => (local ??= require('./void.js').requestLocal(init)).get() };
 };
-`,
-  );
-}
+`;
 
 /** Puts Void in `node_modules` as a folder, as npm installs it, instead of a link out of the app. */
 async function copyVoid(root: string): Promise<void> {
@@ -136,7 +139,7 @@ async function createApp(
   await Promise.all([
     installHelpers(root, 'books'),
     installHelpers(root, 'notes'),
-    installLazyHelpers(root, 'journal'),
+    installLazyPackage(root, 'journal', HELPERS, LAZY_HELPERS),
   ]);
   await prepare?.(root);
   await Promise.all(
@@ -292,6 +295,66 @@ export default {
         const kept = await fetch(`${base}/lazy/kept`);
         expect(await kept.json(), mode).toBe('kept late');
       }, 5000);
+    }
+  }, 60_000);
+
+  // The Workers of the other tests call a helper first, so these two only read `env`.
+  it('read env from a dependency that loads it on the first read', async () => {
+    const flags = ['nodejs_compat'];
+    const inFetch: WorkerCase = { name: 'infetch', from: 'void', flags, begins: true };
+    const inObject: WorkerCase = { name: 'inobject', from: 'void', flags, begins: true };
+    const withGreeting = (worker: WorkerCase) => ({
+      ...workerConfig(worker),
+      vars: { GREETING: `hello from ${worker.name}` },
+    });
+    const root = await createApp(
+      {
+        'workers/infetch.ts': `import { DurableObject } from 'cloudflare:workers';
+import { readGreeting } from 'settings';
+export class Room extends DurableObject {}
+export default {
+  async fetch(request, env) {
+    const { pathname } = new URL(request.url);
+    if (pathname === '/inobject') return env.inobject.fetch(request);
+    return new Response(pathname === '/infetch' ? readGreeting() : 'ready');
+  },
+};`,
+        'workers/inobject.ts': `import { DurableObject } from 'cloudflare:workers';
+import { readGreeting } from 'settings';
+export class Room extends DurableObject {
+  read() { return readGreeting(); }
+}
+export default {
+  async fetch(request, env) {
+    return new Response(await env.ROOM.get(env.ROOM.idFromName('a')).read());
+  },
+};`,
+        'void.config.ts': `export default ${JSON.stringify({
+          cloudflare: { ...withGreeting(inFetch), services: services([inObject]) },
+        })};`,
+        'vite.config.ts': `import { voidPlugin } from 'void';
+export default { plugins: [voidPlugin({ auxiliaryWorkers: ${JSON.stringify([
+          { config: withGreeting(inObject) },
+        ])} })] };`,
+      },
+      async (directory) =>
+        await installLazyPackage(
+          directory,
+          'settings',
+          "export { env } from 'void/env';",
+          "exports.readGreeting = () => require('./void.js').env.GREETING;\n",
+        ),
+    );
+    for (const mode of ['dev', 'preview']) {
+      const { base, child } = await startServer(
+        (port) => spawnFixtureServer(root, mode, port),
+        30_000,
+      );
+      onTestFinished(() => killChild(child));
+      for (const { name } of [inFetch, inObject]) {
+        const response = await fetch(`${base}/${name}`);
+        expect(await response.text(), mode).toBe(`hello from ${name}`);
+      }
     }
   }, 60_000);
 

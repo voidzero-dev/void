@@ -218,7 +218,7 @@ function logBackgroundError(error: unknown): void {
 /**
  * Every copy of this module loads Cloudflare's `waitUntil` for itself, so a dependency that bundles
  * `void/handler` needs nothing from the app's version of Void. They share it, because a handler can
- * load a copy and call it before that copy has loaded it. `cloudflare-wait-until.ts` sets it before
+ * load a copy and call it before that copy has loaded it. `cloudflare-module.ts` sets it before
  * the first request in a Worker that this version of the Vite plugin builds.
  */
 const cloudflareWorkers: { specifier: string; api: RequestServerApi } =
