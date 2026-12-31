@@ -301,6 +301,7 @@ export async function enableInstallationServices(input: {
     projectLimits: runtime.projectLimits,
     sandboxSnapshotLimits: runtime.sandboxSnapshotLimits,
     sandboxSizeLimit: runtime.sandboxSizeLimit,
+    featureSettings: runtime.featureSettings,
     schemaVersion: runtime.managedWorkflows === 1 ? 2 : 1,
     platformVersion: version,
     runtime: runtimeProvenance,

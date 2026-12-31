@@ -16,7 +16,7 @@ import adminFeatureRoutes from '../../src/admin/routes/features.ts';
 import type { ApiEnv } from '../../src/env.ts';
 import app, { FAST_CRON, scheduled } from '../../src/index.ts';
 import { featureOperatorRoutes } from '../../src/operator/feature-routes.ts';
-import { resolvePlan, writePlanCatalog } from '../../src/plans.ts';
+import { readPlanCatalog, resolvePlan, writePlanCatalog } from '../../src/plans.ts';
 import { readPlatformFeatureProjects } from '../../src/platform-features.ts';
 import { processPlatformQueue } from '../../src/platform-queue.ts';
 import { SandboxControl } from '../../src/sandbox-control.ts';
@@ -1257,6 +1257,23 @@ it('publishes a change in an hourly run whose custom domains hit the limit on re
   expect(await publishedCapabilities()).toMatchObject({ images: false });
 });
 
+it("doesn't say that the Workers have a setting that someone else changed back since", async () => {
+  await installed();
+  const transaction = env.db.transaction.bind(env.db);
+  vi.spyOn(env.db, 'transaction').mockImplementation(async (work, config) => {
+    const result = await transaction(work, config);
+    if ((await savedCapabilities()).images) {
+      await saveRecord(installation({}));
+    }
+    return result;
+  });
+  expect(await setFeature('images', 'on')).toMatchObject({
+    status: 200,
+    body: { changed: true, published: false },
+  });
+  expect(await publishedCapabilities()).toMatchObject({ images: false });
+});
+
 it('keeps both of two changes made at once', async () => {
   await installed();
   const results = await Promise.all([setFeature('images', 'on'), setFeature('media', 'on')]);
@@ -1526,8 +1543,12 @@ it('says what to turn off before security audits', async () => {
     });
   }
   expect(await savedCapabilities()).toMatchObject({ securityAudits: true });
-  expect(await env.db.select().from(operatorEvents)).toMatchObject([
-    { action: 'features/security-audits', status: 'failed', http_status: 409 },
+  // `void platform feature` previews first, and stops there.
+  const target = JSON.stringify({ feature: 'security-audits', state: 'off' });
+  const events = await env.db.select().from(operatorEvents).orderBy(asc(operatorEvents.created_at));
+  expect(events).toMatchObject([
+    { action: 'features/security-audits/check', target, status: 'failed', http_status: 409 },
+    { action: 'features/security-audits', target, status: 'failed', http_status: 409 },
   ]);
 });
 
@@ -1802,30 +1823,55 @@ it('scans a deploy when a newer CLI saved a record that this version cannot read
   expect(await env.db.select().from(securityScans)).toHaveLength(1);
 });
 
-it("keeps a plan's Images limit when this isolate doesn't have Images on yet", async () => {
+it("keeps a plan's Images limit while Images is off, and only changes it when it is on", async () => {
+  const on = { ...installation({ images: true }), managedWorkflows: 1 };
+  const off = { ...installation({}), managedWorkflows: 1 };
   await installed({});
-  await saveRecord({ ...installation({ images: true }), managedWorkflows: 1 });
+  await saveRecord(on);
   const catalog = createDefaultPlanCatalog();
-  await writePlanCatalog(
-    env.db,
-    {
-      ...catalog,
-      plans: catalog.plans.map((plan) => ({
-        ...plan,
-        limits: { ...plan.limits, imageTransformationsPerMonth: 7 },
-      })),
-    },
-    { images: true },
-  );
-  const renamed = await fetchApi('/operator/v1/config/plans/free/set', operatorToken, {
-    name: 'Starter',
-    expectedRevision: catalog.revision,
+  await writePlanCatalog(env.db, {
+    ...catalog,
+    plans: catalog.plans.map((plan) => ({
+      ...plan,
+      limits: { ...plan.limits, imageTransformationsPerMonth: 7 },
+    })),
   });
-  expect(renamed.status).toBe(200);
+  const setPlan = async (change: object) =>
+    fetchApi('/operator/v1/config/plans/free/set', operatorToken, {
+      ...change,
+      expectedRevision: (await readPlanCatalog(env.db)).revision,
+    });
+  // This isolate's copy has Images off throughout.
+  await saveRecord(off);
+  expect((await setPlan({ name: 'Starter' })).status).toBe(200);
   expect(await resolvePlan(env.db, 'free')).toMatchObject({
     name: 'Starter',
     limits: { imageTransformationsPerMonth: 7 },
   });
+  await saveRecord(on);
+  expect((await setPlan({ limits: { imageTransformationsPerMonth: 5 } })).status).toBe(200);
+  expect((await resolvePlan(env.db, 'free')).limits.imageTransformationsPerMonth).toBe(5);
+
+  // Turned off a moment ago, and this isolate's copy still has it on.
+  await installed({ images: true });
+  otherIsolate();
+  expect((await fetchApi('/projects', userJwt)).status).toBe(200);
+  await saveRecord(off);
+  const refused = await setPlan({ limits: { imageTransformationsPerMonth: 6 } });
+  expect(refused.status).toBe(400);
+  expect(await refused.json()).toMatchObject({ error: 'images_disabled' });
+  expect((await resolvePlan(env.db, 'free')).limits.imageTransformationsPerMonth).toBe(5);
+
+  // A rollback to a version from before Images asks for the default.
+  const { limits } = createDefaultPlanCatalog().plans.find(({ id }) => id === 'free')!;
+  expect((await setPlan({ limits })).status).toBe(200);
+  const { rows } = await env.db.execute<{ kept: number }>(
+    sql`SELECT count(*)::int AS kept FROM platform_settings,
+      LATERAL jsonb_array_elements(value -> 'plans') plan
+      WHERE key = 'plans:catalog' AND plan ->> 'id' = 'free'
+        AND plan -> 'limits' ? 'imageTransformationsPerMonth'`,
+  );
+  expect(rows).toEqual([{ kept: 0 }]);
 });
 
 it('asks before it resumes scans with the saved mode', async () => {
@@ -1953,6 +1999,7 @@ it('logs nothing when a feature already is as requested', async () => {
     status: 200,
     body: { changed: false, published: true },
   });
+  await previewFeature('images', 'off');
   expect(await env.db.select().from(operatorEvents)).toEqual([]);
 
   await setFeature('images', 'off');

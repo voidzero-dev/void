@@ -474,16 +474,20 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
     // modules run inside the client's `import()` of the layout, which shows the error page.
     outputOptions(output) {
       const { consumer, build } = this.environment.config;
-      if (
+      // Vite writes outputs one at a time. Each one chooses its own stylesheet order.
+      groupsFirstLoad =
         consumer === 'client' &&
         buildsPagesClient(build.rolldownOptions.input) &&
-        !appSetsCodeSplitting(output)
-      ) {
-        groupsFirstLoad = true;
+        !appSetsCodeSplitting(output);
+      if (groupsFirstLoad) {
         return {
           ...output,
           strictExecutionOrder: output.strictExecutionOrder ?? true,
-          codeSplitting: firstLoadChunkGroups(clientEntryGraph),
+          codeSplitting: {
+            // The app's `inlineChunks`, if it sets that.
+            ...(typeof output.codeSplitting === 'object' && output.codeSplitting),
+            ...firstLoadChunkGroups(clientEntryGraph),
+          },
         };
       }
     },

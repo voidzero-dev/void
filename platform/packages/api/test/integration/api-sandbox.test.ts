@@ -1150,16 +1150,12 @@ describe('per-deploy sandbox integration', () => {
     const id = first.headers.get('x-void-deployment-id');
     expect(id).toMatch(/^dpl_/);
     const catalog = createDefaultPlanCatalog();
-    await writePlanCatalog(
-      env.db,
-      {
-        ...catalog,
-        plans: catalog.plans.map((plan) =>
-          plan.id === 'pro' ? { ...plan, sandboxMaxInstanceType: 'basic' } : plan,
-        ),
-      },
-      {},
-    );
+    await writePlanCatalog(env.db, {
+      ...catalog,
+      plans: catalog.plans.map((plan) =>
+        plan.id === 'pro' ? { ...plan, sandboxMaxInstanceType: 'basic' } : plan,
+      ),
+    });
     const retry = await submit('original');
     await retry.body?.cancel();
     expect(retry.status).toBe(200);
@@ -1174,16 +1170,12 @@ describe('per-deploy sandbox integration', () => {
     const project = await createTestProject(env.db, user.id, 'sb-over-size');
     const catalog = createDefaultPlanCatalog();
     const limit = async (sandboxMaxInstanceType: 'standard-2' | 'basic') =>
-      writePlanCatalog(
-        env.db,
-        {
-          ...catalog,
-          plans: catalog.plans.map((plan) =>
-            plan.id === 'pro' ? { ...plan, sandboxMaxInstanceType } : plan,
-          ),
-        },
-        {},
-      );
+      writePlanCatalog(env.db, {
+        ...catalog,
+        plans: catalog.plans.map((plan) =>
+          plan.id === 'pro' ? { ...plan, sandboxMaxInstanceType } : plan,
+        ),
+      });
     await limit('standard-2');
     const cf = mockCfApi();
     const refused = await deploy(

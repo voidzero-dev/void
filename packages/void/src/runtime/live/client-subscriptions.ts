@@ -8,10 +8,11 @@ import type {
 } from './index.ts';
 
 /**
- * Where a subscription stands. `live` carries `missed`: whether the topic published while this
- * subscription wasn't live, after a reconnect or a hidden tab, or whether a relayed topic can't
- * tell. A topic of this app is never `missed` the first time. A relayed one can be, since its
- * relay opens after its first subscriber.
+ * Where a subscription stands. `missed` is `true` when the topic published, or can't tell:
+ *
+ * - after a reconnect or a hidden tab: while the subscription wasn't live
+ * - on the first `live`: after `since`. Without `since`, it's `false`
+ * - on a relayed topic also when its relay opens, which is after its first subscriber
  */
 export type LiveSubscriptionStatus =
   | { state: 'connecting' }
@@ -44,6 +45,12 @@ export type LiveSubscribeOptions<Data = unknown> = {
   id: string;
   topic: string;
   lastEventId?: string | undefined;
+  /**
+   * When the server read the data this subscription keeps up to date: `Date.now()` on the server,
+   * before the first read. The first `live` then has `missed: true` when the topic published after
+   * that, or can't tell.
+   */
+  since?: number | undefined;
   onEvent?: ((event: LiveClientEvent<Data>) => void) | undefined;
   /** Called on every status change, starting with `connecting`. */
   onStatus?: ((status: LiveSubscriptionStatus) => void) | undefined;
@@ -68,6 +75,8 @@ type LiveSubscription = {
   readonly id: string;
   readonly topic: string;
   lastEventId?: string;
+  /** Sent until the subscription has been live once. `resume` takes over then. */
+  readonly since?: number;
   readonly onEvent?: (event: LiveClientEvent) => void;
   readonly onStatus?: (status: LiveSubscriptionStatus) => void;
   /** The last topic cursor it saw, sent as `resume` once it has been live. */
@@ -152,6 +161,7 @@ export class LiveClientSubscriptions {
       id: options.id,
       topic: options.topic,
       lastEventId: options.lastEventId,
+      since: options.since,
       onEvent: options.onEvent,
       onStatus: options.onStatus,
       wasLive: false,
@@ -447,8 +457,9 @@ export class LiveClientSubscriptions {
       const isWanted = this.wanted.get(subscription.id) === subscription;
       if (result?.ok) {
         this.held.set(subscription.id, subscription);
-        subscription.missed =
-          subscription.missedEarly || (subscription.wasLive && result.missed !== false);
+        // An older server doesn't know `since` and leaves `missed` out, so the client can't tell.
+        const asked = subscription.wasLive || subscription.since !== undefined;
+        subscription.missed = subscription.missedEarly || (asked && result.missed !== false);
         subscription.missedEarly = false;
         subscription.wasLive = true;
         subscription.error = undefined;
@@ -714,7 +725,8 @@ function subscribeOperation(subscription: LiveSubscription): LiveControlOperatio
     id: subscription.id,
     topic: subscription.topic,
     ...(subscription.lastEventId !== undefined && { lastEventId: subscription.lastEventId }),
-    ...(subscription.wasLive &&
-      subscription.cursor !== undefined && { resume: subscription.cursor }),
+    ...(subscription.wasLive
+      ? subscription.cursor !== undefined && { resume: subscription.cursor }
+      : subscription.since !== undefined && { since: subscription.since }),
   };
 }

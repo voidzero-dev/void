@@ -124,6 +124,49 @@ export function registerSharedFormTests({
     }
   });
 
+  it('useForm submits on a page whose loader sets an error status', async ({ expect }) => {
+    const page = await newPage();
+    const errors = () => readJson(page.getByTestId('errors'));
+    const rendered = renderedOn(page);
+    try {
+      await page.context().addCookies([{ name: 'page-status', value: '503', url: BASE }]);
+      const document = await page.goto(BASE + '/form-contract/errors');
+      expect(document?.status()).toBe(503);
+      await page.waitForSelector('#app[data-hydrated="true"]');
+
+      // The status is the page's, so it doesn't replace what the action answers.
+      await page.getByRole('button', { name: 'Save', exact: true }).click();
+      await expect.poll(errors).toEqual({ title: 'Title is required' });
+      await expect.poll(() => page.getByTestId('pending').textContent()).toBe('false');
+
+      const invalid = await rendered();
+      await page.getByLabel('Title', { exact: true }).fill('Draft');
+      await page.getByRole('button', { name: 'Save', exact: true }).click();
+      await expect.poll(rendered).not.toBe(invalid);
+      await expect.poll(() => page.getByTestId('pending').textContent()).toBe('false');
+      expect(await errors()).toEqual({});
+    } finally {
+      await page.context().close();
+    }
+  });
+
+  it('useForm follows a redirect status that the loader sets after the action', async ({
+    expect,
+  }) => {
+    const page = await newPage();
+    try {
+      await page.goto(BASE + '/form-contract/errors');
+      await page.waitForSelector('#app[data-hydrated="true"]');
+      await page.context().addCookies([{ name: 'page-status', value: '303', url: BASE }]);
+      await page.getByLabel('Title', { exact: true }).fill('Draft');
+      await page.getByRole('button', { name: 'Save', exact: true }).click();
+      await page.waitForURL(BASE + '/form-contract/fields');
+      await page.getByTestId('checked-errors').waitFor();
+    } finally {
+      await page.context().close();
+    }
+  });
+
   it('reset clears errors only for fields whose values change', async ({ expect }) => {
     const page = await newPage();
     try {
@@ -293,7 +336,15 @@ export function registerSharedFormTests({
 const ERRORS_SERVER = `import { object, optional, pipe, string, minLength } from 'valibot';
 import { defineHandler } from 'void';
 
-export const loader = defineHandler(() => ({ renderedAt: crypto.randomUUID() }));
+export const loader = defineHandler((c) => {
+  const cookie = c.req.header('Cookie');
+  if (cookie?.includes('page-status=503')) c.status(503);
+  if (cookie?.includes('page-status=303')) {
+    c.status(303);
+    c.header('Location', '/form-contract/fields');
+  }
+  return { renderedAt: crypto.randomUUID() };
+});
 export const action = defineHandler.withValidator({
   body: object({
     title: pipe(string(), minLength(1, 'Title is required')),

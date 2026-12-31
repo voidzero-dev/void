@@ -508,11 +508,10 @@ test('built CLI previews, grants, and removes platform administrator access', as
 
 test('built CLI adds the built-in standard plan to a catalog saved before it existed', async () => {
   const older = createDefaultPlanCatalog('custom');
-  await writePlanCatalog(
-    env.db,
-    { ...older, plans: older.plans.filter((plan) => plan.id !== 'standard') },
-    { images: false },
-  );
+  await writePlanCatalog(env.db, {
+    ...older,
+    plans: older.plans.filter((plan) => plan.id !== 'standard'),
+  });
   const reset = await run(['config', 'plans', 'reset', 'standard', '--yes', '--json']);
   expect(reset.code, reset.stderr).toBe(0);
   const defaulted = await run(['config', 'plans', 'default', 'standard', '--yes', '--json']);

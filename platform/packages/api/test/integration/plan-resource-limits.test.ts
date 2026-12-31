@@ -67,17 +67,13 @@ describe('resourcesPerProject and the removed storage limits', () => {
   it('saves what earlier runtimes require: storage limits as 0 and the new limit only when set', async () => {
     const catalog = createDefaultPlanCatalog('free');
     const pro = catalog.plans.find((plan) => plan.id === 'pro')!;
-    await writePlanCatalog(
-      env.db,
-      {
-        ...catalog,
-        plans: [
-          ...catalog.plans,
-          { ...pro, id: 'team', name: 'Team', limits: { ...pro.limits, resourcesPerProject: 5 } },
-        ],
-      },
-      { images: true },
-    );
+    await writePlanCatalog(env.db, {
+      ...catalog,
+      plans: [
+        ...catalog.plans,
+        { ...pro, id: 'team', name: 'Team', limits: { ...pro.limits, resourcesPerProject: 5 } },
+      ],
+    });
     const saved = (await getPlatformSetting(env.db, PLAN_CATALOG_SETTING)) as {
       plans: Array<{ id: string; limits: Record<string, number> }>;
     };
@@ -139,7 +135,7 @@ describe('resourcesPerProject and the removed storage limits', () => {
 it('clears the rollback guard once each limit is set back to the default it names', async () => {
   // The installer runs this check against the platform database before a rollback.
   const rollbackGuard = () =>
-    assertRollbackSafe(env.db.$client as unknown as Parameters<typeof assertRollbackSafe>[0], [
+    assertRollbackSafe(env.db.$client as unknown as Parameters<typeof assertRollbackSafe>[0], {}, [
       'projectLimits',
     ]);
   const setLimit = async (
@@ -148,24 +144,19 @@ it('clears the rollback guard once each limit is set back to the default it name
     value: number,
   ) => {
     const catalog = await readPlanCatalog(env.db);
-    await writePlanCatalog(
-      env.db,
-      {
-        ...catalog,
-        plans: catalog.plans.map((plan) =>
-          plan.id === id ? { ...plan, limits: { ...plan.limits, [key]: value } } : plan,
-        ),
-      },
-      { images: false },
-    );
+    await writePlanCatalog(env.db, {
+      ...catalog,
+      plans: catalog.plans.map((plan) =>
+        plan.id === id ? { ...plan, limits: { ...plan.limits, [key]: value } } : plan,
+      ),
+    });
   };
   const catalog = createDefaultPlanCatalog('standard');
   const { builtin: _, ...standard } = catalog.plans.find((plan) => plan.id === 'standard')!;
-  await writePlanCatalog(
-    env.db,
-    { ...catalog, plans: [...catalog.plans, { ...standard, id: 'employee', name: 'Employee' }] },
-    { images: false },
-  );
+  await writePlanCatalog(env.db, {
+    ...catalog,
+    plans: [...catalog.plans, { ...standard, id: 'employee', name: 'Employee' }],
+  });
   await setLimit('standard', 'resourcesPerProject', 5);
 
   let refusal: string | null = null;
@@ -189,17 +180,13 @@ it('clears the rollback guard once each limit is set back to the default it name
 it('saves Sandbox snapshot limits only when set and blocks a rollback past them', async () => {
   const catalog = createDefaultPlanCatalog('standard');
   const pro = catalog.plans.find((plan) => plan.id === 'pro')!;
-  await writePlanCatalog(
-    env.db,
-    {
-      ...catalog,
-      plans: [
-        ...catalog.plans,
-        { ...pro, id: 'team', name: 'Team', limits: { ...pro.limits, sandboxMaxSnapshots: 3 } },
-      ],
-    },
-    { images: true },
-  );
+  await writePlanCatalog(env.db, {
+    ...catalog,
+    plans: [
+      ...catalog.plans,
+      { ...pro, id: 'team', name: 'Team', limits: { ...pro.limits, sandboxMaxSnapshots: 3 } },
+    ],
+  });
   const saved = (await getPlatformSetting(env.db, PLAN_CATALOG_SETTING)) as {
     plans: Array<{ id: string; limits: Record<string, number> }>;
   };
@@ -229,8 +216,8 @@ it('saves Sandbox snapshot limits only when set and blocks a rollback past them'
 
   const client = env.db.$client as unknown as Parameters<typeof assertRollbackSafe>[0];
   // A runtime with project limits but not snapshot limits can't read the catalog.
-  await assertRollbackSafe(client, ['projectLimits']);
-  await expect(assertRollbackSafe(client, ['sandboxSnapshotLimits'])).rejects.toThrow(
-    'Sandbox snapshot limits saved on these plans: team (sandboxMaxSnapshots is 3, default 10).',
+  await assertRollbackSafe(client, {}, ['projectLimits']);
+  await expect(assertRollbackSafe(client, {}, ['sandboxSnapshotLimits'])).rejects.toThrow(
+    'Sandbox snapshot or Images limits saved on these plans: team (sandboxMaxSnapshots is 3, default 10).',
   );
 });

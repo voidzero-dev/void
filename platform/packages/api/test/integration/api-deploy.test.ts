@@ -465,17 +465,13 @@ describe('POST /projects/:id/deploy', () => {
                   subRequestsPerInvocation: 70,
                 },
               };
-              await writePlanCatalog(
-                env.db,
-                {
-                  ...catalog,
-                  revision: 1,
-                  plans: changePlan
-                    ? [...catalog.plans, changed]
-                    : catalog.plans.map((plan) => (plan.id === 'free' ? changed : plan)),
-                },
-                { images: false },
-              );
+              await writePlanCatalog(env.db, {
+                ...catalog,
+                revision: 1,
+                plans: changePlan
+                  ? [...catalog.plans, changed]
+                  : catalog.plans.map((plan) => (plan.id === 'free' ? changed : plan)),
+              });
               if (changePlan) {
                 await updateUserPlan(env.db, user.id, 'team');
               }
@@ -1484,17 +1480,13 @@ describe('POST /projects/:id/deploy', () => {
     async function teamWithResourceLimit(resourcesPerProject: number) {
       const catalog = createDefaultPlanCatalog('free');
       const pro = catalog.plans.find((plan) => plan.id === 'pro')!;
-      await writePlanCatalog(
-        env.db,
-        {
-          ...catalog,
-          plans: [
-            ...catalog.plans,
-            { ...pro, id: 'team', name: 'Team', limits: { ...pro.limits, resourcesPerProject } },
-          ],
-        },
-        { images: false },
-      );
+      await writePlanCatalog(env.db, {
+        ...catalog,
+        plans: [
+          ...catalog.plans,
+          { ...pro, id: 'team', name: 'Team', limits: { ...pro.limits, resourcesPerProject } },
+        ],
+      });
       const user = await createTestUser(env.db, 'resource-owner', 'github', undefined, 'team');
       const project = await createTestProject(env.db, user.id, 'resource-app');
       await env.db.insert(resources).values({

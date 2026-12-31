@@ -44,6 +44,7 @@ import {
   assertPlatformRuntimeSafety,
   removedRollbackProtocols,
 } from './platform-installer-database.ts';
+import type { PlatformRollbackGuardedProtocol } from './platform-installer-database.ts';
 import {
   platformHealthCheckUrls,
   verifyPlatformHealth,
@@ -420,11 +421,13 @@ export async function installPlatform(
   const upgradePreflightLock = dependencies.upgradePreflightLock;
   const authenticationInput = { state, runtime, authenticationProtocolTransition, dependencies };
   let checkedAuthentication: PlatformLiveAuthenticationState | null | undefined;
-  const installedRuntimes = [state.manifest, dependencies.databaseRollbackSource?.manifest];
-  const removed =
-    hadPriorWorkers || existing?.databaseSchemaDigest
-      ? removedRollbackProtocols(runtime, installedRuntimes)
-      : [];
+  const installedRuntimes: ReadonlyArray<
+    | Readonly<Partial<Record<PlatformRollbackGuardedProtocol | 'deploymentExecution', 0 | 1>>>
+    | undefined
+  > = [state.manifest, dependencies.databaseRollbackSource?.manifest];
+  /** The platform has its database. Before that, only an install that never finished runs this. */
+  const hasDatabase = hadPriorWorkers || !!existing?.databaseSchemaDigest;
+  const removed = hasDatabase ? removedRollbackProtocols(runtime, installedRuntimes) : [];
   const checkResourceCompatibility = async (
     lock: Pick<PlatformDatabaseLifecycleLock, 'assertRollbackSafe'>,
   ) => {
@@ -434,7 +437,7 @@ export async function installPlatform(
     if (!lock.assertRollbackSafe) {
       throw new Error('platform: Cannot check the platform database before this rollback.');
     }
-    await lock.assertRollbackSafe(removed);
+    await lock.assertRollbackSafe(runtime, removed);
   };
   if (upgradePreflightLock) {
     await checkResourceCompatibility(upgradePreflightLock);
@@ -456,13 +459,21 @@ export async function installPlatform(
     );
   }
 
+  // An installed platform goes through these steps in order: check, close admission and wait for
+  // deployments, and only then save. Until then, a command that stops leaves everything as it was,
+  // so its new credentials must not be saved for the next command to deploy.
   const pendingSecrets = secretCheckpoint(state.secrets, state.workerSecretUpdateIntent);
-  writePendingInstallationSecrets(
-    state.manifest,
-    { ...pendingSecrets, databaseClaimState: 'claiming' },
-    undefined,
-    dependencies.onFirstWrite,
-  );
+  const savePendingSecrets = (databaseClaimState: 'claiming' | 'claimed' | 'failed') =>
+    writePendingInstallationSecrets(
+      state.manifest,
+      { ...pendingSecrets, databaseClaimState },
+      undefined,
+      dependencies.onFirstWrite,
+    );
+  if (!hasDatabase) {
+    // Nothing can continue an install after its claim without the credentials that made it.
+    savePendingSecrets('claiming');
+  }
 
   dependencies.onProgress?.('Preparing the platform database');
   try {
@@ -472,16 +483,14 @@ export async function installPlatform(
       state.manifest.ownershipNonce,
     );
   } catch (error) {
-    writePendingInstallationSecrets(state.manifest, {
-      ...pendingSecrets,
-      databaseClaimState: 'failed',
-    });
+    if (!hasDatabase) {
+      savePendingSecrets('failed');
+    }
     throw error;
   }
-  writePendingInstallationSecrets(state.manifest, {
-    ...pendingSecrets,
-    databaseClaimState: 'claimed',
-  });
+  if (!hasDatabase) {
+    savePendingSecrets('claimed');
+  }
   dependencies.onProgress?.('Acquiring the database lock');
   const releaseDatabaseLock = await dependencies.acquireDatabaseLifecycleLock(
     state.secrets.databaseUrl,
@@ -507,32 +516,38 @@ export async function installPlatform(
       'platform: This installation changed on another host. Local state was refreshed; rerun the command to review a current plan.',
     );
   }
-  if (!upgradePreflightLock) {
-    try {
+  // `removed` also has protocols that are checked although nothing says that the platform had them.
+  // Only one that it had is worth closing admission for.
+  const losesProtocol = installedRuntimes.some((installed) =>
+    removed.some((protocol) => installed?.[protocol] === 1),
+  );
+  try {
+    if (!upgradePreflightLock) {
       await checkResourceCompatibility(releaseDatabaseLock);
       assertSecretUpdateAuthority();
-    } catch (error) {
-      await releaseDatabaseLock();
-      throw error;
+      assertPlatformRuntimeSafety(
+        runtime,
+        state.manifest.safetyProtocols,
+        releaseDatabaseLock.requiredSafetyProtocols,
+      );
     }
-  }
-  // The check above fails before anything changes. A deployment that is still running can create
-  // what it looks for, so it decides again once they have ended.
-  if (
-    installedRuntimes.some((installed) => installed?.deploymentExecution === 1) &&
-    (runtime.deploymentExecution !== 1 || removed.length > 0)
-  ) {
-    try {
+    // A deployment that is still running can create what the check looks for, so it decides again
+    // once they have ended.
+    if (
+      installedRuntimes.some((installed) => installed?.deploymentExecution === 1) &&
+      (runtime.deploymentExecution !== 1 || losesProtocol)
+    ) {
       await drainDeployments({
-        ...authenticationInput,
+        state,
+        dependencies,
         lock: releaseDatabaseLock,
         check: () => checkResourceCompatibility(releaseDatabaseLock),
         now,
       });
-    } catch (error) {
-      await releaseDatabaseLock();
-      throw error;
     }
+  } catch (error) {
+    await releaseDatabaseLock();
+    throw error;
   }
   // Progress is checkpointed under the same lifecycle lock as mutations. Do not
   // update it from parallel Worker upload callbacks.
@@ -551,18 +566,14 @@ export async function installPlatform(
   };
   let operationStarted = false;
   try {
-    if (!upgradePreflightLock) {
-      assertPlatformRuntimeSafety(
-        runtime,
-        state.manifest.safetyProtocols,
-        releaseDatabaseLock.requiredSafetyProtocols,
-      );
-    }
     if (existing) {
       await dependencies.verifyExistingOwnership?.(
         state.manifest,
         authoritative !== null && authoritative !== undefined,
       );
+    }
+    if (hasDatabase) {
+      savePendingSecrets('claimed');
     }
     const action = dependencies.operation ?? (existing ? 'upgrade' : 'install');
     const previousOperation = state.manifest.operation;
@@ -961,6 +972,7 @@ export async function installPlatform(
         projectLimits: runtime.projectLimits,
         sandboxSnapshotLimits: runtime.sandboxSnapshotLimits,
         sandboxSizeLimit: runtime.sandboxSizeLimit,
+        featureSettings: runtime.featureSettings,
         schemaVersion: runtime.managedWorkflows === 1 ? 2 : 1,
         platformVersion: version,
         runtime: runtimeProvenance,

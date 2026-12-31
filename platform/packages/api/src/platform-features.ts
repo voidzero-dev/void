@@ -21,6 +21,7 @@ import {
   stoppedRollbackMessage,
 } from '@void/platform';
 import type {
+  PlatformCapabilities,
   PlatformCapabilityName,
   PlatformInstallationManifest,
   PlatformTokenCheck,
@@ -789,20 +790,22 @@ export async function changePlatformFeature(
       );
     }
   }
+  const published = await publishSavedFeatures(db, env);
   return {
     changed: saved.result === 'changed',
     repaired: saved.result === 'unchanged' && hasSetOrigin,
-    published: await publishSavedFeatures(db, env),
+    // Another change can have been saved since, and then the Workers have that one.
+    published: published !== null && (published[change.name] === true) === change.on,
   };
 }
 
-/** Sends the settings to the Workers. When that fails, the next maintenance run does. */
-async function publishSavedFeatures(db: Db, env: FeatureEnv): Promise<boolean> {
+/** Sends the settings to the Workers, and returns them. When that fails, the next cron sends them. */
+async function publishSavedFeatures(db: Db, env: FeatureEnv): Promise<PlatformCapabilities | null> {
   try {
     return await publishPlatformFeatures(db, env, { always: true });
   } catch (error) {
     console.error('[features] publishing the settings failed:', error);
-    return false;
+    return null;
   }
 }
 
@@ -894,16 +897,17 @@ async function savePlatformFeature(
  * Send the saved settings to the Workers, unless KV has them. KV can return a value from up to a
  * minute ago, so a change publishes `always`. Holding the lifecycle lock keeps
  * this copy from replacing a newer one of a CLI command, which needs its own record in KV. That
- * command publishes the settings itself, so false then only means that they aren't sent yet.
+ * command publishes the settings itself, so null then only means that they aren't sent yet.
+ * Otherwise this returns the settings that the Workers have now.
  */
 export async function publishPlatformFeatures(
   db: Db,
   env: FeatureEnv,
   { always = false }: { always?: boolean } = {},
-): Promise<boolean> {
+): Promise<PlatformCapabilities | null> {
   return db.transaction(async (tx) => {
     if (!(await tryInstallationLifecycleLock(tx))) {
-      return false;
+      return null;
     }
     const { saved, manifest } = await requireInstallationRecord(tx, env);
     const published = always
@@ -912,7 +916,7 @@ export async function publishPlatformFeatures(
     if (published === null || !hasFeatureSettings(published, manifest)) {
       await env.ROUTING.put(PLATFORM_REMOTE_INSTALLATION_MANIFEST_KEY, JSON.stringify(saved));
     }
-    return true;
+    return manifest.deployment.capabilities;
   });
 }
 

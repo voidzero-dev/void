@@ -163,11 +163,10 @@ describe('operator installation plans', () => {
 
   test('reset adds the built-in standard plan to a catalog saved before it existed', async () => {
     const catalog = createDefaultPlanCatalog('free');
-    await writePlanCatalog(
-      env.db,
-      { ...catalog, plans: catalog.plans.filter((plan) => plan.id !== 'standard') },
-      { images: true },
-    );
+    await writePlanCatalog(env.db, {
+      ...catalog,
+      plans: catalog.plans.filter((plan) => plan.id !== 'standard'),
+    });
     const reset = await change('/standard/reset', {});
     expect(reset.status).toBe(200);
     const standard = (await readPlanCatalog(env.db)).plans.find((plan) => plan.id === 'standard');
@@ -285,7 +284,7 @@ describe('operator installation plans', () => {
     expect(await saved()).toEqual([['custom', 'none']]);
   });
 
-  test('keeps the Images limit out of the saved catalog while Images is off', async () => {
+  test('saves the Images limit only when it is not the default', async () => {
     const savedLimitKeys = async () => {
       const [row] = await env.db
         .select({ value: platformSettings.value })
@@ -324,7 +323,7 @@ describe('operator installation plans', () => {
       editableLimits: expect.not.arrayContaining(['imageTransformationsPerMonth']),
     });
 
-    // The edit would be dropped, so it is refused, previews included. Resending the
+    // Nothing uses the limit, so an edit is refused, previews included. Resending the
     // current value, as the admin form does with every field, is not an edit.
     const before = await readPlanCatalog(env.db);
     for (const dryRun of [true, false]) {
