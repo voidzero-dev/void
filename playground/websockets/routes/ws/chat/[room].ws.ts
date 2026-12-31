@@ -98,12 +98,11 @@ const definition = defineRoom({
       return;
     }
 
-    const remaining = Math.max(0, activeConnectionCount(ctx.room) - 1);
     await ctx.room.broadcast({
       type: 'chat.system',
       id: crypto.randomUUID(),
       text: `${state.name} left ${ctx.params.room}`,
-      activeConnections: remaining,
+      activeConnections: activeConnectionCount(ctx.room),
     });
   },
   onRequest(ctx) {

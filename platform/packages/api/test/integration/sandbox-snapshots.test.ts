@@ -1,4 +1,3 @@
-import type { PGlite } from '@electric-sql/pglite';
 import { eq, sql } from 'drizzle-orm';
 import {
   afterAll,
@@ -30,6 +29,7 @@ import {
   setupEnv,
   skipOrphanSweepDelay,
   teardownEnv,
+  withTestTransaction,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
 
@@ -389,26 +389,30 @@ describe('Sandbox snapshot store', () => {
   it('refuses a commit when its reservation was marked for deletion meanwhile', async () => {
     const identity = await owner();
     const reserved = await reserveSandboxSnapshot(env.db, identity, IMAGE, 0);
-    // The project's cleanup runs after the commit has read the reservation.
-    const client = env.db.$client as PGlite;
-    const transaction = client.transaction.bind(client);
-    vi.spyOn(client, 'transaction').mockImplementation((run) =>
-      transaction((tx) =>
-        run(
-          Object.assign(Object.create(tx) as typeof tx, {
-            query: async (...[text, ...rest]: Parameters<typeof tx.query>) => {
-              if (text.startsWith('update "sandbox_snapshots"')) {
-                await tx.query(`UPDATE sandbox_snapshots SET state = 'deleting'`);
-              }
-              return tx.query(text, ...rest);
-            },
-          }),
-        ),
-      ),
+    // The project's cleanup runs after the commit has read the reservation, before it updates it.
+    const db = withTestTransaction(env.db, (run) =>
+      env.db.transaction((tx) => {
+        const update = tx.update.bind(tx);
+        tx.update = (table) => {
+          const builder = update(table);
+          const set = builder.set.bind(builder);
+          builder.set = (values) => {
+            const query = set(values);
+            const execute = query.execute.bind(query);
+            query.execute = async (...args) => {
+              await tx.execute(sql`UPDATE sandbox_snapshots SET state = 'deleting'`);
+              return execute(...args);
+            };
+            return query;
+          };
+          return builder;
+        };
+        return run(tx);
+      }),
     );
     expect(
       await commitSandboxSnapshot(
-        env.db,
+        db,
         env,
         identity,
         reserved.ok ? reserved.reservation : '',
