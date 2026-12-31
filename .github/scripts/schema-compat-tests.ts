@@ -78,6 +78,58 @@ const correctedSupersededRestoreFixture = `      // Once the next release lands 
           await env.ROUTING.put(
             cutoverIntentKey(queued.id),`;
 
+// Release 1.22.0 hooks into PGlite's own `transaction`, which the PostgreSQL client doesn't have.
+// Later releases hook into Drizzle's, which both have.
+const legacySnapshotCommitFixture = `    // The project's cleanup runs after the commit has read the reservation.
+    const client = env.db.$client as PGlite;
+    const transaction = client.transaction.bind(client);
+    vi.spyOn(client, 'transaction').mockImplementation((run) =>
+      transaction((tx) =>
+        run(
+          Object.assign(Object.create(tx) as typeof tx, {
+            query: async (...[text, ...rest]: Parameters<typeof tx.query>) => {
+              if (text.startsWith('update "sandbox_snapshots"')) {
+                await tx.query(\`UPDATE sandbox_snapshots SET state = 'deleting'\`);
+              }
+              return tx.query(text, ...rest);
+            },
+          }),
+        ),
+      ),
+    );
+    expect(
+      await commitSandboxSnapshot(
+        env.db,`;
+const correctedSnapshotCommitFixture = `    // The project's cleanup runs after the commit has read the reservation, before it updates it.
+    const db = withTestTransaction(env.db, (run) =>
+      env.db.transaction((tx) => {
+        const update = tx.update.bind(tx);
+        tx.update = (table) => {
+          const builder = update(table);
+          const set = builder.set.bind(builder);
+          builder.set = (values) => {
+            const query = set(values);
+            const execute = query.execute.bind(query);
+            query.execute = async (...args) => {
+              await tx.execute(sql\`UPDATE sandbox_snapshots SET state = 'deleting'\`);
+              return execute(...args);
+            };
+            return query;
+          };
+          return builder;
+        };
+        return run(tx);
+      }),
+    );
+    expect(
+      await commitSandboxSnapshot(
+        db,`;
+const legacySnapshotImports = `  teardownEnv,
+} from './helpers.ts';`;
+const correctedSnapshotImports = `  teardownEnv,
+  withTestTransaction,
+} from './helpers.ts';`;
+
 function correctKnownFixture(
   source: string,
   checksum: string,
@@ -122,6 +174,17 @@ function correctLegacyDurableObjectFixture(source: string): string {
     source,
     'a27ce7938cc768cb5471bf9664d4e1d1fcd630711be601e4e2810a3066df2d57',
     [[legacySupersededRestoreFixture, correctedSupersededRestoreFixture]],
+  );
+}
+
+function correctLegacySandboxSnapshotFixture(source: string): string {
+  return correctKnownFixture(
+    source,
+    '6973d6df9991809470d43d036ca8fca3eb4ac19bd8e3432f8cb671a7adca76ce',
+    [
+      [legacySnapshotImports, correctedSnapshotImports],
+      [legacySnapshotCommitFixture, correctedSnapshotCommitFixture],
+    ],
   );
 }
 
@@ -284,6 +347,10 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     [
       'platform/packages/api/test/integration/managed-durable-objects.test.ts',
       correctLegacyDurableObjectFixture,
+    ],
+    [
+      'platform/packages/api/test/integration/sandbox-snapshots.test.ts',
+      correctLegacySandboxSnapshotFixture,
     ],
   ] as const) {
     if (files.includes(fixture)) {

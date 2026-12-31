@@ -271,6 +271,7 @@ export class LiveConnection {
               limits: message.limits,
               authorizedAt: message.authorizedAt,
               resume: operation.resume,
+              since: operation.since,
               ...(existing?.topicKey === topicKey && { replacingPart: existing.part }),
               ...(message.relays?.[operation.topic] && { relay: message.relays[operation.topic] }),
             } satisfies RegisterRequest),
