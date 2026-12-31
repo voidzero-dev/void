@@ -10,9 +10,11 @@ export function stopLateScroll(): void {
 
 /**
  * Calls `scroll` before each paint until it returns true, the time is up, the visitor does
- * something, or {@link stopLateScroll} runs. `stopped` runs then. Only the latest call goes on. Frames rather than
- * observers: images, fonts and styles make a page longer too, and so does a named element that
- * renders late.
+ * something, or {@link stopLateScroll} runs. Then it calls `stopped`. A new call stops the one
+ * before it.
+ *
+ * It uses frames rather than observers, because images, fonts and styles make a page longer too,
+ * and so does a named element that renders late.
  */
 export function scrollOnceLoaded(scroll: () => boolean, stopped?: () => void): void {
   stopLateScroll();
