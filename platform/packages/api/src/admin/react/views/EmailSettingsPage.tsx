@@ -1,13 +1,19 @@
 /** @jsxImportSource react */
 
 import { Button, RadioGroup } from '@nkzw/design';
+import { Link } from '@void/react';
 import { useState } from 'react';
 import { useRequest, useView } from 'react-fate';
-import type { EmailDomainManagement, EmailRecipientPolicy } from '../../../email/settings.ts';
+import type { EmailDomainManagement } from '../../../email/settings.ts';
 import { EmailSettingsView, emailSettingsRequest } from '../../fate/views.ts';
 import type { AdminPageProps } from '../page-utils.ts';
 import { AdminCard } from './AdminCard.tsx';
-import { FormTextArea } from './FormControls.tsx';
+import { AdminTable } from './AdminTable.tsx';
+import {
+  RecipientPolicyFields,
+  RecipientPolicyDomains,
+  recipientPolicyLabel,
+} from './EmailRecipientPolicy.tsx';
 import { Layout } from './Layout.tsx';
 import { PageStack } from './PageStack.tsx';
 import { SectionStack } from './SectionStack.tsx';
@@ -57,8 +63,7 @@ function EnabledEmailSettingsPage({ path, platformName, username }: AdminPagePro
   if (!pageData) {
     throw new Error('Email settings are unavailable.');
   }
-  const { policy, management, senderDomain } = pageData;
-  const [mode, setMode] = useState(policy.mode);
+  const { policy, projectPolicies, management, senderDomain } = pageData;
   const [domainManagement, setDomainManagement] = useState(management);
   return (
     <Layout platformName={platformName} title="Email" username={username}>
@@ -81,38 +86,7 @@ function EnabledEmailSettingsPage({ path, platformName, username }: AdminPagePro
             action="/admin/email/policy"
             className="void-admin-email-choice-form"
           >
-            <RadioGroup
-              label="Recipient policy"
-              name="mode"
-              value={mode}
-              onChange={(value: string) => setMode(value as EmailRecipientPolicy['mode'])}
-              options={[
-                {
-                  value: 'verified',
-                  label: 'Verified recipients only',
-                  description: "Only each project's verified destinations (default)",
-                },
-                {
-                  value: 'domains',
-                  label: 'Verified recipients and allowed domains',
-                  description:
-                    "Verified destinations, plus any address on these domains. Addresses on the platform's own mail domain stay verified-destination-only.",
-                },
-                {
-                  value: 'any',
-                  label: 'Anyone',
-                  description:
-                    "Addresses on the platform's own mail domain stay verified-destination-only, so no project reaches another project's inbox without its consent.",
-                },
-              ]}
-            />
-            <FormTextArea
-              label="Allowed domains"
-              name="domains"
-              initialValue={policy.domains.join('\n')}
-              width={360}
-              placeholder="example.com, corp.example.net"
-            />
+            <RecipientPolicyFields policy={policy} />
             <Button type="submit" variant="primary">
               Save policy
             </Button>
@@ -123,6 +97,35 @@ function EnabledEmailSettingsPage({ path, platformName, username }: AdminPagePro
             refusals arrive as per-recipient <code>UNVERIFIED_DESTINATION</code> results.
           </p>
         </AdminCard>
+        {projectPolicies.length > 0 && (
+          <AdminCard
+            title="Projects with their own policy"
+            description="The platform’s recipient policy does not apply to these projects. Change a project’s policy on its email page."
+          >
+            <AdminTable>
+              <thead>
+                <tr>
+                  <th>Project</th>
+                  <th>Recipient policy</th>
+                  <th>Allowed domains</th>
+                </tr>
+              </thead>
+              <tbody>
+                {projectPolicies.map((project) => (
+                  <tr key={project.id}>
+                    <td>
+                      <Link href={`/admin/email/${project.id}`}>{project.slug}</Link>
+                    </td>
+                    <td>{recipientPolicyLabel(project)}</td>
+                    <td>
+                      <RecipientPolicyDomains domains={project.domains} />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </AdminTable>
+          </AdminCard>
+        )}
         <AdminCard title="Domain management">
           <p>Who registers custom email domains for projects.</p>
           <SectionStack
