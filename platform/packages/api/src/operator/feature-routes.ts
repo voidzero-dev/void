@@ -36,16 +36,15 @@ featureOperatorRoutes.post('/features/:name', async (context) => {
           whenOff,
         }),
       );
-      return { succeeded: true, changed: details.changed, response };
+      // Turning a feature off checks nothing outside the platform, so only its refusal is worth logging.
+      return { succeeded: true, changed: change.on && details.changed, response };
     };
-    // A refused check is all that is left of an attempt to turn a feature on, so it is logged.
-    return change.on
-      ? executeAuditedMutation(
-          context,
-          operatorAuditIntent(`features/${target.feature}/check`, target),
-          respond,
-        )
-      : (await respond()).response;
+    // A refused preview is all that is left of an attempt to change a feature, so it is logged.
+    return executeAuditedMutation(
+      context,
+      operatorAuditIntent(`features/${target.feature}/check`, target),
+      respond,
+    );
   }
   const confirmed = parseFeatureConfirmation(body.confirmed);
   return executeAuditedMutation(
