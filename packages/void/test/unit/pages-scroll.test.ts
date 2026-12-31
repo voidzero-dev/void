@@ -11,9 +11,7 @@ function scrollElement(name: string, scrollTop = 0) {
   const element = {
     scrollLeft: 0,
     scrollTop,
-    scrollWidth: 10_000,
     scrollHeight: 10_000,
-    clientWidth: 0,
     clientHeight: 1,
     getAttribute: () => name,
     scrollTo(to: { left: number; top: number }) {
@@ -57,7 +55,6 @@ async function setup(
     location: { origin: 'http://localhost', pathname: '/', search: '', hash },
     scrollX: 0,
     scrollY: 0,
-    innerWidth: 0,
     innerHeight: 1,
     scrollTo: vi.fn((...[x, y]: [number, number] | [ScrollToOptions, undefined?]) => {
       windowStub.scrollX = typeof x === 'object' ? (x.left ?? 0) : x;
@@ -66,9 +63,7 @@ async function setup(
     }),
   });
   const root = {
-    scrollWidth: 10_000,
     scrollHeight: reach,
-    clientWidth: 0,
     clientHeight: 1,
     get scrollLeft() {
       return windowStub.scrollX;

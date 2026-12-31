@@ -119,7 +119,7 @@ function stubClientGlobals(origin = 'http://localhost') {
     },
     body: { replaceChildren: vi.fn() },
     // Long enough for every saved position.
-    documentElement: { clientWidth: 0, clientHeight: 1, scrollWidth: 10_000, scrollHeight: 10_000 },
+    documentElement: { clientHeight: 1, scrollHeight: 10_000 },
     querySelector: vi.fn(stubPageBuildMeta),
     querySelectorAll: vi.fn((): Array<HTMLLinkElement> => []),
   };

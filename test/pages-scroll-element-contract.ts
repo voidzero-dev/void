@@ -482,6 +482,33 @@ export default function Panels() {
         });
 
         it.runIf(mode === 'preview')(
+          'keeps the rows in place on a page that got narrower',
+          async () => {
+            const page = await openIndex();
+            await page.evaluate(() => {
+              document.body.insertAdjacentHTML(
+                'beforeend',
+                '<div id="wide" style="width: 3000px; height: 1px"></div>',
+              );
+              window.scrollTo(120, 700);
+            });
+            // A click from code, because Playwright scrolls the link into view for its own.
+            await page.getByTestId('other-link').evaluate((link: HTMLElement) => link.click());
+            await page.locator('#other').waitFor();
+            await page.evaluate(() => document.getElementById('wide')?.remove());
+            await page.goBack();
+            await expect.poll(async () => (await offsets(page)).window).toBe(700);
+            // The browser's scroll anchoring makes up for a banner above.
+            await page.evaluate(() => {
+              document.body.insertAdjacentHTML('afterbegin', '<div style="height: 400px"></div>');
+            });
+            await paint(page);
+            expect((await offsets(page)).window).toBe(1100);
+            await page.close();
+          },
+        );
+
+        it.runIf(mode === 'preview')(
           'does not scroll to a late hash target once the page has moved',
           async () => {
             const page = await browser.newPage();

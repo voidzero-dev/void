@@ -53,12 +53,13 @@ export function scrollToSaved(saved: ScrollPosition): void {
   scrollToLateContent(saved);
 }
 
-/** Where an element is scrolled to, and how far it can scroll. */
+/**
+ * Where an element is scrolled to, and how far it can scroll. Only vertically: a page that is
+ * narrower than before, such as on a rotated phone, can stay that way.
+ */
 type ScrollMeasure = {
   element: Element;
-  left: number;
   top: number;
-  maxLeft: number;
   maxTop: number;
 };
 
@@ -81,16 +82,13 @@ function measureScrollers(): Map<string | null, ScrollMeasure> {
     ...namedScrollElements(),
   ]) {
     // A phone that hides its address bar makes the window taller than `clientHeight`.
-    const width = Math.max(element.clientWidth, name === null ? window.innerWidth : 0);
     const height = Math.max(element.clientHeight, name === null ? window.innerHeight : 0);
     // A hidden element, such as one that suspends again, gets its position back once it shows.
     if (height > 0) {
       scrollers.set(name, {
         element,
-        // Negative in a right-to-left page.
-        left: Math.abs(element.scrollLeft),
+        // Negative in a reversed column.
         top: Math.abs(element.scrollTop),
-        maxLeft: element.scrollWidth - width,
         maxTop: element.scrollHeight - height,
       });
     }
@@ -98,19 +96,17 @@ function measureScrollers(): Map<string | null, ScrollMeasure> {
   return scrollers;
 }
 
-function isPast(left: number, top: number, { left: savedLeft, top: savedTop }: LateScroller) {
-  return left >= Math.abs(savedLeft) - 1 && top >= Math.abs(savedTop) - 1;
+function isPast(top: number, saved: LateScroller): boolean {
+  return top >= Math.abs(saved.top) - 1;
 }
 
 /** Whether something other than Void, or the content getting shorter, moved a scroller. */
 function isMoved({ last }: LateScroller, now: ScrollMeasure): boolean {
-  const { element, left, top } = last ?? { element: null, left: 0, top: 0 };
+  const { element, top } = last ?? { element: null, top: 0 };
   return (
-    now.left > left + 1 ||
     now.top > top + 1 ||
     // A new element starts at the top, or where a refresh left the one it replaces.
-    (now.element === element &&
-      (now.left < Math.min(left, now.maxLeft) - 1 || now.top < Math.min(top, now.maxTop) - 1))
+    (now.element === element && now.top < Math.min(top, now.maxTop) - 1)
   );
 }
 
@@ -135,10 +131,9 @@ function continueLateScroll(): void {
       return true;
     }
     const { last } = scroller;
-    scroller.resized =
-      now.element !== last?.element || now.maxLeft !== last.maxLeft || now.maxTop !== last.maxTop;
+    scroller.resized = now.element !== last?.element || now.maxTop !== last.maxTop;
     scroller.last = now;
-    return !isPast(now.left, now.top, scroller);
+    return !isPast(now.top, scroller);
   });
 }
 
@@ -173,9 +168,7 @@ export function scrollToLateContent({ x, y, elements = [] }: ScrollPosition): vo
   for (const [name, left, top] of [[null, x, y] as const, ...elements]) {
     const last = scrollers.get(name) ?? null;
     const scroller = { name, left, top, last, resized: false };
-    const isThere =
-      isPast(last?.left ?? 0, last?.top ?? 0, scroller) ||
-      isPast(last?.maxLeft ?? 0, last?.maxTop ?? 0, scroller);
+    const isThere = isPast(last?.top ?? 0, scroller) || isPast(last?.maxTop ?? 0, scroller);
     if (!isThere) {
       lateScrollers.push(scroller);
     }
@@ -215,7 +208,7 @@ function positionToSave(): ScrollPosition {
   const scrollers = measureScrollers();
   const late = lateScrollers.filter((scroller) => {
     const now = scrollers.get(scroller.name);
-    return !now || (!isPast(now.maxLeft, now.maxTop, scroller) && !isMoved(scroller, now));
+    return !now || (!isPast(now.maxTop, scroller) && !isMoved(scroller, now));
   });
   const elements = new Map(position.elements?.map((element) => [element[0], element]));
   for (const { name, left, top } of late) {
