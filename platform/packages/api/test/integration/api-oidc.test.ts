@@ -826,11 +826,7 @@ describe('POST /auth/github-oidc', () => {
     const catalog = createDefaultPlanCatalog();
     const source = catalog.plans.find((plan) => plan.id === 'sponsored')!;
     const studio = { ...source, id: 'studio', name: 'Studio' };
-    await writePlanCatalog(
-      env.db,
-      { ...catalog, plans: [...catalog.plans, studio] },
-      { images: false },
-    );
+    await writePlanCatalog(env.db, { ...catalog, plans: [...catalog.plans, studio] });
     const user = await createTestUser(env.db, 'snapshot-builder', 'github', undefined, 'studio');
     const project = await createTestProject(env.db, user.id, 'oidc-timeout-snapshot');
     await seedActiveInstallation(env.db, '1');
@@ -843,17 +839,13 @@ describe('POST /auth/github-oidc', () => {
       buildExecutor: 'github_actions',
     });
     checkRunSideEffect = async () => {
-      await writePlanCatalog(
-        env.db,
-        {
-          ...catalog,
-          plans: [
-            ...catalog.plans,
-            { ...studio, limits: { ...studio.limits, buildTimeoutMinutes: 1 } },
-          ],
-        },
-        { images: false },
-      );
+      await writePlanCatalog(env.db, {
+        ...catalog,
+        plans: [
+          ...catalog.plans,
+          { ...studio, limits: { ...studio.limits, buildTimeoutMinutes: 1 } },
+        ],
+      });
     };
     setVerifyResult(makeClaims());
     const response = await exchange(makeApp(env), env, {

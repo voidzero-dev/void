@@ -3588,17 +3588,13 @@ describe('POST /admin/projects/:id/owner', () => {
     const { writePlanCatalog } = await import('../../src/plans.ts');
     const catalog = createDefaultPlanCatalog('free');
     const pro = catalog.plans.find((plan) => plan.id === 'pro')!;
-    await writePlanCatalog(
-      env.db,
-      {
-        ...catalog,
-        plans: [
-          ...catalog.plans,
-          { ...pro, id: 'team', name: 'Team', limits: { ...pro.limits, maxProjects: 1 } },
-        ],
-      },
-      { images: false },
-    );
+    await writePlanCatalog(env.db, {
+      ...catalog,
+      plans: [
+        ...catalog.plans,
+        { ...pro, id: 'team', name: 'Team', limits: { ...pro.limits, maxProjects: 1 } },
+      ],
+    });
     const admin = await createTestUser(env.db, 'admin-limit', 'github', undefined, 'free', 'admin');
     const owner = await createTestUser(env.db, 'limit-preview-owner');
     const target = await createTestUser(

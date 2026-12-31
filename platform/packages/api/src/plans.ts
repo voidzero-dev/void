@@ -1,9 +1,7 @@
 import { createDeployResourcePlan, DEFAULT_SANDBOX_MAX_INSTANCE_TYPE } from '@void/deploy-core';
 import type { DeployManifest, DeployResource, WorkflowDefinition } from '@void/deploy-core';
-import type { PlatformCapabilities } from '@void/platform';
 import {
   createDefaultPlanCatalog,
-  editablePlanLimitKeys,
   missingPlanLimitDefaults,
   parsePlatformPlanCatalog,
   planLimitsIntroducedBy,
@@ -114,46 +112,33 @@ export function parseSavedPlanCatalog(
  * stay readable there (see `PlanLimitField.runtimeProtocol`).
  */
 const ROLLBACK_OMITTED_LIMITS: ReadonlySet<string> = new Set(
-  planLimitsIntroducedBy(['projectLimits', 'sandboxSnapshotLimits']),
+  planLimitsIntroducedBy(['projectLimits', 'sandboxSnapshotLimits', 'images']),
 );
 
 /**
- * The limits a plan saves. A limit whose capability is off, such as the Images limit
- * while Cloudflare Images is off, stays out too: a runtime from before that capability
- * can still be a rollback target. With the capability on, the runtime's flag for it
- * blocks that rollback. Reads fill omitted limits back in from the defaults. The
- * removed storage limits are saved as 0 because those runtimes require them; nothing
- * reads them.
+ * The limits a plan saves, also those of a feature that is off, so they are the same when it is
+ * turned on again. Reads fill omitted limits back in from the defaults. The removed storage limits
+ * are saved as 0 because those runtimes require them; nothing reads them.
  */
-function savedPlanLimits(
-  plan: Pick<PlatformPlanDefinition, 'id' | 'builtin' | 'limits'>,
-  kept: ReadonlyArray<string>,
-) {
+function savedPlanLimits(plan: Pick<PlatformPlanDefinition, 'id' | 'builtin' | 'limits'>) {
   const defaults: Record<string, number> = missingPlanLimitDefaults(plan);
   return {
     ...Object.fromEntries(REMOVED_PLAN_LIMITS.map((key) => [key, 0])),
     ...Object.fromEntries(
       Object.entries(plan.limits).filter(
-        ([key, value]) =>
-          kept.includes(key) && !(ROLLBACK_OMITTED_LIMITS.has(key) && value === defaults[key]),
+        ([key, value]) => !(ROLLBACK_OMITTED_LIMITS.has(key) && value === defaults[key]),
       ),
     ),
   };
 }
 
-/** Saves the catalog with the installation's capabilities, which decide the limits it keeps. */
-export async function writePlanCatalog(
-  db: DbOrTx,
-  catalog: PlatformPlanCatalog,
-  capabilities: Partial<PlatformCapabilities>,
-): Promise<void> {
+export async function writePlanCatalog(db: DbOrTx, catalog: PlatformPlanCatalog): Promise<void> {
   const parsed = parsePlatformPlanCatalog(catalog);
-  const kept = editablePlanLimitKeys(capabilities);
   const saved = {
     ...parsed,
     plans: parsed.plans.map(({ sandboxMaxInstanceType, ...plan }) => ({
       ...plan,
-      limits: savedPlanLimits(plan, kept),
+      limits: savedPlanLimits(plan),
       // Runtimes from before this limit ignore it, so while a plan saves one, rollback to
       // such a runtime is refused. Reads fill the default back in.
       ...(sandboxMaxInstanceType !== DEFAULT_SANDBOX_MAX_INSTANCE_TYPE && {

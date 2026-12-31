@@ -205,9 +205,8 @@ export type PlanLimitGroup = (typeof PLAN_LIMIT_GROUPS)[number];
 
 /**
  * How operators see a plan limit. A limit with a `capability` belongs to an optional
- * platform feature: while that capability is off, operators can't change the limit and
- * saved catalogs leave it out, so a runtime from before the feature stays a rollback
- * target. `capabilityOff` tells an operator who tries to change it how to turn it on.
+ * platform feature: while that capability is off, operators can only set the limit back to
+ * its default. `capabilityOff` tells an operator who tries to change it how to turn it on.
  *
  * A limit with a `runtimeProtocol` is unknown to runtimes without that protocol, and
  * those runtimes require exactly their own limit keys. A saved plan keeps the limit only
@@ -227,7 +226,7 @@ export type PlanLimitCapability = Extract<keyof PlatformCapabilities, 'images'>;
 /** Runtime protocols that introduced plan limits. */
 export type PlanLimitRuntimeProtocol = Extract<
   PlatformRuntimeProtocol,
-  'projectLimits' | 'sandboxSnapshotLimits'
+  'projectLimits' | 'sandboxSnapshotLimits' | 'images'
 >;
 
 /** Every plan limit, in the order the CLI lists them and the admin dashboard groups them. */
@@ -274,6 +273,7 @@ export const PLAN_LIMIT_FIELDS: Readonly<Record<keyof PlanLimits, PlanLimitField
   imageTransformationsPerMonth: {
     label: 'Image transformations per billing month',
     group: 'Images',
+    runtimeProtocol: 'images',
     capability: 'images',
     capabilityOff:
       'Turn on Cloudflare Images with `void platform feature images on` before changing its plan limit.',
@@ -304,8 +304,8 @@ export const PLAN_EDITABLE_LIMIT_KEYS: ReadonlyArray<EditablePlanLimit> =
 export type PlanLimitsPatch = Partial<Pick<PlanLimits, EditablePlanLimit>>;
 
 /**
- * The limits operators can change, and saved catalogs keep, with these capabilities:
- * every limit except those whose capability is off.
+ * The limits operators can change with these capabilities: every limit except those whose
+ * capability is off.
  */
 export function editablePlanLimitKeys(
   capabilities: Partial<PlatformCapabilities>,
