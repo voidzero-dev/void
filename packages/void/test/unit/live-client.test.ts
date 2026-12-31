@@ -911,6 +911,91 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
     expect(statuses.at(-1)).toEqual({ state: 'live', missed: true });
   });
 
+  it('sends since until it has been live, also after a refusal and a dropped stream, then resume', async () => {
+    vi.useFakeTimers();
+    const answers = [
+      (init?: RequestInit) => refuseAll(init, 'TOPIC_FULL', 'Topic is full'),
+      () => new Promise<Response>(() => {}),
+      (init?: RequestInit) => ackAll(init, { cursor: 'abc:1', missed: true }),
+      (init?: RequestInit) => ackAll(init, { cursor: 'abc:1', missed: false }),
+    ];
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => answers.shift()!(init));
+    const statuses: Array<LiveSubscriptionStatus> = [];
+    const live = openLive(fetchMock, { retryDelay: 25 });
+    onTestFinished(() => live.close());
+    const pending = live.subscribe({
+      id: 'card',
+      topic: 'post:12',
+      since: 1000,
+      onStatus: (status) => statuses.push(status),
+    });
+    await emitOpen();
+    await vi.advanceTimersByTimeAsync(30);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    // The stream drops while the retry is out, so nobody knows whether the server placed it.
+    MockEventSource.instances[0].emit('error', new Event('error'));
+    await vi.advanceTimersByTimeAsync(60);
+    openStream(MockEventSource.instances[1]);
+    await pending;
+    expect(statuses.at(-1)).toEqual({ state: 'live', missed: true });
+
+    MockEventSource.instances[1].emit('error', new Event('error'));
+    await vi.advanceTimersByTimeAsync(60);
+    openStream(MockEventSource.instances[2]);
+    await flushMicrotasks(20);
+    expect(statuses.at(-1)).toEqual({ state: 'live', missed: false });
+
+    const sent = fetchMock.mock.calls.map(([, init]) => controlBody(init).operations);
+    const first = [{ kind: 'subscribe', id: 'card', topic: 'post:12', since: 1000 }];
+    const resumed = [{ kind: 'subscribe', id: 'card', topic: 'post:12', resume: 'abc:1' }];
+    expect(sent).toEqual([first, first, first, resumed]);
+  });
+
+  it('reports missed when an older server leaves out the answer to since, and only then', async () => {
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) =>
+      ackAll(init, { cursor: 'abc:1' }),
+    );
+    const statuses: Record<string, Array<LiveSubscriptionStatus>> = { since: [], plain: [] };
+    const live = openLive(fetchMock);
+    onTestFinished(() => live.close());
+    const pending = Promise.all(
+      Object.entries(statuses).map(([id, log]) =>
+        live.subscribe({
+          id,
+          topic: 'post:12',
+          since: id === 'since' ? 0 : undefined,
+          onStatus: (status) => log.push(status),
+        }),
+      ),
+    );
+    await emitOpen();
+    await pending;
+    expect(statuses.since.at(-1)).toEqual({ state: 'live', missed: true });
+    expect(statuses.plain.at(-1)).toEqual({ state: 'live', missed: false });
+    expect(controlBody(fetchMock.mock.calls[0]?.[1]).operations).toEqual([
+      { kind: 'subscribe', id: 'since', topic: 'post:12', since: 0 },
+      { kind: 'subscribe', id: 'plain', topic: 'post:12' },
+    ]);
+  });
+
+  it('sends the since of each subscription that reuses an id, or none', async () => {
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) =>
+      ackAll(init, { cursor: 'abc:1', missed: false }),
+    );
+    const live = openLive(fetchMock);
+    onTestFinished(() => live.close());
+    const first = live.subscribe({ id: 'card', topic: 'post:12', since: 1000 });
+    await emitOpen();
+    await first;
+    await live.subscribe({ id: 'card', topic: 'post:12', since: 2000 });
+    await live.subscribe({ id: 'card', topic: 'post:12' });
+    expect(fetchMock.mock.calls.flatMap(([, init]) => controlBody(init).operations)).toEqual([
+      { kind: 'subscribe', id: 'card', topic: 'post:12', since: 1000 },
+      { kind: 'subscribe', id: 'card', topic: 'post:12', since: 2000 },
+      { kind: 'subscribe', id: 'card', topic: 'post:12' },
+    ]);
+  });
+
   it('reports missed when the notice arrives before the subscribe answer', async () => {
     let answer!: () => void;
     const answered = new Promise<void>((resolve) => {
@@ -2102,6 +2187,33 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
       page.setVisibility('visible');
       await pending;
       expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('sends since once visible when the tab was hidden before the subscription was live', async () => {
+      const fetchMock = vi.fn(async (_url: string, init?: RequestInit) =>
+        ackAll(init, { cursor: 'abc:1', missed: true }),
+      );
+      const statuses: Array<LiveSubscriptionStatus> = [];
+      const live = openLive(fetchMock);
+      const pending = live.subscribe({
+        id: 'card',
+        topic: 'post:12',
+        since: 1000,
+        onStatus: (status) => statuses.push(status),
+      });
+      page.setVisibility('hidden');
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(statuses.at(-1)).toEqual({ state: 'paused' });
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      page.setVisibility('visible');
+      await flushMicrotasks();
+      openStream(MockEventSource.instances.at(-1)!);
+      await pending;
+      expect(controlBody(fetchMock.mock.calls[0]?.[1]).operations).toEqual([
+        { kind: 'subscribe', id: 'card', topic: 'post:12', since: 1000 },
+      ]);
+      expect(statuses.at(-1)).toEqual({ state: 'live', missed: true });
     });
 
     it('starts a subscription made while released as paused', async () => {
