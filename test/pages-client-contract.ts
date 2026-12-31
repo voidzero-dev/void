@@ -44,7 +44,7 @@ type TestWindow = Window & {
     flush(href: string): void;
     isPrefetched(href: string): boolean;
   };
-  __linkOnClick?: boolean;
+  __linkClicks?: number;
   __preventedClick?: boolean;
   __preventedNavigate?: boolean;
 };
@@ -1878,7 +1878,7 @@ export function registerSharedClientTests({
         document.querySelector('h1')?.textContent?.includes('Users'),
       );
 
-      expect(await page.evaluate(() => (window as TestWindow).__linkOnClick)).toBe(true);
+      expect(await page.evaluate(() => (window as TestWindow).__linkClicks)).toBe(1);
       expect(await page.evaluate(() => (window as TestWindow).__SPA_MARKER)).toBe(true);
       expect(page.url()).toBe(BASE + '/users');
     } finally {

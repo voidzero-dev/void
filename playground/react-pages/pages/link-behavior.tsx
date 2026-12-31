@@ -6,7 +6,7 @@ type LinkBehaviorWindow = Window & {
   __hashNavigationStarts?: number;
   __hashNavigationEnds?: number;
   __hashNavigationReady?: boolean;
-  __linkOnClick?: boolean;
+  __linkClicks?: number;
   __preventedClick?: boolean;
   __preventedNavigate?: boolean;
 };
@@ -117,7 +117,8 @@ export default function LinkBehaviorPage({ title, absoluteUrl, protocolRelativeU
           href="/users"
           data-testid="onclick-link"
           onClick={() => {
-            (window as LinkBehaviorWindow).__linkOnClick = true;
+            const linkWindow = window as LinkBehaviorWindow;
+            linkWindow.__linkClicks = (linkWindow.__linkClicks ?? 0) + 1;
           }}
         >
           User handler then SPA

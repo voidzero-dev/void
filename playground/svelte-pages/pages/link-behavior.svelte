@@ -3,7 +3,7 @@
   import type { Props } from './link-behavior.server.ts';
 
   type LinkBehaviorWindow = Window & {
-    __linkOnClick?: boolean;
+    __linkClicks?: number;
     __preventedClick?: boolean;
     __preventedNavigate?: boolean;
   };
@@ -12,8 +12,9 @@
   const router = useRouter();
   const postStatus = useLinkStatus('/link-behavior', { method: 'post' });
 
-  function setClicked() {
-    (window as LinkBehaviorWindow).__linkOnClick = true;
+  function countClick() {
+    const linkWindow = window as LinkBehaviorWindow;
+    linkWindow.__linkClicks = (linkWindow.__linkClicks ?? 0) + 1;
   }
 
   function preventClick(event: Event) {
@@ -54,7 +55,7 @@
   </p>
 
   <p>
-    <Link href="/users" data-testid="onclick-link" onclick={setClicked}>User handler then SPA</Link>
+    <Link href="/users" data-testid="onclick-link" onclick={countClick}>User handler then SPA</Link>
   </p>
 
   <p>
