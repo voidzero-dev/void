@@ -873,6 +873,10 @@ export function createWebSocketDurableObject(
       }
 
       const result = await definition.messages.client['~standard'].validate(parsed);
+      // The room may have closed it while an async schema was still validating.
+      if (getStoredConnection(webSocket).closed) {
+        return;
+      }
       if (result.issues) {
         this.#close(webSocket, 1007, 'Invalid message');
         return;

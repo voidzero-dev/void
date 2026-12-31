@@ -47,6 +47,15 @@ declare module 'void/routes' {
       client: Uint8Array | { type: 'echo'; bytes: Array<number> };
       server: Uint8Array | { type: 'received'; bytes: Array<number> };
     };
+    '/testing-slow': {
+      params: Record<never, never>;
+      client: string;
+      server: string;
+      actions: {
+        closeWhileValidating: (context: RoomActionContext) => Promise<void>;
+        handled: (context: RoomActionContext) => Array<string>;
+      };
+    };
     '/testing/[room]': {
       params: { room: string };
       client: { type: 'say'; text: string };
@@ -220,6 +229,38 @@ export default defineRoom({
 });
 `;
 
+// Validating 'slow' ends only after the room has closed every connection.
+const slowRoom = `import { defineRoom } from 'void/ws';
+
+const validating = Promise.withResolvers();
+const closed = Promise.withResolvers();
+const handled = [];
+const text = { '~standard': { version: 1, vendor: 'test', async validate(value) {
+  if (value === 'slow') {
+    validating.resolve();
+    await closed.promise;
+  }
+  return { value };
+} } };
+
+export default defineRoom({
+  messages: { client: text, server: text },
+  onMessage(ctx, message) {
+    handled.push(message);
+  },
+  actions: {
+    async closeWhileValidating(ctx) {
+      await validating.promise;
+      for (const connection of ctx.room.getConnections()) {
+        connection.close(4001, 'kicked');
+      }
+      closed.resolve();
+    },
+    handled: () => handled,
+  },
+});
+`;
+
 const ada = {
   id: 'u1',
   name: 'Ada',
@@ -277,6 +318,7 @@ export default defineRoom({
   );
   await writeFile(join(root, 'routes/testing/[room].ws.ts'), room);
   await writeFile(join(root, 'routes/testing-bytes.ws.ts'), bytesRoom);
+  await writeFile(join(root, 'routes/testing-slow.ws.ts'), slowRoom);
   t = await createTestEnv({ root, rooms: true });
 }, 60_000);
 beforeEach(() => t.reset());
@@ -289,14 +331,17 @@ afterAll(async () => {
  * A client that sends only the frames a test writes. A sleeping browser never answers a close
  * either, and a client can choose not to.
  */
-async function openRawSocket(): Promise<Socket> {
-  const upgrade = httpRequest(new URL('/testing/lobby', await testEnvMiniflare.get(t)?.ready), {
+async function openRawSocket(
+  path = '/testing/lobby',
+  pattern = '/testing/[room]',
+): Promise<Socket> {
+  const upgrade = httpRequest(new URL(path, await testEnvMiniflare.get(t)?.ready), {
     headers: {
       connection: 'Upgrade',
       upgrade: 'websocket',
       'sec-websocket-version': '13',
       'sec-websocket-key': btoa('sixteen bytes ok'),
-      [ROUTE_HEADER]: '/testing/[room]',
+      [ROUTE_HEADER]: pattern,
     },
   }).end();
   const [, socket] = (await once(upgrade, 'upgrade')) as [unknown, Socket];
@@ -452,6 +497,16 @@ describe('TestEnv.room()', () => {
       });
     },
   );
+
+  it('drops a message that is still being validated when the room closes its connection', async () => {
+    const slow = t.room('/testing-slow');
+    const socket = await openRawSocket('/testing-slow', '/testing-slow');
+    socket.write(Uint8Array.of(...textFrame('"quick"'), ...textFrame('"slow"')));
+
+    await slow.actions.closeWhileValidating();
+
+    expect(await slow.actions.handled()).toEqual(['quick']);
+  });
 
   it('closes a connection that sends an invalid message', async () => {
     const lobby = t.room('/testing/[room]', { params: { room: 'lobby' } });
@@ -695,7 +750,7 @@ describe('TestEnv.room()', () => {
   it('throws for a path with no room', () => {
     const path: string = '/testing/[nope]';
     expect(() => t.room(path as TestRoomPath)).toThrow(
-      'testing: No room matches "/testing/[nope]". The app\'s rooms are /testing-bytes, /testing-entry, /testing/[room].',
+      'testing: No room matches "/testing/[nope]". The app\'s rooms are /testing-bytes, /testing-entry, /testing-slow, /testing/[room].',
     );
   });
 
