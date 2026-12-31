@@ -1,6 +1,7 @@
 import { relative } from 'pathslash';
 import { parseSync } from 'vite';
 import type { Plugin, Rolldown } from 'vite';
+import type { AppEnv } from './plugin-env-schema.ts';
 import { bindingResolver } from './shared/ast-bindings.ts';
 import { asAstProgram, isIdentifier, isMemberExpression } from './shared/ast.ts';
 import type {
@@ -11,22 +12,6 @@ import type {
   AstProgram,
 } from './shared/ast.ts';
 import { isClientEnvKey } from './shared/env.ts';
-
-type EnvPublicModule = Pick<
-  typeof import('./runtime/env/public.ts'),
-  '_getRegisteredSchema' | '_hasRegisteredSchema' | '_getSchemaDefaults' | 'validateAllEnv'
->;
-
-let cachedModule: EnvPublicModule | null = null;
-
-export async function loadEnvPublic(): Promise<EnvPublicModule> {
-  if (cachedModule) {
-    return cachedModule;
-  }
-  const mod = await import('./runtime/env/public.ts');
-  cachedModule = mod;
-  return mod;
-}
 
 // Files we don't bother parsing — the AST walker would either fail or have
 // nothing relevant to find. Anything else with a `void/env` import is fair
@@ -240,10 +225,10 @@ function recordHit(node: AstMemberExpression, hits: Array<Hit>): void {
  * so it shows up in `pnpm build` and the dev overlay, not in production
  * after an admin clicks the offending route.
  *
- * No-op when no `env.ts` is registered. Server / SSR / worker environments
+ * No-op when the app has no `env.ts`. Server / SSR / worker environments
  * are skipped — only the `client` environment is checked.
  */
-export function envClientGuardPlugin(root: string): Plugin {
+export function envClientGuardPlugin(root: string, appEnv: AppEnv): Plugin {
   return {
     name: 'void:env-client-guard',
     // Run after framework SFC compilers (svelte, vue, astro) so that when we
@@ -254,24 +239,19 @@ export function envClientGuardPlugin(root: string): Plugin {
     enforce: 'post',
     transform: {
       filter: VOID_ENV_TRANSFORM_FILTER,
-      async handler(code, id) {
+      handler(code, id) {
         // Only run on the client environment. SSR, worker, RSC etc. legitimately
         // read server keys via the same `void/env` import.
         if (this.environment?.name !== 'client') {
           return;
         }
 
-        // Bail out cheaply before the schema load.
         if (!isVoidEnvScriptCandidate(id, code)) {
           return;
         }
 
         // No env.ts in the project → nothing to enforce against.
-        const { _hasRegisteredSchema, _getRegisteredSchema } = await loadEnvPublic();
-        if (!_hasRegisteredSchema()) {
-          return;
-        }
-        const schema = _getRegisteredSchema();
+        const { schema } = appEnv;
         if (!schema || Object.keys(schema).length === 0) {
           return;
         }

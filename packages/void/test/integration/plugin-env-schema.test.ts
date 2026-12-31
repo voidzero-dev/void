@@ -55,7 +55,7 @@ async function buildEntry(
     root,
     configFile: false,
     logLevel: 'silent',
-    plugins: [envSchemaPlugin(root)],
+    plugins: [envSchemaPlugin(root, { schema: null })],
     build: {
       write: false,
       minify: false,
@@ -82,21 +82,29 @@ afterEach(async () => {
   );
 });
 
+const publicEnvUrl = pathToFileURL(
+  join(import.meta.dirname, '../../src/runtime/env/public.ts'),
+).href;
+
+/** Writes an env.ts that registers a schema, such as `{ PORT: number() }`. */
+async function writeSchema(root: string, schema: string): Promise<void> {
+  await writeFile(
+    join(root, 'env.ts'),
+    `import { defineEnv, number, string } from ${JSON.stringify(publicEnvUrl)};\nexport default defineEnv(${schema});\n`,
+  );
+}
+
 describe('envSchemaPlugin auto-discovery', () => {
   it.each([undefined, 'Build shell'])(
     'folds settled production values after concurrent config hooks (shell: %s)',
     async (shellValue) => {
-      const { defineEnv } = await import('../../src/runtime/env/public.ts');
-      const { string } = await import('../../src/runtime/env/helpers.ts');
       const root = await createTempRoot();
-      await writeFile(join(root, 'env.ts'), 'export default {};\n');
+      await writeSchema(root, '{ VITE_TITLE: string().default("Production default") }');
       await writeFile(join(root, '.env'), 'VITE_TITLE=Local only\n');
       vi.stubEnv('VITE_TITLE', shellValue);
-      defineEnv({ VITE_TITLE: string().default('Production default') });
-
       const fold = envClientFoldPlugin();
       const resolved = await resolveConfig(
-        { root, configFile: false, plugins: [envSchemaPlugin(root), fold] },
+        { root, configFile: false, plugins: [envSchemaPlugin(root, { schema: null }), fold] },
         'build',
       );
       const { handler } = fold.transform as unknown as {
@@ -127,7 +135,7 @@ describe('envSchemaPlugin auto-discovery', () => {
         'export default defineEnv({ STRIPE_KEY: string(), PUBLIC_URL: string() });\n',
     );
 
-    const plugin = envSchemaPlugin(root);
+    const plugin = envSchemaPlugin(root, { schema: null });
     await runConfig(plugin);
 
     const dtsPath = join(root, '.void', 'env.d.ts');
@@ -152,7 +160,7 @@ describe('envSchemaPlugin auto-discovery', () => {
         'export default defineEnv({ API_KEY: string() });\n',
     );
 
-    const plugin = envSchemaPlugin(root);
+    const plugin = envSchemaPlugin(root, { schema: null });
     await runConfig(plugin);
 
     const dts = await readFile(join(root, '.void', 'env.d.ts'), 'utf8');
@@ -163,7 +171,7 @@ describe('envSchemaPlugin auto-discovery', () => {
   it('is a no-op when no env.ts exists (no .void/env.d.ts is written)', async () => {
     const root = await createTempRoot();
 
-    const plugin = envSchemaPlugin(root);
+    const plugin = envSchemaPlugin(root, { schema: null });
     await runConfig(plugin);
 
     expect(await pathExists(join(root, '.void', 'env.d.ts'))).toBe(false);
@@ -174,29 +182,31 @@ describe('envSchemaPlugin auto-discovery', () => {
     await writeFile(join(root, 'env.ts'), 'export default {};\n');
     await writeFile(join(root, '.env.production'), 'API_URL=https://example.com\n');
 
-    await expect(runConfig(envSchemaPlugin(root))).rejects.toThrow('supports one local file: .env');
-    await expect(runConfig(envSchemaPlugin(root))).rejects.not.toThrow('env.ts lists the keys');
+    await expect(runConfig(envSchemaPlugin(root, { schema: null }))).rejects.toThrow(
+      'supports one local file: .env',
+    );
+    await expect(runConfig(envSchemaPlugin(root, { schema: null }))).rejects.not.toThrow(
+      'env.ts lists the keys',
+    );
   });
 
   it('points .env.example users at env.ts', async () => {
     const root = await createTempRoot();
     await writeFile(join(root, '.env.example'), 'API_URL=\n');
 
-    await expect(runConfig(envSchemaPlugin(root))).rejects.toThrow(
+    await expect(runConfig(envSchemaPlugin(root, { schema: null }))).rejects.toThrow(
       'Remove .env.example and follow the env migration guide. env.ts lists the keys',
     );
   });
 
   it('removes local .env client values from production builds', async () => {
-    const { defineEnv } = await import('../../src/runtime/env/public.ts');
-    const { string } = await import('../../src/runtime/env/helpers.ts');
     const root = await createTempRoot();
-    await writeFile(join(root, 'env.ts'), 'export default {};\n');
+    await writeSchema(root, '{ VITE_TITLE: string() }');
     await writeFile(join(root, '.env'), 'VITE_TITLE=Local only\n');
 
-    const plugin = envSchemaPlugin(root);
+    const plugin = envSchemaPlugin(root, { schema: null });
     await runConfig(plugin);
-    defineEnv({ VITE_TITLE: string() });
+
     const resolved = {
       command: 'build',
       mode: 'production',
@@ -327,18 +337,18 @@ describe('envSchemaPlugin auto-discovery', () => {
   });
 
   it('reports server and required names without values', async () => {
-    const { defineEnv } = await import('../../src/runtime/env/public.ts');
-    const { string } = await import('../../src/runtime/env/helpers.ts');
-    defineEnv({
-      API_TOKEN: string(),
-      OPTIONAL_REGION: string().optional(),
-      VITE_TITLE: string(),
-    });
     const root = await createTempRoot();
-    await writeFile(join(root, 'env.ts'), 'export default {};\n');
+    await writeSchema(
+      root,
+      '{ API_TOKEN: string(), OPTIONAL_REGION: string().optional(), VITE_TITLE: string() }',
+    );
     const facts: Array<unknown> = [];
 
-    const plugin = envSchemaPlugin(root, { onSchema: (value) => facts.push(value) });
+    const plugin = envSchemaPlugin(
+      root,
+      { schema: null },
+      { onSchema: (value) => facts.push(value) },
+    );
     const configHook = plugin.config as (config: Record<string, unknown>, env: unknown) => unknown;
     await configHook.call({}, { envPrefix: 'PUBLIC_' }, { mode: 'production' });
 
@@ -350,20 +360,11 @@ describe('envSchemaPlugin auto-discovery', () => {
     });
   });
 
-  // Register via defineEnv: jiti's env.ts module instance is invisible to Vitest.
   it('warns when vite `define` shadows a schema env key', async () => {
-    const { defineEnv } = await import('../../src/runtime/env/public.ts');
-    const { string } = await import('../../src/runtime/env/helpers.ts');
-    defineEnv({ STRIPE_KEY: string(), VITE_TITLE: string() });
-
     const root = await createTempRoot();
-    await writeFile(
-      join(root, 'env.ts'),
-      'import { defineEnv, string } from "void/env";\n' +
-        'export default defineEnv({ STRIPE_KEY: string(), VITE_TITLE: string() });\n',
-    );
+    await writeSchema(root, '{ STRIPE_KEY: string(), VITE_TITLE: string() }');
 
-    const plugin = envSchemaPlugin(root);
+    const plugin = envSchemaPlugin(root, { schema: null });
     await runConfig(plugin); // sets envFile so configResolved emits the warning
 
     // voidWarn writes via console.log (with ANSI yellow), not console.warn.
@@ -390,18 +391,10 @@ describe('envSchemaPlugin auto-discovery', () => {
   });
 
   it('does not warn when define has no overlap with the schema', async () => {
-    const { defineEnv } = await import('../../src/runtime/env/public.ts');
-    const { string } = await import('../../src/runtime/env/helpers.ts');
-    defineEnv({ STRIPE_KEY: string() });
-
     const root = await createTempRoot();
-    await writeFile(
-      join(root, 'env.ts'),
-      'import { defineEnv, string } from "void/env";\n' +
-        'export default defineEnv({ STRIPE_KEY: string() });\n',
-    );
+    await writeSchema(root, '{ STRIPE_KEY: string() }');
 
-    const plugin = envSchemaPlugin(root);
+    const plugin = envSchemaPlugin(root, { schema: null });
     await runConfig(plugin);
 
     const warnSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -422,14 +415,14 @@ describe('envSchemaPlugin auto-discovery', () => {
   });
 
   it('adds client-exposed schema defaults to Vite env', async () => {
-    const { defineEnv } = await import('../../src/runtime/env/public.ts');
-    const { number, string } = await import('../../src/runtime/env/helpers.ts');
     const root = await createTempRoot();
-    await writeFile(join(root, 'env.ts'), 'export default {};\n');
+    await writeSchema(
+      root,
+      '{ VITE_GIT_SHA: string().default("abc123"), PORT: number().default(3000) }',
+    );
 
-    const plugin = envSchemaPlugin(root);
+    const plugin = envSchemaPlugin(root, { schema: null });
     await runConfig(plugin);
-    defineEnv({ VITE_GIT_SHA: string().default('abc123'), PORT: number().default(3000) });
 
     const resolved = {
       mode: 'development',
@@ -445,14 +438,11 @@ describe('envSchemaPlugin auto-discovery', () => {
   });
 
   it('does not overwrite a Vite env value with a schema default', async () => {
-    const { defineEnv } = await import('../../src/runtime/env/public.ts');
-    const { string } = await import('../../src/runtime/env/helpers.ts');
     const root = await createTempRoot();
-    await writeFile(join(root, 'env.ts'), 'export default {};\n');
+    await writeSchema(root, '{ VITE_TITLE: string().default("Default") }');
 
-    const plugin = envSchemaPlugin(root);
+    const plugin = envSchemaPlugin(root, { schema: null });
     await runConfig(plugin);
-    defineEnv({ VITE_TITLE: string().default('Default') });
 
     const resolved = {
       mode: 'development',
@@ -467,17 +457,14 @@ describe('envSchemaPlugin auto-discovery', () => {
   });
 
   it('uses VITE_ even when Vite has a custom envPrefix', async () => {
-    const { defineEnv } = await import('../../src/runtime/env/public.ts');
-    const { string } = await import('../../src/runtime/env/helpers.ts');
     const root = await createTempRoot();
-    await writeFile(join(root, 'env.ts'), 'export default {};\n');
+    await writeSchema(
+      root,
+      '{ PUBLIC_TITLE: string().default("Public"), VITE_TITLE: string().default("Vite") }',
+    );
 
-    const plugin = envSchemaPlugin(root);
+    const plugin = envSchemaPlugin(root, { schema: null });
     await runConfig(plugin);
-    defineEnv({
-      PUBLIC_TITLE: string().default('Public'),
-      VITE_TITLE: string().default('Vite'),
-    });
 
     const resolved = {
       mode: 'development',
@@ -494,18 +481,16 @@ describe('envSchemaPlugin auto-discovery', () => {
 
 describe('envSchemaPlugin reserved __VOID_ names', () => {
   async function runConfigFor(root: string, command: 'serve' | 'build'): Promise<void> {
-    const handler = envSchemaPlugin(root).config as (c: unknown, e: unknown) => Promise<void>;
+    const handler = envSchemaPlugin(root, { schema: null }).config as (
+      c: unknown,
+      e: unknown,
+    ) => Promise<void>;
     await handler.call(
       {},
       {},
       { command, mode: command === 'build' ? 'production' : 'development' },
     );
   }
-
-  afterEach(async () => {
-    const { defineEnv } = await import('../../src/runtime/env/public.ts');
-    defineEnv({});
-  });
 
   // The .env check does not depend on the command, so serve covers it.
   for (const withEnvTs of [false, true]) {
@@ -560,11 +545,8 @@ describe('envSchemaPlugin reserved __VOID_ names', () => {
   it.each(['serve', 'build'] as const)(
     'rejects a reserved name declared in env.ts (%s)',
     async (command) => {
-      const { defineEnv } = await import('../../src/runtime/env/public.ts');
-      const { string } = await import('../../src/runtime/env/helpers.ts');
       const root = await createTempRoot();
-      await writeFile(join(root, 'env.ts'), 'export default {};\n');
-      defineEnv({ API_URL: string(), __VOID_X: string().optional() });
+      await writeSchema(root, '{ API_URL: string(), __VOID_X: string().optional() }');
 
       await expect(runConfigFor(root, command)).rejects.toThrow(
         'env.ts declares names reserved for Void: __VOID_X.',
@@ -574,10 +556,6 @@ describe('envSchemaPlugin reserved __VOID_ names', () => {
 });
 
 describe('envSchemaPlugin with "sideEffects": false', () => {
-  const publicEnvUrl = pathToFileURL(
-    join(import.meta.dirname, '../../src/runtime/env/public.ts'),
-  ).href;
-
   /** Build an app that declares no side effects, with an entry that imports env.ts for its side effect. */
   async function buildEntryImportingEnv(
     consumer: 'server' | 'client',
@@ -603,7 +581,7 @@ describe('envSchemaPlugin with "sideEffects": false', () => {
       root,
       configFile: false,
       logLevel: 'silent',
-      plugins: [envSchemaPlugin(root)],
+      plugins: [envSchemaPlugin(root, { schema: null })],
       build: {
         ssr: consumer === 'server' ? entry : false,
         write: false,

@@ -137,6 +137,7 @@ INSERT INTO users VALUES ('${name}');`,
         configFile: false,
         logLevel: 'silent',
         plugins: cloudflare({
+          root: process.cwd(),
           configPath,
           config: () => ({}),
           inspectorPort: false,
@@ -217,6 +218,7 @@ INSERT INTO users VALUES ('${name}');`,
       configFile: false,
       logLevel: 'silent',
       plugins: cloudflare({
+        root: process.cwd(),
         config: () => ({ name: 'split-worker', main: './worker.js' }),
         viteEnvironment: { name: 'ssr' },
       }),
@@ -304,6 +306,7 @@ INSERT INTO users VALUES ('${name}');`,
         configFile: false,
         logLevel: 'silent',
         plugins: cloudflare({
+          root: process.cwd(),
           config: () => ({
             name: 'app',
             main: './worker.js',
@@ -356,6 +359,7 @@ INSERT INTO users VALUES ('${name}');`,
         logLevel: 'silent',
         plugins: [
           cloudflare({
+            root: process.cwd(),
             config: () => ({ name: 'app', main: './worker.js' }),
             viteEnvironment: { name: 'ssr', childEnvironments: ['child'] },
             auxiliaryWorkers: [{ config: { name: 'auxiliary-worker', main: './auxiliary.js' } }],
@@ -397,6 +401,7 @@ INSERT INTO users VALUES ('${name}');`,
           build: { sourcemap: first },
           plugins: [
             cloudflare({
+              root: process.cwd(),
               config: () => ({ name: 'app', main: './worker.js' }),
               viteEnvironment: { name: 'ssr' },
             }),
@@ -483,6 +488,7 @@ INSERT INTO users VALUES ('${name}');`,
             load: (id) => (id === 'virtual:greeting' ? "export default 'hello ';" : undefined),
           },
           ...cloudflare({
+            root: process.cwd(),
             config: () => ({ name: 'original-sources', main: './worker.js' }),
             viteEnvironment: { name: 'ssr' },
           }),
@@ -556,6 +562,7 @@ INSERT INTO users VALUES ('${name}');`,
           },
         },
         ...cloudflare({
+          root: process.cwd(),
           config: () => ({ name: 'binary-map', main: './worker.js' }),
           viteEnvironment: { name: 'ssr' },
         }),
@@ -583,6 +590,7 @@ INSERT INTO users VALUES ('${name}');`,
         },
       },
       plugins: cloudflare({
+        root: process.cwd(),
         config: () => ({ name: 'app', main: './worker.js' }),
         viteEnvironment: { name: 'ssr' },
       }),
@@ -646,7 +654,11 @@ INSERT INTO users VALUES ('${name}');`,
           root,
           configFile: false,
           mode: 'development',
-          plugins: cloudflare({ config: () => raw, viteEnvironment: { name: 'ssr' } }),
+          plugins: cloudflare({
+            root: process.cwd(),
+            config: () => raw,
+            viteEnvironment: { name: 'ssr' },
+          }),
         },
         'build',
       ),
@@ -688,6 +700,7 @@ INSERT INTO users VALUES ('${name}');`,
         configFile: false,
         logLevel: 'silent',
         plugins: cloudflare({
+          root: process.cwd(),
           config: () => ({
             name: 'container-app',
             account_id: 'account-id',
@@ -750,6 +763,7 @@ INSERT INTO users VALUES ('${name}');`,
       configFile: false,
       logLevel: 'silent',
       plugins: cloudflare({
+        root: process.cwd(),
         config: () => ({
           name: 'container-app',
           account_id: 'account-id',
@@ -855,6 +869,7 @@ INSERT INTO users VALUES ('${name}');`,
       configFile: false,
       logLevel: 'silent',
       plugins: cloudflare({
+        root: process.cwd(),
         config: () => ({
           name: 'container-app',
           account_id: 'account-id',
@@ -925,6 +940,7 @@ export default {
       vi.stubEnv('WRANGLER_DOCKER_BIN', docker);
       const plugins = () =>
         cloudflare({
+          root: process.cwd(),
           config: () => ({
             name: 'container-app',
             main: 'worker.js',
@@ -1071,6 +1087,7 @@ export default {
   it('passes local values and account settings in memory without creating a root config', async () => {
     const root = await project();
     const plugins = cloudflare({
+      root: process.cwd(),
       config: () => ({
         name: 'app',
         main: 'virtual:entry',
@@ -1089,6 +1106,7 @@ export default {
     vi.stubEnv('CLOUDFLARE_VITE_BUILD', undefined);
     const helperProducers = vi.fn();
     const plugins = cloudflare({
+      root: process.cwd(),
       config: () => ({ name: 'entry', main: 'virtual:entry' }),
       viteEnvironment: { name: 'ssr' },
       localQueueProducers: () => ({
@@ -1117,6 +1135,7 @@ export default {
     const root = await project();
     const plugins = () =>
       cloudflare({
+        root: process.cwd(),
         config: () => ({
           name: 'app',
           main: 'virtual:entry',
@@ -1158,6 +1177,7 @@ export default {
         configFile: false,
         logLevel: 'silent',
         plugins: cloudflare({
+          root: process.cwd(),
           config: () => ({
             name: 'app',
             main: './worker.js',
@@ -1216,6 +1236,7 @@ export default {
     await writeFile(join(root, 'index.html'), '<p>asset</p>');
     const plugins = () =>
       cloudflare({
+        root: process.cwd(),
         config: () => ({
           name: 'app',
           main: './worker.js',

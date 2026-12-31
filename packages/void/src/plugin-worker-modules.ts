@@ -7,7 +7,6 @@ import { DEFAULT_WORKER_ENVIRONMENT_NAME } from './plugin-worker-environment.ts'
 import { workerModuleEmitter } from './plugin-worker-module-emitter.ts';
 
 export function cloudflareWithModuleRules(
-  root: string,
   options: Parameters<typeof cloudflare>[0],
 ): Array<Plugin> {
   let rules: WorkerConfig['rules'] = [];
@@ -35,7 +34,7 @@ export function cloudflareWithModuleRules(
         if (!result || result.external || result.id.includes('?')) {
           return;
         }
-        const path = relative(root, result.id);
+        const path = relative(options.root, result.id);
         const rule = rules.find((r) => r.globs.some((glob) => matchesGlob(path, glob)));
         if (rule) {
           // Keep the source extension out of the upload. A Text rule may match JS.

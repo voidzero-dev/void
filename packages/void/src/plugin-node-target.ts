@@ -157,11 +157,13 @@ function honoMiddleware(
 export function nodeTargetPlugin(
   target: NodeTarget,
   options: {
+    root: string;
     trailingSlash?: boolean;
     /** Write compressed client asset variants in the server output. */
     precompress: boolean;
   },
 ): Array<Plugin> {
+  const { root } = options;
   const unavailable = (id: string, root: string, importer: string | undefined) => {
     // The import can come from an installed package, so name the file.
     const source = importer ? ` Imported by ${relative(root, importer)}.` : '';
@@ -205,7 +207,6 @@ export function nodeTargetPlugin(
     },
 
     config(_, { command }) {
-      const root = process.cwd();
       // Vite's SSR graph leaves a bare import that resolves into node_modules to Node before
       // any plugin sees it. An installed void would then skip the guard above, and in a build
       // the app's `void/handler` would load beside the copy that the generated routes bundle,
@@ -355,7 +356,7 @@ export function nodeTargetPlugin(
 
     configurePreviewServer(server) {
       // Import the built app module (not index.js which starts a server).
-      const entryPath = join(process.cwd(), 'dist', 'ssr', 'app.js');
+      const entryPath = join(root, 'dist', 'ssr', 'app.js');
       let appPromise: Promise<HonoApp | null> | null = null;
 
       server.middlewares.use(

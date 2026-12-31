@@ -34,7 +34,9 @@ export function markFingerprintedFiles(
   }
   const source =
     typeof asset.source === 'string' ? asset.source : new TextDecoder().decode(asset.source);
-  const manifest: unknown = JSON.parse(source);
+  // Vite names a virtual module as if it were a file in the current folder. If that isn't the app's
+  // folder, the app looks for `virtual:void-pages-client` and finds `../../virtual:void-pages-client`.
+  const manifest: unknown = JSON.parse(source.replaceAll(/"[^"]*\/(?=virtual:void-)/g, '"'));
   if (!isClientManifest(manifest)) {
     throw new Error(`Invalid Vite client manifest in ${manifestPath}`);
   }

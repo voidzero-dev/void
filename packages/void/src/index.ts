@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { matchHeaderPattern, matchPattern, matchSegmentPattern } from '@void/edge';
 import { join, resolve } from 'pathslash';
 import pc from 'picocolors';
@@ -60,7 +60,7 @@ import { emailDevInboxPlugin } from './plugin-email-dev-inbox.ts';
 import { envClientFoldPlugin } from './plugin-env-client-fold.ts';
 import { envClientGuardPlugin } from './plugin-env-client-guard.ts';
 import { envSchemaPlugin } from './plugin-env-schema.ts';
-import type { EnvSchemaFacts } from './plugin-env-schema.ts';
+import type { AppEnv, EnvSchemaFacts } from './plugin-env-schema.ts';
 import {
   findTanStackStartPackage,
   getFrameworkEntry,
@@ -81,6 +81,7 @@ import type { Framework } from './plugin-inference.ts';
 import { migrationPlugin } from './plugin-migration.ts';
 import { nodeTargetPlugin } from './plugin-node-target.ts';
 import { prerenderPlugin } from './plugin-prerender.ts';
+import { projectRootPlugin } from './plugin-project-root.ts';
 import { configRestartPlugin, restartPlugin } from './plugin-restart.ts';
 import { routingPlugin } from './plugin-routing.ts';
 import { mergeWorkerBindings } from './plugin-worker-bindings.ts';
@@ -159,14 +160,30 @@ function withFrameworkNameDefaults(output: Rolldown.OutputOptions = {}): Rolldow
 const SOLID_START_MODE_ERROR =
   'config: inference.framework "solid-start" needs solid({ start: true, ssr: true }). Remove it from void.config.ts for client start mode or a SPA.';
 
-/** Returns the Vite plugins that build and serve a Void app for its configured target. */
-export function voidPlugin(options?: {
+type VoidPluginOptions = {
+  /**
+   * The app's folder, such as `import.meta.dirname`. Set it to run Vite or Vitest from another
+   * folder. Vite's `root` has to be the same folder. Defaults to the current folder.
+   */
+  root?: string | undefined;
   persistTo?: string | undefined;
   auxiliaryWorkers?: Array<AuxiliaryWorkerConfig> | undefined;
   remoteBindings?: boolean | undefined;
-}): Array<Plugin> {
-  // Resolve root relative to CWD — this runs at config time
-  const root = process.cwd();
+};
+
+/** Returns the Vite plugins that build and serve a Void app for its configured target. */
+export function voidPlugin(options?: VoidPluginOptions): Array<Plugin> {
+  // Which plugins an app needs depends on its files, and Vite's `root` isn't known yet.
+  if (options?.root === undefined) {
+    return createProjectPlugins(process.cwd(), options);
+  }
+  // Vite's module ids and file events have the real path. A missing folder fails here, before
+  // the plugins create `.void/` in it.
+  const root = resolve(realpathSync.native(resolve(options.root)));
+  return [projectRootPlugin(root), ...createProjectPlugins(root, options)];
+}
+
+function createProjectPlugins(root: string, options?: VoidPluginOptions): Array<Plugin> {
   const deploymentPlatform = readDeploymentPlatform(root);
   const directCloudflareDestination = deploymentPlatform === 'cloudflare';
   if (directCloudflareDestination) {
@@ -442,6 +459,7 @@ export function voidPlugin(options?: {
       crons: [...new Set(jobs.flatMap((job) => job.crons))],
     };
   }
+  const appEnv: AppEnv = { schema: null };
   let envSchemaFacts: EnvSchemaFacts | undefined;
   let assetRouting: AssetRoutingPolicy;
   if (config.worker?.vars) {
@@ -865,6 +883,7 @@ export function voidPlugin(options?: {
   };
 
   const cloudflareOptions = {
+    root,
     configPath: cloudflareConfigPath,
     ...inspectorPortOption,
     persistState: { path: localD1.persistRoot },
@@ -881,10 +900,10 @@ export function voidPlugin(options?: {
       createCloudflareBuiltinsExternalPlugin(),
       createDefaultWorkerEnvironmentPlugin(),
       envPlugin,
-      envSchemaPlugin(root, { onSchema: applyEnvSchema }),
+      envSchemaPlugin(root, appEnv, { onSchema: applyEnvSchema }),
       configRestartPlugin(root),
       serverRuntimeOptimizerPlugin,
-      ...cloudflareWithModuleRules(root, cloudflareOptions),
+      ...cloudflareWithModuleRules(cloudflareOptions),
       workerMinifyPlugin,
       implicitDeployGuard,
     ];
@@ -1065,8 +1084,8 @@ export function voidPlugin(options?: {
       bindingWatchPlugin,
       ...(bindings.needsEmail ? [emailDevInboxPlugin({ devTriggerToken })] : []),
       envPlugin,
-      envSchemaPlugin(root, { onSchema: applyEnvSchema }),
-      envClientGuardPlugin(root),
+      envSchemaPlugin(root, appEnv, { onSchema: applyEnvSchema }),
+      envClientGuardPlugin(root, appEnv),
       envClientFoldPlugin(),
       clientStubsPlugin,
       serverRuntimeOptimizerPlugin,
@@ -1182,7 +1201,7 @@ export function voidPlugin(options?: {
       restartPlugin(),
       envPlugin,
       serverRuntimeOptimizerPlugin,
-      envSchemaPlugin(root),
+      envSchemaPlugin(root, appEnv),
       ...pagesDevCssAssetsPlugin(root, devTriggerToken),
       pagesRenderImportsPlugin(root, paths.pagesDir),
       pagesClientInput,
@@ -1200,6 +1219,7 @@ export function voidPlugin(options?: {
       }),
       prerenderPlugin(root, config),
       ...nodeTargetPlugin(config.target as 'node' | 'bun' | 'deno', {
+        root,
         trailingSlash: config.routing?.trailingSlash,
         precompress: precompressesAssets(config),
       }),
@@ -1358,8 +1378,8 @@ export function voidPlugin(options?: {
     bindingWatchPlugin,
     ...(bindings.needsEmail ? [emailDevInboxPlugin({ devTriggerToken })] : []),
     envPlugin,
-    envSchemaPlugin(root, { onSchema: applyEnvSchema }),
-    envClientGuardPlugin(root),
+    envSchemaPlugin(root, appEnv, { onSchema: applyEnvSchema }),
+    envClientGuardPlugin(root, appEnv),
     envClientFoldPlugin(),
     clientStubsPlugin,
     serverRuntimeOptimizerPlugin,
