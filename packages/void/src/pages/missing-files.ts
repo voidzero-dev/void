@@ -26,6 +26,9 @@ declare global {
  * stays in the browser's cache for the next document. The requests also give the browser time to
  * report a missing preload, which can come after the `import()` of the same file fails.
  *
+ * When every file loads now, the next document should work. A script that the browser blocks, or
+ * refuses for its type, still loads with `fetch`, so two such reloads in a row are the limit.
+ *
  * Only a 404 counts as missing. Reloads would add to the load of a server that returns a 5xx, and
  * one that returns HTML for a file answers every unknown path, so the file won't come. A
  * visitor who typed something or sent a form keeps the page. A followed link only postpones the
@@ -59,11 +62,16 @@ export const missingFilesScript: string = `(() => {
       const isMissing = ({ status }) => status === 404;
       const isScript = ({ ok, headers }) => ok && !headers.get('content-type')?.includes('text/html');
       if (!responses.every((response) => isMissing(response) || isScript(response))) return false;
-      if (!failed && !responses.some(isMissing)) return false;
+      const missing = responses.some(isMissing);
+      if (!failed && !missing) return false;
       const last = JSON.parse(sessionStorage.getItem(key));
-      const count = last && Date.now() - last.at < 60000 ? last.count : 0;
-      if (count > 10) return false;
-      sessionStorage.setItem(key, JSON.stringify({ count: count + 1, at: Date.now() }));
+      const { count, loaded } =
+        last && Date.now() - last.at < 60000 ? last : { count: 0, loaded: 0 };
+      if (count > 10 || (!missing && loaded > 1)) return false;
+      sessionStorage.setItem(
+        key,
+        JSON.stringify({ count: count + 1, loaded: missing ? 0 : loaded + 1, at: Date.now() }),
+      );
       setTimeout(reloadPage, Math.min(250 * 2 ** count, 16000));
       return true;
     } catch {

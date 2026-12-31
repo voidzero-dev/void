@@ -476,6 +476,32 @@ export const action = defineHandler(async () => {});
       });
     });
 
+    it.each([
+      { file: 'client entry', loads: 3, errors: 0 },
+      // The client runs, so it loads the document once more and then shows the error page.
+      { file: 'page chunk', loads: 4, errors: 1 },
+    ])(
+      'reloads twice when the browser blocks the $file but can fetch it',
+      async ({ file, loads, errors }) => {
+        await withPage(async (page) => {
+          answer = () => 'new';
+          // Like a content blocker's rule for scripts.
+          await page.route(
+            (url) =>
+              file === 'page chunk'
+                ? url.pathname === pageChunk.new
+                : url.pathname.includes('/pages-client'),
+            (route) =>
+              route.request().resourceType() === 'script' ? route.abort() : route.continue(),
+          );
+          await page.goto(base);
+          await delay(5000);
+          expect(documents).toHaveLength(loads);
+          await expect(page.locator('[data-void-page-error]').count()).resolves.toBe(errors);
+        });
+      },
+    );
+
     it('waits for a missing page chunk without showing the error page', async () => {
       await withPage(async (page) => {
         let requests = 0;
