@@ -6422,9 +6422,9 @@ describe('platform installer', () => {
               steps.push(status);
             }
           },
-          countRunningDeployments: async () => {
+          readOpenDeployments: async () => {
             steps.push('drained');
-            return 0;
+            return [];
           },
           verifyDatabase: async (
             _runtimeDirectory: string,

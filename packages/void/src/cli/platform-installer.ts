@@ -541,6 +541,7 @@ export async function installPlatform(
         state,
         dependencies,
         lock: releaseDatabaseLock,
+        targetEndsDeployments: runtime.deploymentExecution === 1,
         check: () => checkResourceCompatibility(releaseDatabaseLock),
         now,
       });

@@ -25,6 +25,7 @@ import {
 import type { InstallationAccessCredentials } from './platform-access-setup.ts';
 import { PlatformAppAccessCredentialError } from './platform-app-access.ts';
 import { PlatformCloudflareApiError } from './platform-cloudflare.ts';
+import { listedProjects } from './platform-installer-database.ts';
 import {
   assertRequiredPlatformSecrets,
   secretCheckpoint,
@@ -36,6 +37,7 @@ import type {
   PlatformInstallerDependencies,
   PlatformInstallRunState,
   PlatformLiveAuthenticationState,
+  PlatformOpenDeployment,
 } from './platform-installer-types.ts';
 import {
   readPendingInstallationSecrets,
@@ -227,61 +229,98 @@ export function reopenDeploymentAdmission(
     : manifest;
 }
 
-/** A deployment runs for at most 15 minutes. The API ends one whose Worker was lost after 18. */
+/** Longer than a lease of 18 minutes and `QUEUED_DEPLOYMENT_START_MS` after it. */
 const DEPLOYMENT_DRAIN_WAIT_MS = 25 * 60_000;
 
 /**
- * Waits until every deployment that the platform admitted has ended. Admission has to be closed
- * before, so the answer holds until it opens again.
+ * A working queue starts a deployment within this time, also when its first message was lost: the
+ * platform sends another one after 2 minutes, from a cron trigger that runs every 2 minutes.
+ */
+const QUEUED_DEPLOYMENT_START_MS = 5 * 60_000;
+
+/**
+ * Waits for the deployments that the platform admitted. Admission has to be closed before, so no other
+ * one is added.
+ *
+ * Only the installed platform can end a deployment, and it can be too broken to do that. So when the
+ * target can end them too, this leaves it the ones that no Worker runs. A queued one can still start,
+ * and counts as stuck once none has been running for `queuedStartMs`.
  */
 export async function waitForRunningDeployments(
-  countRunningDeployments: () => Promise<number>,
+  readOpenDeployments: () => Promise<ReadonlyArray<PlatformOpenDeployment>>,
   {
+    targetEndsDeployments,
     waitMs = DEPLOYMENT_DRAIN_WAIT_MS,
+    queuedStartMs = QUEUED_DEPLOYMENT_START_MS,
     pollMs = 2000,
     signal,
     onProgress,
   }: Readonly<{
+    targetEndsDeployments: boolean;
     waitMs?: number;
+    queuedStartMs?: number;
     pollMs?: number;
     signal?: AbortSignal;
     onProgress?: (message: string) => void;
-  }> = {},
+  }>,
 ): Promise<void> {
-  const endsAt = Date.now() + waitMs;
-  for (let count = await countRunningDeployments(); count > 0;) {
-    const running = count === 1 ? '1 deployment' : `${count} deployments`;
-    if (Date.now() + pollMs > endsAt) {
-      throw new Error(`platform: ${running} didn't end in time. Nothing changed. Try again later.`);
+  const startedAt = Date.now();
+  let lastRunningAt = startedAt;
+  for (;;) {
+    const open = await readOpenDeployments();
+    if (open.some(({ state }) => state === 'running')) {
+      lastRunningAt = Date.now();
     }
-    onProgress?.(`Waiting for ${running} to end. New ones can't start until then`);
+    const queuedCanStart = Date.now() - lastRunningAt < queuedStartMs;
+    const awaited = open.filter(
+      ({ state }) =>
+        !targetEndsDeployments || state === 'running' || (state === 'queued' && queuedCanStart),
+    );
+    if (awaited.length === 0) {
+      return;
+    }
+    if (Date.now() + pollMs - startedAt > waitMs) {
+      throw new Error(
+        [
+          "platform: Deployments of these projects didn't end in time:",
+          ...listedProjects([...new Set(awaited.map(({ slug }) => slug))]),
+          targetEndsDeployments
+            ? 'Nothing changed. Try again when they have ended.'
+            : "Nothing changed. The chosen runtime can't end them, so the installed version has to. Run `void platform repair` in case it's broken, and try again when they have ended. Or choose a later runtime.",
+        ].join('\n'),
+      );
+    }
+    const deployments = awaited.length === 1 ? '1 deployment' : `${awaited.length} deployments`;
+    onProgress?.(`Waiting for ${deployments} to end. New ones can't start until then`);
     await delay(pollMs, undefined, { signal });
-    count = await countRunningDeployments();
   }
 }
 
 /**
  * For a runtime that can't finish or clean up what a deployment does: closes admission, waits for the
- * running deployments, and then runs `check`. Its answer holds while admission is closed, because
- * only a deployment creates what it looks for. When a step fails, or when a signal stops the command,
- * admission opens again.
+ * running deployments, and then runs `check`. Its answer holds while admission is closed: deployments
+ * create most of what it looks for, and the API adds a custom domain only while they're on in the saved
+ * record. When a step fails, or when a signal stops the command, admission opens again.
  *
  * Closed admission is the only thing it saves, so the caller must not have saved anything else yet.
  */
 export async function drainDeployments({
   state,
   dependencies,
-  lock: { checkpoint, countRunningDeployments },
+  lock: { checkpoint, readOpenDeployments },
+  targetEndsDeployments,
   check,
   now,
 }: Readonly<{
   state: Pick<PlatformInstallRunState, 'manifest'>;
   dependencies: Pick<PlatformInstallerDependencies, 'onProgress'>;
-  lock: Pick<PlatformDatabaseLifecycleLock, 'checkpoint' | 'countRunningDeployments'>;
+  lock: Pick<PlatformDatabaseLifecycleLock, 'checkpoint' | 'readOpenDeployments'>;
+  /** Whether the chosen runtime can end a deployment that the installed one admitted. */
+  targetEndsDeployments: boolean;
   check: () => Promise<void>;
   now: () => string;
 }>): Promise<void> {
-  if (!checkpoint || !countRunningDeployments) {
+  if (!checkpoint || !readOpenDeployments) {
     throw new Error('platform: The database lifecycle lock cannot wait for running deployments.');
   }
   const save = async (manifest: PlatformInstallationManifest) => {
@@ -291,7 +330,7 @@ export async function drainDeployments({
   };
   const before = state.manifest;
   // Admission takes a shared row lock on this record in the transaction that creates its deployment
-  // job, and only `installed` admits one. So saving another status closes it before the count.
+  // job, and only `installed` admits one. So saving another status closes it before the first read.
   const admitsDeployments = before.status === 'installed';
   using interrupted = catchStop();
   try {
@@ -299,7 +338,8 @@ export async function drainDeployments({
       await save(transitionInstallation(before, 'provisioning', now()));
     }
     dependencies.onProgress?.('Waiting for running deployments to end');
-    await waitForRunningDeployments(countRunningDeployments, {
+    await waitForRunningDeployments(readOpenDeployments, {
+      targetEndsDeployments,
       signal: interrupted.signal,
       onProgress: dependencies.onProgress,
     });

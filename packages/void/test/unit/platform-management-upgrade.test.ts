@@ -1273,7 +1273,7 @@ describe('installed platform upgrade', () => {
         await import('../../src/cli/platform-installer-database.ts');
       await rollback(true, new PlatformDatabaseUnreachableError('platform: connection refused'));
       expect(state.assertPlanRollbackSafe).not.toHaveBeenCalled();
-      expect(log.warn).toHaveBeenCalledWith(expect.stringContaining('The rollback checks it.'));
+      expect(log.warn).toHaveBeenCalledWith(expect.stringContaining('The command checks it'));
     });
   });
 

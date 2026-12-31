@@ -655,6 +655,9 @@ export async function deleteProjectSandboxSnapshots(db: Db, projectId: string): 
  * snapshots, and retries deletes. A record stays while a snapshot that hasn't
  * expired is built on it, whatever its own state and age. Anything this misses
  * expires within 30 days of its last restore.
+ *
+ * The CLI's `FEATURE_LEFTOVERS` (platform-installer-database.ts) counts every record as a snapshot that
+ * is left, so change both if a record can outlive its snapshot for good.
  */
 export async function sweepSandboxSnapshots(
   db: Db,

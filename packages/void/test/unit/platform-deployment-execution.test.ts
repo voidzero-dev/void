@@ -11,6 +11,7 @@ import { resolvePlatformRuntime } from '@void/platform/installer';
 import { afterEach, expect, it, vi } from 'vite-plus/test';
 import { Buffer } from '../../src/cli/node-buffer.ts';
 import { waitForRunningDeployments } from '../../src/cli/platform-install-preparation.ts';
+import type { PlatformOpenDeployment } from '../../src/cli/platform-installer-types.ts';
 import {
   installPlatform,
   createPlatformInstallationSecrets,
@@ -28,20 +29,56 @@ afterEach(async () => {
   );
 });
 
-it('waits until the running deployments have ended', async () => {
-  const running = [2, 1, 0];
+const RUNNING: PlatformOpenDeployment = { slug: 'search', state: 'running' };
+const QUEUED: PlatformOpenDeployment = { slug: 'docs', state: 'queued' };
+const ABANDONED: PlatformOpenDeployment = { slug: 'shop', state: 'abandoned' };
+
+it('leaves abandoned deployments to a target that can end them', async () => {
+  const reads = [[RUNNING, RUNNING, ABANDONED], [RUNNING, ABANDONED], [ABANDONED]];
   const onProgress = vi.fn();
-  await waitForRunningDeployments(async () => running.shift()!, { pollMs: 1, onProgress });
-  expect(running).toEqual([]);
+  await waitForRunningDeployments(async () => reads.shift()!, {
+    targetEndsDeployments: true,
+    pollMs: 1,
+    onProgress,
+  });
+  expect(reads).toEqual([]);
   expect(onProgress.mock.calls.flat()).toEqual([
     "Waiting for 2 deployments to end. New ones can't start until then",
     "Waiting for 1 deployment to end. New ones can't start until then",
   ]);
 });
 
-it('gives up on a deployment that never ends', async () => {
-  await expect(waitForRunningDeployments(async () => 1, { waitMs: 20, pollMs: 5 })).rejects.toThrow(
-    "platform: 1 deployment didn't end in time. Nothing changed. Try again later.",
+it('waits for every deployment before a target that cannot end them', async () => {
+  const reads = [[QUEUED, ABANDONED], [ABANDONED], []];
+  await waitForRunningDeployments(async () => reads.shift()!, {
+    targetEndsDeployments: false,
+    queuedStartMs: 0,
+    pollMs: 1,
+  });
+  expect(reads).toEqual([]);
+});
+
+it.each([
+  {
+    targetEndsDeployments: true,
+    projects: '  search',
+    advice: 'Nothing changed. Try again when they have ended.',
+  },
+  {
+    targetEndsDeployments: false,
+    projects: '  search\n  shop',
+    advice:
+      "Nothing changed. The chosen runtime can't end them, so the installed version has to. Run `void platform repair` in case it's broken, and try again when they have ended. Or choose a later runtime.",
+  },
+])('names the projects when the wait runs out: $projects', async (expected) => {
+  await expect(
+    waitForRunningDeployments(async () => [RUNNING, RUNNING, ABANDONED], {
+      targetEndsDeployments: expected.targetEndsDeployments,
+      waitMs: 20,
+      pollMs: 5,
+    }),
+  ).rejects.toThrow(
+    `platform: Deployments of these projects didn't end in time:\n${expected.projects}\n${expected.advice}`,
   );
 });
 
@@ -80,8 +117,9 @@ const WAIT_IN_PROCESS = `
           await new Promise((resolve) => setTimeout(resolve, 100));
           record(status);
         },
-        countRunningDeployments: async () => 1,
+        readOpenDeployments: async () => [{ slug: 'search', state: 'running' }],
       },
+      targetEndsDeployments: true,
       check: async () => {},
       now: () => new Date().toISOString(),
     });
@@ -136,7 +174,7 @@ it.skipIf(process.platform === 'win32').each(['SIGINT', 'SIGTERM', 'SIGHUP', 'EP
 );
 
 it('closes admission and waits for running deployments before any provisioning', async () => {
-  const runningDeployments = [1, 0];
+  const openDeployments = [[ABANDONED], []];
   const directory = await mkdtemp(join(tmpdir(), 'void-deployment-drain-'));
   directories.push(directory);
   vi.stubEnv('VOID_PLATFORM_REGISTRY_DIR', directory);
@@ -204,10 +242,10 @@ it('closes admission and waits for running deployments before any provisioning',
   const provision = vi.fn(async () => {
     throw new Error('provisioning reached');
   });
-  const countRunningDeployments = vi.fn(async () => {
+  const readOpenDeployments = vi.fn(async () => {
     expect(checkpointStatus).toBe('provisioning');
     expect(provision).not.toHaveBeenCalled();
-    return runningDeployments.shift()!;
+    return openDeployments.shift()!;
   });
   await expect(
     installPlatform(plan, secrets, installed, {
@@ -218,7 +256,7 @@ it('closes admission and waits for running deployments before any provisioning',
           checkpoint: async (manifest: PlatformInstallationManifest) => {
             checkpointStatus = manifest.status;
           },
-          countRunningDeployments,
+          readOpenDeployments,
         }),
       revalidateBeforeWorkerDeploy: async () => {},
       client: {
@@ -253,7 +291,7 @@ it('closes admission and waits for running deployments before any provisioning',
       },
     }),
   ).rejects.toThrow('provisioning reached');
-  expect(countRunningDeployments).toHaveBeenCalledTimes(2);
+  expect(readOpenDeployments).toHaveBeenCalledTimes(2);
   expect(checkpointStatus).toBe('failed');
   expect(provision).toHaveBeenCalledOnce();
 });

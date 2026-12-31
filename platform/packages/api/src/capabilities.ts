@@ -97,7 +97,11 @@ export type DeployedVersionFeatures = Pick<DeployManifest, 'sandbox'> & {
   bindings?: DeployManifest['bindings'];
 };
 
-/** Whether a version of an app uses a feature. Previews, deploys and rollbacks all ask this. */
+/**
+ * Whether a version of an app uses a feature. Previews, deploys and rollbacks all ask this. The CLI
+ * asks the same in SQL (`findStateOfFeaturesThatAreOff` in platform-installer-database.ts), so change
+ * both.
+ */
 export function versionUsesFeature(
   name: PlatformCapabilityName,
   { bindings, sandbox }: DeployedVersionFeatures,
