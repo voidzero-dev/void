@@ -47,7 +47,8 @@ shared[ENV_CONTEXT_SYMBOL] ??= new AsyncLocalStorage<RuntimeEnv>();
 export const envContext: AsyncLocalStorage<RuntimeEnv> = shared[ENV_CONTEXT_SYMBOL];
 
 // Only attempt the dynamic import when we know we're in workerd — avoids silent .catch() on
-// Node/Bun/Deno.
+// Node/Bun/Deno. In a Worker that Void's Vite plugin builds, `cloudflare-module.ts` has already
+// filled the slot.
 if (onWorkerd()) {
   // Only env is consumed; avoid instantiating the Workers RPC exports as PromiseLike types.
   (import('cloudflare:workers') as Promise<{ env?: unknown }>)

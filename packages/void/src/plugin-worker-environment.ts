@@ -146,7 +146,7 @@ export function createBareVoidRedirectPlugin(): Plugin {
 }
 
 /**
- * Prepare every Worker for `waitUntil()`, and each one whose entry the app wrote for
+ * Prepare every Worker for `waitUntil()` and `env`, and each one whose entry the app wrote for
  * `beginRequest()`: the main Worker of an app with `cloudflare.main`, and every auxiliary Worker. The
  * entry that Void generates for `generatedEntry` begins requests itself.
  *
@@ -162,7 +162,7 @@ export function createWorkerRequestSupportPlugin(generatedEntry?: string): Plugi
       filter: { id: /^\0virtual:cloudflare\/worker-entry$/ },
       handler(code) {
         const { name, config } = this.environment;
-        const support = [import.meta.resolve('#self/runtime/cloudflare-wait-until')];
+        const support = [import.meta.resolve('#self/runtime/cloudflare-module')];
         if (name !== generatedEntry && config.resolve.builtins.includes('node:async_hooks')) {
           support.push(import.meta.resolve('#self/runtime/request-support'));
         }
