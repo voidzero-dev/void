@@ -21,6 +21,7 @@ import { platformDatabaseSchemaDigest } from '@void/platform/installer';
 import { missingPlanLimitDefaults, planLimitsIntroducedBy } from '@void/platform/plans';
 import type { PlanLimits } from '@void/platform/plans';
 import type { Pool, PoolConfig } from 'pg';
+import { isOlderPlatformVersion } from './client.ts';
 import { projectPlatformAiLoggingConnection } from './platform-ai-logging-projection.ts';
 import { verifyPlatformDatabaseArtifacts } from './platform-installer-runtime.ts';
 import type {
@@ -46,8 +47,6 @@ import type {
   PlatformProjectZeroTrustState,
   QueryConnection,
 } from './platform-zero-trust-uninstall.ts';
-import { compareVersions, parseVersion } from './runtime-support.ts';
-import type { Version } from './runtime-support.ts';
 
 /** How long a pool waits for the server. Pools that run migrations or hold a lock have no limit. */
 type PlatformDatabaseTimeouts = Pick<PoolConfig, 'connectionTimeoutMillis' | 'query_timeout'>;
@@ -1438,7 +1437,7 @@ export function listedProjects(slugs: ReadonlyArray<string>): Array<string> {
     : lines;
 }
 
-const LAST_VERSION_WITHOUT_FEATURE_SETTINGS: Version = [1, 22, 0];
+const LAST_VERSION_WITHOUT_FEATURE_SETTINGS = '1.22.0';
 
 /** What a runtime without feature settings leaves alone while the feature is off. */
 type PlatformFeatureLeftover = Readonly<{
@@ -1503,11 +1502,9 @@ async function findStateOfFeaturesThatAreOff(
   );
   const record = parsePlatformInstallationManifest(rows[0].lifecycle_manifest);
   // A platform that never had feature settings doesn't lose them, and can lack the tables below.
-  const installedVersion = parseVersion(record.platformVersion);
   if (
     record.featureSettings !== 1 &&
-    installedVersion &&
-    compareVersions(installedVersion, LAST_VERSION_WITHOUT_FEATURE_SETTINGS) <= 0
+    isOlderPlatformVersion(LAST_VERSION_WITHOUT_FEATURE_SETTINGS, record.platformVersion) === false
   ) {
     return [];
   }
