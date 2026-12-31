@@ -161,7 +161,7 @@ Void stops reloading once someone types into a field or sends a form, so it does
 
 If a deploy lost a file for good, the page reloads for the whole 95 seconds before Void gives up. Your server and analytics count each reload as a page view.
 
-The reloads come from an inline script, which adds about 1.7 KB to each page. It gets the nonce when your [Content Security Policy](./content-security-policy.md) has one. A policy without a nonce blocks the script, unless `script-src` lists its hash. Chrome's console error names the hash. Without the script, a page that misses a file isn't reloaded.
+The reloads come from an inline script, which adds about 2 KB to each page. It gets the nonce when your [Content Security Policy](./content-security-policy.md) has one. A policy without a nonce blocks the script, unless `script-src` lists its hash. Chrome's console error names the hash. Without the script, a page that misses a file isn't reloaded.
 
 If you cache HTML on a CDN, purge it on deploy so the fresh page can load the new build. Returning old HTML again can show an error page. Prerendered files in an [`output: "static"`](../ssg.md) app use the page’s error boundary. To handle recovery yourself on all pages, set `deployRecovery: false` in your adapter options and provide an [error boundary](./errors.md). A page whose code fails to load still [loads once as a new document](./errors.md#failed-page-loads) before the error boundary shows.
 
