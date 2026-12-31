@@ -24,11 +24,13 @@ import type {
   PlatformCloudflareClient,
   ReadCloudflare,
 } from './platform-cloudflare.ts';
-import type { PlatformRollbackGuardedProtocol } from './platform-installer-database.ts';
+import type {
+  PlatformRollbackGuardedProtocol,
+  PlatformRollbackTarget,
+} from './platform-installer-database.ts';
 import type {
   bootstrapPlatformSharedEmail,
   verifyPlatformHealth,
-  verifyPlatformDeploymentExecutionDrain,
 } from './platform-installer-health.ts';
 import type { runPlatformWrangler } from './platform-installer-workers.ts';
 import type { PlatformInstallPlan, PlatformInstallPlanAction } from './platform-plan.ts';
@@ -163,8 +165,13 @@ export type PlatformDatabaseLifecycleLock = (() => Promise<void>) & {
   /** Let API Zero Trust writers run again; called before traffic is enabled. */
   liftProjectZeroTrustFence?: () => Promise<void>;
   requiredSafetyProtocols?: Readonly<{ sandboxDrain: 0 | 1 | 2 | 3 }>;
-  /** Refuses a rollback the platform database still needs `protocols` for. */
-  assertRollbackSafe?: (protocols: ReadonlyArray<PlatformRollbackGuardedProtocol>) => Promise<void>;
+  /** The deployments that the platform admitted and that haven't ended. */
+  countRunningDeployments?: () => Promise<number>;
+  /** Refuses a rollback to `target`, which lacks `protocols` that the platform database still needs. */
+  assertRollbackSafe?: (
+    target: PlatformRollbackTarget,
+    protocols: ReadonlyArray<PlatformRollbackGuardedProtocol>,
+  ) => Promise<void>;
   verifyDatabase?: (
     runtimeDirectory: string,
     database: PlatformRuntimeDatabaseManifest,
@@ -357,7 +364,6 @@ export type PlatformInstallerDependencies = Readonly<{
   bootstrapEmail?: typeof bootstrapPlatformSharedEmail;
   verifyHealth?: typeof verifyPlatformHealth;
   verifySandboxDrain?: (apiUrl: string, healthProbeToken: string) => Promise<boolean>;
-  verifyDeploymentExecutionDrain?: typeof verifyPlatformDeploymentExecutionDrain;
   verifyWorkerCutover?: (
     manifest: PlatformInstallationManifest,
     generation: number,

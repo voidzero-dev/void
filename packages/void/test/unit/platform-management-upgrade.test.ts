@@ -1262,7 +1262,9 @@ describe('installed platform upgrade', () => {
 
       state.assertRollbackSafe.mockRejectedValueOnce(left);
       await expect(rollback(false)).rejects.toThrow(left);
-      expect(state.assertRollbackSafe).toHaveBeenCalledExactlyOnceWith(['sandboxSizeLimit']);
+      expect(state.assertRollbackSafe).toHaveBeenCalledExactlyOnceWith(expect.anything(), [
+        'sandboxSizeLimit',
+      ]);
       expect(installPlatform).not.toHaveBeenCalled();
     });
 
@@ -2113,7 +2115,7 @@ describe('installed platform upgrade', () => {
     });
   });
 
-  it('keeps enable recovery after an old Sandbox runtime is refused', async () => {
+  it('changes nothing when it refuses to enable with an old Sandbox runtime', async () => {
     const actual = await vi.importActual<typeof import('../../src/cli/platform-installer.ts')>(
       '../../src/cli/platform-installer.ts',
     );
@@ -2126,6 +2128,7 @@ describe('installed platform upgrade', () => {
       ),
       status: 'disabled' as const,
       desiredState: 'disabled' as const,
+      databaseSchemaDigest: 'schema',
       safetyProtocols: { sandboxDrain: 3 as const, headerStrip: 1 as const },
     };
     state.manifest = disabled;
@@ -2162,22 +2165,9 @@ describe('installed platform upgrade', () => {
     ).rejects.toThrow('predates the required sandbox-drain safety protocol');
 
     expect(claimDatabase).toHaveBeenCalledOnce();
-    expect(
-      vi
-        .mocked(writePendingInstallationSecrets)
-        .mock.calls.map(([, values]) => values.databaseClaimState),
-    ).toEqual(['claiming', 'claimed']);
-    expect(
-      vi
-        .mocked(writeInstallationManifest)
-        .mock.calls.map(([value]) => [value.status, value.desiredState]),
-    ).toEqual([
-      ['disabled', 'enabled'],
-      ['failed', 'enabled'],
-    ]);
-    expect(checkpoint).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ status: 'failed', desiredState: 'enabled' }),
-    );
+    expect(writePendingInstallationSecrets).not.toHaveBeenCalled();
+    expect(writeInstallationManifest).not.toHaveBeenCalled();
+    expect(checkpoint).not.toHaveBeenCalled();
     expect(state.progress.error).toHaveBeenCalledWith('Platform enable failed.');
     expect(note).toHaveBeenCalledWith(expect.any(String), 'Recovery');
     expect(log.info).toHaveBeenCalledWith(

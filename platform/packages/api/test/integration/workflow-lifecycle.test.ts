@@ -38,9 +38,7 @@ async function expectWritesBlocked(message: string) {
     .spyOn(globalThis, 'fetch')
     .mockRejectedValue(new Error('Unexpected provider call'));
   try {
-    await expect(
-      writePlanCatalog(env.db, createDefaultPlanCatalog(), { images: false }),
-    ).rejects.toThrow(message);
+    await expect(writePlanCatalog(env.db, createDefaultPlanCatalog())).rejects.toThrow(message);
     await expect(
       prepareManagedWorkflows(
         env as unknown as ApiEnv['Bindings'],
@@ -65,7 +63,7 @@ it('refuses stale writes after rollback and accepts a catalog after a compatible
   await env.db.execute(
     sql`UPDATE __void_platform_installation SET lifecycle_manifest='{"managedWorkflows":1}'`,
   );
-  await writePlanCatalog(env.db, createDefaultPlanCatalog(), { images: false });
+  await writePlanCatalog(env.db, createDefaultPlanCatalog());
 });
 
 it.runIf(Boolean(process.env.VOID_TEST_DATABASE_URL))(

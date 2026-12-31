@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import {
   parsePlatformInstallationManifest,
   PLATFORM_FEATURES,
+  PLATFORM_SWITCH_FEATURES,
+  platformFeatureSlug,
   recordInstallationStep,
   parsePlatformAccessProtection,
 } from '@void/platform';
@@ -879,7 +881,13 @@ export async function acquirePlatformDatabaseLifecycleLockConnection(
     );
   release.prepareSandboxDrain = (requiredAdmissionProtocol) =>
     preparePlatformSandboxDrainConnection(client, requiredAdmissionProtocol);
-  release.assertRollbackSafe = (protocols) => assertRollbackSafe(client, protocols);
+  release.countRunningDeployments = async () => {
+    const { rows } = await client.query<{ running: number }>(
+      `SELECT count(*)::int AS running FROM deployment_operations WHERE status <> 'terminal'`,
+    );
+    return rows[0].running;
+  };
+  release.assertRollbackSafe = (target, protocols) => assertRollbackSafe(client, target, protocols);
   release.verifyDatabase = (runtimeDirectory, database) =>
     verifyPlatformDatabaseConnection(client, runtimeDirectory, database);
   return release;
@@ -1238,11 +1246,13 @@ async function claimPlatformDatabaseConnection(
 /** Runtime protocols whose removal the platform database must allow before a rollback. */
 export type PlatformRollbackGuardedProtocol = Extract<
   PlatformRuntimeProtocol,
+  | 'featureSettings'
   | 'flagship'
   | 'managedWorkflows'
   | 'projectLimits'
   | 'sandboxSnapshotLimits'
   | 'sandboxSizeLimit'
+  | 'images'
   | 'cloudflareArtifacts'
   | 'aiSearch'
   | 'vectorize'
@@ -1251,8 +1261,9 @@ export type PlatformRollbackGuardedProtocol = Extract<
 
 /**
  * What a runtime without the protocol cannot handle: rows an `inUse` query finds, plan limits a
- * saved catalog sets, or the `resource` that projects have of a feature, which only a runtime with
- * the protocol can delete. Older runtimes require exactly their own plan limit keys.
+ * saved catalog sets, the `resource` that projects have of a feature, which only a runtime with
+ * the protocol can delete, or what `findStateOfFeaturesThatAreOff` finds. Older runtimes require
+ * exactly their own plan limit keys.
  *
  * `always` checks the database whenever the runtime lacks the protocol. Otherwise it's only checked
  * when the installation record or the installed runtime has the protocol.
@@ -1260,6 +1271,7 @@ export type PlatformRollbackGuardedProtocol = Extract<
 type PlatformRollbackGuard =
   | Readonly<{ inUse: string; refusal: string; always?: true }>
   | Readonly<{ planLimits: ReadonlyArray<keyof PlanLimits>; always?: undefined }>
+  | Readonly<{ featuresThatAreOff: true; always?: undefined }>
   | Readonly<{
       feature: PlatformCapabilityName;
       /** The `type` in the `resources` table, and in the `cf-resource` jobs that delete it. */
@@ -1274,6 +1286,7 @@ type PlatformRollbackGuard =
 const PLATFORM_ROLLBACK_GUARDS: Readonly<
   Record<PlatformRollbackGuardedProtocol, PlatformRollbackGuard>
 > = {
+  featureSettings: { featuresThatAreOff: true },
   flagship: { feature: 'flagship', resource: 'flagship', title: 'feature flags', always: true },
   cloudflareArtifacts: {
     feature: 'artifacts',
@@ -1310,6 +1323,7 @@ const PLATFORM_ROLLBACK_GUARDS: Readonly<
   },
   projectLimits: { planLimits: planLimitsIntroducedBy(['projectLimits']) },
   sandboxSnapshotLimits: { planLimits: planLimitsIntroducedBy(['sandboxSnapshotLimits']) },
+  images: { planLimits: planLimitsIntroducedBy(['images']) },
   // Older runtimes read a catalog with a Sandbox size limit, but don't apply it. An older CLI can
   // drop the marker when it saves the installation record.
   sandboxSizeLimit: {
@@ -1341,24 +1355,29 @@ export function removedRollbackProtocols(
   );
 }
 
+/** The protocols of the runtime to roll back to. */
+export type PlatformRollbackTarget = Readonly<Partial<Record<PlatformRuntimeProtocol, unknown>>>;
+
 /** Check a rollback plan, which holds no lifecycle lock. */
 export function assertPlatformRollbackSafe(
   databaseUrl: string,
   installationId: string,
   ownershipNonce: string,
+  target: PlatformRollbackTarget,
   protocols: ReadonlyArray<PlatformRollbackGuardedProtocol>,
 ): Promise<void> {
   return readClaimedPlatformDatabase(databaseUrl, installationId, ownershipNonce, (pool) =>
-    assertRollbackSafe(pool, protocols),
+    assertRollbackSafe(pool, target, protocols),
   );
 }
 
 /**
- * Refuses a rollback to a runtime without `protocols` while the platform database still
+ * Refuses a rollback to `target`, which lacks `protocols`, while the platform database still
  * needs them. One error has every reason, so that nobody finds them one at a time.
  */
 export async function assertRollbackSafe(
   client: QueryConnection,
+  target: PlatformRollbackTarget,
   protocols: ReadonlyArray<PlatformRollbackGuardedProtocol>,
 ): Promise<void> {
   const reasons: Array<string> = [];
@@ -1367,6 +1386,10 @@ export async function assertRollbackSafe(
     const guard = PLATFORM_ROLLBACK_GUARDS[protocol];
     if ('planLimits' in guard) {
       planLimits.push(...guard.planLimits);
+      continue;
+    }
+    if ('featuresThatAreOff' in guard) {
+      reasons.push(...(await findStateOfFeaturesThatAreOff(client, target)));
       continue;
     }
     if ('resource' in guard) {
@@ -1402,6 +1425,103 @@ export function listedProjects(slugs: ReadonlyArray<string>): Array<string> {
   return slugs.length > LISTED_PROJECTS
     ? [...lines, `  …and ${slugs.length - LISTED_PROJECTS} more`]
     : lines;
+}
+
+/** What a runtime without feature settings leaves alone while the feature is off. */
+type PlatformFeatureLeftover = Readonly<{
+  /** Follows "these projects have". */
+  what: string;
+  /** What the older runtime doesn't do. */
+  problem: string;
+  /** What to do instead of turning the feature on. */
+  otherwise: string;
+}>;
+
+const DELETE_PROJECTS = 'delete each of these projects with `void project delete <name>`';
+
+const VERSIONS_LEFT: PlatformFeatureLeftover = {
+  what: 'a deployed version that uses it',
+  problem: 'lets a project roll back to such a version although the feature is off',
+  otherwise: DELETE_PROJECTS,
+};
+
+const FEATURE_LEFTOVERS: Readonly<
+  Partial<Record<PlatformCapabilityName, PlatformFeatureLeftover & { projects: string }>>
+> = {
+  customDomains: {
+    what: 'some',
+    problem: "can't list, check or delete them while the feature is off",
+    otherwise: 'delete the domains with `void domain delete <domain>`',
+    projects: 'SELECT project_id FROM domains',
+  },
+  // The platform keeps the output of a scan for 30 days, and deletes it within a day after that.
+  securityAudits: {
+    what: "scans that haven't ended, or files of earlier ones",
+    problem: "doesn't end or delete them while the feature is off",
+    otherwise:
+      'wait: the platform ends queued scans after 24 hours and deletes the files after 30 days',
+    projects: `SELECT project_id FROM security_scans
+      WHERE status IN ('pending_input', 'queued', 'running') OR input_r2_key IS NOT NULL
+        OR (status <> 'skipped' AND finished_at > now() - interval '31 days')`,
+  },
+  // The same deployments as the platform's hourly cleanup of Sandbox controllers.
+  sandbox: {
+    what: 'sandbox containers or snapshots',
+    problem: "doesn't delete them while the feature is off",
+    otherwise: DELETE_PROJECTS,
+    projects: `SELECT project_id FROM sandbox_snapshots
+      UNION SELECT project_id FROM deployments
+      WHERE status IN ('live', 'failed', 'canceled')
+        AND manifest::jsonb #>> '{sandbox,runtime,protocol}' IN ('1', '2')
+        AND coalesce(manifest::jsonb #>> '{sandbox,runtime,cleanupComplete}', 'false') <> 'true'`,
+  },
+};
+
+/**
+ * A runtime with feature settings still manages what a feature left when it was turned off, and
+ * doesn't let a project go back to a version that uses it. An older one does neither.
+ */
+async function findStateOfFeaturesThatAreOff(
+  client: QueryConnection,
+  target: PlatformRollbackTarget,
+): Promise<Array<string>> {
+  const { rows } = await client.query<{ installation_id: string; lifecycle_manifest: unknown }>(
+    'SELECT installation_id, lifecycle_manifest FROM __void_platform_installation',
+  );
+  const { capabilities } = parsePlatformInstallationManifest(rows[0].lifecycle_manifest).deployment;
+  const reasons: Array<string> = [];
+  for (const name of PLATFORM_SWITCH_FEATURES) {
+    const { title, plural, runtime, whenOff, deployBinding } = PLATFORM_FEATURES[name];
+    // A runtime that doesn't know the feature can't have it on. `findProjectResources` checks what
+    // such a runtime can't delete.
+    if (capabilities[name] || (runtime && !target[runtime.protocol])) {
+      continue;
+    }
+    let left: PlatformFeatureLeftover;
+    let projects: string;
+    if (whenOff?.applies === 'next-deploy') {
+      left = VERSIONS_LEFT;
+      projects = `SELECT project_id FROM deployments
+        WHERE retained AND manifest::jsonb -> 'bindings' ? '${deployBinding}'`;
+    } else if (FEATURE_LEFTOVERS[name]) {
+      ({ projects, ...left } = FEATURE_LEFTOVERS[name]);
+    } else {
+      continue;
+    }
+    const found = await client.query<{ slug: string }>(
+      `SELECT slug FROM projects WHERE id IN (${projects}) ORDER BY slug`,
+    );
+    if (found.rows.length > 0) {
+      reasons.push(
+        [
+          `${title} ${plural ? 'are' : 'is'} off, and these projects have ${left.what}:`,
+          ...listedProjects(found.rows.map(({ slug }) => slug)),
+          `The chosen runtime ${left.problem}. Turn ${title} on with \`void platform feature ${platformFeatureSlug(name)} on --connection ${rows[0].installation_id}\`, or ${left.otherwise}. Then try again.`,
+        ].join('\n'),
+      );
+    }
+  }
+  return reasons;
 }
 
 /**
@@ -1483,6 +1603,6 @@ async function findSavedPlanLimits(
     return `${plan.id} (${limits.join('; ')})`;
   });
   return [
-    `The rollback runtime cannot read the project, resource or Sandbox snapshot limits saved on these plans: ${plans.join(', ')}. Choose a rollback runtime that supports them, or first set each limit back to its default with \`void platform config plans set <plan-id> --file <file>\`, or reset a built-in plan with \`void platform config plans reset <plan-id>\`.`,
+    `The rollback runtime cannot read the project, resource, Sandbox snapshot or Images limits saved on these plans: ${plans.join(', ')}. Choose a rollback runtime that supports them, or first set each limit back to its default with \`void platform config plans set <plan-id> --file <file>\`, or reset a built-in plan with \`void platform config plans reset <plan-id>\`.`,
   ];
 }

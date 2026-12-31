@@ -113,7 +113,8 @@ export async function* fetchStream<
       buffer = lines.pop() ?? ''; // Keep incomplete last line
 
       for (const line of lines) {
-        const trimmed = line.trim();
+        // Spaces at the end belong to the data.
+        const trimmed = line.trimStart();
         if (trimmed.startsWith('event:')) {
           event = trimmed.slice(6).trim();
           continue;
@@ -129,7 +130,7 @@ export async function* fetchStream<
         const data = dataValue(trimmed);
         if (data !== undefined) {
           terminal(data);
-          if (data === '[DONE]') {
+          if (data.trimEnd() === '[DONE]') {
             return;
           }
           const chunk = chunkText(data);
@@ -141,11 +142,11 @@ export async function* fetchStream<
     }
 
     // The stream may end without a trailing newline.
-    const trimmed = buffer.trim();
+    const trimmed = buffer.trimStart();
     const data = dataValue(trimmed);
     if (data !== undefined) {
       terminal(data);
-      const chunk = data === '[DONE]' ? undefined : chunkText(data);
+      const chunk = data.trimEnd() === '[DONE]' ? undefined : chunkText(data);
       if (chunk !== undefined) {
         yield chunk;
       }

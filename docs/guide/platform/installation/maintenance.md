@@ -428,11 +428,12 @@ void platform rollback [id] --runtime /path/to/earlier/runtime
 **The rollback first checks for things that the older version can't handle**, and so does `--plan`:
 
 - **Features:** a [feature that the older version lacks](../administration/features.md#upgrades) is on, or projects still have something of it, such as a Vectorize index.
+- **Features that are off:** projects still have something of a feature, such as custom domains, that [the older version only manages while the feature is on](../administration/features.md#rollback-off).
 - **Workflows and plans:** the platform has Workflows, or a plan has a limit that the older version doesn't know. See below.
 
 The rollback then fails before it changes anything, and the error says what to do or how long to wait. If `--plan` can't reach the database, it says that it didn't check what projects and plans have.
 
-**A rollback can wait for running deployments.** If the older version can't finish them or delete what they create, new deployments fail and the rollback waits up to 25 minutes for the running ones. Then it does these checks again, because a deployment can have created something. If a check fails, nothing changes and apps can be deployed again. The same goes if you press Ctrl+C, close the terminal or cancel the CI job while it waits. If the command is killed, new deployments keep failing until you run `void platform repair` on any computer that has the installation. The errors of those deployments and **Platform status** in the dashboard say so.
+**A rollback can wait for running deployments.** If the older version can't finish them or delete what they create, new deployments fail and the rollback waits up to 25 minutes for the running ones. Then it does these checks again, because a deployment can have created something. If a check fails, nothing changes and apps can be deployed again. The same goes if you press Ctrl+C, close the terminal or cancel the CI job while it waits. New credentials that you gave the command aren't saved either. If the command is killed, new deployments keep failing until you run `void platform repair` on any computer that has the installation. The errors of those deployments and **Platform status** in the dashboard say so.
 
 Use Void CLI 1.13 or later to manage an installation running a runtime with managed Workflows. Once an installation has Workflow resources or saves Workflow limits in its plan catalog, choose a rollback runtime that supports managed Workflows.
 

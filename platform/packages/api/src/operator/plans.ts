@@ -1,5 +1,7 @@
+import type { PlatformCapabilities } from '@void/platform';
 import {
   createDefaultPlanCatalog,
+  missingPlanLimitDefaults,
   parseBuildInstanceType,
   parseSandboxMaxInstanceType,
   parsePlanLimitsPatch,
@@ -30,7 +32,6 @@ import {
 import type { PlanAiLoggingPublishProgress } from '../ai-logging-plans.ts';
 import { parsePlanAiLoggingInput } from '../ai-logging-policy.ts';
 import type { PlanAiLoggingSettings } from '../ai-logging-policy.ts';
-import { getPlatformCapabilities } from '../capabilities.ts';
 import type { DbOrTx } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { readCapabilitiesInRecord } from '../installation-record.ts';
@@ -80,30 +81,31 @@ function initialPlanDefault(context: Context<ApiEnv>): BuiltinPlanId {
 }
 
 /**
- * While a limit's capability is off the saved catalog leaves the limit out, so an
- * edit would be dropped and turning the capability on would apply the built-in
- * default instead. Resending the current value, as the admin form does, is not an
- * edit; for a new plan that is the value of the plan it copies.
+ * While a limit's capability is off, nothing uses the limit, so an edit is refused. Resending the
+ * current value, as the admin form does, is not an edit; for a new plan that is the value of the plan
+ * it copies. The default is always allowed, because a rollback can ask for it.
  */
 function assertPlanLimitsEditable(
-  context: Context<ApiEnv>,
+  capabilities: PlatformCapabilities,
   previous: PlatformPlanCatalog,
   id: string | undefined,
   body: Record<string, unknown>,
 ): void {
-  const capabilities = getPlatformCapabilities(context.env);
   const limits = body.limits;
   if (!limits || typeof limits !== 'object') {
     return;
   }
-  const current = previous.plans.find((plan) => plan.id === (id ?? body.copyFrom))?.limits;
+  const plan = previous.plans.find((plan) => plan.id === (id ?? body.copyFrom));
+  const defaults = plan && id !== undefined ? missingPlanLimitDefaults(plan) : undefined;
   for (const key of PLAN_EDITABLE_LIMIT_KEYS) {
     const field = PLAN_LIMIT_FIELDS[key];
+    const value = (limits as Record<string, unknown>)[key];
     if (
       field.capability &&
       !capabilities[field.capability] &&
       Object.hasOwn(limits, key) &&
-      (limits as Record<string, unknown>)[key] !== current?.[key]
+      value !== plan?.limits[key] &&
+      value !== defaults?.[key]
     ) {
       throw new OperatorError(400, field.capabilityOff, `${field.capability}_disabled`);
     }
@@ -454,7 +456,7 @@ export async function mutateOperatorPlanCatalog(
       initialPlanDefault(context),
     );
     revision(body, previous, preview);
-    assertPlanLimitsEditable(context, previous, id, body);
+    assertPlanLimitsEditable(await readCapabilitiesInRecord(tx, context.env), previous, id, body);
     if (previous.reconciliation && !previous.reconciliation.complete) {
       throw new OperatorError(
         409,
@@ -580,7 +582,7 @@ export async function mutateOperatorPlanCatalog(
         .set({ plan: proposal.replacementPlanId })
         .where(eq(users.plan, proposal.removedPlanId));
     }
-    await writePlanCatalog(tx, proposal.catalog, await readCapabilitiesInRecord(tx, context.env));
+    await writePlanCatalog(tx, proposal.catalog);
     const aiLoggingSettings: PlanAiLoggingSettings = {
       modes: aiLoggingModes,
       publish: aiLoggingPublish,
@@ -826,7 +828,7 @@ async function reconcilePlanAccountsPage(
           ...(failure ? { error: failure } : { cursor: account.id, error: undefined }),
         },
       };
-      await writePlanCatalog(tx, next, await readCapabilitiesInRecord(tx, context.env));
+      await writePlanCatalog(tx, next);
       return next;
     });
     if (
@@ -867,7 +869,7 @@ async function reconcilePlanAccountsPage(
         ...current,
         reconciliation: { ...current.reconciliation, complete: true, error: undefined },
       };
-      await writePlanCatalog(tx, next, await readCapabilitiesInRecord(tx, context.env));
+      await writePlanCatalog(tx, next);
       return next;
     });
   }

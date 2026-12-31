@@ -61,8 +61,8 @@ catalog:
   '@cloudflare/test-server': 0.3.2
   '@cloudflare/vite-plugin': 2.2.3
   '@cloudflare/workers-auth': ^0.20.4
-  '@nkzw/design': 1.6.0
-  '@nkzw/fate': 3.9.0
+  '@nkzw/design': 1.8.1
+  '@nkzw/fate': 3.10.0
   '@vitejs/plugin-react': ^6.4.0
   '@vitejs/plugin-rsc': ^0.5.41
   astro: ^7.5.4
@@ -71,7 +71,7 @@ catalog:
   nuxt: ^4.7.1
   playwright: ^1.66.1
   postal-mime: ^4.3.1
-  react-fate: 3.9.0
+  react-fate: 3.10.0
   reka-ui: 2.13.1
   rolldown: ^1.6.0
   solid-js: ^1.9.21
@@ -192,3 +192,7 @@ minimumReleaseAgeExclude:
   - hono
   - react-fate
   - vite-plus@1.12.0
+
+patchedDependencies:
+  # Void bundles the spinner. Drop this when Vite+ redraws each frame in one write.
+  '@voidzero-dev/vite-plus-prompts@1.12.0': patches/@voidzero-dev__vite-plus-prompts@1.12.0.patch
