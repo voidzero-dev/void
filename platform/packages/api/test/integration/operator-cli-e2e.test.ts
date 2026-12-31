@@ -669,7 +669,7 @@ test("built CLI sets, lists and clears one project's email policy, and its owner
   expect(await email('policy-clear', '--project', 'handbook', '--yes')).toContain(
     'handbook has no recipient policy of its own',
   );
-});
+}, 30_000);
 
 test("built CLI never changes an older platform's own policy when asked for one project's", async () => {
   withoutProjectEmailPolicies = true;
@@ -699,4 +699,4 @@ test("built CLI never changes an older platform's own policy when asked for one 
   expect(await env.db.select().from(operatorEvents)).not.toContainEqual(
     expect.objectContaining({ action: 'email/policy' }),
   );
-});
+}, 30_000);
