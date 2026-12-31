@@ -28,11 +28,13 @@ export function assertPlatformWorkerSecretUpdateAuthority(input: {
   }
 
   const latestWorkerGeneration = readLatestWorkerGeneration(input.manifest);
+  // Older CLIs saved the number of the next deploy in the record before the encrypted file, so the
+  // file can have a lower one.
   const ownsCurrentIntent =
     unresolved.generation === latestWorkerGeneration &&
     input.localIntent?.id === unresolved.id &&
     (input.localIntent.generation === null ||
-      input.localIntent.generation === unresolved.generation);
+      input.localIntent.generation <= unresolved.generation);
   if (
     ownsCurrentIntent ||
     hasCompleteWorkerSecretReplacement(input.explicitUpdates, input.requiresEmailSigningSecret)
