@@ -120,4 +120,4 @@ If the platform is [disabled](../installation/uninstall.md), run `void platform 
 
 If a platform is too old for `void platform feature`, the command says how to upgrade it.
 
-Every change is in `void platform system events`. A change that failed is there too, also when only its preview ran.
+Every change is in `void platform system events`. A change that failed is there too, also when only its preview ran. A failed check of custom domains that are already on isn't there, because it changes nothing.
