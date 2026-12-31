@@ -1,4 +1,5 @@
 import { LIVE_TOPIC_MAX_PARTS, LIVE_TOPIC_PART_SIZE, internalUrl } from './names.ts';
+import { missedEvents } from './server-missed.ts';
 import {
   encodedIdBytes,
   encodedLiveEventSize,
@@ -93,6 +94,11 @@ export class LiveTopic {
   private publishChain: Promise<void> = Promise.resolve();
   /** The root's position: a random epoch per instance and a sequence bumped on each publish. */
   private readonly cursor = { epoch: crypto.randomUUID().slice(0, 8), seq: 0 };
+  /**
+   * What a subscribe with `since` is answered from. Only in memory: storing it would write a row for
+   * every publish, also to a topic without subscribers.
+   */
+  private readonly times = { startedAt: Date.now(), publishedAt: -Infinity };
   /** Parts in the root's directory, the root included. */
   private parts: { count: number } | null = null;
   private readonly partStates = new Map<number, PartState>();
@@ -244,7 +250,7 @@ export class LiveTopic {
     }
     // Numbered before the rows are read, so a subscriber stored after that starts after this
     // event. A refused publish leaves a gap, which a resume reports as missed.
-    const event = { ...message, cursor: `${this.cursor.epoch}:${++this.cursor.seq}` };
+    const event = { ...message, cursor: this.advance() };
     const rows = await this.rows(message);
     const parts = await this.loadParts(message.streamId, message.topicKey);
     // Every subscriber gets the event or none does: check it against the longest subscription id
@@ -305,7 +311,7 @@ export class LiveTopic {
       return Response.json({ ok: true });
     }
     // Before the rows are read, so a subscriber stored after that reads the new cursor.
-    this.cursor.seq++;
+    this.advance();
     const parts = await this.loadParts(topic.streamId, topic.topicKey);
     await Promise.all([
       notify(),
@@ -420,8 +426,8 @@ export class LiveTopic {
     }
     const { LiveRelay: Relay } = await loadRelay();
     const source: RelaySource = { streamId, topic, topicKey, target, limits };
-    this.relay = this.startRelay(Relay, source, stored);
-    if (!stored || stored.refusedAt !== undefined) {
+    this.relay = this.startRelay(Relay, source, stored?.refusedAt);
+    if (!stored) {
       await this.state.storage.put(key, source);
     }
   }
@@ -431,16 +437,16 @@ export class LiveTopic {
     this.relay = null;
   }
 
-  /** Starts the relay. With `stored`, it replaces one that a restart lost or a refusal stopped. */
   private startRelay(
     Relay: typeof LiveRelay,
     source: RelaySource,
-    stored: RelaySource | undefined,
+    refusedAt: number | undefined,
   ): LiveRelay {
     const { streamId, topic, topicKey, limits } = source;
-    if (stored?.refusedAt !== undefined) {
+    let retrying = refusedAt !== undefined;
+    if (refusedAt !== undefined) {
       console.info(
-        `live: trying the relay of "${topic}" from app "${source.target.app}" again, ${Math.round((Date.now() - stored.refusedAt) / 1000)} seconds after it was refused.`,
+        `live: trying the relay of "${topic}" from app "${source.target.app}" again, ${Math.round((Date.now() - refusedAt) / 1000)} seconds after it was refused.`,
       );
     }
     const relay: LiveRelay = new Relay(source.target, {
@@ -463,6 +469,11 @@ export class LiveTopic {
       },
       onMissed: () => {
         void this.missed({ streamId, topicKey });
+        // The first live answer ends the gap. Until then, joining tabs still need to refetch.
+        if (retrying && this.relay === relay && !relay.refused) {
+          retrying = false;
+          void this.state.storage.put(relayKey(streamId, topicKey), source);
+        }
       },
       onRefused: () => {
         // A relay closed since has no stored source left to mark.
@@ -518,8 +529,8 @@ export class LiveTopic {
     const wanted = connected || answers.some((answer) => answer.summary?.connected);
     return await this.changeRelay(async () => {
       await this.closeUnusedRelay(asked);
-      const [[key, stored] = []] = await this.storedRelays();
-      if (!key || !stored) {
+      const [stored] = (await this.storedRelays()).values();
+      if (!stored) {
         return false;
       }
       if (
@@ -531,10 +542,7 @@ export class LiveTopic {
       }
       const { LiveRelay: Relay } = await loadRelay();
       const { refusedAt, ...source } = stored;
-      this.relay = this.startRelay(Relay, source, stored);
-      if (refusedAt !== undefined) {
-        await this.state.storage.put(key, source);
-      }
+      this.relay = this.startRelay(Relay, source, refusedAt);
       return true;
     });
   }
@@ -543,17 +551,42 @@ export class LiveTopic {
     return await this.state.storage.list<RelaySource>({ prefix: RELAY_PREFIX });
   }
 
-  private accepted(request: RegisterRequest, part: number, count: number): Response {
+  /** Moves the position on for an event, or for events a relay may have missed. */
+  private advance(): string {
+    this.times.publishedAt = Date.now();
+    this.cursor.seq++;
+    return this.position();
+  }
+
+  private position(): string {
+    return `${this.cursor.epoch}:${this.cursor.seq}`;
+  }
+
+  private async accepted(request: RegisterRequest, part: number, count: number): Promise<Response> {
+    const cannotTell = await this.asksWhileRefused(request);
     // The cursor is read once the row is in place, so an event published before then counts as
     // missed rather than being lost silently.
-    const cursor = `${this.cursor.epoch}:${this.cursor.seq}`;
+    const cursor = this.position();
+    const missed = cannotTell || missedEvents(request, { cursor, ...this.times });
     return Response.json({
       ok: true,
       part,
       count,
       cursor,
-      ...(request.resume !== undefined && { missed: request.resume !== cursor }),
+      ...(missed !== undefined && { missed }),
     } satisfies RegisterResponse);
+  }
+
+  /**
+   * Whether the subscribe has `since` and the other app refused the topic's relay, so nobody here
+   * knows what it published. Read from storage: the relay is gone once the last tab leaves.
+   */
+  private async asksWhileRefused(request: RegisterRequest): Promise<boolean> {
+    if (request.since === undefined || request.resume !== undefined || !request.relay) {
+      return false;
+    }
+    const key = relayKey(request.streamId, request.topicKey);
+    return (await this.state.storage.get<RelaySource>(key))?.refusedAt !== undefined;
   }
 
   private async tryPart(request: RegisterRequest, part: number): Promise<Response | null> {
@@ -564,7 +597,13 @@ export class LiveTopic {
     const state = this.partState(part);
     const placement = { idBytes: encodedIdBytes(request.subscriptionId) };
     state.pending.add(placement);
-    const { resume: _resume, replacingPart: _replacing, relay: _relay, ...forwarded } = request;
+    const {
+      resume: _resume,
+      since: _since,
+      replacingPart: _replacing,
+      relay: _relay,
+      ...forwarded
+    } = request;
     let response: Response | undefined;
     try {
       response = await this.toPart('/register', forwarded, part);

@@ -58,6 +58,11 @@ export type LiveControlOperation =
       lastEventId?: string;
       /** The last `cursor` this subscription saw, so the result can say whether it missed events. */
       resume?: string;
+      /**
+       * When the data this subscription keeps up to date was read, in milliseconds since 1970 by the
+       * server's clock, so the result can say whether the topic published after that. `resume` wins.
+       */
+      since?: number;
     }
   | {
       kind: 'unsubscribe';
@@ -91,7 +96,7 @@ export type LiveControlOperationResult =
       topic?: string;
       /** The topic's position when the subscription started. */
       cursor?: string;
-      /** With `resume`: whether the topic published since that cursor, or can't tell. */
+      /** With `resume` or `since`: whether the topic published after that, or can't tell. */
       missed?: boolean;
     }
   | {
@@ -829,6 +834,13 @@ function parseOperation(value: unknown, index: number): ParsedControlOperation {
         return invalidOperation(index, 'subscribe', id, 'BAD_REQUEST');
       }
     }
+    const { since } = record;
+    if (
+      since !== undefined &&
+      (typeof since !== 'number' || !Number.isFinite(since) || since < 0)
+    ) {
+      return invalidOperation(index, 'subscribe', id, 'BAD_REQUEST');
+    }
     return {
       ok: true,
       index,
@@ -838,6 +850,7 @@ function parseOperation(value: unknown, index: number): ParsedControlOperation {
         topic,
         ...(lastEventId !== undefined && { lastEventId }),
         ...(resume !== undefined && { resume }),
+        ...(since !== undefined && { since }),
       },
     };
   }

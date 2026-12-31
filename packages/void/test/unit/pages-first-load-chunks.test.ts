@@ -12,6 +12,13 @@ describe('appSetsCodeSplitting', () => {
     [{ codeSplitting: true }, true],
     [{ codeSplitting: false }, true],
     [{ codeSplitting: { groups: [] } }, true],
+    [{ codeSplitting: { inlineChunks: { maxSize: 1024 } } }, false],
+    [{ codeSplitting: { experimentalInlineCommonChunks: { maxSize: 1024 } } }, false],
+    [{ codeSplitting: { inlineChunks: { maxSize: 1024 }, minSize: undefined } }, false],
+    [{ codeSplitting: {} }, false],
+    [{ codeSplitting: { inlineChunks: { maxSize: 1024 }, groups: [] } }, true],
+    // Rolldown applies this to every group that doesn't set its own.
+    [{ codeSplitting: { inlineChunks: { maxSize: 1024 }, maxSize: 1024 } }, true],
     [{ advancedChunks: { groups: [] } }, true],
     [{ manualChunks: () => undefined }, true],
   ])('%j → %s', (output, expected) => {

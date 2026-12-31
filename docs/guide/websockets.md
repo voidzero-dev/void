@@ -81,8 +81,8 @@ export default defineRoom({
 `defineRoom()` adds room helpers to the hook context:
 
 - `ctx.room.broadcast(event, excludeIds?)`: sends to every open connection. It skips connections that are closing, such as the one in `onClose`.
-- `ctx.room.getConnections()`
-- `ctx.room.getConnection(id)`
+- `ctx.room.getConnections()`: returns every open connection. Like `broadcast`, it leaves out connections that are closing, even if the browser hasn't answered the close yet.
+- `ctx.room.getConnection(id)`: returns the open connection with that ID, or `undefined`.
 - `ctx.connection.send(event)`
 - `ctx.connection.close(code?, reason?)`
 - `ctx.connection.setState(data)`
@@ -411,6 +411,10 @@ The upgrade, each message and each close run as separate [requests](./request-st
 
 Void completes the WebSocket close handshake automatically. Use `onClose` for application cleanup;
 you do not need to close the socket again in this hook.
+
+In `onClose`, `ctx.room.getConnections()` doesn't include the connection that closed, so counting it
+tells you how many are still connected. Earlier versions still included it in a deployed app. If your
+`onClose` subtracts one from the count, remove that.
 
 Every hook receives a context with:
 
