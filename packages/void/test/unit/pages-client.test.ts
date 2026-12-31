@@ -1008,12 +1008,12 @@ describe('Pages build recovery', () => {
     expect(document.body.replaceChildren).toHaveBeenCalled();
   });
 
-  it('reloads a destination again after input in the document', async () => {
+  it('reloads a destination again right after a click', async () => {
     stubClientGlobals();
     stubPageBuild('build-2');
     stubReloadGuard();
     sessionStorage.setItem('__void_pages_reload:/next', String(Date.now()));
-    vi.stubGlobal('navigator', { userActivation: { hasBeenActive: true } });
+    vi.stubGlobal('navigator', { userActivation: { isActive: true } });
     vi.stubGlobal(
       'fetch',
       vi.fn(async () => staleReloadResponse()),

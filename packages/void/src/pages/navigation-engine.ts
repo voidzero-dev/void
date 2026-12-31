@@ -427,8 +427,9 @@ const DOCUMENT_RELOAD_WINDOW_MS = 10_000;
  * Claims the one full document load this tab may spend to recover `url`, after a
  * newer build answered or a page or layout module failed to load. Returns false when
  * that load already happened: a cache can keep serving the old document, or the
- * module can keep failing, and loading it again would loop. A navigation in a document
- * the visitor clicked or typed in is not part of a loop, so it can always load.
+ * module can keep failing, and loading it again would loop. A navigation within a few
+ * seconds of a click or key press is the visitor's, not part of a loop, so it can always
+ * load. `hasBeenActive` doesn't show that: in Chromium the next document inherits it.
  *
  * When storage is blocked or full the claim cannot be recorded. A navigation still
  * reloads once, since the new document's start-up then refuses the next reload. The
@@ -443,7 +444,7 @@ function claimDocumentReload(url: string, { startup = false } = {}): boolean {
     if (now - Number(sessionStorage.getItem(key)) < DOCUMENT_RELOAD_WINDOW_MS) {
       // Safari before 16.4 and Firefox before 120 don't have `userActivation`.
       const { userActivation } = navigator as { userActivation?: UserActivation };
-      return !startup && userActivation?.hasBeenActive === true;
+      return !startup && userActivation?.isActive === true;
     }
     sessionStorage.setItem(key, String(now));
     return true;

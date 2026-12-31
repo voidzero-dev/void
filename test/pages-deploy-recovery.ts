@@ -71,7 +71,7 @@ export function definePagesDeployRecoveryTests(app: PagesDeployRecoveryApp): voi
     let islandsRoot: string;
     let browser: Browser;
     let base: string;
-    let answer: (path: string, method: string) => Answer;
+    let answer: (path: string, method: string, isDocument: boolean) => Answer;
     let pageChunk: Record<Release, string>;
     /** The documents the app was asked for, e.g. `POST /other`. */
     let documents: Array<string>;
@@ -83,10 +83,11 @@ export function definePagesDeployRecoveryTests(app: PagesDeployRecoveryApp): voi
       void (async () => {
         const { url = '/', method = 'GET', headers } = request;
         const path = new URL(url, 'http://localhost').pathname;
-        if (['document', 'iframe'].includes(String(headers['sec-fetch-dest']))) {
+        const isDocument = ['document', 'iframe'].includes(String(headers['sec-fetch-dest']));
+        if (isDocument) {
           documents.push(`${method} ${path}`);
         }
-        const answered = answer(path, method);
+        const answered = answer(path, method, isDocument);
         if (typeof answered === 'object' && 'status' in answered) {
           response
             .writeHead(answered.status, answered.type ? { 'content-type': answered.type } : {})
@@ -451,6 +452,27 @@ export const action = defineHandler(async () => {});
         answer = () => 'old';
         await follow('Home', '/');
         await expectInteractive(page, 'old');
+      });
+    });
+
+    it('shows the error page when a page that navigates on its own keeps getting old HTML', async () => {
+      await withPage(async (page) => {
+        await page.addInitScript(() => {
+          setInterval(() => {
+            if (!document.querySelector('[data-void-page-error]')) {
+              document.querySelector<HTMLAnchorElement>('a[href="/other"]')?.click();
+            }
+          }, 1000);
+        });
+        // A cache keeps the old document. Its scripts still exist, and the data is new.
+        answer = (path, _, isDocument) =>
+          isDocument || path.startsWith('/assets/') ? 'old' : 'new';
+        await page.goto(base + '/other');
+        await page.mouse.click(300, 300);
+        // Chromium counts most Playwright calls as a click, so nothing asks the page until the end.
+        await delay(8000);
+        expect(documents.length).toBeLessThan(4);
+        await expect(page.locator('[data-void-page-error]').count()).resolves.toBe(1);
       });
     });
 
