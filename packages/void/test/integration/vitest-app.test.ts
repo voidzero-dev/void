@@ -1,7 +1,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
-import spawn from 'cross-spawn';
+import { spawn } from 'cross-spawn';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { execFileAsync } from '../../../../test/child-process.ts';
 import { createIsolatedPlayground } from '../../../../test/integration-helpers.ts';

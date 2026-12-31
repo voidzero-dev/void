@@ -1,6 +1,6 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import spawn from 'cross-spawn';
+import { spawnSync } from 'cross-spawn';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vite-plus/test';
 import type { WebSocketRouteMap } from 'void/routes';
 import {
@@ -83,7 +83,7 @@ describe.each(['dev', 'preview'] as const)('binary room messages in %s', (mode) 
     await write('routes/bytes/[room].ws.ts', BYTES_ROOM);
     await write('routes/text-only/[room].ws.ts', TEXT_ONLY_ROOM);
     if (mode === 'preview') {
-      const build = spawn.sync('vp', ['run', 'build'], {
+      const build = spawnSync('vp', ['run', 'build'], {
         cwd: fixture.root,
         encoding: 'utf8',
         env: { ...process.env, VOID_INSPECTOR_PORT: 'false' },

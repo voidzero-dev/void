@@ -65,18 +65,37 @@ it('uses one space in streamed messages', async () => {
   }
 });
 
-it('uses one space in animated spinner frames', () => {
+it('uses one space after the spinner and leaves unchanged text in place', () => {
   vi.stubEnv('CI', '');
   vi.stubEnv('TERM', 'xterm-256color');
   vi.useFakeTimers();
   const c = capture(true);
   const progress = spinner({ output: c.output, frames: ['◒', '◐'], delay: 80 });
-  progress.start('Building');
-  vi.advanceTimersByTime(80);
-  progress.stop('Built');
-  expect(c.text()).toContain('◒ Building');
-  expect(c.text()).toContain('◐ Building');
-  expect(c.text()).not.toMatch(/[◒◐] {2}/);
+  const write = vi.spyOn(c.output, 'write');
+  const nextFrame = () => {
+    write.mockClear();
+    vi.advanceTimersByTime(80);
+    expect(write).toHaveBeenCalledTimes(1);
+    return String(write.mock.calls[0]?.[0]);
+  };
+  try {
+    progress.start('Building');
+    expect(c.text()).toContain('◒ Building');
+    expect(stripVTControlCharacters(nextFrame())).toBe('◐');
+
+    progress.message('Preparing the platform database');
+    expect(stripVTControlCharacters(nextFrame())).toBe('◒ Preparing the platform database');
+
+    progress.message('Verifying current Access policies and protected origins');
+    expect(nextFrame()).toContain('\n');
+    progress.message('Finalizing platform changes');
+    const final = nextFrame();
+    expect(final).toContain('\u001b[1A'); // Back up one row before replacing both lines.
+    expect(stripVTControlCharacters(final)).toBe('◒ Finalizing platform changes');
+    expect(c.text()).not.toMatch(/[◒◐] {2}/);
+  } finally {
+    progress.stop('Built');
+  }
 });
 
 it('uses one space in task headings and completion messages', () => {

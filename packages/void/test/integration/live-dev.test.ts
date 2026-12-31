@@ -1,6 +1,6 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import spawn from 'cross-spawn';
+import { spawnSync } from 'cross-spawn';
 import { expect, it, onTestFinished } from 'vite-plus/test';
 import {
   createIsolatedPlayground,
@@ -9,6 +9,9 @@ import {
   startServer,
   waitForServer,
 } from '../../../../test/integration-helpers.ts';
+import { connectLiveStream } from '../../src/runtime/live/client.ts';
+import type { LiveSubscriptionStatus } from '../../src/runtime/live/client.ts';
+import { fetchEventSource } from '../../src/runtime/live/fetch-event-source.ts';
 
 const repository = join(import.meta.dirname, '../../../..');
 
@@ -141,7 +144,7 @@ export const GET = defineHandler(async (c) => {
 });
 `,
   );
-  const build = spawn.sync('vp', ['run', 'build'], {
+  const build = spawnSync('vp', ['run', 'build'], {
     cwd: fixture.root,
     encoding: 'utf8',
     env: { ...process.env, VOID_INSPECTOR_PORT: 'false' },
@@ -159,3 +162,69 @@ export const GET = defineHandler(async (c) => {
     .poll(server.output)
     .toContain('live: stream id "feed" is defined twice in this Worker.');
 }, 120_000);
+
+// The page's data and its first subscribe are two requests, and the post can change in between.
+it.each(['dev', 'preview'] as const)(
+  'tells a page what was published between its read and its first subscribe in %s',
+  async (mode) => {
+    const fixture = await createIsolatedPlayground(repository, 'playground/ssr');
+    onTestFinished(fixture.cleanup);
+    const route = join(fixture.root, 'routes/api/post.ts');
+    await mkdir(dirname(route), { recursive: true });
+    await writeFile(
+      route,
+      `import { defineHandler } from 'void';
+import { defineLiveStream } from 'void/live';
+const live = defineLiveStream({ id: 'posts', allowAnonymousControl: true });
+export const GET = defineHandler((c) =>
+  c.req.query('connectionId') ? live.connect(c) : c.json({ readAt: Date.now() }),
+);
+export const POST = defineHandler((c) => live.control(c));
+export const PUT = defineHandler(async (c) => {
+  await live.publish(c.req.query('topic') ?? '', { title: 'New' });
+  return c.text('published');
+});
+`,
+    );
+    if (mode === 'preview') {
+      const build = spawnSync('vp', ['run', 'build'], {
+        cwd: fixture.root,
+        encoding: 'utf8',
+        env: { ...process.env, VOID_INSPECTOR_PORT: 'false' },
+      });
+      expect(build.status, build.stderr || build.stdout).toBe(0);
+    }
+    const server = await startServer(
+      (port) => spawnFixtureServer(fixture.root, mode, port),
+      20_000,
+    );
+    onTestFinished(() => killChild(server.child));
+    const url = new URL('/api/post', server.base);
+
+    const read = async () => (await (await fetch(url)).json<{ readAt: number }>()).readAt;
+    const publish = async (topic: string) => {
+      const response = await fetch(`${url.href}?topic=${topic}`, { method: 'PUT' });
+      expect(await response.text(), server.output()).toBe('published');
+    };
+    /** Opens a page's stream, subscribes and returns the first `live` status. */
+    const subscribe = async (topic: string, since?: number) => {
+      const client = connectLiveStream(url, {
+        eventSource: fetchEventSource((input, init) => fetch(input, init)),
+      });
+      onTestFinished(() => client.close());
+      const statuses: Array<LiveSubscriptionStatus> = [];
+      await client.subscribe({ id: 'post', topic, since, onStatus: (next) => statuses.push(next) });
+      return statuses.find((status) => status.state === 'live');
+    };
+
+    // Nothing was published: the page is up to date.
+    expect(await subscribe('quiet', await read())).toEqual({ state: 'live', missed: false });
+
+    const readAt = await read();
+    await publish('changed');
+    expect(await subscribe('changed', readAt)).toEqual({ state: 'live', missed: true });
+    // Without `since`, the first `live` never says so.
+    expect(await subscribe('changed')).toEqual({ state: 'live', missed: false });
+  },
+  120_000,
+);

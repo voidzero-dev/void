@@ -27,7 +27,7 @@ export type ScaffoldFramework = 'react' | 'vue' | 'svelte' | 'solid';
 export type ScaffoldStarterMode = 'sqlite' | 'postgresql' | 'mysql' | 'static';
 
 const SCAFFOLD_BASE_DEPENDENCIES = {
-  hono: '^5.0.4',
+  hono: '^5.0.6',
 } as const;
 
 const SCAFFOLD_BASE_DEV_DEPENDENCIES = {
@@ -39,7 +39,7 @@ const SCAFFOLD_BASE_DEV_DEPENDENCIES = {
 export const SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES: Readonly<
   Record<'vite' | 'vite-plus' | '@cloudflare/oxlint-config', string>
 > = {
-  '@cloudflare/oxlint-config': '^0.3.0',
+  '@cloudflare/oxlint-config': '^0.4.0',
   vite: vitePlus.dependencies.vite,
   'vite-plus': vitePlus.version,
 };
@@ -53,7 +53,7 @@ export const SCAFFOLD_VITE_PLUS_SCRIPTS = {
 } as const;
 
 const REACT_SCAFFOLD_COMPILER_DEV_DEPENDENCIES = {
-  'oxc-transform-react': '>=0.152.0 <0.157.0',
+  'oxc-transform-react': '>=0.152.0 <0.165.0',
 } as const;
 
 export const SCAFFOLD_FRAMEWORK_OPTIONS = [
@@ -125,7 +125,7 @@ export const SCAFFOLD_FRAMEWORKS: Record<ScaffoldFramework, ScaffoldFrameworkCon
     adapterPlugin: '@void/svelte/plugin',
     pageExtension: 'svelte',
     dependencies: {
-      svelte: '^5.62.0',
+      svelte: '^5.63.0',
     },
     devDependencies: {},
     tsconfigCompilerOptions: {},

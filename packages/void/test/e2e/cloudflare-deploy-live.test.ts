@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import spawn from 'cross-spawn';
+import { spawnSync } from 'cross-spawn';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { createIsolatedPlayground } from '../../../../test/integration-helpers.ts';
 import { renderVoidConfig } from '../../src/config-write.ts';
@@ -29,7 +29,7 @@ const NO_CREDS_NOTE =
 const ROOT = join(import.meta.dirname, '..', '..', '..', '..');
 const PACKAGE_ROOT = join(ROOT, 'packages', 'void');
 const CLI_ENTRY = join(PACKAGE_ROOT, 'dist', 'cli', 'cli.mjs');
-// `spawn.sync` blocks the event loop, so Vitest cannot time out a hung call.
+// `spawnSync` blocks the event loop, so Vitest cannot time out a hung call.
 // Bound every spawn below its hook timeout.
 const DEPLOY_TIMEOUT_MS = 480_000;
 const REQUEST_TIMEOUT_MS = 20_000;
@@ -230,7 +230,7 @@ describe('void deploy --platform cloudflare (live account)', () => {
       }),
     );
 
-    const res = spawn.sync('node', [CLI_ENTRY, 'deploy', '--platform', 'cloudflare'], {
+    const res = spawnSync('node', [CLI_ENTRY, 'deploy', '--platform', 'cloudflare'], {
       cwd: app,
       encoding: 'utf8',
       maxBuffer: 20 * 1024 * 1024,
@@ -359,7 +359,7 @@ describe('void deploy --platform cloudflare (live account)', () => {
   it('re-deploys idempotently to the same worker', async (ctx) => {
     ctx.skip(!e2eEnabled(), NO_CREDS_NOTE);
     // Runs last: redeploys with the config the first deploy wrote, reusing the worker, D1 and KV.
-    const res = spawn.sync('node', [CLI_ENTRY, 'deploy', '--platform', 'cloudflare'], {
+    const res = spawnSync('node', [CLI_ENTRY, 'deploy', '--platform', 'cloudflare'], {
       cwd: app,
       encoding: 'utf8',
       maxBuffer: 20 * 1024 * 1024,

@@ -119,6 +119,8 @@ export const loader = defineHandler((c) => {
 
 The browser receives HTTP `503` and a `Retry-After` header, while the page renders with `{ message: 'Down for maintenance' }`. Client-side navigation uses the same status, props, and layouts.
 
+Forms on the page still work. A submission fails only when its [action](./actions-and-forms.md) fails, not because the page answers `503`.
+
 You can also set the status in middleware before `await next()`. Set it before deferred streaming starts. To show an error component instead of the requested page, [throw an `HTTPException`](./errors.md#http-exceptions).
 
 ## Deferred Props

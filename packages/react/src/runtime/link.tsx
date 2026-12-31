@@ -1,6 +1,7 @@
 import { useCallback, useContext, useLayoutEffect, useMemo, useRef } from 'react';
-import type { JSX, ReactNode } from 'react';
 import type {
+  JSX,
+  ReactNode,
   MouseEvent,
   MouseEventHandler,
   HTMLAttributes,
