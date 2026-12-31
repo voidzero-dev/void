@@ -496,6 +496,22 @@ async function reconcileProjectRecipient(
   incomingManifest: Pick<DeployManifest, 'emailProtocolVersion'> | undefined,
 ): Promise<void> {
   const projectId = project.id;
+  // Only read the rule of a ready recipient. A claim stops its inbound mail until it finishes.
+  const checked = await recipientReadiness(db, env, shared, project, recipient, true);
+  if (checked.status === 'ready') {
+    // The scheduled job takes the oldest rows first, so count this check too.
+    await db
+      .update(emailSharedRecipients)
+      .set({ updated_at: sql`now()` })
+      .where(
+        and(
+          eq(emailSharedRecipients.installation_id, shared.connection.installation_id),
+          eq(emailSharedRecipients.project_id, projectId),
+          eq(emailSharedRecipients.recipient, recipient),
+        ),
+      );
+    return;
+  }
   const name = await ownershipName(shared.connection.installation_id, projectId, recipient);
   const claimed = await db.transaction(async (tx) => {
     const [lockedProject] = await tx
@@ -724,7 +740,7 @@ async function reconcileProjectRecipient(
 /**
  * With `verifyProvider`, each mailbox's Cloudflare rule is read again. A
  * user-triggered read passes `budget`: calls on the platform's own token then
- * take one unit each, and a busy platform keeps the stored status.
+ * take one unit each. A check that fails keeps the stored status.
  */
 export async function getSharedEmailRecipientReadiness(
   db: Db,
@@ -772,7 +788,7 @@ async function recipientReadiness(
   project: typeof projects.$inferSelect,
   recipient: string,
   verifyProvider: boolean,
-  budget: ReadBudget | undefined,
+  budget?: ReadBudget,
 ) {
   const projectId = project.id;
   const [row] = await db
@@ -831,11 +847,12 @@ async function recipientReadiness(
             ? 'An unrelated rule conflicts with this shared recipient or its plus addresses'
             : null);
     } catch (error) {
-      if (error instanceof PlatformBusyError) {
-        // A check that could not run records nothing: the stored status stands.
-        return { recipient, status, reason, observedAt: row.observed_at ?? null };
+      // A check that fails says nothing about the rule, which may still deliver mail. It records
+      // nothing: the stored status stands.
+      if (!(error instanceof PlatformBusyError)) {
+        console.error(`[email] could not check the inbound rule of ${recipient}:`, error);
       }
-      reason = failureReason(error);
+      return { recipient, status, reason, observedAt: row.observed_at ?? null };
     }
     if (reason) {
       status = 'blocked';

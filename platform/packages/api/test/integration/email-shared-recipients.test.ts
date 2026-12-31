@@ -9,8 +9,9 @@ import {
   it,
   vi,
 } from 'vite-plus/test';
+import { hmacSignState } from '../../src/auth/hmac.ts';
 import { deleteProjectCascade } from '../../src/db.ts';
-import { emailSharedRecipients } from '../../src/email/connection-schema.ts';
+import { emailCredentials, emailSharedRecipients } from '../../src/email/connection-schema.ts';
 import {
   ensureSharedEmailConnection,
   resolveEmailDomain,
@@ -112,6 +113,142 @@ async function deployEmailHandlers(projectId: string) {
 async function ledger() {
   return (await env.db.select().from(emailSharedRecipients))[0];
 }
+
+/** The email gateway asks where to deliver mail that arrived for `to`. */
+async function resolveIngress(to = 'shared-project@mail.example.com') {
+  const ingress = {
+    accountId: env.CF_ACCOUNT_ID,
+    zoneId: 'shared-zone',
+    ingressName: 'native-gateway',
+  };
+  const proof = await hmacSignState(
+    `email-ingress-v1\n${ingress.accountId}\n${ingress.zoneId}\n${ingress.ingressName}\n${to}`,
+    env.EMAIL_SIGNING_SECRET,
+  );
+  return app.fetch(
+    new Request('https://api/internal/email/resolve-ingress', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-void-internal': proof },
+      body: JSON.stringify({ ...ingress, to, native: true }),
+    }),
+    bindings(),
+  );
+}
+
+describe('a check of a shared recipient that fails', () => {
+  type StubConfig = NonNullable<Parameters<typeof stubCustomerCf>[0]>;
+  const failures: Array<[string, (failOn: NonNullable<StubConfig['failOn']>) => unknown]> = [
+    [
+      'Cloudflare answers 500',
+      (failOn) => (failOn.routingRulesGet = { status: 500, message: 'internal error' }),
+    ],
+    [
+      'Cloudflare refuses the credential',
+      (failOn) => (failOn.routingRulesGet = { status: 403, message: 'forbidden' }),
+    ],
+    [
+      'the connection to Cloudflare fails',
+      (failOn) =>
+        (failOn.routingRulesGet = {
+          status: 0,
+          message: '',
+          response: () => {
+            throw new TypeError('fetch failed');
+          },
+        }),
+    ],
+    [
+      'the credential has expired',
+      () => env.db.update(emailCredentials).set({ status: 'expired' }),
+    ],
+  ];
+
+  async function ready() {
+    const config = { failOn: {} } satisfies StubConfig;
+    const shared = await setup(config);
+    await reconcileSharedEmailRecipient(env.db, bindings(), shared.project.id);
+    expect((await resolveIngress()).status).toBe(200);
+    const settings = async () => {
+      const response = await app.fetch(
+        new Request(`http://localhost/projects/${shared.project.id}/email/settings`, {
+          headers: { Authorization: `Bearer ${shared.user.jwt}` },
+        }),
+        bindings(),
+      );
+      expect(response.status).toBe(200);
+      return response.json();
+    };
+    return { ...shared, failOn: config.failOn, settings };
+  }
+
+  beforeEach(() => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+
+  it.each(failures)('keeps receiving mail when %s during a settings read', async (_, fail) => {
+    const { failOn, settings } = await ready();
+    const before = await ledger();
+    await fail(failOn);
+
+    expect(await settings()).toMatchObject({ sharedInbound: { status: 'ready', reason: null } });
+
+    expect((await resolveIngress()).status).toBe(200);
+    expect(await ledger()).toEqual(before);
+  });
+
+  it.each(failures)('keeps receiving mail when %s during the scheduled job', async (_, fail) => {
+    const { failOn } = await ready();
+    const { status, observed_at } = await ledger();
+    await fail(failOn);
+
+    await reconcileSharedEmailRecipients(env.db, bindings());
+
+    expect((await resolveIngress()).status).toBe(200);
+    expect(await ledger()).toMatchObject({ status, observed_at });
+  });
+
+  it('stops receiving mail when the rule is missing at Cloudflare, until the job creates it', async () => {
+    const { provider, settings } = await ready();
+    provider.routingRuleStates.get('shared-zone')!.clear();
+
+    expect(await settings()).toMatchObject({
+      sharedInbound: { status: 'blocked', reason: expect.stringContaining('missing or changed') },
+    });
+    expect((await resolveIngress()).status).toBe(503);
+
+    await reconcileSharedEmailRecipients(env.db, bindings());
+    expect((await resolveIngress()).status).toBe(200);
+  });
+
+  it('receives mail while the scheduled job checks the rule', async () => {
+    const during: Array<number> = [];
+    const on: StubConfig['on'] = {};
+    const { project } = await setup({ on });
+    await reconcileSharedEmailRecipient(env.db, bindings(), project.id);
+    on.routingRulesGet = async () => {
+      during.push((await resolveIngress()).status);
+    };
+
+    await reconcileSharedEmailRecipients(env.db, bindings());
+
+    expect(during).toEqual([200]);
+  });
+
+  it('checks another project in the next run of the scheduled job', async () => {
+    const { failOn, provider, user } = await ready();
+    const second = await createTestProject(env.db, user.id, 'second-project');
+    await deployEmailHandlers(second.id);
+    await reconcileSharedEmailRecipient(env.db, bindings(), second.id);
+    failures[0][1](failOn);
+    const calls = callsByTag(provider.calls, 'literalRuleGet').length;
+
+    await reconcileSharedEmailRecipients(env.db, bindings(), 1);
+    await reconcileSharedEmailRecipients(env.db, bindings(), 1);
+
+    const checked = callsByTag(provider.calls, 'literalRuleGet').slice(calls);
+    expect(new Set(checked.map((call) => call.url)).size).toBe(2);
+  });
+});
 
 describe('shared inbound allocation', () => {
   it('creates a project without allocating an inbound provider rule', async () => {
