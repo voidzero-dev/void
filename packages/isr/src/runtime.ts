@@ -352,11 +352,6 @@ function isUncacheableRender(response: Response, ttl: number, htmlOnly: boolean)
   );
 }
 
-/** Whether a stored copy is of the page that answers now. */
-function isCopyOf(headers: Headers, asked: string, page: StoredPageStep | undefined): boolean {
-  return page === undefined || (headers.get(VoidHeader.PagePath.name) ?? asked) === page.path;
-}
-
 /** Headers for a shared HTML cache copy, without ISR-managed or private headers. */
 function sharedHtmlCacheHeaders(response: Response, ttl: number): Headers {
   const headers = new Headers(response.headers);
@@ -727,7 +722,7 @@ async function handleIsrInternal(
     // tab, and keep the entry: it is still right for clients of its own build.
     if (
       jsonEntry &&
-      isCopyOf(jsonEntry.headers, pathname, page) &&
+      (page?.takesCopy(jsonEntry.headers) ?? true) &&
       pagesPayloadFitsBuild(
         jsonEntry.headers.get(PAGES_BUILD_HEADER),
         request.headers.get(PAGES_BUILD_HEADER),
@@ -754,7 +749,7 @@ async function handleIsrInternal(
     return null; // fail open → caller renders live
   }
   if (edgeCached && hasCurrentSharedCachePolicy(edgeCached)) {
-    return isCopyOf(edgeCached.headers, pathname, page)
+    return (page?.takesCopy(edgeCached.headers) ?? true)
       ? clientRevalidateResponse(edgeCached)
       : null;
   }
@@ -767,7 +762,7 @@ async function handleIsrInternal(
   if (cached) {
     try {
       const stale = isStale(cached);
-      const isCopy = isCopyOf(new Headers(cached.headers), pathname, page);
+      const isCopy = page?.takesCopy(new Headers(cached.headers)) ?? true;
       if (!isCopy && !stale) {
         return null;
       }
@@ -794,10 +789,11 @@ async function handleIsrInternal(
             page?.refresh,
           );
         // The refresh sends this visitor's request. If middleware redirected or refused it after
-        // `next()`, the refresh would get the same response, and delete the stored page.
-        if (page && isCopy) {
+        // `next()`, the refresh would get the same response, and delete the stored page. A page with a
+        // nonce can't be stored either.
+        if (page) {
           page.onSent((sent) => {
-            if (sent.ok || sent.status === 304) {
+            if ((sent.ok || sent.status === 304) && !usesCspNonce(sent.headers)) {
               ctx.waitUntil(refresh());
             }
             return sent;

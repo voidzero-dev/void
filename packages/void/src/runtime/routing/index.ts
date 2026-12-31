@@ -38,6 +38,7 @@ import {
   searchWithoutPreservedQuery,
 } from '../../pages/action-key.ts';
 import { replaceContextMethod, watchResponse } from '../../pages/context-method.ts';
+import { requestNonce } from '../../pages/nonce.ts';
 import { logPageError } from '../../pages/page-error-log.ts';
 import { pagesRedirectResponse } from '../../pages/redirect.ts';
 import { installRequestKindDefaults } from '../../pages/request-kind.ts';
@@ -47,6 +48,7 @@ import {
   requestSessionCookies,
   withSessionCookie,
 } from '../auth/response.ts';
+import { keepWithoutPolicy } from '../csp/opt-out.ts';
 import {
   executeDefinedHandler,
   getHandlerComposition,
@@ -87,6 +89,7 @@ import type { AppCallEntry, DevAppCallEntry } from '../app-call/entry.ts';
 import { isRoutingRuleExempt } from './rule-exemption.ts';
 export { createErrorRenderer } from './errors.ts';
 import { sendRoutedFile, takeRoutedFile } from './files.ts';
+import { onPipeThrough } from './followed-body.ts';
 import { keepPageStore, keepRenderedPage } from './page-store.ts';
 export { createAppFiles, createFileServer } from './files.ts';
 
@@ -240,6 +243,9 @@ export function createRoutingRuntime(
   } = {},
 ): RoutingRuntime {
   const originalUrls = new WeakMap<Request, URL>();
+  // The nonce of a request that is rewritten, for the run at its destination. `secureHeaders` keeps
+  // a nonce that is already set, so both runs send a policy that allows the page's scripts.
+  const rewrittenNonces = new WeakMap<Request, string>();
   const fallbackHandled = new WeakSet<Request>();
   // Outer requests a fallback answered. The fallback already applied the
   // destination's header rules, as edge routing and platform dispatch do.
@@ -290,22 +296,14 @@ export function createRoutingRuntime(
     }
     bodies.set(body, origin);
     // Compression can transform the same body into a new stream.
-    if (Object.isExtensible(body) && !trackedCopies.has(body)) {
+    if (!trackedCopies.has(body)) {
       trackedCopies.add(body);
-      // oxlint-disable-next-line typescript/unbound-method -- Call the original with its receiver.
-      const pipeThrough = body.pipeThrough;
-      Object.defineProperty(body, 'pipeThrough', {
-        configurable: true,
-        writable: true,
-        value(this: ReadableStream, ...args: Parameters<ReadableStream['pipeThrough']>) {
-          const transformed = pipeThrough.apply(this, args);
-          const current = responseContext.getStore();
-          const source = current && bodyOrigins.get(current)?.get(this);
-          if (current && source) {
-            trackBody(current, transformed, source);
-          }
-          return transformed;
-        },
+      onPipeThrough(body, (piped) => {
+        const current = responseContext.getStore();
+        const source = current && bodyOrigins.get(current)?.get(body);
+        if (current && source) {
+          trackBody(current, piped, source);
+        }
       });
     }
   };
@@ -420,6 +418,10 @@ export function createRoutingRuntime(
   /** The URL that nothing has, where a rewrite of this request led. */
   const rewrittenMisses = new WeakMap<Context, string>();
   const dispatch = async (request: Request, c: Context, trace: string): Promise<Response> => {
+    const nonce = requestNonce(c);
+    if (nonce) {
+      rewrittenNonces.set(request, nonce);
+    }
     rewrittenHere.add(request);
     // The rewritten request sends a session this request resolved or started, as the browser
     // will next, so every lookup there finds it, including direct Better Auth API calls.
@@ -435,6 +437,7 @@ export function createRoutingRuntime(
     );
     keepRewrittenAsset(c, request, response);
     keepRenderedPage(c, request, response);
+    keepWithoutPolicy(c, request, response);
     if (authDependentRequests.has(request)) {
       // The enclosing response may depend on auth even if middleware clones or replaces it.
       authDependentRequests.add(c.req.raw);
@@ -554,6 +557,10 @@ export function createRoutingRuntime(
     directoryDenials.delete(received);
     unanswered.delete(received);
     missedUrls.delete(received);
+    const nonce = rewrittenNonces.get(c.req.raw);
+    if (nonce) {
+      c.set('secureHeadersNonce', nonce);
+    }
     const notFound = c.notFound.bind(c);
     // Hono calls its fallback directly when the router runs out of handlers.
     replaceContextMethod(c, 'notFound', () => {

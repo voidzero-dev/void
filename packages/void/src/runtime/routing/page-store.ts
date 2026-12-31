@@ -1,19 +1,26 @@
 import { STORED_PAGE_PATH, VoidHeader } from '@void/edge';
-import { readHeaderList } from '@void/isr/core';
+import { readHeaderList, shouldBypassIsr, usesCspNonce } from '@void/isr/core';
 import type { StoredPageStep } from '@void/isr/core';
 import type { Context } from 'hono';
 import { replaceContextMethod } from '../../pages/context-method.ts';
+import { requestNonce } from '../../pages/nonce.ts';
 import { followBody } from './followed-body.ts';
 import type { FollowedBody } from './followed-body.ts';
 
 /** What a page's last step tells the store that may have a copy of the page. */
 export type PageToAnswer = Readonly<{
-  /** The request after the routing rules, before middleware rewrote it. Its URL names the copy. */
+  /**
+   * The request after the routing rules, before middleware rewrote it or changed its headers. Its URL
+   * names the copy.
+   */
   asked: Request;
   /** The visitor's URL, when a routing rule rewrote it. */
   originalUrl: URL | null;
-  /** The path of the page that answers. */
-  path: string;
+  /**
+   * Whether a copy with these headers is of the page that answers, and not HTML with the nonce of
+   * another request when this one already has a policy. `serveWithoutOldNonce` has the final say.
+   */
+  takesCopy: (copyHeaders: Headers) => boolean;
   render: () => Promise<RenderedPage>;
 }>;
 
@@ -30,8 +37,13 @@ export type PageStore = (page: PageToAnswer) => Promise<Response>;
 type AskedPage = Pick<PageToAnswer, 'asked' | 'originalUrl'> & { store: PageStore };
 const askedPages = new WeakMap<Request, AskedPage>();
 
-export function setPageStore(request: Request, store: PageStore): void {
-  askedPages.set(request, { asked: request, originalUrl: null, store });
+/** `asked` is a copy of the request that no middleware gets, with the headers that the store goes by. */
+function setPageStore(
+  request: Request,
+  store: PageStore,
+  asked = request.clone() as Request,
+): void {
+  askedPages.set(request, { asked, originalUrl: null, store });
 }
 
 const pageToAnswer = ({ req }: Context): AskedPage | undefined =>
@@ -43,10 +55,26 @@ export const asksPageStore = (c: Context): boolean => pageToAnswer(c) !== undefi
 /** A rewritten request uses the store of the one before it. A routing rule names another copy. */
 export function keepPageStore(from: Request, to: Request, ruleOriginal?: URL): void {
   const page = askedPages.get(from);
-  if (page) {
-    askedPages.set(to, ruleOriginal ? { ...page, asked: to, originalUrl: ruleOriginal } : page);
+  if (page && ruleOriginal) {
+    const { headers, cf } = page.asked;
+    const asked = new Request(to.url, { headers, cf });
+    askedPages.set(to, { ...page, asked, originalUrl: ruleOriginal });
+  } else if (page) {
+    askedPages.set(to, page);
   }
 }
+
+/** Headers that say which form of a page a request gets: its HTML, or its data for a build of the app. */
+const PAGE_FORM_HEADERS = [VoidHeader.Pages, VoidHeader.PagesVersion, VoidHeader.PagesBuild];
+
+/**
+ * Whether a request can still use the store after middleware changed its headers. The store goes by the
+ * headers of the visitor, and has the copy for those.
+ */
+const asksForStoredForm = (request: Request, asked: Request): boolean =>
+  !shouldBypassIsr(request) &&
+  !request.headers.has('Range') &&
+  PAGE_FORM_HEADERS.every(({ name }) => request.headers.get(name) === asked.headers.get(name));
 
 const renderedBodies = new WeakMap<Request, FollowedBody>();
 
@@ -72,14 +100,26 @@ export async function answerFromPageStore(
   }
   askedPages.delete(request);
   const { asked, originalUrl, store } = page;
-  const path = new URL(request.url).pathname;
+  if (!asksForStoredForm(request, asked)) {
+    return render();
+  }
+  const { pathname, search } = new URL(request.url);
+  const { pathname: askedPath, search: askedSearch } = new URL(asked.url);
+  // Middleware can rewrite to another query of the same page. The visitor's own query isn't in here:
+  // the store knows it.
+  const path = search === askedSearch ? pathname : pathname + search;
+  // Without a policy, a nonce in the HTML does nothing.
+  const hasNonce = requestNonce(c) !== undefined && c.get('csp') !== false;
   // Reading `c.res` instead would create Hono's response early.
   const fromMiddleware = c.newResponse(null).headers;
+  const usesNonce = (headers: Headers) =>
+    hasNonce && headers.get('content-type')?.toLowerCase().startsWith('text/html') === true;
   let rendered: Response | undefined;
   const answer = await store({
     asked,
     originalUrl,
-    path,
+    takesCopy: (copy) =>
+      (copy.get(VoidHeader.PagePath.name) ?? askedPath) === path && !usesNonce(copy),
     render: async () => {
       // A `new Response()` that ignores the context doesn't get this, nor any header of middleware.
       c.header(VoidHeader.PageOverrides.name, EVERY_HEADER);
@@ -105,8 +145,11 @@ export async function answerFromPageStore(
       const copyHeaders = takesHeaders
         ? headersForCopy(fromMiddleware, rendered.headers, changes.seen)
         : new Headers([...rendered.headers, [VoidHeader.PageOverrides.name, EVERY_HEADER]]);
-      if (path !== new URL(asked.url).pathname) {
+      if (path !== askedPath) {
         copyHeaders.set(VoidHeader.PagePath.name, path);
+      }
+      if (usesNonce(rendered.headers)) {
+        copyHeaders.set('Cache-Control', 'private');
       }
       return { response: rendered, copyHeaders };
     },
@@ -225,6 +268,28 @@ function withMiddlewareHeaders(copy: Response, fromMiddleware: Headers): Respons
   return new Response(copy.body, { status: copy.status, headers });
 }
 
+/**
+ * Serves a request that can get a stored page, whose HTML has the nonce of an earlier request. Middleware
+ * can add a policy until the end, so only the final response shows whether the browser would refuse that
+ * nonce. The request is served again then, without the store. Page data is JSON, which has no nonce.
+ * Middleware can change the headers of `request`, so `again` gives it as the visitor sent it.
+ */
+async function serveWithoutOldNonce(
+  request: Request,
+  serve: (request: Request) => Promise<Response>,
+  hasCopy: () => boolean,
+  again: () => Request,
+): Promise<{ sent: Response; isCopy: boolean }> {
+  const sent = await serve(request);
+  const isCopy = hasCopy();
+  const isJson = sent.headers.get('content-type')?.startsWith('application/json') === true;
+  if (!isCopy || isJson || !usesCspNonce(sent.headers)) {
+    return { sent, isCopy };
+  }
+  void sent.body?.cancel();
+  return { sent: await serve(again()), isCopy: false };
+}
+
 /** Serves a request whose page can be in this Worker's own cache. */
 export async function serveWithPageCache(
   request: Request,
@@ -235,6 +300,10 @@ export async function serveWithPageCache(
     render: () => Promise<Response>,
   ) => Promise<Response | null>,
 ): Promise<Response> {
+  if (request.method !== 'GET') {
+    return serve(request);
+  }
+  const received = request.clone() as Request;
   const refresh: StoredPageStep['refresh'] = async (again) => {
     let page: Response | undefined;
     setPageStore(again, async ({ render }) => {
@@ -248,20 +317,29 @@ export async function serveWithPageCache(
     return { page, sent };
   };
   let rendered: RenderedPage | undefined;
+  let hasCopy = false;
   let finish: Parameters<StoredPageStep['onSent']>[0] | undefined;
   const onSent: StoredPageStep['onSent'] = (act) => {
     finish = act;
   };
-  setPageStore(request, async ({ asked, originalUrl, path, render }) => {
+  const store: PageStore = async ({ asked, originalUrl, takesCopy, render }) => {
     const renderPage = async (): Promise<Response> => {
       rendered = await render();
       return rendered.response;
     };
-    return (
-      (await answer(asked, { path, originalUrl, onSent, refresh }, renderPage)) ?? renderPage()
-    );
-  });
-  const sent = await serve(request);
+    const page =
+      (await answer(asked, { takesCopy, originalUrl, onSent, refresh }, renderPage)) ??
+      (await renderPage());
+    hasCopy ||= page !== rendered?.response;
+    return page;
+  };
+  setPageStore(request, store, received);
+  const { sent } = await serveWithoutOldNonce(
+    request,
+    serve,
+    () => hasCopy,
+    () => received.clone() as Request,
+  );
   return finish ? finish(sent, rendered?.copyHeaders ?? sent.headers) : sent;
 }
 
@@ -280,14 +358,18 @@ export async function serveForPlatform(
     url.pathname = url.pathname.slice(STORED_PAGE_PATH.length);
     const headers = new Headers(request.headers);
     headers.delete(VoidHeader.StoredPage.name);
-    const asked = new Request(url, { headers, cf: request.cf });
+    const received = () => new Request(url, { headers, cf: request.cf });
+    const asked = received();
     const page = new Response(request.body, { headers: readHeaderList(copy) });
     let isUsed = false;
-    setPageStore(asked, async ({ path, render }) => {
-      isUsed = (page.headers.get(VoidHeader.PagePath.name) ?? url.pathname) === path;
-      return isUsed ? page : (await render()).response;
+    // Middleware can rewrite the request more than once, and send the page of any of them.
+    setPageStore(asked, async ({ takesCopy, render }) => {
+      const isTaken = takesCopy(page.headers);
+      isUsed ||= isTaken;
+      return isTaken ? page : (await render()).response;
     });
-    return withHeader(await serve(asked), VoidHeader.StoredPage.name, isUsed ? 'used' : 'unused');
+    const { sent, isCopy } = await serveWithoutOldNonce(asked, serve, () => isUsed, received);
+    return withHeader(sent, VoidHeader.StoredPage.name, isCopy ? 'used' : 'unused');
   }
   if (!request.headers.has(VoidHeader.PageHeaders.name)) {
     return serve(request);

@@ -8,15 +8,19 @@ import {
 } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts';
 import { writeFileRoutingApp } from '../helpers/file-routing.ts';
+import { checkNoncePages, noncePagesApp } from '../helpers/nonce-pages.ts';
 import { checkStoredPages, storedPagesApp } from '../helpers/stored-pages.ts';
 
-describe('stored pages on native Cloudflare', () => {
+describe.each([
+  ['stored pages', storedPagesApp, checkStoredPages],
+  ['stored pages and nonces', noncePagesApp, checkNoncePages],
+])('%s on native Cloudflare', (_name, app, check) => {
   let fixture: IsolatedPlayground;
   let child: ReturnType<typeof spawn>;
   let base: string;
 
   beforeAll(async () => {
-    fixture = await writeFileRoutingApp('cloudflare', storedPagesApp);
+    fixture = await writeFileRoutingApp('cloudflare', app);
     await execFileAsync('vp', ['build'], { cwd: fixture.root, stdio: 'pipe', timeout: 60_000 });
     ({ base, child } = await startServer(
       (port) => spawnFixtureServer(fixture.root, 'preview', port),
@@ -31,5 +35,5 @@ describe('stored pages on native Cloudflare', () => {
     await fixture?.cleanup();
   });
 
-  checkStoredPages(() => ({ origin: base, ask: async (path, init) => fetch(base + path, init) }));
+  check(() => ({ origin: base, ask: async (path, init) => fetch(base + path, init) }));
 });

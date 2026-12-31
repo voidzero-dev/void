@@ -122,6 +122,8 @@ export default defineMiddleware(async (c, next) => {
 });
 ```
 
+When a [rewrite](../edge/rewrites.md) serves `/new` at `/old`, the browser gets the policy your middleware sets for `/new`. If that is `false`, the page has no policy at `/old` either, unless middleware for `/old` sends a copy of the page, such as `c.html(await response.text())`.
+
 Middleware can also add sources read at request time, such as embed domains from your settings. A source with whitespace, `;` or `,` is dropped with a warning, so a stored value can't end the directive and start another:
 
 ```ts
@@ -248,6 +250,8 @@ A stylesheet or font on another host, from `head.link` or `useHead()`, needs its
 
 A nonce changes on every request, so it can't be cached. Pages with [`revalidate`](../edge/revalidation.md) or [edge prerendering](../edge/prerendering.md), including Markdown pages, render on every request under a policy, and `void build` lists them.
 
+A page can still be cached when middleware calls `c.set('csp', false)` before `next()`. Turning it off later, or in a loader or handler, is too late. Only responses without a nonce in their policy use the cached page. If your middleware turns `csp` off and then adds its own policy with a nonce, Void serves the request again to render the page, so your middleware runs twice. To avoid that, keep `csp` on and change its policy with `c.set('csp', { ...csp, … })`, as in the [example for a section](#change-it-for-a-section).
+
 HTML served from assets, such as `output: 'static'` builds and `public/*.html`, has no nonce, so it gets no policy from `csp`, even when the request passes through the Worker. Send one with a [header rule](../edge/headers.md) that lists hashes if you need it.
 
 For a missing path, `pages/_not-found` and Void's default page get the request's nonce. Your own `public/404.html` has none, so its scripts don't run under the policy.
@@ -292,5 +296,7 @@ export default defineMiddleware(async (c, next) => {
   await next();
 });
 ```
+
+If your middleware sets the header after `next()`, reuse a nonce that is already set: `const nonce = c.get('secureHeadersNonce') ?? …`. Otherwise the header and the page get different nonces after a [rewrite](../edge/rewrites.md), and the browser blocks the page's scripts.
 
 Use one or the other. With `csp` set, a `secureHeaders` policy built with `NONCE`, or middleware that sets its own `secureHeadersNonce`, is an error in `vp dev` and a warning in production, and `void build` warns about middleware that sets `contentSecurityPolicy`. `c.get('secureHeadersNonce')` keeps returning Void's nonce under `csp`.

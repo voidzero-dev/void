@@ -571,6 +571,7 @@ export type FileRoutingApp = {
   /** `routing` of `void.config.ts`. Not its type, which the platform's tests can't load. */
   routing: Record<string, unknown>;
   output?: 'static';
+  csp?: true;
   /** `cloudflare` of `void.config.ts`. */
   cloudflare?: Record<string, unknown>;
   /** The client output of an app without pages, which a Node.js build leaves to the app. */
@@ -1338,9 +1339,26 @@ export default defineMiddleware(async (c, next) => {
 });
 `,
     'pages/index.tsx': page('home'),
+    'middleware/02.replace.ts': `import { defineMiddleware } from 'void';
+export const paths = ['/copied/**', '/assets/copied.js', '/emptied/**'];
+export default defineMiddleware(async (c, next) => {
+  await next();
+  c.res = c.req.path.startsWith('/emptied/') ? new Response(null) : new Response(c.res.body, c.res);
+});
+`,
+    'middleware/03.zip.ts': `import { compress } from 'hono/compress';
+export const paths = ['/assets/zipped.js'];
+export default compress();
+`,
+    'public/copied/a.txt': 'file in a new response',
+    'public/copied/empty.txt': '',
+    'public/emptied/a.txt': 'file that middleware drops',
+    'public/emptied/empty.txt': '',
     'public/read/a.txt': 'file read by middleware',
     'public/a.txt': 'file read by middleware',
     'public/assets/demo.js': `// ${'demo '.repeat(6000)}`,
+    'public/assets/copied.js': `// ${'copied '.repeat(6000)}`,
+    'public/assets/zipped.js': `// ${'zipped '.repeat(6000)}`,
     'public/assets/varied.js': `// ${'varied '.repeat(6000)}`,
   },
   routing: {
@@ -1693,7 +1711,7 @@ export async function writeFileRoutingApp(
   }
   const files = {
     ...app.files,
-    'void.config.ts': `export default ${JSON.stringify({ target, routing: app.routing, output: app.output, cloudflare: app.cloudflare })};\n`,
+    'void.config.ts': `export default ${JSON.stringify({ target, routing: app.routing, output: app.output, csp: app.csp, cloudflare: app.cloudflare })};\n`,
   };
   for (const [file, content] of Object.entries(files)) {
     await mkdir(dirname(join(fixture.root, file)), { recursive: true });

@@ -8,6 +8,7 @@ import type { CloudEnv } from '../handler/index.ts';
 import { requestLocal } from '../request-local.ts';
 import type { RequestLocal } from '../request-local.ts';
 import { sendsStaticAssetBody } from '../routing/static-asset-marker.ts';
+import { markWithoutPolicy, sendsPageWithoutPolicy } from './opt-out.ts';
 import { CSP_REPORT_PATH, cspHeader, resolveCspConfig } from './policy.ts';
 import type { CspConfig } from './policy.ts';
 import { createCspReportHandler } from './report.ts';
@@ -95,6 +96,7 @@ export function createCspMiddleware({
     if (handleReport && c.req.method === 'POST' && c.req.path === CSP_REPORT_PATH) {
       return handleReport(c.req.raw);
     }
+    const request = c.req.raw;
     const nonce = cspNonce.get();
     // Void's renderers and apps that read Hono's variable both get this nonce.
     c.set('secureHeadersNonce', nonce);
@@ -115,9 +117,14 @@ export function createCspMiddleware({
     if (existing.some((value) => sent.has(value))) {
       return;
     }
+    if (!isHtml(c.res)) {
+      return;
+    }
     const policy = c.get('csp');
-    // A path that sends `csp: false` gets no Void policy, so another source can't conflict.
-    if (!policy || !isHtml(c.res)) {
+    // A path that sends `csp: false` gets no Void policy, so another source can't conflict. Nor does
+    // the path that was rewritten to it.
+    if (!policy || sendsPageWithoutPolicy(c)) {
+      markWithoutPolicy(request);
       return;
     }
     // Middleware that makes its own nonce, as apps did before `csp`, leaves Void's tags with a

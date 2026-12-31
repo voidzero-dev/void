@@ -6,6 +6,10 @@ import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { deployToFakePlatform } from '../../../../../packages/void/test/helpers/deploy-to-fake-platform.ts';
 import { writeFileRoutingApp } from '../../../../../packages/void/test/helpers/file-routing.ts';
 import {
+  checkNoncePages,
+  noncePagesApp,
+} from '../../../../../packages/void/test/helpers/nonce-pages.ts';
+import {
   checkStoredPages,
   storedPagesApp,
 } from '../../../../../packages/void/test/helpers/stored-pages.ts';
@@ -56,7 +60,7 @@ describe('stored pages on a platform', () => {
   it('says at the deploy that middleware runs for stored pages', () => {
     const output = stripVTControlCharacters(deployed.sent.output).replaceAll(/\s+/g, ' ');
     expect(output).toContain(
-      'also run for 16 stored pages and 3 stored routes, and each one starts the app.',
+      'also run for 18 stored pages and 4 stored routes, and each one starts the app.',
     );
   });
 
@@ -68,7 +72,7 @@ describe('stored pages on a platform', () => {
     const text = stripVTControlCharacters(output).replaceAll(/[\s│]+/g, ' ');
     // The ones that middleware/ covers, and three pages and four routes with a check of their own.
     expect(text).toContain(
-      'sends 19 stored pages and 7 stored routes without running middleware, checks included.',
+      'sends 21 stored pages and 8 stored routes without running middleware, checks included.',
     );
     expect(text).not.toContain('each one starts the app');
   }, 60_000);
@@ -182,4 +186,20 @@ export const GET = defineHandler(${pass}, (c) => c.text('stamp'));
     },
     90_000,
   );
+});
+
+describe('stored pages and nonces on a platform', () => {
+  let fixture: IsolatedPlayground;
+  let deployed: DeployedApp;
+
+  beforeAll(async () => {
+    fixture = await writeFileRoutingApp('cloudflare', { ...noncePagesApp, cloudflare: undefined });
+    deployed = await startDeployedApp(fixture.root);
+  }, 180_000);
+  afterAll(async () => {
+    await deployed?.stop();
+    await fixture?.cleanup();
+  });
+
+  checkNoncePages(() => deployed);
 });

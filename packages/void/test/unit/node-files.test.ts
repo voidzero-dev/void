@@ -1,10 +1,14 @@
-import { mkdir, mkdtemp, open, rm, writeFile } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { mkdir, mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { gunzipSync } from 'node:zlib';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vite-plus/test';
+import { compress } from 'hono/compress';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vite-plus/test';
 import { defineHandler } from '../../src/runtime/handler/index.ts';
 import { createAppFiles, createFileServer } from '../../src/runtime/routing/files.ts';
 import type { AppFileList } from '../../src/runtime/routing/files.ts';
@@ -188,6 +192,83 @@ describe('createNodeAssets', () => {
     expect(head.headers.get('Content-Length')).toBe(String('compressed'.length));
     expect(await head.text()).toBe('');
     await body.text();
+  });
+
+  describe.each(['node', 'bun'])("a file that the app's middleware compressed (%s)", (runtime) => {
+    it.each([
+      // `own` is an encoding that the app set, for a file that already has it.
+      { path: '/note.txt', accepts: 'gzip, br', encoding: 'gzip' },
+      { path: '/assets/big-1.js', accepts: 'gzip', encoding: 'gzip' },
+      { path: '/assets/big-1.js', accepts: 'gzip, br', encoding: 'br' },
+      { path: '/assets/big-1.js', accepts: 'gzip, br', own: 'zstd', encoding: 'zstd' },
+    ])('$path for $accepts: $encoding', async ({ path, accepts, own, encoding }) => {
+      if (runtime === 'bun') {
+        // Bun sends a file that it reads itself.
+        vi.stubGlobal('Bun', { file: (name: string) => new Blob([readFileSync(name)]) });
+        onTestFinished(() => {
+          vi.unstubAllGlobals();
+        });
+      }
+      const file = join(directory, 'client', path);
+      // More than the streams of `compress()` hold, so its reader waits with the file open.
+      await writeFile(file, randomBytes(300_000).toString('base64'));
+      onTestFinished(() => rm(file));
+      const copy = join(directory, 'br', 'assets/big-1.js');
+      await writeFile(copy, 'the copy of the build');
+      const files = {
+        ...list,
+        files: { ...list.files, '/note.txt': 0, '/assets/big-1.js': 1 },
+      };
+      const assets = createNodeAssets(
+        url,
+        files,
+        new Map([['br', pathToFileURL(`${join(directory, 'br')}/`)]]),
+      );
+      const app = new Hono();
+      const routing = createRoutingRuntime(app, { nodeTarget: true });
+      app.use(routing.contextMiddleware);
+      app.use(compress());
+      app.use(async (c, next) => {
+        await next();
+        if (own) {
+          c.header('Content-Encoding', own);
+        }
+      });
+      app.use(createAppFiles(files).handler(routing));
+      vi.mocked(open).mockClear();
+      const ask = async (method: string) => {
+        const asked = request(path, { method, headers: { 'Accept-Encoding': accepts } });
+        return assets.finish(asked, await app.fetch(asked, { ASSETS: assets }));
+      };
+
+      const response = await ask('GET');
+
+      expect(response.headers.get('Content-Encoding')).toBe(encoding);
+      expect(response.headers.get('Cache-Control')).toBe(
+        path === '/note.txt'
+          ? 'public, max-age=0, must-revalidate'
+          : 'public, max-age=31536000, immutable',
+      );
+      const length = response.headers.get('Content-Length');
+      const body = await response.bytes();
+      if (encoding === 'gzip') {
+        expect((await readFile(file)).equals(gunzipSync(body))).toBe(true);
+        expect(length).toBeNull();
+      } else {
+        expect((await readFile(own ? file : copy)).equals(body)).toBe(true);
+        expect(length).toBe(String(body.length));
+        const head = await ask('HEAD');
+        expect(head.headers.get('Content-Encoding')).toBe(encoding);
+        expect(head.headers.get('Content-Length')).toBe(length);
+      }
+      expect(response.headers.get('Vary')).toBe(own ? null : 'Accept-Encoding');
+      await vi.waitFor(async () => {
+        const opened = await Promise.all(
+          vi.mocked(open).mock.results.map(({ value }) => value as ReturnType<typeof open>),
+        );
+        expect(opened.every(({ fd }) => fd === -1)).toBe(true);
+      });
+    });
   });
 
   it('adds files that a script put in the output after the build', async () => {
