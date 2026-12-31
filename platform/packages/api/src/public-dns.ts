@@ -1,5 +1,5 @@
 /** DNS record types this module reads, by their numeric code in answers. */
-const RECORD_TYPES = { MX: 15, TXT: 16 } as const;
+const RECORD_TYPES = { A: 1, AAAA: 28, MX: 15, TXT: 16 } as const;
 
 /** The resolver failed or returned an incomplete answer; retrying may succeed. */
 export class PublicDnsError extends Error {}

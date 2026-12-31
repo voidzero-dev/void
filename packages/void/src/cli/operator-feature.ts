@@ -24,10 +24,19 @@ type FeaturePreview = PlatformFeatureNotice &
     /** Whether the feature is on now. */
     current: 'on' | 'off';
     projects: ReadonlyArray<Readonly<{ id: string; slug: string }>>;
-    /** What the change does besides the setting. */
+    /**
+     * What the change does besides the setting. When `changed` is false, the feature is on without it,
+     * and the same request does it.
+     */
     work: ReadonlyArray<string>;
+    /** For custom domains: the platform sets their fallback origin. An older one doesn't say. */
+    setsFallbackOrigin?: true;
+    /** Why the platform can't say what a feature needs that is on, such as custom domains. */
+    setupProblem?: Readonly<{ code: string; message: string; details?: unknown }>;
     whenOff: PlatformFeatureWhenOff;
   }>;
+
+const CUSTOM_DOMAINS = platformFeatureSlug('customDomains');
 
 const WHEN_OFF: Readonly<Record<PlatformFeatureWhenOff['applies'], string>> = {
   now: 'within about a minute',
@@ -98,22 +107,28 @@ function printPreview(preview: FeaturePreview, on: boolean): void {
         return `${dim(label.padEnd(8))}  ${lines.join(`\n${' '.repeat(10)}`)}`;
       })
       .join('\n'),
-    pc.bold(`Turn ${on ? 'on' : 'off'} ${title}`),
+    pc.bold(preview.changed ? `Turn ${on ? 'on' : 'off'} ${title}` : `Repair ${title}`),
     { output: process.stderr },
   );
 }
 
+/** `upgrade` names the platform by its saved ID. It has no `--connection`. */
+function upgradeCommand(connection: string): string {
+  return `void platform upgrade${connection ? ` ${findPlatformConnections(connection)[0].id}` : ''}`;
+}
+
 /** A platform from before feature settings has no such route. */
 function platformTooOld(slug: string, on: boolean, connection: string): OperatorClientError {
-  const flag = PLATFORM_FLAG_FEATURES.find(
-    ({ capability }) => platformFeatureSlug(capability) === slug,
-  )?.flag;
-  // `upgrade` names the platform by its saved ID. It has no `--connection`.
-  const command = `void platform upgrade${connection ? ` ${findPlatformConnections(connection)[0].id}` : ''}`;
-  const upgrade =
-    on && flag
-      ? `Upgrade it with \`${command} ${flag.name}\`, which also turns the feature on.`
-      : `Upgrade it with \`${command}\`, then try again.`;
+  // `upgrade --custom-domains` turns them on without their fallback origin.
+  const flag =
+    on && slug !== CUSTOM_DOMAINS
+      ? PLATFORM_FLAG_FEATURES.find(({ capability }) => platformFeatureSlug(capability) === slug)
+          ?.flag
+      : undefined;
+  const command = upgradeCommand(connection);
+  const upgrade = flag
+    ? `Upgrade it with \`${command} ${flag.name}\`, which also turns the feature on.`
+    : `Upgrade it with \`${command}\`, then try again.`;
   return new OperatorClientError(
     `This platform is older than \`void platform feature\`. ${upgrade} Nothing changed.`,
     'unsupported',
@@ -161,24 +176,43 @@ export async function runFeatureCommand(client: OperatorClient, args: OperatorAr
 
   const response = await send({ state, dryRun: true });
   const preview = response as FeaturePreview;
+  if (on && slug === CUSTOM_DOMAINS && !preview.setsFallbackOrigin) {
+    throw new OperatorClientError(
+      `This version of the platform can't set the fallback origin that custom domains need. Upgrade it with \`${upgradeCommand(args.connection)}\`, then try again. Nothing changed.`,
+      'unsupported',
+    );
+  }
+  if (args.plan && preview.setupProblem) {
+    const { code, message, details } = preview.setupProblem;
+    throw new OperatorClientError(message, code, undefined, details);
+  }
   const title = cleanLine(preview.title);
   const titleIs = `${title} ${preview.plural ? 'are' : 'is'}`;
+  const isRepair = !preview.changed && preview.work.length > 0;
+  const isAsked = preview.changed || isRepair;
   if (args.plan && args.json) {
     console.log(JSON.stringify(response));
     return;
   }
-  const asks = preview.changed && !args.plan && !args.yes;
+  const asks = isAsked && !args.plan && !args.yes;
   // On stderr, so with --json stdout still only has the result.
-  if (preview.changed && (asks || !args.json)) {
+  if (isAsked && (asks || !args.json)) {
     printPreview(preview, on);
   }
   if (args.plan) {
-    log.info(preview.changed ? 'Nothing changed.' : `${titleIs} already ${state}.`);
+    if (!preview.changed) {
+      log.info(`${titleIs} already ${state}.`);
+    }
+    if (isAsked) {
+      log.info('Nothing changed.');
+    }
     return;
   }
   if (asks) {
     const confirmed = await confirm({
-      message: `Turn ${preview.plural ? 'them' : 'it'} ${state}?`,
+      message: isRepair
+        ? `${titleIs} on without this setup. Repair ${preview.plural ? 'them' : 'it'}?`
+        : `Turn ${preview.plural ? 'them' : 'it'} ${state}?`,
       initialValue: on,
       output: process.stderr,
     });
@@ -194,6 +228,8 @@ export async function runFeatureCommand(client: OperatorClient, args: OperatorAr
       current: preview.current,
       projects: preview.projects.map(({ id }) => id),
       work: preview.work,
+      // Says that this CLI shows a repair. The platform makes none without it.
+      ...(isRepair ? { repair: true } : {}),
     },
   });
   if (args.json) {
@@ -209,6 +245,8 @@ export async function runFeatureCommand(client: OperatorClient, args: OperatorAr
   printSuccess(
     result.changed === true
       ? `${titleIs} ${state}. ${preview.plural ? 'They reach' : 'It reaches'} every location within about a minute.`
-      : `${titleIs} already ${state}.`,
+      : result.repaired === true
+        ? 'Void set the fallback origin.'
+        : `${titleIs} already ${state}.`,
   );
 }

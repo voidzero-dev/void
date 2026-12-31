@@ -1016,7 +1016,7 @@ export function platformFeatureOffMessage(
   const turnOn = `A platform administrator can turn ${plural ? 'them' : 'it'} on`;
   if (change === 'switch') {
     return PLATFORM_FEATURES_URL
-      ? `${off} ${turnOn}: ${PLATFORM_FEATURES_URL}`
+      ? `${off} ${turnOn}: ${PLATFORM_FEATURES_URL}${name === 'customDomains' ? '/custom-domains' : ''}`
       : `${off} ${turnOn} with \`void platform feature ${platformFeatureSlug(name)} on\`.`;
   }
   return guide ? `${off} ${turnOn}. Instructions: ${guide}` : off;

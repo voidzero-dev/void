@@ -41,7 +41,7 @@ Cloudflare charges the platform's account for what projects use. Unless the tabl
 | `sandbox`          | Account → Containers → Edit and Account → Cloudchamber → Edit                                  | [Sandboxes](/guide/sandboxes). Plans set limits. Needs Workers Paid. On after an installation.                                                                                                               |
 | `dynamic-workers`  | None                                                                                           | [Dynamic Workers](/guide/dynamic-workers#void-platform). Needs Workers Paid, which includes 1,000 a month. The [outbound network policy](./operations.md#outbound-network-policy) checks their requests too. |
 | `security-audits`  | Account → Containers → Edit and Account → Cloudchamber → Edit                                  | A review of each deploy. Needs Workers Paid. It scans nothing until you [choose a scan mode](./security-audits.md).                                                                                          |
-| `custom-domains`   | Zone → SSL and Certificates → Edit and, without a dedicated zone, Zone → Workers Routes → Edit | [Domains of their own](../installation/domains.md#project-custom-domains). Needs a few steps in Cloudflare first.                                                                                            |
+| `custom-domains`   | Zone → SSL and Certificates → Edit and, without a dedicated zone, Zone → Workers Routes → Edit | [Domains of their own](../installation/domains.md#project-custom-domains). Needs [a few steps](#custom-domains) in Cloudflare first.                                                                         |
 
 [Email](../installation/credentials.md#enable-email) needs a mail domain and a mail Worker, so an upgrade sets it up. It can't be turned off. Sign-in methods are part of the platform's [authentication configuration](/reference/cli/platform-config).
 
@@ -52,6 +52,14 @@ You can also turn features on with [`void platform install`](/reference/cli/plat
 Web Search needs AI Gateway credits or a search provider's key on the platform's gateway. The command can't check either. A thousand searches cost $0.25 to $7, depending on the provider the app picks.
 
 Projects can't use another gateway or name a stored key. The gateway doesn't show which project made a search, and searches don't count toward a project's AI limit. Cloudflare always stores the text of a search in the gateway's log, so projects whose [AI logging](./projects.md#ai-logging) is `off` or `metadata` can't search.
+
+### Custom domains {#custom-domains}
+
+In the list, **Set up** opens a page with the four steps: the token's permissions, Cloudflare for SaaS, a DNS record, and the switch. Once a step is done, the button says **Continue**. The page checks the steps each time it opens. If Cloudflare doesn't respond, a step says **Couldn't check**. Select **Check again** after a minute. While custom domains are on, **Setup** beside the switch opens the same page.
+
+Custom domains only work while Cloudflare uses the platform's hostname as the zone's [fallback origin](../installation/domains.md#fallback-origin). If they're on without it, the last step says why and how to fix it. `void platform feature custom-domains on` does the same: it shows that it would set the fallback origin, and asks first. If someone turned custom domains off in the meantime, both stop and leave them off. If custom domains are on and Cloudflare doesn't respond, the command fails, but still sends the saved setting to the platform's Workers.
+
+[Project Custom Domains](../installation/domains.md#project-custom-domains) explains each step.
 
 ## Turn a feature off {#turn-off}
 
@@ -112,4 +120,4 @@ If the platform is [disabled](../installation/uninstall.md), run `void platform 
 
 If a platform is too old for `void platform feature`, the command says how to upgrade it.
 
-Every change is in `void platform system events`. A change that failed is there too, also when only its preview ran.
+Every change is in `void platform system events`. A change that failed is there too, also when only its preview ran. A failed check of custom domains that are already on isn't there, because it changes nothing.

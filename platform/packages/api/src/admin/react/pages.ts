@@ -78,6 +78,9 @@ export const adminComponents = {
   }),
   bindings: async () => ({ default: (await import('./views/BindingsPage.tsx')).BindingsPage }),
   features: async () => ({ default: (await import('./views/FeaturesPage.tsx')).FeaturesPage }),
+  customDomains: async () => ({
+    default: (await import('./views/CustomDomainsSetupPage.tsx')).CustomDomainsSetupPage,
+  }),
   zeroTrust: async () => ({ default: (await import('./views/ZeroTrustPage.tsx')).ZeroTrustPage }),
 };
 
@@ -179,6 +182,9 @@ export function matchAdminRoute(path: string): AdminPageId | null {
   }
   if (path === '/admin/features') {
     return 'features';
+  }
+  if (path === '/admin/features/custom-domains') {
+    return 'customDomains';
   }
   if (path === '/admin/zero-trust') {
     return 'zeroTrust';

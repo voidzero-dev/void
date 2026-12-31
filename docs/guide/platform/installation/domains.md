@@ -74,17 +74,26 @@ Projects can serve their own domains, such as `shop.example.com`, through [Cloud
 A platform administrator does these steps once, in this order. `example.app` stands for your application domain. If your application domain is `apps.example.com`, the zone is `example.com`.
 
 1. **Add two permissions to the platform's runtime token**, both on the zone: **SSL and Certificates: Edit** and **Workers Routes: Edit**. Edit the existing token in Cloudflare. You don't need to create a new one. A platform installed with `--dedicated-zone` doesn't need Workers Routes.
-2. **Turn on Cloudflare for SaaS.** In the zone, open **SSL/TLS > Custom Hostnames** and enable it.
-3. **Add a proxied DNS record for `cname.example.app`**, for example an `AAAA` record that points to `100::`. Every custom domain points to this hostname.
-4. **Set the fallback origin.** Back in **Custom Hostnames**, enter `cname.example.app` and wait until it's active.
-5. **Update the CLI** of everyone who manages the platform, and of every CI job that does. On a platform installed without `--dedicated-zone`, [older CLIs can't manage it](./maintenance.md#custom-domains) after the next step.
-6. **Turn on custom domains.** The command first checks the token, and fails without changing anything if a permission is missing or Cloudflare for SaaS is off. For SSL and Certificates, it can't tell Read from Edit.
+2. **Turn on Cloudflare for SaaS.** In the zone, open **SSL/TLS > Custom Hostnames** and enable it. On plans below Enterprise, Cloudflare asks for payment details.
+3. **Add a proxied DNS record for `cname.example.app`**, for example an `AAAA` record that points to `100::`. Every custom domain points to this hostname. If the installer already added a proxied record for `*.example.app`, you can skip this step at first. If Cloudflare then refuses `cname.example.app` in the last step, add the record and do that step again.
+4. **Update the CLI** of everyone who manages the platform, and of every CI job that does. On a platform installed without `--dedicated-zone`, [older CLIs can't manage it](./maintenance.md#custom-domains) after the next step.
+5. **Turn on custom domains.** The command first checks the token, and fails without changing anything if a permission is missing or Cloudflare for SaaS is off. For SSL and Certificates, it can't tell Read from Edit. If the fallback origin is already set, a token with only Read turns custom domains on, and adding a domain fails later. The command then sets `cname.example.app` as the zone's [fallback origin](#fallback-origin) and waits until it's active.
 
    ```sh
    void platform feature custom-domains on
    ```
 
-To turn on custom domains during installation, pass `--custom-domains` to `void platform install`. Its link for creating the runtime token includes both permissions. Do steps 2 to 4 before anyone adds a domain.
+You can also follow these steps in the admin dashboard, under **Platform → Features → Custom domains**. The page shows which of steps 1, 2, 3 and 5 are done, and links to the Cloudflare page for each of the first three that isn't. On a platform installed without `--dedicated-zone`, its last step also says to update the CLI first. Void can't check that.
+
+To turn on custom domains during installation, pass `--custom-domains` to `void platform install`. Its link for creating the runtime token includes both permissions. Installing doesn't set the fallback origin. Before anyone adds a domain, do steps 2 and 3, then run `void platform feature custom-domains on`.
+
+### Fallback Origin {#fallback-origin}
+
+The fallback origin is the hostname in your zone that Cloudflare sends all custom domains to. Custom domains only work while it's `cname.example.app`.
+
+- **If it's missing or Cloudflare couldn't set it up,** run `void platform feature custom-domains on` again. When custom domains are already on, it asks and then only sets the fallback origin. In the admin dashboard, use the last step.
+- **If Cloudflare doesn't confirm the fallback origin,** for example because it doesn't respond, the command stops and says so. Void only sets one when Cloudflare says that the zone has none, or that it couldn't set up `cname.example.app`. In every other case, it could replace the fallback origin of another service. Run the command again after a minute. If it stops again, check the fallback origin in **SSL/TLS > Custom Hostnames**. If the zone has none, set it to `cname.example.app` there, then run the command again.
+- **If the zone already has another fallback origin,** Void shows which one and doesn't change it. A zone has one fallback origin for all its custom hostnames, so another service probably uses it. If you change it, Cloudflare sends that service's requests to Void. Change it in **SSL/TLS > Custom Hostnames** only if nothing uses it anymore, then run the command again. If the other service still needs it, projects can't use custom domains in this zone.
 
 ### Add a Domain to a Project {#add-a-project-domain}
 

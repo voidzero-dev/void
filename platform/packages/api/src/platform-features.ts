@@ -4,6 +4,7 @@ import {
   CloudflareApiError,
   isDefinitiveCloudflareRefusal,
 } from '@void/deploy-cloudflare/api';
+import type { CloudflareApi } from '@void/deploy-cloudflare/api';
 import { isRecord } from '@void/deploy-core';
 import {
   parsePlatformInstallationManifest,
@@ -40,10 +41,19 @@ import type { Db, DbOrTx } from './db.ts';
 import type { ApiEnv } from './env.ts';
 import { readInstallationRecord, readRollbackWait } from './installation-record.ts';
 import type { InstallationRecord } from './installation-record.ts';
-import { OperatorError, operatorBusyError } from './operator/common.ts';
+import { OperatorError, operatorBusyError, previewChangedError } from './operator/common.ts';
 import { hasSqlState } from './pg-errors.ts';
 import { setPlatformSetting } from './platform-settings.ts';
 import { usesCustomDomainRoutes } from './provisioning/custom-domain-routes.ts';
+import {
+  customDomainsWithoutOrigin,
+  customDomainTarget,
+  ensureFallbackOrigin,
+  fallbackOriginError,
+  readFallbackOriginState,
+  setFallbackOriginWork,
+  toSentences,
+} from './provisioning/fallback-origin.ts';
 import { queryProjectImages } from './routes/usage.ts';
 import { platformSettings } from './schema.ts';
 import { installationZeroTrustProtects, readSecurityPolicyLenient } from './security/policy.ts';
@@ -75,6 +85,11 @@ export type PlatformFeatureConfirmation = Readonly<{
   /** What the change does besides the setting, as the preview worded it. */
   work: ReadonlyArray<string>;
   /**
+   * Whether the administrator was asked to repair a feature that is on. A CLI from before repairs
+   * sends the `work` of the preview back without showing it, so `work` doesn't confirm a repair.
+   */
+  repair: boolean;
+  /**
    * The feature that this one is a part of, such as `ai`, if it was off. This one then didn't work,
    * so turning it off stopped nothing. The CLI always says what it stops, and leaves this out.
    */
@@ -92,6 +107,8 @@ type PlatformFeatureImpact = Readonly<{
 export type PlatformFeatureChangeResult = Readonly<{
   /** False when the feature already was on or off. */
   changed: boolean;
+  /** Whether the feature already was on, and Void set the fallback origin that it needs. */
+  repaired: boolean;
   /** False when the setting is saved, and the next maintenance run has to send it to the Workers. */
   published: boolean;
 }>;
@@ -280,6 +297,11 @@ function assertFeatureWouldWork(
   }
 }
 
+/** Custom domains can be on without their fallback origin, so asking for them again repairs them. */
+function needsCloudflare({ name, on }: PlatformFeatureChange, isOn: boolean): boolean {
+  return on && (!isOn || name === 'customDomains');
+}
+
 /** Throws unless the platform can turn the feature on: what it needs first, then its token. */
 async function assertFeatureCanTurnOn(
   db: Db,
@@ -302,7 +324,6 @@ async function assertFeatureCanTurnOn(
     return;
   }
   try {
-    await budget.spend(checks.length);
     await Promise.all(checks.map((check) => checkRuntimeToken(env, budget, name, check)));
   } catch (error) {
     // Cloudflare wasn't asked, so what the last check found still holds.
@@ -349,16 +370,57 @@ export async function readTokenProblems(
   return new Map(rows.map(({ name, problem }) => [name, problem]));
 }
 
-async function checkRuntimeToken(
+/** A refused token stops a repair, and the feature stays on without what it needs. */
+function whileCustomDomainsAreOn(env: FeatureEnv, error: OperatorError): OperatorError {
+  return new OperatorError(
+    error.status,
+    `${error.message} ${customDomainsWithoutOrigin(env, true)}`,
+    error.code,
+    error.details,
+  );
+}
+
+/**
+ * The platform's own token, for the checks and setup of a feature. Each request takes the read
+ * budget when it is sent, so waiting for Cloudflare can't use what is left for deploys. Only the
+ * write that an administrator confirmed doesn't.
+ */
+export function runtimeTokenApi(env: FeatureEnv, budget: ReadBudget): CloudflareApi {
+  return platformCloudflareApi(env.CF_API_TOKEN, {
+    deadlineMs: 15_000,
+    fetch: async (input, init) => {
+      if (init?.method !== 'PUT') {
+        await budget.spend(1);
+      }
+      return budget.checkResponse(await fetch(input, init));
+    },
+  });
+}
+
+/** A proxy in front of Cloudflare's API can respond with a 403 too, and says nothing about the token. */
+function isTokenRefusal(error: unknown): boolean {
+  return isDefinitiveCloudflareRefusal(error) && (error.status === 401 || error.status === 403);
+}
+
+function tokenPermissionMissing(name: PlatformCapabilityName, permission: string): OperatorError {
+  const { uncheckedPermissions = [] } = PLATFORM_FEATURES[name];
+  const planNote = platformFeaturePlanNote(name);
+  return new OperatorError(
+    424,
+    `Cloudflare refused the platform's token. Add ${[permission, ...uncheckedPermissions].join(' and ')} to it. The token's value stays the same.${planNote ? ` ${planNote}` : ''}`,
+    'token_permission_missing',
+    { feature: platformFeatureSlug(name), permission },
+  );
+}
+
+/** Throws an `OperatorError` that says what the token or the zone lacks. */
+export async function checkRuntimeToken(
   env: FeatureEnv,
   budget: ReadBudget,
   name: PlatformCapabilityName,
   { permission, scope, read, refuse }: PlatformTokenCheck,
 ): Promise<void> {
-  const api = platformCloudflareApi(env.CF_API_TOKEN, {
-    deadlineMs: 15_000,
-    fetch: async (input, init) => budget.checkResponse(await fetch(input, init)),
-  });
+  const api = runtimeTokenApi(env, budget);
   try {
     if (read === 'worker-routes') {
       await assertWorkerRoutesWritable((path) => api.request('DELETE', path), env.CF_ZONE_ID);
@@ -385,29 +447,21 @@ async function checkRuntimeToken(
     if (refuse && error instanceof CloudflareApiError && error.code === refuse.when) {
       throw new OperatorError(409, refuse.message, 'invalid_state');
     }
-    const details = { feature: platformFeatureSlug(name), permission };
-    const { uncheckedPermissions = [] } = PLATFORM_FEATURES[name];
-    // A proxy in front of Cloudflare's API can respond with a 403 too, and says nothing about the token.
-    if (isDefinitiveCloudflareRefusal(error) && (error.status === 401 || error.status === 403)) {
-      const planNote = platformFeaturePlanNote(name);
-      throw new OperatorError(
-        424,
-        `Cloudflare refused the platform's token. Add ${[permission, ...uncheckedPermissions].join(' and ')} to it. The token's value stays the same.${planNote ? ` ${planNote}` : ''}`,
-        'token_permission_missing',
-        details,
-      );
+    if (isTokenRefusal(error)) {
+      throw tokenPermissionMissing(name, permission);
     }
     console.error('[features] runtime token check failed:', error);
     throw new OperatorError(
       503,
       `Cloudflare didn't answer, so Void doesn't know if the token has ${permission}. Nothing changed.`,
       'token_check_failed',
-      details,
+      { feature: platformFeatureSlug(name), permission },
     );
   }
   throw new OperatorError(409, refuse.message, 'invalid_state');
 }
 
+/** What a change of the setting affects. */
 async function readFeatureImpact(
   db: DbOrTx,
   { deployment }: PlatformInstallationManifest,
@@ -447,7 +501,7 @@ export function parseFeatureConfirmation(value: unknown): PlatformFeatureConfirm
       'confirmation_required',
     );
   }
-  const { current, projects, work, needs } = isRecord(value) ? value : {};
+  const { current, projects, work, repair, needs } = isRecord(value) ? value : {};
   if ((current !== 'on' && current !== 'off') || !isTextList(projects) || !isTextList(work)) {
     throw new OperatorError(
       400,
@@ -455,7 +509,33 @@ export function parseFeatureConfirmation(value: unknown): PlatformFeatureConfirm
       'invalid_argument',
     );
   }
-  return { current, projects, work, needs: typeof needs === 'string' ? needs : null };
+  return {
+    current,
+    projects,
+    work,
+    repair: repair === true,
+    needs: typeof needs === 'string' ? needs : null,
+  };
+}
+
+/** Throws when the CLI is from before repairs, so it didn't show the one that it sends back. */
+function assertRepairShown(
+  { name, on }: PlatformFeatureChange,
+  { current, work, repair }: PlatformFeatureConfirmation,
+): void {
+  if (on && current === 'on' && work.length > 0 && !repair) {
+    const { title, plural } = PLATFORM_FEATURES[name];
+    throw new OperatorError(
+      409,
+      `${title} ${plural ? 'are' : 'is'} on, but the setup isn't complete. To complete it, Void ${work.join(' and ')}. This version of the Void CLI can't ask you about that, so Void changed nothing. Update the Void CLI, then run the command again.`,
+      'confirmation_required',
+    );
+  }
+}
+
+function featureIsNow(name: PlatformCapabilityName, on: boolean): string {
+  const { title, plural } = PLATFORM_FEATURES[name];
+  return `${title} ${plural ? 'are' : 'is'} ${on ? 'on' : 'off'} now`;
 }
 
 /** Throws when a change would do something that the preview didn't show. */
@@ -463,15 +543,14 @@ function assertFeatureChangeConfirmed(
   { name, on }: PlatformFeatureChange,
   confirmed: PlatformFeatureConfirmation,
   { projects, work, needs }: PlatformFeatureImpact,
+  hasSetOrigin: boolean,
 ): void {
-  const { title, plural, partOf } = PLATFORM_FEATURES[name];
+  const { title, partOf } = PLATFORM_FEATURES[name];
   const confirmedIds = new Set(confirmed.projects);
   const newProjects = on ? [] : projects.filter(({ id }) => !confirmedIds.has(id));
   const newWork = work.filter((entry) => !confirmed.work.includes(entry));
   const changes = [
-    ...((confirmed.current === 'on') === on
-      ? [`${title} ${plural ? 'are' : 'is'} ${on ? 'off' : 'on'} now`]
-      : []),
+    ...((confirmed.current === 'on') === on ? [featureIsNow(name, !on)] : []),
     ...(newProjects.length > 0
       ? [`more projects use ${title}: ${newProjects.map(({ slug }) => slug).join(', ')}`]
       : []),
@@ -481,10 +560,9 @@ function assertFeatureChangeConfirmed(
       : []),
   ];
   if (changes.length > 0) {
-    throw new OperatorError(
-      409,
-      `The platform changed after the preview: ${changes.join(', and ')}. Void changed nothing. Preview the change again, then confirm it.`,
-      'preview_changed',
+    throw previewChangedError(
+      changes,
+      hasSetOrigin ? 'Void only set the fallback origin' : undefined,
     );
   }
 }
@@ -506,6 +584,13 @@ export async function previewPlatformFeature(
       /** What it also needs, which Void can't check. */
       uncheckedPermissions: ReadonlyArray<string>;
       platform: Readonly<{ name: string; domain: string }>;
+      /** Tells the CLI that `work` names a missing fallback origin. An older API doesn't look. */
+      setsFallbackOrigin?: true;
+      /**
+       * Why Void can't check or repair what a feature needs that is on already. The same request
+       * without `dryRun` still sends the setting to the Workers.
+       */
+      setupProblem?: Readonly<Pick<OperatorError, 'code' | 'message' | 'details'>>;
     }>
 > {
   const { manifest } = await requireInstallationRecord(db, env);
@@ -513,8 +598,21 @@ export async function previewPlatformFeature(
   assertFeatureWouldWork(manifest, { name, on });
   const wasOn = manifest.deployment.capabilities[name] === true;
   const changed = wasOn !== on;
-  if (changed && on) {
-    await assertFeatureCanTurnOn(db, env, budget, manifest, name);
+  const setsFallbackOrigin = on && name === 'customDomains';
+  let setupWork: ReadonlyArray<string> = [];
+  let setupProblem: OperatorError | null = null;
+  if (needsCloudflare({ name, on }, wasOn)) {
+    try {
+      await assertFeatureCanTurnOn(db, env, budget, manifest, name);
+      if (setsFallbackOrigin) {
+        setupWork = await previewFallbackOrigin(env, budget, wasOn);
+      }
+    } catch (error) {
+      if (!wasOn || !(error instanceof OperatorError)) {
+        throw error;
+      }
+      setupProblem = error;
+    }
   } else if (changed && name === 'securityAudits') {
     await db.transaction((tx) => assertPublicGateOff(tx));
   }
@@ -530,7 +628,17 @@ export async function previewPlatformFeature(
     permissions: permissions.checked,
     uncheckedPermissions: permissions.unchecked,
     // What starts with the feature isn't left to do when it is on already.
-    work: changed ? impact.work : [],
+    work: [...(changed ? impact.work : []), ...setupWork],
+    ...(setsFallbackOrigin ? { setsFallbackOrigin } : {}),
+    ...(setupProblem
+      ? {
+          setupProblem: {
+            code: setupProblem.code,
+            message: setupProblem.message,
+            details: setupProblem.details,
+          },
+        }
+      : {}),
     needs: impact.needs && {
       name: platformFeatureSlug(impact.needs),
       title: PLATFORM_FEATURES[impact.needs].title,
@@ -563,6 +671,63 @@ async function withImagesThisMonth(
   }
 }
 
+/** What turning custom domains on, or repairing them, does about the fallback origin. */
+async function previewFallbackOrigin(
+  env: FeatureEnv,
+  budget: ReadBudget,
+  isFeatureOn: boolean,
+): Promise<ReadonlyArray<string>> {
+  const state = await withFallbackOrigin(env, budget, isFeatureOn, (api) =>
+    readFallbackOriginState(api, env),
+  );
+  if (state.kind === 'other') {
+    throw fallbackOriginError(env, state, isFeatureOn);
+  }
+  return state.kind === 'active'
+    ? []
+    : state.kind === 'setting-up'
+      ? [
+          `waits until Cloudflare has set up ${customDomainTarget(env)} as the zone's fallback origin`,
+        ]
+      : [setFallbackOriginWork(env)];
+}
+
+/** Read or set the fallback origin with the platform's token, with errors that say what is known. */
+async function withFallbackOrigin<T>(
+  env: FeatureEnv,
+  budget: ReadBudget,
+  isFeatureOn: boolean,
+  work: (api: CloudflareApi) => Promise<T>,
+): Promise<T> {
+  try {
+    return await work(runtimeTokenApi(env, budget));
+  } catch (error) {
+    if (error instanceof PlatformBusyError) {
+      throw operatorBusyError(error);
+    }
+    if (error instanceof OperatorError) {
+      throw error;
+    }
+    if (isTokenRefusal(error)) {
+      // The check before only reads, so a token with Read gets this far.
+      const refusal = tokenPermissionMissing('customDomains', 'Zone → SSL and Certificates → Edit');
+      throw isFeatureOn ? whileCustomDomainsAreOn(env, refusal) : refusal;
+    }
+    console.error('[features] reading or setting the fallback origin failed:', error);
+    const messages = error instanceof CloudflareApiError ? error.messages : [];
+    const reason = messages.length > 0 ? toSentences(messages.map(({ message }) => message)) : null;
+    // Only a refusal of the change by Cloudflare says that it didn't happen.
+    if (isDefinitiveCloudflareRefusal(error) && error.request?.startsWith('PUT ')) {
+      throw fallbackOriginError(env, { kind: 'failed', reason }, isFeatureOn);
+    }
+    throw new OperatorError(
+      502,
+      `Cloudflare didn't confirm the fallback origin${reason ? `: ${reason}` : '.'} Void doesn't know if it is ${customDomainTarget(env)}. ${customDomainsWithoutOrigin(env, isFeatureOn)} Try again. If this happens again, open SSL/TLS → Custom Hostnames in the Cloudflare dashboard. If the zone has no fallback origin there, set it to ${customDomainTarget(env)}, then try again.`,
+      'operator_error',
+    );
+  }
+}
+
 async function assertFeaturesCanChange(
   db: DbOrTx,
   manifest: PlatformInstallationManifest,
@@ -578,8 +743,10 @@ async function assertFeaturesCanChange(
  * a repair and a rollback, by any version of the CLI, start from it. The setting is saved under the
  * lock those commands hold, and then published for the Workers.
  *
- * Doing it again finishes a change whose answer or publication was lost. It only changes what was
- * `confirmed`, compared under the lock.
+ * Doing it again finishes a change whose answer or publication was lost, and sets the fallback
+ * origin of custom domains if it's missing. It only does what was `confirmed`, compared under the
+ * lock before and after Cloudflare is asked. So a request from a page that shows custom domains as
+ * on doesn't turn them on again after someone turned them off.
  */
 export async function changePlatformFeature(
   db: Db,
@@ -588,15 +755,61 @@ export async function changePlatformFeature(
   change: PlatformFeatureChange,
   confirmed: PlatformFeatureConfirmation,
 ): Promise<PlatformFeatureChangeResult> {
+  assertRepairShown(change, confirmed);
   let saved = await savePlatformFeature(db, env, change, confirmed, { tokenChecked: !change.on });
+  let hasSetOrigin = false;
   if (saved.result === 'needs-token-check') {
-    // Cloudflare can take seconds to respond, so the lock isn't held for it.
-    await assertFeatureCanTurnOn(db, env, budget, saved.manifest, change.name);
-    saved = await savePlatformFeature(db, env, change, confirmed, { tokenChecked: true });
+    const isFeatureOn = saved.manifest.deployment.capabilities[change.name] === true;
+    try {
+      // Cloudflare can take seconds to respond, so the lock isn't held for it.
+      await assertFeatureCanTurnOn(db, env, budget, saved.manifest, change.name);
+      if (change.name === 'customDomains') {
+        hasSetOrigin = await withFallbackOrigin(env, budget, isFeatureOn, (api) =>
+          ensureFallbackOrigin(api, env, {
+            isFeatureOn,
+            canSet: confirmed.work.includes(setFallbackOriginWork(env)),
+          }),
+        );
+      }
+      // What Cloudflare was asked for is only right if the feature is still as it was before.
+      const stillConfirmed = { ...confirmed, current: isFeatureOn ? 'on' : 'off' } as const;
+      saved = await savePlatformFeature(db, env, change, stillConfirmed, {
+        tokenChecked: true,
+        hasSetOrigin,
+      });
+    } catch (error) {
+      if (!isFeatureOn) {
+        throw error;
+      }
+      // It was saved before, and the Workers may not have it yet. A failed check or repair doesn't
+      // stop that.
+      const published = await publishSavedFeatures(db, env);
+      if (!(error instanceof OperatorError) || error.code === 'preview_changed') {
+        throw error;
+      }
+      if (published && published[change.name] !== true) {
+        // The error says that the feature is on, but someone turned it off since. Void may have set
+        // the fallback origin, so this only speaks about the setting.
+        throw previewChangedError(
+          [featureIsNow(change.name, false)],
+          "Void didn't change the setting",
+        );
+      }
+      if (confirmed.repair) {
+        throw error;
+      }
+      throw new OperatorError(
+        error.status,
+        `${error.message} The setting was already saved as on${published ? ", and the platform's Workers have it now." : ", but Void couldn't send it to the platform's Workers yet. It tries again within a few minutes."}`,
+        error.code,
+        error.details,
+      );
+    }
   }
   const published = await publishSavedFeatures(db, env);
   return {
     changed: saved.result === 'changed',
+    repaired: saved.result === 'unchanged' && hasSetOrigin,
     // Another change can have been saved since, and then the Workers have that one.
     published: published !== null && (published[change.name] === true) === change.on,
   };
@@ -618,7 +831,10 @@ async function savePlatformFeature(
   env: FeatureEnv,
   { name, on }: PlatformFeatureChange,
   confirmed: PlatformFeatureConfirmation,
-  { tokenChecked }: Readonly<{ tokenChecked: boolean }>,
+  {
+    tokenChecked,
+    hasSetOrigin = false,
+  }: Readonly<{ tokenChecked: boolean; hasSetOrigin?: boolean }>,
 ): Promise<
   Readonly<{
     result: 'changed' | 'unchanged' | 'needs-token-check';
@@ -642,8 +858,10 @@ async function savePlatformFeature(
     const { manifest } = await requireInstallationRecord(tx, env);
     await assertFeaturesCanChange(tx, manifest);
     assertFeatureWouldWork(manifest, { name, on });
-    if ((manifest.deployment.capabilities[name] === true) === on) {
-      return { result: 'unchanged', manifest };
+    const isOn = manifest.deployment.capabilities[name] === true;
+    if (isOn === on) {
+      const needsCheck = !tokenChecked && needsCloudflare({ name, on }, isOn);
+      return { result: needsCheck ? 'needs-token-check' : 'unchanged', manifest };
     }
     if (!on && name === 'securityAudits') {
       // Without scans, projects that wait for one could go public unchecked.
@@ -653,6 +871,7 @@ async function savePlatformFeature(
       { name, on },
       confirmed,
       await readFeatureImpact(tx, manifest, { name, on }),
+      hasSetOrigin,
     );
     if (!tokenChecked) {
       return { result: 'needs-token-check', manifest };

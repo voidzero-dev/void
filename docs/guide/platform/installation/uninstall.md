@@ -76,6 +76,13 @@ If the platform sends email, it first deletes the Email Routing rules in the sen
 
 It never removes zones, adopted resources, external PostgreSQL, other Email Routing settings, Analytics Engine datasets, Access policies or identity providers you chose, or API tokens. Revoke the API tokens you created for the platform afterward.
 
+If you turned on [custom domains](./domains.md#project-custom-domains), the zone also keeps `cname.<your domain>` as its [fallback origin](./domains.md#fallback-origin). Uninstall doesn't list it. A new platform in this zone with a different application domain can't turn on custom domains until you remove it. If no other service uses custom hostnames in the zone, delete it with a token that has **Zone → SSL and Certificates → Edit**:
+
+```sh
+curl -X DELETE "https://api.cloudflare.com/client/v4/zones/<zone-id>/custom_hostnames/fallback_origin" \
+  -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN"
+```
+
 Before making changes, `--purge-resources` checks that no projects remain and that it can read the resources it plans to delete. Delete any projects with `void project delete <name>` first.
 
 Deleting a project can leave work for the running platform, such as emptying its [storage bucket](/guide/storage#deleting-a-project), [Artifacts](/guide/artifacts) namespace or [AI Search](/guide/ai-search) namespace, or retrying a deletion Cloudflare refused. Only the platform can finish it, so `--purge-resources` also waits until none is pending. It lists the kinds of work left, how many of each, and the last error. Most finishes within minutes. Emptying a large bucket or Artifacts namespace can take an hour or more. A bucket with an unfinished multipart upload, listed as `cf-resource`, waits about a week until Cloudflare discards the upload. A disabled platform doesn't do this work, so run `void platform enable <installation-id>` first. Rerun the same command once it is done. To uninstall without waiting, delete those Cloudflare resources yourself, remove their rows from the `project_cleanup_jobs` table, then rerun.

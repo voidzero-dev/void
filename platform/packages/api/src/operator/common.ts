@@ -109,6 +109,18 @@ export class OperatorError extends Error {
   }
 }
 
+/** The platform would now do something that whoever confirmed a change didn't see. */
+export function previewChangedError(
+  changes: ReadonlyArray<string>,
+  done = 'Void changed nothing',
+): OperatorError {
+  return new OperatorError(
+    409,
+    `The platform changed after the preview: ${changes.join(', and ')}. ${done}. Preview the change again, then confirm it.`,
+    'preview_changed',
+  );
+}
+
 export function securityOperatorError(error: SecurityApiError): OperatorError {
   return new OperatorError(error.status, error.message, error.code, error.details);
 }

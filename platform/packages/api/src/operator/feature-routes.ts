@@ -34,24 +34,24 @@ export async function respondToFeatureChange(
   const target = { feature: slug, state };
   if (!dryRun(body)) {
     const confirmed = parseFeatureConfirmation(body.confirmed);
-    return executeAuditedMutation(
-      context,
-      operatorAuditIntent(`features/${slug}`, target),
-      async () => {
-        const result = await changePlatformFeature(
-          context.get('db'),
-          context.env,
-          readBudgetFor(context),
-          change,
-          confirmed,
-        );
-        return {
-          succeeded: true,
-          changed: result.changed,
-          response: context.json({ action: 'features.set', target, ...result }),
-        };
-      },
-    );
+    const repair = `features/${slug}/repair`;
+    // Only the intent: the feature can have changed since the preview.
+    const action = change.on && confirmed.current === 'on' ? repair : `features/${slug}`;
+    return executeAuditedMutation(context, operatorAuditIntent(action, target), async () => {
+      const result = await changePlatformFeature(
+        context.get('db'),
+        context.env,
+        readBudgetFor(context),
+        change,
+        confirmed,
+      );
+      return {
+        succeeded: true,
+        changed: result.changed || result.repaired,
+        ...(result.repaired ? { action: repair } : {}),
+        response: context.json({ action: 'features.set', target, ...result }),
+      };
+    });
   }
   const { title, plural, whenOff } = PLATFORM_FEATURES[name];
   const respond = async () => {

@@ -96,6 +96,9 @@ describe('what an app is told about a feature that is off', () => {
       expect(platformFeatureOffMessage('vectorize', vars as Record<string, string>)).toContain(
         'A platform administrator can turn it on: https://api.example.com/admin/features',
       );
+      expect(platformFeatureOffMessage('customDomains', vars as Record<string, string>)).toContain(
+        'A platform administrator can turn them on: https://api.example.com/admin/features/custom-domains',
+      );
     }
   });
 

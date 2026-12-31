@@ -4,14 +4,18 @@ import {
   createPlatformInstallationManifest,
   parsePlatformInstallationManifest,
   PLATFORM_REMOTE_INSTALLATION_MANIFEST_KEY,
+  PLATFORM_SWITCH_FEATURES,
+  platformFeatureSlug,
   serializePlatformCapabilities,
 } from '@void/platform';
 import type { PlatformCapabilities, PlatformInstallationManifest } from '@void/platform';
 import { createDefaultPlanCatalog } from '@void/platform/plans';
 import { asc, eq, sql } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vite-plus/test';
+import adminFeatureRoutes from '../../src/admin/routes/features.ts';
 import type { ApiEnv } from '../../src/env.ts';
 import app, { FAST_CRON, scheduled } from '../../src/index.ts';
+import { featureOperatorRoutes } from '../../src/operator/feature-routes.ts';
 import { readPlanCatalog, resolvePlan, writePlanCatalog } from '../../src/plans.ts';
 import { readPlatformFeatureProjects } from '../../src/platform-features.ts';
 import { processPlatformQueue } from '../../src/platform-queue.ts';
@@ -69,11 +73,12 @@ type InstalledEnv = TestEnv & {
 
 let env: InstalledEnv;
 let operatorToken: string;
+let adminJwt: string;
 let userJwt: string;
 let userId: string;
 /** Paths of the requests to Cloudflare. */
 let requests: Array<string>;
-let answerCloudflare: (path: string, body: string) => Response;
+let answerCloudflare: (path: string, method: string, body: string) => Promise<Response> | Response;
 
 function installation(capabilities: Partial<PlatformCapabilities>): PlatformInstallationManifest {
   const deployment = createPlatformDeploymentManifest({
@@ -149,10 +154,30 @@ function fetchApi(path: string, token: string, body?: unknown): Promise<Response
   );
 }
 
+/** Sends a request as the admin dashboard does. */
+function fetchAdmin(path: string, body: unknown): Promise<Response> {
+  return Promise.resolve(
+    app.fetch(
+      new Request(`http://localhost${path}`, {
+        method: 'POST',
+        headers: {
+          Cookie: `admin_token=${adminJwt}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          Origin: 'http://localhost',
+        },
+        body: JSON.stringify(body),
+      }),
+      env,
+    ),
+  );
+}
+
 type Confirmed = {
   current: string;
   projects: Array<string>;
   work: Array<string>;
+  repair?: boolean;
   needs?: string | null;
 };
 
@@ -185,7 +210,12 @@ async function previewFeature(name: string, state: string): Promise<Confirmed> {
   const { current, projects, work } = body as Omit<Confirmed, 'projects'> & {
     projects: Array<{ id: string }>;
   };
-  return { current, projects: projects.map(({ id }) => id), work };
+  return {
+    current,
+    projects: projects.map(({ id }) => id),
+    work,
+    ...(current === state && work.length > 0 ? { repair: true } : {}),
+  };
 }
 
 /** An installed platform, whose Workers were deployed with the capabilities it has now. */
@@ -268,20 +298,27 @@ beforeEach(async () => {
     PLATFORM_DISPLAY_NAME: 'Example',
     PLATFORM_INSTALLATION_ID: INSTALLATION_ID,
     PLATFORM_ZONE: JSON.stringify({ name: 'example.app', dedicated: false }),
+    SITE_DOMAIN: 'example.app',
     ROUTING: new MemoryKVNamespace() as unknown as KVNamespace,
     SANDBOX_CONCURRENCY_COUNTER: readBudgetNamespace().namespace,
   };
   const admin = await createTestUser(env.db, 'admin', 'github', undefined, 'free', 'admin');
   operatorToken = await createOperatorToken(env.db, admin);
+  adminJwt = admin.adminJwt;
   const user = await createTestUser(env.db);
   userJwt = user.jwt;
   userId = user.id;
   requests = [];
   answerCloudflare = () => cfSuccess([]);
   vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
-    const { pathname } = new URL(input instanceof Request ? input.url : String(input));
+    const request = new Request(input, init);
+    const { pathname } = new URL(request.url);
     requests.push(pathname);
-    return answerCloudflare(pathname, typeof init?.body === 'string' ? init.body : '');
+    return answerCloudflare(
+      pathname,
+      request.method,
+      typeof init?.body === 'string' ? init.body : '',
+    );
   });
 });
 afterEach(() => {
@@ -360,7 +397,7 @@ it('counts images when no project that uses them now had one before this month',
     { project: former.id, earlier: true, images: 900 },
     { project: project.id, earlier: false, images: 12 },
   ];
-  answerCloudflare = (path, sql) => {
+  answerCloudflare = (path, _method, sql) => {
     if (!path.endsWith('/analytics_engine/sql')) {
       return cfSuccess([]);
     }
@@ -493,6 +530,663 @@ it('says that Cloudflare for SaaS is off instead of naming a permission', async 
     body: { message: expect.stringContaining("Cloudflare for SaaS isn't on") },
   });
   expect(await savedCapabilities()).toMatchObject({ customDomains: false });
+});
+
+/** The zone of the platform, as Cloudflare answers for it. */
+function zoneAnswers(fallbackOrigin: object | null, put: () => Response) {
+  return (path: string, method: string) =>
+    !path.endsWith('/fallback_origin')
+      ? cfSuccess([])
+      : method === 'PUT'
+        ? put()
+        : fallbackOrigin
+          ? cfSuccess(fallbackOrigin)
+          : missingOrigin();
+}
+
+const proxyPage = (status: number) => () => new Response('<html>Bad gateway</html>', { status });
+const missingOrigin = () => cfError('Resource not found.', 404, 1551);
+
+const SETS_ORIGIN = "sets cname.example.app as the zone's fallback origin";
+const confirmedOrigin = { confirmed: { work: [SETS_ORIGIN] } };
+
+/** What the setup page and the command send while custom domains are on without their origin. */
+function repairCustomDomains() {
+  return setFeature('custom-domains', 'on', {
+    confirmed: { current: 'on', work: [SETS_ORIGIN], repair: true },
+  });
+}
+
+it('sets the fallback origin before it turns on custom domains', async () => {
+  await installed();
+  const put = vi.fn(() => cfSuccess({ origin: 'cname.example.app', status: 'active' }));
+  answerCloudflare = zoneAnswers(null, put);
+  expect(await setFeature('custom-domains', 'on', { dryRun: true })).toMatchObject({
+    status: 200,
+    // The CLI only turns them on when the API says that it can set the fallback origin.
+    body: { work: [SETS_ORIGIN], setsFallbackOrigin: true },
+  });
+  expect(put).not.toHaveBeenCalled();
+
+  expect(await setFeature('custom-domains', 'on', confirmedOrigin)).toMatchObject({ status: 200 });
+  expect(put).toHaveBeenCalledTimes(1);
+  expect(await savedCapabilities()).toMatchObject({ customDomains: true });
+});
+
+it.each([
+  [
+    'another fallback origin',
+    { origin: 'shops.example.app', status: 'active' },
+    () => cfSuccess({}),
+    409,
+    'shops.example.app',
+  ],
+  [
+    'a token that can only read',
+    null,
+    () => cfError('Forbidden', 403, 10_000),
+    424,
+    'Zone → SSL and Certificates → Edit',
+  ],
+  [
+    'a hostname that Cloudflare refuses',
+    null,
+    () => cfError('Needs a proxied DNS record', 400, 1),
+    409,
+    'Needs a proxied DNS record. Custom domains are still off. Check that cname.example.app has a proxied DNS record, such as an AAAA record that points to 100::, then try again.',
+  ],
+] as const)(
+  'keeps custom domains off with %s',
+  async (_name, fallbackOrigin, put, status, message) => {
+    await installed();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    answerCloudflare = zoneAnswers(fallbackOrigin, put);
+    expect(await setFeature('custom-domains', 'on', confirmedOrigin)).toMatchObject({
+      status,
+      body: { message: expect.stringContaining(message) },
+    });
+    expect(await savedCapabilities()).toMatchObject({ customDomains: false });
+  },
+);
+
+it.each([
+  ['a 404 from a proxy', proxyPage(404)],
+  ['another 404 of Cloudflare', () => cfError('Not found', 404, 7003)],
+  ['a response without an origin', () => cfSuccess({ status: 'active' })],
+  ['an empty response', () => cfSuccess(null)],
+  ['an origin without a status', () => cfSuccess({ origin: 'cname.example.app' })],
+])('sets no fallback origin after %s', async (_name, answer) => {
+  await installed();
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  const put = vi.fn(() => cfSuccess({ origin: 'cname.example.app', status: 'active' }));
+  const zone = zoneAnswers(null, put);
+  answerCloudflare = (path, method) =>
+    path.endsWith('/fallback_origin') && method === 'GET' ? answer() : zone(path, method);
+  for (const options of [{ dryRun: true }, confirmedOrigin]) {
+    expect(await setFeature('custom-domains', 'on', options)).toMatchObject({
+      status: 502,
+      body: { message: expect.stringContaining("Void doesn't know if it is cname.example.app") },
+    });
+  }
+  expect(put).not.toHaveBeenCalled();
+  expect(await savedCapabilities()).toMatchObject({ customDomains: false });
+
+  // Trying again can give the same response, so the message says what an administrator can do.
+  const { body } = await setFeature('custom-domains', 'on', confirmedOrigin);
+  expect(body.message).toContain(
+    'open SSL/TLS → Custom Hostnames in the Cloudflare dashboard. If the zone has no fallback origin there, set it to cname.example.app, then try again.',
+  );
+  answerCloudflare = zoneAnswers({ origin: 'cname.example.app', status: 'active' }, put);
+  expect(await setFeature('custom-domains', 'on', confirmedOrigin)).toMatchObject({
+    status: 200,
+    body: { changed: true },
+  });
+  expect(put).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['the check of the fallback origin', 'GET', 'Void changed nothing.'],
+  ['the change of the fallback origin', 'PUT', 'Void only set the fallback origin.'],
+])(
+  "doesn't turn custom domains on again that someone turned off during %s",
+  async (_name, during, done) => {
+    // The page still shows them as off, and another administrator turned them on since.
+    await installed({ customDomains: true });
+    const active = { origin: 'cname.example.app', status: 'active' };
+    const zone = zoneAnswers(during === 'GET' ? active : null, () => cfSuccess(active));
+    answerCloudflare = async (path, method) => {
+      if (path.endsWith('/fallback_origin') && method === during) {
+        await installed({});
+      }
+      return zone(path, method);
+    };
+    expect(await setFeature('custom-domains', 'on', confirmedOrigin)).toMatchObject({
+      status: 409,
+      body: {
+        error: 'preview_changed',
+        message: `The platform changed after the preview: Custom domains are off now. ${done} Preview the change again, then confirm it.`,
+      },
+    });
+    expect(await savedCapabilities()).toMatchObject({ customDomains: false });
+    expect(await publishedCapabilities()).toMatchObject({ customDomains: false });
+  },
+);
+
+it.each([false, true])(
+  "doesn't say that custom domains are on when someone turned them off during a check that failed (repair: %s)",
+  async (repair) => {
+    await installed({ customDomains: true });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    answerCloudflare = async (path) => {
+      if (!path.endsWith('/fallback_origin')) {
+        return cfSuccess([]);
+      }
+      await installed({});
+      return cfError('Unavailable', 503, 1);
+    };
+    expect(
+      await setFeature('custom-domains', 'on', { confirmed: { current: 'on', repair } }),
+    ).toMatchObject({
+      status: 409,
+      body: {
+        error: 'preview_changed',
+        message: expect.stringContaining(
+          ": Custom domains are off now. Void didn't change the setting.",
+        ),
+      },
+    });
+    expect(await publishedCapabilities()).toMatchObject({ customDomains: false });
+  },
+);
+
+it("only says that it changed nothing when a repair wasn't confirmed", async () => {
+  await installed({ customDomains: true });
+  answerCloudflare = zoneAnswers(null, () => cfSuccess({}));
+  const { status, body } = await setFeature('custom-domains', 'on', {
+    confirmed: { current: 'on' },
+  });
+  expect({ status, error: body.error }).toEqual({ status: 409, error: 'preview_changed' });
+  expect(body.message).toMatch(
+    /Void changed nothing\. Preview the change again, then confirm it\.$/,
+  );
+});
+
+it.each([
+  ['a timeout', () => cfError('Request timed out', 408, 1)],
+  ['a 400 from a proxy', proxyPage(400)],
+  ['a 403 from a proxy', proxyPage(403)],
+  ['a cut-off response', () => new Response('{"success":true,"result":{"orig')],
+  ['a response without an origin', () => cfSuccess({})],
+])("doesn't say that Cloudflare refused the fallback origin after %s", async (_name, put) => {
+  await installed();
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  answerCloudflare = zoneAnswers(null, put);
+  const { status, body } = await setFeature('custom-domains', 'on', confirmedOrigin);
+  expect({ status, body }).toMatchObject({
+    status: 502,
+    body: {
+      message: expect.stringContaining(
+        "Void doesn't know if it is cname.example.app. Custom domains are still off.",
+      ),
+    },
+  });
+  // The setup page would send the administrator to their DNS.
+  expect(body.details).toBeUndefined();
+  expect(await savedCapabilities()).toMatchObject({ customDomains: false });
+});
+
+it.each([
+  ['the fallback origin', '/fallback_origin', () => cfError('Unavailable', 503, 1)],
+  ['the token', '/custom_hostnames', () => cfError('Unavailable', 503, 1)],
+  ['the token, which Cloudflare refuses', '/custom_hostnames', () => cfError('No', 403, 10_000)],
+])('sends saved custom domains again without a check of %s', async (_name, failing, answer) => {
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  await installed();
+  const active = zoneAnswers({ origin: 'cname.example.app', status: 'active' }, () =>
+    cfSuccess({}),
+  );
+  answerCloudflare = active;
+  const { put } = env.ROUTING;
+  env.ROUTING.put = async () => {
+    throw new Error('KV is down');
+  };
+  expect(await setFeature('custom-domains', 'on')).toMatchObject({
+    body: { changed: true, published: false },
+  });
+  env.ROUTING.put = put;
+  expect(await publishedCapabilities()).toMatchObject({ customDomains: false });
+
+  // What the command does when it runs again: a preview, then what it showed.
+  answerCloudflare = (path, method) => (path.endsWith(failing) ? answer() : active(path, method));
+  const { status, body } = await setFeature('custom-domains', 'on', { dryRun: true });
+  expect({ status, body }).toMatchObject({
+    status: 200,
+    body: {
+      changed: false,
+      current: 'on',
+      work: [],
+      setupProblem: { message: expect.any(String) },
+    },
+  });
+  expect(await publishedCapabilities()).toMatchObject({ customDomains: false });
+
+  const retried = await setFeature('custom-domains', 'on', { confirmed: { current: 'on' } });
+  expect(retried.status).toBeGreaterThanOrEqual(400);
+  expect(retried.body.message).toMatch(
+    / The setting was already saved as on, and the platform's Workers have it now\.$/,
+  );
+  expect(await publishedCapabilities()).toMatchObject({ customDomains: true });
+});
+
+it('refuses another fallback origin before it promises to set one', async () => {
+  await installed();
+  answerCloudflare = zoneAnswers({ origin: 'shops.example.app', status: 'active' }, () =>
+    cfSuccess({}),
+  );
+  expect(await setFeature('custom-domains', 'on', { dryRun: true })).toMatchObject({
+    status: 409,
+    body: {
+      message: expect.stringContaining('The fallback origin of example.app is shops.example.app'),
+    },
+  });
+});
+
+it.each([
+  ['is missing', null],
+  ['timed out', { origin: 'cname.example.app', status: 'deployment_timed_out' }],
+])('repairs a fallback origin that %s when custom domains are already on', async (_name, saved) => {
+  await installed({ customDomains: true });
+  let fallbackOrigin: object | null = saved;
+  answerCloudflare = (path, method) =>
+    zoneAnswers(fallbackOrigin, () => {
+      fallbackOrigin = { origin: 'cname.example.app', status: 'active' };
+      return cfSuccess(fallbackOrigin);
+    })(path, method);
+  expect(await setFeature('custom-domains', 'on', { dryRun: true })).toMatchObject({
+    status: 200,
+    body: { changed: false, work: [SETS_ORIGIN] },
+  });
+
+  expect(await repairCustomDomains()).toMatchObject({
+    status: 200,
+    body: { repaired: true, published: true },
+  });
+  expect(fallbackOrigin).toMatchObject({ status: 'active' });
+  const events = await env.db.select().from(operatorEvents);
+  expect(events).toMatchObject([{ action: 'features/custom-domains/repair', status: 'success' }]);
+
+  // Nothing is left to repair or to log.
+  expect(await repairCustomDomains()).toMatchObject({ status: 200, body: { repaired: false } });
+  expect(await env.db.select().from(operatorEvents)).toHaveLength(1);
+});
+
+it.each([
+  ['is missing', null, SETS_ORIGIN],
+  ['timed out', { origin: 'cname.example.app', status: 'deployment_timed_out' }, SETS_ORIGIN],
+  [
+    'is being set up',
+    { origin: 'cname.example.app', status: 'pending_deployment' },
+    "waits until Cloudflare has set up cname.example.app as the zone's fallback origin",
+  ],
+])(
+  'repairs nothing for a CLI that only sends the preview back, when the fallback origin %s',
+  async (_name, saved, work) => {
+    await installed({ customDomains: true });
+    const put = vi.fn(() => cfSuccess({ origin: 'cname.example.app', status: 'active' }));
+    answerCloudflare = zoneAnswers(saved, put);
+    // That CLI skips its question and shows none of this, because `changed` is false.
+    const { body } = await setFeature('custom-domains', 'on', { dryRun: true });
+    expect(body).toMatchObject({ changed: false, current: 'on', projects: [], work: [work] });
+    requests = [];
+
+    const response = await fetchApi('/operator/v1/features/custom-domains', operatorToken, {
+      state: 'on',
+      confirmed: { current: 'on', projects: [], work: [work] },
+    });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({
+      error: 'confirmation_required',
+      message: expect.stringMatching(
+        /Void changed nothing\. Update the Void CLI, then run the command again\.$/,
+      ),
+    });
+    expect(put).not.toHaveBeenCalled();
+    expect(requests).toEqual([]);
+  },
+);
+
+// Two seconds pass before each of the two reads that follow the write.
+it(
+  'takes the read budget for each time it asks for the fallback origin',
+  { timeout: 20_000 },
+  async () => {
+    await installed();
+    // Two for the token's permissions, one before the write and one after it.
+    env.SANDBOX_CONCURRENCY_COUNTER = readBudgetNamespace({ limit: 4 }).namespace;
+    let polls = 0;
+    let isSet = false;
+    const put = vi.fn(() => {
+      isSet = true;
+      return cfSuccess({ origin: 'cname.example.app', status: 'pending_deployment' });
+    });
+    answerCloudflare = (path, method) => {
+      const isPoll = isSet && method === 'GET' && path.endsWith('/fallback_origin');
+      polls += isPoll ? 1 : 0;
+      return zoneAnswers(
+        isSet
+          ? { origin: 'cname.example.app', status: polls > 1 ? 'active' : 'pending_deployment' }
+          : null,
+        put,
+      )(path, method);
+    };
+    expect(await setFeature('custom-domains', 'on', confirmedOrigin)).toMatchObject({
+      status: 503,
+      body: { error: 'platform_busy' },
+    });
+    expect(polls).toBe(1);
+    expect(requests).toHaveLength(5);
+    expect(await savedCapabilities()).toMatchObject({ customDomains: false });
+
+    // Running it again later finds the same fallback origin.
+    env.SANDBOX_CONCURRENCY_COUNTER = readBudgetNamespace().namespace;
+    expect(await setFeature('custom-domains', 'on', confirmedOrigin)).toMatchObject({
+      status: 200,
+    });
+    expect(put).toHaveBeenCalledTimes(1);
+  },
+);
+
+it("says that custom domains are on, but don't work with another fallback origin", async () => {
+  await installed({ customDomains: true });
+  answerCloudflare = zoneAnswers({ origin: 'shops.example.app', status: 'active' }, () =>
+    cfSuccess({}),
+  );
+  expect(await repairCustomDomains()).toMatchObject({
+    status: 409,
+    body: {
+      message: expect.stringContaining(
+        "Custom domains stay on, but don't work without the fallback origin cname.example.app.",
+      ),
+    },
+  });
+});
+
+it('says that custom domains stay on when Cloudflare refuses to set the fallback origin', async () => {
+  await installed({ customDomains: true });
+  answerCloudflare = zoneAnswers(null, () => cfError('Forbidden', 403, 10_000));
+  expect(await repairCustomDomains()).toMatchObject({
+    status: 424,
+    body: {
+      message: expect.stringContaining("Custom domains stay on, but don't work without"),
+      details: { permission: 'Zone → SSL and Certificates → Edit' },
+    },
+  });
+});
+
+it.each([
+  ['/custom_hostnames', 'Zone → SSL and Certificates → Edit'],
+  ['/workers/routes/', 'Zone → Workers Routes → Edit'],
+])(
+  'says nothing about the fallback origin when Cloudflare refuses the token for %s',
+  async (refused, permission) => {
+    await installed({ customDomains: true });
+    const active = zoneAnswers({ origin: 'cname.example.app', status: 'active' }, () =>
+      cfSuccess({}),
+    );
+    answerCloudflare = (path, method) =>
+      path.includes(refused) && !path.endsWith('/fallback_origin')
+        ? cfError('Forbidden', 403, 10_000)
+        : path.includes('/workers/routes/')
+          ? cfError('Not found', 404, 10_020)
+          : active(path, method);
+    const preview = await setFeature('custom-domains', 'on', { dryRun: true });
+    const change = await setFeature('custom-domains', 'on', { confirmed: { current: 'on' } });
+    expect([preview.status, change.status]).toEqual([200, 424]);
+    for (const problem of [preview.body.setupProblem, change.body]) {
+      expect(problem).toMatchObject({
+        message: expect.not.stringContaining('fallback origin'),
+        details: { permission },
+      });
+    }
+    expect(requests.filter((path) => path.endsWith('/fallback_origin'))).toEqual([]);
+  },
+);
+
+it('logs a repair when the page still showed custom domains as off', async () => {
+  await installed({ customDomains: true });
+  answerCloudflare = zoneAnswers(null, () =>
+    cfSuccess({ origin: 'cname.example.app', status: 'active' }),
+  );
+  expect(await setFeature('custom-domains', 'on', confirmedOrigin)).toMatchObject({
+    status: 200,
+    body: { changed: false, repaired: true },
+  });
+  expect(await env.db.select().from(operatorEvents)).toMatchObject([
+    { action: 'features/custom-domains/repair', status: 'success', http_status: 200 },
+  ]);
+});
+
+it('logs a refused change to off as a change, not as a repair', async () => {
+  await installed({ images: true });
+  // Another administrator turned Images on after this one saw it as off.
+  expect(await setFeature('images', 'off', { confirmed: { current: 'off' } })).toMatchObject({
+    status: 409,
+  });
+  expect(await env.db.select().from(operatorEvents)).toMatchObject([
+    { action: 'features/images', status: 'failed', http_status: 409 },
+  ]);
+});
+
+it('keeps custom domains off when they are turned off during a repair', async () => {
+  await installed({ customDomains: true });
+  let answerPut = (_response: Response) => {};
+  const put = new Promise<Response>((resolve) => {
+    answerPut = resolve;
+  });
+  const asked = vi.fn(() => put);
+  answerCloudflare = (path, method) =>
+    path.endsWith('/fallback_origin') && method === 'PUT'
+      ? asked()
+      : zoneAnswers(null, () => cfSuccess({}))(path, method);
+  const repair = repairCustomDomains();
+  await vi.waitFor(() => expect(asked).toHaveBeenCalled());
+  expect(await setFeature('custom-domains', 'off')).toMatchObject({
+    status: 200,
+    body: { changed: true },
+  });
+
+  answerPut(cfSuccess({ origin: 'cname.example.app', status: 'active' }));
+  expect(await repair).toMatchObject({
+    status: 409,
+    body: {
+      error: 'preview_changed',
+      message: expect.stringContaining(
+        'Custom domains are off now. Void only set the fallback origin.',
+      ),
+    },
+  });
+  expect(await savedCapabilities()).toMatchObject({ customDomains: false });
+  expect(await publishedCapabilities()).toMatchObject({ customDomains: false });
+});
+
+it.each(['GET', 'PUT'])(
+  "doesn't claim to know the fallback origin after a failed %s",
+  async (failing) => {
+    await installed();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    answerCloudflare = (path, method) =>
+      path.endsWith('/fallback_origin') && method === failing
+        ? cfError('Internal error', 500, 1)
+        : zoneAnswers(null, () => cfSuccess({}))(path, method);
+    expect(await setFeature('custom-domains', 'on', confirmedOrigin)).toMatchObject({
+      status: 502,
+      body: {
+        message: expect.stringContaining(
+          "Void doesn't know if it is cname.example.app. Custom domains are still off.",
+        ),
+      },
+    });
+  },
+);
+
+it("doesn't repair custom domains that are off", async () => {
+  await installed();
+  const put = vi.fn(() => cfSuccess({ origin: 'cname.example.app', status: 'active' }));
+  answerCloudflare = zoneAnswers(null, put);
+  expect(await repairCustomDomains()).toMatchObject({
+    status: 409,
+    body: {
+      error: 'preview_changed',
+      message: expect.stringContaining('Custom domains are off now. Void changed nothing.'),
+    },
+  });
+  expect(put).not.toHaveBeenCalled();
+  expect(await savedCapabilities()).toMatchObject({ customDomains: false });
+});
+
+const ORIGIN = 'cname.example.app';
+it.each(
+  ['off', 'on'].flatMap((current) =>
+    (
+      [
+        ['active', null, []],
+        ['active', 'deployment_timed_out', []],
+        ['pending_deployment', 'deployment_timed_out', [expect.stringMatching(/^waits until/)]],
+      ] as const
+    ).map((states) => [current, ...states] as const),
+  ),
+)(
+  'sets no fallback origin that the preview did not name, with custom domains %s: from %s to %s',
+  async (current, before, after, work) => {
+    await installed({ customDomains: current === 'on' });
+    const put = vi.fn(() => cfSuccess({ origin: ORIGIN, status: 'active' }));
+    answerCloudflare = zoneAnswers({ origin: ORIGIN, status: before }, put);
+    const confirmed = await previewFeature('custom-domains', 'on');
+    expect(confirmed).toMatchObject({ current, projects: [], work });
+
+    answerCloudflare = zoneAnswers(after && { origin: ORIGIN, status: after }, put);
+    expect(await setFeature('custom-domains', 'on', { confirmed })).toMatchObject({
+      status: 409,
+      body: {
+        error: 'preview_changed',
+        message: expect.stringContaining(`this now also ${SETS_ORIGIN}`),
+      },
+    });
+    expect(put).not.toHaveBeenCalled();
+    expect(await savedCapabilities()).toMatchObject({ customDomains: current === 'on' });
+  },
+);
+
+it.each(['off', 'on'])(
+  'leaves a fallback origin that became active after the preview, with custom domains %s',
+  async (current) => {
+    await installed({ customDomains: current === 'on' });
+    const put = vi.fn(() => cfSuccess({ origin: ORIGIN, status: 'active' }));
+    answerCloudflare = zoneAnswers({ origin: ORIGIN, status: 'deployment_timed_out' }, put);
+    const confirmed = await previewFeature('custom-domains', 'on');
+    expect(confirmed).toMatchObject({ current, projects: [], work: [SETS_ORIGIN] });
+
+    answerCloudflare = zoneAnswers({ origin: ORIGIN, status: 'active' }, put);
+    expect(await setFeature('custom-domains', 'on', { confirmed })).toMatchObject({
+      status: 200,
+      body: { changed: current === 'off', repaired: false, published: true },
+    });
+    expect(put).not.toHaveBeenCalled();
+  },
+);
+
+it('only reads from Cloudflare for a dry run of every feature route', async () => {
+  const paths = [
+    ...new Set([
+      ...featureOperatorRoutes.routes.map(({ path }) => `/operator/v1${path}`),
+      ...adminFeatureRoutes.routes
+        .filter(({ method }) => method === 'POST')
+        .map(({ path }) => `/admin/features${path}`),
+    ]),
+  ].flatMap((path) =>
+    path.includes(':name')
+      ? PLATFORM_SWITCH_FEATURES.map((name) => path.replace(':name', platformFeatureSlug(name)))
+      : [path],
+  );
+  const writes: Array<string> = [];
+  const answers: Array<unknown> = [];
+  answerCloudflare = (path, method) => {
+    // Deleting a route that doesn't exist is how Void checks for the permission.
+    if (method === 'DELETE' && path.includes('/workers/routes/')) {
+      return cfError('Not found', 404, 10_020);
+    }
+    if (method !== 'GET') {
+      writes.push(`${method} ${path}`);
+    }
+    return zoneAnswers(null, () => cfSuccess({ origin: ORIGIN, status: 'active' }))(path, method);
+  };
+  for (const isOn of [false, true]) {
+    await installed(
+      Object.fromEntries(PLATFORM_SWITCH_FEATURES.map((name) => [name, isOn || name === 'ai'])),
+    );
+    const before = await savedCapabilities();
+    for (const path of paths) {
+      for (const state of ['on', 'off']) {
+        const response = path.startsWith('/admin')
+          ? await fetchAdmin(path, { state, dryRun: true })
+          : await fetchApi(path, operatorToken, { state, dryRun: true });
+        answers.push(await response.json());
+      }
+    }
+    expect(await savedCapabilities()).toEqual(before);
+  }
+  expect(writes).toEqual([]);
+  // Each feature, turned on and off while it is on and off, through both APIs.
+  expect(answers).toHaveLength(8 * PLATFORM_SWITCH_FEATURES.length);
+  for (const answer of answers) {
+    expect(answer).toMatchObject({ dryRun: true });
+  }
+});
+
+it('publishes security audits that are already on, and has no work left for them', async () => {
+  await installed({ sandbox: true, securityAudits: true });
+  await saveSecurityPolicy(env, { mode: 'all' });
+  // The Workers didn't get the setting.
+  await env.ROUTING.put(
+    PLATFORM_REMOTE_INSTALLATION_MANIFEST_KEY,
+    JSON.stringify(installation({ sandbox: true })),
+  );
+  const confirmed = await previewFeature('security-audits', 'on');
+  expect(confirmed).toMatchObject({ current: 'on', work: [] });
+  expect(await setFeature('security-audits', 'on', { confirmed })).toMatchObject({
+    status: 200,
+    body: { changed: false, repaired: false, published: true },
+  });
+  expect(await publishedCapabilities()).toMatchObject({ securityAudits: true });
+});
+
+it.each([false, true])(
+  "sets no fallback origin for a CLI that doesn't say what was confirmed, with custom domains on: %s",
+  async (customDomains) => {
+    await installed({ customDomains });
+    const put = vi.fn(() => cfSuccess({ origin: 'cname.example.app', status: 'active' }));
+    answerCloudflare = zoneAnswers(null, put);
+    const path = '/operator/v1/features/custom-domains';
+    const response = await fetchApi(path, operatorToken, { state: 'on' });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({
+      message: expect.stringContaining('Update the Void CLI'),
+    });
+    expect(put).not.toHaveBeenCalled();
+  },
+);
+
+it('publishes custom domains that are on when Cloudflare refuses to repair them', async () => {
+  await installed();
+  // Turned on, but the Workers didn't get the setting.
+  await saveRecord(installation({ customDomains: true }));
+  expect(await publishedCapabilities()).toMatchObject({ customDomains: false });
+  answerCloudflare = zoneAnswers(null, () => cfError('Forbidden', 403, 10_000));
+  expect(await repairCustomDomains()).toMatchObject({
+    status: 424,
+    body: { message: expect.stringContaining('Custom domains stay on') },
+  });
+  expect(await publishedCapabilities()).toMatchObject({ customDomains: true });
 });
 
 it('turns nothing off when it fails to clear what the last token check found', async () => {

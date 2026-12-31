@@ -6,9 +6,11 @@ import type { Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { projectBindingCatalog } from '@void/platform';
+import { PLATFORM_REMOTE_INSTALLATION_MANIFEST_KEY, projectBindingCatalog } from '@void/platform';
+import type { PlatformCapabilities } from '@void/platform';
 import { createDefaultPlanCatalog } from '@void/platform/plans';
 import { ProxyKeyring } from '@void/platform/platform-key';
+import { sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, expect, onTestFinished, test, vi } from 'vite-plus/test';
 import { savePlatformConnection } from '../../../../../packages/void/src/cli/platform-registry.ts';
 import { aiLoggingKey } from '../../src/ai-logging-policy.ts';
@@ -19,13 +21,16 @@ import { readPlanCatalog, writePlanCatalog } from '../../src/plans.ts';
 import { deriveAiUsageTag, deriveProxyToken } from '../../src/proxy-token.ts';
 import { deployments, operatorEvents } from '../../src/schema.ts';
 import {
+  cfSuccess,
   clearTables,
   createTestProject,
   createTestUser,
+  readBudgetNamespace,
   setupEnv,
   teardownEnv,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
+import { installPlatformRecord, saveSecurityPolicy } from './security-fixtures.ts';
 import { createUsageCounterFixture } from './usage-counter-fixture.ts';
 
 const cli = fileURLToPath(
@@ -145,6 +150,120 @@ function run(
     child.stdin.end(input);
   });
 }
+
+/** An installed platform with these features on, whose Workers didn't get the settings yet. */
+async function installFeatures(
+  capabilities: Partial<PlatformCapabilities>,
+  answerCloudflare: (path: string, method: string) => Promise<Response> | Response,
+): Promise<void> {
+  const previous = env;
+  env = {
+    ...env,
+    PLATFORM_INSTALLATION_ID: 'team-a1b2c3d4',
+    PLATFORM_ZONE: JSON.stringify({ name: 'example.app', dedicated: true }),
+    SANDBOX_CONCURRENCY_COUNTER: readBudgetNamespace().namespace,
+    SITE_DOMAIN: 'example.app',
+  } as TestEnv;
+  await installPlatformRecord(env, 'team-a1b2c3d4', capabilities);
+  vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+    const { url, method } = new Request(input, init);
+    return answerCloudflare(new URL(url).pathname, method);
+  });
+  onTestFinished(async () => {
+    vi.unstubAllGlobals();
+    await env.ROUTING.delete(PLATFORM_REMOTE_INSTALLATION_MANIFEST_KEY);
+    env = previous;
+  });
+}
+
+test.each([
+  ['pending_deployment', 'deployment_timed_out', 1, 'changed after the preview', []],
+  ['deployment_timed_out', 'active', 0, 'already on', []],
+  ['deployment_timed_out', 'deployment_timed_out', 0, 'Void set the fallback origin.', ['PUT']],
+] as const)(
+  'built CLI repairs custom domains only as its preview said: %s, then %s',
+  async (shown, now, code, message, writes) => {
+    let reads = 0;
+    const sent: Array<string> = [];
+    await installFeatures({ customDomains: true }, (path, method) => {
+      if (!path.endsWith('/fallback_origin')) {
+        return cfSuccess([]);
+      }
+      if (method !== 'GET') {
+        sent.push(method);
+        return cfSuccess({ origin: 'cname.example.app', status: 'active' });
+      }
+      reads++;
+      return cfSuccess({ origin: 'cname.example.app', status: reads === 1 ? shown : now });
+    });
+    const output = await run(['feature', 'custom-domains', 'on', '--yes']);
+    expect(output.code, output.stderr + output.stdout).toBe(code);
+    expect(output.stdout + output.stderr).toContain(message);
+    expect(sent).toEqual(writes);
+  },
+);
+
+test('built CLI only says that custom domains are off when someone turned them off meanwhile', async () => {
+  let reads = 0;
+  await installFeatures({ customDomains: true }, async (path) => {
+    if (!path.endsWith('/fallback_origin')) {
+      return cfSuccess([]);
+    }
+    reads++;
+    // The first read is for the preview.
+    if (reads === 2) {
+      await env.db.execute(sql`
+        UPDATE __void_platform_installation SET lifecycle_manifest = jsonb_set(
+          lifecycle_manifest, '{deployment,capabilities,customDomains}', 'false'
+        )`);
+    }
+    return cfSuccess({ origin: 'cname.example.app', status: 'active' });
+  });
+  const output = await run(['feature', 'custom-domains', 'on', '--yes']);
+  expect(output.code).toBe(1);
+  const stderr = output.stderr.replaceAll(/\W+/g, ' ');
+  expect(stderr).toContain('Custom domains are off now Void changed nothing');
+  expect(stderr).not.toContain('Workers');
+  const published = await env.ROUTING.get(PLATFORM_REMOTE_INSTALLATION_MANIFEST_KEY);
+  expect(JSON.parse(published!)).toMatchObject({
+    deployment: { capabilities: { customDomains: false } },
+  });
+});
+
+test('built CLI publishes custom domains that are on while Cloudflare does not respond', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  await installFeatures({ customDomains: true }, (path) =>
+    path.endsWith('/fallback_origin')
+      ? new Response('<html>Unavailable</html>', { status: 503 })
+      : cfSuccess([]),
+  );
+  const published = () => env.ROUTING.get(PLATFORM_REMOTE_INSTALLATION_MANIFEST_KEY);
+  const planned = await run(['feature', 'custom-domains', 'on', '--plan']);
+  expect(planned.code).toBe(1);
+  // The terminal's width breaks the lines.
+  const oneLine = (text: string) => text.replaceAll(/\W+/g, ' ');
+  expect(oneLine(planned.stderr)).toContain('Void doesn t know if it is cname example app');
+  expect(await published()).toBeNull();
+
+  const output = await run(['feature', 'custom-domains', 'on', '--yes']);
+  expect(output.code).toBe(1);
+  expect(oneLine(output.stderr)).toContain('and the platform s Workers have it now');
+  expect(JSON.parse((await published())!)).toMatchObject({
+    deployment: { capabilities: { customDomains: true } },
+  });
+});
+
+test('built CLI publishes security audits that are already on', async () => {
+  await installFeatures({ sandbox: true, securityAudits: true }, () => cfSuccess([]));
+  await saveSecurityPolicy(env, { mode: 'all' });
+  const output = await run(['feature', 'security-audits', 'on', '--yes']);
+  expect(output.code, output.stderr + output.stdout).toBe(0);
+  expect(output.stdout + output.stderr).toContain('already on');
+  const published = await env.ROUTING.get(PLATFORM_REMOTE_INSTALLATION_MANIFEST_KEY);
+  expect(JSON.parse(published!)).toMatchObject({
+    deployment: { capabilities: { securityAudits: true } },
+  });
+});
 
 test('built CLI previews, grants and revokes an approved project binding', async () => {
   const catalog = projectBindingCatalog([{ name: 'repository', service: 'bridge' }], []);

@@ -30,6 +30,13 @@ const PREVIEW = {
   work: [],
   whenOff: { applies: 'next-deploy', keeps: 'No index is deleted.' },
 };
+/** What an API that sets the fallback origin of custom domains adds. */
+const CUSTOM_DOMAINS = {
+  ...PREVIEW,
+  title: 'Custom domains',
+  plural: true,
+  setsFallbackOrigin: true,
+};
 const CHANGED = { action: 'features.set', changed: true, published: true };
 
 const terminals = [process.stdin, process.stderr].map((stream) => ({
@@ -38,6 +45,7 @@ const terminals = [process.stdin, process.stderr].map((stream) => ({
 }));
 
 let directory: string;
+let paths: Array<string>;
 let bodies: Array<Record<string, unknown>>;
 let written: string;
 let printedTo: { stdout: string; stderr: string };
@@ -56,6 +64,7 @@ beforeEach(async () => {
     kind: 'connected',
     proxyUrl: null,
   });
+  paths = [];
   bodies = [];
   written = '';
   printedTo = { stdout: '', stderr: '' };
@@ -89,6 +98,7 @@ afterEach(async () => {
 function serve(...answers: Array<Response>): void {
   vi.stubGlobal('fetch', async (input: URL, init: RequestInit) => {
     expect(input.pathname).toMatch(/^\/operator\/v1\/features\//);
+    paths.push(input.pathname);
     bodies.push(JSON.parse(String(init.body)) as Record<string, unknown>);
     const answer = answers.shift();
     if (!answer) {
@@ -138,6 +148,95 @@ it('shows what turning a feature on means, asks, and turns it on', async () => {
   expect(printed()).toMatch(/Cost\s+Cloudflare bills the platform’s account\./);
   expect(printed()).not.toMatch(/Limit|Note/);
   expect(printed()).toContain('Vectorize is on. It reaches every location within about a minute.');
+});
+
+it('says what it changes in Cloudflare before it turns on custom domains', async () => {
+  const work = ["sets cname.example.app as the zone's fallback origin"];
+  serve(Response.json({ ...CUSTOM_DOMAINS, work }));
+  await run('custom-domains', 'on', '--plan');
+  expect(printed()).toMatch(/Also\s+sets cname\.example\.app as the zone's fallback origin/);
+});
+
+it.each([
+  ['off', ['--yes']],
+  ['off', ['--plan']],
+  ['off', ['--plan', '--json']],
+  ['on', ['--yes']],
+])(
+  'changes nothing when the platform can’t set the fallback origin, with custom domains %s: %j',
+  async (current, flags) => {
+    // The previous API. Its empty `work` doesn't say that the fallback origin is missing.
+    const preview = { ...PREVIEW, title: 'Custom domains', plural: true };
+    serve(
+      Response.json({ ...preview, current, changed: current === 'off' }),
+      Response.json(CHANGED),
+    );
+    await expect(run('custom-domains', 'on', ...flags)).rejects.toMatchObject({
+      code: 'unsupported',
+      message: expect.stringMatching(
+        /can't set the fallback origin.*`void platform upgrade`.*Nothing changed\.$/,
+      ),
+    });
+    expect(bodies).toEqual([{ state: 'on', dryRun: true }]);
+    expect(printed()).toBe('');
+  },
+);
+
+it('turns custom domains off on a platform that can’t set the fallback origin', async () => {
+  serve(
+    Response.json({ ...PREVIEW, title: 'Custom domains', plural: true, current: 'on' }),
+    Response.json(CHANGED),
+  );
+  await run('custom-domains', 'off', '--yes');
+  expect(bodies[1]).toMatchObject({ state: 'off', confirmed: { current: 'on' } });
+});
+
+it('doesn’t suggest the upgrade that turns custom domains on without their fallback origin', async () => {
+  serve(Response.json({ error: 'not_found', message: 'Unknown endpoint.' }, { status: 404 }));
+  await expect(run('custom-domains', 'on', '--yes')).rejects.toMatchObject({
+    code: 'unsupported',
+    message: expect.stringMatching(/`void platform upgrade`, then try again\./),
+  });
+});
+
+it('repairs custom domains that are on without their setup', async () => {
+  const work = ["sets cname.example.app as the zone's fallback origin"];
+  const preview = {
+    ...CUSTOM_DOMAINS,
+    changed: false,
+    current: 'on',
+    work,
+  };
+  serve(Response.json(preview));
+  await run('custom-domains', 'on', '--plan');
+  expect(printed()).toContain('Repair Custom domains');
+  expect(printed()).toMatch(/Also\s+sets cname\.example\.app/);
+  expect(printed()).toContain('Custom domains are already on.');
+
+  serve(Response.json(preview), Response.json({ ...CHANGED, changed: false, repaired: true }));
+  await run('custom-domains', 'on', '--yes');
+  // The request says that they were on, so it can't turn them on again.
+  expect(paths.at(-1)).toBe('/operator/v1/features/custom-domains');
+  expect(bodies.at(-1)).toEqual({
+    state: 'on',
+    confirmed: { current: 'on', projects: [], work, repair: true },
+  });
+  expect(printed()).toContain('Void set the fallback origin.');
+});
+
+it('sends security audits again that are on with work left', async () => {
+  const work = ['starts scanning again with the saved mode, All projects'];
+  serve(
+    Response.json({ ...PREVIEW, title: 'Security audits', changed: false, current: 'on', work }),
+    Response.json({ ...CHANGED, changed: false, repaired: false }),
+  );
+  await run('security-audits', 'on', '--yes');
+  expect(paths).toEqual(Array(2).fill('/operator/v1/features/security-audits'));
+  expect(bodies[1]).toEqual({
+    state: 'on',
+    confirmed: { current: 'on', projects: [], work, repair: true },
+  });
+  expect(printed()).toContain('already on.');
 });
 
 it('shows the limit and the warning of a feature before it is turned on', async () => {
@@ -241,6 +340,12 @@ it.each([
     { error: 'not_found', message: 'Unknown operator API endpoint.' },
     /`void platform upgrade [0-9a-f]{20} --vectorize`/,
   ],
+  [
+    'custom-domains',
+    200,
+    { ...CUSTOM_DOMAINS, setsFallbackOrigin: undefined },
+    /`void platform upgrade [0-9a-f]{20}`, then try again\./,
+  ],
 ])(
   'names the platform of --connection in the next command: %s',
   async (name, status, body, command) => {
@@ -258,7 +363,7 @@ it.each([
       (thrown: unknown) => thrown as Error,
     );
     expect((error as Error).message).toMatch(command);
-    expect((error as Error).message.includes(id)).toBe(status === 404);
+    expect((error as Error).message.includes(id)).toBe(status !== 409);
   },
 );
 
@@ -295,6 +400,28 @@ it('shows the change on stderr before it asks with --json', async () => {
   expect(shown).toContain('Turn on Vectorize');
   expect(shown).toMatch(/Cost\s+Cloudflare bills the platform’s account\./);
   expect(JSON.parse(printedTo.stdout)).toEqual(CHANGED);
+});
+
+it('shows a repair on stderr before it asks with --json', async () => {
+  for (const { stream } of terminals) {
+    Object.defineProperty(stream, 'isTTY', { value: true, configurable: true });
+  }
+  const work = ["sets cname.example.app as the zone's fallback origin"];
+  const repaired = { ...CHANGED, changed: false, repaired: true };
+  serve(
+    Response.json({ ...CUSTOM_DOMAINS, changed: false, current: 'on', work }),
+    Response.json(repaired),
+  );
+  let shown = '';
+  prompt.confirm.mockImplementation(async () => {
+    shown = stripVTControlCharacters(printedTo.stderr);
+    return true;
+  });
+  await run('custom-domains', 'on', '--json');
+  expect(shown).toContain('Repair Custom domains');
+  expect(shown).toMatch(/Also\s+sets cname\.example\.app/);
+  expect(bodies[1]).toMatchObject({ confirmed: { current: 'on', work, repair: true } });
+  expect(JSON.parse(printedTo.stdout)).toEqual(repaired);
 });
 
 it('prints only JSON with --json', async () => {

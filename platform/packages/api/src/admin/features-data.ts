@@ -16,6 +16,8 @@ import type {
 import { sql } from 'drizzle-orm';
 import type { Context } from 'hono';
 import { getPlatformCapabilities } from '../capabilities.ts';
+import { readBudgetFor } from '../cloudflare-read-budget.ts';
+import { customDomainSetupLinks, readCustomDomainSetup } from '../custom-domain-setup.ts';
 import type { DbOrTx } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { getAuthenticationConfiguration } from '../operator/auth-config.ts';
@@ -101,8 +103,41 @@ export async function loadFeatures(context: Context<ApiEnv>) {
     signIn: { github: signsInWith('github'), google: signsInWith('google') },
     /** Turning security audits on or off changes the navigation and the banners. */
     securityChrome,
-    tokensUrl: `https://dash.cloudflare.com/?to=/${encodeURIComponent(env.CF_ACCOUNT_ID)}/api-tokens`,
+    tokensUrl: apiTokensUrl(env),
   };
+}
+
+/** The page that sets custom domains up. Unlike the Features page, it asks Cloudflare each time. */
+export async function loadCustomDomains(context: Context<ApiEnv>) {
+  const { env } = context;
+  const [{ features, readOnlyReason }, setup] = await Promise.all([
+    readPlatformFeatureSettings(context.get('db'), env),
+    readCustomDomainSetup(env, readBudgetFor(context)),
+  ]);
+  const on = features.some((entry) => entry.name === 'customDomains' && entry.on);
+  const feature: FeatureRowData = {
+    ...describeFeature('customDomains', { customDomainRoutes: usesCustomDomainRoutes(env) }),
+    name: platformFeatureSlug('customDomains'),
+    on,
+    saved: on,
+    needs: null,
+    projects: [],
+    projectCount: 0,
+    tokenProblem: null,
+  };
+  return {
+    feature,
+    setup,
+    links: setup && customDomainSetupLinks(env, setup),
+    /** The API serves these pages and sign-in too, so all three have the hostname of this request. */
+    apiHostname: new URL(context.req.url).hostname,
+    readOnlyReason,
+    tokensUrl: apiTokensUrl(env),
+  };
+}
+
+function apiTokensUrl(env: Pick<ApiEnv['Bindings'], 'CF_ACCOUNT_ID'>): string {
+  return `https://dash.cloudflare.com/?to=/${encodeURIComponent(env.CF_ACCOUNT_ID)}/api-tokens`;
 }
 
 function describeFeature(name: PlatformCapabilityName, options: { customDomainRoutes: boolean }) {
@@ -122,7 +157,7 @@ function describeFeature(name: PlatformCapabilityName, options: { customDomainRo
   };
 }
 
-/** The last three changes and failed attempts. A check that passed changed nothing. */
+/** The last three changes and failed attempts. A repair and a check that passed changed no setting. */
 async function readFeatureEvents(db: DbOrTx): Promise<ReadonlyArray<FeatureEventData>> {
   const { rows } = await db.execute<{
     id: string;
@@ -138,6 +173,7 @@ async function readFeatureEvents(db: DbOrTx): Promise<ReadonlyArray<FeatureEvent
     FROM operator_events
     WHERE action LIKE 'features/%' AND status <> 'pending'
       AND NOT (action LIKE 'features/%/check' AND status = 'success')
+      AND action NOT LIKE 'features/%/repair'
     ORDER BY created_at DESC, id DESC
     LIMIT 3
   `);

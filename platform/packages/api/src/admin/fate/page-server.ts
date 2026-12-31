@@ -18,6 +18,7 @@ import {
   loadAuthSettingsPage,
   loadCliVersionsPage,
   loadDeploymentDetailPage,
+  loadCustomDomainsPage,
   loadDeploymentsPage,
   loadEmailSettingsPage,
   loadEmailProjectPage,
@@ -64,6 +65,7 @@ type EmailSettingsRecord = Awaited<ReturnType<typeof loadEmailSettingsPage>>;
 type EmailProjectRecord = Awaited<ReturnType<typeof loadEmailProjectPage>>;
 type BindingsRecord = Awaited<ReturnType<typeof loadBindingsPage>>;
 type FeaturesRecord = Awaited<ReturnType<typeof loadFeaturesPage>>;
+type CustomDomainsRecord = Awaited<ReturnType<typeof loadCustomDomainsPage>>;
 type ZeroTrustRecord = Awaited<ReturnType<typeof loadZeroTrustPage>>;
 type SecurityRecord = Awaited<ReturnType<typeof loadSecurityPage>>;
 
@@ -249,6 +251,16 @@ const featuresDataView = dataView<FeaturesRecord>('AdminFeatures')({
   securityChrome: true,
   tz: true,
 });
+const customDomainsDataView = dataView<CustomDomainsRecord>('AdminCustomDomains')({
+  id: true,
+  feature: true,
+  setup: true,
+  links: true,
+  apiHostname: true,
+  readOnlyReason: true,
+  tokensUrl: true,
+  tz: true,
+});
 const zeroTrustDataView = dataView<ZeroTrustRecord>('AdminZeroTrust')({
   id: true,
   publicGate: true,
@@ -289,6 +301,7 @@ export type AdminEmailSettings = Entity<typeof emailSettingsDataView, 'AdminEmai
 export type AdminEmailProject = Entity<typeof emailProjectDataView, 'AdminEmailProject'>;
 export type AdminBindings = Entity<typeof bindingsDataView, 'AdminBindings'>;
 export type AdminFeatures = Entity<typeof featuresDataView, 'AdminFeatures'>;
+export type AdminCustomDomains = Entity<typeof customDomainsDataView, 'AdminCustomDomains'>;
 export type AdminZeroTrust = Entity<typeof zeroTrustDataView, 'AdminZeroTrust'>;
 export type AdminSecurity = Entity<typeof securityDataView, 'AdminSecurity'>;
 
@@ -339,6 +352,10 @@ const emailProjectSource: SourceDefinition<EmailProjectRecord> = {
 };
 const bindingsSource: SourceDefinition<BindingsRecord> = { id: 'id', view: bindingsDataView };
 const featuresSource: SourceDefinition<FeaturesRecord> = { id: 'id', view: featuresDataView };
+const customDomainsSource: SourceDefinition<CustomDomainsRecord> = {
+  id: 'id',
+  view: customDomainsDataView,
+};
 const zeroTrustSource: SourceDefinition<ZeroTrustRecord> = { id: 'id', view: zeroTrustDataView };
 const securitySource: SourceDefinition<SecurityRecord> = { id: 'id', view: securityDataView };
 
@@ -361,6 +378,7 @@ export const pageSourceByType = new Map<string, SourceDefinition>([
   ['AdminEmailProject', emailProjectSource],
   ['AdminBindings', bindingsSource],
   ['AdminFeatures', featuresSource],
+  ['AdminCustomDomains', customDomainsSource],
   ['AdminZeroTrust', zeroTrustSource],
   ['AdminSecurity', securitySource],
 ]);
@@ -410,6 +428,7 @@ registerPage(emailSettingsSource, loadEmailSettingsPage);
 registerPage(emailProjectSource, loadEmailProjectPage);
 registerPage(bindingsSource, loadBindingsPage);
 registerPage(featuresSource, loadFeaturesPage);
+registerPage(customDomainsSource, loadCustomDomainsPage);
 registerPage(zeroTrustSource, loadZeroTrustPage);
 registerPage(securitySource, loadSecurityPage);
 
@@ -432,6 +451,7 @@ export const PageRoot = {
   emailProject: emailProjectDataView,
   bindings: bindingsDataView,
   features: featuresDataView,
+  customDomains: customDomainsDataView,
   zeroTrust: zeroTrustDataView,
   security: securityDataView,
 };
@@ -472,6 +492,7 @@ export const pageQueries = {
   emailProject: pageQuery(emailProjectSource),
   bindings: pageQuery(bindingsSource),
   features: pageQuery(featuresSource),
+  customDomains: pageQuery(customDomainsSource),
   zeroTrust: pageQuery(zeroTrustSource),
   security: pageQuery(securitySource),
 };
