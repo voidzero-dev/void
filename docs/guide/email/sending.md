@@ -41,7 +41,7 @@ Each project on an email-enabled platform has:
 - **Default sender:** `<your-slug>+noreply@<mail-domain>`. Older projects with slugs longer than 56 characters must pass `from` explicitly.
 - **Your account email as a recipient:** it is registered when the project is created. If Cloudflare has not verified it for the platform, follow the emailed verification link and run `void email destinations` before sending to it.
 
-The shared sender can send only to verified recipients. Verify your own address or [add another recipient](#adding-recipients) before sending.
+By default, the shared sender can send only to verified recipients. Verify your own address or [add another recipient](#adding-recipients) before sending. A platform administrator can allow more recipients. `void email destinations` shows the policy that applies to your project.
 
 Deploying to your own Cloudflare account instead (`void deploy --platform cloudflare`) requires a sender in `void.config.ts` and email setup — see [Your own Cloudflare account](./domains.md#your-own-cloudflare-account).
 

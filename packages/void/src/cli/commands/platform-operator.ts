@@ -1022,7 +1022,11 @@ const operatorGroups: Record<PlatformOperatorGroup, CliCommand> = {
         options: {
           ...OPERATOR_OPTIONS,
           ...OPERATOR_CHANGE_OPTIONS,
-          project: { type: 'string', value: '<id|slug>', description: 'Project ID or slug' },
+          project: {
+            type: 'string',
+            value: '<id|slug>',
+            description: 'Project ID or slug (required)',
+          },
         },
         run: runOperator,
       }),

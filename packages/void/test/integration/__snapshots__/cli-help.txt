@@ -3079,7 +3079,7 @@ https://void.cloud
 │  required in unattended scripts                                              │
 │  --timeout <seconds>                Mutation deadline (default 300 seconds;  │
 │   maximum 3600 seconds)                                                      │
-│  --project <id|slug>                Project ID or slug                       │
+│  --project <id|slug>                Project ID or slug (required)            │
 │                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 

@@ -1740,7 +1740,7 @@ void platform email policy-clear [options]
 | `--plan`                     | Validate and preview without changing anything                                      |
 | `--yes`                      | Apply after preview without prompting; required in unattended scripts               |
 | `--timeout <seconds>`        | Mutation deadline (default 300 seconds; maximum 3600 seconds)                       |
-| `--project <id\|slug>`       | Project ID or slug                                                                  |
+| `--project <id\|slug>`       | Project ID or slug (required)                                                       |
 
 #### `void platform email settings` {#void-platform-email-settings}
 

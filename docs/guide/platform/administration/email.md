@@ -61,8 +61,9 @@ Some mail needs a verified recipient under every policy:
 
 - mail to the platform's own mail domain, so no project can email another project's inbox without its consent
 - mail that an `email/` handler forwards
+- a reply that an `email/` handler sends from a custom domain to mail that arrived at the project's address on the platform's mail domain
 
-The policy doesn't limit mail from a project's [custom domain](#registering-email-domains-for-projects). A custom domain can email anyone once Email Sending is enabled for it in Cloudflare. `void platform email domain-status` then reports its outbound status as `ready`. While the status is `verified_only`, the domain reaches only verified recipients.
+The policy doesn't limit other mail from a project's [custom domain](#registering-email-domains-for-projects). A custom domain can email anyone once Email Sending is enabled for it in Cloudflare. `void platform email domain-status` then reports its outbound status as `ready`. While the status is `verified_only`, the domain reaches only verified recipients.
 
 Policy changes apply to new sends; admitted attempts may finish.
 
@@ -87,7 +88,7 @@ You can also change it on the project's email page in the admin UI. Only platfor
 
 If the platform doesn't support this yet, both commands fail, change nothing and tell you to upgrade the platform.
 
-After a rollback to a release from before this feature, every project follows the platform's policy. `void platform rollback` shows a warning when that lets a project email more people. The projects' own policies apply again after you upgrade.
+After a rollback to a release from before this feature, every project follows the platform's policy. `void platform rollback` shows a warning when that lets a project email more people. So do `upgrade` and `repair` when `--runtime` installs such a release. The projects' own policies apply again after you upgrade.
 
 ### Project caps
 
