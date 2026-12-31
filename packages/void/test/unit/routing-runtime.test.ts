@@ -1078,6 +1078,8 @@ describe('typed HTTP execution', () => {
     it.each([
       ['/old?redirectTo=/notes', '/new', '/new?redirectTo=/notes'],
       ['/old?token=abc&keep=1', '/new?ref=1', '/new?ref=1&token=abc&keep=1'],
+      ['/old?tag=a&tag=b', '/new?ref=1', '/new?ref=1&tag=a&tag=b'],
+      ['/old?tag=a&tag=b&keep=1', '/new?tag=c', '/new?tag=c&keep=1'],
       ['/old?token=abc', '/new?', '/new'],
       ['/old?utm=x', '/new#faq', '/new?utm=x#faq'],
     ])('a routing redirect from %s to %s sends %s', async (requestPath, destination, location) => {

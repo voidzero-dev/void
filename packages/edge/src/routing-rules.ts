@@ -93,8 +93,10 @@ export function mergeQueryIntoLocation(destination: string, requestSearch: strin
   }
   const reqParams = new URLSearchParams(requestSearch);
   const destParams = new URLSearchParams(base.slice(destQueryIdx + 1));
+  // Read before appending, so every value of a repeated request key is kept.
+  const destKeys = new Set(destParams.keys());
   for (const [key, value] of reqParams) {
-    if (!destParams.has(key)) {
+    if (!destKeys.has(key)) {
       destParams.append(key, value);
     }
   }
