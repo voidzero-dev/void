@@ -12,6 +12,7 @@ import {
   platformWorkerSecretPayload,
   platformWorkerSecretPolicy,
   PROXY_PLATFORM_KEY_STEP,
+  secretCheckpoint,
 } from './platform-installer-secrets.ts';
 import type {
   InstallationCheckpointWriter,
@@ -21,20 +22,57 @@ import type {
   PlatformInstallationSecrets,
   PlatformInstallRunState,
   PlatformWorkerKey,
+  PlatformWorkerSecretUpdateIntent,
 } from './platform-installer-types.ts';
 import type { runPlatformWrangler } from './platform-installer-workers.ts';
 import {
   deployPlatformWorker,
+  nextWorkerCutoverGeneration,
   platformWorkerResourceKey,
   platformWorkerTrafficCallbacks,
   recordWorkerCutoverStage,
+  recordWorkerSecretUpdateState,
   recordWorkerUnsafeTraffic,
   uploadPlatformWorkerLiveVersion,
 } from './platform-installer-workers.ts';
 import type { PlatformInstallPlan, PlatformInstallPlanAction } from './platform-plan.ts';
-import { writeInstallationManifest } from './platform-registry.ts';
+import { writeInstallationManifest, writePendingInstallationSecrets } from './platform-registry.ts';
 import type { platformManagedWorkerTraffic } from './platform-traffic.ts';
 import { recordPlatformWorkerTraffic } from './platform-traffic.ts';
+
+/**
+ * Starts the next deploy of the Workers. New credentials are first saved without its number, which
+ * matches the installation record both before and after it gets the number. So this computer can
+ * continue wherever the command stops.
+ */
+export async function beginWorkerCutover(
+  state: PlatformInstallRunState,
+  client: InstallerClient,
+  writeRemoteInstallationCheckpoint: InstallationCheckpointWriter,
+  now: () => string,
+): Promise<void> {
+  const generation = nextWorkerCutoverGeneration(state.manifest);
+  state.workerCutoverGeneration = generation;
+  if (!state.workerSecretUpdateIntent) {
+    return;
+  }
+  const saveIntent = (intent: PlatformWorkerSecretUpdateIntent) => {
+    state.workerSecretUpdateIntent = intent;
+    writePendingInstallationSecrets(state.manifest, secretCheckpoint(state.secrets, intent));
+  };
+  const intent = state.workerSecretUpdateIntent;
+  saveIntent({ ...intent, generation: null });
+  state.manifest = recordWorkerSecretUpdateState(
+    state.manifest,
+    generation,
+    'pending',
+    intent.id,
+    now(),
+  );
+  writeInstallationManifest(state.manifest);
+  await writeRemoteInstallationCheckpoint(client, state.plan, state.manifest);
+  saveIntent({ ...intent, generation });
+}
 
 /** The other Workers a Worker binds. Cloudflare refuses its upload until they exist. */
 function platformWorkerBindingTargets(config: Record<string, unknown>): ReadonlyArray<string> {
