@@ -264,35 +264,39 @@ On a Void platform:
 
 Older versions of Void named migrations `0001_name.sql`. These names keep working. New migrations have a timestamp and run after them, in a new database and in one that already has the older ones.
 
+If you ran `void db rename-migrations` and it failed or was stopped, read [what to do](#unfinished-rename) first.
+
 Don't rename a migration that was already applied. Void compares file names with the names that a database has recorded, so it would run the migration again.
 
-Void compares file names as text, not as numbers. Names that start with `0` or `1` run before a timestamp. A name that starts with another digit can run after it: a new database runs `20261229000000_insert.sql` before `3_add.sql`. If your project has such names, check the order each time you add a migration:
+Void compares file names as text, not as numbers. Names that start with `0` or `1` run before a timestamp. A name that starts with another digit can run after it: a new database runs `20261229000000_insert.sql` before `3_add.sql`. If your project has such names, run `void db status` each time you add a migration. It lists the migrations in the order they run. If the new one isn't last:
 
-1. Run `void db status`. It lists the migrations in the order they run.
-2. If the new migration isn't last, rename it before any database applies it, for example to `4_insert.sql`. After `9_name.sql`, continue with `9a_name.sql`, because `10_name.sql` would run first.
+- **You wrote it yourself, and `meta/_journal.json` doesn't list it:** rename it before any database applies it, for example to `4_insert.sql`. After `9_name.sql`, continue with `9a_name.sql`, because `10_name.sql` would run first.
+- **`meta/_journal.json` lists it:** keep its name. Drizzle can't continue from a renamed migration. A database that already has `3_add.sql` isn't affected. A new database runs the new migration first, which fails if it needs a table from `3_add.sql`.
 
 ### If `void db rename-migrations` failed or was stopped {#unfinished-rename}
 
-Older versions of Void could change `0001_name.sql` to a timestamp with `void db rename-migrations`. That command was removed. If it finished and you committed the new names, keep them. Another checkout can still have the old names in its local database. After you pull the new files there, run `void db reset` if you don't need its local data.
+Older versions of Void could change `0001_name.sql` to a timestamp with `void db rename-migrations`. That command was removed.
 
-If it failed or was stopped, your files, your local database and the deployed database can have different names for the same migration. Applied migrations can then run again. Before you deploy, run `void db migrate` or start the dev server, run `void db status`. It changes no files and no database.
+If it failed or was stopped, your files, your local database and the deployed database can have different names for the same migration. Applied migrations can then run again, or new databases can run them in another order. This can also be the case if you ran the command again and it finished.
 
-The rename is unfinished if `void db status` does one of these:
+- Don't deploy, start the dev server, or run any `void db` command except `void db status`.
+- Don't run `void db rename-migrations` again with any version, even if its error says so.
+- Keep every file in `db/migrations/`, with the name it has now.
 
-- It shows a migration as `pending` that was applied before the rename, under `local` or `remote`.
-- It says that `db/migrations/` and `meta/_journal.json` don't match, and they did before the rename.
+Run `void db status`. It changes no files and no database. If it prints an error, don't follow the steps in it. They are for other problems, and some of them delete migrations. Then [open an issue](https://github.com/voidzero-dev/void/issues/new) with the output.
 
-If the project is deployed to a Void platform, check that the list has a `remote` column. Without it, Void couldn't read the names in the deployed database.
+You can continue without an issue only if all of these are true, because then no database has the new names:
 
-How to continue depends on the version of Void that started the rename:
+- Every file in `db/migrations/` still has its old name.
+- `void db status` prints no error or warning.
+- It shows every migration that ran before as `applied` under `local`, and also under `remote` if you deploy to a Void platform.
 
-- **1.22.0:** run the command again with that version. It finishes the rename.
+### If another checkout has the renamed files {#renamed-migrations}
 
-  ```sh
-  npx void@1.22.0 db rename-migrations
-  ```
+If `void db rename-migrations` finished the first time you ran it, keep the new names and commit them. The database of another checkout can still have the old names, and would run the migrations again. Stop the dev server there before you pull the new files. Then, before you start it again or run `void db migrate`:
 
-- **1.21.1 or older:** don't run the command again with any version. It usually fails, and it can change the order of your migrations. Keep every file in `db/migrations/`, and [open an issue](https://github.com/voidzero-dev/void/issues/new) with the output of `void db status`.
+- **Local D1:** run `void db reset`. It deletes the data in your local database. If you need that data, [open an issue](https://github.com/voidzero-dev/void/issues/new) instead.
+- **PostgreSQL or MySQL:** don't reset or migrate the database, because the `DATABASE_URL` in `.env` can be your deployed database. Run `void db status`. If it shows a migration as `pending` that already ran, [open an issue](https://github.com/voidzero-dev/void/issues/new).
 
 ## `void db connect` {#void-db-connect}
 

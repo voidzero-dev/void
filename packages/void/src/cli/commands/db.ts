@@ -28,7 +28,7 @@ export const dbCommand: CliCommand = defineCommand({
     'rename-migrations':
       "`void db rename-migrations` was removed. Migrations with a number, such as 0001_create.sql, keep working, so you don't have to rename them. New migrations have a timestamp and run after names that start with 0 or 1.\n" +
       'If a name starts with another digit, such as 3_add.sql, read https://void.cloud/reference/cli/database#numbered-migrations before you add a migration.\n' +
-      "If an earlier run of this command failed or was stopped, don't deploy or migrate yet. Read https://void.cloud/reference/cli/database#unfinished-rename first.",
+      "If an earlier run of this command failed or was stopped, don't deploy, migrate or run it again with an older version. Read https://void.cloud/reference/cli/database#unfinished-rename first.",
   },
   subcommands: {
     push: defineCommand({
