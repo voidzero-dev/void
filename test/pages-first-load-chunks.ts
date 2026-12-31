@@ -503,6 +503,39 @@ const text = card();`,
     }
   }, 240_000);
 
+  it('leaves stylesheet order to a custom output after an inlineChunks output', async () => {
+    const root = await createFixture(
+      app,
+      `environments: { client: { build: { rolldownOptions: { output: [
+        { dir: 'dist/inline', codeSplitting: { inlineChunks: { maxSize: 1024 } } },
+        { codeSplitting: { groups: [
+          { name: 'first', test: /first[.](css|ts)$/ },
+          { name: 'second', test: /second[.](css|ts)$/ },
+        ] } },
+      ] } } } }`,
+    );
+    try {
+      await writeFiles(root, {
+        'src/first.ts': "export const first = 'first';",
+        'src/second.ts': "export const second = 'second';",
+        [`pages/login.${app.extension}`]: app.component(
+          `import { first } from '../src/first';
+import { second } from '../src/second';
+import '../src/second.css';
+import '../src/first.css';
+const text = first + second;`,
+          'false',
+        ),
+      });
+      const out = await build(root);
+      const login = await out.page('login');
+      // The custom groups load in script order, opposite to the direct CSS imports.
+      expect(login.styles.map((file) => file.split('-')[0])).toEqual(['first', 'second']);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 240_000);
+
   it('leaves the output to the app when it sets codeSplitting', async () => {
     const root = await createFixture(
       app,
