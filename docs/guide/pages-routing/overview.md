@@ -155,15 +155,24 @@ The first request receives rendered HTML. Later navigations run the loader and u
 
 Say someone opens your blog, leaves the tab open, and follows a link after you deploy. Void loads the destination as a fresh page so the tab gets the new build. The URL keeps its query string and fragment. If the visitor was submitting a form, Void won’t send it twice.
 
-A deploy [takes a few seconds or more](https://developers.cloudflare.com/workers/versions-and-deployments/version-skew/) to reach all of Cloudflare's network. Until then, the HTML can come from one version and its scripts from the other, and a script can return a 404. Void reloads such a page until its scripts load, up to 11 times in about 95 seconds. Between reloads the server-rendered page stays on screen. It isn't interactive, and it can reload while someone reads it. Once a page has started, it doesn't reload for a missing file anymore. This works for [island pages](./islands.md) too.
+A deploy [can take a few seconds](https://developers.cloudflare.com/workers/versions-and-deployments/version-skew/) to reach all of Cloudflare's network. Until then, the HTML can come from one version and its scripts from the other, and a script can return a 404. Void reloads such a page until its scripts load, up to 11 times in about 95 seconds. It can reload while someone reads it. Between reloads the server-rendered page stays on screen, but it isn't interactive. A [client-only page](#client-only-pages) has no server-rendered content, so it stays blank until its scripts load.
 
-Void stops reloading once someone types into a field or sends a form, so it doesn't delete the text or send the form twice. They keep a page that isn't interactive until they reload it. After someone follows a link, Void waits 15 seconds before the next reload, which can cancel a link that takes longer. Void also doesn't reload a page that answers a form, because that could send the form again. It doesn't reload either when a script returns an error other than 404, or an HTML page with status 200, as a server with a fallback page does for a file it doesn't have.
+Void doesn't reload:
 
-If a deploy lost a file for good, the page reloads for the whole 95 seconds before Void gives up. Your server and analytics count each reload as a page view.
+- A page that has started, even when an image or a [lazy component](#lazy-components) is missing.
+- After someone types into a field or sends a form. A reload would delete the text or send the form twice. The page then isn't interactive until they reload it.
+- In the 15 seconds after someone follows a link, so the link can finish. A link that takes longer can be canceled by the next reload.
+- A page that answers a form, because that could send the form again.
+- When a script returns an error other than 404, or an HTML page with status 200, as a server with a fallback page does for a file it doesn't have.
+- More than twice in a row when the server has every script. Then something else stops them, such as a content blocker or a Content Security Policy.
 
-The reloads come from an inline script, which adds about 2 KB to each page. It gets the nonce when your [Content Security Policy](./content-security-policy.md) has one. A policy without a nonce blocks the script, unless `script-src` lists its hash. Chrome's console error names the hash. Without the script, a page that misses a file isn't reloaded.
+On [island pages](./islands.md) this covers the script that starts the islands and what it imports. If the file of an island itself is missing, that island isn't interactive until the visitor reloads the page.
 
-If you cache HTML on a CDN, purge it on deploy so the fresh page can load the new build. Returning old HTML again can show an error page. Prerendered files in an [`output: "static"`](../ssg.md) app use the page’s error boundary. To handle recovery yourself on all pages, set `deployRecovery: false` in your adapter options and provide an [error boundary](./errors.md). A page whose code fails to load still [loads once as a new document](./errors.md#failed-page-loads) before the error boundary shows.
+If a deploy lost a file for good, the page reloads for the whole 95 seconds before Void gives up. A client-only page is blank for that time. Your server and analytics count each reload as a page view.
+
+The reloads come from an inline script, which adds about 2 KB to each page. It gets the nonce when your [Content Security Policy](./content-security-policy.md) has one. A policy without a nonce blocks the script, unless `script-src` lists its hash. Chrome's console error names the hash. Without the script, a page that misses a file reloads at most once.
+
+If you cache HTML on a CDN, purge it on deploy so the fresh page can load the new build. If the CDN keeps returning old HTML whose scripts are gone, the page reloads until Void gives up. Prerendered files in an [`output: "static"`](../ssg.md) app reload the same way. To handle recovery yourself on all pages, set `deployRecovery: false` in your adapter options and provide an [error boundary](./errors.md). This also leaves the inline script out. A page whose code fails to load still [loads once as a new document](./errors.md#failed-page-loads) before the error boundary shows.
 
 ### Client-only pages
 
