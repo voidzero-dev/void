@@ -7,6 +7,9 @@
 # triggers no renormalization of existing files.
 * text=auto eol=lf
 
+# A unified diff prefixes unchanged lines with a space, including tab-indented code.
+patches/*.patch whitespace=-space-before-tab
+
 # Binary assets — never apply any line-ending conversion.
 *.png   binary
 *.jpg   binary

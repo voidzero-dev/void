@@ -278,11 +278,11 @@ catalogs:
       specifier: ^2.1.3
       version: 2.1.3
     '@nkzw/design':
-      specifier: 1.6.0
-      version: 1.6.0
+      specifier: 1.8.1
+      version: 1.8.1
     '@nkzw/fate':
-      specifier: 3.9.0
-      version: 3.9.0
+      specifier: 3.10.0
+      version: 3.10.0
     '@pierre/highlights':
       specifier: ^0.7.0
       version: 0.7.0
@@ -407,8 +407,8 @@ catalogs:
       specifier: ^19.3.1
       version: 19.3.1
     react-fate:
-      specifier: 3.9.0
-      version: 3.9.0
+      specifier: 3.10.0
+      version: 3.10.0
     react-router:
       specifier: ^8.5.5
       version: 8.5.5
@@ -504,6 +504,9 @@ overrides:
 
 packageExtensionsChecksum: sha256-T0jkxX6fqJfCOMTcyxXs/6UVxcSHqljxEy4ZLWBZUS4=
 
+patchedDependencies:
+  '@voidzero-dev/vite-plus-prompts@1.12.0': 72bac4b053d214d46a1ae3d524de92955087ad0365aeca16dd94ddcce8aa98bf
+
 importers:
 
   .:
@@ -588,7 +591,7 @@ importers:
         version: 26.6.12
       '@voidzero-dev/vite-plus-prompts':
         specifier: 'catalog:'
-        version: 1.12.0
+        version: 1.12.0(patch_hash=72bac4b053d214d46a1ae3d524de92955087ad0365aeca16dd94ddcce8aa98bf)
       pathslash:
         specifier: 'catalog:'
         version: 0.1.0
@@ -1005,7 +1008,7 @@ importers:
         version: 4.1.4
       '@voidzero-dev/vite-plus-prompts':
         specifier: 'catalog:'
-        version: 1.12.0
+        version: 1.12.0(patch_hash=72bac4b053d214d46a1ae3d524de92955087ad0365aeca16dd94ddcce8aa98bf)
       arktype:
         specifier: 'catalog:'
         version: 3.0.11
@@ -1120,10 +1123,10 @@ importers:
         version: 1.0.3
       '@nkzw/design':
         specifier: 'catalog:'
-        version: 1.6.0(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+        version: 1.8.1(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@nkzw/fate':
         specifier: 'catalog:'
-        version: 3.9.0(@trpc/client@11.37.2(@trpc/server@11.37.2(@types/ws@8.18.2)(typescript@7.1.2))(typescript@7.1.2))(@trpc/server@11.37.2(@types/ws@8.18.2)(typescript@7.1.2))(@voidzero-dev/vite-plus-core@8.4.5000(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.4)(tsx@4.23.16)(typescript@7.1.2)(yaml@2.9.1))(drizzle-orm@0.45.4(@cloudflare/workers-types@5.20261227.1)(@electric-sql/pglite@0.5.17)(@types/better-sqlite3@9.6.0)(@types/pg@8.23.1)(better-sqlite3@13.2.0)(kysely@0.29.10)(mysql2@3.27.0(@types/node@26.6.12))(pg@8.23.1))
+        version: 3.10.0(@trpc/client@11.37.2(@trpc/server@11.37.2(@types/ws@8.18.2)(typescript@7.1.2))(typescript@7.1.2))(@trpc/server@11.37.2(@types/ws@8.18.2)(typescript@7.1.2))(@voidzero-dev/vite-plus-core@8.4.5000(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.4)(tsx@4.23.16)(typescript@7.1.2)(yaml@2.9.1))(drizzle-orm@0.45.4(@cloudflare/workers-types@5.20261227.1)(@electric-sql/pglite@0.5.17)(@types/better-sqlite3@9.6.0)(@types/pg@8.23.1)(better-sqlite3@13.2.0)(kysely@0.29.10)(mysql2@3.27.0(@types/node@26.6.12))(pg@8.23.1))
       '@void/deploy-cloudflare':
         specifier: workspace:*
         version: link:../../../packages/deploy-cloudflare
@@ -1183,7 +1186,7 @@ importers:
         version: 19.3.1(react@19.3.1)
       react-fate:
         specifier: 'catalog:'
-        version: 3.9.0(@trpc/client@11.37.2(@trpc/server@11.37.2(@types/ws@8.18.2)(typescript@7.1.2))(typescript@7.1.2))(@trpc/server@11.37.2(@types/ws@8.18.2)(typescript@7.1.2))(@voidzero-dev/vite-plus-core@8.4.5000(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.4)(tsx@4.23.16)(typescript@7.1.2)(yaml@2.9.1))(drizzle-orm@0.45.4(@cloudflare/workers-types@5.20261227.1)(@electric-sql/pglite@0.5.17)(@types/better-sqlite3@9.6.0)(@types/pg@8.23.1)(better-sqlite3@13.2.0)(kysely@0.29.10)(mysql2@3.27.0(@types/node@26.6.12))(pg@8.23.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+        version: 3.10.0(@trpc/client@11.37.2(@trpc/server@11.37.2(@types/ws@8.18.2)(typescript@7.1.2))(typescript@7.1.2))(@trpc/server@11.37.2(@types/ws@8.18.2)(typescript@7.1.2))(@voidzero-dev/vite-plus-core@8.4.5000(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.4)(tsx@4.23.16)(typescript@7.1.2)(yaml@2.9.1))(drizzle-orm@0.45.4(@cloudflare/workers-types@5.20261227.1)(@electric-sql/pglite@0.5.17)(@types/better-sqlite3@9.6.0)(@types/pg@8.23.1)(better-sqlite3@13.2.0)(kysely@0.29.10)(mysql2@3.27.0(@types/node@26.6.12))(pg@8.23.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       shiki:
         specifier: 'catalog:'
         version: 4.8.2
@@ -1211,7 +1214,7 @@ importers:
         version: 19.3.0(@types/react@19.3.4)
       '@voidzero-dev/vite-plus-prompts':
         specifier: 'catalog:'
-        version: 1.12.0
+        version: 1.12.0(patch_hash=72bac4b053d214d46a1ae3d524de92955087ad0365aeca16dd94ddcce8aa98bf)
       drizzle-kit:
         specifier: ^0.31.11
         version: 0.31.11
@@ -1238,7 +1241,7 @@ importers:
     dependencies:
       '@nkzw/design':
         specifier: 'catalog:'
-        version: 1.6.0(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+        version: 1.8.1(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@void/edge':
         specifier: workspace:*
         version: link:../../../packages/edge
@@ -4403,12 +4406,12 @@ packages:
       '@emnapi/core': ^1.7.1 || 2.0.0-beta.2 || 2.0.0-beta.3 || 2.0.0-beta.4 || 2.0.0-beta.5 || 2.0.0-beta.6 || 2.0.0-rc.1
       '@emnapi/runtime': ^1.7.1 || 2.0.0-beta.2 || 2.0.0-beta.3 || 2.0.0-beta.4 || 2.0.0-beta.5 || 2.0.0-beta.6 || 2.0.0-rc.1
 
-  '@nkzw/design@1.6.0':
-    resolution: {integrity: sha512-VVCvufpULAyXOTfn/iF2+LdQLSDynvCbh6u7QMzsTYLXvn4GIbvUE8pcKql3OxC/FP/AQHfyQmeY5npOaJnH+Q==}
+  '@nkzw/design@1.8.1':
+    resolution: {integrity: sha512-drFTzsFn0MU/cEIFC6p4Ph7qPfjInP0WQjTh3dXA+WSMJkqcaX2FpbMXD8jfw2rICs+wOM+FvatMDifQlcNNlA==}
     engines: {node: '>=24.0.0'}
     hasBin: true
     peerDependencies:
-      '@nkzw/design-editor': ^1.6.0
+      '@nkzw/design-editor': ^1.8.1
       '@nkzw/remdx': ^21.1.1 || ^22.0.0
       fbtee: ^7.0.0
       react: ^19.0.0
@@ -4433,8 +4436,8 @@ packages:
       eslint:
         optional: true
 
-  '@nkzw/fate@3.9.0':
-    resolution: {integrity: sha512-o3dgHGgKxo29CaI+KR5RxrvKKAPN0Dga9Sul9kKvV/5UZsMcBWph2KNGisI5xse2Ncv229yqFqO6osFgUDkkaQ==}
+  '@nkzw/fate@3.10.0':
+    resolution: {integrity: sha512-FFjqmcImvYuRj7wYyG1rTVHv/uW+U9uUG7BiJLmXkaXLt/olniHImhbNKWRlb/I9+PTf8SmizxKQLJf1G36JbQ==}
     hasBin: true
     peerDependencies:
       '@trpc/client': ^11.6.0
@@ -10059,8 +10062,8 @@ packages:
     peerDependencies:
       react: ^19.3.1
 
-  react-fate@3.9.0:
-    resolution: {integrity: sha512-H4dJCnqeQeTMQNpl3pLYv3ZJ1OLQyttr+vuFX0ZPn7JKkw//H0ESH4QslphpZre6ka5mvHxVa7Ooacx4uxn4OQ==}
+  react-fate@3.10.0:
+    resolution: {integrity: sha512-ZBzum9qoHwmbM61zR5syJXyBiQaCmKEjucHDYOxX/QoxbRQgsnM4QJHIw4hck3eAoJH6C1lUhUdf0Lf6P3O82g==}
     hasBin: true
     peerDependencies:
       react: ^19.2.0
@@ -13447,7 +13450,7 @@ snapshots:
       '@tybys/wasm-util': 0.11.3
     optional: true
 
-  '@nkzw/design@1.6.0(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
+  '@nkzw/design@1.8.1(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
     dependencies:
       '@base-ui/react': 1.10.0(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@clack/prompts': 1.9.1
@@ -13469,7 +13472,7 @@ snapshots:
     optionalDependencies:
       eslint: 10.17.0(jiti@2.7.0)(supports-color@10.2.2)
 
-  '@nkzw/fate@3.9.0(@trpc/client@11.37.2(@trpc/server@11.37.2(@types/ws@8.18.2)(typescript@7.1.2))(typescript@7.1.2))(@trpc/server@11.37.2(@types/ws@8.18.2)(typescript@7.1.2))(@voidzero-dev/vite-plus-core@8.4.5000(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.4)(tsx@4.23.16)(typescript@7.1.2)(yaml@2.9.1))(drizzle-orm@0.45.4(@cloudflare/workers-types@5.20261227.1)(@electric-sql/pglite@0.5.17)(@types/better-sqlite3@9.6.0)(@types/pg@8.23.1)(better-sqlite3@13.2.0)(kysely@0.29.10)(mysql2@3.27.0(@types/node@26.6.12))(pg@8.23.1))':
+  '@nkzw/fate@3.10.0(@trpc/client@11.37.2(@trpc/server@11.37.2(@types/ws@8.18.2)(typescript@7.1.2))(typescript@7.1.2))(@trpc/server@11.37.2(@types/ws@8.18.2)(typescript@7.1.2))(@voidzero-dev/vite-plus-core@8.4.5000(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.4)(tsx@4.23.16)(typescript@7.1.2)(yaml@2.9.1))(drizzle-orm@0.45.4(@cloudflare/workers-types@5.20261227.1)(@electric-sql/pglite@0.5.17)(@types/better-sqlite3@9.6.0)(@types/pg@8.23.1)(better-sqlite3@13.2.0)(kysely@0.29.10)(mysql2@3.27.0(@types/node@26.6.12))(pg@8.23.1))':
     dependencies:
       '@trpc/client': 11.37.2(@trpc/server@11.37.2(@types/ws@8.18.2)(typescript@7.1.2))(typescript@7.1.2)
       eventsource-parser: 4.1.4
@@ -15922,7 +15925,7 @@ snapshots:
   '@voidzero-dev/vite-plus-linux-x64-musl@1.12.0':
     optional: true
 
-  '@voidzero-dev/vite-plus-prompts@1.12.0':
+  '@voidzero-dev/vite-plus-prompts@1.12.0(patch_hash=72bac4b053d214d46a1ae3d524de92955087ad0365aeca16dd94ddcce8aa98bf)':
     dependencies:
       '@clack/core': 1.6.1
       picocolors: 1.1.1
@@ -19337,9 +19340,9 @@ snapshots:
       react: 19.3.1
       scheduler: 0.28.0
 
-  react-fate@3.9.0(@trpc/client@11.37.2(@trpc/server@11.37.2(@types/ws@8.18.2)(typescript@7.1.2))(typescript@7.1.2))(@trpc/server@11.37.2(@types/ws@8.18.2)(typescript@7.1.2))(@voidzero-dev/vite-plus-core@8.4.5000(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.4)(tsx@4.23.16)(typescript@7.1.2)(yaml@2.9.1))(drizzle-orm@0.45.4(@cloudflare/workers-types@5.20261227.1)(@electric-sql/pglite@0.5.17)(@types/better-sqlite3@9.6.0)(@types/pg@8.23.1)(better-sqlite3@13.2.0)(kysely@0.29.10)(mysql2@3.27.0(@types/node@26.6.12))(pg@8.23.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1):
+  react-fate@3.10.0(@trpc/client@11.37.2(@trpc/server@11.37.2(@types/ws@8.18.2)(typescript@7.1.2))(typescript@7.1.2))(@trpc/server@11.37.2(@types/ws@8.18.2)(typescript@7.1.2))(@voidzero-dev/vite-plus-core@8.4.5000(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.4)(tsx@4.23.16)(typescript@7.1.2)(yaml@2.9.1))(drizzle-orm@0.45.4(@cloudflare/workers-types@5.20261227.1)(@electric-sql/pglite@0.5.17)(@types/better-sqlite3@9.6.0)(@types/pg@8.23.1)(better-sqlite3@13.2.0)(kysely@0.29.10)(mysql2@3.27.0(@types/node@26.6.12))(pg@8.23.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1):
     dependencies:
-      '@nkzw/fate': 3.9.0(@trpc/client@11.37.2(@trpc/server@11.37.2(@types/ws@8.18.2)(typescript@7.1.2))(typescript@7.1.2))(@trpc/server@11.37.2(@types/ws@8.18.2)(typescript@7.1.2))(@voidzero-dev/vite-plus-core@8.4.5000(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.4)(tsx@4.23.16)(typescript@7.1.2)(yaml@2.9.1))(drizzle-orm@0.45.4(@cloudflare/workers-types@5.20261227.1)(@electric-sql/pglite@0.5.17)(@types/better-sqlite3@9.6.0)(@types/pg@8.23.1)(better-sqlite3@13.2.0)(kysely@0.29.10)(mysql2@3.27.0(@types/node@26.6.12))(pg@8.23.1))
+      '@nkzw/fate': 3.10.0(@trpc/client@11.37.2(@trpc/server@11.37.2(@types/ws@8.18.2)(typescript@7.1.2))(typescript@7.1.2))(@trpc/server@11.37.2(@types/ws@8.18.2)(typescript@7.1.2))(@voidzero-dev/vite-plus-core@8.4.5000(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.4)(tsx@4.23.16)(typescript@7.1.2)(yaml@2.9.1))(drizzle-orm@0.45.4(@cloudflare/workers-types@5.20261227.1)(@electric-sql/pglite@0.5.17)(@types/better-sqlite3@9.6.0)(@types/pg@8.23.1)(better-sqlite3@13.2.0)(kysely@0.29.10)(mysql2@3.27.0(@types/node@26.6.12))(pg@8.23.1))
       react: 19.3.1
       react-dom: 19.3.1(react@19.3.1)
     transitivePeerDependencies:
