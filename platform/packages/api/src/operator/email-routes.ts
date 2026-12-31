@@ -15,6 +15,7 @@ import {
   getProjectEmailLogs,
   resolveEmailUnresolvedAttempt,
   setProjectEmailLimits,
+  setProjectEmailRecipientPolicy,
 } from '../email/admission.ts';
 import { lookupMxOverDns } from '../email/cf-domain-probes.ts';
 import {
@@ -51,7 +52,9 @@ import {
   getEmailDomainManagement,
   getEmailRecipientPolicy,
   isEmailDomainManagement,
+  listProjectEmailRecipientPolicies,
   normalizeEmailRecipientPolicy,
+  readProjectEmailPolicyState,
   repairEmailRecipientPolicyMirror,
   setEmailDomainManagement,
   setEmailRecipientPolicy,
@@ -83,14 +86,27 @@ export const emailOperatorRoutes = new Hono<ApiEnv>().use(
   capabilityMiddleware('email'),
 );
 
-function policyEffect(policy: EmailRecipientPolicy): string {
+function emailAdmissionError(error: unknown): never {
+  if (error instanceof EmailAdmissionError) {
+    throw new OperatorError(
+      error.code === 'NOT_FOUND' ? 404 : error.code === 'INVALID_REQUEST' ? 400 : 409,
+      error.message,
+      EMAIL_ADMISSION_OPERATOR_CODES[error.code],
+    );
+  }
+  throw error;
+}
+
+/** `slug` names the one project that the policy is for. */
+function policyEffect(policy: EmailRecipientPolicy, slug?: string): string {
+  const mail = slug ? `Shared-sender mail from ${slug}` : 'Shared-sender mail';
   switch (policy.mode) {
     case 'any':
-      return "Shared-sender mail reaches any recipient; addresses on the platform's own mail domain stay verified-destination-only, so no project reaches another project's inbox without its consent. Cloudflare still refuses unverified destinations until the platform mail domain is onboarded for Email Sending.";
+      return `${mail} reaches any recipient; addresses on the platform's own mail domain stay verified-destination-only, so no project reaches another project's inbox without its consent. Cloudflare still refuses unverified destinations until the platform mail domain is onboarded for Email Sending.`;
     case 'domains':
-      return `Shared-sender mail reaches verified destinations and any address on ${policy.domains.join(', ')}; addresses on the platform's own mail domain stay verified-destination-only. Cloudflare still refuses unverified destinations until the platform mail domain is onboarded for Email Sending.`;
+      return `${mail} reaches verified destinations and any address on ${policy.domains.join(', ')}; addresses on the platform's own mail domain stay verified-destination-only. Cloudflare still refuses unverified destinations until the platform mail domain is onboarded for Email Sending.`;
     default:
-      return "Shared-sender mail reaches only each project's verified destinations.";
+      return `${mail} reaches only ${slug ? 'its' : "each project's"} verified destinations.`;
   }
 }
 
@@ -98,7 +114,33 @@ async function getOperatorEmailPolicy(context: Context<ApiEnv>) {
   const db = context.get('db');
   const policy = await getEmailRecipientPolicy(db);
   await repairEmailRecipientPolicyMirror(db, context.env.ROUTING);
-  return { policy: { mode: policy.mode, domains: [...policy.domains] } };
+  const projectPolicies = await listProjectEmailRecipientPolicies(db);
+  return {
+    policy: { mode: policy.mode, domains: [...policy.domains] },
+    ...(projectPolicies.length > 0 ? { projects: projectPolicies } : {}),
+  };
+}
+
+function parseEmailPolicy(input: { mode: string; domains?: string }): EmailRecipientPolicy {
+  try {
+    return normalizeEmailRecipientPolicy(input);
+  } catch (err) {
+    if (err instanceof EmailSettingsError) {
+      throw new OperatorError(400, err.message, 'invalid_argument');
+    }
+    throw err;
+  }
+}
+
+/** Says which projects a new platform policy doesn't reach, because they have their own. */
+function keptPoliciesEffect(kept: ReadonlyArray<{ slug: string }>): string {
+  if (kept.length === 0) {
+    return '';
+  }
+  const names = kept.map(({ slug }) => slug).join(', ');
+  return kept.length === 1
+    ? ` 1 project keeps its own policy: ${names}.`
+    : ` ${kept.length} projects keep their own policy: ${names}.`;
 }
 
 export async function setOperatorEmailPolicy(
@@ -106,15 +148,7 @@ export async function setOperatorEmailPolicy(
   input: { mode: string; domains?: string },
   dryRunRequested = false,
 ) {
-  let policy: EmailRecipientPolicy;
-  try {
-    policy = normalizeEmailRecipientPolicy(input);
-  } catch (err) {
-    if (err instanceof EmailSettingsError) {
-      throw new OperatorError(400, err.message, 'invalid_argument');
-    }
-    throw err;
-  }
+  const policy = parseEmailPolicy(input);
   const db = context.get('db');
   const previous = await getEmailRecipientPolicy(db);
   const action = 'email.policy.set';
@@ -122,7 +156,8 @@ export async function setOperatorEmailPolicy(
   if (dryRunRequested) {
     return preview(action, target, {
       previous: { mode: previous.mode, domains: [...previous.domains] },
-      effect: policyEffect(policy),
+      effect:
+        policyEffect(policy) + keptPoliciesEffect(await listProjectEmailRecipientPolicies(db)),
     });
   }
   try {
@@ -181,6 +216,38 @@ async function resolveProject(db: Db, selector: string) {
   return project;
 }
 
+/**
+ * Give a project its own recipient policy, or go back to the platform's when `input` is null.
+ * `expected` is what the preview or the admin page returned. It isn't used for a preview.
+ */
+export async function setOperatorProjectEmailPolicy(
+  context: Context<ApiEnv>,
+  selector: string,
+  input: { mode: string; domains?: string } | null,
+  expected: string,
+  dryRunRequested = false,
+) {
+  const policy = input && parseEmailPolicy(input);
+  const db = context.get('db');
+  const project = await resolveProject(db, selector);
+  const state = dryRunRequested
+    ? await readProjectEmailPolicyState(db, project.id)
+    : await setProjectEmailRecipientPolicy(db, project.id, policy, expected).catch(
+        emailAdmissionError,
+      );
+  const previous = state.applied;
+  const next = policy ? { source: 'project' as const, ...policy } : state.platform;
+  const action = policy ? 'email.project-policy.set' : 'email.project-policy.clear';
+  const target = { projectId: project.id, slug: project.slug };
+  const effect =
+    policy || previous.source === 'project'
+      ? policyEffect(next, project.slug)
+      : `${project.slug} has no recipient policy of its own and follows the platform's policy. Nothing changes.`;
+  return dryRunRequested
+    ? preview(action, target, { previous, next, effect, expected: state.expected })
+    : { action, target, previous, next, effect };
+}
+
 async function setOperatorEmailLimit(
   context: Context<ApiEnv>,
   selector: string,
@@ -234,19 +301,42 @@ async function setOperatorEmailLimit(
   return { action, target, previous };
 }
 
+function emailPolicyFields(body: Record<string, unknown>) {
+  return {
+    mode: stringField(body, 'mode', { maxLength: 32 }),
+    domains: stringField(body, 'domains', { optional: true, maxLength: 100 * 254 }) || undefined,
+  };
+}
+
 emailOperatorRoutes.get('/email/policy', async (context) =>
   context.json(await getOperatorEmailPolicy(context)),
 );
 emailOperatorRoutes.post('/email/policy', async (context) => {
   const body = await readBody(context);
+  return context.json(await setOperatorEmailPolicy(context, emailPolicyFields(body), dryRun(body)));
+});
+// A project's policy has its own routes. A platform without them answers 404, where a `project`
+// field in the body of `/email/policy` would be ignored and change the whole platform.
+emailOperatorRoutes.post('/email/projects/:project/policy', async (context) => {
+  const body = await readBody(context);
   return context.json(
-    await setOperatorEmailPolicy(
+    await setOperatorProjectEmailPolicy(
       context,
-      {
-        mode: stringField(body, 'mode', { maxLength: 32 }),
-        domains:
-          stringField(body, 'domains', { optional: true, maxLength: 100 * 254 }) || undefined,
-      },
+      context.req.param('project'),
+      emailPolicyFields(body),
+      stringField(body, 'expected', { optional: true, maxLength: 64 }),
+      dryRun(body),
+    ),
+  );
+});
+emailOperatorRoutes.post('/email/projects/:project/policy/clear', async (context) => {
+  const body = await readBody(context);
+  return context.json(
+    await setOperatorProjectEmailPolicy(
+      context,
+      context.req.param('project'),
+      null,
+      stringField(body, 'expected', { optional: true, maxLength: 64 }),
       dryRun(body),
     ),
   );
@@ -396,14 +486,7 @@ emailOperatorRoutes.post('/email/attempts/:id/resolve', async (context) => {
     const result = await resolveEmailUnresolvedAttempt(db, { id, ended: true, reason });
     return context.json({ action, target, ...result });
   } catch (error) {
-    if (error instanceof EmailAdmissionError) {
-      throw new OperatorError(
-        error.code === 'NOT_FOUND' ? 404 : error.code === 'INVALID_STATE' ? 409 : 400,
-        error.message,
-        EMAIL_ADMISSION_OPERATOR_CODES[error.code],
-      );
-    }
-    throw error;
+    emailAdmissionError(error);
   }
 });
 

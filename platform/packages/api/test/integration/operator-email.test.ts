@@ -9,6 +9,7 @@ import {
   test,
   vi,
 } from 'vite-plus/test';
+import { getPlatformCapabilities } from '../../src/capabilities.ts';
 import {
   emailActionRecipients,
   emailActions,
@@ -340,6 +341,263 @@ describe('operator email recipient policy', () => {
       }),
     });
     expect(response.status).toBe(501);
+  });
+});
+
+describe('operator email recipient policy of one project', () => {
+  const POLICY = { mode: 'domains', domains: 'Partner.Example, corp.example' };
+  const DOMAINS = ['corp.example', 'partner.example'];
+
+  async function ownedProject(slug: string) {
+    const owner = await createTestUser(env.db, `${slug}-owner`);
+    return { ...(await createTestProject(env.db, owner.id, slug)), ownerJwt: owner.jwt };
+  }
+
+  /** Preview a change and apply it, as the CLI does. */
+  async function change(slug: string, body: Record<string, unknown>, action = 'policy') {
+    const path = `/email/projects/${slug}/${action}`;
+    const preview = await req(path, { ...body, dryRun: true });
+    expect(preview.status).toBe(200);
+    const { expected } = await preview.json<{ expected: string }>();
+    return req(path, { ...body, expected });
+  }
+
+  async function ownPolicy(projectId: string) {
+    const [controls] = await env.db
+      .select()
+      .from(emailProjectControls)
+      .where(eq(emailProjectControls.project_id, projectId));
+    return controls?.recipient_policy ?? null;
+  }
+
+  test('previews, sets, lists and clears the policy, and records each change', async () => {
+    const project = await ownedProject('handbook');
+    await req('/email/policy', { mode: 'any' });
+    await env.db.delete(operatorEvents);
+    const preview = await req('/email/projects/handbook/policy', { ...POLICY, dryRun: true });
+    expect(preview.status).toBe(200);
+    const body = await preview.json<{ expected: string; effect: string }>();
+    expect(body).toEqual({
+      dryRun: true,
+      action: 'email.project-policy.set',
+      target: { projectId: project.id, slug: 'handbook' },
+      previous: { source: 'platform', mode: 'any', domains: [] },
+      next: { source: 'project', mode: 'domains', domains: DOMAINS },
+      effect: expect.stringContaining('Shared-sender mail from handbook reaches'),
+      expected: expect.stringMatching(/^[0-9a-f]{64}$/),
+    });
+    expect(await ownPolicy(project.id)).toBeNull();
+    expect(await events()).toHaveLength(0);
+
+    const applied = await req('/email/projects/handbook/policy', {
+      ...POLICY,
+      expected: body.expected,
+    });
+    expect(applied.status).toBe(200);
+    expect(await applied.json()).toMatchObject({
+      action: 'email.project-policy.set',
+      previous: { source: 'platform', mode: 'any' },
+      next: { source: 'project', mode: 'domains', domains: DOMAINS },
+    });
+    expect(await ownPolicy(project.id)).toEqual({ mode: 'domains', domains: DOMAINS });
+    // The platform's policy and its display copy stay.
+    expect(await setting(EMAIL_RECIPIENT_POLICY_SETTING)).toEqual({ mode: 'any', domains: [] });
+    expect(await env.ROUTING.get(EMAIL_RECIPIENT_POLICY_MIRROR_KEY)).toBe(
+      JSON.stringify({ mode: 'any', domains: [] }),
+    );
+    expect(await (await req('/email/policy')).json()).toEqual({
+      policy: { mode: 'any', domains: [] },
+      projects: [{ id: project.id, slug: 'handbook', mode: 'domains', domains: DOMAINS }],
+    });
+
+    const cleared = await change('handbook', {}, 'policy/clear');
+    expect(cleared.status).toBe(200);
+    expect(await cleared.json()).toMatchObject({
+      action: 'email.project-policy.clear',
+      previous: { source: 'project', mode: 'domains', domains: DOMAINS },
+      next: { source: 'platform', mode: 'any', domains: [] },
+    });
+    expect(await ownPolicy(project.id)).toBeNull();
+    expect(await (await req('/email/policy')).json()).toEqual({
+      policy: { mode: 'any', domains: [] },
+    });
+
+    const recorded = (await events()).map(({ action, target, status }) => ({
+      action,
+      target: JSON.parse(target),
+      status,
+    }));
+    expect(recorded).toHaveLength(2);
+    expect(recorded).toEqual(
+      expect.arrayContaining([
+        {
+          action: 'email/projects/handbook/policy',
+          target: {
+            project: 'handbook',
+            mode: 'domains',
+            domains: 'partner.example, corp.example',
+          },
+          status: 'success',
+        },
+        {
+          action: 'email/projects/handbook/policy/clear',
+          target: { project: 'handbook' },
+          status: 'success',
+        },
+      ]),
+    );
+  });
+
+  test('clearing a project without its own policy succeeds and says that nothing changes', async () => {
+    const project = await ownedProject('handbook');
+    const response = await change('handbook', {}, 'policy/clear');
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      effect:
+        "handbook has no recipient policy of its own and follows the platform's policy. Nothing changes.",
+      previous: { source: 'platform', mode: 'verified' },
+      next: { source: 'platform', mode: 'verified' },
+    });
+    expect(
+      await env.db
+        .select()
+        .from(emailProjectControls)
+        .where(eq(emailProjectControls.project_id, project.id)),
+    ).toHaveLength(0);
+  });
+
+  test.each([
+    ["the project's policy", () => change('handbook', { mode: 'verified' })],
+    ["the platform's policy", () => req('/email/policy', { mode: 'any' })],
+  ])('fails when %s changed after the preview', async (_label, changePolicy) => {
+    const project = await ownedProject('handbook');
+    const path = '/email/projects/handbook/policy';
+    const preview = await req(path, { ...POLICY, dryRun: true });
+    const { expected } = await preview.json<{ expected: string }>();
+    expect((await changePolicy()).status).toBe(200);
+    const before = await ownPolicy(project.id);
+    const response = await req(path, { ...POLICY, expected });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({
+      error: 'conflict',
+      message: expect.stringContaining('changed after you saw it'),
+    });
+    expect(await ownPolicy(project.id)).toEqual(before);
+  });
+
+  test('a change without a preview fails', async () => {
+    const project = await ownedProject('handbook');
+    expect((await req('/email/projects/handbook/policy', POLICY)).status).toBe(409);
+    expect(await ownPolicy(project.id)).toBeNull();
+  });
+
+  test("the platform policy's preview names the projects that keep their own", async () => {
+    await ownedProject('handbook');
+    await ownedProject('status-page');
+    await ownedProject('wiki');
+    const effect = async () => {
+      const preview = await req('/email/policy', { mode: 'verified', dryRun: true });
+      return (await preview.json<{ effect: string }>()).effect;
+    };
+    expect(await effect()).not.toContain('own policy');
+    await change('status-page', { mode: 'any' });
+    expect(await effect()).toMatch(/ 1 project keeps its own policy: status-page\.$/);
+    await change('handbook', POLICY);
+    expect(await effect()).toMatch(/ 2 projects keep their own policy: handbook, status-page\.$/);
+
+    await req('/email/policy', { mode: 'verified' });
+    expect(await (await req('/email/policy')).json()).toMatchObject({
+      projects: [
+        { slug: 'handbook', mode: 'domains' },
+        { slug: 'status-page', mode: 'any' },
+      ],
+    });
+  });
+
+  test('accepts 100 long domains', async () => {
+    const project = await ownedProject('handbook');
+    const domains = Array.from(
+      { length: 100 },
+      (_, index) =>
+        `${'a'.repeat(60)}.${'b'.repeat(60)}.d${String(index).padStart(3, '0')}.example`,
+    );
+    const response = await change('handbook', { mode: 'domains', domains: domains.join(',') });
+    expect(response.status).toBe(200);
+    expect(await ownPolicy(project.id)).toEqual({ mode: 'domains', domains });
+    expect((await change('handbook', {}, 'policy/clear')).status).toBe(200);
+  });
+
+  test.each([
+    ['an unknown mode', { mode: 'open' }],
+    ['`domains` without any domain', { mode: 'domains' }],
+  ])('rejects %s with 400', async (_label, body) => {
+    await ownedProject('handbook');
+    for (const dryRun of [true, false]) {
+      const response = await req('/email/projects/handbook/policy', { ...body, dryRun });
+      expect(response.status).toBe(400);
+    }
+  });
+
+  test('answers 404 for an unknown project, and 501 without email', async () => {
+    const withoutEmail = {
+      PLATFORM_CAPABILITIES: JSON.stringify({ ...getPlatformCapabilities(env), email: false }),
+    };
+    for (const action of ['policy', 'policy/clear']) {
+      const missing = await req(`/email/projects/missing/${action}`, { mode: 'any', dryRun: true });
+      expect(missing.status).toBe(404);
+      expect(await missing.json()).toMatchObject({ message: 'Project not found' });
+      const disabled = await req(
+        `/email/projects/missing/${action}`,
+        { mode: 'any', dryRun: true },
+        withoutEmail,
+      );
+      expect(disabled.status).toBe(501);
+    }
+  });
+
+  test('only a platform administrator can change it', async () => {
+    const project = await ownedProject('handbook');
+    const other = await createTestUser(env.db, 'normal-user');
+    const { expected } = await (
+      await req('/email/projects/handbook/policy', { ...POLICY, dryRun: true })
+    ).json<{ expected: string }>();
+    const issued = await app.fetch(
+      new Request(`http://localhost/projects/${project.id}/tokens`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${project.ownerJwt}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ name: 'CI' }),
+      }),
+      env,
+    );
+    expect(issued.ok).toBe(true);
+    const projectToken = (await issued.json<{ token: string }>()).token;
+    expect(projectToken).toEqual(expect.any(String));
+    for (const credential of [project.ownerJwt, other.jwt, projectToken, 'invalid']) {
+      token = credential;
+      for (const action of ['policy', 'policy/clear']) {
+        const response = await req(`/email/projects/handbook/${action}`, { ...POLICY, expected });
+        expect([401, 403]).toContain(response.status);
+      }
+    }
+    expect(await ownPolicy(project.id)).toBeNull();
+  });
+
+  test('a transferred project keeps its policy, and a deleted one leaves nothing behind', async () => {
+    const project = await ownedProject('handbook');
+    const next = await createTestUser(env.db, 'next-owner');
+    await change('handbook', { mode: 'any' });
+    const transfer = await req(`/projects/${project.id}/owner`, { userId: next.id });
+    expect(transfer.status).toBe(200);
+    expect(await ownPolicy(project.id)).toEqual({ mode: 'any', domains: [] });
+
+    await env.db.delete(projects).where(eq(projects.id, project.id));
+    expect(await env.db.select().from(emailProjectControls)).toHaveLength(0);
+    expect(await (await req('/email/policy')).json()).toEqual({
+      policy: { mode: 'verified', domains: [] },
+    });
   });
 });
 

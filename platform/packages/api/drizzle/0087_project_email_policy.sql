@@ -1,0 +1,1 @@
+ALTER TABLE "email_project_controls" ADD COLUMN "recipient_policy" jsonb;

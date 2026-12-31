@@ -1,9 +1,11 @@
-/** Installation email policy is authoritative in Postgres. KV is a display hint. */
+/** Email policies are authoritative in Postgres. KV only has a display copy of the platform's. */
 
-import { desc, eq, sql } from 'drizzle-orm';
+import { sha256Hex } from '@void/deploy-core';
+import { asc, desc, eq, isNotNull, sql } from 'drizzle-orm';
 import type { Db, DbOrTx } from '../db.ts';
 import { generateId } from '../id.ts';
 import { getPlatformSetting, setPlatformSetting } from '../platform-settings.ts';
+import { projects } from '../schema.ts';
 import { emailProjectControls } from './admission-schema.ts';
 import { emailCacheOutbox } from './connection-schema.ts';
 import { isValidEmailDomain, MAX_DOMAIN_LENGTH, normalizeEmailDomain } from './domain-name.ts';
@@ -13,6 +15,9 @@ export type EmailRecipientPolicy = Readonly<{
   mode: EmailRecipientPolicyMode;
   domains: ReadonlyArray<string>;
 }>;
+/** The policy that applies to one project, and whether it is the project's own. */
+export type ProjectEmailRecipientPolicy = Readonly<{ source: 'platform' | 'project' }> &
+  EmailRecipientPolicy;
 export type EmailDomainManagement = 'self-serve' | 'admin';
 
 export const EMAIL_RECIPIENT_POLICY_SETTING = 'email.recipientPolicy';
@@ -90,27 +95,70 @@ export function normalizeEmailRecipientPolicy(input: unknown): EmailRecipientPol
   return { mode: 'domains', domains: [...normalized].sort() };
 }
 
-function readStoredPolicy(value: unknown): EmailRecipientPolicy | null {
+/** A policy that this version can't read is enforced as `verified`, the strictest one. */
+function readStoredPolicy(value: unknown, location: string): EmailRecipientPolicy {
   try {
     return normalizeEmailRecipientPolicy(value);
   } catch {
-    return null;
+    console.error(`[email-settings] ${location} is malformed; enforcing the default policy`);
+    return DEFAULT_EMAIL_RECIPIENT_POLICY;
   }
 }
 
 export async function getEmailRecipientPolicy(db: DbOrTx): Promise<EmailRecipientPolicy> {
   const stored = await getPlatformSetting(db, EMAIL_RECIPIENT_POLICY_SETTING);
-  if (stored === null) {
-    return DEFAULT_EMAIL_RECIPIENT_POLICY;
-  }
-  const policy = readStoredPolicy(stored);
-  if (policy === null) {
-    console.error(
-      `[email-settings] ${EMAIL_RECIPIENT_POLICY_SETTING} is malformed; enforcing the default policy`,
-    );
-    return DEFAULT_EMAIL_RECIPIENT_POLICY;
-  }
-  return policy;
+  return stored === null
+    ? DEFAULT_EMAIL_RECIPIENT_POLICY
+    : readStoredPolicy(stored, EMAIL_RECIPIENT_POLICY_SETTING);
+}
+
+/** The policy that applies to a project whose `recipient_policy` is `own`. */
+export async function resolveProjectEmailRecipientPolicy(
+  db: DbOrTx,
+  own: EmailRecipientPolicy | null,
+): Promise<ProjectEmailRecipientPolicy> {
+  return own === null
+    ? { source: 'platform', ...(await getEmailRecipientPolicy(db)) }
+    : {
+        source: 'project',
+        ...readStoredPolicy(own, 'email_project_controls.recipient_policy'),
+      };
+}
+
+export async function getProjectEmailRecipientPolicy(
+  db: DbOrTx,
+  projectId: string,
+): Promise<ProjectEmailRecipientPolicy> {
+  const [controls] = await db
+    .select({ own: emailProjectControls.recipient_policy })
+    .from(emailProjectControls)
+    .where(eq(emailProjectControls.project_id, projectId));
+  return resolveProjectEmailRecipientPolicy(db, controls?.own ?? null);
+}
+
+/**
+ * The policy that applies to a project and the platform's. A change sends `expected` back, so that
+ * it fails when either policy changed after the administrator saw them.
+ */
+export async function readProjectEmailPolicyState(db: DbOrTx, projectId: string) {
+  const applied = await getProjectEmailRecipientPolicy(db, projectId);
+  const platform = await resolveProjectEmailRecipientPolicy(db, null);
+  const expected = await sha256Hex(JSON.stringify([projectId, applied, platform]));
+  return { applied, platform, expected };
+}
+
+/** Every project with its own policy. An administrator set each one, so the list stays short. */
+export async function listProjectEmailRecipientPolicies(db: DbOrTx) {
+  const rows = await db
+    .select({ id: projects.id, slug: projects.slug, own: emailProjectControls.recipient_policy })
+    .from(emailProjectControls)
+    .innerJoin(projects, eq(projects.id, emailProjectControls.project_id))
+    .where(isNotNull(emailProjectControls.recipient_policy))
+    .orderBy(asc(projects.slug));
+  return rows.map(({ id, slug, own }) => {
+    const { mode, domains } = readStoredPolicy(own, 'email_project_controls.recipient_policy');
+    return { id, slug, mode, domains };
+  });
 }
 
 export function serializeEmailRecipientPolicyMirror(policy: EmailRecipientPolicy): string {
