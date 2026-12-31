@@ -333,3 +333,33 @@ it('delivers data frames without a space after the colon', async () => {
   }
   expect(chunks).toEqual(['x', ' indented', 'y']);
 });
+
+it('keeps the spaces at the end of plain text frames', async () => {
+  vi.mocked(ofetch.raw).mockResolvedValue({
+    _data: makeSSEStream([
+      ': keep-alive\n\nid: 1\ndata: Hello \n\n',
+      'data: wor',
+      'ld \r\n\r\ndata:  \r\r',
+      'data: \n\n',
+      'data: {"response":"again "} \n\n',
+      'data: ! ',
+    ]),
+  } as never);
+  const chunks: Array<string> = [];
+  for await (const chunk of fetchStream('/api/stream')) {
+    chunks.push(chunk);
+  }
+  expect(chunks).toEqual(['Hello ', 'world ', ' ', '', 'again ', '! ']);
+});
+
+it.each(['data: last\n\ndata: [DONE] \n\ndata: late\n\n', 'data: last\n\ndata: [DONE] '])(
+  'finishes on [DONE] followed by a space in %j',
+  async (text) => {
+    vi.mocked(ofetch.raw).mockResolvedValue({ _data: makeSSEStream([text]) } as never);
+    const chunks: Array<string> = [];
+    for await (const chunk of fetchStream('/api/stream')) {
+      chunks.push(chunk);
+    }
+    expect(chunks).toEqual(['last']);
+  },
+);
