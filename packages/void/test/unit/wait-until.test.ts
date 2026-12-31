@@ -121,7 +121,7 @@ describe('waitUntil', () => {
 
   it('throws outside a request', () => {
     expect(() => waitUntil(Promise.resolve())).toThrow(
-      /waitUntil\(\) ran outside a request\. .*In tests, call it inside testEnv\.run\(\)\./,
+      /waitUntil\(\) ran outside a request\. Call it inside a handler\. .*In tests, call it inside testEnv\.run\(\)\./,
     );
   });
 

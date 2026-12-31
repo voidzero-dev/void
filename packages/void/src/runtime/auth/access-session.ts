@@ -85,7 +85,10 @@ type SessionAction =
   | { kind: 'start'; identity: CloudflareAccessIdentity }
   | { kind: 'connect'; identity: CloudflareAccessIdentity };
 
-/** Which session a request without a matching one may begin, if any. */
+/**
+ * Which session a request without a matching one may begin, if any. One for a `connection` is never
+ * saved, and also serves a request whose cookies the browser doesn't get.
+ */
 type SessionStart = 'session' | 'connection' | null;
 
 /** The person a request is from: the verified identity, or on the dev server the dev user. */
@@ -105,10 +108,11 @@ function requestIdentity(
  * same person (or, on the dev server, while a request without one belongs
  * to the dev user), and while that person's account kept it (see `accessAccount`).
  * A verified identity for someone else starts their session in its place, when the
- * request may start one; on a WebSocket upgrade, the connection gets that person
- * without saving a session. When the token couldn't be checked, the request is
- * signed out but the session is kept, so an outage of the certs endpoint doesn't
- * end everyone's session. Anything else ends it.
+ * request may start one; on a WebSocket upgrade, or where the browser doesn't get
+ * the cookies, that person is signed in for the connection or request only. When
+ * the token couldn't be checked, the request is signed out but the session is kept,
+ * so an outage of the certs endpoint doesn't end everyone's session. Anything else
+ * ends it.
  */
 function decideSession(input: {
   access: AccessCheck;
@@ -383,7 +387,7 @@ async function appCallUser(
 }
 
 /**
- * A session for one WebSocket connection. It is never saved and its token is
+ * A session for one WebSocket connection or call. It is never saved and its token is
  * never sent, so nothing can look it up or refresh it later. It claims a saved
  * session's lifetime, so app code doesn't see a long-lived socket as expired.
  */
@@ -462,10 +466,11 @@ export function accessSessionPlugin(options: {
             // that keeps no cookies would leave a session row per connection. Without the
             // request there is nothing to check, so nobody signs in.
             const request = bound?.request ?? ctx.request;
+            const discardsCookies = bound?.discardsCookies === true;
             const start: SessionStart =
               !request || !(await isTrustedRequestOrigin(request, ctx.context.options, ctx.context))
                 ? null
-                : request.headers.get('upgrade')?.toLowerCase() === 'websocket'
+                : discardsCookies || request.headers.get('upgrade')?.toLowerCase() === 'websocket'
                   ? 'connection'
                   : 'session';
             const started = bound ? startedFor.get(bound.request) : undefined;
@@ -493,7 +498,7 @@ export function accessSessionPlugin(options: {
               await setSessionCookie(ctx, state);
             } else if (action.kind !== 'hide') {
               // Whether it's dropped or replaced, the current session ends here.
-              if (current) {
+              if (current && !discardsCookies) {
                 try {
                   await ctx.context.internalAdapter.deleteSession(current.session.token);
                 } catch (error) {

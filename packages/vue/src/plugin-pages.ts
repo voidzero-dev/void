@@ -287,7 +287,7 @@ import { renderPageDocument${appSetup ? ', appStateScript, requestAppSetup' : ''
 import { recordRenderedModules } from "void/_pages-render";
 import { patchProps } from "@void/vue/pages-client";${appSetup ? generateSsrAppSetup(appSetup) : ''}
 
-${generateComponentManifest(scan, pagesDir)}
+${generateComponentManifest(scan, pagesDir, { server: true })}
 
 export async function renderPage(pageObj, assetTags, requestUrl${appSetup ? ', request' : ''}) {
   const PageComponent = (await components[pageObj.component]()).default;

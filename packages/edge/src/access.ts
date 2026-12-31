@@ -40,6 +40,24 @@ export const ACCESS_ASSERTION_PLACEHOLDER = 'void-stripped';
  */
 export const ACCESS_IDENTITY_BINDING = '__VOID_ACCESS_IDENTITY';
 
+/** The visitor's Access token, which Cloudflare Access adds to every request it lets through. */
+export const ACCESS_ASSERTION_HEADER = 'cf-access-jwt-assertion';
+
+/** Whether `name` (lowercase) says who Access signed in: its token, or what dispatch sets for it. */
+export function isAccessHeader(name: string): boolean {
+  return name === ACCESS_ASSERTION_HEADER || name.startsWith(ACCESS_IDENTITY_HEADER_PREFIX);
+}
+
+/** Whether Void can sign a user in by the request header `name` (lowercase). The only list of them. */
+export function isSignInHeader(name: string): boolean {
+  return name === 'cookie' || name === 'authorization' || isAccessHeader(name);
+}
+
+/** Whether the request carries a header that Void can sign a user in by. */
+export function hasSignInHeader(headers: Headers): boolean {
+  return [...headers.keys()].some(isSignInHeader);
+}
+
 /** Whether the request carries any dispatch-owned Access identity header. */
 export function hasAccessIdentityHeaders(headers: Headers): boolean {
   for (const name of headers.keys()) {

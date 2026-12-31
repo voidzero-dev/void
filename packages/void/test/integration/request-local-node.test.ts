@@ -6,7 +6,7 @@ import { expect, it, onTestFinished } from 'vite-plus/test';
 import { createPackageFixtureDir } from '../../../../test/integration-helpers.ts';
 
 const outsideRequest =
-  'waitUntil() ran outside a request. Void begins one for an HTTP request, cron run, queue batch, email, WebSocket route event, Durable State call or workflow step. In tests, call it inside testEnv.run().';
+  'waitUntil() ran outside a request. Call it inside a handler. At the top of a file, start the promise without waitUntil(). Void begins one for an HTTP request, cron run, queue batch, email, WebSocket route event, Durable State call or workflow step. In tests, call it inside testEnv.run().';
 
 const script = `
 const { beginRequest, requestLocal, waitUntil } = await import('void');

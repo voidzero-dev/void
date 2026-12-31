@@ -221,7 +221,7 @@ function generateRendererModule(
 import { renderReactPage } from "@void/react/pages-server";
 import { nonceAttr } from "void/pages-head";
 
-${generateComponentManifest(scan, pagesDir)}
+${generateComponentManifest(scan, pagesDir, { server: true })}
 
 ${preambleFunction(isDev)}
 

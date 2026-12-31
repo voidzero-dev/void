@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
 import { isolateCache } from '@void/deploy-core/async';
 import type { IsolateCache } from '@void/deploy-core/async';
-import { hasAccessIdentityHeaders } from '@void/edge';
+import { hasSignInHeader } from '@void/edge';
 import { betterAuth } from 'better-auth';
 import type { BetterAuthOptions, BetterAuthPlugin } from 'better-auth';
 import { createAuthMiddleware } from 'better-auth/api';
@@ -20,6 +20,7 @@ import type { MySqlAuthDateType } from '../../config.ts';
 import { envContext } from '../env/raw.ts';
 import { ranHandlerMiddleware } from '../handler/composition.ts';
 import type { CloudContext } from '../handler/index.ts';
+import { getRequestScope } from '../request-scope.ts';
 import {
   hasRuleCachePolicy,
   isPageResponse,
@@ -37,7 +38,7 @@ import {
   requestSessionCookies,
   withSessionCookie,
 } from './response.ts';
-import { withAuthState } from './state.ts';
+import { readAuthState, withAuthState } from './state.ts';
 import { isTrustedRequestOrigin } from './trusted-origin.ts';
 
 export type VoidAuthDialect = 'sqlite' | 'postgresql' | 'mysql';
@@ -529,9 +530,27 @@ function resolveUserConfig(
  * `auth.api.*` calls set during the pass's route, once the middleware starts collecting.
  * Its own storage rather than a request local, so a rewrite's inner pass ends with its route.
  */
-type VoidAuthPass = { request: Request; cookies: Array<string> | null };
+type VoidAuthPass = {
+  request: Request;
+  cookies: Array<string> | null;
+  /** See `VoidAuthRequest`. */
+  discardsCookies: boolean;
+};
 
 const authPasses = new AsyncLocalStorage<VoidAuthPass>();
+
+function currentAuthPass(): VoidAuthPass {
+  const pass = authPasses.getStore();
+  if (!pass) {
+    throw new Error('auth: Better Auth read the request outside an auth pass.');
+  }
+  return pass;
+}
+
+/** The pass for a request whose response answers it, so its cookies go where the request came from. */
+function answeringPass(request: Request): VoidAuthPass {
+  return { request, cookies: null, discardsCookies: getRequestScope()?.calledByApp === true };
+}
 
 /**
  * Collects the cookies `auth.api.*` calls set for the current pass. Router calls
@@ -658,15 +677,9 @@ function mergeAuthCookies(
  * trusts, following Better Auth's own origin check for its endpoints. The
  * request is not rejected; it is resolved without a user.
  */
-async function sessionHeaders(
-  request: Request,
-  auth: ReturnType<typeof betterAuth>,
-): Promise<Headers> {
+function sessionHeaders(request: Request, trusted: boolean): Headers {
   const headers = lookupHeaders(request);
-  if (
-    !headers.has('cookie') ||
-    (await isTrustedRequestOrigin(request, auth.options, auth.$context))
-  ) {
+  if (trusted || !headers.has('cookie')) {
     return headers;
   }
 
@@ -762,11 +775,10 @@ export function createVoidAuthRuntime(
       // The instance serves later requests too (see createVoidAuth), so this is always the
       // current pass's request, never the one the instance was built for.
       get request() {
-        const pass = authPasses.getStore();
-        if (!pass) {
-          throw new Error('auth: Better Auth read the request outside an auth pass.');
-        }
-        return pass.request;
+        return currentAuthPass().request;
+      },
+      get discardsCookies() {
+        return currentAuthPass().discardsCookies;
       },
       dev: runtime.dev === true,
     };
@@ -839,10 +851,12 @@ export function createVoidAuthRuntime(
     runtime: VoidAuthRuntimeOptions,
     database: AuthDatabase,
   ): Promise<AuthState | null> {
-    return authPasses.run({ request, cookies: null }, async () => {
+    // A room's lookup. It returns no cookies, and the Worker has answered with its own.
+    return authPasses.run({ request, cookies: null, discardsCookies: true }, async () => {
       const auth = await createVoidAuth(request, env, runtime, database);
+      const trusted = await isTrustedRequestOrigin(request, auth.options, auth.$context);
       const result = await auth.api.getSession({
-        headers: await sessionHeaders(request, auth),
+        headers: sessionHeaders(request, trusted),
         asResponse: false,
         returnHeaders: true,
       });
@@ -862,10 +876,10 @@ export function createVoidAuthRuntime(
     if (c.req.path.startsWith('/__')) {
       c.set('user', null);
       c.set('session', null);
-      return next();
+      return withAuthState({ user: null, state: null, ignoresVisitor: true }, next);
     }
 
-    const pass: VoidAuthPass = { request: c.req.raw, cookies: null };
+    const pass = answeringPass(c.req.raw);
     return authPasses.run(pass, () => runAuthPass(c, next, runtime, database, pass));
   }
 
@@ -877,14 +891,22 @@ export function createVoidAuthRuntime(
     pass: VoidAuthPass,
   ): Promise<void> {
     const requestUrl = c.originalUrl?.()?.href ?? c.req.raw.url;
-    const auth = await createVoidAuth(c.req.raw, c.env as VoidAuthEnv, runtime, database);
+    // The app's auth configuration can make calls too. Until the decision they are for nobody, unless
+    // this is a rewrite, whose request already has one.
+    const undecided = { user: null, state: null, ignoresVisitor: true, ...readAuthState() };
+    const auth = await withAuthState(undecided, () =>
+      createVoidAuth(c.req.raw, c.env as VoidAuthEnv, runtime, database),
+    );
     c.set('__voidAuth', auth);
 
-    const result = await auth.api.getSession({
-      headers: await sessionHeaders(c.req.raw, auth),
-      asResponse: false,
-      returnHeaders: true,
-    });
+    const trusted = await isTrustedRequestOrigin(c.req.raw, auth.options, auth.$context);
+    const result = await withAuthState({ ...undecided, ignoresVisitor: !trusted }, () =>
+      auth.api.getSession({
+        headers: sessionHeaders(c.req.raw, trusted),
+        asResponse: false,
+        returnHeaders: true,
+      }),
+    );
 
     const state = result.response ?? null;
     c.set('user', state?.user ?? null);
@@ -910,15 +932,12 @@ export function createVoidAuthRuntime(
     // The session lookup's own cookies are already in `result.headers`.
     const forwardedCookies: Array<string> = [];
     pass.cookies = forwardedCookies;
-    await withAuthState({ user: state?.user ?? null, state }, next);
+    await withAuthState({ user: state?.user ?? null, state, ignoresVisitor: !trusted }, next);
 
     // `auth.api.*` calls skip Better Auth's origin check, so a cross-site form
     // post must not sign the browser in or out through an app route.
     let forwarded = forwardedCookies;
-    if (
-      forwarded.length > 0 &&
-      !(await isTrustedRequestOrigin(c.req.raw, auth.options, auth.$context))
-    ) {
+    if (forwarded.length > 0 && !trusted) {
       console.warn(
         `auth: Did not send cookies set by auth.api calls on a ${c.req.method} request from ${c.req.header('origin')}. Add this origin to auth trustedOrigins if it should change the session.`,
       );
@@ -931,10 +950,7 @@ export function createVoidAuthRuntime(
       requestUrl,
     );
 
-    const credentialed =
-      ['cookie', 'authorization', 'cf-access-jwt-assertion'].some((header) =>
-        c.req.raw.headers.has(header),
-      ) || hasAccessIdentityHeaders(c.req.raw.headers);
+    const credentialed = hasSignInHeader(c.req.raw.headers);
     appendAuthHeaders(
       c,
       headers,
@@ -957,7 +973,7 @@ export function createVoidAuthRuntime(
     if (auth) {
       return auth.handler(c.req.raw);
     }
-    return authPasses.run({ request: c.req.raw, cookies: null }, async () => {
+    return authPasses.run(answeringPass(c.req.raw), async () => {
       const created = await createVoidAuth(c.req.raw, c.env as VoidAuthEnv, runtime, database);
       return created.handler(c.req.raw);
     });

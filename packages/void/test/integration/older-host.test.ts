@@ -165,7 +165,7 @@ afterAll(async () => {
 
 const helpers = "export { beginRequest, requestLocal, waitUntil } from 'void/handler';";
 
-// Only `void/auth` brings a request scope of this version, which has `AsyncLocalStorage`.
+// `void/auth` also reads the request that the app's version began.
 describe.each([
   { bundles: 'void/handler', contents: helpers },
   {

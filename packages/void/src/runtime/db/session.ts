@@ -1,5 +1,6 @@
 import type { DrizzleD1Database } from 'drizzle-orm/d1';
-import { getRuntimeRequestResource, requireRuntimeBinding } from '../env/runtime.ts';
+import { requireRuntimeBinding } from '../env/runtime.ts';
+import { readRequestResource } from '../request-local.ts';
 import { getRequestScope } from '../request-scope.ts';
 
 export type DbSessionStart = D1SessionConstraint | { bookmark: D1SessionBookmark };
@@ -41,8 +42,9 @@ export interface DbSessionAccess {
  * read as if they had none.
  */
 function inSharedSession<T>(key: object, initialize: () => T, outsideScope: () => T): T {
-  return getRequestScope()?.sharesD1Session
-    ? getRuntimeRequestResource(key, initialize)
+  const scope = getRequestScope();
+  return scope?.sharesD1Session
+    ? readRequestResource(scope.d1Sessions ?? scope.resources, key, initialize)
     : outsideScope();
 }
 
@@ -59,7 +61,7 @@ export function createD1SessionAccess(bindingName: string): DbSessionAccess {
         throw new Error(
           getRequestScope()
             ? `db: ${helper}() isn't available in a framework's handlers or in a request that beginRequest() started, where Void carries no D1 bookmark. Use createDb(binding, { session }) and getBookmark(client).`
-            : `db: ${helper}() requires Void's request scope. In framework-owned handlers, use createDb(binding, { session }) and getBookmark(client).`,
+            : `db: ${helper}() requires Void's request scope. Call it in middleware or a handler, not at the top of a file. In framework-owned handlers, use createDb(binding, { session }) and getBookmark(client).`,
         );
       },
     );

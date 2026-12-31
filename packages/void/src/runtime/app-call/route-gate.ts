@@ -43,7 +43,9 @@ export const appCallRouteGate: MiddlewareHandler = async (c, next) => {
     return next();
   }
   // A `c.rewrite()` in the handler admitted here runs the gate again, and is the callee's own choice.
+  // So does a call the handler makes to its own app with `fetch` from `void/client`.
   if (scope.routeGate === 'admitted') {
+    exemptFromRoutingRules();
     return next();
   }
   const handler = answeringRouteHandler(matchedRoutes, c);

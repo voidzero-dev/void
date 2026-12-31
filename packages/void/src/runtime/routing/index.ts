@@ -39,6 +39,7 @@ import {
   requestSessionCookies,
   withSessionCookie,
 } from '../auth/response.ts';
+import { loadOutsideRequest } from '../env/runtime.ts';
 import { executeComposedHandler, getHandlerComposition } from '../handler/composition.ts';
 import type { HandlerLeaf } from '../handler/composition.ts';
 import { VoidAssetRewriteError } from '../handler/index.ts';
@@ -1052,10 +1053,10 @@ export function createModuleLoader<T>(load: () => Promise<T>, cache = true): () 
   let module: T | undefined;
   return async () => {
     if (!cache) {
-      return load();
+      return loadOutsideRequest(load);
     }
     if (!module) {
-      module = await load();
+      module = await loadOutsideRequest(load);
     }
     return module;
   };
@@ -1066,6 +1067,7 @@ export {
   createWorkerFetch,
   prerenderPathsResponse,
 } from './worker.ts';
+export { loadOutsideRequest } from '../env/runtime.ts';
 export { hasRuntimeCredential } from './void-header-boundary.ts';
 export { createClientAssetTags, createManifestLoader } from './assets.ts';
 export { createSsrFallback, createAssetNotFound } from './pages.ts';

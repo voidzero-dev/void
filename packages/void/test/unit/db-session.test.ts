@@ -484,7 +484,7 @@ describe.each(clients)('$module / $bindingName session lifecycle', (testCase) =>
       const { db, getBookmark, setSession } = await loadClient();
       const { withSession, env } = mockBinding();
       const guidance =
-        'In framework-owned handlers, use createDb(binding, { session }) and getBookmark(client).';
+        'Call it in middleware or a handler, not at the top of a file. In framework-owned handlers, use createDb(binding, { session }) and getBookmark(client).';
       const check = () => {
         for (const start of [{ bookmark: AFTER_SAVE }, 'first-unconstrained'] as const) {
           expect(() => setSession(start)).toThrow(

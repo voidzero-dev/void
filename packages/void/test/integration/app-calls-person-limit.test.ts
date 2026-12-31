@@ -66,8 +66,14 @@ export const GET = defineHandler(async (c) => {
   };`,
   'auth.ts': `import { defineAuth } from 'void/auth';
 import { cloudflareAccess } from 'void/auth/cloudflare-access';
+import { askFromAuth } from './src/from-auth';
 export default defineAuth(({ defaults, env }) => ({
   ...defaults,
+  async trustedOrigins(request) {
+    if (request?.headers.has('x-ask')) await askFromAuth();
+    // Better Auth asks once without a request, as it starts.
+    return request ? ['https://partner.example'] : [];
+  },
   plugins: [
     cloudflareAccess({
       teamDomain: String(env.ACCESS_TEAM_DOMAIN),
@@ -113,6 +119,33 @@ export const GET = defineHandler(async (c) => {
   }
   return c.json({ person: await whoIsAsking() });
 });
+`,
+  // Calls from the app's auth configuration, and who they were for.
+  'src/from-auth.ts': `import { fetch } from 'void/client';
+import { whoIsAsking } from './ask';
+export const askedFromAuth: Array<unknown> = [];
+export async function askFromAuth() {
+  askedFromAuth.push({ user: (await fetch('/me')).user, person: await whoIsAsking() });
+}
+`,
+  'routes/me.ts': `import { defineHandler } from 'void';
+import { getUser } from 'void/auth';
+export const GET = defineHandler(() => ({ user: getUser()?.email ?? null }));
+`,
+  'routes/asked-from-auth.ts': `import { defineHandler } from 'void';
+import { askedFromAuth } from '../src/from-auth';
+export const GET = defineHandler(() => askedFromAuth.splice(0));
+`,
+  // Who is signed in, who a call is for, and who a call from the app's call to itself is for.
+  'routes/ask.ts': `import { defineHandler } from 'void';
+import { getUser } from 'void/auth';
+import { fetch } from 'void/client';
+import { whoIsAsking } from '../src/ask';
+export const POST = defineHandler(async () => ({
+  user: getUser()?.email ?? null,
+  person: await whoIsAsking(),
+  inner: (await fetch('/call')).person,
+}));
 `,
   // One call as the stream opens and one a minute later, on the same request.
   'routes/stream.ts': `import { defineHandler } from 'void';
@@ -439,6 +472,35 @@ describe('a call for a person on a native deploy', () => {
       expect(await response.json()).toEqual([PERSON, PERSON]);
     },
   );
+
+  it('is for the user that the request is signed in as', async () => {
+    const ask = async (origin: string) => {
+      const { headers } = await signedIn();
+      const init = { method: 'POST', headers: { ...headers, origin } };
+      return (await dashboard('/ask', init)).json();
+    };
+    expect(await ask(dashboardUrl.origin)).toEqual({ user: PERSON, person: PERSON, inner: PERSON });
+    expect(await ask('https://other.example')).toEqual({ user: null, person: null, inner: null });
+  });
+
+  it("is for nobody until the app's auth has decided who is signed in", async () => {
+    const nobody = { user: null, person: null };
+    const ask = async (origin: string) => {
+      const { headers } = await signedIn();
+      const init = { method: 'POST', headers: { ...headers, origin, 'x-ask': '1' } };
+      const answer = await (await dashboard('/ask', init)).json();
+      const asked = await (await dashboard('/asked-from-auth')).json<Array<unknown>>();
+      return { answer, asked };
+    };
+    const trusted = await ask('https://partner.example');
+    expect(trusted.asked[0]).toEqual(nobody);
+    expect(trusted.answer).toEqual({ user: PERSON, person: PERSON, inner: PERSON });
+
+    const other = await ask('https://other.example');
+    expect(other.asked.length).toBeGreaterThan(0);
+    expect(other.asked).toEqual(other.asked.map(() => nobody));
+    expect(other.answer).toEqual({ user: null, person: null, inner: null });
+  });
 
   it('counts from when the request entered, not from when the person was verified', async () => {
     const late = async () => ({ headers: { 'x-late-token': await accessToken() } });

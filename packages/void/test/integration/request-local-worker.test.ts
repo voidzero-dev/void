@@ -35,6 +35,10 @@ async function write(path: string, contents: string): Promise<void> {
 const files = {
   'src/trail.ts': `import { requestLocal } from 'void';
 export const trail = requestLocal(() => []);
+/** Whether the top of a file could read the request that loaded it. */
+export function inRequest() {
+  try { return trail.get() !== undefined; } catch { return false; }
+}
 `,
   'routes/visit.ts': `import { trail } from '../src/trail.ts';
 export async function GET(c) {
@@ -55,24 +59,30 @@ export default {
   },
 };
 `,
-  'crons/sync.ts': `import { trail } from '../src/trail.ts';
+  'crons/sync.ts': `import { inRequest, trail } from '../src/trail.ts';
+const top = inRequest();
 export default async function (controller, env) {
   trail.get().push('cron ' + controller.cron);
   await Promise.resolve();
+  await env.EVENTS.put('cron top', JSON.stringify(top));
   await env.EVENTS.put('cron', JSON.stringify(trail.get()));
 }
 `,
-  'email/_default.ts': `import { trail } from '../src/trail.ts';
+  'email/_default.ts': `import { inRequest, trail } from '../src/trail.ts';
+const top = inRequest();
 export default async function (message, env) {
   trail.get().push('email ' + message.from);
   await Promise.resolve();
+  await env.EVENTS.put('email top', JSON.stringify(top));
   await env.EVENTS.put('email', JSON.stringify(trail.get()));
 }
 `,
-  'queues/emails.ts': `import { trail } from '../src/trail.ts';
+  'queues/emails.ts': `import { inRequest, trail } from '../src/trail.ts';
+const top = inRequest();
 export default async function (batch, env) {
   for (const message of batch.messages) trail.get().push('message ' + message.body.n);
   await Promise.resolve();
+  await env.EVENTS.put('queue top', JSON.stringify(top));
   await env.EVENTS.put('queue', JSON.stringify(trail.get()));
 }
 `,
@@ -263,6 +273,7 @@ describe('the request scope in a generated Worker', () => {
     const worker = await runtime.getWorker();
     await worker.scheduled({ cron: '*/5 * * * *' });
     expect(await event('cron')).toEqual(['cron */5 * * * *']);
+    expect(await event('cron top')).toBe(false);
   });
 
   it('runs each queue batch as one request', async () => {
@@ -273,6 +284,7 @@ describe('the request scope in a generated Worker', () => {
     ]);
     expect(result.outcome).toBe('ok');
     expect(await event('queue')).toEqual(['message 1', 'message 2']);
+    expect(await event('queue top')).toBe(false);
   });
 
   it('runs each inbound email as one request', async () => {
@@ -290,6 +302,7 @@ describe('the request scope in a generated Worker', () => {
     );
     expect(response.status).toBe(200);
     expect(await event('email')).toEqual(['email sender@example.com']);
+    expect(await event('email top')).toBe(false);
   });
 
   it('runs each WebSocket message as its own request', async () => {

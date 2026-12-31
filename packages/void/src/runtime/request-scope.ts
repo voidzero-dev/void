@@ -15,7 +15,8 @@ import {
   REQUEST_SERVER_API_SYMBOL,
   requireCloudflareWaitUntil,
 } from './request-local.ts';
-import type { RequestLocal, RequestScopeView, RequestServerApi } from './request-local.ts';
+import type { RequestResources, RequestScopeView, RequestServerApi } from './request-local.ts';
+import { readBodyInRequest } from './response-body.ts';
 import { isPrerender } from './routing/prerender-context.ts';
 
 /**
@@ -27,6 +28,19 @@ export type WaitUntilHost = {
 };
 
 export type RuntimeRequestScope = RequestScopeView & {
+  /** Whether this is a call of the app to itself (`openLocalRequest()`), which no browser made. */
+  calledByApp?: true;
+  /**
+   * Where a call of the app to itself (`openLocalRequest()`) finds the D1 session of its caller. Any
+   * other request keeps its own in `resources`.
+   */
+  d1Sessions?: RequestResources;
+  /**
+   * Closes the database connections that this request opened. Only a call of the app to itself has
+   * it: many can run in one invocation, and workerd allows few connections at once. The connections
+   * of any other request close after a second without a query.
+   */
+  connectionClosers?: Array<() => void>;
   /**
    * Void handles the whole request, including D1 bookmarks, so `void/db` may read D1
    * through one replica-capable session for it. A framework's request reads the primary.
@@ -62,11 +76,6 @@ function trackBackgroundWork(scope: RuntimeRequestScope, promise: Promise<unknow
   const work = keepWork(keep, promise, scope.onBackgroundError);
   scope.background.add(work);
   void work.then(() => scope.background.delete(work));
-}
-
-/** @internal Read a local without throwing outside a request. */
-export function peekRequestLocal<T>(local: RequestLocal<T>): T | undefined {
-  return requestScopeStorage.getStore() ? local.get() : undefined;
 }
 
 /** @internal The current scope, if any. */
@@ -121,6 +130,43 @@ export function openRequest<T>(fn: () => T, sharesD1Session: boolean, host?: Wai
     }) as T;
   }
   return result;
+}
+
+/**
+ * @internal Run `fn` as the request of a call the app makes to itself with `fetch` from
+ * `void/client`. It has its own signed-in user and request locals. It still shares the caller's D1
+ * session, so each reads what the other wrote, and the caller waits for its `waitUntil()` work.
+ *
+ * An app can keep the user in a database connection's settings, so the call never uses its caller's
+ * connection. Its own closes when the call has ended: its response was read, and its `waitUntil()`
+ * work is done.
+ */
+export async function openLocalRequest(fn: () => Promise<Response>): Promise<Response> {
+  const caller = getRequestScope();
+  const scope = createScope(caller?.sharesD1Session ?? false, caller);
+  scope.calledByApp = true;
+  const closers: Array<() => void> = (scope.connectionClosers = []);
+  if (caller) {
+    scope.d1Sessions = caller.d1Sessions ?? caller.resources;
+    if (caller.onBackgroundError) {
+      scope.onBackgroundError = caller.onBackgroundError;
+    }
+  }
+  const end = () => {
+    void settleBackground(scope).then(() => {
+      for (const close of closers) {
+        close();
+      }
+    });
+  };
+  return requestScopeStorage.run(scope, async () => {
+    try {
+      return readBodyInRequest(await fn(), end);
+    } catch (error) {
+      end();
+      throw error;
+    }
+  });
 }
 
 /**

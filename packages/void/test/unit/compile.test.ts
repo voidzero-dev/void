@@ -102,7 +102,7 @@ describe('compileRouteTable', () => {
     );
 
     expect(code).toContain('app.notFound(__routingRuntime.trackNotFound(__createSsrFallback(');
-    expect(code).toContain('load: () => import("/src/main.ssr.ts")');
+    expect(code).toContain('load: () => __loadOutsideRequest(() => import("/src/main.ssr.ts"))');
     expect(code).toContain('"entryId":"src/main.client.tsx"');
     expect(code).toContain('"reactRefresh":true');
   });

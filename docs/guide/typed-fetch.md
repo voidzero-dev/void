@@ -111,4 +111,35 @@ export default defineRender(async (c, assetTags) => {
 });
 ```
 
-Server-side calls to your app forward the incoming request's `cookie` and `authorization` headers. Explicit headers take precedence. For an external `baseURL`, supply authentication headers explicitly.
+Server-side calls that a request makes to your app run as its visitor. Each of these headers that a call doesn't set comes from the incoming request: `cookie` and `authorization`, the `cf-access-jwt-assertion` header of [Cloudflare Access](./auth.md#cloudflare-access), and the `void-access-*` headers that a Void platform adds for a [visitor it verified](./platform/administration/zero-trust.md#what-your-app-receives). For an external `baseURL`, supply authentication headers explicitly.
+
+A call that sets an Access header of another user gets none of the visitor's cookies or Access headers. It still gets the visitor's `authorization`, unless it sets its own. When Access signs a user in for a call, the sign-in lasts for that call only: it saves [no session](./auth.md#cloudflare-access), and ends none.
+
+A call has no more rights than the request that made it. In an app that uses `void/auth`, a `POST` or other write, or a WebSocket connection, from another origin doesn't sign the visitor in. Its calls then forward no Access headers and no cookies, including your own cookies, because Void can't tell which ones sign someone in. To allow an origin, add it to [`trustedOrigins`](./auth.md#customization). Calls that your auth configuration makes before Void has decided who is signed in, such as in a `trustedOrigins` function, don't forward them either.
+
+A [WebSocket room](./websockets.md), cron job or queue consumer has no request to forward, so its calls run without a user unless you set the headers.
+
+Each call is a [request](./request-state.md#what-counts-as-a-request) of its own, also when it runs for the same visitor. It has its own `requestLocal()` values, and `getUser()` returns the user of the headers it was sent with. In the code that made the call, both stay as they were:
+
+```ts
+// routes/api/summary.ts
+import { defineHandler } from 'void';
+import { getUser } from 'void/auth';
+import { fetch } from 'void/client';
+import { env } from 'void/env';
+
+export const GET = defineHandler(async () => {
+  const reports = await fetch('/api/reports', {
+    headers: { authorization: `Bearer ${env.REPORTS_TOKEN}` },
+  });
+  return { reports, name: getUser()?.name }; // still the visitor's name
+});
+```
+
+This call sets only `authorization`, so it also sends the visitor's `cookie`. With Void's auth, `getUser()` in `/api/reports` is then the visitor too, and your own code checks the token.
+
+To give a route a value from the caller, send it in the request. The call uses the same D1 session as its caller, and work that it passes to `waitUntil()` keeps running as long as the caller's own.
+
+With PostgreSQL or MySQL, each call that queries opens its own database connection, even inside `db.transaction()`, and closes it when the call ends. It doesn't see what an open transaction of its caller wrote. A call that doesn't query opens none.
+
+Opening a connection takes a few round trips to the database, so call a shared function instead of a route where that matters. A Worker can have [six connections open at once](https://developers.cloudflare.com/workers/platform/limits/#simultaneous-open-connections). Further calls wait for one to close. Don't make calls inside a transaction that make calls inside a transaction themselves: once six wait for each other, none can finish.

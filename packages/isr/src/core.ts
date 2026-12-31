@@ -1,4 +1,4 @@
-import { hasAccessIdentityHeaders, matchLiteralPattern, matchSegmentPattern } from '@void/edge';
+import { hasSignInHeader, matchLiteralPattern, matchSegmentPattern } from '@void/edge';
 
 /**
  * Bump when a cached response accepted by an older writer can no longer be
@@ -311,14 +311,7 @@ function negotiatesLiveOnlyMediaType(request: Request): boolean {
 
 /** Return whether credentials or negotiated media types require an ISR bypass. */
 export function shouldBypassIsr(request: Request): boolean {
-  return (
-    request.headers.has('Cookie') ||
-    request.headers.has('Authorization') ||
-    // Access in front of a native deploy sends its token; platform dispatch sends the identity.
-    request.headers.has('Cf-Access-Jwt-Assertion') ||
-    hasAccessIdentityHeaders(request.headers) ||
-    negotiatesLiveOnlyMediaType(request)
-  );
+  return hasSignInHeader(request.headers) || negotiatesLiveOnlyMediaType(request);
 }
 
 /** Only document navigations may read a framework's shared HTML cache. */

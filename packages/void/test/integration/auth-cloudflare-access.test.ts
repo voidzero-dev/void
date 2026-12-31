@@ -160,6 +160,22 @@ export const POST = GET;
 `;
   await write('routes/index.ts', 'export const GET = () => new Response("ok");\n');
   await write('routes/me.ts', route);
+  // Calls `/me`, or `path`, with the method and headers it's sent, and reports who is signed in there
+  // and here.
+  await write(
+    'routes/call-me.ts',
+    `import { defineHandler } from 'void';
+import { getUser } from 'void/auth';
+import { fetch } from 'void/client';
+const signedIn = () => getUser()?.email ?? null;
+export const POST = defineHandler(async (c) => {
+  const before = signedIn();
+  const { method, path = '/me', ...headers } = await c.req.json();
+  const { email } = await fetch(path, { method, headers });
+  return { before, inner: email, after: signedIn() };
+});
+`,
+  );
   await write(
     'routes/identity.ts',
     `import { defineHandler, getAccessIdentity } from 'void';
@@ -195,23 +211,28 @@ export default defineWebSocket({
       return new Response('Unauthorized', { status: 401 });
     }
   },
-  onRequest: () => Response.json({ token: getSession()?.session.token ?? null }),
+  onRequest: (ctx) =>
+    Response.json({ email: ctx.user?.email ?? null, token: getSession()?.session.token ?? null }),
 });
 `,
   );
-  // Adds the Worker's user to a `?whoami` answer from a room.
+  // Adds the Worker's user to a `?whoami` answer from a room, and with `?whoami=call` who its call
+  // of `/me` signs in.
   await write(
     'middleware/02.whoami.ts',
     `import { defineMiddleware } from 'void';
 import { getUser } from 'void/auth';
+import { fetch } from 'void/client';
 export default defineMiddleware(async (c, next) => {
   if (c.req.query('whoami') === undefined) {
     return next();
   }
   const worker = getUser()?.email ?? '';
+  const called = c.req.query('whoami') === 'call' ? await fetch('/me') : null;
   await next();
   c.res = new Response(c.res.body, c.res);
   c.res.headers.set('x-worker-user', worker);
+  if (called) c.res.headers.set('x-called-user', called.email ?? 'nobody');
 });
 `,
   );
@@ -400,6 +421,80 @@ function describeApp(mode: 'dev' | 'production') {
       expect(jar.sessionToken()).toBe(session);
     });
 
+    it('signs a call of the app to itself in as the visitor, or as the user of its own token', async () => {
+      const call = async (visitor: Record<string, string>, own: Record<string, string>) => {
+        const response = await fetch(`${server.base}/call-me`, {
+          method: 'POST',
+          headers: { ...visitor, 'content-type': 'application/json', origin: server.base },
+          body: JSON.stringify(own),
+        });
+        const text = await response.text();
+        expect(response.status, `${text}\n${server.output().slice(-3000)}`).toBe(200);
+        return JSON.parse(text) as unknown;
+      };
+      // Signed in already, so that counting starts no session.
+      const headers = {
+        'cf-access-jwt-assertion': await sign(),
+        cookie: (await signIn()).header(),
+      };
+      const count = async () =>
+        (await fetch(`${server.base}/session-count`, { headers })).json<number>();
+      const ada = { 'cf-access-jwt-assertion': await sign({ email: 'ada@example.test' }) };
+      const bob = { 'cf-access-jwt-assertion': await sign({ email: 'bob@example.test' }) };
+      const before = await count();
+      expect(await call(ada, {})).toEqual({
+        before: 'ada@example.test',
+        inner: 'ada@example.test',
+        after: 'ada@example.test',
+      });
+      // The call goes on with the session that the visitor's first request started.
+      expect(await count()).toBe(before + 1);
+      expect(await call(ada, bob)).toEqual({
+        before: 'ada@example.test',
+        inner: 'bob@example.test',
+        after: 'ada@example.test',
+      });
+    });
+
+    // On `void dev`, `devUser` signs in for any request without a token.
+    const withoutToken = mode === 'dev' ? DEV_EMAIL : null;
+
+    it('gives a call of the app to itself no more rights than the request that made it', async () => {
+      const jar = await signIn();
+      const call = async (origin: string, own: Record<string, string>) => {
+        const response = await fetch(`${server.base}/call-me`, {
+          method: 'POST',
+          headers: {
+            'cf-access-jwt-assertion': await sign(),
+            cookie: jar.header(),
+            'content-type': 'application/json',
+            origin,
+          },
+          body: JSON.stringify(own),
+        });
+        return response.json<unknown>();
+      };
+      const person = 'person@example.test';
+      for (const method of ['GET', 'POST']) {
+        expect(await call(server.base, { method })).toEqual({
+          before: person,
+          inner: person,
+          after: person,
+        });
+        expect(await call('https://other.example', { method })).toEqual({
+          before: null,
+          inner: withoutToken,
+          after: null,
+        });
+      }
+      const bob = { 'cf-access-jwt-assertion': await sign({ email: 'bob@example.test' }) };
+      expect(await call('https://other.example', bob)).toEqual({
+        before: null,
+        inner: 'bob@example.test',
+        after: null,
+      });
+    });
+
     it('ends the session when the token has expired', async () => {
       const jar = await signIn();
       const now = Math.floor(Date.now() / 1000);
@@ -463,6 +558,54 @@ function describeApp(mode: 'dev' | 'production') {
       });
       return await response.json<number>();
     }
+
+    it('keeps the saved sessions as they are in a call of the app to itself', async () => {
+      const email = 'caller@example.test';
+      const token = await sign({ email });
+      const jarOf = async (user: string) => {
+        const jar = new CookieJar();
+        await me(jar, { token: await sign({ email: user }) });
+        return jar;
+      };
+      const other = 'called@example.test';
+      const others = await jarOf(other);
+      const called = { 'cf-access-jwt-assertion': await sign({ email: other }) };
+      const calls: Array<[own: Record<string, string>, inner: string]> = [
+        [{}, email],
+        [{ path: '/socket' }, email],
+        [{ cookie: 'theme=dark' }, email],
+        [{ cookie: others.header() }, email],
+        [called, other],
+        [{ ...called, method: 'POST' }, other],
+        [{ ...called, path: '/socket' }, other],
+        [{ ...called, cookie: 'theme=dark' }, other],
+      ];
+      for (const [own, inner] of calls) {
+        const label = JSON.stringify(Object.keys(own));
+        const before = await sessionCount();
+        const response = await fetch(`${server.base}/call-me`, {
+          method: 'POST',
+          headers: {
+            'cf-access-jwt-assertion': token,
+            'content-type': 'application/json',
+            origin: server.base,
+          },
+          body: JSON.stringify(own),
+        });
+        const jar = new CookieJar().apply(response);
+        expect(await response.json(), label).toEqual({ before: email, inner, after: email });
+        // Only the caller's own session is new, and the browser goes on with it.
+        expect(await sessionCount(), label).toBe(before + 1);
+        const session = jar.sessionToken();
+        expect(session, label).toBeDefined();
+        expect((await me(jar, { token })).response.headers.getSetCookie(), label).toEqual([]);
+        expect(jar.sessionToken(), label).toBe(session);
+        expect(await sessionCount(), label).toBe(before + 1);
+      }
+      const kept = others.sessionToken();
+      await me(others, { token: called['cf-access-jwt-assertion'] });
+      expect(others.sessionToken()).toBe(kept);
+    });
 
     it('creates one session row per signed-in request', async () => {
       const before = await sessionCount();
@@ -619,6 +762,28 @@ function describeApp(mode: 'dev' | 'production') {
         expect(await sessionCount()).toBe(before);
       });
 
+      it("gives the Worker's calls of the app to itself the same user as the upgrade", async () => {
+        const token = await sign();
+        const jar = await signInTo('/me', token);
+        const called = async (origin: string) =>
+          (await upgrade('/socket?whoami=call', token, { jar, origin })).headers['x-called-user'];
+        expect(await called(server.base)).toBe('person@example.test');
+        expect(await called('https://other.example')).toBe(withoutToken ?? 'nobody');
+      });
+
+      it("saves no session for the Worker's calls of the app to itself", async () => {
+        const token = await sign({ email: 'socket@example.test' });
+        const before = await sessionCount();
+        for (const origin of [server.base, null, 'https://other.example']) {
+          const { headers, cookies } = await upgrade('/socket?whoami=call', token, { origin });
+          expect(headers['x-called-user']).toBe(
+            origin === 'https://other.example' ? (withoutToken ?? 'nobody') : 'socket@example.test',
+          );
+          expect(cookies).toEqual([]);
+        }
+        expect(await sessionCount()).toBe(before);
+      });
+
       it('neither replaces a session nor connects the token’s user from an untrusted origin', async () => {
         const jar = await signInTo('/me', await sign({ email: 'socket@example.test' }));
         const before = await sessionCount();
@@ -715,7 +880,10 @@ function describeApp(mode: 'dev' | 'production') {
         headers: { 'cf-access-jwt-assertion': await sign({ email: 'room@example.test' }) },
       });
       const jar = new CookieJar().apply(response);
-      expect(await response.json()).toEqual({ token: jar.sessionToken()?.split('.')[0] });
+      expect(await response.json()).toEqual({
+        email: 'room@example.test',
+        token: jar.sessionToken()?.split('.')[0],
+      });
       expect(await sessionCount()).toBe(before + 1);
     });
 
@@ -878,6 +1046,25 @@ describe('a production build behind Void platform dispatch', () => {
     jar.apply(signedIn);
     expect(await signedIn.json()).toEqual({ email: 'person@example.test', name: 'Person Example' });
     expect(jar.sessionToken()).toBeDefined();
+  });
+
+  it('signs a call of the app to itself in as its caller', async () => {
+    const call = async (origin: string, method: string) => {
+      const response = await fetch(`${server.base}/call-me`, {
+        method: 'POST',
+        headers: { ...dispatched, 'content-type': 'application/json', origin },
+        body: JSON.stringify({ method }),
+      });
+      return response.json<unknown>();
+    };
+    for (const method of ['GET', 'POST']) {
+      for (const [origin, email] of [
+        [server.base, 'person@example.test'],
+        ['https://other.example', null],
+      ] as const) {
+        expect(await call(origin, method)).toEqual({ before: email, inner: email, after: email });
+      }
+    }
   });
 
   it("cloudflareAccess() refuses an identity verified for an audience the app doesn't accept", async () => {

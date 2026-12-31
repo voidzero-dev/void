@@ -57,6 +57,17 @@ export function recordAppCallScope(scope: AppCallScope): void {
 }
 
 /**
+ * What a call of the app to itself records of its caller's request, whose `scope` this is: the app
+ * call it's part of, which limits how deep calls nest. A call with other credentials is for another
+ * user, so it takes nobody along.
+ */
+export function localAppCallScope(scope: AppCallScope, sameUser: boolean): AppCallScope {
+  return sameUser
+    ? scope
+    : { ...scope, incoming: scope.incoming && { ...scope.incoming, person: null }, outgoing: null };
+}
+
+/**
  * Notes the person `cloudflareAccess()` verified itself, outside a platform, so this app's calls
  * carry them until their request's time is up. A platform's grant takes precedence: dispatch
  * verified that person too.

@@ -37,6 +37,7 @@ const INVALID_ADDRESS =
   "at most 64 characters before the '@' and 254 in total).";
 import { createInboundTestHarness } from '../../src/runtime/email/testing.ts';
 import { envContext } from '../../src/runtime/env/raw.ts';
+import { loadOutsideRequest } from '../../src/runtime/env/runtime.ts';
 
 vi.mock('cloudflare:email', () => ({
   EmailMessage: class MockEmailMessage {
@@ -283,7 +284,10 @@ function buildEmailDispatcher(
     .replaceAll(/\(\) => import\((".*?")\)/g, '() => __modules[$1]');
 
   // oxlint-disable-next-line typescript/no-unsafe-call -- Execute the generated fixture with its test bindings.
-  return new Function('__modules', `${body}\nreturn __emailHandler;`)(modules) as never;
+  return new Function('__modules', '__loadOutsideRequest', `${body}\nreturn __emailHandler;`)(
+    modules,
+    loadOutsideRequest,
+  ) as never;
 }
 
 describe('generated __emailHandler dispatch (behavioural)', () => {

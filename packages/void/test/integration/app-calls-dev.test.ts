@@ -191,6 +191,27 @@ export const GET = defineHandler((c) =>
         offline: { project: 'offline-prod' },
       },
     };`,
+    // Calls from the app's auth configuration too.
+    'auth.ts': `import { defineAuth } from 'void/auth';
+import { asked, whoIsAsking } from './src/ask';
+export default defineAuth(({ defaults }) => ({
+  ...defaults,
+  emailAndPassword: { enabled: true },
+  async trustedOrigins(request) {
+    if (request?.headers.has('x-ask')) (asked.auth ??= []).push(await whoIsAsking());
+    // Better Auth asks once without a request, as it starts.
+    return request ? ['https://partner.example'] : [];
+  },
+}));
+`,
+    'routes/ask.ts': `import { defineHandler } from 'void';
+import { asked, whoIsAsking } from '../src/ask';
+export const POST = defineHandler(async () => {
+  const { auth } = asked;
+  delete asked.auth;
+  return { auth, person: await whoIsAsking() };
+});
+`,
     'routes/connect.ts': `import { defineHandler } from 'void';
 import { callApp } from 'void/apps';
 export const GET = defineHandler(() =>
@@ -353,6 +374,21 @@ describe('app calls between two void dev servers', () => {
       user: CALLER_DEV_EMAIL,
       depth: null,
     });
+  });
+
+  it('calls for nobody until email sign-in has decided about the request', async () => {
+    const ask = async (origin: string) => {
+      const init = { method: 'POST', headers: { origin, 'x-ask': '1' } };
+      const response = await fetch(`${dashboard.base}/ask`, init);
+      expect(response.status, dashboard.output().slice(-3000)).toBe(200);
+      return response.json<{ auth: Array<string | null>; person: string | null }>();
+    };
+    const trusted = await ask('https://partner.example');
+    expect(trusted.auth[0]).toBeNull();
+    expect(trusted.person).toBe(CALLER_DEV_EMAIL);
+    const other = await ask('https://other.example');
+    expect([...new Set(other.auth)]).toEqual([null]);
+    expect(other.person).toBeNull();
   });
 
   it('keeps the original person and deadline when the server pulls the response body', async () => {

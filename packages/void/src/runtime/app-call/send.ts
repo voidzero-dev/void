@@ -15,6 +15,7 @@ import type { AppCallErrorCode } from '@void/edge/app-call';
 import { stripAtVoidEdge } from '@void/edge/void-header-strip';
 import type { AppName } from '../../app-names.ts';
 import { devPerson } from '../auth/dispatch-access.ts';
+import { readAuthState } from '../auth/state.ts';
 import { readRuntimeEnv } from '../env/current.ts';
 import { onWorkerd, waitUntil } from '../request-local.ts';
 import { readAppCallScope } from './state.ts';
@@ -167,7 +168,7 @@ export async function sendAppCall(
   stripAtVoidEdge(request.headers, 'request');
   const scope = readAppCallScope();
   request.headers.set(VoidHeader.CallerDepth.name, String(scope?.incoming?.depth ?? 0));
-  if (identity === 'request' && !socket) {
+  if (identity === 'request' && !socket && !readAuthState()?.ignoresVisitor) {
     setCallPerson(request.headers, scope?.outgoing, dev !== undefined);
   }
   if (dev) {

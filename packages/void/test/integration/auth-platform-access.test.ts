@@ -57,6 +57,19 @@ export const GET = defineHandler((c) => {
 });
 `,
   );
+  // Who is signed in here, and in a call of the app to itself.
+  await write(
+    'routes/call-me.ts',
+    `import { defineHandler } from 'void';
+import { getUser } from 'void/auth';
+import { fetch } from 'void/client';
+export const POST = defineHandler(async (c) => {
+  const headers = await c.req.json();
+  const inner = await fetch('/me', { retry: 0, headers }).then(({ email }) => email, ({ status }) => status);
+  return { here: getUser()?.email ?? null, inner };
+});
+`,
+  );
   if (ownAuth) {
     // Auth of its own: the defaults, with email and password sign-in.
     await write(
@@ -277,6 +290,30 @@ describe('Access sign-in on a Void platform, with no auth.ts (production)', () =
     // `auth.getSession()` in the browser asks this endpoint.
     const session = await get('/api/auth/get-session', jar, dispatched('Person@Example.test'));
     expect(await session.json()).toMatchObject({ user: { email: 'person@example.test' } });
+  });
+
+  it('signs a call of the app to itself in as its caller', async () => {
+    const person = 'person@example.test';
+    const jar = new CookieJar();
+    const call = async (origin: string, own: Record<string, string> = {}) => {
+      const response = await fetch(`${app.server.base}/call-me`, {
+        method: 'POST',
+        headers: { ...dispatched(person), 'content-type': 'application/json', origin },
+        body: JSON.stringify(own),
+      });
+      jar.apply(response);
+      return response.json<unknown>();
+    };
+    expect(await call(app.server.base)).toEqual({ here: person, inner: person });
+    expect(await call('https://other.example')).toEqual({ here: null, inner: 401 });
+    // The caller goes on with the session it has.
+    expect(await call(app.server.base, dispatched('other@example.test'))).toEqual({
+      here: person,
+      inner: 'other@example.test',
+    });
+    const next = await get('/me', jar, dispatched(person));
+    expect(next.status).toBe(200);
+    expect(next.headers.getSetCookie()).toEqual([]);
   });
 
   it('names a user from the email when the token has no name', async () => {
