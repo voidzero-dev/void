@@ -411,20 +411,35 @@ export async function runInstalledPlatformCommand(
     databaseCheckpointExists = false,
     assertRollbackSafe = databaseLock?.assertRollbackSafe,
   ): Promise<void> => {
+    if (
+      args.subcommand === 'enable' &&
+      manifest.desiredState === 'enabled' &&
+      manifest.status === 'installed'
+    ) {
+      log.info(`${manifest.deployment.displayName} is already enabled.`);
+      return;
+    }
     if (args.subcommand === 'rollback') {
       if (!runtime || !rollbackSourceRuntime) {
         throw new Error('platform: Both runtimes are required to check rollback compatibility.');
       }
       // First, so that nobody deletes projects for a rollback that can never happen.
       assertPlatformRollbackCompatibility(manifest, runtime, rollbackSourceRuntime);
+    }
+    // The other commands check this when they install the runtime, which their plan doesn't get to.
+    if (
+      runtime &&
+      (args.subcommand === 'rollback' || (args.plan && manifest.databaseSchemaDigest))
+    ) {
+      const removed = removedRollbackProtocols(runtime.manifest, [
+        manifest,
+        rollbackSourceRuntime?.manifest,
+      ]);
       if (assertRollbackSafe) {
-        await assertRollbackSafe(
-          runtime.manifest,
-          removedRollbackProtocols(runtime.manifest, [manifest, rollbackSourceRuntime.manifest]),
-        );
-      } else {
+        await assertRollbackSafe(runtime.manifest, removed);
+      } else if (removed.length > 0) {
         log.warn(
-          "This plan doesn't check whether the platform has something that only the installed version can handle. The rollback checks it.",
+          "This plan doesn't check whether the platform has something that only the installed version can handle. The command checks it when it runs without `--plan`.",
         );
       }
     }
@@ -523,14 +538,6 @@ export async function runInstalledPlatformCommand(
             }
           : {}),
       });
-      return;
-    }
-    if (
-      args.subcommand === 'enable' &&
-      manifest.desiredState === 'enabled' &&
-      manifest.status === 'installed'
-    ) {
-      log.info(`${manifest.deployment.displayName} is already enabled.`);
       return;
     }
 
@@ -942,13 +949,13 @@ export async function runInstalledPlatformCommand(
       acquireDatabaseLifecycleLock: async () =>
         Object.assign(async () => {}, {
           checkpoint: databaseLock?.checkpoint,
-          countRunningDeployments: databaseLock?.countRunningDeployments,
           assertRollbackSafe: databaseLock?.assertRollbackSafe,
           liftProjectZeroTrustFence: databaseLock?.liftProjectZeroTrustFence,
           prepareDatabase: databaseLock?.prepareDatabase,
           prepareSandboxDrain: databaseLock?.prepareSandboxDrain,
           publishAiLogging: databaseLock?.publishAiLogging,
           readAuthenticationState: databaseLock?.readAuthenticationState,
+          readOpenDeployments: databaseLock?.readOpenDeployments,
           requiredSafetyProtocols: databaseLock?.requiredSafetyProtocols,
           verifyDatabase: databaseLock?.verifyDatabase,
         }),

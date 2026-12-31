@@ -1,4 +1,8 @@
 import type { PGlite } from '@electric-sql/pglite';
+import {
+  createPlatformDeploymentManifest,
+  createPlatformInstallationManifest,
+} from '@void/platform';
 import { getPlatformRuntimeDirectory, readPlatformRuntimeManifest } from '@void/platform/installer';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 import { createTestPostgres, pgQueryConnection } from '../../../../test/postgres.ts';
@@ -45,6 +49,28 @@ afterEach(async () => {
   lock = undefined;
   await database.close();
 });
+
+/** A record without `featureSettings`, as a CLI from before them saves it. */
+async function saveInstallationRecord(platformVersion: string) {
+  const record = createPlatformInstallationManifest({
+    account: { id: 'account', name: 'Account' },
+    createdAt: '2026-10-05T00:00:00.000Z',
+    deployment: createPlatformDeploymentManifest({
+      application: { baseDomain: 'apps.example.com', zoneName: 'example.com' },
+      displayName: 'Example',
+      installationSlug: 'example',
+    }),
+    id: 'test-install',
+    ownershipNonce: '0123456789abcdef0123456789abcdef',
+    platformVersion,
+  });
+  await database.exec(
+    'ALTER TABLE __void_platform_installation ADD COLUMN IF NOT EXISTS lifecycle_manifest jsonb',
+  );
+  await database.query('UPDATE __void_platform_installation SET lifecycle_manifest = $1', [
+    JSON.stringify(record),
+  ]);
+}
 
 it('preserves every database lifecycle capability through the pool wrapper on install and resume', async () => {
   const url = 'postgresql://owner:pw@db.example.com/platform?sslmode=require';
@@ -246,6 +272,9 @@ it('allows an additive schema rollback until a Workflow, cleanup job or saved Wo
 });
 
 it('names every reason against a rollback in one error', async () => {
+  const url = 'postgresql://owner:pw@db.example.com/platform?sslmode=require';
+  await claimPlatformDatabase(url, 'test-install', 'test-owner');
+  await saveInstallationRecord('1.22.0');
   await database.exec(`
     CREATE TABLE projects (id text, slug text);
     CREATE TABLE resources (project_id text, type text);
@@ -268,6 +297,34 @@ it('names every reason against a rollback in one error', async () => {
     expect.stringMatching(/^2\. The chosen runtime can't delete Vectorize indexes[^]*\n {2}web\n/),
     expect.stringMatching(/^3\. A plan on this installation limits the Sandbox size/),
   ]);
+});
+
+it('checks what features that are off left when an older CLI dropped the marker of feature settings', async () => {
+  const url = 'postgresql://owner:pw@db.example.com/platform?sslmode=require';
+  await claimPlatformDatabase(url, 'test-install', 'test-owner');
+  const check = () =>
+    assertRollbackSafe(pgQueryConnection(database), {}, removedRollbackProtocols({}, [{}]));
+  await database.exec(`
+    CREATE TABLE projects (id text, slug text);
+    CREATE TABLE resources (project_id text, type text);
+    CREATE TABLE platform_settings (key text, value jsonb);
+    CREATE TABLE domains (project_id text);
+    INSERT INTO projects VALUES ('p1', 'web');
+    INSERT INTO domains VALUES ('p1');
+  `);
+  // This version never had them, and lacks the tables of later ones.
+  await saveInstallationRecord('1.22.0');
+  await check();
+
+  await database.exec(`
+    CREATE TABLE security_scans (project_id text, status text, input_r2_key text, finished_at timestamp);
+    CREATE TABLE deployments (project_id text, status text, retained boolean, manifest text);
+    CREATE TABLE sandbox_snapshots (project_id text);
+  `);
+  await saveInstallationRecord('1.23.0');
+  await expect(check()).rejects.toThrow(
+    'Custom domains are off, and these projects have some:\n  web\n',
+  );
 });
 
 it('refuses a rollback past project limits only while the catalog saves one', async () => {

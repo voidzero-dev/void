@@ -433,7 +433,15 @@ void platform rollback [id] --runtime /path/to/earlier/runtime
 
 The rollback then fails before it changes anything, and the error says what to do or how long to wait. If `--plan` can't reach the database, it says that it didn't check what projects and plans have.
 
-**A rollback can wait for running deployments.** If the older version can't finish them or delete what they create, new deployments fail and the rollback waits up to 25 minutes for the running ones. Then it does these checks again, because a deployment can have created something. If a check fails, nothing changes and apps can be deployed again. The same goes if you press Ctrl+C, close the terminal or cancel the CI job while it waits. New credentials that you gave the command aren't saved either. If the command is killed, new deployments keep failing until you run `void platform repair` on any computer that has the installation. The errors of those deployments and **Platform status** in the dashboard say so.
+**A rollback to a version from before `void platform feature` waits for deployments.** They can create something that the older version can't handle, so the rollback does these checks again when they have ended. New deployments fail in the meantime.
+
+- A running deployment ends within 18 minutes.
+- A queued deployment normally starts within 5 minutes. If none has been running for that long, the rollback continues without it, and the older version starts it.
+- The rollback doesn't wait for a deployment whose Worker stopped. The older version cleans up after it.
+
+If deployments are still running after 25 minutes, the rollback fails and lists their projects. Nothing has changed, and you can try again when they have ended. Versions before 0.23.0 can't end a deployment that another version started. A rollback to one waits for every deployment. If that never ends, run `void platform repair` so that the installed version can end them, or choose a later version.
+
+If a check fails after the wait, nothing changes and apps can be deployed again. Ctrl+C, a closed terminal or a cancelled CI job also stops the rollback and opens deployments again. New credentials that you gave the command aren't saved either. If the command is killed, new deployments keep failing until you run `void platform repair` on any computer that has the installation. The errors of those deployments and **Platform status** in the dashboard say so.
 
 Use Void CLI 1.13 or later to manage an installation running a runtime with managed Workflows. Once an installation has Workflow resources or saves Workflow limits in its plan catalog, choose a rollback runtime that supports managed Workflows.
 

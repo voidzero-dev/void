@@ -165,8 +165,7 @@ export type PlatformDatabaseLifecycleLock = (() => Promise<void>) & {
   /** Let API Zero Trust writers run again; called before traffic is enabled. */
   liftProjectZeroTrustFence?: () => Promise<void>;
   requiredSafetyProtocols?: Readonly<{ sandboxDrain: 0 | 1 | 2 | 3 }>;
-  /** The deployments that the platform admitted and that haven't ended. */
-  countRunningDeployments?: () => Promise<number>;
+  readOpenDeployments?: () => Promise<ReadonlyArray<PlatformOpenDeployment>>;
   /** Refuses a rollback to `target`, which lacks `protocols` that the platform database still needs. */
   assertRollbackSafe?: (
     target: PlatformRollbackTarget,
@@ -177,6 +176,16 @@ export type PlatformDatabaseLifecycleLock = (() => Promise<void>) & {
     database: PlatformRuntimeDatabaseManifest,
   ) => Promise<void>;
 };
+
+/**
+ * A deployment that the platform admitted and that hasn't ended. One is `running` while a Worker holds
+ * its lease. After that it's `abandoned`: the platform only cleans up what it left, and never runs it
+ * again.
+ */
+export type PlatformOpenDeployment = Readonly<{
+  slug: string;
+  state: 'queued' | 'running' | 'abandoned';
+}>;
 
 export type PlatformLiveAuthenticationState = NonNullable<
   Awaited<ReturnType<NonNullable<PlatformDatabaseLifecycleLock['readAuthenticationState']>>>

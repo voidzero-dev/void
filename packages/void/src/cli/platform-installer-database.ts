@@ -30,6 +30,7 @@ import type {
   InstallationCheckpointWriter,
   PlatformDatabaseState,
   PlatformDatabaseMigrationResult,
+  PlatformOpenDeployment,
   PlatformSandboxDrainPreparation,
 } from './platform-installer-types.ts';
 import type { PlatformInstallPlan } from './platform-plan.ts';
@@ -45,6 +46,8 @@ import type {
   PlatformProjectZeroTrustState,
   QueryConnection,
 } from './platform-zero-trust-uninstall.ts';
+import { compareVersions, parseVersion } from './runtime-support.ts';
+import type { Version } from './runtime-support.ts';
 
 /** How long a pool waits for the server. Pools that run migrations or hold a lock have no limit. */
 type PlatformDatabaseTimeouts = Pick<PoolConfig, 'connectionTimeoutMillis' | 'query_timeout'>;
@@ -881,11 +884,18 @@ export async function acquirePlatformDatabaseLifecycleLockConnection(
     );
   release.prepareSandboxDrain = (requiredAdmissionProtocol) =>
     preparePlatformSandboxDrainConnection(client, requiredAdmissionProtocol);
-  release.countRunningDeployments = async () => {
-    const { rows } = await client.query<{ running: number }>(
-      `SELECT count(*)::int AS running FROM deployment_operations WHERE status <> 'terminal'`,
+  release.readOpenDeployments = async () => {
+    // Cleaning up after a lost deployment takes a lease too, so the lease alone doesn't say that one
+    // is running.
+    const { rows } = await client.query<PlatformOpenDeployment>(
+      `SELECT projects.slug, CASE
+         WHEN operation.status = 'queued' THEN 'queued'
+         WHEN operation.status = 'running' AND operation.lease_expires_at > now() THEN 'running'
+         ELSE 'abandoned' END AS state
+       FROM deployment_operations operation JOIN projects ON projects.id = operation.project_id
+       WHERE operation.status <> 'terminal' ORDER BY projects.slug`,
     );
-    return rows[0].running;
+    return rows;
   };
   release.assertRollbackSafe = (target, protocols) => assertRollbackSafe(client, target, protocols);
   release.verifyDatabase = (runtimeDirectory, database) =>
@@ -1271,7 +1281,7 @@ export type PlatformRollbackGuardedProtocol = Extract<
 type PlatformRollbackGuard =
   | Readonly<{ inUse: string; refusal: string; always?: true }>
   | Readonly<{ planLimits: ReadonlyArray<keyof PlanLimits>; always?: undefined }>
-  | Readonly<{ featuresThatAreOff: true; always?: undefined }>
+  | Readonly<{ featuresThatAreOff: true; always: true }>
   | Readonly<{
       feature: PlatformCapabilityName;
       /** The `type` in the `resources` table, and in the `cf-resource` jobs that delete it. */
@@ -1286,7 +1296,8 @@ type PlatformRollbackGuard =
 const PLATFORM_ROLLBACK_GUARDS: Readonly<
   Record<PlatformRollbackGuardedProtocol, PlatformRollbackGuard>
 > = {
-  featureSettings: { featuresThatAreOff: true },
+  // An older CLI can drop the marker when it saves the installation record.
+  featureSettings: { always: true, featuresThatAreOff: true },
   flagship: { feature: 'flagship', resource: 'flagship', title: 'feature flags', always: true },
   cloudflareArtifacts: {
     feature: 'artifacts',
@@ -1427,6 +1438,8 @@ export function listedProjects(slugs: ReadonlyArray<string>): Array<string> {
     : lines;
 }
 
+const LAST_VERSION_WITHOUT_FEATURE_SETTINGS: Version = [1, 22, 0];
+
 /** What a runtime without feature settings leaves alone while the feature is off. */
 type PlatformFeatureLeftover = Readonly<{
   /** Follows "these projects have". */
@@ -1485,10 +1498,25 @@ async function findStateOfFeaturesThatAreOff(
   client: QueryConnection,
   target: PlatformRollbackTarget,
 ): Promise<Array<string>> {
-  const { rows } = await client.query<{ installation_id: string; lifecycle_manifest: unknown }>(
-    'SELECT installation_id, lifecycle_manifest FROM __void_platform_installation',
+  const { rows } = await client.query<{ lifecycle_manifest: unknown }>(
+    'SELECT lifecycle_manifest FROM __void_platform_installation',
   );
-  const { capabilities } = parsePlatformInstallationManifest(rows[0].lifecycle_manifest).deployment;
+  const record = parsePlatformInstallationManifest(rows[0].lifecycle_manifest);
+  // A platform that never had feature settings doesn't lose them, and can lack the tables below.
+  const installedVersion = parseVersion(record.platformVersion);
+  if (
+    record.featureSettings !== 1 &&
+    installedVersion &&
+    compareVersions(installedVersion, LAST_VERSION_WITHOUT_FEATURE_SETTINGS) <= 0
+  ) {
+    return [];
+  }
+  const { capabilities } = record.deployment;
+  // A disabled platform cleans up nothing, and its API rejects the commands below.
+  const enableFirst =
+    record.desiredState === 'disabled'
+      ? `The platform is disabled, so run \`void platform enable ${record.id}\` first. `
+      : '';
   const reasons: Array<string> = [];
   for (const name of PLATFORM_SWITCH_FEATURES) {
     const { title, plural, runtime, whenOff, deployBinding } = PLATFORM_FEATURES[name];
@@ -1516,7 +1544,7 @@ async function findStateOfFeaturesThatAreOff(
         [
           `${title} ${plural ? 'are' : 'is'} off, and these projects have ${left.what}:`,
           ...listedProjects(found.rows.map(({ slug }) => slug)),
-          `The chosen runtime ${left.problem}. Turn ${title} on with \`void platform feature ${platformFeatureSlug(name)} on --connection ${rows[0].installation_id}\`, or ${left.otherwise}. Then try again.`,
+          `The chosen runtime ${left.problem}. ${enableFirst}Turn ${title} on with \`void platform feature ${platformFeatureSlug(name)} on --connection ${record.id}\`, or ${left.otherwise}. Then try again.`,
         ].join('\n'),
       );
     }

@@ -39,7 +39,10 @@ import { SECURITY_PUBLIC_REQUEST_OPEN_STATES_SQL, securityScans } from './schema
 import { queueSecuritySweeps } from './sweeps.ts';
 
 const DAY_MS = 24 * 60 * 60_000;
-/** Raw scan output is kept 30 days (D28), swept 50 scans a run from a ROUTING cursor. */
+/**
+ * Raw scan output is kept 30 days (D28), swept 50 scans a run from a ROUTING cursor. The CLI repeats
+ * this in `FEATURE_LEFTOVERS` (platform-installer-database.ts), so change both.
+ */
 const RAW_OUTPUT_RETENTION_MS = 30 * DAY_MS;
 const RAW_SWEEP_LIMIT = 50;
 const RAW_SWEEP_CURSOR_KEY = 'security-audits:raw-output-sweep';
