@@ -90,6 +90,35 @@ describe('waitUntil', () => {
     }
   });
 
+  it('leaves work alone that nothing can keep alive, so the caller can still run it', async () => {
+    const failing = {
+      waitUntil() {
+        throw new Error('This context has no invocation.');
+      },
+    };
+    const cases: Array<[run: (start: () => void) => void, message: string]> = [
+      [(start) => start(), 'ran outside a request.'],
+      [(start) => withRuntimeEnv({}, start, failing), 'no invocation'],
+      [
+        (start) => {
+          vi.stubGlobal('Cloudflare', { compatibilityFlags: {} });
+          beginRequest(start);
+        },
+        'ran outside a request.',
+      ],
+    ];
+    for (const [run, message] of cases) {
+      const insert = vi.fn(() => Promise.resolve('row'));
+      // A query runs each time something calls its `then()`.
+      const query = { then: (...on: Parameters<Promise<string>['then']>) => insert().then(...on) };
+      expect(() => run(() => waitUntil(query as Promise<string>))).toThrow(message);
+      await later('settled');
+      expect(insert).not.toHaveBeenCalled();
+      expect(await query).toBe('row');
+      expect(insert).toHaveBeenCalledTimes(1);
+    }
+  });
+
   it('throws outside a request', () => {
     expect(() => waitUntil(Promise.resolve())).toThrow(
       /waitUntil\(\) ran outside a request\. .*In tests, call it inside testEnv\.run\(\)\./,

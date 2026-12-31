@@ -9,11 +9,11 @@
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import {
-  keepInvocationAlive,
+  keepWork,
   onWorkerd,
   REQUEST_SCOPE_SYMBOL,
   REQUEST_SERVER_API_SYMBOL,
-  settled,
+  requireCloudflareWaitUntil,
 } from './request-local.ts';
 import type { RequestLocal, RequestScopeView, RequestServerApi } from './request-local.ts';
 import { isPrerender } from './routing/prerender-context.ts';
@@ -51,14 +51,15 @@ shared[REQUEST_SCOPE_SYMBOL] ??= new AsyncLocalStorage<RuntimeRequestScope>();
 const requestScopeStorage: AsyncLocalStorage<RuntimeRequestScope> = shared[REQUEST_SCOPE_SYMBOL];
 
 function trackBackgroundWork(scope: RuntimeRequestScope, promise: Promise<unknown>): void {
-  const work = settled(promise, scope.onBackgroundError);
+  const { host } = scope;
   // workerd cancels a request's work once the response ends unless a `waitUntil` holds it. At
   // module scope there is none. Node targets need none: the server process keeps the work running.
-  if (scope.host) {
-    scope.host.waitUntil(work);
-  } else if (onWorkerd()) {
-    keepInvocationAlive(work);
-  }
+  const keep = host
+    ? (kept: Promise<void>) => host.waitUntil(kept)
+    : onWorkerd()
+      ? requireCloudflareWaitUntil()
+      : () => {};
+  const work = keepWork(keep, promise, scope.onBackgroundError);
   scope.background.add(work);
   void work.then(() => scope.background.delete(work));
 }

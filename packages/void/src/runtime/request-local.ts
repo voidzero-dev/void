@@ -192,12 +192,23 @@ export function beginRequest<T>(fn: () => T): BeginRequestResult<T> {
   return begin(() => startResult(fn()));
 }
 
-/** @internal Resolves once `promise` settles. A failure goes to `onError`. */
-export function settled(
+/**
+ * @internal Passes `keep` a promise that resolves once `promise` settles, and returns it. A failure
+ * goes to `onError`. A Drizzle query runs each time something calls its `then()`, so that only happens
+ * after `keep` has taken the work. If `keep` throws, the query hasn't run, and the caller can await it.
+ */
+export function keepWork(
+  keep: (work: Promise<void>) => void,
   promise: Promise<unknown>,
   onError: (error: unknown) => void = logBackgroundError,
 ): Promise<void> {
-  return Promise.resolve(promise).then(() => {}, onError);
+  let start: (() => void) | undefined;
+  const work = new Promise<void>((resolve) => {
+    start = () => resolve(Promise.resolve(promise).then(() => {}, onError));
+  });
+  keep(work);
+  start?.();
+  return work;
 }
 
 function logBackgroundError(error: unknown): void {
@@ -206,8 +217,9 @@ function logBackgroundError(error: unknown): void {
 
 /**
  * Every copy of this module loads Cloudflare's `waitUntil` for itself, so a dependency that bundles
- * `void/handler` needs nothing from the app's version of Void. They share it, because a handler in
- * `vp dev` can import a file with a copy of its own, and call it before that copy has loaded it.
+ * `void/handler` needs nothing from the app's version of Void. They share it, because a handler can
+ * load a copy and call it before that copy has loaded it. `cloudflare-wait-until.ts` sets it before
+ * the first request in a Worker that this version of the Vite plugin builds.
  */
 const cloudflareWorkers: { specifier: string; api: RequestServerApi } =
   /* @__PURE__ */ loadCloudflareWaitUntil();
@@ -232,13 +244,13 @@ function loadCloudflareWaitUntil(): typeof cloudflareWorkers {
   return workers;
 }
 
-/** @internal Hands `work` to Cloudflare where no entry point's `waitUntil` is known. */
-export function keepInvocationAlive(work: Promise<void>): void {
+/** @internal Cloudflare's own `waitUntil`, for where no entry point's is known. Throws without one. */
+export function requireCloudflareWaitUntil(): (work: Promise<void>) => void {
   const { waitUntil: keep } = cloudflareWorkers.api;
   if (!keep) {
     throw outsideRequestError('waitUntil()');
   }
-  keep(work);
+  return keep;
 }
 
 /**
@@ -252,6 +264,6 @@ export function waitUntil(promise: Promise<unknown>): void {
   if (scope) {
     scope.waitUntil(promise);
   } else {
-    keepInvocationAlive(settled(promise));
+    void keepWork(requireCloudflareWaitUntil(), promise);
   }
 }
