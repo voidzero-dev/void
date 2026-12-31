@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import {
   describe,
   it,
@@ -36,6 +36,7 @@ import {
   readBudgetNamespace,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
+import { installPlatformRecord } from './security-fixtures.ts';
 
 let env: TestEnv;
 
@@ -217,6 +218,43 @@ describe('POST /projects/:id/domains', () => {
         ([url, init]) =>
           String(url).includes('/custom_hostnames/ch-access-race') &&
           (init as RequestInit | undefined)?.method === 'DELETE',
+      ),
+    ).toHaveLength(1);
+  });
+
+  it('adds no domain once custom domains are off, also while the Worker still has them on', async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'domain-feature-off');
+    await installPlatformRecord(env, 'team-12345678', { customDomains: true });
+    const fetchMock = mockCfApi({
+      createCustomHostname: async () => {
+        await env.db.execute(sql`UPDATE __void_platform_installation SET lifecycle_manifest =
+          jsonb_set(lifecycle_manifest, '{deployment,capabilities,customDomains}', 'false')`);
+        return cfSuccess({
+          id: 'ch-feature-off',
+          hostname: 'feature-off.example.com',
+          status: 'pending',
+          ssl: { status: 'pending_validation', method: 'http', type: 'dv' },
+        });
+      },
+    });
+
+    const response = await app.fetch(
+      new Request(`http://localhost/projects/${project.id}/domains`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${user.jwt}` },
+        body: JSON.stringify({ hostname: 'feature-off.example.com' }),
+      }),
+      { ...env, PLATFORM_INSTALLATION_ID: 'team-12345678' },
+    );
+
+    expect(response.status).toBe(501);
+    expect(await response.json()).toMatchObject({ error: 'capability_unavailable' });
+    expect(await env.db.select().from(domains)).toEqual([]);
+    expect(
+      fetchMock.mock.calls.filter(
+        ([url, init]) =>
+          String(url).includes('/custom_hostnames/ch-feature-off') && init?.method === 'DELETE',
       ),
     ).toHaveLength(1);
   });
