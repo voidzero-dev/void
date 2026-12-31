@@ -11,6 +11,7 @@ import {
 import { stringify } from 'devalue';
 import type { Context } from 'hono';
 import type { HTTPException } from 'hono/http-exception';
+import type { StatusCode } from 'hono/utils/http-status';
 import { executeStorableHandler, getHandlerComposition } from '../runtime/handler/composition.ts';
 import type { HandlerLeaf, LoaderValidationOptions } from '../runtime/handler/composition.ts';
 import type { CloudBindings, CloudContext } from '../runtime/handler/index.ts';
@@ -21,6 +22,7 @@ import { isPlainObject } from '../shared/plain-object.ts';
 import type { StandardSchemaV1 } from '../standard-schema.ts';
 import { hasActionKey, pageActionTargetId, searchWithoutActionKey } from './action-key.ts';
 import { pagesBuildId } from './build-id.ts';
+import { replaceContextMethod } from './context-method.ts';
 import { DEFERRED, separateDeferred } from './defer.ts';
 import type { ResolvedDeferredGroup } from './defer.ts';
 import { renderPageDocument } from './document.ts';
@@ -421,13 +423,13 @@ async function renderPageHtml(
   return { html, assetTags };
 }
 
-function pageJsonResponse(c: CloudContext, pageObj: PageObject): Response {
+function pageJsonResponse(c: CloudContext, pageObj: PageObject, status?: number): Response {
   return new Response(serializePageData(pageObj), {
     // Hono's lazy c.res getter ignores the private status set by c.status().
     // Use its response factory to read that status without changing our header merging.
     // https://github.com/honojs/hono/blob/v4.13.17/src/context.ts#L403-L407
     // https://github.com/honojs/hono/blob/v4.13.17/src/context.ts#L652-L659
-    status: c.newResponse(null).status,
+    status: status ?? c.newResponse(null).status,
     headers: pageResponseHeaders(c, {
       'X-VoidPages': 'true',
       'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
@@ -1377,8 +1379,40 @@ async function runPageMutation(
   // Errors from re-running the loader, which are not the action's.
   const rerenderErrors = new WeakSet<object>();
 
+  // `c` has one status. App middleware and the loader set the page's own there, the action and its
+  // middleware set theirs.
+  function currentStatus(): StatusCode | undefined {
+    try {
+      return c.newResponse(null).status as StatusCode;
+    } catch {
+      // Middleware can set a status that no response can have, such as 103.
+      return undefined;
+    }
+  }
+  const statusBefore = currentStatus() ?? 200;
+  let actionStatus = 200;
+  const setStatus = c.status.bind(c);
+  const restoreStatusMethod = replaceContextMethod(c, 'status', (status) => {
+    actionStatus = status;
+    setStatus(status);
+  });
+
   /** Re-run the GET loader and respond with the page, optionally carrying validation errors. */
   async function respondWithPage(errors: Record<string, string> | null): Promise<Response> {
+    // Middleware may have saved c.status before we wrapped it. Read the effective status
+    // before the loader runs, keeping explicit calls even when they repeat the page status.
+    const effective = currentStatus();
+    if (effective !== undefined && effective !== statusBefore) {
+      actionStatus = effective;
+    }
+    // The page and a loader's `c.json()` have a body, which these statuses don't allow. An action
+    // that sets one counts as one that sets none.
+    if (effective === undefined || [204, 205, 304].includes(actionStatus)) {
+      setStatus(statusBefore);
+      actionStatus = 200;
+    }
+    // Read before the loader runs, which may call `c.status()` too.
+    const routerStatus = errors ? 200 : actionStatus;
     if (needsPageReload(c)) {
       return legacyPageResponse(c, errors);
     }
@@ -1390,7 +1424,14 @@ async function runPageMutation(
           const pageObj = buildMutationPageObj(stripDeferred(props), errors, validatedQuery);
           varyPagesResponse(c);
           if (isPageDataRequest(c)) {
-            return pageJsonResponse(c, pageObj);
+            // The router reads a 4xx or 5xx as the action's failure, so a page's own 403 or 503
+            // gives way to the action's status.
+            const pageStatus = c.newResponse(null).status;
+            return pageJsonResponse(
+              c,
+              pageObj,
+              routerStatus >= 400 || pageStatus >= 400 ? routerStatus : pageStatus,
+            );
           }
           const { html, assetTags } = await renderPageHtml(
             c,
@@ -1486,8 +1527,10 @@ async function runPageMutation(
     // Action middleware may throw ValidationError before the response exists. One
     // from the re-render, or after the response is set, is not turned into errors.
     if (e instanceof ValidationError && !rerenderErrors.has(e) && !c.finalized) {
-      return respondWithErrors(e.errors);
+      return await respondWithErrors(e.errors);
     }
     throw e;
+  } finally {
+    restoreStatusMethod();
   }
 }

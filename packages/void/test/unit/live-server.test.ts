@@ -2386,6 +2386,166 @@ describe('live topic parts, revoke and resume', () => {
   });
 });
 
+describe('subscribing with since', () => {
+  const SINCE = Date.UTC(2026, 0, 1);
+  /** The first instance starts long before `SINCE`. */
+  const LONG_BEFORE = -3_600_000;
+
+  /** One topic at `SINCE` plus an offset, through `control()` as a browser's request reaches it. */
+  async function openTopic() {
+    vi.useFakeTimers({ toFake: ['Date'], now: SINCE + LONG_BEFORE });
+    onTestFinished(() => void vi.useRealTimers());
+    const harness = createHarness();
+    const streamId = `since-${crypto.randomUUID()}`;
+    const stream = defineLiveStream({ id: streamId, allowAnonymousControl: true });
+    const connectionId = 'connection-since-1';
+    const url = 'https://void.live/live';
+    const connected = await stream.connect(
+      liveContext(harness.env, `${url}?connectionId=${connectionId}`),
+    );
+    const reader = connected.body!.getReader();
+    onTestFinished(() => reader.cancel());
+    await readConnected(reader);
+    return {
+      harness,
+      root: `live:${streamId}:topic:${await topicDigest(streamId, 'post:12')}`,
+      at: (offset: number) => vi.setSystemTime(SINCE + offset),
+      publish: () => stream.withEnv(harness.env).publish('post:12', { title: 'New' }),
+      async subscribe(extra: Record<string, unknown> = {}, id = 'card') {
+        const response = await stream.control(
+          liveContext(harness.env, url, {
+            connectionId,
+            operations: [{ ...subscribe('post:12', extra), id }],
+          }),
+        );
+        return (await response.json<{ results: Array<LiveControlOperationResult> }>()).results[0];
+      },
+    };
+  }
+
+  it.each([
+    { name: 'exactly at since', publishedAt: 0, missed: true },
+    { name: 'after since', publishedAt: 2000, missed: true },
+    { name: 'one second before since', publishedAt: -1000, missed: true },
+    { name: 'one second and a millisecond before since', publishedAt: -1001, missed: false },
+  ])('answers missed: $missed to a publish $name', async ({ publishedAt, missed }) => {
+    const topic = await openTopic();
+    topic.at(publishedAt);
+    await topic.publish();
+    topic.at(5000);
+    expect(await topic.subscribe({ since: SINCE })).toMatchObject({ ok: true, missed });
+  });
+
+  // The 10 seconds count from one second before `since`.
+  it.each([
+    { name: 'before since', startedAt: LONG_BEFORE, missed: false },
+    { name: '9.999 seconds after it', startedAt: 8999, missed: false },
+    { name: '10 seconds after it', startedAt: 9000, missed: true },
+  ])('answers missed: $missed when a quiet topic started $name', async ({ startedAt, missed }) => {
+    const topic = await openTopic();
+    topic.at(startedAt);
+    await topic.subscribe({}, 'starts-the-topic');
+    // A page from a cache can be minutes old.
+    topic.at(5 * 60_000);
+    expect(await topic.subscribe({ since: SINCE })).toMatchObject({ ok: true, missed });
+  });
+
+  it('forgets a publish when the topic restarts within 10 seconds, as the guide says', async () => {
+    const topic = await openTopic();
+    topic.at(1000);
+    await topic.publish();
+    topic.harness.restart(topic.root);
+    topic.at(2000);
+    expect(await topic.subscribe({ since: SINCE })).toMatchObject({ ok: true, missed: false });
+  });
+
+  it('answers missed: false to a since in the future', async () => {
+    const topic = await openTopic();
+    await topic.publish();
+    expect(await topic.subscribe({ since: SINCE })).toMatchObject({ ok: true, missed: false });
+  });
+
+  it('answers resume when a request has both, and leaves missed out when it has neither', async () => {
+    const topic = await openTopic();
+    topic.at(0);
+    await topic.publish();
+    const plain = await topic.subscribe();
+    expect(plain).not.toHaveProperty('missed');
+    const cursor = plain.ok ? plain.cursor : undefined;
+    expect(await topic.subscribe({ since: SINCE, resume: cursor })).toMatchObject({
+      missed: false,
+    });
+    topic.at(60_000);
+    expect(await topic.subscribe({ since: SINCE + 60_000, resume: 'another:0' })).toMatchObject({
+      missed: true,
+    });
+  });
+
+  it('writes nothing for a publish to a topic without subscribers', async () => {
+    const topic = await openTopic();
+    await topic.publish();
+    const storage = topic.harness.storage(topic.root);
+    expect(await storage.list()).toEqual(new Map());
+    const writes = [vi.spyOn(storage, 'put'), vi.spyOn(storage, 'setAlarm')];
+    await topic.publish();
+    expect(writes.map((write) => write.mock.calls)).toEqual([[], []]);
+    expect(await topic.subscribe({ since: SINCE + LONG_BEFORE })).toMatchObject({ missed: true });
+  });
+
+  it('answers from the root for a subscriber in a part, which never sees since', async () => {
+    const placed: Array<Record<string, unknown>> = [];
+    const harness = createHarness({
+      fetch(name, request) {
+        if (name.endsWith(':part:1') && new URL(request.url).pathname === '/register') {
+          void request
+            .clone()
+            .json<Record<string, unknown>>()
+            .then((body) => placed.push(body));
+        }
+        return undefined;
+      },
+    });
+    await openConnections(harness, 256);
+    const late = await openConnection(harness, 'connection-late');
+    const readAt = Date.now() + 5000;
+    expect((await late.control([subscribe('post:12', { since: readAt })]))[0]).toMatchObject({
+      ok: true,
+      missed: false,
+    });
+    await harness.publish('app', 'post:12', { n: 1 }, PARTS_LIMITS);
+    expect((await late.control([subscribe('post:12', { since: Date.now() })]))[0]).toMatchObject({
+      ok: true,
+      missed: true,
+    });
+    expect(placed).toHaveLength(2);
+    expect(placed.filter((body) => 'since' in body)).toEqual([]);
+    const part = `live:app:topic:${await topicDigest('app', 'post:12')}:part:1`;
+    const rows = await harness.storage(part).list<object>({ prefix: 'sub:' });
+    expect([...rows.values()].filter((row) => 'since' in row)).toEqual([]);
+  });
+
+  it.each([-1, null, '1000', true, Number.NaN, Number.POSITIVE_INFINITY])(
+    'refuses since: %s with BAD_REQUEST',
+    async (since) => {
+      const operations = [subscribe('post:12', { since })];
+      const fetch = vi.fn();
+      const response = await forwardLiveStream(
+        new Request('https://void.live/live', { method: 'POST' }),
+        {
+          authorize: () => {},
+          fetch,
+          body: { connectionId: 'connection-since-1', operations },
+        },
+      );
+      expect(await response.json()).toMatchObject({
+        accepted: true,
+        results: [{ ok: false, id: 'card', error: { code: 'BAD_REQUEST' } }],
+      });
+      expect(fetch).not.toHaveBeenCalled();
+    },
+  );
+});
+
 /** Fails instead of hanging when a frame never arrives. */
 function withTimeout<T>(promise: Promise<T>, ms = 2000): Promise<T> {
   return Promise.race([
@@ -2511,7 +2671,7 @@ function wrapsShared(res: Response): () => never {
 describe('forwardLiveStream', () => {
   it('forwards only approved operations with their generation and restores every result in order', async () => {
     const operations = [
-      { kind: 'subscribe', id: 'a', topic: 'public', resume: 'cursor' },
+      { kind: 'subscribe', id: 'a', topic: 'public', resume: 'cursor', since: 1000 },
       { kind: 'subscribe', id: 'b', topic: 'other' },
       { kind: 'subscribe', id: 'c', topic: '' },
       { kind: 'unsubscribe', id: 'd' },

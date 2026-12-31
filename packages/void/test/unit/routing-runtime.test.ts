@@ -3604,6 +3604,200 @@ describe('page loaders and actions composed with defineHandler middleware', () =
     expect(await form.text()).toContain('"errors":{"title":"Required"}');
   });
 
+  // The router reads a 4xx or 5xx answer as a failed action.
+  describe.each(['loader', 'loader middleware', 'app middleware'] as const)(
+    'actions on a page with HTTP 503 set by %s',
+    (source) => {
+      const setStatus = defineMiddleware(async (c, next) => {
+        c.status(503);
+        c.header('Retry-After', '120');
+        await next();
+      });
+      const createApp = (create: unknown) =>
+        createPageApp(
+          {
+            loader: defineHandler(source === 'loader middleware' ? setStatus : passThrough, (c) => {
+              if (source === 'loader') {
+                c.status(503);
+                c.header('Retry-After', '120');
+              }
+              return { notes: ['fresh'] };
+            }),
+            actions: { create },
+          },
+          source === 'app middleware' ? setStatus : undefined,
+        );
+
+      it.each([
+        ['a finished action', defineHandler(() => {}), null],
+        [
+          'a validated action',
+          defineHandler.withValidator({ body: schema() })(async () => {}),
+          null,
+        ],
+        [
+          'invalid input',
+          defineHandler.withValidator({ body: schema('Required') })(async () => {}),
+          { title: 'Required' },
+        ],
+        [
+          'a thrown ValidationError',
+          defineHandler((c) => {
+            c.status(422);
+            throw new ValidationError({ title: 'Taken' });
+          }),
+          { title: 'Taken' },
+        ],
+      ])('answers the router with 200 and the page after %s', async (_name, action, errors) => {
+        const response = await post(createApp(action), {});
+        expect(response.status).toBe(200);
+        expect(response.headers.get('X-VoidPages')).toBe('true');
+        expect(response.headers.get('Retry-After')).toBe('120');
+        expect(decodePageData(await response.json())).toMatchObject({
+          props: { notes: ['fresh'] },
+          errors,
+        });
+      });
+
+      it('keeps the page status for a form posted without JavaScript', async () => {
+        const response = await post(createApp(defineHandler(() => {})), {}, false);
+        expect(response.status).toBe(503);
+        expect(response.headers.get('Content-Type')).toContain('text/html');
+        expect(await response.text()).toContain('{"notes":["fresh"]}');
+      });
+
+      it.each([201, 409, 503] as const)(
+        'answers the router with the %i that the action or its middleware sets',
+        async (own) => {
+          const setOwn = defineMiddleware(async (c, next) => {
+            c.status(own);
+            await next();
+          });
+          for (const action of [
+            defineHandler((c) => c.status(own)),
+            defineHandler(setOwn, () => {}),
+          ]) {
+            const response = await post(createApp(action), {});
+            expect(response.status).toBe(own);
+            expect(decodePageData(await response.json())).toMatchObject({
+              props: { notes: ['fresh'] },
+            });
+          }
+        },
+      );
+    },
+  );
+
+  it.each([undefined, 200, 503] as const)(
+    'keeps an action conflict set through a saved status setter when the loader sets %s',
+    async (pageStatus) => {
+      let markConflict: () => void;
+      const app = createPageApp(
+        {
+          loader: defineHandler((c) => {
+            if (pageStatus) {
+              c.status(pageStatus);
+            }
+            return { notes: ['unchanged'] };
+          }),
+          actions: { create: defineHandler(() => markConflict()) },
+        },
+        async (c, next) => {
+          const { status } = c;
+          markConflict = () => status(409);
+          await next();
+        },
+      );
+      expect((await post(app, {})).status).toBe(409);
+    },
+  );
+
+  it.each([103, 204, 205, 304] as const)(
+    'renders the page after an action sets %i, which allows no body',
+    async (status) => {
+      const create = defineHandler((c) => {
+        c.status(status);
+        return status === 204 ? c.body(null) : undefined;
+      });
+      const props = { notes: ['fresh'] };
+      const unavailable = defineMiddleware(async (c, next) => {
+        c.status(503);
+        await next();
+      });
+      for (const [pageStatus, loader, appMiddleware] of [
+        [200, defineHandler(() => props)],
+        [200, defineHandler((c) => c.json(props))],
+        [200, defineHandler((c) => (c.status(200), props))],
+        [503, defineHandler((c) => (c.status(503), props))],
+        [503, defineHandler(() => props), unavailable],
+      ] as const) {
+        const app = createPageApp({ loader, actions: { create } }, appMiddleware);
+        const json = await post(app, {});
+        expect(json.status).toBe(200);
+        expect(decodePageData(await json.json())).toMatchObject({ props });
+        const html = await post(app, {}, false);
+        expect(html.status).toBe(pageStatus);
+        expect(await html.text()).toContain('{"notes":["fresh"]}');
+      }
+    },
+  );
+
+  it.each([201, 303] as const)(
+    'keeps a %i that the loader sets after an action',
+    async (status) => {
+      const loader = defineHandler((c) => {
+        c.status(status);
+        c.header('Location', '/notes/1');
+        return {};
+      });
+      const app = createPageApp({ loader, actions: { create: defineHandler(() => {}) } });
+      const response = await post(app, {});
+      expect(response.status).toBe(status);
+      expect(response.headers.get('Location')).toBe('/notes/1');
+    },
+  );
+
+  it('runs the action after middleware sets a status that no response can have', async () => {
+    const early = defineMiddleware(async (c, next) => {
+      c.status(103);
+      await next();
+    });
+    const loader = defineHandler((c) => (c.status(503), {}));
+    const statusAfter = async (create: (c: CloudContext) => unknown, pages = true) => {
+      const app = createPageApp({ loader, actions: { create: defineHandler(create) } }, early);
+      return (await post(app, {}, pages)).status;
+    };
+    expect(await statusAfter((c) => c.redirect('/next', 303))).toBe(303);
+    expect(await statusAfter((c) => c.text('Taken', 409))).toBe(409);
+    expect(await statusAfter(() => {})).toBe(200);
+    expect(await statusAfter(() => {}, false)).toBe(503);
+  });
+
+  it.each([
+    ['the page', () => {}],
+    ['a redirect', (c: CloudContext) => c.redirect('/next')],
+    ['an error response', (c: CloudContext) => c.json({}, 409)],
+    [
+      'an exception',
+      () => {
+        throw new HTTPException(403);
+      },
+    ],
+  ])('leaves `c.status` as it was after an action that ends in %s', async (_name, create) => {
+    const seen: Array<unknown> = [];
+    const app = createPageApp(
+      { loader: () => ({}), actions: { create: defineHandler(create) } },
+      async (c, next) => {
+        seen.push(Object.getOwnPropertyDescriptor(c, 'status'));
+        await next();
+        seen.push(Object.getOwnPropertyDescriptor(c, 'status'));
+      },
+    );
+    await post(app, {});
+    expect(seen).toHaveLength(2);
+    expect(seen[1]).toEqual(seen[0]);
+  });
+
   it('streams deferred props through loader middleware', async () => {
     const after = defineMiddleware(async (c, next) => {
       await next();

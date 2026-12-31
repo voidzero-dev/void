@@ -33,7 +33,7 @@ export function watchResponse(
  */
 export function replaceContextMethod<
   C extends Context,
-  K extends 'body' | 'header' | 'newResponse' | 'notFound' | 'redirect',
+  K extends 'body' | 'header' | 'newResponse' | 'notFound' | 'redirect' | 'status',
 >(c: C, name: K, method: C[K]): () => void {
   const previous = Object.getOwnPropertyDescriptor(c, name);
   Object.defineProperty(c, name, {

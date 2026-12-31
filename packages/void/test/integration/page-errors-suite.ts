@@ -160,10 +160,19 @@ export const head = defineHead<{ error: { status: number } }>((_c, { error }) =>
       'pages/status/[code].server.ts',
       `import { defineHandler } from 'void/handler';
 export const loader = defineHandler(c => {
-  c.status(c.req.param('code') === '403' ? 403 : 503);
+  const status = Number(c.req.param('code'));
+  if (status === 200) return c.json({});
+  c.status(status);
   c.header('Retry-After', '120');
   return {};
-});`,
+});
+export const actions = {
+  save: defineHandler(() => {}),
+  saveWithoutContent: defineHandler(c => {
+    c.status(204);
+    return c.body(null);
+  }),
+};`,
     );
     for (const name of ['falsy', 'island-falsy.island']) {
       await write(
@@ -1038,6 +1047,29 @@ ${httpExceptionImport}export const loader = defineHandler(() => ({ usage: defer(
       }
     } finally {
       await page.close();
+    }
+  });
+
+  it('answers the router with the page after an action, whatever status the page has', async () => {
+    for (const path of [
+      '/status/403?save',
+      '/status/503?save',
+      '/status/503?saveWithoutContent',
+      '/status/200?saveWithoutContent',
+    ]) {
+      const response = await fetch(base + path, {
+        method: 'POST',
+        headers: {
+          Origin: base,
+          'X-VoidPages': 'true',
+          'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
+        },
+      });
+      expect(response.status, path).toBe(200);
+      expect(deserializePageData(await response.text()), path).toMatchObject({
+        component: 'status/[code]',
+        errors: null,
+      });
     }
   });
 
