@@ -994,12 +994,13 @@ const operatorGroups: Record<PlatformOperatorGroup, CliCommand> = {
     prompt: { hint: 'Domains, shared recipients, policy, limits, and recovery' },
     subcommands: {
       policy: defineCommand({
-        description: 'Show the recipient policy for the shared sender',
+        description: 'Show the recipient policy for the shared sender, and projects with their own',
         options: OPERATOR_OPTIONS,
         run: runOperator,
       }),
       'policy-set': defineCommand({
-        description: 'Set the recipient policy: verified, domains, or any',
+        description:
+          'Set the recipient policy, for the platform or one project: verified, domains, or any',
         args: ['<mode>'],
         options: {
           ...OPERATOR_OPTIONS,
@@ -1008,6 +1009,20 @@ const operatorGroups: Record<PlatformOperatorGroup, CliCommand> = {
             type: 'string',
             description: 'Comma-separated recipient domains for mode=domains',
           },
+          project: {
+            type: 'string',
+            value: '<id|slug>',
+            description: "Set this project's own policy instead of the platform's",
+          },
+        },
+        run: runOperator,
+      }),
+      'policy-clear': defineCommand({
+        description: "Remove a project's own recipient policy, so the platform's applies again",
+        options: {
+          ...OPERATOR_OPTIONS,
+          ...OPERATOR_CHANGE_OPTIONS,
+          project: { type: 'string', value: '<id|slug>', description: 'Project ID or slug' },
         },
         run: runOperator,
       }),

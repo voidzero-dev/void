@@ -2,7 +2,7 @@ import type { OperatorArgs } from './operator-args.ts';
 import { OperatorClientError } from './operator-client.ts';
 
 /**
- * A request field that only a newer platform understands. An older platform
+ * A request field or route that only a newer platform understands. An older platform
  * either drops it, so its preview does not confirm it, or refuses the request.
  * Either way the CLI stops before applying anything and says to upgrade, rather
  * than guessing the platform's version or translating the request.
@@ -13,7 +13,7 @@ type NewerPlatformField = {
   /** Completes "This platform does not support …". */
   feature: string;
   /** Whether this invocation relies on the field. */
-  uses: (body: Record<string, unknown>) => boolean;
+  uses: (body: Record<string, unknown>, path: string) => boolean;
   /** A platform that understands the field echoes it in the preview. */
   confirmed?: (preview: Record<string, unknown>, body: Record<string, unknown>) => boolean;
   /** How an older platform refuses the request. */
@@ -21,6 +21,13 @@ type NewerPlatformField = {
   /** A way forward without upgrading. */
   workaround?: string;
 };
+
+const PROJECT_EMAIL_POLICY = 'an email recipient policy for one project (--project)';
+
+/** A platform answers a route that it doesn't have in plain text, and a missing project in JSON. */
+function isUnknownRoute(error: OperatorClientError): boolean {
+  return error.status === 404 && error.code === 'invalid_response';
+}
 
 const NEWER_PLATFORM_FIELDS: ReadonlyArray<NewerPlatformField> = [
   {
@@ -52,11 +59,28 @@ const NEWER_PLATFORM_FIELDS: ReadonlyArray<NewerPlatformField> = [
       error.message === 'protectNewProjects must be a boolean',
     workaround: 'pass --protect-new-projects or --public-new-projects',
   },
+  {
+    group: 'email',
+    action: 'policy-set',
+    feature: PROJECT_EMAIL_POLICY,
+    uses: (_body, path) => path.startsWith('/email/projects/'),
+    refused: isUnknownRoute,
+  },
+  {
+    group: 'email',
+    action: 'policy-clear',
+    feature: PROJECT_EMAIL_POLICY,
+    uses: () => true,
+    refused: isUnknownRoute,
+  },
 ];
 
 function fieldsUsed(args: OperatorArgs): Array<NewerPlatformField> {
   return NEWER_PLATFORM_FIELDS.filter(
-    (field) => field.group === args.group && field.action === args.action && field.uses(args.body),
+    (field) =>
+      field.group === args.group &&
+      field.action === args.action &&
+      field.uses(args.body, args.path),
   );
 }
 

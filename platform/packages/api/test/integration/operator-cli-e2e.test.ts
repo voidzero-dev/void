@@ -36,6 +36,8 @@ let server: Server;
 let origin: string;
 let operatorToken: string;
 let requests: number;
+/** Answers a project's email policy as a platform without those routes does. */
+let withoutProjectEmailPolicies: boolean;
 
 beforeAll(async () => {
   env = await setupEnv();
@@ -47,8 +49,11 @@ beforeAll(async () => {
         parts.push((Buffer as BufferConstructor).from(part));
       }
       const body = (Buffer as BufferConstructor).concat(parts);
+      const url = withoutProjectEmailPolicies
+        ? incoming.url!.replace(/(\/email\/projects\/[^/]+\/)policy/, '$1no-such-route')
+        : incoming.url;
       const response = await app.fetch(
-        new Request(`${origin}${incoming.url}`, {
+        new Request(`${origin}${url}`, {
           method: incoming.method,
           headers: incoming.headers as Record<string, string>,
           ...(body.length ? { body } : {}),
@@ -80,6 +85,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   requests = 0;
+  withoutProjectEmailPolicies = false;
   await clearTables(env.db);
   env.USAGE_COUNTER = createUsageCounterFixture(env as unknown as ApiEnv['Bindings']);
   await env.ROUTING.put('signup:enabled', 'false');
@@ -108,8 +114,16 @@ function run(
   input?: string,
   environment: Record<string, string | undefined> = {},
 ) {
+  return runVoid(['platform', ...args], input, environment);
+}
+
+function runVoid(
+  args: Array<string>,
+  input?: string,
+  environment: Record<string, string | undefined> = {},
+) {
   return new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
-    const child = spawn(process.execPath, [cli, 'platform', ...args], {
+    const child = spawn(process.execPath, [cli, ...args], {
       env: {
         ...process.env,
         VOID_API_URL: origin,
@@ -587,4 +601,102 @@ test('built CLI manages plans and refreshes existing app limits against recorded
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test("built CLI sets, lists and clears one project's email policy, and its owner sees it", async () => {
+  const owner = await createTestUser(env.db, 'handbook-owner');
+  const project = await createTestProject(env.db, owner.id, 'handbook');
+  async function email(...args: Array<string>) {
+    const output = await run(['email', ...args]);
+    expect(output.code, output.stderr + output.stdout).toBe(0);
+    return output.stdout;
+  }
+  const registry = await mkdtemp(join(tmpdir(), 'void-email-policy-'));
+  onTestFinished(() => rm(registry, { recursive: true, force: true }));
+  savePlatformConnection(
+    {
+      accountId: null,
+      apiUrl: origin,
+      applicationDomain: null,
+      displayName: 'Example',
+      installationId: 'example-a1b2c3d4',
+      kind: 'connected',
+      proxyUrl: null,
+    },
+    registry,
+  );
+  async function destinations() {
+    const output = await runVoid(['email', 'destinations', '--project', 'handbook'], undefined, {
+      VOID_PLATFORM_REGISTRY_DIR: registry,
+      VOID_TOKEN: owner.jwt,
+    });
+    expect(output.code, output.stderr + output.stdout).toBe(0);
+    // The CLI wraps long lines.
+    return (output.stdout + output.stderr).replaceAll(/\s+/g, ' ');
+  }
+  expect(await email('policy')).not.toContain('own policy');
+  expect(await destinations()).toContain(
+    "Recipient policy: verified destinations only (the platform's policy)",
+  );
+
+  const set = ['policy-set', 'domains', '--domains', 'partner.example', '--project', 'handbook'];
+  expect(JSON.parse(await email(...set, '--plan', '--json'))).toMatchObject({
+    dryRun: true,
+    previous: { source: 'platform', mode: 'verified', domains: [] },
+    next: { source: 'project', mode: 'domains', domains: ['partner.example'] },
+  });
+  expect(JSON.parse(await email('policy', '--json'))).toEqual({
+    policy: { mode: 'verified', domains: [] },
+  });
+
+  await email(...set, '--yes');
+  expect(await email('policy')).toContain(
+    'Projects with their own policy:\n  handbook: domains (partner.example)',
+  );
+  expect(JSON.parse(await email('policy', '--json'))).toEqual({
+    policy: { mode: 'verified', domains: [] },
+    projects: [{ id: project.id, slug: 'handbook', mode: 'domains', domains: ['partner.example'] }],
+  });
+  expect(await destinations()).toContain(
+    'Recipient policy: verified destinations and any address on partner.example (set for this project)',
+  );
+  expect(await email('policy-set', 'any', '--plan')).toContain(
+    '1 project keeps its own policy: handbook.',
+  );
+
+  await email('policy-clear', '--project', project.id, '--yes');
+  expect(await destinations()).toContain("(the platform's policy)");
+  expect(await email('policy-clear', '--project', 'handbook', '--yes')).toContain(
+    'handbook has no recipient policy of its own',
+  );
+});
+
+test("built CLI never changes an older platform's own policy when asked for one project's", async () => {
+  withoutProjectEmailPolicies = true;
+  await createTestProject(env.db, (await createTestUser(env.db)).id, 'handbook');
+  const missing = await run(['email', 'limit', 'no-such-project', '--monthly', '5', '--plan']);
+  expect(missing.stderr).toContain('Project not found');
+  for (const args of [
+    ['policy-set', 'any', '--project', 'handbook'],
+    ['policy-clear', '--project', 'handbook'],
+  ]) {
+    for (const mode of ['--plan', '--yes']) {
+      const output = await run(['email', ...args, mode]);
+      expect(output.code).toBe(1);
+      expect(output.stderr + output.stdout).toContain(
+        'This platform does not support an email recipient policy for one project (--project). Upgrade it with `void platform upgrade`. No change was requested.',
+      );
+    }
+  }
+  // A path segment that names no project would otherwise become `/email/policy`.
+  for (const project of ['.', '..']) {
+    const output = await run(['email', 'policy-set', 'any', '--project', project, '--yes']);
+    expect(output.code).toBe(1);
+    expect(output.stderr + output.stdout).toContain('cannot be a dot path segment');
+  }
+  const policy = await run(['email', 'policy', '--json']);
+  expect(JSON.parse(policy.stdout)).toEqual({ policy: { mode: 'verified', domains: [] } });
+  expect(await env.db.select().from(operatorEvents)).not.toContainEqual(
+    expect.objectContaining({ action: 'email/policy' }),
+  );
 });

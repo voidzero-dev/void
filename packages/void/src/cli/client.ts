@@ -742,7 +742,12 @@ export type EmailSettingsResponse = {
     management: 'self-serve' | 'admin';
     projectSlug?: string;
   };
-  recipientPolicy?: { mode: 'verified' | 'domains' | 'any'; domains: Array<string> };
+  /** The policy that applies to this project. Older platforms leave out `source`. */
+  recipientPolicy?: {
+    source?: 'platform' | 'project';
+    mode: 'verified' | 'domains' | 'any';
+    domains: Array<string>;
+  };
   /** A second, permanent name on the shared mail domain; the slug keeps working. */
   emailAlias?: string | null;
   /** The platform's shared mail domain, or null when it has none. */

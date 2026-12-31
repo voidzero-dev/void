@@ -96,6 +96,7 @@ const OPERATOR_ROUTES = {
   'custom-domains approve': 'POST /projects/:id/custom-domains/approve',
   'email policy': 'GET /email/policy',
   'email policy-set': 'POST /email/policy',
+  'email policy-clear': 'POST /email/projects/:project/policy/clear',
   'email settings': 'GET /email/settings',
   'email settings-set': 'POST /email/settings',
   'email limit': 'POST /email/projects/:project/limit',
@@ -146,6 +147,12 @@ const SESSION_OPTIONS = new Set([
   'provider',
 ]);
 
+function assertPathSegment(value: string): void {
+  if (value === '.' || value === '..') {
+    throw new Error('platform: An object ID cannot be a dot path segment.');
+  }
+}
+
 /** Maps a parsed `void platform <group> <command>` to its operator API request. */
 export function toOperatorArgs(input: CliInput): OperatorArgs {
   const [, group, action] = input.path;
@@ -170,6 +177,16 @@ export function toOperatorArgs(input: CliInput): OperatorArgs {
     query: {},
     body: {},
   };
+  if (route === 'email policy-set' && values.project !== undefined) {
+    // A platform without this route answers 404. It would ignore a project in the body and change
+    // the policy of every project.
+    parsed.path = '/email/projects/:project/policy';
+  }
+  if (route === 'email policy-clear' && values.project === undefined) {
+    throw new Error(
+      "platform: --project is required. To change the platform's policy, use `void platform email policy-set`.",
+    );
+  }
   if (parsed.plan && parsed.yes) {
     throw new Error('platform: --plan and --yes cannot be combined.');
   }
@@ -207,9 +224,7 @@ export function toOperatorArgs(input: CliInput): OperatorArgs {
       if (value === undefined) {
         continue;
       }
-      if (value === '.' || value === '..') {
-        throw new Error('platform: An object ID cannot be a dot path segment.');
-      }
+      assertPathSegment(value);
       if (parsed.path.includes(`:${name}`)) {
         parsed.path = parsed.path.replace(`:${name}`, encodeURIComponent(value));
       } else if (group === 'worker' && action === 'events') {
@@ -237,6 +252,11 @@ export function toOperatorArgs(input: CliInput): OperatorArgs {
       continue;
     }
     const text = value as string;
+    if (parsed.path.includes(`:${name}`)) {
+      assertPathSegment(text);
+      parsed.path = parsed.path.replace(`:${name}`, encodeURIComponent(text));
+      continue;
+    }
     if (name === 'page' || name === 'limit') {
       const maximum =
         name === 'limit' ? (action === 'logs' && group !== 'email' ? 500 : 100) : 1_000_000;

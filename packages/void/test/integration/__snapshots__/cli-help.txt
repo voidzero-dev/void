@@ -2969,9 +2969,11 @@ https://void.cloud
 │                                                                              │
 │  Commands                                                                    │
 │  policy                             Show the recipient policy for the        │
-│  shared sender                                                               │
-│  policy-set <mode>                  Set the recipient policy: verified,      │
-│  domains, or any                                                             │
+│  shared sender, and projects with their own                                  │
+│  policy-set <mode>                  Set the recipient policy, for the        │
+│  platform or one project: verified, domains, or any                          │
+│  policy-clear                       Remove a project's own recipient         │
+│  policy, so the platform's applies again                                     │
 │  settings                           Show platform email settings             │
 │  settings-set                       Set who manages email domains:           │
 │  self-serve or admin                                                         │
@@ -3015,7 +3017,8 @@ https://void.cloud
 --- stdout
 ╭─void platform email policy───────────────────────────────────────────────────╮
 │                                                                              │
-│  Show the recipient policy for the shared sender.                            │
+│  Show the recipient policy for the shared sender, and projects with their    │
+│  own.                                                                        │
 │                                                                              │
 │  Usage                                                                       │
 │    void platform email policy [--connection <slug-or-url>] [--json]          │
@@ -3032,7 +3035,8 @@ https://void.cloud
 --- stdout
 ╭─void platform email policy-set───────────────────────────────────────────────╮
 │                                                                              │
-│  Set the recipient policy: verified, domains, or any.                        │
+│  Set the recipient policy, for the platform or one project: verified,        │
+│  domains, or any.                                                            │
 │                                                                              │
 │  Usage                                                                       │
 │    void platform email policy-set <mode> [options]                           │
@@ -3050,6 +3054,32 @@ https://void.cloud
 │   maximum 3600 seconds)                                                      │
 │  --domains <value>                  Comma-separated recipient domains for    │
 │  mode=domains                                                                │
+│  --project <id|slug>                Set this project's own policy instead    │
+│  of the platform's                                                           │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+=== void help platform email policy-clear (exit 0)
+--- stdout
+╭─void platform email policy-clear─────────────────────────────────────────────╮
+│                                                                              │
+│  Remove a project's own recipient policy, so the platform's applies again.   │
+│                                                                              │
+│  Usage                                                                       │
+│    void platform email policy-clear [options]                                │
+│                                                                              │
+│  Options                                                                     │
+│  --connection <slug-or-url>         Choose a registered connection;          │
+│  otherwise use VOID_API_URL or the active connection                         │
+│  --json                             Write structured JSON to stdout (JSON    │
+│  Lines while following logs)                                                 │
+│  --plan                             Validate and preview without changing    │
+│  anything                                                                    │
+│  --yes                              Apply after preview without prompting;   │
+│  required in unattended scripts                                              │
+│  --timeout <seconds>                Mutation deadline (default 300 seconds;  │
+│   maximum 3600 seconds)                                                      │
+│  --project <id|slug>                Project ID or slug                       │
 │                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 
