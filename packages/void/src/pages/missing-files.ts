@@ -36,8 +36,8 @@ declare global {
  * isn't enough to see one: Safari can run the timer between it and the click, and doesn't have it
  * on iOS.
  *
- * The delays add up to about 95 seconds. Cloudflare documents "a few seconds" for a deploy to
- * reach every location, and versions have been seen to mix for 30 to 90.
+ * The delays add up to about 95 seconds. Cloudflare documents "up to a few seconds" for a
+ * deploy to reach every location, and warns that a fixed wait doesn't prove that it has.
  */
 export const missingFilesScript: string = `(() => {
   const key = '__void_missing_files:' + location.pathname + location.search;
