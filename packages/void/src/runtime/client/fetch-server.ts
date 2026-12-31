@@ -24,9 +24,16 @@ function withCallerBody(init: RequestInit | undefined): RequestInit | undefined 
   });
 }
 
-/** Signs a call's `headers` in as its `visitor`, where the call has no credentials of its own. */
+/**
+ * Signs a call's `headers` in as its `visitor`, where the call has no credentials of its own. The
+ * visitor's session and Access identity name one person, so a call with another Access identity gets
+ * neither.
+ */
 function forwardSignIn(visitor: Request, headers: Headers, ignoresVisitor = false): void {
-  if (ignoresVisitor) {
+  const isForOther = [...headers].some(
+    ([name, value]) => isAccessHeader(name) && visitor.headers.get(name) !== value,
+  );
+  if (ignoresVisitor || isForOther) {
     const authorization = visitor.headers.get('authorization');
     if (authorization !== null && !headers.has('authorization')) {
       headers.set('authorization', authorization);
@@ -37,10 +44,8 @@ function forwardSignIn(visitor: Request, headers: Headers, ignoresVisitor = fals
   if (session && !headers.has('cookie')) {
     headers.set('cookie', withSessionCookie(visitor.headers.get('cookie'), session));
   }
-  // The token and the identity that dispatch verified name one user together.
-  const ownAccess = [...headers.keys()].some(isAccessHeader);
   for (const [name, value] of visitor.headers) {
-    if (isSignInHeader(name) && !headers.has(name) && !(ownAccess && isAccessHeader(name))) {
+    if (isSignInHeader(name) && !headers.has(name)) {
       headers.set(name, value);
     }
   }

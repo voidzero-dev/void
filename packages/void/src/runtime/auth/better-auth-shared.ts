@@ -20,6 +20,7 @@ import type { MySqlAuthDateType } from '../../config.ts';
 import { envContext } from '../env/raw.ts';
 import { ranHandlerMiddleware } from '../handler/composition.ts';
 import type { CloudContext } from '../handler/index.ts';
+import { getRequestScope } from '../request-scope.ts';
 import {
   hasRuleCachePolicy,
   isPageResponse,
@@ -529,9 +530,27 @@ function resolveUserConfig(
  * `auth.api.*` calls set during the pass's route, once the middleware starts collecting.
  * Its own storage rather than a request local, so a rewrite's inner pass ends with its route.
  */
-type VoidAuthPass = { request: Request; cookies: Array<string> | null };
+type VoidAuthPass = {
+  request: Request;
+  cookies: Array<string> | null;
+  /** See `VoidAuthRequest`. */
+  discardsCookies: boolean;
+};
 
 const authPasses = new AsyncLocalStorage<VoidAuthPass>();
+
+function currentAuthPass(): VoidAuthPass {
+  const pass = authPasses.getStore();
+  if (!pass) {
+    throw new Error('auth: Better Auth read the request outside an auth pass.');
+  }
+  return pass;
+}
+
+/** The pass for a request whose response answers it, so its cookies go where the request came from. */
+function answeringPass(request: Request): VoidAuthPass {
+  return { request, cookies: null, discardsCookies: getRequestScope()?.calledByApp === true };
+}
 
 /**
  * Collects the cookies `auth.api.*` calls set for the current pass. Router calls
@@ -756,11 +775,10 @@ export function createVoidAuthRuntime(
       // The instance serves later requests too (see createVoidAuth), so this is always the
       // current pass's request, never the one the instance was built for.
       get request() {
-        const pass = authPasses.getStore();
-        if (!pass) {
-          throw new Error('auth: Better Auth read the request outside an auth pass.');
-        }
-        return pass.request;
+        return currentAuthPass().request;
+      },
+      get discardsCookies() {
+        return currentAuthPass().discardsCookies;
       },
       dev: runtime.dev === true,
     };
@@ -833,7 +851,8 @@ export function createVoidAuthRuntime(
     runtime: VoidAuthRuntimeOptions,
     database: AuthDatabase,
   ): Promise<AuthState | null> {
-    return authPasses.run({ request, cookies: null }, async () => {
+    // A room's lookup. It returns no cookies, and the Worker has answered with its own.
+    return authPasses.run({ request, cookies: null, discardsCookies: true }, async () => {
       const auth = await createVoidAuth(request, env, runtime, database);
       const trusted = await isTrustedRequestOrigin(request, auth.options, auth.$context);
       const result = await auth.api.getSession({
@@ -860,7 +879,7 @@ export function createVoidAuthRuntime(
       return withAuthState({ user: null, state: null, ignoresVisitor: true }, next);
     }
 
-    const pass: VoidAuthPass = { request: c.req.raw, cookies: null };
+    const pass = answeringPass(c.req.raw);
     return authPasses.run(pass, () => runAuthPass(c, next, runtime, database, pass));
   }
 
@@ -954,7 +973,7 @@ export function createVoidAuthRuntime(
     if (auth) {
       return auth.handler(c.req.raw);
     }
-    return authPasses.run({ request: c.req.raw, cookies: null }, async () => {
+    return authPasses.run(answeringPass(c.req.raw), async () => {
       const created = await createVoidAuth(c.req.raw, c.env as VoidAuthEnv, runtime, database);
       return created.handler(c.req.raw);
     });

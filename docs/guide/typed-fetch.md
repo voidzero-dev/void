@@ -113,6 +113,8 @@ export default defineRender(async (c, assetTags) => {
 
 Server-side calls that a request makes to your app run as its visitor. They forward the incoming request's `cookie` and `authorization` headers, the `cf-access-jwt-assertion` header of [Cloudflare Access](./auth.md#cloudflare-access), and the `void-access-*` headers that a Void platform adds for a [visitor it verified](./platform/administration/zero-trust.md#what-your-app-receives). Explicit headers take precedence. For an external `baseURL`, supply authentication headers explicitly.
 
+A call that sets an Access header of another user gets none of the visitor's cookies or Access headers. When Access signs a user in for a call, the sign-in lasts for that call only: it saves no session, and ends none.
+
 A call has no more rights than the request that made it. In an app that uses `void/auth`, a `POST` or other write, or a WebSocket connection, from another origin doesn't sign the visitor in. Its calls then forward no Access headers and no cookies, including your own cookies, because Void can't tell which ones sign someone in. To allow an origin, add it to [`trustedOrigins`](./auth.md#customization). Calls that your auth configuration makes before Void has decided who is signed in, such as in a `trustedOrigins` function, don't forward them either.
 
 A [WebSocket room](./websockets.md), cron job or queue consumer has no request to forward, so its calls run without a user unless you set the headers.

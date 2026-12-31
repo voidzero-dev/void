@@ -223,9 +223,11 @@ describe('a call of the app to itself', () => {
         ...credentials,
         authorization: 'bob',
       });
-      // The token and the identity that dispatch verified name one person.
+      expect(await fetch('/', { headers: { 'cf-access-jwt-assertion': 'ada' } })).toEqual(
+        credentials,
+      );
+      // The token, the identity that dispatch verified and the session name one person.
       expect(await fetch('/', { headers: { 'cf-access-jwt-assertion': 'bob' } })).toEqual({
-        cookie: 'session=ada',
         authorization: 'ada',
         'cf-access-jwt-assertion': 'bob',
       });

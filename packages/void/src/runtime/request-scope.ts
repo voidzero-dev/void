@@ -28,6 +28,8 @@ export type WaitUntilHost = {
 };
 
 export type RuntimeRequestScope = RequestScopeView & {
+  /** Whether this is a call of the app to itself (`openLocalRequest()`), which no browser made. */
+  calledByApp?: true;
   /**
    * Where a call of the app to itself (`openLocalRequest()`) finds the D1 session of its caller. Any
    * other request keeps its own in `resources`.
@@ -142,6 +144,7 @@ export function openRequest<T>(fn: () => T, sharesD1Session: boolean, host?: Wai
 export async function openLocalRequest(fn: () => Promise<Response>): Promise<Response> {
   const caller = getRequestScope();
   const scope = createScope(caller?.sharesD1Session ?? false, caller);
+  scope.calledByApp = true;
   const closers: Array<() => void> = (scope.connectionClosers = []);
   if (caller) {
     scope.d1Sessions = caller.d1Sessions ?? caller.resources;

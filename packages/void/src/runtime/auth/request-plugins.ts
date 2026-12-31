@@ -11,6 +11,12 @@ import type { BetterAuthOptions, BetterAuthPlugin } from 'better-auth';
 export type VoidAuthRequest = {
   request: Request;
   dev: boolean;
+  /**
+   * Whether the browser never gets the cookies that a session lookup sets: in a call of the app to
+   * itself, and in a WebSocket room. A session saved there would belong to nobody, and ending one
+   * would leave the browser with a cookie that no longer works, so a plugin must do neither.
+   */
+  discardsCookies?: boolean;
 };
 
 // `Symbol.for` so a plugin from another copy of this module (Vite's SSR module
