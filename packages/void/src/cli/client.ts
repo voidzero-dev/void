@@ -735,6 +735,13 @@ export type EmailDestinationResponse = {
   verificationSent?: boolean;
 };
 
+/** The recipient policy that applies to a project, and whether it is the project's own. */
+export type EmailRecipientPolicyResponse = {
+  source: 'platform' | 'project';
+  mode: 'verified' | 'domains' | 'any';
+  domains: Array<string>;
+};
+
 /** GET /projects/:id/email/settings — installation settings the CLI reads before acting. */
 export type EmailSettingsResponse = {
   domains: {
@@ -742,12 +749,7 @@ export type EmailSettingsResponse = {
     management: 'self-serve' | 'admin';
     projectSlug?: string;
   };
-  /** The policy that applies to this project. Older platforms leave out `source`. */
-  recipientPolicy?: {
-    source?: 'platform' | 'project';
-    mode: 'verified' | 'domains' | 'any';
-    domains: Array<string>;
-  };
+  recipientPolicy?: { mode: 'verified' | 'domains' | 'any'; domains: Array<string> };
   /** A second, permanent name on the shared mail domain; the slug keeps working. */
   emailAlias?: string | null;
   /** The platform's shared mail domain, or null when it has none. */
@@ -3118,6 +3120,26 @@ export class PlatformClient {
       'Failed to read email settings',
       { permission: 'read' },
     );
+  }
+
+  /** Null on a platform from before this route, which answers a plain 404. */
+  async getEmailRecipientPolicy(projectId: string): Promise<EmailRecipientPolicyResponse | null> {
+    try {
+      return await this.json<EmailRecipientPolicyResponse>(
+        `${this.baseUrl}/projects/${projectId}/email/recipient-policy`,
+        'Failed to read the email recipient policy',
+        { permission: 'read' },
+      );
+    } catch (error) {
+      if (
+        error instanceof PlatformApiError &&
+        error.status === 404 &&
+        parsePlatformErrorBody(error.body) === null
+      ) {
+        return null;
+      }
+      throw error;
+    }
   }
 
   async setEmailAlias(projectId: string, alias: string): Promise<EmailAliasResponse> {

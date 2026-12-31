@@ -527,6 +527,17 @@ const app = new Hono<ApiEnv>()
   // operations; these routes apply project capabilities and map responses.
   // -------------------------------------------------------------------------
 
+  // Only reads the database, unlike `email/settings`, which also checks the shared inbound rules at
+  // Cloudflare and saves the result.
+  .get('/:id/email/recipient-policy', projectAccess('read'), async (context) =>
+    context.json(
+      await getProjectEmailRecipientPolicy(
+        context.get('db'),
+        context.get('projectAccess').project.id,
+      ),
+    ),
+  )
+
   // Installation settings the CLI needs before it acts: who manages email
   // domains here (an `admin` platform prints the administrator's command
   // instead of opening a Cloudflare consent) and the shared-sender recipient

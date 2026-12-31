@@ -13,11 +13,18 @@ import { afterAll, beforeAll, beforeEach, expect, onTestFinished, test, vi } fro
 import { savePlatformConnection } from '../../../../../packages/void/src/cli/platform-registry.ts';
 import { aiLoggingKey } from '../../src/ai-logging-policy.ts';
 import { createProject, getUser } from '../../src/db.ts';
+import { emailSharedRecipients } from '../../src/email/connection-schema.ts';
+import {
+  ensureSharedEmailConnection,
+  runEmailOperation,
+} from '../../src/email/connection-service.ts';
+import { reconcileSharedEmailRecipient } from '../../src/email/shared-recipient-service.ts';
 import type { ApiEnv } from '../../src/env.ts';
 import { app } from '../../src/index.ts';
 import { readPlanCatalog, writePlanCatalog } from '../../src/plans.ts';
 import { deriveAiUsageTag, deriveProxyToken } from '../../src/proxy-token.ts';
-import { deployments, operatorEvents } from '../../src/schema.ts';
+import { deployments, emailDestinations, operatorEvents } from '../../src/schema.ts';
+import { stubCustomerCf } from './email-domain-cf-stub.ts';
 import {
   clearTables,
   createTestProject,
@@ -36,8 +43,8 @@ let server: Server;
 let origin: string;
 let operatorToken: string;
 let requests: number;
-/** Answers a project's email policy as a platform without those routes does. */
-let withoutProjectEmailPolicies: boolean;
+/** Answers a project's email policy as a platform without those routes does, or with a 500. */
+let projectEmailPolicies: 'supported' | 'missing' | 'failing';
 
 beforeAll(async () => {
   env = await setupEnv();
@@ -49,9 +56,16 @@ beforeAll(async () => {
         parts.push((Buffer as BufferConstructor).from(part));
       }
       const body = (Buffer as BufferConstructor).concat(parts);
-      const url = withoutProjectEmailPolicies
-        ? incoming.url!.replace(/(\/email\/projects\/[^/]+\/)policy/, '$1no-such-route')
-        : incoming.url;
+      const url =
+        projectEmailPolicies === 'missing'
+          ? incoming.url!.replace(
+              /(\/email\/projects\/[^/]+\/)policy|(\/email\/)recipient-policy/,
+              '$1$2no-such-route',
+            )
+          : incoming.url!;
+      if (projectEmailPolicies === 'failing' && url.endsWith('/email/recipient-policy')) {
+        throw new Error('The database is unavailable.');
+      }
       const response = await app.fetch(
         new Request(`${origin}${url}`, {
           method: incoming.method,
@@ -85,7 +99,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   requests = 0;
-  withoutProjectEmailPolicies = false;
+  projectEmailPolicies = 'supported';
   await clearTables(env.db);
   env.USAGE_COUNTER = createUsageCounterFixture(env as unknown as ApiEnv['Bindings']);
   await env.ROUTING.put('signup:enabled', 'false');
@@ -603,14 +617,8 @@ test('built CLI manages plans and refreshes existing app limits against recorded
   }
 });
 
-test("built CLI sets, lists and clears one project's email policy, and its owner sees it", async () => {
-  const owner = await createTestUser(env.db, 'handbook-owner');
-  const project = await createTestProject(env.db, owner.id, 'handbook');
-  async function email(...args: Array<string>) {
-    const output = await run(['email', ...args]);
-    expect(output.code, output.stderr + output.stdout).toBe(0);
-    return output.stdout;
-  }
+/** Runs `void email destinations` as someone who connected to the platform. */
+async function emailDestinationsCommand(project: string, jwt: string) {
   const registry = await mkdtemp(join(tmpdir(), 'void-email-policy-'));
   onTestFinished(() => rm(registry, { recursive: true, force: true }));
   savePlatformConnection(
@@ -625,15 +633,26 @@ test("built CLI sets, lists and clears one project's email policy, and its owner
     },
     registry,
   );
-  async function destinations() {
-    const output = await runVoid(['email', 'destinations', '--project', 'handbook'], undefined, {
+  return async () => {
+    const output = await runVoid(['email', 'destinations', '--project', project], undefined, {
       VOID_PLATFORM_REGISTRY_DIR: registry,
-      VOID_TOKEN: owner.jwt,
+      VOID_TOKEN: jwt,
     });
     expect(output.code, output.stderr + output.stdout).toBe(0);
     // The CLI wraps long lines.
     return (output.stdout + output.stderr).replaceAll(/\s+/g, ' ');
+  };
+}
+
+test("built CLI sets, lists and clears one project's email policy, and its owner sees it", async () => {
+  const owner = await createTestUser(env.db, 'handbook-owner');
+  const project = await createTestProject(env.db, owner.id, 'handbook');
+  async function email(...args: Array<string>) {
+    const output = await run(['email', ...args]);
+    expect(output.code, output.stderr + output.stdout).toBe(0);
+    return output.stdout;
   }
+  const destinations = await emailDestinationsCommand('handbook', owner.jwt);
   expect(await email('policy')).not.toContain('own policy');
   expect(await destinations()).toContain(
     "Recipient policy: verified destinations only (the platform's policy)",
@@ -671,8 +690,64 @@ test("built CLI sets, lists and clears one project's email policy, and its owner
   );
 }, 30_000);
 
+test('built CLI lists email destinations without checking the inbound rule at Cloudflare', async () => {
+  const provider = stubCustomerCf({
+    zones: {
+      'example.com': { id: 'shared-zone', name: 'example.com', accountId: env.CF_ACCOUNT_ID },
+    },
+    mx: { 'mail.example.com': ['route1.mx.cloudflare.net'] },
+  });
+  const previous = env;
+  onTestFinished(() => {
+    env = previous;
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+  env = {
+    ...env,
+    PLATFORM_INSTALLATION_ID: 'example-a1b2c3d4',
+    EMAIL_GATEWAY_ORIGIN: 'https://email-gateway.example.test',
+    EMAIL_SENDER_DOMAIN: 'mail.example.com',
+    EMAIL_SHARED_ACCOUNT_ID: env.CF_ACCOUNT_ID,
+    EMAIL_SHARED_ZONE_ID: 'shared-zone',
+    EMAIL_SHARED_INGRESS_NAME: 'native-gateway',
+  };
+  const bindings = env as unknown as ApiEnv['Bindings'];
+  await runEmailOperation(env.db, bindings, (await ensureSharedEmailConnection(env.db, bindings))!);
+  const owner = await createTestUser(env.db, 'handbook-owner');
+  const project = await createTestProject(env.db, owner.id, 'handbook');
+  await reconcileSharedEmailRecipient(env.db, bindings, project.id, { emailProtocolVersion: 1 });
+  await env.db.insert(emailDestinations).values({
+    id: 'destination-1',
+    project_id: project.id,
+    address: 'sam@partner.example',
+    status: 'verified',
+  });
+  const calls = provider.calls.length;
+  const list = await emailDestinationsCommand('handbook', owner.jwt);
+
+  const supported = await list();
+  expect(supported).toContain('Recipient policy: verified destinations only');
+  expect(supported).toContain('sam@partner.example');
+
+  projectEmailPolicies = 'missing';
+  const older = await list();
+  expect(older).toContain('sam@partner.example');
+  expect(older.toLowerCase()).not.toContain('policy');
+
+  projectEmailPolicies = 'failing';
+  const failing = await list();
+  expect(failing).toContain('sam@partner.example');
+  expect(failing).toContain('Recipient policy: could not be read.');
+
+  expect(provider.calls).toHaveLength(calls);
+  expect(await env.db.select().from(emailSharedRecipients)).toMatchObject([
+    { recipient: 'handbook@mail.example.com', status: 'ready' },
+  ]);
+}, 30_000);
+
 test("built CLI never changes an older platform's own policy when asked for one project's", async () => {
-  withoutProjectEmailPolicies = true;
+  projectEmailPolicies = 'missing';
   await createTestProject(env.db, (await createTestUser(env.db)).id, 'handbook');
   const missing = await run(['email', 'limit', 'no-such-project', '--monthly', '5', '--plan']);
   expect(missing.stderr).toContain('Project not found');

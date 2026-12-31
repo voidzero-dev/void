@@ -44,6 +44,7 @@ const PROJECT_ROUTE_CAPABILITIES: Record<string, PermissionKey | 'unchecked'> = 
   'GET /projects/:id/email/domains/:domain': 'read',
   'GET /projects/:id/email/logs': 'read',
   'GET /projects/:id/email/operations/:operationId': 'read',
+  'GET /projects/:id/email/recipient-policy': 'read',
   'GET /projects/:id/email/settings': 'read',
   'GET /projects/:id/email/usage': 'read',
   'GET /projects/:id/github': 'read',

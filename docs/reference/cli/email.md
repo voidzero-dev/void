@@ -37,7 +37,7 @@ Show the recipient policy that applies to the project, and list its recipient ad
 Recipient policy: verified destinations only (the platform's policy)
 ```
 
-The policy decides who mail from the project's shared address can reach. A platform administrator sets it for the platform or [for one project](../../guide/platform/administration/email.md#project-recipient-policy). Under the default policy, that mail is delivered only to verified addresses.
+The policy decides who mail from the project's shared address can reach. A platform administrator sets it for the platform or [for one project](../../guide/platform/administration/email.md#project-recipient-policy). Under the default policy, that mail is delivered only to verified addresses. On a platform from before project policies, the command leaves this line out.
 
 ## `void email allow` {#void-email-allow}
 

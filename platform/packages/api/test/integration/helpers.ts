@@ -127,6 +127,9 @@ export type TestEnv = {
    * `EMAIL_GATEWAY_ORIGIN` explicitly.
    */
   EMAIL_SENDER_DOMAIN?: string;
+  EMAIL_SHARED_ACCOUNT_ID?: string;
+  EMAIL_SHARED_ZONE_ID?: string;
+  EMAIL_SHARED_INGRESS_NAME?: string;
   REQUESTS_DATASET?: string;
   TAIL_SERVICE_NAME?: string;
   PLATFORM_RUNTIME_LOGS?: 'minimal';

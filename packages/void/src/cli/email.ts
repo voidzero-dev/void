@@ -13,7 +13,7 @@ import { PlatformApiError, PlatformClient } from './client.ts';
 import type {
   EmailDomainResponse,
   EmailOperationResponse,
-  EmailSettingsResponse,
+  EmailRecipientPolicyResponse,
   EmailSharedInbound,
 } from './client.ts';
 import { writeClipboard } from './clipboard.ts';
@@ -175,9 +175,7 @@ function inboundLine(shared: EmailSharedInbound | null | undefined, address: str
 }
 
 /** Who the project's mail from the platform's shared address can reach. */
-function recipientPolicyLine(
-  policy: NonNullable<EmailSettingsResponse['recipientPolicy']>,
-): string {
+function recipientPolicyLine(policy: EmailRecipientPolicyResponse): string {
   const recipients =
     policy.mode === 'any'
       ? 'anyone'
@@ -188,12 +186,15 @@ function recipientPolicyLine(
 }
 
 async function emailDestinations(client: PlatformClient, projectId: string): Promise<void> {
-  const [rows, { recipientPolicy }] = await Promise.all([
+  const [rows, policyLine] = await Promise.all([
     client.listEmailDestinations(projectId),
-    client.getEmailSettings(projectId),
+    client.getEmailRecipientPolicy(projectId).then(
+      (policy) => policy && recipientPolicyLine(policy),
+      () => 'Recipient policy: could not be read. Run the command again to see it.',
+    ),
   ]);
-  if (recipientPolicy) {
-    log.info(recipientPolicyLine(recipientPolicy));
+  if (policyLine) {
+    log.info(policyLine);
   }
   if (rows.length === 0) {
     log.info(
