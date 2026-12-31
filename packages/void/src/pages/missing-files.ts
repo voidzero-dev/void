@@ -26,7 +26,8 @@ declare global {
  * stays in the browser's cache for the next document. The requests also give the browser time to
  * report a missing preload, which can come after the `import()` of the same file fails.
  *
- * Only a 404 counts as missing. Reloads would add to the load of a server that returns a 5xx. A
+ * Only a 404 counts as missing. Reloads would add to the load of a server that returns a 5xx, and
+ * one that returns HTML for a file answers every unknown path, so the file won't come. A
  * visitor who typed something or sent a form keeps the page. A followed link only postpones the
  * reload: a download, a `mailto:` link or Back can leave the visitor on this page. `beforeunload`
  * isn't enough to see one: Safari can run the timer between it and the click, and doesn't have it
@@ -56,7 +57,8 @@ export const missingFilesScript: string = `(() => {
         [...document.querySelectorAll(files)].map(({ src, href }) => fetch(src || href)),
       );
       const isMissing = ({ status }) => status === 404;
-      if (!responses.every((response) => response.ok || isMissing(response))) return false;
+      const isScript = ({ ok, headers }) => ok && !headers.get('content-type')?.includes('text/html');
+      if (!responses.every((response) => isMissing(response) || isScript(response))) return false;
       if (!failed && !responses.some(isMissing)) return false;
       const last = JSON.parse(sessionStorage.getItem(key));
       const count = last && Date.now() - last.at < 60000 ? last.count : 0;

@@ -15,4 +15,13 @@ export default function Page() {
     <form method="post"><input name="note" /><button>Order</button></form></>;
 }`,
   },
+  island: {
+    component: `import { useState } from 'react';
+export default function Counter() {
+  const [count, setCount] = useState(0);
+  return <button onClick={() => setCount(count + 1)}>{\`RELEASE \${count}\`}</button>;
+}`,
+    page: `import Counter from '../src/Counter' with { island: 'load' };
+export default function Page() { return <Counter />; }`,
+  },
 });

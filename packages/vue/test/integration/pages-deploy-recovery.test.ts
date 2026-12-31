@@ -15,4 +15,15 @@ const count = ref(0);
 <Link href="/">Home</Link> <Link href="/other">Other</Link>
 <form method="post"><input name="note" /><button>Order</button></form></template>`,
   },
+  island: {
+    component: `<script setup>
+import { ref } from 'vue';
+const count = ref(0);
+</script>
+<template><button @click="count++">RELEASE {{ count }}</button></template>`,
+    page: `<script setup>
+import Counter from '../src/Counter.vue' with { island: 'load' };
+</script>
+<template><Counter /></template>`,
+  },
 });

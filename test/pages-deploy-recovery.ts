@@ -29,17 +29,37 @@ type PagesDeployRecoveryApp = {
    * a `note` (Order).
    */
   page: { extension: string; source: string };
+  /** A component with the same button, and an island page that renders it with `island: 'load'`. */
+  island: { component: string; page: string };
   files?: Record<string, string>;
 };
 
 type Release = 'old' | 'new';
 
 /** What the server in front of the two versions does with a request. */
-type Answer = Release | { version: Release; delay: number } | { status: number };
+type Answer =
+  | Release
+  | { version: Release; delay: number }
+  | { status: number; type?: string; body?: string };
 
 /** Safari on iOS doesn't have the event, and Safari on a Mac sends it some time after a click. */
 const blockBeforeUnload = () =>
   addEventListener('beforeunload', (event) => event.stopImmediatePropagation(), true);
+
+/** What a server that answers every unknown path with the app returns for a missing file. */
+const FALLBACK: Answer = { status: 200, type: 'text/html', body: '<!doctype html><p>App</p>' };
+
+/** Sends every file through the worker, which answers a failed one with a page. */
+const SERVICE_WORKER: Answer = {
+  status: 200,
+  type: 'text/javascript',
+  body: `addEventListener('activate', (event) => event.waitUntil(clients.claim()));
+addEventListener('fetch', (event) => {
+  if (!event.request.url.includes('/assets/')) return;
+  const page = () => new Response('<p>Offline</p>', { headers: { 'content-type': 'text/html' } });
+  event.respondWith(fetch(event.request).then((response) => (response.ok ? response : page()), page));
+});`,
+};
 
 /**
  * Shared by the four adapters. While a deploy spreads, Cloudflare can serve the HTML and its
@@ -48,13 +68,17 @@ const blockBeforeUnload = () =>
 export function definePagesDeployRecoveryTests(app: PagesDeployRecoveryApp): void {
   describe('a page whose scripts come from another version', () => {
     let root: string;
+    let islandsRoot: string;
     let browser: Browser;
     let base: string;
     let answer: (path: string, method: string) => Answer;
     let pageChunk: Record<Release, string>;
     /** The documents the app was asked for, e.g. `POST /other`. */
     let documents: Array<string>;
-    const apps = {} as Record<Release, StartedServer>;
+    let pages: Record<Release, StartedServer>;
+    let islands: Record<Release, StartedServer>;
+    /** The two versions the proxy serves. */
+    let apps: Record<Release, StartedServer>;
     const proxy = createServer((request, response) => {
       void (async () => {
         const { url = '/', method = 'GET', headers } = request;
@@ -64,7 +88,9 @@ export function definePagesDeployRecoveryTests(app: PagesDeployRecoveryApp): voi
         }
         const answered = answer(path, method);
         if (typeof answered === 'object' && 'status' in answered) {
-          response.writeHead(answered.status).end();
+          response
+            .writeHead(answered.status, answered.type ? { 'content-type': answered.type } : {})
+            .end(answered.body);
           return;
         }
         const { version, delay: ms } =
@@ -80,56 +106,81 @@ export function definePagesDeployRecoveryTests(app: PagesDeployRecoveryApp): voi
       })();
     });
 
-    beforeAll(async () => {
-      root = await createPackageFixtureDir(app.packageDir, '__tmp_deploy_recovery_');
+    const write = async (file: string, content: string) => {
+      await mkdir(dirname(file), { recursive: true });
+      await writeFile(file, content);
+    };
+
+    /** An app on Node.js without pages. */
+    async function createApp(options = ''): Promise<string> {
+      const appRoot = await createPackageFixtureDir(app.packageDir, '__tmp_deploy_recovery_');
       const plugin = pathToFileURL(join(app.packageDir, 'dist/plugin.mjs')).href;
       const files: Record<string, string> = {
         'vite.config.mjs': `import { voidPlugin } from 'void';
 import { ${app.pluginName} } from ${JSON.stringify(plugin)};
-export default { plugins: [voidPlugin(), ${app.pluginName}()] };
+export default { plugins: [voidPlugin(), ${app.pluginName}(${options})] };
 `,
         'void.config.ts': `import { defineConfig } from 'void/config';
 export default defineConfig({ target: 'node' });
 `,
+        ...app.files,
+      };
+      await Promise.all(
+        Object.entries(files).map(([file, content]) => write(join(appRoot, file), content)),
+      );
+      await linkNodeServer(appRoot);
+      return appRoot;
+    }
+
+    async function build(appRoot: string, files: Record<string, string>, release: Release) {
+      for (const [file, source] of Object.entries(files)) {
+        await write(join(appRoot, file), source.replaceAll('RELEASE', release));
+      }
+      await rm(join(appRoot, 'dist'), { recursive: true, force: true });
+      // The native loader keeps the config's imports in the adapter package scope.
+      await execAsync('vp build --configLoader native', { cwd: appRoot, stdio: 'pipe' });
+      await cp(join(appRoot, 'dist'), join(appRoot, release, 'dist'), { recursive: true });
+      return JSON.parse(
+        await readFile(join(appRoot, 'dist/client/.vite/manifest.json'), 'utf8'),
+      ) as Record<string, { file: string }>;
+    }
+
+    const start = (appRoot: string, release: Release) =>
+      startServer(
+        (port) =>
+          spawnTestServer(process.execPath, ['dist/ssr/index.js'], {
+            cwd: join(appRoot, release),
+            env: { ...process.env, PORT: String(port) },
+          }),
+        30_000,
+      );
+
+    const islandFiles = {
+      [`src/Counter.${app.page.extension}`]: app.island.component,
+      [`pages/index.island.${app.page.extension}`]: app.island.page,
+    };
+
+    beforeAll(async () => {
+      root = await createApp();
+      const pageFiles = {
         // An action that doesn't redirect answers with the page.
         'pages/index.server.ts': `import { defineHandler } from 'void';
 export const action = defineHandler(async () => {});
 `,
-        ...app.files,
+        [`pages/index.${app.page.extension}`]: app.page.source,
+        [`pages/other.${app.page.extension}`]: app.page.source,
       };
-      const write = async (file: string, content: string) => {
-        await mkdir(dirname(join(root, file)), { recursive: true });
-        await writeFile(join(root, file), content);
-      };
-      await Promise.all(Object.entries(files).map(([file, content]) => write(file, content)));
-      await linkNodeServer(root);
-      const build = async (release: Release) => {
-        const source = app.page.source.replaceAll('RELEASE', release);
-        await write(`pages/index.${app.page.extension}`, source);
-        await write(`pages/other.${app.page.extension}`, source);
-        await rm(join(root, 'dist'), { recursive: true, force: true });
-        // The native loader keeps the config's imports in the adapter package scope.
-        await execAsync('vp build --configLoader native', { cwd: root, stdio: 'pipe' });
-        await cp(join(root, 'dist'), join(root, release, 'dist'), { recursive: true });
-        const manifest = JSON.parse(
-          await readFile(join(root, 'dist/client/.vite/manifest.json'), 'utf8'),
-        ) as Record<string, { file: string }>;
+      const chunk = async (release: Release) => {
+        const manifest = await build(root, pageFiles, release);
         return '/' + manifest[`pages/index.${app.page.extension}`].file;
       };
-      pageChunk = { old: await build('old'), new: await build('new') };
+      pageChunk = { old: await chunk('old'), new: await chunk('new') };
       expect(pageChunk.old).not.toBe(pageChunk.new);
-      await Promise.all(
-        (['old', 'new'] as const).map(async (release) => {
-          apps[release] = await startServer(
-            (port) =>
-              spawnTestServer(process.execPath, ['dist/ssr/index.js'], {
-                cwd: join(root, release),
-                env: { ...process.env, PORT: String(port) },
-              }),
-            30_000,
-          );
-        }),
-      );
+      islandsRoot = await createApp();
+      await build(islandsRoot, islandFiles, 'old');
+      await build(islandsRoot, islandFiles, 'new');
+      pages = { old: await start(root, 'old'), new: await start(root, 'new') };
+      islands = { old: await start(islandsRoot, 'old'), new: await start(islandsRoot, 'new') };
       proxy.listen(0, '127.0.0.1');
       await once(proxy, 'listening');
       base = `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`;
@@ -139,14 +190,18 @@ export const action = defineHandler(async () => {});
     afterAll(async () => {
       await browser?.close();
       proxy.close();
-      await Promise.all(Object.values(apps).map(({ child }) => killChild(child)));
-      if (root) {
-        await rm(root, { recursive: true, force: true });
+      const servers = [pages, islands].flatMap((releases) => Object.values(releases ?? {}));
+      await Promise.all(servers.map(({ child }) => killChild(child)));
+      for (const appRoot of [root, islandsRoot]) {
+        if (appRoot) {
+          await rm(appRoot, { recursive: true, force: true });
+        }
       }
     });
 
     beforeEach(() => {
       documents = [];
+      apps = pages;
     });
 
     async function withPage(run: (page: Page) => Promise<void>): Promise<void> {
@@ -228,6 +283,152 @@ export const action = defineHandler(async () => {});
         });
       },
     );
+
+    it('reloads a page whose only scripts are its islands', async () => {
+      apps = islands;
+      await withPage(async (page) => {
+        answer = (path) => (path.startsWith('/assets/') ? 'old' : 'new');
+        await page.goto(base);
+        await expect.poll(() => documents.length, { timeout: 10_000 }).toBeGreaterThan(2);
+        await expect(counter(page).textContent()).resolves.toBe('new 0');
+        answer = () => 'new';
+        await expectInteractive(page, 'new');
+      });
+    });
+
+    it('leaves the script out of islands with `deployRecovery: false`', async () => {
+      const appRoot = await createApp('{ deployRecovery: false }');
+      try {
+        await build(appRoot, islandFiles, 'new');
+        const { base: url, child } = await start(appRoot, 'new');
+        try {
+          const html = await (await fetch(url)).text();
+          expect(html).toContain('src="/assets/');
+          expect(html).not.toContain('__void_missing_files');
+        } finally {
+          await killChild(child);
+        }
+      } finally {
+        await rm(appRoot, { recursive: true, force: true });
+      }
+    });
+
+    it.each(['pages', 'islands'] as const)('never reloads %s that have started', async (kind) => {
+      apps = { pages, islands }[kind];
+      await withPage(async (page) => {
+        // The app has no such files, so they return a 404 on every page load.
+        await page.addInitScript(() => {
+          const load = (name: string) => {
+            const script = document.createElement('script');
+            script.type = 'module';
+            script.src = `/assets/${name}.js`;
+            document.head.insertAdjacentElement('beforeend', script);
+          };
+          addEventListener('DOMContentLoaded', () => load('early'));
+          addEventListener('load', () => setTimeout(() => load('late'), 300));
+        });
+        answer = () => 'new';
+        await page.goto(base);
+        await expectInteractive(page, 'new');
+        await page.evaluate(() => {
+          const preload = document.createElement('link');
+          preload.rel = 'modulepreload';
+          preload.href = '/assets/preload.js';
+          const script = document.createElement('script');
+          script.src = 'http://127.0.0.1:1/third-party.js';
+          document.head.insertAdjacentElement('beforeend', preload);
+          document.head.insertAdjacentElement('beforeend', script);
+          // A new URL, because the browser keeps the answer for a module it already has.
+          const [entry] = document.querySelectorAll<HTMLScriptElement>('body script[src]');
+          const again = document.createElement('script');
+          again.type = 'module';
+          again.src = entry.src.replace('.js', '-gone.js');
+          document.body.insertAdjacentElement('beforeend', again);
+        });
+        // A string, because Vitest rewrites an `import()` in a function.
+        await page.evaluate("import('/assets/optional.js').catch(() => {})");
+        await delay(1500);
+        expect(documents).toEqual(['GET /']);
+        await expectInteractive(page, 'new');
+      });
+    });
+
+    it('starts when a preload fails but its module loads', async () => {
+      await withPage(async (page) => {
+        let requests = 0;
+        answer = (path) => (path === pageChunk.new && requests++ === 0 ? { status: 404 } : 'new');
+        await page.goto(base);
+        await expectInteractive(page, 'new');
+        const { length } = documents;
+        await delay(1500);
+        expect(documents).toHaveLength(length);
+      });
+    });
+
+    it('does not wait for scripts that the server answers with HTML', async () => {
+      await withPage(async (page) => {
+        answer = (path) => (path.startsWith('/assets/') ? FALLBACK : 'new');
+        await page.goto(base);
+        await delay(2000);
+        expect(documents).toEqual(['GET /']);
+
+        // A page chunk that fails gets one new document, then the error page.
+        answer = (path) => (path === pageChunk.new ? FALLBACK : 'new');
+        documents = [];
+        await page.goto(base);
+        await page.locator('[data-void-page-error]').waitFor();
+        await delay(1000);
+        expect(documents).toEqual(['GET /', 'GET /']);
+      });
+    });
+
+    it('does not reload when a service worker answers with a page', async () => {
+      await withPage(async (page) => {
+        answer = (path) => (path === '/sw.js' ? SERVICE_WORKER : 'new');
+        await page.goto(base);
+        await page.evaluate(async () => {
+          await navigator.serviceWorker.register('/sw.js');
+          await navigator.serviceWorker.ready;
+        });
+        // The worker passes on files that exist.
+        await page.reload();
+        await expectInteractive(page, 'new');
+        documents = [];
+        // HTML from the other version, so that no script comes from the browser's cache.
+        answer = (path) => (path.startsWith('/assets/') ? 'new' : 'old');
+        await page.goto(base);
+        await delay(2000);
+        expect(documents).toEqual(['GET /']);
+      });
+    });
+
+    it('recovers two tabs that wait at the same time', async () => {
+      await withPage(async (page) => {
+        const second = await page.context().newPage();
+        answer = (path) => (path.startsWith('/assets/') ? 'old' : 'new');
+        await Promise.all([page.goto(base), second.goto(base)]);
+        await expect.poll(() => documents.length, { timeout: 10_000 }).toBeGreaterThan(5);
+        answer = () => 'new';
+        await expectInteractive(second, 'new');
+        await expectInteractive(page, 'new');
+      });
+    });
+
+    it('does not reload without session storage', async () => {
+      await withPage(async (page) => {
+        await page.addInitScript(() => {
+          Object.defineProperty(window, 'sessionStorage', {
+            get() {
+              throw new DOMException('Blocked', 'SecurityError');
+            },
+          });
+        });
+        answer = (path) => (path.startsWith('/assets/') ? 'old' : 'new');
+        await page.goto(base);
+        await delay(2000);
+        expect(documents).toEqual(['GET /']);
+      });
+    });
 
     it('loads a linked page as a new document twice in a row', async () => {
       await withPage(async (page) => {

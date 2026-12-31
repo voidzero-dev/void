@@ -20,4 +20,13 @@ export default function Page() {
     <form method="post"><input name="note" /><button>Order</button></form></>;
 }`,
   },
+  island: {
+    component: `import { createSignal } from 'solid-js';
+export default function Counter() {
+  const [count, setCount] = createSignal(0);
+  return <button onClick={() => setCount(count() + 1)}>{\`RELEASE \${count()}\`}</button>;
+}`,
+    page: `import Counter from '../src/Counter' with { island: 'load' };
+export default function Page() { return <Counter />; }`,
+  },
 });
