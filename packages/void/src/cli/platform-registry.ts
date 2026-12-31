@@ -724,15 +724,16 @@ export function platformWorkerSecretUpdateIntentState(
         right.generation - left.generation ||
         (left.state === right.state ? 0 : left.state === 'committed' ? -1 : 1),
     )[0];
-  if (!latestState) {
-    return intent.generation === null && intent.baselineGeneration === latestGeneration
-      ? 'active'
-      : 'stale';
+  if (latestState?.generation === latestGeneration && latestState.id === intent.id) {
+    return latestState.state === 'committed' ? 'committed' : 'active';
   }
-  if (latestState.generation !== latestGeneration || latestState.id !== intent.id) {
-    return 'stale';
-  }
-  return latestState.state === 'committed' ? 'committed' : 'active';
+  // The record doesn't name new credentials until their first deploy starts. They are current unless
+  // the Workers were deployed since they were saved, or another update is unfinished.
+  return latestState?.state !== 'pending' &&
+    intent.generation === null &&
+    intent.baselineGeneration === latestGeneration
+    ? 'active'
+    : 'stale';
 }
 
 export function latestPlatformWorkerCutoverGeneration(

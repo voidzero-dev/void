@@ -41,9 +41,10 @@ import type { platformManagedWorkerTraffic } from './platform-traffic.ts';
 import { recordPlatformWorkerTraffic } from './platform-traffic.ts';
 
 /**
- * Starts the next deploy of the Workers. New credentials are first saved without its number, which
- * matches the installation record both before and after it gets the number. So this computer can
- * continue wherever the command stops.
+ * Starts the next deploy of the Workers. New credentials are first saved on this computer without the
+ * deploy's number, then the installation record gets the number, then the saved credentials do. This
+ * computer can continue wherever the command stops. Only an update from another computer that the
+ * record names first takes precedence.
  */
 export async function beginWorkerCutover(
   state: PlatformInstallRunState,
