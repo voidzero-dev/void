@@ -1429,6 +1429,8 @@ describe('createVoidRouter', () => {
       'data-hydrate': 'load',
     };
     const element = { getAttribute: (name: string) => attributes[name] ?? null };
+    const stop = vi.fn();
+    vi.stubGlobal('window', { __voidMissingFiles: { stop } });
     vi.stubGlobal('document', {
       getElementById: () => ({ textContent: serializePageData(frontmatter) }),
       querySelectorAll: () => [element],
@@ -1439,6 +1441,7 @@ describe('createVoidRouter', () => {
     await vi.waitFor(() =>
       expect(hydrate).toHaveBeenCalledWith(element, component, props, frontmatter),
     );
+    expect(stop).toHaveBeenCalledOnce();
   });
   describe.each(
     ['navigation', 'prefetch'].flatMap((operation) =>

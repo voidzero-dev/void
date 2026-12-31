@@ -3257,7 +3257,7 @@ describe('typed client asset tags', () => {
   });
 
   it.each(['pages', 'islands'] as const)(
-    'watches the build files of %s from an inline script',
+    'marks the build files of %s and watches them from an inline script',
     async (kind) => {
       const manifest = {
         entry: { file: 'static/entry.js', imports: ['shared'] },
@@ -3271,12 +3271,15 @@ describe('typed client asset tags', () => {
           'abc',
         );
       // Without a build id, as in development or with `deployRecovery: false`.
-      expect((await load('GET')).recovery).toBeUndefined();
+      const plain = await load('GET');
+      expect(plain.recovery).toBeUndefined();
+      expect(plain.preloads + plain.body).not.toContain('data-void');
       vi.stubGlobal('__VOID_PAGES_BUILD_ID__', 'build-1');
       try {
-        const { recovery } = await load('GET');
+        const { recovery, preloads, body } = await load('GET');
         expect(recovery).toContain('<script nonce="abc">');
-        expect(recovery).toContain('script[type=module][src^="/static/"]');
+        expect(preloads).toContain('href="/static/shared.js" data-void-build-file nonce="abc">');
+        expect(body).toContain('src="/static/entry.js" data-void-build-file nonce="abc">');
         // A reload would send the form again.
         expect((await load('POST')).recovery).toBeUndefined();
       } finally {

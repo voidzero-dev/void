@@ -2,7 +2,7 @@ import { isClientManifest, PAGES_BUILD_META } from '@void/edge';
 import type { ClientManifest } from '@void/edge';
 import { pagesBuildId } from '../../pages/build-id.ts';
 import { nonceAttr } from '../../pages/head.ts';
-import { missingFilesScript } from '../../pages/missing-files.ts';
+import { BUILD_FILE_ATTRIBUTE, missingFilesScript } from '../../pages/missing-files.ts';
 import type { DevCssAsset } from '../../pages/types.ts';
 import type { RuntimeEnvironment } from './worker.ts';
 
@@ -278,7 +278,12 @@ export function createClientAssetTags(
         preloads.add(chunk.file);
       }
     }
-    let body = script('/' + entry.file);
+    // Empty in development and with `deployRecovery: false`.
+    const build = pagesBuildId();
+    // Reloading the answer to a form would send the form again.
+    const recovers = build !== '' && options.kind !== 'ssr' && request.method === 'GET';
+    const fileAttr = (recovers ? ` ${BUILD_FILE_ATTRIBUTE}` : '') + attr;
+    let body = `<script type="module" src="/${escapeAttribute(entry.file)}"${fileAttr}></script>`;
     if (hasExtra) {
       body += '\n' + script('/' + extraFile);
     }
@@ -286,20 +291,16 @@ export function createClientAssetTags(
       // Vite's preload helper and useNonce() read it in the browser.
       ...(nonce ? [`<meta property="csp-nonce"${attr}>`] : []),
       ...[...preloads].map(
-        (file) => `<link rel="modulepreload" href="/${escapeAttribute(file)}"${attr}>`,
+        (file) => `<link rel="modulepreload" href="/${escapeAttribute(file)}"${fileAttr}>`,
       ),
     ];
-    // Empty in development and with `deployRecovery: false`.
-    const build = pagesBuildId();
     if (build !== '' && options.kind === 'pages') {
       // The Pages client reads its build from the page, so no chunk carries the id.
       preloadTags.unshift(`<meta name="${PAGES_BUILD_META}" content="${escapeAttribute(build)}">`);
     }
     const tags: ClientAssetTags = { css: stylesheets(css), preloads: preloadTags.join('\n'), body };
-    // Reloading the answer to a form would send the form again.
-    if (build !== '' && request.method === 'GET') {
-      const directory = '/' + entry.file.slice(0, entry.file.lastIndexOf('/') + 1);
-      tags.recovery = `<script${attr}>${missingFilesScript(directory)}</script>`;
+    if (recovers) {
+      tags.recovery = `<script${attr}>${missingFilesScript}</script>`;
     }
     if (options.kind === 'pages') {
       // A lazy component's chunk is a dynamic import, so the route's walk above never reaches it.

@@ -1393,6 +1393,7 @@ export function initIslands(
     frontmatter: Record<string, unknown>,
   ) => void | Promise<void>,
 ): void {
+  window.__voidMissingFiles?.stop();
   // Islands hydrate as separate roots, so they read the page frontmatter here
   // to match what useFrontmatter() returned during server rendering.
   const frontmatterText = document.getElementById(ISLAND_FRONTMATTER_ID)?.textContent;

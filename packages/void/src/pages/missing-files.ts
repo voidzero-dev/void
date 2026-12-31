@@ -1,22 +1,25 @@
-/** With the page's path and query, the session storage key that counts its reloads. */
-export const MISSING_FILES_KEY = '__void_missing_files:';
-
-/** Resolves to true when a script of this document is missing and the page is about to reload. */
-export type ReloadForMissingFiles = () => Promise<boolean>;
+/** On the script and preload tags that Void adds for a build. The app's own tags don't have it. */
+export const BUILD_FILE_ATTRIBUTE = 'data-void-build-file';
 
 declare global {
   interface Window {
-    __voidReloadForMissingFiles?: ReloadForMissingFiles;
+    /** Set by {@link missingFilesScript}, for the page's client. */
+    __voidMissingFiles?: {
+      /** Resolves to true when a file of this document is missing and the page is about to reload. */
+      reload(this: void): Promise<boolean>;
+      /** The client has started, so the page has its files. It never reloads after this. */
+      stop(this: void): void;
+    };
   }
 }
 
 /**
  * A page can name scripts the server doesn't have. While a deploy spreads through Cloudflare's
  * network, the HTML and its scripts are separate requests, and each can reach the old or the new
- * version. This script reloads the page until both come from one version.
+ * version. This script reloads the page until both come from one version, or the client starts.
  *
  * It is inline, because the client's own code can be the missing file, and runs before the tags
- * it watches. `directory` holds the build's files, so the app's own script tags don't count.
+ * it watches.
  *
  * Before a reload the script requests the page's files again. If a request fails, the browser is
  * offline or blocks the file, and a reload would replace a readable page. A file that loads now
@@ -32,11 +35,11 @@ declare global {
  * The delays add up to about 95 seconds. Cloudflare documents "a few seconds" for a deploy to
  * reach every location, and versions have been seen to mix for 30 to 90.
  */
-export function missingFilesScript(directory: string): string {
-  const files = `script[type=module][src^="${directory}"],link[rel=modulepreload][href^="${directory}"]`;
-  return `(() => {
-  const key = '${MISSING_FILES_KEY}' + location.pathname + location.search;
-  const files = '${files}';
+export const missingFilesScript: string = `(() => {
+  const key = '__void_missing_files:' + location.pathname + location.search;
+  const files = '[${BUILD_FILE_ATTRIBUTE}]';
+  const watching = new AbortController();
+  const options = { capture: true, signal: watching.signal };
   let failed = false;
   let stopped = false;
   let leftAt = 0;
@@ -52,8 +55,9 @@ export function missingFilesScript(directory: string): string {
       const responses = await Promise.all(
         [...document.querySelectorAll(files)].map(({ src, href }) => fetch(src || href)),
       );
-      if (responses.some(({ ok, status }) => !ok && status !== 404)) return false;
-      if (!failed && responses.every(({ ok }) => ok)) return false;
+      const isMissing = ({ status }) => status === 404;
+      if (!responses.every((response) => response.ok || isMissing(response))) return false;
+      if (!failed && !responses.some(isMissing)) return false;
       const last = JSON.parse(sessionStorage.getItem(key));
       const count = last && Date.now() - last.at < 60000 ? last.count : 0;
       if (count > 10) return false;
@@ -64,18 +68,23 @@ export function missingFilesScript(directory: string): string {
       return false;
     }
   };
-  window.__voidReloadForMissingFiles = () => (reload ??= start());
+  window.__voidMissingFiles = {
+    reload: () => (reload ??= start()),
+    stop: () => {
+      stopped = true;
+      watching.abort();
+    },
+  };
   for (const type of ['input', 'submit']) {
-    addEventListener(type, () => { stopped = true; }, true);
+    addEventListener(type, () => { stopped = true; }, options);
   }
   const leave = () => { leftAt = Date.now(); };
-  addEventListener('beforeunload', leave);
-  addEventListener('click', ({ target }) => { if (target.closest?.('a')) leave(); }, true);
+  addEventListener('beforeunload', leave, options);
+  addEventListener('click', ({ target }) => { if (target.closest?.('a')) leave(); }, options);
   addEventListener('error', ({ target }) => {
     if (target.matches?.(files)) {
       failed = true;
-      if (target.src) window.__voidReloadForMissingFiles();
+      if (target.src) window.__voidMissingFiles.reload();
     }
-  }, true);
+  }, options);
 })()`;
-}
