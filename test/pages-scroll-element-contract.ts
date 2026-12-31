@@ -481,6 +481,39 @@ export default function Panels() {
           await page.close();
         });
 
+        it.runIf(mode === 'preview')('stays at an end that the app scrolls to', async () => {
+          const page = await returnToEmpty();
+          // A chat that shows its latest message. Void has seen the new height by then.
+          await page.locator('#empty').evaluate((empty) => {
+            new ResizeObserver(() => {
+              window.scrollTo(0, document.documentElement.scrollHeight);
+            }).observe(empty);
+          });
+          await fill(page, 'empty', 9000);
+          await paint(page);
+          expect((await offsets(page)).window).toBe(await end(page));
+          await page.close();
+        });
+
+        it.runIf(mode === 'preview')(
+          'returns to where the visitor scrolled on a page that stayed short',
+          async () => {
+            const page = await returnToEmpty();
+            await page.keyboard.press('Shift');
+            await page.evaluate(() => {
+              window.scrollBy(0, -50);
+            });
+            const left = (await offsets(page)).window;
+            await visit(page, 'other', 'other');
+            await page.goBack();
+            await page.locator('#empty').waitFor();
+            await fill(page, 'empty', 5000);
+            await paint(page);
+            expect((await offsets(page)).window).toBe(left);
+            await page.close();
+          },
+        );
+
         it.runIf(mode === 'preview')(
           'keeps the rows in place on a page that got narrower',
           async () => {
