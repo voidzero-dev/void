@@ -5,6 +5,26 @@ type ProxyPreparedStatement = D1PreparedStatement & {
   readonly _params: Array<unknown>;
 };
 
+function isTypedArray(view: ArrayBufferView): view is ArrayBufferView & ArrayLike<number> {
+  return !(view instanceof DataView);
+}
+
+/**
+ * JSON would send an ArrayBuffer or a view as an object, which D1 rejects. Native D1 binds an
+ * ArrayBuffer as its bytes and a typed array as its elements, stores each element as one byte,
+ * and finds no elements in a DataView. It also accepts an array of byte values, so the proxy
+ * sends that.
+ */
+function blobParam(value: unknown): unknown {
+  if (value instanceof ArrayBuffer) {
+    return Array.from(new Uint8Array(value));
+  }
+  if (ArrayBuffer.isView(value)) {
+    return isTypedArray(value) ? Array.from(Uint8Array.from(value)) : [];
+  }
+  return value;
+}
+
 /**
  * D1Database implementation backed by the remote proxy.
  * Used during local development when `remote: true` is set in void.config.ts.
@@ -90,7 +110,12 @@ export class ProxyD1PreparedStatement {
   }
 
   bind(...values: Array<unknown>): ProxyD1PreparedStatement {
-    return new ProxyD1PreparedStatement(this.client, this.binding, this._sql, values);
+    return new ProxyD1PreparedStatement(
+      this.client,
+      this.binding,
+      this._sql,
+      values.map(blobParam),
+    );
   }
 
   async all<T = Record<string, unknown>>(): Promise<D1Result<T>> {

@@ -94,7 +94,8 @@ export type ApiEnv = Env & {
     DISPATCH_WORKER_NAME?: string;
     /**
      * Name of the tail-consumer Worker that receives runtime logs (Tail Worker).
-     * Wired into per-user-script `tail_consumers` metadata on each WfP upload.
+     * Wired into the `tail_consumers` metadata of each project Worker and
+     * Sandbox controller.
      * This is the only log path for invocations that skip the dispatch Worker
      * (crons, `/__void/migrate`, Durable Object alarms). Queue deliveries go
      * through the dispatch Worker. The dispatch Worker's own consumer also
@@ -109,6 +110,9 @@ export type ApiEnv = Env & {
     VOID_PROXY_SERVICE?: string;
     /** Private readiness checks, attached after the proxy Worker has been provisioned. */
     PLATFORM_PROXY?: Fetcher;
+    PLATFORM_PROJECT_BINDINGS?: string;
+    PLATFORM_BINDING_SERVICE?: string;
+    [resource: `VOID_RESOURCE_${string}`]: Fetcher | SecretsStoreSecret | undefined;
     SANDBOX_CONTROL_SERVICE?: string;
     /** Trusted producer used by the API-owned sandbox lease counter. */
     USAGE_EVENTS_QUEUE?: Queue<unknown>;
@@ -116,6 +120,8 @@ export type ApiEnv = Env & {
     DEPLOYMENTS_QUEUE_NAME?: string;
     SITE_DOMAIN?: string;
     PLATFORM_APPLICATION?: string;
+    /** The application domain's zone, on a platform without `PLATFORM_APPLICATION`. */
+    PLATFORM_ZONE?: string;
     PLATFORM_APP_ACCESS?: 'public' | 'platform' | 'custom';
     PLATFORM_APP_ACCESS_SETUP_TOKEN?: string;
     DASHBOARD_URL?: string;

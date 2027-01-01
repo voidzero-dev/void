@@ -345,7 +345,7 @@ function withoutRedundantRules(rules: Array<string>): Array<string> {
   );
 }
 
-function fitsRunWorkerFirstLimits(rules: Array<string>): boolean {
+export function fitsRunWorkerFirstLimits(rules: Array<string>): boolean {
   return (
     rules.length <= MAX_RUN_WORKER_FIRST_RULES &&
     rules.every((rule) => rule.length <= MAX_RUN_WORKER_FIRST_RULE_LENGTH)

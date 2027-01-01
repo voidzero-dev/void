@@ -1,4 +1,5 @@
 import { DEPLOY_ASSET_LIMIT } from '@void/deploy-core';
+import { platformZone } from './application.ts';
 import { createPlatformResourceOwnershipMarker } from './installation.ts';
 import {
   createApplicationRoutes,
@@ -6,6 +7,7 @@ import {
   serializePlatformCapabilities,
 } from './manifest.ts';
 import type { PlatformDeploymentManifest } from './manifest.ts';
+import { projectResourceBinding } from './project-bindings.ts';
 
 /**
  * Subrequests one invocation of the platform's API Worker may make; every R2
@@ -157,14 +159,34 @@ export function createPlatformWorkerConfigs(input: {
       new URL(url).hostname.endsWith('.workers.dev'),
     );
 
+  const catalog = deployment.projectBindings ?? [];
+  const services = catalog.flatMap((resource) =>
+    'service' in resource
+      ? [{ binding: projectResourceBinding(resource.id), service: resource.service }]
+      : [],
+  );
+  const storeSecrets = catalog.flatMap((resource) =>
+    'storeId' in resource
+      ? [
+          {
+            binding: projectResourceBinding(resource.id),
+            store_id: resource.storeId,
+            secret_name: resource.secretName,
+          },
+        ]
+      : [],
+  );
   const api: PlatformWorkerConfigSet['api'] = {
     ...common,
-    ...((input.privatePreviews || input.proxyHealthBinding) &&
-    publicEndpoints &&
-    trafficState === 'enabled'
+    ...(storeSecrets.length ? { secrets_store_secrets: storeSecrets } : {}),
+    ...(services.length ||
+    ((input.privatePreviews || input.proxyHealthBinding) &&
+      publicEndpoints &&
+      trafficState === 'enabled')
       ? {
           services: [
-            ...(input.privatePreviews
+            ...services,
+            ...(input.privatePreviews && publicEndpoints && trafficState === 'enabled'
               ? [
                   {
                     binding: 'PREVIEW_DISPATCH',
@@ -173,7 +195,7 @@ export function createPlatformWorkerConfigs(input: {
                   },
                 ]
               : []),
-            ...(input.proxyHealthBinding
+            ...(input.proxyHealthBinding && publicEndpoints && trafficState === 'enabled'
               ? [{ binding: 'PLATFORM_PROXY', service: names.proxyWorker }]
               : []),
           ],
@@ -254,6 +276,12 @@ export function createPlatformWorkerConfigs(input: {
       crons: ['0 * * * *', ...(input.deploymentExecution === 1 ? ['*/2 * * * *'] : [])],
     },
     vars: {
+      ...(catalog.length
+        ? {
+            PLATFORM_BINDING_SERVICE: names.apiWorker,
+            PLATFORM_PROJECT_BINDINGS: JSON.stringify(catalog),
+          }
+        : {}),
       AUTH_REDIRECT_URI: `${apiUrl}/auth/callback`,
       ...(dashboardUrl ? { DASHBOARD_URL: dashboardUrl } : {}),
       AI_GATEWAY_ID: names.aiGateway,
@@ -285,7 +313,7 @@ export function createPlatformWorkerConfigs(input: {
       SITE_DOMAIN: deployment.application.baseDomain,
       ...(deployment.application.workersDev
         ? { PLATFORM_APPLICATION: JSON.stringify(deployment.application) }
-        : {}),
+        : { PLATFORM_ZONE: JSON.stringify(platformZone(deployment.application)) }),
       TAIL_SERVICE_NAME: names.tailWorker,
       ...(outbound ? { PLATFORM_OUTBOUND_POLICY: 'on' } : {}),
       VOID_PROXY_SERVICE: names.proxyWorker,

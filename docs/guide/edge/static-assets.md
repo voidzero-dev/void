@@ -69,6 +69,10 @@ Browsers can revalidate a file using its `ETag`. An unchanged file returns `304 
 
 ## Custom headers
 
+On Cloudflare and Void platforms, Void adds `charset=utf-8` to `text/*` types by default. For example, a generated `/llms.txt` gets `text/plain; charset=utf-8` and `/docs/guide.md` gets `text/markdown; charset=utf-8`. You don't need `routing.headers` rules for these files.
+
+Void doesn't add a charset to JSON, source maps, web manifests, XML, or SVG. This lets XML and SVG files declare their own encoding. A Void platform keeps explicit content types stored with existing assets, including any charset.
+
 You can override caching headers or add your own for any static asset path using [Custom Headers](./headers).
 
 ## Navigation and middleware
@@ -95,7 +99,7 @@ On direct Cloudflare deployments, SvelteKit, Nuxt, Analog, and Astro serve built
 
 Void sets Cloudflare's [`run_worker_first`](https://developers.cloudflare.com/workers/static-assets/binding/#run_worker_first) itself, so each path that needs the Worker reaches it first. Wherever Void writes these rules, `cloudflare.assets.run_worker_first` in `void.config.ts` stops with an error:
 
-- In an app that uses Void routing, `void dev` and the build stop. To run server code before a path's asset, add a route or middleware for that path.
+- In an app that uses Void routing, the dev server and the build stop. To run server code before a path's asset, add a route or middleware for that path.
 - A static deploy, including `void deploy --dir`, stops before it starts.
 - A deploy to a Void platform stops before the build, because the platform serves assets itself.
 

@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { bindings, convertToWranglerConfig } from '@cloudflare/config';
 import type { CloudflareConfig, PluginConfig } from '@cloudflare/vite-plugin';
+import type { RawConfig } from '@cloudflare/workers-utils/config';
 import { resolve, dirname, basename, join } from 'pathslash';
 import { parse as parseToml } from 'smol-toml';
 import { migrateBuiltWranglerConfig } from './cli/cf-config-migrate.ts';
@@ -10,7 +11,7 @@ import type { QueueDefinition } from './queues/scan.ts';
 import { DEFAULT_WORKER_COMPAT_DATE } from './shared/browser-compat.ts';
 
 /** Void keeps its Wrangler-shaped public options independently of the upstream plugin. */
-export type WorkerConfig = ReturnType<typeof convertToWranglerConfig>;
+export type WorkerConfig = RawConfig;
 export type WorkerConfigFields = Record<string, unknown>;
 
 export type LocalQueueProducers = () => {
@@ -163,6 +164,29 @@ export function toNativeCloudflareConfig(
     config.worker.entrypoint = main.startsWith('virtual:') ? main : resolve(root, main);
   }
   return { ...config, worker: config.worker };
+}
+
+// Let the Cloudflare plugin emit sandboxes that use its managed image. Only
+// containers with app-supplied images need Void's deploy-time image preparation.
+export function deferContainerImages(
+  config: CloudflareConfig,
+): NonNullable<CloudflareConfig['containers']> {
+  const deferred = (config.containers ?? []).filter(
+    (container) =>
+      container.schedulingPolicy !== 'durable-object' || container.images !== undefined,
+  );
+  if (deferred.length) {
+    config.containers = config.containers?.filter((container) => !deferred.includes(container));
+    for (const declaration of Object.values(config.worker.exports ?? {})) {
+      if (
+        'container' in declaration &&
+        deferred.some(({ name }) => name === declaration.container)
+      ) {
+        delete declaration.container;
+      }
+    }
+  }
+  return deferred;
 }
 
 export type D1PreviewIds = Array<[binding: string, id: string]>;

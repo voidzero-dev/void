@@ -1,4 +1,14 @@
-import { isRecord, isR2LocationHint, R2_LOCATION_HINTS } from '@void/deploy-core';
+import {
+  APP_NAME_PATTERN,
+  PROJECT_SLUG_PATTERN,
+  appCallBindingName,
+  isRecord,
+  isR2LocationHint,
+  isSandboxInstanceType,
+  R2_LOCATION_HINTS,
+  SANDBOX_INSTANCE_TYPE_RULE,
+  sandboxImageNamesError,
+} from '@void/deploy-core';
 import type { AssetConfig, StorageConfig } from '@void/deploy-core';
 import type { RewriteDestination } from 'void/routes';
 import { VOID_AUTH_PROVIDERS, isVoidAuthProvider } from './auth/providers.ts';
@@ -11,7 +21,7 @@ import { validateSourceDir } from './project-paths.ts';
 import { cspConfigProblems } from './runtime/csp/policy.ts';
 import type { CspConfig } from './runtime/csp/policy.ts';
 import { MimeError, parseAddress } from './runtime/email/mime.ts';
-import type { SandboxConfig, SandboxInstanceType } from './sandbox/config.ts';
+import type { SandboxConfig } from './sandbox/config.ts';
 
 /** Redirect destination — string (302) or object with explicit status. */
 export type RedirectDestination =
@@ -58,6 +68,12 @@ export type RoutingConfig = {
   trailingSlash?: boolean | undefined;
   /** Redirect HTTP to HTTPS with a 308. Requires the Cloudflare target. Omitted means off. */
   alwaysUseHttps?: boolean | undefined;
+  /**
+   * Also answer every `<name>.<project>.<domain>`, one level below the project's own hostname, with
+   * the same routes, middleware, files and protection. Needs a Void platform with a domain and a
+   * certificate for these names. Omitted means off.
+   */
+  subdomains?: boolean | undefined;
   /** Disable ISR and edge prerendering, including per-page policies. Static output is unaffected. */
   isr?: boolean | undefined;
   /** Type-check URL strings in links, navigation, and rewrites against the app's routes. Omitted means off. */
@@ -102,6 +118,8 @@ export type InferenceConfig = {
   build?: string | undefined;
   outputDir?: string | undefined;
   appType?: 'spa' | 'static' | 'void' | 'framework' | undefined;
+  /** A framework that Void can't detect from package.json. `"solid-start"` is Solid 2's SSR start mode. */
+  framework?: 'solid-start' | undefined;
 };
 
 /** Auth configuration — high-level provider selection for Better Auth defaults. */
@@ -231,6 +249,19 @@ export type CloudflareConfig = Record<string, unknown> & {
       >
     | undefined;
   addresses?: Array<string> | undefined;
+  vectorize?:
+    // Only names what Void and Wrangler read, so a shared constant or an interface fits.
+    | ReadonlyArray<{
+        binding: string;
+        index_name: string;
+        remote?: boolean | undefined;
+        /** Values per vector. With `metric`, Void creates the index if it doesn't exist. */
+        dimensions?: number | undefined;
+        metric?: 'cosine' | 'euclidean' | 'dot-product' | undefined;
+        /** Metadata properties to filter by, up to 10. Covers vectors added after the property. */
+        metadata_indexes?: Readonly<Record<string, 'string' | 'number' | 'boolean'>> | undefined;
+      }>
+    | undefined;
 };
 
 /** Shape of the Void project config. All fields optional. */
@@ -258,6 +289,22 @@ export type VoidConfig = {
   database?: 'pg' | 'mysql' | DatabaseConfig | undefined;
   ai?: AiConfig | undefined;
   email?: EmailConfig | undefined;
+  /**
+   * The apps this app calls with `callApp()`, by the name its code uses. `project` is the
+   * platform project slug, or on native Cloudflare the other Worker's name. An unset
+   * `project` leaves the app without a target, so its calls fail with `not_configured`.
+   */
+  apps?: Record<string, AppCallTargetConfig> | undefined;
+  /**
+   * The projects allowed to call this app, by the name its route files list in `allowApps`.
+   * An unset value grants nothing, as if the name were absent.
+   */
+  callers?: Record<string, string | undefined> | undefined;
+};
+
+/** An entry in `apps`: the project `callApp()` reaches under that name. */
+export type AppCallTargetConfig = {
+  project: string | undefined;
 };
 
 const CONFIG_FILE = 'void.json';
@@ -293,23 +340,38 @@ export function isWorkerCpuMs(value: unknown): value is number {
     typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= MAX_WORKER_CPU_MS
   );
 }
-const VALID_SANDBOX_INSTANCE_TYPES = new Set<SandboxInstanceType>([
-  'lite',
-  'basic',
-  'standard-1',
-  'standard-2',
-  'standard-3',
-  'standard-4',
-]);
-const SANDBOX_STRING_KEYS = [
-  'binding',
-  'className',
-  'containerName',
-  'image',
-  'imageBuildContext',
-  'platformImage',
-];
-const SANDBOX_KEYS = [...SANDBOX_STRING_KEYS, 'instanceType'];
+const SANDBOX_IMAGE_KEYS = ['image', 'imageBuildContext', 'platformImage'];
+const SANDBOX_STRING_KEYS = ['binding', 'className', 'containerName', ...SANDBOX_IMAGE_KEYS];
+const SANDBOX_KEYS = [...SANDBOX_STRING_KEYS, 'images', 'instanceType'];
+
+function validateSandboxImages(images: unknown): void {
+  if (!isRecord(images)) {
+    throw new Error(`config: "sandbox.images" in ${CONFIG_FILE} must be an object.`);
+  }
+  const namesError = sandboxImageNamesError(Object.keys(images));
+  if (namesError) {
+    throw new Error(`config: "sandbox.images" in ${CONFIG_FILE} ${namesError}`);
+  }
+  for (const [name, image] of Object.entries(images)) {
+    const option = `sandbox.images.${name}`;
+    if (!isRecord(image)) {
+      throw new Error(`config: "${option}" in ${CONFIG_FILE} must be an object with an image.`);
+    }
+    for (const [key, value] of Object.entries(image)) {
+      if (!SANDBOX_IMAGE_KEYS.includes(key)) {
+        throw new Error(
+          `config: Unknown key '${option}.${key}' in ${CONFIG_FILE}. Valid: ${SANDBOX_IMAGE_KEYS.join(', ')}.`,
+        );
+      }
+      if (value !== undefined && typeof value !== 'string') {
+        throw new Error(`config: "${option}.${key}" in ${CONFIG_FILE} must be a string.`);
+      }
+    }
+    if (!image.image) {
+      throw new Error(`config: "${option}.image" in ${CONFIG_FILE} is required.`);
+    }
+  }
+}
 
 /**
  * Count anonymous `*` wildcards, ignoring the `*` that ends a `:name*` capture:
@@ -701,6 +763,14 @@ function validateConfigObject(obj: unknown): VoidConfig {
         `config: "routing.alwaysUseHttps" in ${CONFIG_FILE} requires target: "cloudflare". It is not available with target: "${obj.target}".`,
       );
     }
+    if (routing.subdomains !== undefined && typeof routing.subdomains !== 'boolean') {
+      throw new Error(`config: "routing.subdomains" in ${CONFIG_FILE} must be a boolean.`);
+    }
+    if (routing.subdomains === true && isNodeTarget(obj.target as VoidConfig['target'])) {
+      throw new Error(
+        `config: "routing.subdomains" in ${CONFIG_FILE} needs a Void platform with a domain. It is not available with target: "${obj.target}".`,
+      );
+    }
     if (routing.typedRoutes !== undefined && typeof routing.typedRoutes !== 'boolean') {
       throw new Error(`config: "routing.typedRoutes" in ${CONFIG_FILE} must be a boolean.`);
     }
@@ -919,6 +989,17 @@ function validateConfigObject(obj: unknown): VoidConfig {
     if (inf.outputDir !== undefined && typeof inf.outputDir !== 'string') {
       throw new Error(`config: "inference.outputDir" in ${CONFIG_FILE} must be a string.`);
     }
+
+    if (inf.framework !== undefined) {
+      if (inf.framework !== 'solid-start') {
+        throw new Error(`config: "inference.framework" in ${CONFIG_FILE} must be "solid-start".`);
+      }
+      if (inf.appType !== undefined && inf.appType !== 'framework') {
+        throw new Error(
+          `config: "inference.framework" in ${CONFIG_FILE} needs "inference.appType" to be "framework" or unset.`,
+        );
+      }
+    }
   }
 
   if (obj.remote !== undefined && typeof obj.remote !== 'boolean') {
@@ -942,13 +1023,12 @@ function validateConfigObject(obj: unknown): VoidConfig {
         throw new Error(`config: "sandbox.${key}" in ${CONFIG_FILE} must be a string.`);
       }
     }
-    if (
-      sandbox.instanceType !== undefined &&
-      (typeof sandbox.instanceType !== 'string' ||
-        !VALID_SANDBOX_INSTANCE_TYPES.has(sandbox.instanceType as SandboxInstanceType))
-    ) {
+    if (sandbox.images !== undefined) {
+      validateSandboxImages(sandbox.images);
+    }
+    if (sandbox.instanceType !== undefined && !isSandboxInstanceType(sandbox.instanceType)) {
       throw new Error(
-        `config: "sandbox.instanceType" in ${CONFIG_FILE} must be one of: ${[...VALID_SANDBOX_INSTANCE_TYPES].join(', ')}.`,
+        `config: "sandbox.instanceType" in ${CONFIG_FILE} ${SANDBOX_INSTANCE_TYPE_RULE}`,
       );
     }
   }
@@ -1146,6 +1226,8 @@ function validateConfigObject(obj: unknown): VoidConfig {
     }
   }
 
+  validateAppCallsConfig(obj.apps, obj.callers);
+
   if (obj.email !== undefined) {
     if (!isRecord(obj.email)) {
       throw new Error(`config: "email" in ${CONFIG_FILE} must be an object.`);
@@ -1171,6 +1253,70 @@ function validateConfigObject(obj: unknown): VoidConfig {
     return resolved;
   }
   return obj;
+}
+
+/** `apps` and `callers`: names a binding can carry, and project slugs, each granted once. */
+function validateAppCallsConfig(apps: unknown, callers: unknown): void {
+  for (const [key, declared] of [
+    ['apps', apps],
+    ['callers', callers],
+  ] as const) {
+    if (declared === undefined) {
+      continue;
+    }
+    if (!isRecord(declared)) {
+      throw new Error(`config: "${key}" in ${CONFIG_FILE} must be an object.`);
+    }
+    const namesByBinding = new Map<string, string>();
+    const namesByProject = new Map<string, string>();
+    for (const [name, entry] of Object.entries(declared)) {
+      if (!APP_NAME_PATTERN.test(name)) {
+        throw new Error(
+          `config: "${key}" name '${name}' in ${CONFIG_FILE} must start with a letter and use only letters, digits, "_" and "-", up to 63 characters.`,
+        );
+      }
+      const binding = appCallBindingName(name);
+      const other = namesByBinding.get(binding);
+      if (other !== undefined) {
+        throw new Error(
+          `config: "${key}" names '${other}' and '${name}' in ${CONFIG_FILE} differ only by case or "-" versus "_". Keep one.`,
+        );
+      }
+      namesByBinding.set(binding, name);
+      let project: unknown = entry;
+      if (key === 'apps') {
+        if (!isRecord(entry)) {
+          throw new Error(
+            `config: "apps.${name}" in ${CONFIG_FILE} must be an object with "project".`,
+          );
+        }
+        for (const field of Object.keys(entry)) {
+          if (field !== 'project') {
+            throw new Error(
+              `config: Unknown key 'apps.${name}.${field}' in ${CONFIG_FILE}. Valid: project.`,
+            );
+          }
+        }
+        project = entry.project;
+      }
+      if (project === undefined) {
+        continue;
+      }
+      const path = key === 'apps' ? `apps.${name}.project` : `callers.${name}`;
+      if (typeof project !== 'string' || !PROJECT_SLUG_PATTERN.test(project)) {
+        throw new Error(
+          `config: "${path}" in ${CONFIG_FILE} must be a project slug: lowercase letters, digits and "-".`,
+        );
+      }
+      const granted = namesByProject.get(project);
+      if (key === 'callers' && granted !== undefined) {
+        throw new Error(
+          `config: "callers.${granted}" and "callers.${name}" in ${CONFIG_FILE} both name project '${project}'. Keep one.`,
+        );
+      }
+      namesByProject.set(project, name);
+    }
+  }
 }
 
 /**

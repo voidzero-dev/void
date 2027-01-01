@@ -2,7 +2,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { createServer, connect as connectTcp } from 'node:net';
 import type { Server, Socket } from 'node:net';
 import { dirname, join } from 'node:path';
-import spawn from 'cross-spawn';
+import { spawnSync } from 'cross-spawn';
 import {
   afterAll,
   afterEach,
@@ -79,7 +79,7 @@ describe.each(['dev', 'preview'] as const)('realtime clients reconnecting in %s'
     await write('routes/reconnect/[room].ws.ts', ROOM);
     await write('routes/api/reconnect.ts', STREAM);
     if (mode === 'preview') {
-      const build = spawn.sync('vp', ['run', 'build'], {
+      const build = spawnSync('vp', ['run', 'build'], {
         cwd: fixture.root,
         encoding: 'utf8',
         env: { ...process.env, VOID_INSPECTOR_PORT: 'false' },

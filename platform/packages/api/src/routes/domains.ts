@@ -14,10 +14,13 @@ import {
   getDomainByHostname,
   getDomainByHostnameOrCfHostnameId,
   deleteDomain,
+  getProject,
+  mayServeSubdomains,
 } from '../db.ts';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { projectAccess } from '../middleware/project-access.ts';
+import { isPlatformAddress, platformAddressMessage } from '../platform-addresses.ts';
 import { tryActivateDomain } from '../provisioning/activate-domain.ts';
 import {
   CloudflareApiError,
@@ -25,7 +28,12 @@ import {
   deleteCustomHostname,
   getCustomHostnameByHostname,
 } from '../provisioning/cloudflare-api.ts';
-import type { CustomHostnameInfo } from '../provisioning/cloudflare-api.ts';
+import type { CfFetchOptions, CustomHostnameInfo } from '../provisioning/cloudflare-api.ts';
+import {
+  queueCustomDomainRouteDeletion,
+  syncCustomDomainRoute,
+} from '../provisioning/custom-domain-routes.ts';
+import { RouterRoutes } from '../provisioning/router-routes.ts';
 import { PublicDnsError } from '../public-dns.ts';
 import { domainRouteKey } from '../routing.ts';
 import type { DomainVerificationData } from '../schema.ts';
@@ -35,13 +43,11 @@ import { reconcileProjectZeroTrustDomains } from '../zero-trust/project.ts';
 import {
   getProjectZeroTrustState,
   markProjectCustomDomainsChanged,
-  MAX_ZERO_TRUST_CUSTOM_DOMAINS_PER_PROJECT,
+  projectCustomDomainLimit,
 } from '../zero-trust/state.ts';
 import { projectDeleting, requireProjectRouteCapability } from './project-access.ts';
 
 const ORPHAN_ADOPTION_MIN_AGE_MS = 60_000;
-const DOMAIN_LIMIT_MESSAGE = `Protected projects support at most ${MAX_ZERO_TRUST_CUSTOM_DOMAINS_PER_PROJECT} custom domains.`;
-
 // Whitelist of CF status codes the create-hostname route surfaces to the
 // caller. See the catch block on `createCustomHostname` for the full
 // rationale on why 401/403/404 are NOT in this set.
@@ -73,8 +79,13 @@ function hostnameInUse(context: Context) {
   );
 }
 
-function domainLimitReached(context: Context) {
-  return apiError(context, 409, 'domain_limit_reached', DOMAIN_LIMIT_MESSAGE);
+function domainLimitReached(context: Context, limit: number) {
+  return apiError(
+    context,
+    409,
+    'domain_limit_reached',
+    `Protected projects${limit < projectCustomDomainLimit(false) ? ' with routing.subdomains' : ''} support at most ${limit} custom domains.`,
+  );
 }
 
 function domainNotFound(context: Context) {
@@ -95,14 +106,15 @@ function customHostnameRejected(
   return apiError(context, status, 'custom_hostname_create_failed', error.message);
 }
 
-async function protectedProjectReachedDomainLimit(db: Db, projectId: string): Promise<boolean> {
+/** The custom domain limit of a protected project that has reached it, or null. */
+async function reachedProtectedDomainLimit(db: Db, projectId: string): Promise<number | null> {
   const zeroTrust = await getProjectZeroTrustState(db, projectId);
   if (!zeroTrust?.desired_protected) {
-    return false;
+    return null;
   }
-  return (
-    (await getDomainsByProjectId(db, projectId)).length >= MAX_ZERO_TRUST_CUSTOM_DOMAINS_PER_PROJECT
-  );
+  const project = await getProject(db, projectId);
+  const limit = projectCustomDomainLimit(!!project && (await mayServeSubdomains(db, project)));
+  return (await getDomainsByProjectId(db, projectId)).length >= limit ? limit : null;
 }
 
 const app = new Hono<ApiEnv>()
@@ -125,13 +137,12 @@ const app = new Hono<ApiEnv>()
       );
     }
 
-    const siteDomain = context.env.SITE_DOMAIN ?? SITE_DOMAIN;
-    if (hostname.endsWith(`.${siteDomain}`)) {
+    if (isPlatformAddress(context.env, hostname)) {
       return apiError(
         context,
         400,
         'invalid_hostname',
-        `Custom domains cannot be ${siteDomain} subdomains.`,
+        platformAddressMessage(context.env, hostname),
       );
     }
 
@@ -139,8 +150,9 @@ const app = new Hono<ApiEnv>()
     if (existing) {
       return hostnameInUse(context);
     }
-    if (await protectedProjectReachedDomainLimit(context.get('db'), projectId)) {
-      return domainLimitReached(context);
+    const domainLimit = await reachedProtectedDomainLimit(context.get('db'), projectId);
+    if (domainLimit !== null) {
+      return domainLimitReached(context, domainLimit);
     }
 
     // In a verified zone, ownership is proven before Cloudflare sees the hostname.
@@ -284,8 +296,9 @@ const app = new Hono<ApiEnv>()
         if (lockedExisting) {
           return hostnameInUse(context);
         }
-        if (await protectedProjectReachedDomainLimit(tx, projectId)) {
-          return domainLimitReached(context);
+        const domainLimit = await reachedProtectedDomainLimit(tx, projectId);
+        if (domainLimit !== null) {
+          return domainLimitReached(context, domainLimit);
         }
 
         // Under HTTP-DCV the certificate is validated at CF's edge once the
@@ -335,27 +348,27 @@ const app = new Hono<ApiEnv>()
       return domainNotFound(context);
     }
 
-    // The live read takes one unit from the shared Cloudflare read budget, and
+    // Every request takes one unit from the shared Cloudflare read budget, and
     // its raw response goes to the budget first, so a 429 with any body is
     // recorded. The reconcile cron still activates domains while this answers busy.
     const budget = readBudgetFor(context);
+    const requests: CfFetchOptions = {
+      beforeCall: () => budget.spend(1),
+      checkResponse: (response) => budget.checkResponse(response),
+    };
     let activation: Awaited<ReturnType<typeof tryActivateDomain>>;
     try {
-      await budget.spend(1);
       activation = await tryActivateDomain(context.env, context.get('db'), domain, project, {
-        checkResponse: (response) => budget.checkResponse(response),
+        requests,
       });
     } catch (error) {
       if (error instanceof PlatformBusyError) {
         return busyResponse(context, error.retryAfterSeconds);
       }
-      if (error instanceof CloudflareApiError && error.status === 429) {
-        const limited = await budget.rateLimited();
-        return busyResponse(context, limited.retryAfterSeconds);
-      }
       throw error;
     }
-    const { cf, activated, awaitingDeployment } = activation;
+    const { cf, activated, awaitingDeployment, routeProblem } = activation;
+    const certificateErrors = cf.ssl.status === 'active' ? [] : (cf.ssl.validation_errors ?? []);
 
     return context.json({
       ...domain,
@@ -364,7 +377,12 @@ const app = new Hono<ApiEnv>()
       ssl_status: cf.ssl.status,
       cf_status: cf.status,
       awaiting_deployment: awaitingDeployment,
+      ...(routeProblem === undefined ? {} : { route_problem: routeProblem }),
       verification_errors: cf.verification_errors,
+      // Apart from the errors above, because a live domain can have them while its certificate renews.
+      ...(certificateErrors.length > 0
+        ? { certificate_errors: certificateErrors.map(({ message }) => message) }
+        : {}),
       ownership_verification: cf.ownership_verification,
       ssl_validation_records: cf.ssl.validation_records ?? [],
     });
@@ -403,8 +421,13 @@ const app = new Hono<ApiEnv>()
         context.env.CF_API_TOKEN,
         domain.cf_hostname_id,
       ).catch((err: unknown) => {
+        if (err instanceof CloudflareApiError && err.status === 404) {
+          return;
+        }
+        // Cloudflare's message can be about the platform's token, which the project can't change.
+        console.warn(`[domains] could not delete the custom hostname ${domain.hostname}:`, err);
         warnings.push(
-          `Failed to delete custom hostname: ${err instanceof Error ? err.message : String(err)}`,
+          `The domain was deleted, but Cloudflare still has the custom hostname ${domain.hostname}. A platform administrator can delete it in Cloudflare.`,
         );
       });
       await context.env.ROUTING.delete(domainRouteKey(domain.hostname)).catch((err: unknown) => {
@@ -417,12 +440,24 @@ const app = new Hono<ApiEnv>()
       // no retry would remove it from that application.
       await markProjectCustomDomainsChanged(tx, projectId);
       await deleteDomain(tx, domain.id);
+      await queueCustomDomainRouteDeletion(context.env, tx, domain);
       return null;
     });
     if (lockedResponse) {
       return lockedResponse;
     }
 
+    await syncCustomDomainRoute(
+      context.env,
+      context.get('db'),
+      new RouterRoutes(context.env, context.env.CF_ZONE_ID),
+      domain.hostname,
+    ).catch((err: unknown) => {
+      console.warn(`[domains] could not delete the Workers route of ${domain.hostname}:`, err);
+      warnings.push(
+        'The domain was deleted, but not its Workers route. The platform will retry automatically.',
+      );
+    });
     await reconcileProjectZeroTrustDomains(context.env, context.get('db'), projectId).catch(
       (err: unknown) => {
         warnings.push(

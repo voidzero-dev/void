@@ -1,12 +1,11 @@
-import { existsSync, mkdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { join, resolve } from 'pathslash';
 import pc from 'picocolors';
-import type { BuildEnvironmentOptions, Plugin, Rolldown } from 'vite';
+import type { BuildEnvironment, BuildEnvironmentOptions, Plugin, Rolldown } from 'vite';
 import { analyzeApplicationSync, getNativeWorkerSourceFiles } from './application-analysis.ts';
 import type { ApplicationAnalysis } from './application-analysis.ts';
 import { applyBindingOverrides } from './application-features.ts';
 import {
-  edgeRulesNeedWorker,
   hasApiRoutes as routeScanHasApiRoutes,
   hasDocumentRoutes as routeScanHasDocumentRoutes,
   resolveAssetRoutingPolicy,
@@ -16,9 +15,10 @@ import { mergeRoutingRules } from './cli/headers.ts';
 import { usesWorkerEntry } from './cli/preset.ts';
 import { readDeploymentPlatform } from './cli/project.ts';
 import {
+  DEFAULT_LIVE_CLASS,
   normalizeWranglerCompatibilityFlags,
   readWranglerCompat,
-  readWranglerWebSocketTombstones,
+  readWranglerDurableObjectTombstones,
   readExistingLiveBindingConfig,
   resolveAppLiveBindingConfig,
   syncWranglerDurableObjects,
@@ -29,13 +29,15 @@ import {
   restoreCloudflarePreviewPointer,
   stashCloudflareDeployPointer,
 } from './cloudflare-config.ts';
+import { syncAppNameTypes } from './codegen/app-name-types.ts';
 import { syncBindingTypes } from './codegen/binding-types.ts';
 import { syncTypeInProjectTsconfig } from './codegen/project-tsconfig.ts';
 import { getDatabaseCasing, readConfig, isNodeTarget, precompressesAssets } from './config.ts';
-import { resolveLocalD1Target, writeLocalD1PersistState } from './local-d1.ts';
+import { localDataMatcher, resolveLocalD1Target, writeLocalD1PersistState } from './local-d1.ts';
 import { voidLog, voidWarn } from './log.ts';
 import { pagesDevCssAssetsPlugin } from './pages/dev-css-assets.ts';
 import { pagesRenderImportsPlugin } from './pages/render-imports-plugin.ts';
+import { listPagePatternsSync } from './pages/scan.ts';
 import { readVoidDevCredentials, runAiSetupPrompt } from './plugin-ai-setup.ts';
 import { bindingRuntimePlugin } from './plugin-binding-runtime.ts';
 import { createClientStubsPlugin } from './plugin-client-stubs.ts';
@@ -77,13 +79,15 @@ import type { Framework } from './plugin-inference.ts';
 import { migrationPlugin } from './plugin-migration.ts';
 import { nodeTargetPlugin } from './plugin-node-target.ts';
 import { prerenderPlugin } from './plugin-prerender.ts';
-import { restartPlugin } from './plugin-restart.ts';
+import { configRestartPlugin, restartPlugin } from './plugin-restart.ts';
 import { routingPlugin } from './plugin-routing.ts';
 import { mergeWorkerBindings } from './plugin-worker-bindings.ts';
 import {
   createBareVoidRedirectPlugin,
   createServerRuntimeOptimizerPlugin,
   DEV_ASSET_ROUTING_EXCLUSIONS,
+  coversSourceModules,
+  resolveDevSourceRoutingExclusions,
   createCloudflareBuiltinsExternalPlugin,
   createWorkerEnvironmentSanitizerPlugin,
   createWranglerCompatPersistPlugin,
@@ -150,6 +154,9 @@ function withFrameworkNameDefaults(output: Rolldown.OutputOptions = {}): Rolldow
   };
   return configured;
 }
+
+const SOLID_START_MODE_ERROR =
+  'config: inference.framework "solid-start" needs solid({ start: true, ssr: true }). Remove it from void.config.ts for client start mode or a SPA.';
 
 /** Returns the Vite plugins that build and serve a Void app for its configured target. */
 export function voidPlugin(options?: {
@@ -239,6 +246,7 @@ export function voidPlugin(options?: {
   let application = analyzeApplicationSync(root, { config });
   const hasFlagsSource = application.bindings.needsFlags;
   syncBindingTypes(root, config, application.workflows, hasFlagsSource);
+  syncAppNameTypes(root, config);
   const { paths, dialect, bindingNames, authConfigPath } = application;
   const analyses = new Map<RouteEnvironment, ApplicationAnalysis>();
   const getApplicationAnalysis = (environment: RouteEnvironment, refresh = false) => {
@@ -368,14 +376,12 @@ export function voidPlugin(options?: {
     }
     reservedResources.push({ bindingName, className, source: `'${filePath}'` });
   }
-  let websocketTombstones: Array<string> = [];
+  const productionWebSocketRoutes = websocketRoutes.filter((route) =>
+    isRouteEnabledForEnvironment(route, 'prod'),
+  );
   if (!isNodeTarget(config.target)) {
     syncWranglerDurableObjects(root, durableObjects);
-    const productionWebSocketRoutes = websocketRoutes.filter((route) =>
-      isRouteEnabledForEnvironment(route, 'prod'),
-    );
     syncWranglerWebSockets(root, productionWebSocketRoutes);
-    websocketTombstones = readWranglerWebSocketTombstones(root, productionWebSocketRoutes);
   }
   const existingLiveConfig = !isNodeTarget(config.target)
     ? readExistingLiveBindingConfig(root)
@@ -390,6 +396,15 @@ export function voidPlugin(options?: {
       : existingLiveConfig
     : undefined;
   const shouldEmitLive = () => bindings.needsLive || existingLiveConfig !== undefined;
+  const durableObjectTombstones = isNodeTarget(config.target)
+    ? []
+    : readWranglerDurableObjectTombstones(root, [
+        ...productionWebSocketRoutes,
+        ...durableObjects,
+        ...(sandboxConfig ? [sandboxConfig] : []),
+        // The route module always exports the live class under its default name.
+        ...(liveConfig ? [liveConfig, { className: DEFAULT_LIVE_CLASS }] : []),
+      ]);
 
   // Class B/C: the framework's own adapter handles the CF worker build and dev
   // server. Void adds only its supporting plugins (see `createFrameworkPlugins`).
@@ -595,9 +610,9 @@ export function voidPlugin(options?: {
         assetRouting = resolveConfiguredAssetRoutingPolicy();
         applyAssetRoutingPolicy(assetRouting);
       }
-      // Exclude the .void cache directory from the file watcher so that
+      // Exclude the .void cache directory and the local data from the file watcher so that
       // miniflare SQLite writes don't trigger infinite HMR refreshes.
-      const ignored = ['**/.void/**'];
+      const ignored = ['**/.void/**', localDataMatcher(localD1.persistRoot)];
       if (command === 'serve') {
         const local = loadLocalEnv(root, { onWarn: (message) => voidWarn(message) });
         // Keep the dev Worker on the same values that env-schema validation
@@ -634,9 +649,12 @@ export function voidPlugin(options?: {
       //
       // Vite's own module URLs still need to bypass the worker so HMR,
       // virtual modules, and dev CSS are served by Vite middleware directly.
+      // So do the app's own source modules, unless a route or a routing rule
+      // covers their directory (see `resolveDevSourceRoutingExclusions`).
       const assets = workerConfig.assets as { run_worker_first?: Array<string> } | undefined;
       if (command === 'serve' && !isPreview && assets?.run_worker_first?.includes('/**')) {
-        assets.run_worker_first = [...DEV_ASSET_ROUTING_EXCLUSIONS, '/**'];
+        devSourceExclusions = resolveDevSourceExclusions();
+        assets.run_worker_first = [...DEV_ASSET_ROUTING_EXCLUSIONS, ...devSourceExclusions, '/**'];
       }
 
       // A Void app answers CORS, preflights included, from its own middleware.
@@ -863,6 +881,7 @@ export function voidPlugin(options?: {
       createDefaultWorkerEnvironmentPlugin(),
       envPlugin,
       envSchemaPlugin(root, { onSchema: applyEnvSchema }),
+      configRestartPlugin(root),
       serverRuntimeOptimizerPlugin,
       ...cloudflareWithModuleRules(root, cloudflareOptions),
       workerMinifyPlugin,
@@ -891,6 +910,31 @@ export function voidPlugin(options?: {
     let notFoundIgnoredWarned = false;
     const frameworkBuildWrapperPlugin: Plugin = {
       name: 'void:framework-build-wrapper',
+      resolveId: {
+        // Reached only when no plugin resolved it: Solid registers it in start mode alone.
+        order: 'post',
+        handler(id) {
+          if (framework === 'solid-start' && id === 'virtual:solid-ssr-handler') {
+            this.error(SOLID_START_MODE_ERROR);
+          }
+        },
+      },
+      async config(userConfig) {
+        // Client start mode registers the handler too, then prerenders the Worker bundle in Node.
+        // If Solid renames this plugin, the build fails as before instead of rejecting valid apps.
+        if (framework !== 'solid-start') {
+          return;
+        }
+        const pending: Array<unknown> = [...(userConfig.plugins ?? [])];
+        while (pending.length > 0) {
+          const plugin: unknown = await pending.pop();
+          if (Array.isArray(plugin)) {
+            pending.push(...(plugin as Array<unknown>));
+          } else if ((plugin as { name?: unknown } | null)?.name === 'solid:start/prerender') {
+            throw new Error(SOLID_START_MODE_ERROR);
+          }
+        }
+      },
       configResolved(resolved) {
         // package.json can list a TanStack Start package that the app no longer uses, such as
         // React's in an app moved to Solid. The loaded Vite plugin names the one in use.
@@ -1016,6 +1060,7 @@ export function voidPlugin(options?: {
       ]),
       createWranglerCompatPersistPlugin(root, config),
       devTriggerSecretGuardPlugin(),
+      configRestartPlugin(root),
       restartPlugin(),
       bindingWatchPlugin,
       ...(bindings.needsEmail ? [emailDevInboxPlugin({ devTriggerToken })] : []),
@@ -1133,6 +1178,7 @@ export function voidPlugin(options?: {
 
     return [
       devTriggerSecretGuardPlugin(),
+      configRestartPlugin(root),
       restartPlugin(),
       envPlugin,
       serverRuntimeOptimizerPlugin,
@@ -1177,13 +1223,38 @@ export function voidPlugin(options?: {
   const hasPages = existsSync(paths.pagesDir);
   let assetRoutingPublicDir: string | null = join(root, 'public');
   let managedCloudflareBuild = false;
+  // Set by a dev server whose Worker runs first for every path.
+  let devSourceExclusions: Array<string> | undefined;
+
+  function resolveDevSourceExclusions(): Array<string> {
+    // Read the rule files each time: a rule added to `public/_redirects` or `public/_headers`
+    // while the server runs can claim a directory.
+    const rules = mergeRoutingRules({ dir: assetRoutingPublicDir, routing: config.routing });
+    const claims = [
+      ...application.routes.map((route) => route.pattern),
+      ...application.allWebsockets.map((route) => route.pattern),
+      ...[...rules.redirectRules, ...(rules.fallbackRules ?? [])].map((rule) => rule.source),
+      ...rules.headerRules.map((rule) => rule.pattern).filter(coversSourceModules),
+      ...(authEnabled ? ['/api/auth'] : []),
+    ];
+    try {
+      claims.push(...listPagePatternsSync(paths.pagesDir));
+    } catch {
+      // A page name the router rejects fails the page scan, which reports it.
+      return [];
+    }
+    const directories = readdirSync(root, { withFileTypes: true }).flatMap((entry) =>
+      entry.isDirectory() && join(root, entry.name) !== assetRoutingPublicDir ? [entry.name] : [],
+    );
+    return resolveDevSourceRoutingExclusions(directories, claims);
+  }
 
   function resolveConfiguredAssetRoutingPolicy(): AssetRoutingPolicy {
     const routePatterns = application.routes;
     const environmentWebsocketRoutes = websocketRoutes.filter((route) =>
       isRouteEnabledForEnvironment(route, routeEnvironment),
     );
-    const policy = resolveAssetRoutingPolicy({
+    return resolveAssetRoutingPolicy({
       isSsr: Boolean(ssrEntry),
       hasPages,
       hasApiRoutes:
@@ -1196,30 +1267,13 @@ export function voidPlugin(options?: {
       authEnabled,
       liveEnabled: shouldEmitLive() && liveConfig !== undefined,
       notFound: config.routing?.notFound,
+      edgeRules: managedCloudflareBuild
+        ? undefined
+        : {
+            ...mergeRoutingRules({ dir: assetRoutingPublicDir, routing: config.routing }),
+            alwaysUseHttps: config.routing?.alwaysUseHttps,
+          },
     });
-    const rules = mergeRoutingRules({ dir: assetRoutingPublicDir, routing: config.routing });
-    const nativeOwnsEdgeRouting =
-      !managedCloudflareBuild &&
-      edgeRulesNeedWorker({ ...rules, alwaysUseHttps: config.routing?.alwaysUseHttps });
-    if (nativeOwnsEdgeRouting) {
-      // Cloudflare otherwise serves an existing asset before the generated
-      // Worker can apply redirects or response headers. Native builds own the
-      // rule pipeline, so send every path through the Worker first. Managed
-      // builds keep their inferred policy because dispatch owns these rules.
-      policy.assetConfig.run_worker_first = ['/**'];
-      // A SPA asset binding resolves its shell before the Worker can observe
-      // an asset miss. Disable that platform fallback when native fallback
-      // rules exist, then restore the SPA shell in serveWithAssets after the
-      // ordered user fallbacks have had their chance.
-      if (
-        rules.fallbackRules?.length &&
-        policy.assetConfig.not_found_handling === 'single-page-application'
-      ) {
-        policy.assetConfig.not_found_handling = 'none';
-        policy.workerSpaFallback = true;
-      }
-    }
-    return policy;
   }
 
   // Provisional: `routeEnvironment` is still its `prod` default here, because no
@@ -1245,7 +1299,10 @@ export function voidPlugin(options?: {
       previous.apiWorkerFirst !== next.apiWorkerFirst ||
       previous.assetConfig.not_found_handling !== next.assetConfig.not_found_handling ||
       JSON.stringify(previous.assetConfig.run_worker_first) !==
-        JSON.stringify(next.assetConfig.run_worker_first);
+        JSON.stringify(next.assetConfig.run_worker_first) ||
+      // A page, route or routing rule that now claims an excluded directory must reach the Worker.
+      (devSourceExclusions !== undefined &&
+        resolveDevSourceExclusions().join() !== devSourceExclusions.join());
     assetRouting = next;
     if (requiresRestart) {
       applyAssetRoutingPolicy(next);
@@ -1278,9 +1335,15 @@ export function voidPlugin(options?: {
     },
     durableObjects,
     workflows,
-    websocketTombstones,
+    durableObjectTombstones,
+    appCalls: { apps: config.apps, callers: config.callers },
     onDevAssetRoutingPolicyChange: updateDevAssetRoutingPolicy,
   });
+  // Vite can create a separate plugin instance for each environment.
+  const routesOf = (environment: BuildEnvironment | undefined) =>
+    environment?.config.plugins.find((plugin) => plugin.name === routes.name) as
+      | typeof routes
+      | undefined;
 
   return [
     createCloudflareBuiltinsExternalPlugin(),
@@ -1290,6 +1353,7 @@ export function voidPlugin(options?: {
     createWorkerEnvironmentSanitizerPlugin([DEFAULT_WORKER_ENVIRONMENT_NAME]),
     createWranglerCompatPersistPlugin(root, config),
     devTriggerSecretGuardPlugin(),
+    configRestartPlugin(root),
     restartPlugin(),
     bindingWatchPlugin,
     ...(bindings.needsEmail ? [emailDevInboxPlugin({ devTriggerToken })] : []),
@@ -1320,20 +1384,16 @@ export function voidPlugin(options?: {
     ...cloudflare({
       ...cloudflareOptions,
       sandboxClassName: sandboxConfig?.className,
+      appCallGate: (environment) => routesOf(environment)?.api.appCallGate(),
       finalizeAssets(clientDir, environment, assets) {
-        // Vite can create a separate plugin instance for each environment. Use
-        // the client instance that recorded this build's immutable asset files.
-        if (!environment) {
-          return;
+        // The client instance recorded this build's immutable asset files.
+        if (environment) {
+          routesOf(environment)?.api.finalizeCloudflareAssets(
+            clientDir,
+            environment.config.build.assetsDir,
+            assets,
+          );
         }
-        const clientRoutes = environment.config.plugins.find(
-          (plugin) => plugin.name === routes.name,
-        ) as typeof routes | undefined;
-        clientRoutes?.api.finalizeCloudflareAssets(
-          clientDir,
-          environment.config.build.assetsDir,
-          assets,
-        );
       },
     }),
     prerenderPlugin(root, config),

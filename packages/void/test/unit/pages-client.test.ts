@@ -12,6 +12,7 @@ import { mergeRoutingRules } from '../../src/cli/headers.ts';
 import { pageActionTargetId } from '../../src/pages/action-key.ts';
 import {
   createActionClient,
+  createLeaveGuard,
   createRouterFacade,
   createSsrRouter,
   createVoidRouter,
@@ -688,6 +689,44 @@ describe('automatic Pages prefetch', () => {
     await expect(visit).resolves.toMatchObject({ url: pathname + '?page=3' });
     expect(history.pushState).toHaveBeenLastCalledWith(expect.anything(), '', freshUrl);
     router.flushAll();
+  });
+
+  it('asks before leaving for a double-slash pathname, but not for its prefetch', async () => {
+    const pathname = '//catalog/items';
+    const { router, requests, prefetch, reply } = await setup({
+      matchRoute: (path) => (path === '/' || path === '/next' ? 'home' : null),
+    });
+    Object.assign(window, { removeEventListener: vi.fn() });
+    const url = window.location.origin + pathname;
+    const guard = createLeaveGuard(() => true);
+    guard.mount();
+    try {
+      await router.prefetch(url);
+      expect(guard.isAsking()).toBe(false);
+
+      const refused = router.visit(url);
+      await vi.waitFor(() => expect(guard.isAsking()).toBe(true));
+      guard.stay();
+      await expect(refused).resolves.toBeUndefined();
+      expect(requests).toEqual([]);
+      expect(history.pushState).not.toHaveBeenCalled();
+
+      // A refused visit leaves the prefetch scheduler running.
+      prefetch('/next');
+      await vi.waitFor(() => expect(requests).toEqual(['/next']));
+      reply('/next');
+
+      const accepted = router.visit(url);
+      await vi.waitFor(() => expect(guard.isAsking()).toBe(true));
+      guard.leave();
+      await vi.waitFor(() => expect(requests).toEqual(['/next', url]));
+      reply(url, pageJson({ component: 'home', props: {}, url: pathname }));
+      await expect(accepted).resolves.toMatchObject({ url: pathname });
+      expect(history.pushState).toHaveBeenLastCalledWith(expect.anything(), '', url);
+    } finally {
+      guard.unmount();
+      router.flushAll();
+    }
   });
 
   it('cancels a failed prefetch body before starting queued work and retries on visit', async () => {
@@ -2481,6 +2520,63 @@ describe('createVoidRouter', () => {
     }
   });
 
+  it.each([
+    ['/typed-router/@alice', '@alice'],
+    ['/typed-router/9:30', '9:30'],
+    ['/typed-router/caf%c3%a9', 'café'],
+  ])('updates the query of %s without changing its path', async (pathname, id) => {
+    stubClientGlobals();
+    window.location.pathname = pathname;
+    const fetchMock = vi.fn(async () =>
+      pageJson({ component: 'home', props: {}, url: pathname + '?tab=activity' }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const { router } = await createTestRouter();
+
+    await router.visit({
+      pathname: '/typed-router/:id',
+      params: { id },
+      query: () => ({ tab: 'activity' }),
+    });
+
+    expect(fetchMock).toHaveBeenLastCalledWith(pathname + '?tab=activity', expect.anything());
+  });
+
+  it('keeps a query update on the site when the current path starts with two slashes', async () => {
+    stubClientGlobals();
+    const fetchMock = vi.fn(async () =>
+      pageJson({ component: 'home', props: {}, url: '/typed-router/alice?tab=activity' }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const { router } = await createTestRouter();
+    const facade = createRouterFacade(router, () => '//other.test/typed-router/alice');
+
+    await facade.visit({
+      pathname: '/typed-router/:id',
+      params: { id: 'alice' },
+      query: () => ({ tab: 'activity' }),
+    });
+
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      '/typed-router/alice?tab=activity',
+      expect.anything(),
+    );
+  });
+
+  it('rejects a query updater for a param with an encoded slash on a deeper path', async () => {
+    stubClientGlobals();
+    window.location.pathname = '/typed-router/a/b';
+    const { router } = await createTestRouter();
+
+    expect(() =>
+      router.visit({
+        pathname: '/typed-router/:id',
+        params: { id: 'a/b' },
+        query: () => ({ tab: 'activity' }),
+      }),
+    ).toThrow('Query updater in router.visit() can only update the current page.');
+  });
+
   it('rejects a query updater for another page pattern with the same pathname', async () => {
     try {
       stubClientGlobals();
@@ -4070,7 +4166,7 @@ describe('createVoidRouter', () => {
     expect(applyUpdate).not.toHaveBeenCalled();
     expect(history.pushState).not.toHaveBeenCalled();
     expect(history.replaceState).not.toHaveBeenCalled();
-    expect(window.scrollTo).toHaveBeenCalledWith(0, 42);
+    expect(window.scrollTo).toHaveBeenCalledWith({ left: 0, top: 42, behavior: 'instant' });
   });
 
   it('does not fetch or write history for same-page hash removal popstate visits', async () => {
@@ -4094,7 +4190,7 @@ describe('createVoidRouter', () => {
     expect(matchRoute).not.toHaveBeenCalled();
     expect(history.pushState).not.toHaveBeenCalled();
     expect(history.replaceState).not.toHaveBeenCalled();
-    expect(window.scrollTo).toHaveBeenCalledWith(0, 42);
+    expect(window.scrollTo).toHaveBeenCalledWith({ left: 0, top: 42, behavior: 'instant' });
   });
 
   it('writes history for same-page hash visits when state is preserved', async () => {
@@ -4212,7 +4308,7 @@ describe('createVoidRouter', () => {
 
     expect(aborted).toBe(true);
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(window.scrollTo).toHaveBeenCalledWith(0, 42);
+    expect(window.scrollTo).toHaveBeenCalledWith({ left: 0, top: 42, behavior: 'instant' });
 
     resolveSlow(pageJson({ component: 'slow', props: { title: 'Slow' } }));
     await slowVisit;
@@ -4675,7 +4771,7 @@ describe('createVoidRouter', () => {
 
       expect(fetchMock).not.toHaveBeenCalled();
       expect(history.pushState).toHaveBeenCalledTimes(2);
-      expect(window.scrollTo).toHaveBeenCalledWith(0, 20);
+      expect(window.scrollTo).toHaveBeenCalledWith({ left: 0, top: 20, behavior: 'instant' });
       expect(router.url.search).toBe('?panel=settings');
 
       window.location.search = '?panel=help';

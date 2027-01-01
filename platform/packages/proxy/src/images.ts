@@ -1,4 +1,5 @@
 import { isRecord } from '@void/deploy-core';
+import { platformFeatureOffMessage } from '@void/platform';
 import { isProjectId } from '@voidcloud/api/id';
 import { RpcTarget, WorkerEntrypoint } from 'cloudflare:workers';
 import { admitMetered, isUsageBlocked } from './metered.ts';
@@ -66,7 +67,7 @@ export async function admitImages(env: Env, projectId: unknown): Promise<ImagesB
     throw new Error('Platform disabled');
   }
   if (!env.IMAGES) {
-    throw new Error('This Void platform does not enable Cloudflare Images.');
+    throw new Error(platformFeatureOffMessage('images', env.PLATFORM_INSTALLATION_ID));
   }
   return env.IMAGES;
 }

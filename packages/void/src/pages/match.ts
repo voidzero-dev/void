@@ -85,6 +85,16 @@ function decodeParam(text: string): string {
   }
 }
 
+/** Whether two paths differ only in escapes: `/@alice` is `/%40alice`, `/a/b` is not `/a%2Fb`. */
+export function isSamePagePath(first: string, second: string): boolean {
+  const segments = first.split('/');
+  const others = second.split('/');
+  return (
+    segments.length === others.length &&
+    segments.every((segment, index) => decodeParam(segment) === decodeParam(others[index]))
+  );
+}
+
 const paramNamesByPattern = new Map<string, ReadonlyArray<string | undefined>>();
 
 /** One entry per capture group of the pattern's RegExp; unnamed `[...]` is undefined. */

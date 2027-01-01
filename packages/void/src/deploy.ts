@@ -6,18 +6,17 @@ import { analyzeApplication } from './application-routing.ts';
 import { resolveAssetConfig, hasApiRoutes, hasDocumentRoutes } from './asset-routing.ts';
 import { resolveDistDir, resolveWorkerDirName } from './cli/build-output-dir.ts';
 import { prepareCfBuildOutput as prepareInternalCfBuildOutput } from './cli/cf-build-output.ts';
-import { assertDeploySchemaDriftFree } from './cli/deploy-drift.ts';
 import {
   resolveDeployWorkerMain,
   resolveDeployWranglerCompat,
   assertWorkerMainUploaded,
-  validateDeployMigrations,
   toManifestSchedulesAndQueues,
   resolveStaticDeployPreset,
   resolveManagedSandboxConfig,
 } from './cli/deploy-helpers.ts';
 import { mergeAndLintRoutingRules } from './cli/deploy-managed-events.ts';
 import { assembleVoidManifest } from './cli/deploy-managed-static.ts';
+import { validateDeployMigrations } from './cli/deploy-migrations.ts';
 import {
   findRefusedManagedCloudflareKeys,
   checkManagedCloudflareBindings,
@@ -34,7 +33,9 @@ import { findStaticOutputProblem } from './cli/static-output.ts';
 import { resolveAppLiveBindingConfig } from './cli/wrangler.ts';
 import { readConfig, isNodeTarget } from './config.ts';
 import { collectRevalidate } from './isr-config.ts';
+import { appCallTargets, frameworkAppCallsRefusal } from './router/app-callers.ts';
 import { hasEmailHandlers } from './router/email.ts';
+import { deployedAppCalls } from './shared/built-app-calls.ts';
 import { hasWorkerReadiness } from './shared/worker-readiness.ts';
 import { validateSsrEntry } from './ssr/entry.ts';
 import { managedWorkflowDefinitions } from './workflows/config.ts';
@@ -106,7 +107,8 @@ export async function prepareDeployArtifact(
   }
   const refusal =
     managedCloudflareRefusal(findRefusedManagedCloudflareKeys(authoredConfig)) ??
-    managedRunWorkerFirstRefusal(authoredConfig);
+    managedRunWorkerFirstRefusal(authoredConfig) ??
+    frameworkAppCallsRefusal(root, authoredConfig);
   if (refusal) {
     throw refusal;
   }
@@ -151,6 +153,7 @@ export async function prepareDeployArtifact(
     const manifest = buildStaticManifest({
       appType: preset.appType,
       alwaysUseHttps: config.routing?.alwaysUseHttps,
+      subdomains: config.routing?.subdomains,
       hashedAssetsPrefix: 'assets',
       notFound: config.routing?.notFound,
       ...rules,
@@ -183,17 +186,12 @@ export async function prepareDeployArtifact(
   const dist = resolveDistDir(root);
   const workerDir = join(dist, resolveWorkerDirName(dist));
   const clientDir = join(dist, 'client');
-  const { paths, dialect, bindings, authEnabled, scan, websockets } = analysis;
+  const { paths, dialect, bindings, authEnabled, scan } = analysis;
+  const { gate, webSockets: websockets } = deployedAppCalls(workerDir, analysis);
   const liveConfig = bindings.needsLive
     ? resolveAppLiveBindingConfig(root, analysis, sandboxConfig?.className)
     : undefined;
-  assertDeploySchemaDriftFree(root, dialect);
-  const migrations = validateDeployMigrations(
-    paths.migrationsDir,
-    analysis.migrations,
-    dialect,
-    paths.sourceRelative,
-  );
+  const migrations = validateDeployMigrations(root, dialect, analysis.migrations);
   const { schedules, queues } = toManifestSchedulesAndQueues(analysis.jobs, analysis.queues);
   const pages = existsSync(paths.pagesDir);
   const ssr = Boolean(validateSsrEntry(root, paths)) || pages;
@@ -216,6 +214,7 @@ export async function prepareDeployArtifact(
       bindings,
       cloudflareSettings: resolveManagedCloudflareSettings(config, bindings),
       alwaysUseHttps: config.routing?.alwaysUseHttps,
+      subdomains: config.routing?.subdomains,
       storage: config.storage,
       database: typeof config.database === 'object' ? config.database : undefined,
       vars: config.worker?.vars,
@@ -227,6 +226,8 @@ export async function prepareDeployArtifact(
       webSockets: websockets,
       durableObjects: analysis.durableObjects,
       workflows: managedWorkflowDefinitions(config.cloudflare, analysis.workflows),
+      apps: appCallTargets(config),
+      appCallGate: gate,
       ssr:
         ssr ||
         scan.routes.length > 0 ||

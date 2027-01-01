@@ -24,7 +24,9 @@
  *   and scan paths must never take it. A refused deploy is worse than a
  *   rate-limited one.
  * - Background readers (domain reconcile, token rotation, UsageCounter) stay
- *   uncapped and live in the 900-unit reserve. They do not report their 429s.
+ *   outside this budget and live in the 900-unit reserve. They do not report their
+ *   429s. The scheduled work on domains has its own limit for each run
+ *   (`provisioning/domain-request-limit.ts`).
  *
  * State lives in one fixed-name instance of `SandboxConcurrencyCounter`
  * (`platform:` names cannot collide with its `account:<userId>` names). When
@@ -151,9 +153,13 @@ export function busyBody(retryAfterSeconds: number): PlatformBusyBody {
 }
 
 /** 503 `platform_busy` with `Retry-After`. 503 so older clients show the message. */
-export function busyResponse(context: Context, retryAfterSeconds: number): Response {
+export function busyResponse(
+  context: Context,
+  retryAfterSeconds: number,
+  details?: Readonly<Record<string, unknown>>,
+): Response {
   const { error, message, ...extra } = busyBody(retryAfterSeconds);
-  const response = apiError(context, 503, error, message, extra);
+  const response = apiError(context, 503, error, message, { ...details, ...extra });
   response.headers.set('Retry-After', String(extra.retryAfterSeconds));
   response.headers.set('Cache-Control', 'no-store');
   return response;

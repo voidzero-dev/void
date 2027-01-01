@@ -120,15 +120,13 @@ async function putVerifiedSnapshotObject(
         // The wrong bytes being replaced are still there: try again.
         if (etag === undefined || stored.etag !== etag) {
           // Another copy holds other bytes; no retry changes that.
-          throw new WorkerModuleIntegrityError(
-            `Custom Durable Object release snapshot changed: ${key}`,
-          );
+          throw new WorkerModuleIntegrityError(`Durable Object release snapshot changed: ${key}`);
         }
       } else {
         // The object being replaced is gone, so write it as a new one.
         etag = undefined;
       }
-      unconfirmed = new Error(`Could not store custom Durable Object release snapshot: ${key}`, {
+      unconfirmed = new Error(`Could not store Durable Object release snapshot: ${key}`, {
         cause: failure,
       });
       throw unconfirmed;

@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
+import type { AppCallGate } from '@void/deploy-core';
 import { join } from 'pathslash';
 import { analyzeApplicationSync } from '../application-analysis.ts';
 import { analyzeApplication } from '../application-routing.ts';
@@ -18,7 +19,15 @@ import {
   prerenderPages,
   prerenderPagesNode,
 } from '../prerender.ts';
+import { appCallEntryPoints } from '../router/app-call-entry-points.ts';
+import { appCallGate, appCallTargets } from '../router/app-callers.ts';
 import { hasEmailHandlers } from '../router/email.ts';
+import {
+  largeSandboxWarning,
+  sandboxDefaultInstanceType,
+  sandboxImageNames,
+} from '../sandbox/config.ts';
+import { deployedAppCalls } from '../shared/built-app-calls.ts';
 import { resolveRemoteMode } from '../shared/env.ts';
 import { workerOriginalSourcesPath } from '../shared/original-sources.ts';
 import { buildEnv } from '../shared/untrusted-env.ts';
@@ -26,9 +35,8 @@ import { hasWorkerReadiness } from '../shared/worker-readiness.ts';
 import { validateSsrEntry } from '../ssr/entry.ts';
 import { managedWorkflowDefinitions } from '../workflows/config.ts';
 import { resolveDistDir, resolveWorkerDirName } from './build-output-dir.ts';
-import type { PlatformClient } from './client.ts';
+import type { PlatformClient, ProjectSubdomains } from './client.ts';
 import { buildOrExit, runDeployBuild } from './deploy-build.ts';
-import { assertDeploySchemaDriftFree } from './deploy-drift.ts';
 import {
   resolveFullDeployBuildCommand,
   log,
@@ -39,7 +47,6 @@ import {
   resolveDeployWorkerMain,
   generateDeployWrapperIfNeeded,
   assertWorkerMainUploaded,
-  validateDeployMigrations,
   assertEnvSchemaValid,
   ensureManagedHyperdrive,
   toManifestSchedulesAndQueues,
@@ -50,6 +57,7 @@ import {
   warnUnpublishedRouting,
 } from './deploy-managed-events.ts';
 import { runStaticDeploy, assembleVoidManifest } from './deploy-managed-static.ts';
+import { validateDeployMigrations } from './deploy-migrations.ts';
 import { DeployProgress, withDeployEstimate } from './deploy-progress.ts';
 import { printDeploySecurityNotice } from './deploy-security-notice.ts';
 import { printDeploySuccess, printDeploySummary } from './deploy-summary.ts';
@@ -88,6 +96,8 @@ export async function runFullDeploy(
   cliLog?: CliLogger,
   skipMigrations?: boolean,
   assertCloudflareBindingsProvided?: (manifest: DeployManifest) => void,
+  /** Set when `routing.subdomains` is on. */
+  subdomains?: ProjectSubdomains,
 ): Promise<void> {
   cliLog?.info('deploy_mode', {
     mode: 'full',
@@ -95,12 +105,42 @@ export async function runFullDeploy(
   });
 
   // Before the build: an older platform refuses this app's manifest only after the upload starts.
-  const preBuildBindings = analyzeApplicationSync(root, {
-    config: voidConfig,
-    environment: 'prod',
-  }).bindings;
+  const preBuild = analyzeApplicationSync(root, { config: voidConfig, environment: 'prod' });
+  const preBuildBindings = preBuild.bindings;
+  const requireAppCallSockets = async (gate: AppCallGate | undefined) => {
+    if (gate?.appCallSocketRoutes) {
+      await client.requireCapability(
+        'appCallSockets',
+        'deploy: This Void platform does not support WebSockets from other apps, which a .ws.ts file with allowApps takes. Ask its administrator to upgrade with `void platform upgrade`.',
+      );
+    }
+  };
+  if (!skipBuild) {
+    await requireAppCallSockets(
+      appCallGate(voidConfig, [], { auth: false, webSockets: preBuild.websockets }),
+    );
+  }
   for (const { platform } of resolveManagedCloudflareSettings(voidConfig, preBuildBindings)) {
     await client.requireCapability(platform.capability, platform.unavailable);
+  }
+  if (preBuildBindings.needsSandbox) {
+    const images = sandboxImageNames(voidConfig).length;
+    if (images > 0) {
+      await client.requireCapability(
+        'sandboxImages',
+        `deploy: This Void platform runs one Sandbox image per app, and void.config.ts lists ${images + 1}. Ask its administrator to upgrade with \`void platform upgrade\`.`,
+      );
+    }
+    if (typeof sandboxDefaultInstanceType(voidConfig) !== 'string') {
+      await client.requireCapability(
+        'sandboxSizes',
+        "deploy: This Void platform takes only Cloudflare's named Sandbox sizes, and void.config.ts sets its own. Ask its administrator to upgrade with `void platform upgrade`.",
+      );
+    }
+    const warning = largeSandboxWarning(voidConfig);
+    if (warning) {
+      log.warn(warning);
+    }
   }
   if (preBuildBindings.needsFlags) {
     await client.requireFlagsSupport();
@@ -200,6 +240,9 @@ export async function runFullDeploy(
 
   const analysis = await analyzeApplication(root, { config: voidConfig, environment: 'prod' });
   const { paths, dialect, bindings, authEnabled, scan: routeScan } = analysis;
+  // Check the same grants we send, including the source fallback for older builds.
+  const { gate: appCalls, webSockets } = deployedAppCalls(join(distDir, workerDirName), analysis);
+  await requireAppCallSockets(appCalls);
 
   if (isFrameworkMode && authEnabled) {
     throw new Error(
@@ -223,20 +266,12 @@ export async function runFullDeploy(
     voidConfig.routing,
   );
 
-  assertDeploySchemaDriftFree(root, dialect);
-
   // Validate migrations before the Hyperdrive check so migrations can gate provisioning.
-  const validatedMigrations = validateDeployMigrations(
-    paths.migrationsDir,
-    analysis.migrations,
-    dialect,
-    paths.sourceRelative,
-  );
+  const validatedMigrations = validateDeployMigrations(root, dialect, analysis.migrations);
 
   const rawJobs = analysis.jobs;
   const rawQueues = analysis.queues;
   const { schedules, queues } = toManifestSchedulesAndQueues(rawJobs, rawQueues);
-  const webSockets = analysis.websockets;
   const liveConfig = bindings.needsLive
     ? resolveAppLiveBindingConfig(root, analysis, sandboxConfig?.className)
     : undefined;
@@ -306,6 +341,7 @@ export async function runFullDeploy(
         voidConfig.routing?.notFound,
         voidConfig.routing?.alwaysUseHttps,
         progress,
+        subdomains,
       );
     }
   }
@@ -438,6 +474,7 @@ export async function runFullDeploy(
     {
       bindings,
       alwaysUseHttps: voidConfig.routing?.alwaysUseHttps,
+      subdomains: Boolean(subdomains),
       storage: voidConfig.storage,
       cloudflareSettings: resolveManagedCloudflareSettings(voidConfig, bindings),
       database: typeof voidConfig.database === 'object' ? voidConfig.database : undefined,
@@ -461,6 +498,8 @@ export async function runFullDeploy(
       webSockets,
       durableObjects: analysis.durableObjects,
       workflows: managedWorkflowDefinitions(voidConfig.cloudflare, analysis.workflows),
+      apps: appCallTargets(voidConfig),
+      appCallGate: appCalls,
     },
     voidConfig.routing?.revalidate,
     voidConfig.routing?.isr !== false,
@@ -510,7 +549,7 @@ export async function runFullDeploy(
   assertCloudflareBindingsProvided?.(manifest);
   const result = await streamDirectR2Deploy({
     client,
-    projectId: config.projectId,
+    project: config,
     manifest,
     assetManifest,
     assetPaths,
@@ -528,16 +567,23 @@ export async function runFullDeploy(
 
   printDeploySummary(
     {
+      subdomains,
+      certificateWarning: result.certificateWarning,
       workers: result.workers,
       assets: result.assets,
       unchangedAssets: skipped,
       migrations: result.migrations,
       cronJobs: schedules.length,
       queues: queues.length,
+      sandbox: sandboxConfig && {
+        images: sandboxImageNames(voidConfig),
+        instanceType: sandboxDefaultInstanceType(voidConfig),
+      },
       prerenderedPages: uniquePrerenderPaths.length,
       ssr: isSsr,
       revalidate,
       framework: isFrameworkMode || undefined,
+      calledBy: appCallEntryPoints(appCalls),
       timing: progress.timing(),
     },
     result.url,

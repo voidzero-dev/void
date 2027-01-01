@@ -66,29 +66,30 @@ Compare each token's form with the permission checklist below. The installer sav
 
 Select **Workers → Admin** on both token forms. The management token lets the installer create the platform Workers. The runtime token lets your team deploy apps into the platform’s dispatch namespace. Use the table below for the remaining permissions. Cloudflare labels write access **Edit** or **Write**, depending on the screen. See the [Cloudflare permission reference](https://developers.cloudflare.com/fundamentals/api/reference/permissions/).
 
-| Scope   | Permission         | Management | Runtime                                                                                                                               |
-| ------- | ------------------ | ---------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| Account | Account Settings   | Read       | Read                                                                                                                                  |
-| Account | Workers            | Admin      | Admin                                                                                                                                 |
-| Account | Workers Tail       | Read       | Read                                                                                                                                  |
-| Account | D1                 | Edit       | Edit                                                                                                                                  |
-| Account | Workers KV Storage | Edit       | Edit                                                                                                                                  |
-| Account | Workers R2 Storage | Edit       | Edit                                                                                                                                  |
-| Account | Queues             | Edit       | Edit                                                                                                                                  |
-| Account | Hyperdrive         | Write      | Write                                                                                                                                 |
-| Account | Account Analytics  | Read       | Read                                                                                                                                  |
-| Account | AI Gateway         | Edit       | Edit when installing with browser login                                                                                               |
-| Account | Containers         | —          | Edit                                                                                                                                  |
-| Account | Cloudchamber       | —          | Edit                                                                                                                                  |
-| Account | Workers AI         | —          | Read, for [security audit](/guide/platform/administration/security-audits#models-and-the-provider-notice) models run by third parties |
-| Zone    | Zone               | Read       | —                                                                                                                                     |
-| Zone    | DNS                | Edit       | —                                                                                                                                     |
-| Zone    | Workers Routes     | Write      | —                                                                                                                                     |
-| Zone    | Cache Purge        | —          | Purge                                                                                                                                 |
+| Scope   | Permission           | Management                            | Runtime                                                                                                                               |
+| ------- | -------------------- | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| Account | Account Settings     | Read                                  | Read                                                                                                                                  |
+| Account | Workers              | Admin                                 | Admin                                                                                                                                 |
+| Account | Workers Tail         | Read                                  | Read                                                                                                                                  |
+| Account | D1                   | Edit                                  | Edit                                                                                                                                  |
+| Account | Workers KV Storage   | Edit                                  | Edit                                                                                                                                  |
+| Account | Workers R2 Storage   | Edit                                  | Edit                                                                                                                                  |
+| Account | Queues               | Edit                                  | Edit                                                                                                                                  |
+| Account | Hyperdrive           | Write                                 | Write                                                                                                                                 |
+| Account | Account Analytics    | Read                                  | Read                                                                                                                                  |
+| Account | AI Gateway           | Edit                                  | Edit when installing with browser login                                                                                               |
+| Account | Containers           | —                                     | Edit                                                                                                                                  |
+| Account | Cloudchamber         | —                                     | Edit                                                                                                                                  |
+| Account | Workers AI           | —                                     | Read, for [security audit](/guide/platform/administration/security-audits#models-and-the-provider-notice) models run by third parties |
+| Zone    | Zone                 | Read                                  | —                                                                                                                                     |
+| Zone    | DNS                  | Edit                                  | —                                                                                                                                     |
+| Zone    | Workers Routes       | Write                                 | Edit, for [custom domains](/guide/platform/installation/domains#project-custom-domains) without `--dedicated-zone`                    |
+| Zone    | SSL and Certificates | Read, for a nested application domain | Edit, for [custom domains](/guide/platform/installation/domains#project-custom-domains)                                               |
+| Zone    | Cache Purge          | —                                     | Purge                                                                                                                                 |
 
 When Void configures Access in the installation account, the initial management-token link also selects **Account → Access: Apps and Policies → Edit** and **Account → Access: Organizations, Identity Providers, and Groups → Read**. Protection adds **Account → Access: Service Tokens → Edit**. When the authentication configuration or saved setup selects existing applications, the link requests Read access instead of Edit. These permissions belong to the management token; the runtime token does not need them.
 
-The management token also needs **Zone Edit** with authority to create zones if you ask Void to create the zone. If it already exists, use the selected zone with Zone Read and DNS Edit. Nested application domains additionally need **SSL and Certificates: Read** on the management token. An installation with [project custom domains](/guide/platform/installation/domains#project-custom-domains) needs **SSL and Certificates: Edit** on the runtime token.
+The management token also needs **Zone Edit** with authority to create zones if you ask Void to create the zone. If it already exists, use the selected zone with Zone Read and DNS Edit. Nested application domains additionally need **SSL and Certificates: Read** on the management token. An installation with [project custom domains](/guide/platform/installation/domains#project-custom-domains) needs **SSL and Certificates: Edit** and **Workers Routes: Edit** on the runtime token. A platform installed with `--dedicated-zone` doesn't need **Workers Routes: Edit**.
 
 Void checks access before provisioning. If it reports a missing permission, update the token's permissions for the selected account or zone and retry.
 
@@ -163,6 +164,36 @@ Never add an AI Search **service token** to the platform's Cloudflare account. W
 ::: warning
 A project that binds AI Search can run models through any AI Gateway in the platform's Cloudflare account, including the platform's own. Those calls use any provider keys and credits the gateway has. They don't count toward the project's AI limit, and they work even if the platform has AI off. Cloudflare has no setting to prevent it, so turn AI Search on only if you accept that, and keep other gateways that hold provider keys in another account.
 :::
+
+## Enable Vectorize {#enable-vectorize}
+
+[Vectorize](/guide/vectorize#void-platform) adds **Account → Vectorize → Write** to the runtime token. The platform uses it to create and delete each project's indexes. Apps get no Cloudflare token.
+
+Add the permission to the runtime token in Cloudflare, then run:
+
+```sh
+VOID_PLATFORM_RUNTIME_CLOUDFLARE_API_TOKEN=your-runtime-token \
+void platform upgrade your-installation-id --vectorize
+```
+
+The command stops if the token can't reach Vectorize. It can't tell Read from Write, so make sure the token has Write.
+
+## Enable Pipelines {#enable-pipelines}
+
+[Pipelines](/guide/pipelines#void-platform) adds **Account → Pipelines → Write** to the runtime token. The platform uses it to create and delete each project's pipeline. Apps get no Cloudflare token.
+
+Add the permission to the runtime token in Cloudflare, then run:
+
+```sh
+VOID_PLATFORM_RUNTIME_CLOUDFLARE_API_TOKEN=your-runtime-token \
+void platform upgrade your-installation-id --pipelines
+```
+
+The command stops if the token can't reach Pipelines. It can't tell Read from Write, so make sure the token has Write.
+
+Cloudflare needs an R2 key to write each project's files. The platform gives it the [R2 upload credentials](#r2-upload-credentials) below, which must open **every bucket in the account**. A key limited to the assets bucket is enough for uploads, but deploys with a pipeline fail with it. Projects never see the key and can't change where their files go.
+
+If you replace that key, the platform updates each pipeline within about an hour. Keep the old key active until then, or files can stop until the update.
 
 ## R2 Upload Credentials
 

@@ -1,13 +1,7 @@
 import type { CloudflareApiMethod } from '@void/deploy-cloudflare/api';
 import { FlagVariationRequiredError, setFlagValue } from '@void/deploy-cloudflare/flags';
-import {
-  FLAGS_BINDING,
-  isFlagKey,
-  isFlagValue,
-  isWorkerManifestWithFlags,
-} from '@void/deploy-core';
+import { FLAGS_BINDING, isFlagKey, isFlagValue, manifestBindingNames } from '@void/deploy-core';
 import type { FlagValue } from '@void/deploy-core';
-import { sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { custom, object, optional, unknown } from 'valibot';
@@ -30,12 +24,15 @@ import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { projectAccess } from '../middleware/project-access.ts';
 import { getProjectDeploymentWorkerName } from '../naming.ts';
+import type { ProjectAccess } from '../project-access.ts';
 import { userActor } from '../project-audit.ts';
+import { projectWorkerBindings } from '../project-bindings.ts';
 import { deleteWorkerSecret, encryptProjectSecret, putWorkerSecret } from '../project-secrets.ts';
 import { cfFetch, flagshipAppUrl } from '../provisioning/cloudflare-api.ts';
+import { setDurableObjectSecret } from '../provisioning/durable-objects.ts';
 import { isReservedBindingName } from '../reserved-bindings.ts';
 import type { Project } from '../types.ts';
-import { projectDeleting, requireProjectRouteCapability } from './project-access.ts';
+import { lockProjectForChange, projectDeleting } from './project-access.ts';
 
 /** The body of `PUT /projects/:id/flags/:key`. `replaceDefinition` is checked on its own below. */
 const FlagValueRequest = object({
@@ -59,15 +56,14 @@ function invalidSecretName(context: Context<ApiEnv>) {
 async function withProjectConfiguration(
   context: Context<ApiEnv>,
   resource: 'secret' | 'flag',
-  update: (db: Db, project: Project) => Promise<Response>,
+  update: (db: Db, access: ProjectAccess) => Promise<Response>,
 ): Promise<Response> {
   const projectId = context.get('projectAccess').project.id;
   return context.get('db').transaction(async (tx) => {
     // This is the same fence used to claim deploys/rollback leases and switch
     // routing. Hold it through live propagation, and reject in-flight work
     // before changing storage: a candidate may already have captured secrets.
-    await tx.execute(sql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
-    const access = await requireProjectRouteCapability(context, projectId, 'configure', tx);
+    const access = await lockProjectForChange(context, 'configure', tx);
     if (access instanceof Response) {
       return access;
     }
@@ -81,12 +77,48 @@ async function withProjectConfiguration(
         context,
         409,
         'deployment_in_progress',
-        `A deployment or rollback is in progress. Retry ${resource} changes when it completes.`,
+        `A deployment, rollback or database restore is in progress. Retry ${resource} changes when it completes.`,
         { deployment: pending.id },
       );
     }
-    return update(tx, project);
+    return update(tx, access);
   });
+}
+
+/** Give the live Worker and its Durable Object classes a changed secret, or remove it with `null`. */
+async function updateLiveSecret(
+  context: Context<ApiEnv>,
+  db: Db,
+  project: Project,
+  name: string,
+  value: string | null,
+): Promise<Response> {
+  const live = project.active_deployment_id
+    ? await getDeployment(db, project.active_deployment_id)
+    : null;
+  if (live) {
+    const dispatchNamespace = context.env.DISPATCH_NAMESPACE ?? DEFAULT_DISPATCH_NAMESPACE;
+    const workerName = getProjectDeploymentWorkerName(project.slug, live.id);
+    try {
+      await (value === null
+        ? deleteWorkerSecret(context.env, dispatchNamespace, workerName, name)
+        : putWorkerSecret(context.env, dispatchNamespace, workerName, name, value));
+      await setDurableObjectSecret(context.env, project.id, live, name, value);
+    } catch (error) {
+      return apiError(
+        context,
+        502,
+        'secret_propagation_failed',
+        `The secret was ${value === null ? 'deleted' : 'stored'}, but updating the live Worker failed. Redeploy to apply it.`,
+        {
+          name,
+          liveUpdated: false,
+          details: error instanceof Error ? error.message : String(error),
+        },
+      );
+    }
+  }
+  return context.json({ ok: true, name });
 }
 
 const app = new Hono<ApiEnv>()
@@ -97,8 +129,7 @@ const app = new Hono<ApiEnv>()
   })
 
   .put('/:id/secrets/:name', projectAccess('configure'), async (context) => {
-    const access = context.get('projectAccess');
-    const projectId = access.project.id;
+    const projectId = context.get('projectAccess').project.id;
     const secretName = context.req.param('name');
     if (!isValidSecretName(secretName)) {
       return invalidSecretName(context);
@@ -140,17 +171,23 @@ const app = new Hono<ApiEnv>()
 
     const encrypted = await encryptProjectSecret(context.env, projectId, secretName, body.value);
     const value = body.value;
-    return withProjectConfiguration(context, 'secret', async (db, project) => {
-      if (secretName === FLAGS_BINDING && project.active_deployment_id) {
-        const active = await getDeployment(db, project.active_deployment_id);
-        if (active?.manifest && isWorkerManifestWithFlags(JSON.parse(active.manifest))) {
-          return apiError(
-            context,
-            400,
-            'reserved_binding_name',
-            'The active Worker uses FLAGS for feature flags.',
-          );
-        }
+    const credential = context.get('credential');
+    return withProjectConfiguration(context, 'secret', async (db, { project, role }) => {
+      const active = project.active_deployment_id
+        ? await getDeployment(db, project.active_deployment_id)
+        : null;
+      if (
+        (active?.manifest && manifestBindingNames(JSON.parse(active.manifest)).has(secretName)) ||
+        (await projectWorkerBindings(db, context.env, project)).some(
+          (binding) => binding.name === secretName,
+        )
+      ) {
+        return apiError(
+          context,
+          400,
+          'reserved_binding_name',
+          `The live app already uses ${secretName} as a binding. Choose another secret name.`,
+        );
       }
 
       await upsertProjectSecret(db, {
@@ -159,33 +196,11 @@ const app = new Hono<ApiEnv>()
         ciphertext: encrypted.ciphertext,
         iv: encrypted.iv,
         keyVersion: encrypted.keyVersion,
-        actor: userActor(context.get('user').id, access.role),
+        actor: userActor(context.get('user').id, role),
+        projectToken: credential && { id: credential.id, name: credential.name },
       });
 
-      if (project.active_deployment_id) {
-        const dispatchNamespace = context.env.DISPATCH_NAMESPACE ?? DEFAULT_DISPATCH_NAMESPACE;
-        const workerName = getProjectDeploymentWorkerName(
-          project.slug,
-          project.active_deployment_id,
-        );
-        try {
-          await putWorkerSecret(context.env, dispatchNamespace, workerName, secretName, value);
-        } catch (error) {
-          return apiError(
-            context,
-            502,
-            'secret_propagation_failed',
-            'The secret was stored, but updating the live Worker failed. Redeploy to apply it.',
-            {
-              name: secretName,
-              liveUpdated: false,
-              details: error instanceof Error ? error.message : String(error),
-            },
-          );
-        }
-      }
-
-      return context.json({ ok: true, name: secretName });
+      return updateLiveSecret(context, db, project, secretName, value);
     });
   })
 
@@ -212,7 +227,7 @@ const app = new Hono<ApiEnv>()
       if (replaceDefinition !== undefined && typeof replaceDefinition !== 'boolean') {
         return apiError(context, 400, 'invalid_request', 'replaceDefinition must be a boolean.');
       }
-      return withProjectConfiguration(context, 'flag', async (db, project) => {
+      return withProjectConfiguration(context, 'flag', async (db, { project }) => {
         const resource = await getResourceByBinding(db, project.id, 'flagship', FLAGS_BINDING);
         if (!resource) {
           return apiError(
@@ -247,44 +262,20 @@ const app = new Hono<ApiEnv>()
   )
 
   .delete('/:id/secrets/:name', projectAccess('configure'), async (context) => {
-    const access = context.get('projectAccess');
-    const projectId = access.project.id;
+    const projectId = context.get('projectAccess').project.id;
     const secretName = context.req.param('name');
     if (!isValidSecretName(secretName)) {
       return invalidSecretName(context);
     }
 
-    return withProjectConfiguration(context, 'secret', async (db, project) => {
+    return withProjectConfiguration(context, 'secret', async (db, { project, role }) => {
       await deleteProjectSecret(db, {
         projectId,
         name: secretName,
-        actor: userActor(context.get('user').id, access.role),
+        actor: userActor(context.get('user').id, role),
       });
 
-      if (project.active_deployment_id) {
-        const dispatchNamespace = context.env.DISPATCH_NAMESPACE ?? DEFAULT_DISPATCH_NAMESPACE;
-        const workerName = getProjectDeploymentWorkerName(
-          project.slug,
-          project.active_deployment_id,
-        );
-        try {
-          await deleteWorkerSecret(context.env, dispatchNamespace, workerName, secretName);
-        } catch (error) {
-          return apiError(
-            context,
-            502,
-            'secret_propagation_failed',
-            'The secret was deleted, but updating the live Worker failed. Redeploy to apply it.',
-            {
-              name: secretName,
-              liveUpdated: false,
-              details: error instanceof Error ? error.message : String(error),
-            },
-          );
-        }
-      }
-
-      return context.json({ ok: true, name: secretName });
+      return updateLiveSecret(context, db, project, secretName, null);
     });
   });
 

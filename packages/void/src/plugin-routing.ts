@@ -10,6 +10,8 @@ import {
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
+import { appCallDevUrlVariable } from '@void/deploy-core';
+import type { SandboxInstanceType } from '@void/deploy-core';
 import { isClientManifest } from '@void/edge';
 import { basename, dirname, join, relative } from 'pathslash';
 import pc from 'picocolors';
@@ -19,7 +21,13 @@ import {
   normalizePath,
   parseSync,
 } from 'vite';
-import type { DevEnvironment, Plugin, ResolvedConfig, RunnableDevEnvironment } from 'vite';
+import type {
+  DevEnvironment,
+  Plugin,
+  ResolvedConfig,
+  Rolldown,
+  RunnableDevEnvironment,
+} from 'vite';
 import type { ApplicationAnalysis } from './application-analysis.ts';
 import { completeApplicationAnalysis } from './application-routing.ts';
 import { hasApiRoutes, hasDocumentRoutes, resolveAssetRoutingPolicy } from './asset-routing.ts';
@@ -31,6 +39,7 @@ import {
   viteAuthConfigImporter,
 } from './auth/config.ts';
 import { lintRoutingPhases, mergeRoutingRules } from './cli/headers.ts';
+import { readProjectConfig } from './cli/project.ts';
 import type { AssetConfig } from './cli/types.ts';
 import { stampClientAssetCachePolicy } from './client-asset-manifest.ts';
 import type { ClientAsset } from './client-asset-manifest.ts';
@@ -42,14 +51,17 @@ import { generateRouteTypes } from './codegen/route-types.ts';
 import { writeFileIfChanged } from './codegen/write-if-changed.ts';
 import { getDatabaseAuthDateType, getDatabaseDialect, readConfig } from './config.ts';
 import type { VoidConfig } from './config.ts';
+import { scanDurableObjectModules } from './durable/scan.ts';
 import { collectPages, collectRevalidate, hasRevalidate } from './isr-config.ts';
 import { computePagesBuildId, endPagesBuild } from './pages/build-id-source.ts';
 import type { VoidMdPlugin } from './pages/islands-plugin.ts';
 import { buildIdExcludes, clientBuildInputs, sortedEntries } from './pages/plugin.ts';
 import { scanMisplacedPageMiddleware } from './pages/scan.ts';
+import { isVitestServer } from './plugin-dev-config.ts';
 import { readProjectPaths } from './project-paths.ts';
 import { onProjectChange } from './project/index.ts';
 import { readDeployBuildQueueNames } from './queues/cloudflare-names.ts';
+import { appCallers, appCallGate, appCallTargets } from './router/app-callers.ts';
 import {
   compileRouteTable,
   compileBrowserClient,
@@ -67,12 +79,17 @@ import type {
 import { stampIsrBuildId } from './router/isr-build-id.ts';
 import type { RouteEnvironment } from './router/parse-filename.ts';
 import type { ScanResult } from './router/scan.ts';
+import { isWebSocketPatternFile } from './router/websocket.ts';
+import type { DevAppCallTargets } from './runtime/app-call/apps.ts';
 import type { VoidAuthRuntimeOptions } from './runtime/auth/better-auth-shared.ts';
 import { writeFileAtomic } from './shared/atomic-write.ts';
+import type { BuiltAppCalls } from './shared/built-app-calls.ts';
 import { cloudflareAssetIgnore } from './shared/cloudflare-asset-ignore.ts';
 import { collectFiles } from './shared/collect-files.ts';
 import { DIRECTORY_MIDDLEWARE_FILES } from './shared/convention-files.ts';
 import { CLOUDFLARE_DEPLOY_BUILD_ENV, loadLocalEnv } from './shared/env.ts';
+import { isDeclarationFile } from './shared/file-extensions.ts';
+import { readModuleExports } from './shared/module-exports.ts';
 import { invalidateSourceAnalysis } from './shared/source-analysis-cache.ts';
 import {
   validateSsrEntries,
@@ -96,11 +113,13 @@ const PAGE_VIRTUAL_MODULE_IDS = [
 ];
 // Rolldown resolveId hook filters currently require RegExp for `id`.
 const RESOLVE_ID_FILTER =
-  /^(virtual:void-(routes|client-worker(?::(react|vue|svelte|solid))?|client-browser(?::(react|vue|svelte|solid))?)|void(\/client(\/(react|vue|svelte|solid))?|\/queues)?)$/;
+  /^(virtual:void-(routes|client-worker(?::(react|vue|svelte|solid))?|client-browser(?::(react|vue|svelte|solid))?)|void(\/client(\/(react|vue|svelte|solid))?|\/(apps|handler|queues))?)$/;
 const LOAD_ID_FILTER =
   /^virtual:void-(routes|client-worker(?::(react|vue|svelte|solid))?|client-browser(?::(react|vue|svelte|solid))?)$/;
 
 type RoutingPluginApi = {
+  /** Which apps the compiled route table lets call this one. */
+  appCallGate(): BuiltAppCalls | undefined;
   finalizeCloudflareAssets(clientDir: string, assetsDir: string, assets: AssetConfig): void;
 };
 
@@ -123,7 +142,7 @@ type RoutingPluginOptions = {
   hasSandbox?: boolean;
   sandboxBindingName?: string;
   sandboxClassName?: string;
-  sandboxInstanceType?: string;
+  sandboxInstanceType?: SandboxInstanceType;
   live?: { bindingName: string; className: string };
   durableObjects?: Array<{
     bindingName: string;
@@ -132,8 +151,10 @@ type RoutingPluginOptions = {
     name?: string;
   }>;
   workflows?: ApplicationAnalysis['workflows'];
-  /** Data-preserving exports for removed WebSocket Durable Object routes. */
-  websocketTombstones?: Array<string>;
+  /** Data-preserving exports for removed WebSocket routes and `durable-objects/` definitions. */
+  durableObjectTombstones?: Array<string>;
+  /** `apps` and `callers` from void.config.ts (record 0105). */
+  appCalls?: Pick<VoidConfig, 'apps' | 'callers'>;
   onDevAssetRoutingPolicyChange?: (policy: AssetRoutingPolicy) => boolean;
 };
 
@@ -154,6 +175,34 @@ function readDevAccessEmail(): string | undefined {
   return value;
 }
 
+/**
+ * The other apps' dev servers `callApp()` reaches on `void dev`, from `VOID_APP_<NAME>_URL`, and
+ * this app's own project, which their `callers` name: `VOID_PROJECT` or the linked project, as
+ * `void deploy` resolves it. Only the dev route module reads it.
+ */
+function readDevAppCallTargets(
+  root: string,
+  apps: VoidConfig['apps'],
+): DevAppCallTargets | undefined {
+  const urls: Record<string, string> = {};
+  for (const name of Object.keys(apps ?? {})) {
+    const url = process.env[appCallDevUrlVariable(name)]?.trim();
+    if (url) {
+      urls[name] = new URL(url).href;
+    }
+  }
+  if (Object.keys(urls).length === 0) {
+    return undefined;
+  }
+  const project = process.env.VOID_PROJECT?.trim() || readProjectConfig(root)?.slug;
+  if (!project) {
+    throw new Error(
+      `${Object.keys(urls).map(appCallDevUrlVariable).join(', ')} sends calls to another dev server, which checks this app against its callers. Set VOID_PROJECT to the project its callers names, or link this app with \`void project link\`.`,
+    );
+  }
+  return { project, urls };
+}
+
 function resolveAuthClientFramework(config: import('vite').ResolvedConfig) {
   return (['react', 'vue', 'svelte', 'solid'] as const).find((framework) =>
     config.plugins.some((plugin) => plugin.name === `void-${framework}:pages`),
@@ -171,13 +220,18 @@ function isInDirectory(path: string, directory: string): boolean {
   return path === directory || path.startsWith(directory + '/');
 }
 
-function invalidateRouteModule(environment: DevEnvironment, structural: boolean): void {
+/**
+ * Makes the next request load the route table again.
+ *
+ * This also invalidates the Worker entry, which imports the table and which every request asks
+ * for. Don't send the Worker a `full-reload`: it evaluates every module again, dependencies
+ * included, while requests are still running. A page render that then imports its layout gets a
+ * second React, and fails with "Cannot read properties of null (reading 'useContext')".
+ */
+function invalidateRouteModule(environment: DevEnvironment): void {
   const module = environment.moduleGraph.getModuleById(VIRTUAL_ROUTES_ID);
   if (module) {
     environment.moduleGraph.invalidateModule(module);
-    if (structural) {
-      environment.hot.send({ type: 'full-reload' });
-    }
   }
 }
 
@@ -201,6 +255,9 @@ export function routingPlugin(
   options: RoutingPluginOptions,
 ): Plugin<RoutingPluginApi> & { api: RoutingPluginApi } {
   let scan: ScanResult | null = null;
+  const webSocketBindings = () => (scan?.websockets ?? []).map((route) => route.bindingName).sort();
+  /** The dev Worker gets its bindings when it starts. */
+  let startedWebSocketBindings: Array<string> | undefined;
   let directoryMiddleware: ScanResult['directoryMiddleware'];
   let routeEnvironment: RouteEnvironment = 'prod';
   let platformBuild = false;
@@ -237,6 +294,8 @@ export function routingPlugin(
   const pagesDir = paths.pagesDir;
   const ssrDir = paths.ssrDir;
   const authConfigPaths = new Set(paths.authConfigCandidates.map((path) => normalizePath(path)));
+  // The auth config environment's externals before Vitest replaces them.
+  let authConfigExternals: Pick<ResolvedConfig['resolve'], 'external' | 'noExternal'> | undefined;
   let authConfigEnvironment: RunnableDevEnvironment | undefined;
   // Set when a file the auth config loaded changes, or a load fails, so the
   // next load starts from an empty module graph.
@@ -247,6 +306,7 @@ export function routingPlugin(
   const normalizedJobsDir = normalizePath(jobsDir);
   const normalizedQueuesDir = normalizePath(queuesDir);
   const normalizedWorkflowsDir = normalizePath(join(root, 'workflows'));
+  const normalizedDurableObjectsDir = normalizePath(join(root, 'durable-objects'));
   const normalizedEmailDir = normalizePath(emailDir);
   const normalizedPagesDir = normalizePath(pagesDir);
   const ssrEntryAbsPaths = new Set(
@@ -354,7 +414,7 @@ export function routingPlugin(
     webSocketRuntimePath: resolveFile('#self/runtime/ws-server'),
     liveRuntimePath: resolveFile('#self/runtime/live-server'),
     hasLive: options.live !== undefined,
-    webSocketTombstones: options.websocketTombstones,
+    durableObjectTombstones: options.durableObjectTombstones,
     reactRefresh: false,
     dev: false,
     devTriggerToken: options.devTriggerToken,
@@ -618,6 +678,18 @@ export function routingPlugin(
     return scan;
   }
 
+  function compiledAppCallGate(): BuiltAppCalls | undefined {
+    if (!scan) {
+      return undefined;
+    }
+    const webSockets = scan.websockets ?? [];
+    const gate = appCallGate(options.appCalls ?? {}, scan.routes, {
+      auth: compileOptions.auth !== null,
+      webSockets,
+    });
+    return { ...(gate ?? { callers: {}, appCallRoutes: [] }), webSockets };
+  }
+
   function resolveCurrentAssetRoutingPolicy(): AssetRoutingPolicy {
     const { pages, routes, websockets = [], middleware } = completedScan();
     return resolveAssetRoutingPolicy({
@@ -635,6 +707,14 @@ export function routingPlugin(
       authEnabled: compileOptions.auth !== null,
       liveEnabled: options.live !== undefined,
       notFound: options.routing?.notFound,
+      edgeRules: compileOptions.managedDispatch
+        ? undefined
+        : {
+            headerRules: compileOptions.headerRules,
+            redirectRules: compileOptions.redirectRules,
+            fallbackRules: compileOptions.fallbackRules,
+            alwaysUseHttps: options.routing?.alwaysUseHttps,
+          },
     });
   }
 
@@ -783,6 +863,31 @@ export function routingPlugin(
     writeFileIfChanged(join(outDir, 'index.ts'), compileNodeServer(target));
   }
 
+  /**
+   * Whether this build checks calls from other apps itself: on the dev server, and in a native
+   * Cloudflare build through the `VoidAppCall` entrypoint. Dispatch checks them on a platform.
+   */
+  function acceptsAppCalls(): boolean {
+    const callers = Object.values(options.appCalls?.callers ?? {});
+    return (
+      callers.some((project) => project !== undefined) &&
+      (compileOptions.dev === true || (!options.target && !compileOptions.managedDispatch))
+    );
+  }
+
+  /**
+   * Whether the app calls other apps or takes their calls, so its entry handles app calls. On the
+   * dev server an app in `apps` can have a URL to call while its `project` is unset.
+   */
+  function hasAppCalls(): boolean {
+    const config = options.appCalls ?? {};
+    return (
+      Object.keys(appCallTargets(config)).length > 0 ||
+      appCallers(config) !== undefined ||
+      compileOptions.devAppCalls !== undefined
+    );
+  }
+
   /** Write the Cloudflare worker entry from the completed scan. */
   function writeWorkerEntry(isr: WorkerEntryOptions['isr']): void {
     const { queues, websockets = [] } = completedScan();
@@ -800,10 +905,8 @@ export function routingPlugin(
         workerExports: paths.workerExports,
         remote,
         assetsDir: resolvedConfig?.build.assetsDir,
-        webSocketClasses: [
-          ...websockets.map((route) => route.className),
-          ...(options.websocketTombstones ?? []),
-        ],
+        webSocketClasses: websockets.map((route) => route.className),
+        durableObjectTombstones: options.durableObjectTombstones,
         runtimeEnvPath: compileOptions.runtimeEnvPath,
         runtimeEmailPath,
         envSchemaModule: getEnvSchemaModule(),
@@ -812,6 +915,8 @@ export function routingPlugin(
         serveSpaFallback: policy.workerSpaFallback,
         live: options.live,
         dev: compileOptions.dev,
+        acceptsAppCalls: acceptsAppCalls(),
+        appCalls: hasAppCalls(),
         isr,
         notFound: policy.assetConfig.not_found_handling ?? 'none',
         durableObjects: options.durableObjects,
@@ -840,7 +945,7 @@ export function routingPlugin(
     const initialEntry = compileWorkerEntry({
       versionMetadataBinding: options.getVersionMetadataBinding?.(),
       remote,
-      webSocketClasses: options.websocketTombstones,
+      durableObjectTombstones: options.durableObjectTombstones,
       workerExports: paths.workerExports,
       runtimeEnvPath: compileOptions.runtimeEnvPath,
       runtimeEmailPath,
@@ -859,9 +964,104 @@ export function routingPlugin(
     }
   }
 
+  /** Scan the app and write the generated files. `build` is the build's context, if there is one. */
+  function generate(build?: Rolldown.PluginContext): Promise<void> {
+    return regenerateInOrder(async () => {
+      generatedRouteInputs = undefined;
+      if (build?.meta.watchMode && existsSync(routesDir)) {
+        // A new directory guard is not in the previous build's module graph.
+        build.addWatchFile(routesDir);
+      }
+      await rescan(build?.meta.watchMode);
+      warnCspBuild();
+      if (build) {
+        const misplacedMiddleware = completedScan().pages.misplacedMiddleware ?? [];
+        if (build.meta.watchMode && existsSync(pagesDir)) {
+          build.addWatchFile(pagesDir);
+          for (const file of misplacedMiddleware) {
+            build.addWatchFile(join(pagesDir, file));
+          }
+        }
+        const middlewareDiagnostic =
+          directoryMiddleware?.diagnostic ?? completedScan().middlewareDiagnostic;
+        if (middlewareDiagnostic) {
+          throw new Error(middlewareDiagnostic);
+        }
+        const diagnostic = pageMiddlewareMessage(misplacedMiddleware);
+        if (diagnostic) {
+          build.warn(diagnostic);
+        }
+      }
+      if (options.target && (scan?.websockets?.length ?? 0) > 0) {
+        throw new Error('routing: WebSocket routes require the default Cloudflare target.');
+      }
+      startedWebSocketBindings ??= webSocketBindings();
+      resolveAuthCompileOptions();
+      const nextRouteInputs = routeInputsKey();
+      await writeAuthDatabaseFiles();
+      writeRouteTypes();
+      writeQueueTypes();
+
+      // Bundle migrations into the worker for CF targets (in-worker migration runner)
+      if (!options.target) {
+        const migrationsDir = paths.migrationsDir;
+        if (existsSync(migrationsDir) || compileOptions.auth) {
+          const { collectMigrations } = await import('./migrations/collect.ts');
+          const { buildMigrationPlanBundle } = await import('./migrations/plan.ts');
+          const migrations = existsSync(migrationsDir) ? collectMigrations(migrationsDir) : [];
+          const dialect = getDatabaseDialect(readConfig(root));
+          compileOptions.migrationHandlerPath = resolveFile(
+            dialect === 'postgresql'
+              ? '#self/runtime/migration-handler-pg'
+              : dialect === 'mysql'
+                ? '#self/runtime/migration-handler-mysql'
+                : '#self/runtime/migration-handler',
+          );
+          compileOptions.migrations = migrations;
+          compileOptions.migrationPlanBundle =
+            dialect === 'sqlite' ? buildMigrationPlanBundle(migrations) : undefined;
+        }
+      }
+      // Re-write entries from the completed scan.
+      if (options.target) {
+        writeNodeEntries(options.target);
+      } else {
+        // Only a non-managed production build bakes ISR in; managed deploys leave it to the platform.
+        const buildConfig = readConfig(root);
+        const { pages } = completedScan();
+        const merged = collectRevalidate(buildConfig, pages);
+        const configuredRevalidate = buildConfig.routing?.revalidate;
+        const emitIsr =
+          resolvedConfig?.command === 'build' &&
+          !process.env.VOID_DEPLOY_PROJECT_ID &&
+          hasRevalidate(merged);
+        // Route table + worker entry must agree within one build. All constants
+        // derive from `emitIsr` so they are present or absent together.
+        isrRevalidate = emitIsr ? merged : undefined;
+        isrPages = emitIsr ? collectPages(pages, configuredRevalidate) : undefined;
+        isrPathRevalidate =
+          emitIsr && configuredRevalidate && typeof configuredRevalidate === 'object'
+            ? configuredRevalidate
+            : undefined;
+        // Resolve the ISR runtime path LAZILY — only when ISR is actually emitted
+        // — so non-ISR/managed/dev builds never depend on it.
+        const isr = emitIsr
+          ? {
+              runtimePath: resolveFile('@void/isr/runtime'),
+              queryAllowlist: buildConfig.routing?.revalidateQueryAllowlist,
+            }
+          : undefined;
+        writeWorkerEntry(isr);
+      }
+
+      generatedRouteInputs = nextRouteInputs;
+      generatedFiles = generatedFilesSignature();
+    });
+  }
+
   return {
     name: 'void:routing',
-    api: { finalizeCloudflareAssets },
+    api: { appCallGate: compiledAppCallGate, finalizeCloudflareAssets },
     enforce: 'pre',
     configResolved(config) {
       resolvedConfig = config;
@@ -873,6 +1073,9 @@ export function routingPlugin(
       // so it never compiles the route table as dev.
       compileOptions.dev = config.command === 'serve' && !previewing;
       compileOptions.devAccessEmail = compileOptions.dev ? readDevAccessEmail() : undefined;
+      compileOptions.devAppCalls = compileOptions.dev
+        ? readDevAppCallTargets(root, options.appCalls?.apps)
+        : undefined;
       const clientOptimizer = config.environments?.client?.optimizeDeps;
       if (compileOptions.dev && options.isAuthEnabled() && clientOptimizer) {
         const specifier = `better-auth/${authClientFramework ?? 'client'}`;
@@ -926,12 +1129,16 @@ export function routingPlugin(
                 [AUTH_CONFIG_ENVIRONMENT]: {
                   consumer: 'server' as const,
                   dev: {
-                    createEnvironment: (name: string, config: ResolvedConfig) =>
+                    createEnvironment: (name: string, config: ResolvedConfig) => {
+                      if (isVitestServer(config)) {
+                        Object.assign(config.environments[name].resolve, authConfigExternals);
+                      }
                       // Void invalidates it on saves; no HMR client to run.
-                      createRunnableDevEnvironment(name, config, {
+                      return createRunnableDevEnvironment(name, config, {
                         hot: false,
                         runnerOptions: { hmr: false },
-                      }),
+                      });
+                    },
                   },
                 },
               },
@@ -989,6 +1196,21 @@ export function routingPlugin(
       };
     },
 
+    // Vitest inlines every dependency of each server environment from its own post hook, which
+    // runs after this one. Its module runner externalizes packages itself, but the auth config's
+    // runner relies on Vite for that and can't evaluate CommonJS.
+    configEnvironment: {
+      order: 'post',
+      handler(name, { resolve }) {
+        if (name === AUTH_CONFIG_ENVIRONMENT) {
+          authConfigExternals = {
+            external: resolve?.external ?? [],
+            noExternal: resolve?.noExternal ?? [],
+          };
+        }
+      },
+    },
+
     generateBundle: {
       order: 'post',
       handler(_output, bundle) {
@@ -1012,98 +1234,13 @@ export function routingPlugin(
       },
     },
 
-    buildStart() {
-      return regenerateInOrder(async () => {
-        generatedRouteInputs = undefined;
-        const watchBuild = !compileOptions.dev && this.meta.watchMode;
-        if (watchBuild && existsSync(routesDir)) {
-          // A new directory guard is not in the previous build's module graph.
-          this.addWatchFile(routesDir);
-        }
-        await rescan(watchBuild);
-        warnCspBuild();
-        if (!compileOptions.dev) {
-          const misplacedMiddleware = completedScan().pages.misplacedMiddleware ?? [];
-          if (this.meta.watchMode && existsSync(pagesDir)) {
-            this.addWatchFile(pagesDir);
-            for (const file of misplacedMiddleware) {
-              this.addWatchFile(join(pagesDir, file));
-            }
-          }
-          const middlewareDiagnostic =
-            directoryMiddleware?.diagnostic ?? completedScan().middlewareDiagnostic;
-          if (middlewareDiagnostic) {
-            throw new Error(middlewareDiagnostic);
-          }
-          const diagnostic = pageMiddlewareMessage(misplacedMiddleware);
-          if (diagnostic) {
-            this.warn(diagnostic);
-          }
-        }
-        if (options.target && (scan?.websockets?.length ?? 0) > 0) {
-          throw new Error('routing: WebSocket routes require the default Cloudflare target.');
-        }
-        resolveAuthCompileOptions();
-        const nextRouteInputs = routeInputsKey();
-        await writeAuthDatabaseFiles();
-        writeRouteTypes();
-        writeQueueTypes();
-
-        // Bundle migrations into the worker for CF targets (in-worker migration runner)
-        if (!options.target) {
-          const migrationsDir = paths.migrationsDir;
-          if (existsSync(migrationsDir) || compileOptions.auth) {
-            const { collectMigrations } = await import('./migrations/collect.ts');
-            const { buildMigrationPlanBundle } = await import('./migrations/plan.ts');
-            const migrations = existsSync(migrationsDir) ? collectMigrations(migrationsDir) : [];
-            const dialect = getDatabaseDialect(readConfig(root));
-            compileOptions.migrationHandlerPath = resolveFile(
-              dialect === 'postgresql'
-                ? '#self/runtime/migration-handler-pg'
-                : dialect === 'mysql'
-                  ? '#self/runtime/migration-handler-mysql'
-                  : '#self/runtime/migration-handler',
-            );
-            compileOptions.migrations = migrations;
-            compileOptions.migrationPlanBundle =
-              dialect === 'sqlite' ? buildMigrationPlanBundle(migrations) : undefined;
-          }
-        }
-        // Re-write entries from the completed scan.
-        if (options.target) {
-          writeNodeEntries(options.target);
-        } else {
-          // Only a non-managed production build bakes ISR in; managed deploys leave it to the platform.
-          const buildConfig = readConfig(root);
-          const { pages } = completedScan();
-          const merged = collectRevalidate(buildConfig, pages);
-          const configuredRevalidate = buildConfig.routing?.revalidate;
-          const emitIsr =
-            resolvedConfig?.command === 'build' &&
-            !process.env.VOID_DEPLOY_PROJECT_ID &&
-            hasRevalidate(merged);
-          // Route table + worker entry must agree within one build. All constants
-          // derive from `emitIsr` so they are present or absent together.
-          isrRevalidate = emitIsr ? merged : undefined;
-          isrPages = emitIsr ? collectPages(pages, configuredRevalidate) : undefined;
-          isrPathRevalidate =
-            emitIsr && configuredRevalidate && typeof configuredRevalidate === 'object'
-              ? configuredRevalidate
-              : undefined;
-          // Resolve the ISR runtime path LAZILY — only when ISR is actually emitted
-          // — so non-ISR/managed/dev builds never depend on it.
-          const isr = emitIsr
-            ? {
-                runtimePath: resolveFile('@void/isr/runtime'),
-                queryAllowlist: buildConfig.routing?.revalidateQueryAllowlist,
-              }
-            : undefined;
-          writeWorkerEntry(isr);
-        }
-
-        generatedRouteInputs = nextRouteInputs;
-        generatedFiles = generatedFilesSignature();
-      });
+    async buildStart() {
+      // In dev, configureServer generates the files for the Cloudflare target.
+      if (!compileOptions.dev) {
+        await generate(this);
+      } else if (options.target) {
+        await generate();
+      }
     },
 
     // `vite build --watch` reruns buildStart without the dev watcher below, so
@@ -1144,8 +1281,12 @@ export function routingPlugin(
         }
         // Redirect bare "void" imports to the lightweight handler
         // subpath to avoid pulling the entire plugin into the Worker bundle.
-        if (id === 'void') {
+        if (id === 'void' || id === 'void/handler') {
           return handlerFile;
+        }
+        // A dependency's older SDK must use the same caller, depth and deadline as the entry.
+        if (id === 'void/apps' && this.environment?.config.consumer !== 'client') {
+          return resolveFile('void/apps');
         }
         // Redirect void/queues to the built runtime module
         if (id === 'void/queues') {
@@ -1182,6 +1323,8 @@ export function routingPlugin(
           await regenerateInOrder(() => rescan());
         }
         compileOptions.cspScriptHashes = markdownCspHashes();
+        compileOptions.appCallers = appCallers(options.appCalls ?? {});
+        compileOptions.appCalls = hasAppCalls();
         return compileRouteTable(
           { ...completedScan(), directoryMiddleware },
           routesDir,
@@ -1240,6 +1383,7 @@ export function routingPlugin(
         }
       }
 
+      let restartFailed = false;
       const handleFileChange = async (
         normalizedPath: string,
         event: 'add' | 'change' | 'unlink',
@@ -1259,6 +1403,10 @@ export function routingPlugin(
 
         const workflowChanged =
           options.workflows && isInDirectory(normalizedPath, normalizedWorkflowsDir);
+        const durableObjectChanged =
+          options.durableObjects &&
+          isInDirectory(normalizedPath, normalizedDurableObjectsDir) &&
+          !isDeclarationFile(normalizedPath);
         const sourceConventionChanged =
           isInDirectory(normalizedPath, normalizedRoutesDir) ||
           isInDirectory(normalizedPath, normalizedMiddlewareDir) ||
@@ -1270,11 +1418,18 @@ export function routingPlugin(
           authImportCreated ||
           isPotentialEnvFilePath(normalizedPath);
         const rescanRoutes = sourceConventionChanged || ssrEntryAbsPaths.has(normalizedPath);
-        if (!workflowChanged && !rescanRoutes) {
+        if (!workflowChanged && !durableObjectChanged && !rescanRoutes) {
           return;
         }
 
         const shouldRestart = await regenerateInOrder(async () => {
+          // The Worker may have stopped, and the file that broke it can be fixed without a new class.
+          if (
+            restartFailed &&
+            (workflowChanged || durableObjectChanged || isWebSocketPatternFile(normalizedPath))
+          ) {
+            return true;
+          }
           if (
             isInDirectory(normalizedPath, normalizedPagesDir) &&
             event !== 'change' &&
@@ -1284,6 +1439,16 @@ export function routingPlugin(
           }
           if (workflowChanged && !isDeepStrictEqual(options.workflows, scanWorkflowModules(root))) {
             return true;
+          }
+          if (durableObjectChanged) {
+            const modules = scanDurableObjectModules(root);
+            // The Worker can't start until every file has the default export it imports.
+            const ready = modules.every(({ filePath }) =>
+              readModuleExports(filePath).exports.some(({ name }) => name === 'default'),
+            );
+            if (ready && !isDeepStrictEqual(options.durableObjects, modules)) {
+              return true;
+            }
           }
           // A custom sourceDir can put routes inside workflows/. Step-only edits use Vite HMR.
           if (!rescanRoutes) {
@@ -1318,7 +1483,7 @@ export function routingPlugin(
               !isDeepStrictEqual(previousDirectoryMiddleware, directoryMiddleware)
             ) {
               for (const environment of Object.values(devServer.environments)) {
-                invalidateRouteModule(environment, event !== 'change');
+                invalidateRouteModule(environment);
               }
             }
             // Keep the last good route table; the next change rescans.
@@ -1337,6 +1502,12 @@ export function routingPlugin(
               });
             }
             return;
+          }
+          if (
+            startedWebSocketBindings &&
+            !isDeepStrictEqual(startedWebSocketBindings, webSocketBindings())
+          ) {
+            return true;
           }
           resolveAuthCompileOptions();
           const nextRouteInputs = routeInputsKey();
@@ -1375,17 +1546,9 @@ export function routingPlugin(
             }
           }
 
-          // For structural changes (file add/remove), send full-reload to trigger
-          // a program reload so the workerd picks up new/removed routes.
-          // For content-only changes, module invalidation alone is sufficient —
-          // the workerd re-evaluates stale modules on the next request. Sending
-          // full-reload for content changes triggers an unnecessary program reload
-          // that can break React SSR (dual module instances).
-          const structural = event !== 'change';
-
           const pageManifestChanged =
             isInDirectory(normalizedPath, normalizedPagesDir) &&
-            (structural || normalizedPath.endsWith('.md'));
+            (event !== 'change' || normalizedPath.endsWith('.md'));
           for (const env of Object.values(devServer.environments)) {
             if (pageManifestChanged) {
               for (const id of PAGE_VIRTUAL_MODULE_IDS) {
@@ -1396,7 +1559,7 @@ export function routingPlugin(
               }
             }
             if (routeInputsChanged) {
-              invalidateRouteModule(env, structural);
+              invalidateRouteModule(env);
             }
           }
 
@@ -1416,6 +1579,8 @@ export function routingPlugin(
         // Restart runs buildStart again, so release the generation queue first.
         if (shouldRestart) {
           await devServer.restart();
+          // A successful restart closes this server, so later events mean this one failed.
+          restartFailed = true;
         }
       };
 
@@ -1444,24 +1609,34 @@ export function routingPlugin(
             return;
           }
           reloadFileRules();
+          // The first rule, and one under a directory whose source modules skip the
+          // Worker, need new asset routing, which only a restart applies.
+          if (
+            scan &&
+            options.onDevAssetRoutingPolicyChange?.(resolveCurrentAssetRoutingPolicy()) === true
+          ) {
+            devServer.restart().catch((error: unknown) => {
+              devServer.config.logger.error(
+                error instanceof Error ? error.message : String(error),
+                {
+                  error: error instanceof Error ? error : undefined,
+                  timestamp: true,
+                },
+              );
+            });
+            return;
+          }
           for (const env of Object.values(devServer.environments)) {
-            const mod = env.moduleGraph.getModuleById(VIRTUAL_ROUTES_ID);
-            if (mod) {
-              env.moduleGraph.invalidateModule(mod);
-              env.hot.send({ type: 'full-reload' });
-            }
+            invalidateRouteModule(env);
           }
         });
       }
 
-      // Later configureServer hooks can load app modules before buildStart.
-      // Their imports may already reference the generated authentication tables.
-      if (options.isAuthEnabled()) {
-        await regenerateInOrder(async () => {
-          await rescan();
-          resolveAuthCompileOptions();
-          await writeAuthDatabaseFiles();
-        });
+      // Later configureServer hooks start the Worker and can load app modules before buildStart.
+      // During a restart, the new Worker also gets the old server's requests. If one of them loads
+      // an entry with the previous name of a renamed Workflow, the restart fails.
+      if (!options.target) {
+        await generate();
       }
     },
   };

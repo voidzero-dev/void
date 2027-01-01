@@ -336,6 +336,29 @@ describe('resolveAssetRoutingPolicy — notFound on the worker-first SPA-fallbac
     ).toBe(true);
   });
 
+  it('serves the shell from the worker when fallback rules run first', () => {
+    const spa = {
+      isSsr: false,
+      hasPages: false,
+      hasApiRoutes: true,
+      hasDocumentRoutes: false,
+      hasMiddleware: false,
+    } as const;
+    const withFallback = resolveAssetRoutingPolicy({ ...spa, edgeRules: { fallbackRules: [{}] } });
+    expect(withFallback.assetConfig).toEqual({
+      not_found_handling: 'none',
+      run_worker_first: ['/**'],
+    });
+    expect(withFallback.workerSpaFallback).toBe(true);
+    // Header rules need the worker too, but the asset binding still serves the shell.
+    const withHeaders = resolveAssetRoutingPolicy({ ...spa, edgeRules: { headerRules: [{}] } });
+    expect(withHeaders.assetConfig).toEqual({
+      not_found_handling: 'single-page-application',
+      run_worker_first: ['/**'],
+    });
+    expect(withHeaders.workerSpaFallback).toBe(false);
+  });
+
   it('applies to every workerOwnsHtmlRouting trigger, not just middleware', () => {
     for (const trigger of [
       { hasDocumentRoutes: true, hasMiddleware: false },
@@ -435,6 +458,41 @@ describe('generated serveWithAssets — routing.notFound end to end', () => {
       body: '<html>SPA SHELL</html>',
     });
   });
+
+  it.each([
+    ['SPA shell', undefined, 200, '<html>SPA SHELL</html>'],
+    ['404 page', '404-page', 404, '<html>GENERATED 404</html>'],
+  ] as const)(
+    'keeps the headers rules and middleware set on the %s',
+    async (_page, notFound, status, body) => {
+      const app404 = (headers: Array<[string, string]>) => () =>
+        new Response('worker 404', { status: 404, headers });
+      const inputs = { ...ssgWithMiddleware, notFound };
+      const response = await serveRaw(inputs, {
+        workerResponse: app404([
+          ['x-frame-options', 'DENY'],
+          ['set-cookie', 'a=1'],
+          ['set-cookie', 'b=2'],
+          ['cache-control', 'public, max-age=60'],
+          ['content-type', 'text/plain'],
+          ['content-length', '10'],
+          ['etag', '"worker-404"'],
+        ]),
+      });
+      expect(response.status).toBe(status);
+      expect(await response.text()).toBe(body);
+      expect(response.headers.get('x-frame-options')).toBe('DENY');
+      expect(response.headers.getSetCookie()).toEqual(['a=1', 'b=2']);
+      expect(response.headers.get('cache-control')).toBe('public, max-age=60');
+      // These described the worker's own 404 body.
+      expect(response.headers.get('content-type')).toContain('text/html');
+      expect(response.headers.has('content-length')).toBe(false);
+      expect(response.headers.has('etag')).toBe(false);
+
+      const plain = await serveRaw(inputs, { workerResponse: app404([]) });
+      expect(plain.headers.get('cache-control')).toBe('no-store');
+    },
+  );
 
   it('serves the generator 404 page with a 404 status for notFound: "404-page"', async () => {
     expect(await serveUnmatched({ ...ssgWithMiddleware, notFound: '404-page' })).toEqual({

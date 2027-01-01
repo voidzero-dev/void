@@ -13,8 +13,10 @@
     "./asset-index-records": "./src/asset-index-records.ts",
     "./isr-store": "./src/isr-store.ts",
     "./usage-auth": "./src/usage-auth.ts",
+    "./person-grant-key": "./src/person-grant-key.ts",
     "./proxy-token": "./src/proxy-token.ts",
-    "./platform-gate": "./src/platform-gate.ts"
+    "./platform-gate": "./src/platform-gate.ts",
+    "./suspension": "./src/suspension.ts"
   },
   "scripts": {
     "check:ai-logging": "node scripts/check-ai-logging.ts",
@@ -29,12 +31,10 @@
     "typecheck": "tsrs --noEmit"
   },
   "dependencies": {
-    "@astryxdesign/core": "catalog:",
-    "@astryxdesign/theme-neutral": "catalog:",
     "@cloudflare/containers": "0.3.7",
     "@cloudflare/sandbox": "catalog:",
+    "@nkzw/design": "catalog:",
     "@nkzw/fate": "catalog:",
-    "@stylexjs/stylex": "catalog:",
     "@void/deploy-cloudflare": "workspace:*",
     "@void/deploy-core": "workspace:*",
     "@void/edge": "workspace:*",
@@ -56,14 +56,14 @@
     "react-dom": "catalog:",
     "react-fate": "catalog:",
     "shiki": "catalog:",
-    "valibot": "^1.5.0",
+    "valibot": "^1.6.0",
     "void": "workspace:*"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "catalog:platform",
     "@electric-sql/pglite": "catalog:",
     "@types/pg": "8.23.1",
-    "@types/react": "^19.3.0",
+    "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@voidzero-dev/vite-plus-prompts": "catalog:",
     "drizzle-kit": "^0.31.11",

@@ -5,6 +5,9 @@ export const adminComponents = {
   platformStatus: async () => ({
     default: (await import('./views/PlatformStatusPage.tsx')).PlatformStatusPage,
   }),
+  platformUpgrade: async () => ({
+    default: (await import('./views/PlatformUpgradePage.tsx')).PlatformUpgradePage,
+  }),
   adminLayout: async () => ({ default: (await import('./AdminProviders.tsx')).AdminProviders }),
   dashboard: async () => ({ default: (await import('./views/DashboardPage.tsx')).DashboardPage }),
   adminLogin: async () => ({
@@ -73,6 +76,7 @@ export const adminComponents = {
   securityPreview: async () => ({
     default: (await import('./views/SecurityPage.tsx')).SecurityPreviewPage,
   }),
+  bindings: async () => ({ default: (await import('./views/BindingsPage.tsx')).BindingsPage }),
   zeroTrust: async () => ({ default: (await import('./views/ZeroTrustPage.tsx')).ZeroTrustPage }),
 };
 
@@ -94,6 +98,9 @@ export function matchAdminRoute(path: string): AdminPageId | null {
   }
   if (path === '/admin/status') {
     return 'platformStatus';
+  }
+  if (path === '/admin/status/upgrade') {
+    return 'platformUpgrade';
   }
   if (path === '/admin/login') {
     return 'adminLogin';
@@ -165,6 +172,9 @@ export function matchAdminRoute(path: string): AdminPageId | null {
     path === '/admin/security/requests'
   ) {
     return 'security';
+  }
+  if (path === '/admin/bindings') {
+    return 'bindings';
   }
   if (path === '/admin/zero-trust') {
     return 'zeroTrust';

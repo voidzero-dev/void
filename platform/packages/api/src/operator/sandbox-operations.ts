@@ -14,6 +14,7 @@ import {
   perDeployContainerApplicationName,
 } from '../provisioning/containers.ts';
 import type { ContainerApplicationInfo } from '../provisioning/containers.ts';
+import { deploymentAdmissionProtocol } from '../provisioning/sandbox-controller.ts';
 import { settleDeploymentForSandboxDrain } from '../routes/deploy.ts';
 import {
   acquireSandboxDrainLease,
@@ -186,7 +187,7 @@ export async function loadSandboxDeploymentPageProjection(
     .innerJoin(projects, eq(deployments.project_id, projects.id))
     .where(
       and(
-        lt(deployments.admission_protocol, 3),
+        lt(deploymentAdmissionProtocol, 3),
         createdAt && id
           ? or(
               gt(deployments.created_at, createdAt),

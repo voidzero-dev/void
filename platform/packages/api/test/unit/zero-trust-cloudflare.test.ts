@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import {
   bypassPolicy,
+  publicAppManagementApplication,
   reusablePolicyReferences,
   ZeroTrustCloudflareClient,
 } from '../../src/zero-trust/cloudflare.ts';
@@ -287,6 +288,56 @@ describe('ZeroTrustCloudflareClient', () => {
       const { http_only_cookie_attribute: _omitted, ...defaulted } = applications.get(created.id)!;
       applications.set(created.id, defaulted);
       await expect(client.inspectApplication(created, spec)).resolves.toEqual({
+        present: true,
+        drifted: false,
+      });
+    });
+  });
+
+  describe('SameSite Access cookie', () => {
+    const spec = {
+      name: 'void-installation-project-zero-trust',
+      destinations: ['*.apps.example.com'],
+      policies: reusablePolicyReferences(['policy-1']),
+    };
+
+    it.each([undefined, 'none', 'strict'])(
+      'creates applications with lax, and reconcile repairs %s once',
+      async (attribute) => {
+        const { applications, client } = applicationFixture();
+        const created = await client.ensureApplication(spec);
+        expect(applications.get(created.id)).toMatchObject({ same_site_cookie_attribute: 'lax' });
+
+        const { same_site_cookie_attribute: _lax, ...older } = applications.get(created.id)!;
+        applications.set(created.id, {
+          ...older,
+          ...(attribute && { same_site_cookie_attribute: attribute }),
+        });
+        await expect(client.inspectApplication(created, spec)).resolves.toEqual({
+          present: true,
+          drifted: true,
+        });
+
+        await client.ensureApplication(spec, { id: created.id, name: created.name });
+        const repaired = structuredClone(applications.get(created.id));
+        expect(repaired).toMatchObject({ same_site_cookie_attribute: 'lax' });
+        await expect(client.inspectApplication(created, spec)).resolves.toEqual({
+          present: true,
+          drifted: false,
+        });
+        await client.ensureApplication(spec, { id: created.id, name: created.name });
+        expect(applications.get(created.id)).toEqual(repaired);
+      },
+    );
+
+    it.each([
+      ['Bypass', { ...spec, policies: bypassPolicy('Void project is public') }],
+      ['Deny', publicAppManagementApplication(spec.name, 'dispatch.example.com/check')],
+    ])('leaves a %s application, which nobody signs in to, as it is', async (_policy, open) => {
+      const { applications, client } = applicationFixture();
+      const created = await client.ensureApplication(open);
+      expect(applications.get(created.id)).not.toHaveProperty('same_site_cookie_attribute');
+      await expect(client.inspectApplication(created, open)).resolves.toEqual({
         present: true,
         drifted: false,
       });

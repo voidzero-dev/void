@@ -94,6 +94,7 @@ type PlatformInstallPlanInput = Readonly<{
   installationSlug: string;
   /** `full` clears the setting; omitted keeps the recorded value. */
   runtimeLogs?: 'full' | 'minimal';
+  projectBindings?: PlatformDeploymentManifest['projectBindings'];
   /** Omitted keeps the recorded outbound network policy. */
   outbound?: 'on' | 'off';
   /** Replaces the operator's outbound deny list and turns the policy on. */
@@ -168,6 +169,7 @@ export async function createPlatformInstallPlan(
     allowRuntimeLogsChange?: boolean;
     /** upgrade only: a changed storage default is not drift. */
     allowStorageLocationChange?: boolean;
+    allowBindingsChange?: boolean;
     /** upgrade only: a changed outbound network policy is not drift. */
     allowNetworkChange?: boolean;
     allowFirstApiHostname?: boolean;
@@ -260,10 +262,10 @@ export async function createPlatformInstallPlan(
     ...(enableEmail ? { email: true } : {}),
     ...input.features,
   };
-  // Custom hostnames reach dispatch through the dedicated zone's catch-all routes.
-  if (capabilities.customDomains && (testing || !input.dedicatedZone)) {
+  // Cloudflare for SaaS runs on the application zone, which a workers.dev platform doesn't have.
+  if (capabilities.customDomains && testing) {
     throw new Error(
-      'platform: Custom domains need a dedicated application zone. Install with a domain and --dedicated-zone.',
+      'platform: This platform only has a workers.dev address. Before you turn on custom domains, add a domain with `void platform domain set <domain>`.',
     );
   }
   if (capabilities.email && options?.includeEmailGateway !== false && !enableEmail) {
@@ -329,6 +331,7 @@ export async function createPlatformInstallPlan(
     ...(normalizedEmailSenderDomain ? { emailSenderDomain: normalizedEmailSenderDomain } : {}),
     installationSlug,
     resources: existing?.deployment.resources ?? createPlatformResourceNames(installationSlug),
+    projectBindings: input.projectBindings ?? existing?.deployment.projectBindings,
     ...(network ? { network } : {}),
     ...(runtimeLogs ? { runtimeLogs } : {}),
     ...(storageLocationHint ? { storageLocationHint } : {}),
@@ -391,6 +394,7 @@ export async function createPlatformInstallPlan(
     if (
       !options?.allowRuntimeLogsChange &&
       !options?.allowStorageLocationChange &&
+      !options?.allowBindingsChange &&
       !options?.allowNetworkChange
     ) {
       return JSON.stringify(value);
@@ -401,6 +405,9 @@ export async function createPlatformInstallPlan(
     }
     if (options?.allowStorageLocationChange) {
       delete comparableValue.storageLocationHint;
+    }
+    if (options?.allowBindingsChange) {
+      delete comparableValue.projectBindings;
     }
     if (options?.allowNetworkChange) {
       delete comparableValue.network;
@@ -668,6 +675,19 @@ export async function createPlatformInstallPlan(
           resource.state === 'ready',
       );
     if (addingApiHostname) {
+      // The API gives a custom domain this route, also when the hostname is in another zone.
+      const customDomainRoutes = zone ? await client.listWorkerRoutes(zone.id) : [];
+      if (
+        customDomainRoutes.some(
+          (route) =>
+            route.pattern === `${apiHostname}/*` &&
+            route.script === deployment.resources.dispatchWorker,
+        )
+      ) {
+        throw new Error(
+          `platform: A project uses ${apiHostname} as a custom domain. Delete it from the project with \`void domain delete ${apiHostname}\`, then run the upgrade again. If no project has it, delete the route \`${apiHostname}/*\` in Cloudflare.`,
+        );
+      }
       if (!controlPlaneZone || !matchingDomain || !ownedApiWorker) {
         throw new Error(
           `platform: First attach ${apiHostname} as a Custom Domain on the installation's ${expectedWorker} Worker and verify HTTPS. Then rerun the upgrade.`,
@@ -1636,6 +1656,11 @@ export function formatPlatformInstallPlan(
       : plan.deployment.runtimeLogs
         ? [`${pc.bold('Runtime logs:')} ${plan.deployment.runtimeLogs}`]
         : []),
+    ...(plan.deployment.projectBindings || previous?.projectBindings
+      ? [
+          `Project bindings: ${plan.deployment.projectBindings?.map((r) => r.name + ' → ' + ('service' in r ? r.service : r.secretName)).join(', ') ?? 'none'}`,
+        ]
+      : []),
     ...(plan.deployment.network || previous?.network
       ? [
           `${pc.bold('Outbound policy:')} ${

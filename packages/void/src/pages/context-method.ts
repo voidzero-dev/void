@@ -7,7 +7,7 @@ import type { Context } from 'hono';
  */
 export function replaceContextMethod<
   C extends Context,
-  K extends 'header' | 'notFound' | 'redirect',
+  K extends 'header' | 'notFound' | 'redirect' | 'status',
 >(c: C, name: K, method: C[K]): () => void {
   const previous = Object.getOwnPropertyDescriptor(c, name);
   Object.defineProperty(c, name, {

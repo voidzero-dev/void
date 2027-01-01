@@ -59,10 +59,12 @@ export class ProxyR2Bucket {
     }
     const res = await this.client.fetch('/r2/get', { binding: this.binding, key });
 
-    // Check if the proxy returned null (JSON response for 404).
-    // Clone first so we don't consume the body if the object exists.
+    // A missing key comes back as JSON `null`. An object comes with its metadata header or,
+    // from an older handler, an etag, and its body can be JSON `null` or text that is not JSON.
+    const isObject = res.headers.has(R2_OBJECT_HEADER) || res.headers.has('etag');
     const ct = res.headers.get('content-type') ?? '';
-    if (ct.includes('application/json')) {
+    if (!isObject && ct.includes('application/json')) {
+      // Clone first so we don't consume the body if the object exists.
       const clone = res.clone();
       const data = await clone.json();
       if (data === null) {
@@ -166,6 +168,10 @@ export class ProxyR2Bucket {
   }
 
   async delete(keys: string | Array<string>): Promise<void> {
+    // The proxy and the binding handler refuse a request without keys. A local bucket resolves.
+    if (Array.isArray(keys) && keys.length === 0) {
+      return;
+    }
     const body: Record<'binding', string> &
       Partial<Record<'key' | 'keys', string | Array<string>>> = { binding: this.binding };
     if (Array.isArray(keys)) {

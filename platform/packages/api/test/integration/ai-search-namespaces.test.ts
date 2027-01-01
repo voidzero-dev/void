@@ -355,6 +355,23 @@ describe('AI Search namespaces in managed deployments', () => {
     expect(aiSearch.calls).toEqual(['POST namespaces', `GET namespaces/${namespaceOf(project)}`]);
   });
 
+  it('keeps a namespace that an earlier platform version recorded', async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'chat-upgraded');
+    const aiSearch = fakeAiSearchApi({ limit: 1 });
+    aiSearch.install();
+    await deploy(project, user, { aiSearch: 'SEARCH' });
+    await env.db
+      .update(resources)
+      .set({ metadata: { namespaceReady: true } })
+      .where(eq(resources.project_id, project.id));
+    aiSearch.calls.length = 0;
+
+    expect((await deploy(project, user, { aiSearch: 'SEARCH' })).deployment).toBeDefined();
+    expect((await deploy(project, user, { aiSearch: 'SEARCH' })).deployment).toBeDefined();
+    expect(aiSearch.calls).toEqual([`GET namespaces/${namespaceOf(project)}`]);
+  });
+
   it('says why a deploy fails when the account has no namespace left', async () => {
     const user = await createTestUser(env.db);
     const project = await createTestProject(env.db, user.id, 'chat-full');

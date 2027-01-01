@@ -10,6 +10,8 @@ import {
   parsePlanName,
   parseBuildInstanceType,
   parsePlatformPlanId,
+  parseSandboxMaxInstanceType,
+  SANDBOX_MAX_INSTANCE_TYPES,
 } from '@void/platform/plans';
 import type {
   EditablePlanLimit,
@@ -60,6 +62,7 @@ const PLAN_FILE_FIELDS = [
   'name',
   'limits',
   'buildInstanceType',
+  'sandboxMaxInstanceType',
   'allowShortSlugs',
   'aiLogging',
   'securityCap',
@@ -88,6 +91,17 @@ function assertPlanAiLoggingSupported(listing: Listing, body: Record<string, unk
       'platform: This platform does not support plan AI logging defaults. Upgrade the platform first with `void platform upgrade`.',
     );
   }
+}
+
+/** Platforms before Sandbox size limits send no `sandboxMaxInstanceType`. */
+function hasSandboxSizeLimit(plan: PlatformPlanDefinition | undefined): boolean {
+  return (
+    (plan as Partial<PlatformPlanDefinition> | undefined)?.sandboxMaxInstanceType !== undefined
+  );
+}
+
+function sandboxSizeLimitValue(max: PlatformPlanDefinition['sandboxMaxInstanceType']): string {
+  return max === 'none' ? "none (Cloudflare's limits)" : max;
 }
 
 /** The CLI asks for the Browser Run rate as text, so its label lists the accepted values. */
@@ -131,6 +145,11 @@ function writePlanDiff(
   }
   if (from.buildInstanceType !== to.buildInstanceType) {
     write(`Build size: ${from.buildInstanceType} → ${to.buildInstanceType}`);
+  }
+  if (hasSandboxSizeLimit(to) && from.sandboxMaxInstanceType !== to.sandboxMaxInstanceType) {
+    write(
+      `Largest Sandbox: ${sandboxSizeLimitValue(from.sandboxMaxInstanceType)} → ${sandboxSizeLimitValue(to.sandboxMaxInstanceType)}`,
+    );
   }
   if (from.allowShortSlugs !== to.allowShortSlugs) {
     write(
@@ -210,6 +229,9 @@ function showPreview(
       write(`Add ${label(plan)}; build size ${plan.buildInstanceType}`);
       for (const key of planLimitKeys(plan)) {
         write(`  ${limitLabel(key)}: ${limitValue(plan.limits[key], key)}`);
+      }
+      if (hasSandboxSizeLimit(plan)) {
+        write(`  Largest Sandbox: ${sandboxSizeLimitValue(plan.sandboxMaxInstanceType)}`);
       }
       write(`  Short project slugs: ${shortSlugsLabel(plan.allowShortSlugs)}`);
       if (afterAiLogging) {
@@ -329,6 +351,9 @@ async function changesInput(
       ...(object.buildInstanceType !== undefined
         ? { buildInstanceType: parseBuildInstanceType(object.buildInstanceType) }
         : {}),
+      ...(object.sandboxMaxInstanceType !== undefined
+        ? { sandboxMaxInstanceType: parseSandboxMaxInstanceType(object.sandboxMaxInstanceType) }
+        : {}),
       ...(object.limits !== undefined ? { limits: parsePlanLimitsPatch(object.limits) } : {}),
       ...(args.name ? { name: parsePlanName(args.name) } : {}),
       ...cap,
@@ -371,6 +396,14 @@ async function changesInput(
             label: `${limitLabel(key)}: ${limitValue(plan.limits[key], key)}`,
           })),
         { value: 'buildInstanceType', label: 'Build instance size' },
+        ...(hasSandboxSizeLimit(plan)
+          ? [
+              {
+                value: 'sandboxMaxInstanceType',
+                label: `Largest Sandbox: ${sandboxSizeLimitValue(plan.sandboxMaxInstanceType)}`,
+              },
+            ]
+          : []),
         ...(aiLogging
           ? [
               {
@@ -425,6 +458,20 @@ async function changesInput(
             { value: 'standard-3', label: 'Standard: 2 vCPU, 8 GiB' },
             { value: 'standard-4', label: 'Large: 4 vCPU, 12 GiB' },
           ],
+        }),
+      ),
+    };
+  }
+  if (field === 'sandboxMaxInstanceType') {
+    return {
+      sandboxMaxInstanceType: value(
+        await select({
+          message: 'Largest Sandbox:',
+          initialValue: plan.sandboxMaxInstanceType,
+          options: SANDBOX_MAX_INSTANCE_TYPES.map((max) => ({
+            value: max,
+            label: sandboxSizeLimitValue(max),
+          })),
         }),
       ),
     };
@@ -489,6 +536,12 @@ async function apply(
   if (body.securityCap !== undefined && !listing.securityCaps) {
     throw new Error(
       'platform: This platform does not support plan security scan caps. Upgrade the platform first with `void platform upgrade`.',
+    );
+  }
+  // An older platform would drop the limit from the change.
+  if (body.sandboxMaxInstanceType !== undefined && !hasSandboxSizeLimit(catalog.plans[0])) {
+    throw new Error(
+      'platform: This platform does not support a Sandbox size limit. Upgrade the platform first with `void platform upgrade`.',
     );
   }
   if (!args.plan && !args.yes && (!process.stdin.isTTY || args.json)) {
@@ -712,6 +765,9 @@ export async function runPlatformPlansConfig(args: PlatformPlansArgs): Promise<v
         const plan = result.plan as PlatformPlanDefinition;
         console.log(`${label(plan)}${result.default ? ' — default for new accounts' : ''}`);
         console.log(`Accounts: ${result.accounts}; build size: ${plan.buildInstanceType}`);
+        if (hasSandboxSizeLimit(plan)) {
+          console.log(`Largest Sandbox: ${sandboxSizeLimitValue(plan.sandboxMaxInstanceType)}`);
+        }
         console.log(`Short project slugs: ${shortSlugsLabel(plan.allowShortSlugs)}`);
         const editable = result.editableLimits as ReadonlyArray<string> | undefined;
         for (const key of planLimitKeys(plan)) {

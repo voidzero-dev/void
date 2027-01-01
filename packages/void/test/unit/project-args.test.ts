@@ -187,6 +187,26 @@ describe('parseProjectArgs', () => {
     });
   });
 
+  describe('durable-objects', () => {
+    const remove = ['durable-objects', 'delete', 'LobbyWs', '--yes'];
+
+    it('refuses ambiguous project selection before deleting storage', () => {
+      expect(() => parseProjectArgs([...remove, '--project', 'one', '--project=two'])).toThrow(
+        '--project can only be specified once',
+      );
+    });
+
+    it('never treats a blank project override as permission to use the linked project', () => {
+      expect(() => parseProjectArgs([...remove, '--project', '   '])).toThrow(
+        '--project requires a value',
+      );
+      expect(parseProjectArgs([...remove, '--project', 'one'])).toMatchObject({
+        projectSlug: 'one',
+        yes: true,
+      });
+    });
+  });
+
   describe('cancel', () => {
     it('parses cancel without a deployment id', () => {
       expect(parseProjectArgs(['cancel'])).toEqual({

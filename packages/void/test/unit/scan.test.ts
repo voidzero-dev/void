@@ -197,6 +197,41 @@ export default (_c, next) => next();`,
     );
   });
 
+  it('reads allowApps literals from route files', async () => {
+    await createFile(
+      'routes/api/notifications.ts',
+      "export const allowApps = ['dashboard', `feeds`];\nexport const GET = () => {}",
+    );
+    await createFile(
+      'routes/api/presence.ts',
+      "import type { AllowApps } from 'void';\nexport const allowApps: AllowApps = ['dashboard'] as const satisfies AllowApps;\nexport const POST = () => {}",
+    );
+    await createFile('routes/api/private.ts');
+
+    const routes = Object.fromEntries(
+      (await scanRoutes(TMP)).routes.map((route) => [route.pattern, route.allowApps]),
+    );
+    expect(routes).toEqual({
+      '/api/notifications': ['dashboard', 'feeds'],
+      '/api/presence': ['dashboard'],
+      '/api/private': undefined,
+    });
+  });
+
+  it.each([
+    "const names = ['dashboard'];\nexport const allowApps = names;",
+    "const names = ['dashboard'];\nexport const allowApps = [...names];",
+    "export const allowApps = ['dashboard', 42];",
+    "export const allowApps = 'dashboard';",
+    "export let allowApps = ['dashboard'];",
+    "export { allowApps } from './shared';",
+  ])('rejects an allowApps the source does not show: %s', async (source) => {
+    await createFile('routes/api/ping.ts', `${source}\nexport const GET = () => {}`);
+    await expect(scanRoutes(TMP)).rejects.toThrow(
+      "routes: allowApps in 'api/ping.ts' must be an array of string literals declared in that file",
+    );
+  });
+
   it.each(
     ['tsx', 'jsx'].flatMap((ext) =>
       ([undefined, 'dev', 'prod'] as const).map((environment) => ({ ext, environment })),

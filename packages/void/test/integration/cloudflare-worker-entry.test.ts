@@ -2,7 +2,7 @@ import { mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { readBuildOutput } from '@cloudflare/build-output-utils';
 import { expect, it, onTestFinished } from 'vite-plus/test';
-import { execFileAsync } from '../../../../test/child-process.ts';
+import { execFileAsync, spawnAsync } from '../../../../test/child-process.ts';
 import {
   createIsolatedPlayground,
   killChild,
@@ -14,6 +14,7 @@ import { verifyGeneratedDeployConfig } from '../../src/cli/deploy-artifact-valid
 import { prepareCloudflareDeploySource } from '../../src/cli/deploy-cloudflare-preflight.ts';
 import { resolveCloudflareStaticPreset } from '../../src/cli/deploy-cloudflare-static.ts';
 import { readConfig } from '../../src/config.ts';
+import { prepareDeployArtifact } from '../../src/deploy.ts';
 import { CLOUDFLARE_DEPLOY_BUILD_ENV } from '../../src/shared/env.ts';
 
 async function workerFixture() {
@@ -172,6 +173,111 @@ it('deploys an existing module Worker with its own handlers, bindings and module
     owner: 'app',
   });
 }, 60_000);
+
+// Neither Cloudflare's plugin nor cf's build format knows these fields.
+it('carries the settings of a Vectorize index through the build to both deploys', async () => {
+  const root = await workerFixture();
+  const accountId = 'a'.repeat(32);
+  const cloudflare = {
+    name: 'vector-worker',
+    account_id: accountId,
+    vectorize: [
+      {
+        binding: 'PRODUCTS',
+        index_name: 'products',
+        dimensions: 768,
+        metric: 'cosine',
+        metadata_indexes: { category: 'string' },
+      },
+    ],
+  };
+  await writeFile(join(root, 'void.config.ts'), 'export default ' + JSON.stringify({ cloudflare }));
+  await writeFile(
+    join(root, 'vite.config.ts'),
+    "import {voidPlugin} from 'void'; export default {plugins:[voidPlugin()]};",
+  );
+  await mkdir(join(root, 'routes'));
+  await writeFile(join(root, 'routes/index.ts'), "export const GET = () => new Response('ok');");
+  const build = await spawnAsync('vp', ['build'], {
+    cwd: root,
+    encoding: 'utf8',
+    env: { ...process.env, [CLOUDFLARE_DEPLOY_BUILD_ENV]: '1' },
+  });
+  expect(build.status, build.stderr).toBe(0);
+  expect(build.stdout + build.stderr).not.toMatch(/unexpected fields/i);
+  const settings = {
+    dimensions: 768,
+    metric: 'cosine',
+    metadataIndexes: { category: 'string' },
+  };
+
+  const { output } = await prepareNativeWorkerDeploy(
+    root,
+    join(root, 'dist/ssr/wrangler.json'),
+    accountId,
+  );
+  onTestFinished(() => output.dispose());
+  expect(output.vectorizeIndexes).toEqual([
+    { binding: 'PRODUCTS', indexName: 'products', settings },
+  ]);
+  const { config } = (await readBuildOutput(output.directory)).workers.default;
+  expect(config.env?.PRODUCTS).toEqual({ type: 'vectorize', name: 'products' });
+
+  const { artifact } = await prepareDeployArtifact(root);
+  expect(artifact.manifest.bindings.vectorize).toEqual([
+    { name: 'PRODUCTS', indexName: 'products', ...settings },
+  ]);
+}, 60_000);
+
+// A platform fills in the stream, so an app that only deploys to one has none to name.
+it('builds an app whose pipeline has no stream for a Void platform', async () => {
+  const root = await workerFixture();
+  await writeFile(
+    join(root, 'void.config.ts'),
+    "export default { cloudflare: { pipelines: [{ binding: 'EVENTS' }] } };",
+  );
+  await writeFile(
+    join(root, 'vite.config.ts'),
+    "import {voidPlugin} from 'void'; export default {plugins:[voidPlugin()]};",
+  );
+  await mkdir(join(root, 'routes'));
+  await writeFile(
+    join(root, 'routes/index.ts'),
+    "import { storage } from 'void/storage'; export const GET = async () => Response.json(await storage.list());",
+  );
+  const build = await spawnAsync('vp', ['build'], { cwd: root, encoding: 'utf8' });
+  expect(build.status, build.stdout + build.stderr).toBe(0);
+
+  const { artifact } = await prepareDeployArtifact(root);
+  expect(artifact.manifest.bindings).toMatchObject({ pipeline: 'EVENTS', r2: ['STORAGE'] });
+}, 60_000);
+
+// These two hand Void's generated config to Wrangler, which refuses a pipeline without a stream.
+it.each([
+  ['astro', 'node_modules/astro/bin/astro.mjs'],
+  ['sveltekit', 'node_modules/vite-plus/bin/vp'],
+])(
+  'builds the %s app whose pipeline has no stream',
+  async (name, bin) => {
+    const { root, cleanup } = await createIsolatedPlayground(
+      join(import.meta.dirname, '../../../..'),
+      `playground/${name}`,
+    );
+    onTestFinished(cleanup);
+    const path = join(root, 'void.config.ts');
+    const config = await readFile(path, 'utf8');
+    const pipelines = "cloudflare: { pipelines: [{ binding: 'EVENTS' }],";
+    await writeFile(path, config.replace('cloudflare: {', pipelines));
+    const build = await spawnAsync(process.execPath, [join(root, bin), 'build'], {
+      cwd: root,
+      encoding: 'utf8',
+      env: { ...process.env, ASTRO_TELEMETRY_DISABLED: '1' },
+    });
+    expect(build.status, build.stdout + build.stderr).toBe(0);
+    expect(await readFile(join(root, '.void-wrangler.jsonc'), 'utf8')).toContain('"EVENTS"');
+  },
+  120_000,
+);
 
 async function assetFixture(directory = './prebuilt') {
   const root = await workerFixture();

@@ -24,7 +24,7 @@ import { createResource, getProjectResources } from '../../src/db.ts';
 const ACCOUNT_ID = 'acc';
 const PROJECT_ID = 'proj_abc123';
 const BASE = `https://api.cloudflare.com/client/v4/accounts/${ACCOUNT_ID}`;
-const PLATFORM = { projectSlug: 'slug', proxyToken: 'proxy-token' };
+const PLATFORM = { projectSlug: 'slug', proxyToken: 'proxy-token', deploymentId: 'dpl_test' };
 
 type Kind = 'd1' | 'kv' | 'queue';
 type Item = { id: string; name: string };

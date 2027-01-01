@@ -26,6 +26,8 @@ Value input modes:
 - prompt (TTY): `void secret put API_KEY` (masked input)
 - stdin: `echo -n "abcd" | void secret put API_KEY`
 
+On a Void platform, a name the live app already uses for a binding, such as `DB`, is refused.
+
 On a direct Cloudflare target, the value is stored as an encrypted Worker secret.
 
 ## `void secret sync` {#void-secret-sync}
@@ -42,6 +44,8 @@ void secret sync /secure/path/production.env
 
 Pass `--yes` to skip confirmation in scripts and CI.
 
+In CI on a Void platform, use a [project token that can only set secrets](../../guide/platform/installation/first-deployment.md#set-secrets-from-ci). `void secret put` accepts it too.
+
 Existing remote secrets absent from the file are kept. Every entry must be a server key declared in `env.ts`, and its value must pass validation.
 
 ## `void secret delete` {#void-secret-delete}
@@ -52,7 +56,7 @@ void secret delete <name> [--project <name>]
 
 Secret commands use the platform saved in `.void/project.json`. Hosted project resolution follows the same order as deploy (`--project`, env var, linked project). Direct Cloudflare targets reject `--project` and use the pinned root Cloudflare config.
 
-On hosted projects, secret writes and deletes return a retryable conflict while a deployment or rollback is in progress. Wait for that operation to finish and retry; the rejected operation leaves the stored secret unchanged.
+On hosted projects, secret writes and deletes return a retryable conflict while a deployment, rollback, or database restore is in progress. Wait for that operation to finish and retry; the rejected operation leaves the stored secret unchanged.
 
 ## Env Schema {#env-schema}
 

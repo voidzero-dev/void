@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { PlatformInstallationManifest } from '@void/platform';
+import { discardResponse } from './discard-response.ts';
 import { Buffer } from './node-buffer.ts';
 import { PlatformCloudflareApiError } from './platform-cloudflare.ts';
 import type { PlatformCloudflareClient } from './platform-cloudflare.ts';
@@ -150,11 +151,11 @@ async function deleteScannerImages(
     const base = `https://${REGISTRY}/v2/${account}/${repository}`;
     const list = await call(`${base}/tags/list`);
     if (list.status === 404) {
-      await list.body?.cancel();
+      discardResponse(list);
       continue;
     }
     if (!list.ok) {
-      await list.body?.cancel();
+      discardResponse(list);
       throw new Error(
         `platform: Listing the security scanner images failed (HTTP ${list.status}).`,
       );
@@ -165,7 +166,7 @@ async function deleteScannerImages(
         continue;
       }
       const head = await call(`${base}/manifests/${encodeURIComponent(tag)}`, { method: 'HEAD' });
-      await head.body?.cancel();
+      discardResponse(head);
       if (head.status === 404) {
         continue;
       }
@@ -177,7 +178,7 @@ async function deleteScannerImages(
         );
       }
       const deleted = await call(`${base}/manifests/${digest}`, { method: 'DELETE' });
-      await deleted.body?.cancel();
+      discardResponse(deleted);
       if (!deleted.ok && deleted.status !== 404) {
         throw new Error(
           `platform: Deleting a security scanner image failed (HTTP ${deleted.status}).`,
@@ -188,7 +189,7 @@ async function deleteScannerImages(
   }
   if (removed) {
     const gc = await call(`https://${REGISTRY}/v2/gc/layers`, { method: 'PUT' });
-    await gc.body?.cancel();
+    discardResponse(gc);
     if (!gc.ok) {
       throw new Error(`platform: The registry layer cleanup failed (HTTP ${gc.status}).`);
     }

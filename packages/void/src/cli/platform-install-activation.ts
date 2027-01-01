@@ -8,6 +8,7 @@ import type { PlatformRuntimeManifest } from '@void/platform/installer';
 import { platformWorkerAction, platformWorkerDeployCallbacks } from './platform-install-workers.ts';
 import { readWorkerLiveVersion } from './platform-installer-cutover.ts';
 import { verifyPlatformHealth, bootstrapPlatformSharedEmail } from './platform-installer-health.ts';
+import type { PlatformHealthCheckUrls } from './platform-installer-health.ts';
 import {
   requireId,
   inventoryUnmanagedPlatformWorkerTraffic,
@@ -37,7 +38,6 @@ import {
   platformWorkerApiReadRunner,
   verifyPlatformWorkerCutoverVersions,
 } from './platform-installer-workers.ts';
-import { platformWorkersDevUrl } from './platform-plan.ts';
 import type { PlatformInstallPlanAction } from './platform-plan.ts';
 import { writeInstallationManifest, writePendingInstallationSecrets } from './platform-registry.ts';
 import type { platformManagedWorkerTraffic } from './platform-traffic.ts';
@@ -64,6 +64,7 @@ export async function enableInstallationServices(input: {
   readonly releaseDatabaseLock: PlatformDatabaseLifecycleLock;
   readonly version: string;
   readonly targetUsageProtocolVersion: 0 | 1 | 2;
+  readonly healthCheckUrls: PlatformHealthCheckUrls;
   readonly healthCheckContext: PlatformHealthCheckContext;
   readonly runtime: PlatformRuntimeManifest;
   readonly runtimeProvenance: NonNullable<PlatformInstallationManifest['runtime']>;
@@ -90,6 +91,7 @@ export async function enableInstallationServices(input: {
     releaseDatabaseLock,
     version,
     targetUsageProtocolVersion,
+    healthCheckUrls,
     healthCheckContext,
     runtime,
     runtimeProvenance,
@@ -258,17 +260,12 @@ export async function enableInstallationServices(input: {
   if (requiresStagedCommit) {
     dependencies.onProgress?.('Verifying the enabled platform');
     await (dependencies.verifyHealth ?? verifyPlatformHealth)(
-      plan.apiUrl,
+      healthCheckUrls,
       state.manifest.id,
-      plan.proxyUrl,
-      plan.deployment.application.baseDomain,
       version,
       targetUsageProtocolVersion,
       createPlatformHealthProbeToken(state.manifest.ownershipNonce),
       undefined,
-      !plan.deployment.application.zoneName
-        ? platformWorkersDevUrl(plan, plan.deployment.resources.dispatchWorker)
-        : undefined,
       healthCheckContext,
     );
     await verifyCurrentWorkerCutover();
@@ -303,6 +300,7 @@ export async function enableInstallationServices(input: {
     managedWorkflows: runtime.managedWorkflows ?? 0,
     projectLimits: runtime.projectLimits,
     sandboxSnapshotLimits: runtime.sandboxSnapshotLimits,
+    sandboxSizeLimit: runtime.sandboxSizeLimit,
     schemaVersion: runtime.managedWorkflows === 1 ? 2 : 1,
     platformVersion: version,
     runtime: runtimeProvenance,

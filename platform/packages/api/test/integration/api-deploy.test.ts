@@ -69,6 +69,7 @@ import {
   mockCfApi,
   cfSuccess,
   cfError,
+  MOCK_D1_BOOKMARK,
   readAllEvents,
   CF_ACCOUNT_ID,
   JWT_SECRET,
@@ -3169,39 +3170,16 @@ describe('POST /projects/:id/deploy', () => {
       cf: MockCfApiHandle,
       url: string,
       init: RequestInit | undefined,
-      migrationTag?: string,
-    ): Promise<string | undefined> {
+    ): Promise<void> {
       const metadata = JSON.parse(await ((init!.body as FormData).get('metadata') as Blob).text());
-      return cf.seedHostScript({
+      cf.seedHostScript({
         scriptName: url.slice(url.lastIndexOf('/') + 1),
-        migrationTag: migrationTag ?? metadata.migrations?.new_tag,
         bindings: metadata.bindings,
         metadata,
-      }).migration_tag;
+      });
     }
 
     const tokenConsumed = () => cfError('Completion token has already been consumed', 400, 100_312);
-    const tagMoved = () =>
-      cfError("Actor migration tag precondition failed, got tag ''", 412, 10_079);
-
-    const websocketManifest = {
-      version: 3,
-      bindings: {},
-      websocket: {
-        routes: [
-          {
-            pattern: '/ws/chat/:room',
-            filePath: 'routes/ws/chat/[room].ws.ts',
-            className: 'WsChatRoomWs',
-            bindingName: 'CHAT_ROOM',
-            mode: 'room',
-            hasAuthGate: false,
-          },
-        ],
-        classes: ['WsChatRoomWs'],
-        migrations: [{ tag: 'ws-v1', newClasses: ['WsChatRoomWs'] }],
-      },
-    };
 
     it('treats an upload saved before a 5xx as done', async () => {
       const user = await createTestUser(env.db);
@@ -3244,35 +3222,6 @@ describe('POST /projects/:id/deploy', () => {
       ]);
       // `code` names the failure kind; Cloudflare's number has its own field.
       expect(logs[0]).not.toHaveProperty('code');
-    });
-
-    it('treats a saved migration tag as done', async () => {
-      const user = await createTestUser(env.db);
-      const project = await createTestProject(env.db, user.id, 'worker-upload-saved-tag');
-      let uploadCalls = 0;
-      let savedTag: string | undefined;
-      const cf: MockCfApiHandle = mockCfApi({
-        uploadWorker: async (url, init) => {
-          uploadCalls++;
-          if (uploadCalls === 1) {
-            savedTag = await saveScript(cf, url, init);
-            throw new TypeError('fetch failed');
-          }
-          return tagMoved();
-        },
-      });
-
-      const res = await app.fetch(
-        await buildDeployRequest(env, project.id, user.jwt, { manifest: websocketManifest }),
-        env,
-      );
-
-      expect(res.status).toBe(200);
-      const events = parseDeployStream(await res.text());
-      expect(events.at(-1)).toMatchObject({ event: 'done' });
-      expect(savedTag).toBe('ws-v1');
-      expect(uploadCalls).toBe(2);
-      expect(dispatchScriptReads(cf)).toBe(1);
     });
 
     it('treats an upload saved before a plain-text reply as done', async () => {
@@ -3545,34 +3494,6 @@ describe('POST /projects/:id/deploy', () => {
       ]);
     });
 
-    it('reports the timeout when the saved migration tag differs', async () => {
-      const user = await createTestUser(env.db);
-      const project = await createTestProject(env.db, user.id, 'worker-upload-timeout-other-tag');
-      let uploadCalls = 0;
-      const cf: MockCfApiHandle = mockCfApi({
-        uploadWorker: async (url, init) => {
-          uploadCalls++;
-          if (uploadCalls === 1) {
-            await saveScript(cf, url, init, 'ws-v0');
-          }
-          throw timeoutError();
-        },
-      });
-
-      const res = await app.fetch(
-        await buildDeployRequest(env, project.id, user.jwt, { manifest: websocketManifest }),
-        env,
-      );
-
-      expect(res.status).toBe(200);
-      const events = parseDeployStream(await res.text());
-      const error = requireEvent<ErrorEvent>(events, 'error');
-      expect(error.step).toBe('worker_upload');
-      expect(error.message).toContain('The Worker upload timed out');
-      expect(uploadCalls).toBe(4);
-      expect(dispatchScriptReads(cf)).toBe(1);
-    });
-
     it('treats an upload saved before a 5xx on the last attempt as done', async () => {
       const user = await createTestUser(env.db);
       const project = await createTestProject(env.db, user.id, 'worker-upload-saved-last-5xx');
@@ -3629,36 +3550,6 @@ describe('POST /projects/:id/deploy', () => {
       expect(error.message).toContain('10021');
       expect(uploadCalls).toBe(2);
       expect(dispatchScriptReads(cf)).toBe(0);
-    });
-
-    it('fails when the saved migration tag differs', async () => {
-      const user = await createTestUser(env.db);
-      const project = await createTestProject(env.db, user.id, 'worker-upload-other-tag');
-      let uploadCalls = 0;
-      const cf: MockCfApiHandle = mockCfApi({
-        uploadWorker: async (url, init) => {
-          uploadCalls++;
-          if (uploadCalls === 1) {
-            await saveScript(cf, url, init, 'ws-v0');
-            return new Response('service unavailable', { status: 503 });
-          }
-          return tagMoved();
-        },
-      });
-
-      const res = await app.fetch(
-        await buildDeployRequest(env, project.id, user.jwt, { manifest: websocketManifest }),
-        env,
-      );
-
-      expect(res.status).toBe(200);
-      const events = parseDeployStream(await res.text());
-      const error = requireEvent<ErrorEvent>(events, 'error');
-      expect(error.step).toBe('worker_upload');
-      expect(error.message).toContain('worker upload failed:');
-      expect(error.message).toContain('10079');
-      expect(uploadCalls).toBe(2);
-      expect(dispatchScriptReads(cf)).toBe(1);
     });
 
     it('fails when the script was not saved', async () => {
@@ -3978,6 +3869,115 @@ describe('POST /projects/:id/deploy', () => {
         }
       },
     );
+
+    describe('a restore point before migrations', () => {
+      const deployMigration = async (
+        mocks: Parameters<typeof mockCfApi>[0],
+        names?: Array<string>,
+      ) => {
+        const user = await createTestUser(env.db);
+        const project = await createTestProject(env.db, user.id, 'restore-point');
+        const calls: Array<string> = [];
+        mockCfApi({
+          createD1: () => cfSuccess({ uuid: 'd1-restore-point', name: 'test-db' }),
+          ...mocks,
+          readD1Bookmark: (url, init) => {
+            calls.push('bookmark');
+            return mocks?.readD1Bookmark?.(url, init) ?? cfSuccess({ bookmark: MOCK_D1_BOOKMARK });
+          },
+        });
+        const originalDispatch = env.DISPATCH;
+        env.DISPATCH = {
+          get: () => ({
+            fetch: async (request: Request) => {
+              const path = new URL(request.url).pathname;
+              if (path === '/__void/ready') {
+                return Response.json({ ready: true });
+              }
+              if (path === '/__void/migrate/capabilities') {
+                return sqliteMigrationCapabilities();
+              }
+              calls.push(path);
+              return Response.json({
+                ok: false,
+                protocolVersion: 2,
+                confirmedApplied: ['001_create_table.sql'],
+                confirmedSkipped: [],
+                error: 'migration 002_bad.sql failed',
+                migrations: [],
+              });
+            },
+          }),
+        } as unknown as DispatchNamespace;
+        try {
+          const response = await app.fetch(
+            await buildDeployRequest(env, project.id, user.jwt, {
+              manifest: {
+                version: 3,
+                bindings: { d1: ['DB'] },
+                migrations: { ...SQLITE_MIGRATIONS, ...(names && { names }) },
+              },
+            }),
+            env,
+          );
+          return { calls, events: parseDeployStream(await response.text()) };
+        } finally {
+          env.DISPATCH = originalDispatch;
+        }
+      };
+
+      it('is saved and reported before the Worker migrates, so a failed deploy has it', async () => {
+        const { calls, events } = await deployMigration({});
+        expect(calls).toEqual(['bookmark', '/__void/migrate/app']);
+        expect(events).toContainEqual({
+          event: 'migration_restore_point',
+          bookmark: MOCK_D1_BOOKMARK,
+        });
+        expect(events.at(-1)).toMatchObject({ event: 'error' });
+      });
+
+      it('stops the deploy before it migrates when there is none', async () => {
+        const { calls, events } = await deployMigration({
+          readD1Bookmark: () => cfError('time travel unavailable', 500),
+        });
+        // One read and three retries, over 3.5 seconds. No call to migrate.
+        expect(calls).toEqual(['bookmark', 'bookmark', 'bookmark', 'bookmark']);
+        expect(events.at(-1)).toMatchObject({
+          event: 'error',
+          message: expect.stringMatching(
+            /no migration was applied.*time travel unavailable/,
+          ) as string,
+        });
+      });
+
+      it('is not saved when the database has every migration', async () => {
+        const { calls } = await deployMigration({
+          queryD1: () => cfSuccess([{ results: [{ planned: 1, applied: 1 }] }]),
+        });
+        expect(calls).toEqual(['/__void/migrate/app']);
+      });
+
+      it('is not saved when `void db migrate --remote` applied every file the build names', async () => {
+        const { calls } = await deployMigration(
+          {
+            // Only the Worker creates `_void_migration_attempts`, so nothing else names the files.
+            queryD1: (_url, init) => {
+              const { sql, params } = JSON.parse(String(init?.body)) as {
+                sql: string;
+                params?: Array<string>;
+              };
+              return sql.includes('_void_migration_attempts')
+                ? cfError('no such table: _void_migration_attempts', 400)
+                : cfSuccess([
+                    { results: [{ planned: JSON.parse(params![0]).length, applied: 2 }] },
+                  ]);
+            },
+          },
+          ['001_create_table.sql', '002_bad.sql'],
+        );
+        expect(calls).toEqual(['/__void/migrate/app']);
+      });
+    });
 
     it('persists confirmed app migrations before a protocol v2 auth failure', async () => {
       const user = await createTestUser(env.db);
@@ -7837,71 +7837,6 @@ describe('POST /projects/:id/deploy/preflight', () => {
     }
     expect(capturedMetadata).toBeDefined();
     expect(capturedMetadata!.tail_consumers).toEqual([{ service: 'void-tail-staging' }]);
-  });
-
-  it('serializes new websocket durable objects as SQLite class migrations', async () => {
-    const user = await createTestUser(env.db);
-    const project = await createTestProject(env.db, user.id, 'ws-migrations-proj');
-
-    let capturedMetadata: Record<string, unknown> | undefined;
-    mockCfApi({
-      uploadWorker: async (_url: string, init?: RequestInit) => {
-        const body = init?.body as FormData;
-        const metadataBlob = body.get('metadata') as Blob;
-        capturedMetadata = JSON.parse(await metadataBlob.text());
-        return new Response('ok', { status: 200 });
-      },
-    });
-
-    const res = await app.fetch(
-      await buildDeployRequest(env, project.id, user.jwt, {
-        manifest: {
-          version: 3,
-          bindings: {},
-          websocket: {
-            routes: [
-              {
-                pattern: '/ws/chat/:room',
-                filePath: 'routes/ws/chat/[room].ws.ts',
-                className: 'WsChatRoomWs',
-                bindingName: 'CHAT_ROOM',
-                mode: 'room',
-                hasAuthGate: false,
-              },
-            ],
-            classes: ['WsChatRoomWs', 'WsPresenceWs'],
-            migrations: [
-              { tag: 'ws-v1', newClasses: ['WsChatRoomWs'] },
-              { tag: 'ws-v2', newClasses: ['WsPresenceWs'] },
-            ],
-          },
-        },
-      }),
-      env,
-    );
-    expect(res.status).toBe(200);
-    await res.text();
-
-    expect(capturedMetadata).toBeDefined();
-    expect(capturedMetadata!.bindings).toEqual(
-      expect.arrayContaining([
-        {
-          type: 'durable_object_namespace',
-          name: 'CHAT_ROOM',
-          class_name: 'WsChatRoomWs',
-        },
-        {
-          type: 'durable_object_namespace',
-          name: 'WsPresenceWs',
-          class_name: 'WsPresenceWs',
-        },
-      ]),
-    );
-    expect(capturedMetadata).not.toHaveProperty('durable_objects');
-    expect(capturedMetadata!.migrations).toEqual({
-      new_tag: 'ws-v1',
-      steps: [{ new_sqlite_classes: ['WsChatRoomWs', 'WsPresenceWs'] }],
-    });
   });
 
   describe('static → WfP project type transition', () => {

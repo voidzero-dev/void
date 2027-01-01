@@ -163,28 +163,48 @@ These commands require security audits on a Void platform. If your installation 
 
 ## `void project token <create|list|renew|revoke>` {#void-project-token-create-list-renew-revoke}
 
-Manage revocable deploy credentials for one Void platform project. Use one
-instead of your own login in CI. The credential can only call the endpoints
-used by `void deploy`; it cannot access operator, account, secret-writing,
-project-deletion, or other projects' routes. Its value starts with `void_p_`
-so secret scanners can recognize it. See [Token format](/guide/platform/administration/access#token-format).
+Manage revocable tokens for one Void platform project. Use one instead of your
+own login in CI. Only the project's owner can manage them. A token's value
+starts with `void_p_` so secret scanners can recognize it. See
+[Token format](/guide/platform/administration/access#token-format).
 
 ```sh
 void project token create --name github-actions --expires-in 30
+void project token create --name secrets-job --secrets --expires-in 90
 void project token list
 void project token renew <credential-id> --expires-in 30
 void project token revoke <credential-id>
 ```
 
-Pass `--project <name>` outside a linked project. Expiry is bounded to 1–90
-days. Create and renew display the bearer value once; replace the stored secret
-immediately after renewal because the previous credential is revoked in the
-same operation. Project deletion and owner suspension also stop its use. Login
-method disablement does not revoke these independent deploy credentials.
+A token does one of two things, which `void project token list` shows in the
+`can` column:
+
+| Created with | `can`     | What it can do                                                                                                          |
+| ------------ | --------- | ----------------------------------------------------------------------------------------------------------------------- |
+| No option    | `deploy`  | Call the endpoints used by `void deploy`. It can't set secrets, delete the project, or reach other projects             |
+| `--secrets`  | `secrets` | Set this project's secrets with `void secret put` and `void secret sync`. It can't read, list or delete them, or deploy |
+
+Pass `--project <name>` outside a linked project. A token lasts 30 days unless
+you pass `--expires-in` with 1 to 90 days. That applies to `renew` too, whatever
+the old token's lifetime was. Create and renew display the token once. A renewed
+token can do the same as the old one. Replace the stored token immediately after
+renewal, because the old one stops working at once. Tokens also stop working
+when the project is deleted or gets another owner, and while the owner is
+suspended. Turning off a login method doesn't revoke them.
+
+`--secrets` needs a platform that supports it. On an older platform the command
+fails without creating a token, and names the command that upgrades it. After a
+rollback to such a platform, these tokens stop working, and you can't list,
+renew or revoke them until you upgrade again.
+
+An older CLI leaves these tokens out of its list without saying so. If you renew
+one with it, the command fails and says to update Void, and the token keeps
+working. An older CLI can revoke one by its ID. See
+[Set secrets from CI](/guide/platform/installation/first-deployment#set-secrets-from-ci).
 
 Store the printed `VOID_TOKEN` and `VOID_API_URL` in the CI secret manager. The
-Access pair passes the perimeter; the scoped Void credential authorizes only
-this project's deploy workflow. When prerendering or remote proxy bindings are
+Access pair passes the perimeter; the project token authorizes only what the
+table above lists. When prerendering or remote proxy bindings are
 used on an Access-protected platform, store `VOID_ACCESS_CREDENTIALS` as an
 origin-keyed JSON secret containing both exact HTTPS origins, even if both use
 the same service-token pair:
@@ -206,6 +226,37 @@ the same service-token pair:
 origin is insufficient for a workflow that calls the proxy. Use distinct pairs
 in the two entries when the Access policies require them.
 
+## `void project durable-objects` {#void-project-durable-objects}
+
+See which Durable Object classes a Void platform stores for a project, and permanently delete ones the app no longer uses:
+
+```sh
+void project durable-objects list [--project <name>] [--json]
+void project durable-objects delete <class> [--yes] [--project <name>] [--json]
+```
+
+A project can have 32 classes: one for each WebSocket route, one for `void/live`, and one for each class in `durable-objects/`. A class you remove keeps its data and its place until you delete it. [Walkthrough](../../guide/durable-state.md#delete-a-class-you-no-longer-use)
+
+`list` marks each class `in use` or `unused` by the live deployment. **Last deployed** is when a deployment with the class last went live, or `never` if every deploy with it failed. **Rollback targets** counts the older deployments you give up by deleting it. Any project member can run it.
+
+`delete` permanently deletes a class and all its data. Older deployments that use the class can no longer be rolled back to. It requires the owner or project administrator role, and asks you to type the class name. Scripts and `--json` need `--yes`. Project deploy credentials can't delete classes.
+
+Void deletes only what you confirmed. If a deploy or rollback used the class again while the prompt was open, even one that failed, nothing is deleted and the prompt shows you the new state. With `--yes`, the command stops instead, so run it again.
+
+Void refuses to delete a class while:
+
+- The live deployment uses it. Remove it from the app and deploy first.
+- A deploy or rollback is running.
+- An unfinished Workflow run is on an older deployment that uses it. A run that just finished can still count for up to two hours.
+
+`list` leaves out a class whose deploy failed before Cloudflare created it. It holds no data and doesn't count toward the 32. Deploying it again creates it, and `delete` with its name removes anything the failed deploy left behind.
+
+If Cloudflare fails to delete the data, the class still stops counting toward the 32, and the platform tries again every hour. With `--json`, `storage` is then `"pending"` instead of `"deleted"`.
+
+If the project doesn't record which deployment is live, both commands stop and name the `void platform project normalize` command for a platform operator to run.
+
+These commands are hosted-only. On your own Cloudflare account, delete a class with a [Durable Object migration](https://developers.cloudflare.com/durable-objects/reference/durable-objects-migrations/).
+
 ## `void project logs` {#void-project-logs}
 
 ```
@@ -214,14 +265,16 @@ void project logs [--level <level>] [--filter <text>] [--range <duration>] [--de
 
 Show runtime logs from the deployed target. Hosted Void targets query retained log history. Cloudflare targets open a live tail for the Worker named in `void.config.ts`; they do not provide historical log storage.
 
-| Flag                 | Purpose                                                                                                                                                                                                         | Default |
-| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
-| `--range <duration>` | How far back to look. Format: `<number><unit>` (m/h/d). Max 7d.                                                                                                                                                 | `1h`    |
-| `--level <level>`    | Filter by log level. One of `error`, `warn`, `info`, `log`, `debug`, `all`. `error` also includes uncaught exceptions, non-`ok` outcomes, and any 5xx response — even when the worker neither threw nor logged. | `all`   |
-| `--filter <text>`    | Case-insensitive **substring** match against log message text and exception name/message — not a level filter. Shows the full request entry on any hit.                                                         | none    |
-| `--deployment <id>`  | Filter logs to a specific deployment ID.                                                                                                                                                                        | none    |
+| Flag                 | Purpose                                                                                                                                                                                                                                          | Default |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------- |
+| `--range <duration>` | How far back to look. Format: `<number><unit>` (m/h/d). Max 7d.                                                                                                                                                                                  | `1h`    |
+| `--level <level>`    | Filter by log level. One of `error`, `warn`, `info`, `log`, `debug`, `all`. `error` also includes uncaught exceptions, requests Cloudflare stopped (such as `exceededCpu`), and any 5xx response, even when the Worker neither threw nor logged. | `all`   |
+| `--filter <text>`    | Case-insensitive **substring** match against log message text and exception name/message — not a level filter. Shows the full request entry on any hit.                                                                                          | none    |
+| `--deployment <id>`  | Filter logs to a specific deployment ID.                                                                                                                                                                                                         | none    |
 
 Output shows one line per request (`HH:MM:SS METHOD URL STATUS`) with indented console log and exception lines beneath. Errors and exceptions are colored red, warnings yellow.
+
+A request that ended without a status shows how it ended instead. `canceled` and `responseStreamDisconnected` mean the connection closed early, usually because the visitor left the page or closed a WebSocket. `--level error` lists those requests only if they also logged an error, threw, or answered 5xx.
 
 Examples:
 
@@ -231,6 +284,8 @@ void project logs --level error --filter websocket
 ```
 
 Logs include top-level `console.*` calls and uncaught errors captured by Cloudflare Tail. If you catch an error and save it only to your database, it won't appear here. Also log it with `console.error()` or `logger.error()` from `void/log`. On hosted Void targets, pass the `Error` object itself to `console.error()`, as in `console.error('Save failed:', error)`, to see its stack trace under the log line. Logging only `error.message` shows no stack.
+
+Entries that start with `[void/sandbox]` come from your app's [Sandboxes](../../guide/sandboxes.md#logs). On hosted Void targets they have no deployment, so `--deployment` leaves them out.
 
 For errors that never reach your Worker, such as edge routing errors or static site requests, use `void project requests --status 5xx`.
 

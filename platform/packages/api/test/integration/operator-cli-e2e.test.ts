@@ -6,16 +6,18 @@ import type { Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { projectBindingCatalog } from '@void/platform';
 import { createDefaultPlanCatalog } from '@void/platform/plans';
 import { ProxyKeyring } from '@void/platform/platform-key';
 import { afterAll, beforeAll, beforeEach, expect, onTestFinished, test, vi } from 'vite-plus/test';
+import { savePlatformConnection } from '../../../../../packages/void/src/cli/platform-registry.ts';
 import { aiLoggingKey } from '../../src/ai-logging-policy.ts';
-import { getUser } from '../../src/db.ts';
+import { createProject, getUser } from '../../src/db.ts';
 import type { ApiEnv } from '../../src/env.ts';
 import { app } from '../../src/index.ts';
 import { readPlanCatalog, writePlanCatalog } from '../../src/plans.ts';
 import { deriveAiUsageTag, deriveProxyToken } from '../../src/proxy-token.ts';
-import { deployments } from '../../src/schema.ts';
+import { deployments, operatorEvents } from '../../src/schema.ts';
 import {
   clearTables,
   createTestProject,
@@ -101,7 +103,11 @@ beforeEach(async () => {
   operatorToken = session.token;
 });
 
-function run(args: Array<string>, input?: string) {
+function run(
+  args: Array<string>,
+  input?: string,
+  environment: Record<string, string | undefined> = {},
+) {
   return new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
     const child = spawn(process.execPath, [cli, 'platform', ...args], {
       env: {
@@ -112,6 +118,7 @@ function run(args: Array<string>, input?: string) {
         // on stderr and corrupts the JSON error response this fixture asserts.
         FORCE_COLOR: undefined,
         NO_COLOR: '1',
+        ...environment,
       },
       stdio: ['pipe', 'pipe', 'pipe'],
     });
@@ -138,6 +145,36 @@ function run(args: Array<string>, input?: string) {
     child.stdin.end(input);
   });
 }
+
+test('built CLI previews, grants and revokes an approved project binding', async () => {
+  const catalog = projectBindingCatalog([{ name: 'repository', service: 'bridge' }], []);
+  const previous = env;
+  env = {
+    ...env,
+    PLATFORM_INSTALLATION_ID: 'example',
+    PLATFORM_PROJECT_BINDINGS: JSON.stringify(catalog),
+    PLATFORM_BINDING_SERVICE: 'api',
+  };
+  onTestFinished(() => {
+    env = previous;
+  });
+  const { id } = await createProject(env.db, (await createTestUser(env.db)).id, 'repository');
+  async function command(...args: Array<string>) {
+    const output = await run(['bindings', ...args, '--json']);
+    expect(output.code, output.stderr + output.stdout).toBe(0);
+    return JSON.parse(output.stdout) as { grants: Array<{ id: string }>; enabled: boolean };
+  }
+  await command('enable', '--yes');
+  const grant = ['grant', catalog[0].id, id, 'REPO'];
+  await command(...grant, '--plan');
+  expect((await command('list')).grants).toHaveLength(0);
+  await command(...grant, '--yes');
+  const status = await command('list');
+  expect(status.grants).toMatchObject([{ projectId: id, alias: 'REPO' }]);
+  await command('revoke', status.grants[0].id, '--yes');
+  expect((await command('list')).grants).toHaveLength(0);
+  expect((await command('disable', '--yes')).enabled).toBe(false);
+});
 
 test('built CLI configures the logging policy enforced by the actual AI proxy', async () => {
   const proxyUrl = new URL('../../../proxy/src/index.ts', import.meta.url).href;
@@ -226,6 +263,73 @@ test('built CLI configures the logging policy enforced by the actual AI proxy', 
   const audit = await run(['system', 'events', '--json']);
   expect(audit.code, audit.stderr).toBe(0);
   expect(JSON.stringify(JSON.parse(audit.stdout))).toContain(`projects/${project.id}/ai-logging`);
+});
+
+test('built CLI lists the features of a platform for someone who only connected to it', async () => {
+  const previous = env;
+  const home = await mkdtemp(join(tmpdir(), 'void-status-home-'));
+  onTestFinished(async () => {
+    env = previous;
+    await rm(home, { recursive: true, force: true });
+  });
+  env = {
+    ...env,
+    PLATFORM_CAPABILITIES: JSON.stringify({
+      ai: true,
+      customDomains: false,
+      email: false,
+      githubActions: false,
+      githubOAuth: true,
+      googleOAuth: false,
+      managedBuilds: false,
+      sandbox: true,
+      aiSearch: true,
+    }),
+    PLATFORM_INSTALLATION_ID: 'example-a1b2c3d4',
+    PLATFORM_VERSION: '1.21.1',
+  };
+  // Signed out: no token of any kind, only the connection `void connect` saves.
+  const signedOut = {
+    HOME: home,
+    VOID_PLATFORM_REGISTRY_DIR: join(home, 'platforms'),
+    VOID_API_URL: undefined,
+    VOID_OPERATOR_TOKEN: undefined,
+    VOID_TOKEN: undefined,
+  };
+  savePlatformConnection(
+    {
+      accountId: null,
+      apiUrl: origin,
+      applicationDomain: null,
+      displayName: 'Example',
+      installationId: 'example-a1b2c3d4',
+      kind: 'connected',
+      proxyUrl: null,
+    },
+    signedOut.VOID_PLATFORM_REGISTRY_DIR,
+  );
+
+  const text = await run(['status'], undefined, signedOut);
+  expect(text.code, text.stderr).toBe(0);
+  expect(text.stdout).toMatch(/^Features +AI +on$/m);
+  expect(text.stdout).toMatch(/^ +Sandboxes +on$/m);
+  expect(text.stdout).toMatch(/^ +Images +off$/m);
+  expect(text.stdout).toMatch(/^ +AI Search +on$/m);
+  expect(text.stdout).not.toContain('unknown');
+
+  const output = await run(['status', '--json'], undefined, signedOut);
+  expect(output.code, output.stderr).toBe(0);
+  const { features } = JSON.parse(output.stdout) as { features: Record<string, boolean | null> };
+  expect(features).toMatchObject({ ai: true, sandbox: true, images: false, aiSearch: true });
+  // A deploy reads `/capabilities`, so both have to agree on every feature it can ask for.
+  const deploy = await fetch(`${origin}/capabilities`).then((response) =>
+    response.json<Record<string, unknown>>(),
+  );
+  expect(features).toMatchObject({
+    aiSearch: deploy.aiSearch,
+    images: deploy.images,
+    vectorize: deploy.vectorize,
+  });
 });
 
 test('built CLI authenticates, previews, changes access, and reads the actual database audit', async () => {
@@ -329,6 +433,36 @@ test('built CLI adds the built-in standard plan to a catalog saved before it exi
   );
   const missing = await run(['config', 'plans', 'set', 'nonexistent', '--yes', '--json']);
   expect(missing.code).toBe(1);
+});
+
+test('built CLI previews, saves, shows and audits a Sandbox size limit', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'void-size-cli-'));
+  onTestFinished(() => rm(directory, { recursive: true, force: true }));
+  const file = join(directory, 'team-plan.json');
+  await writeFile(file, JSON.stringify({ sandboxMaxInstanceType: 'standard-2' }));
+  const set = ['config', 'plans', 'set', 'standard', '--file', file];
+  const saved = async () =>
+    (await readPlanCatalog(env.db)).plans.find((plan) => plan.id === 'standard')
+      ?.sandboxMaxInstanceType;
+
+  const preview = await run([...set, '--plan']);
+  expect(preview.code, preview.stderr).toBe(0);
+  expect(preview.stdout).toContain('Largest Sandbox: standard-4 → standard-2\n');
+  expect(await saved()).toBe('standard-4');
+
+  const applied = await run([...set, '--yes', '--json']);
+  expect(applied.code, applied.stderr).toBe(0);
+  expect(await saved()).toBe('standard-2');
+
+  const shown = await run(['config', 'plans', 'show', 'standard']);
+  expect(shown.stdout).toContain('Largest Sandbox: standard-2\n');
+  const json = await run(['config', 'plans', 'show', 'standard', '--json']);
+  expect(JSON.parse(json.stdout)).toMatchObject({ plan: { sandboxMaxInstanceType: 'standard-2' } });
+
+  const events = await env.db.select().from(operatorEvents);
+  const event = events.find(({ action }) => action === 'config/plans/standard/set');
+  expect(event?.status).toBe('success');
+  expect(JSON.parse(event!.target)).toMatchObject({ sandboxMaxInstanceType: 'standard-2' });
 });
 
 test('built CLI manages plans and refreshes existing app limits against recorded usage', async () => {

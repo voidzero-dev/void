@@ -23,7 +23,8 @@ vi.mock('../../src/cli/project.ts', () => ({
   readProjectConfig: () => mockReadProjectConfig(),
 }));
 vi.mock('../../src/cli/auth.ts', () => ({ getToken: () => mockGetToken() }));
-vi.mock('../../src/cli/client.ts', () => ({
+vi.mock('../../src/cli/client.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/cli/client.ts')>()),
   PlatformClient: class {
     listDeployments = mockListDeployments;
     rollback = mockRollback;
@@ -36,7 +37,8 @@ vi.mock('../../src/cli/cloudflare-operations.ts', () => ({
   resolveCloudflareOperationContext: () => ({ workerName: 'app' }),
 }));
 
-const { log } = await import('@voidzero-dev/vite-plus-prompts');
+const { confirm, log } = await import('@voidzero-dev/vite-plus-prompts');
+const { PlatformApiError } = await import('../../src/cli/client.ts');
 const output = await import('../../src/cli/output.ts');
 const { runRollbackCommand } = await import('../../src/cli/rollback.ts');
 
@@ -180,6 +182,153 @@ describe('void project rollback on the Void platform', () => {
 
     expect(spinner.stop.mock.calls).toEqual([['Rollback complete.']]);
     expect(output.printSuccess).not.toHaveBeenCalled();
+  });
+
+  it('names the project in the command that undoes a migration', async () => {
+    mockListDeployments.mockResolvedValue({
+      activeDeploymentId: 'new',
+      deployments: [
+        { id: 'new', status: 'live', retained: true, applied_migrations: '["001_users.sql"]' },
+        { id: 'old', status: 'live', retained: true },
+      ],
+    });
+    mockRollback.mockResolvedValueOnce({ ok: true });
+
+    await runRollbackCommand('/app', 'old');
+
+    // `void db restore` also follows VOID_PROJECT, which this rollback ignored.
+    expect(messages()).toContain('`void db restore --project=app --bookmark <bookmark>`');
+  });
+
+  describe('when the platform is not sure that the database has every migration', () => {
+    beforeEach(() => {
+      mockRollback.mockRejectedValueOnce(
+        new PlatformApiError(
+          'Rollback failed',
+          409,
+          JSON.stringify({
+            error: 'rollback_migrations_unconfirmed',
+            message: 'The database lacks them.',
+            missingMigrations: ['002_posts.sql'],
+            unreadDatabase: 'DB',
+          }),
+        ),
+      );
+    });
+
+    it('asks, and confirms the exact migrations', async () => {
+      mockRollback.mockResolvedValueOnce({ ok: true });
+
+      await runRollbackCommand('/app', 'old');
+
+      expect(confirm).toHaveBeenCalledOnce();
+      expect(messages()).toContain('002_posts.sql');
+      // It answered the first read, and not this one.
+      expect(log.warn).toHaveBeenCalledWith(
+        expect.stringContaining('could not read D1 database DB'),
+      );
+      expect(mockRollback.mock.calls.map((call): unknown => call[2])).toEqual([
+        {},
+        { allowMissingMigrations: ['002_posts.sql'] },
+      ]);
+      expect(output.printSuccess).toHaveBeenCalledWith('Rolled back to old.');
+    });
+
+    it('sends nothing more when the user declines', async () => {
+      vi.mocked(confirm).mockResolvedValueOnce(false);
+      await expect(runRollbackCommand('/app', 'old')).rejects.toThrow('process.exit:0');
+      expect(mockRollback).toHaveBeenCalledOnce();
+    });
+  });
+
+  it.each([
+    ['', '["001_users.sql"]', 1],
+    [', also without a question', '[]', 0],
+  ])(
+    'says that it compares with a saved list when the database could not be read%s',
+    async (_, applied, questions) => {
+      mockListDeployments.mockResolvedValue({
+        activeDeploymentId: 'new',
+        deployments: [
+          { id: 'new', status: 'live', retained: true, applied_migrations: applied },
+          { id: 'old', status: 'live', retained: true, unread_database: 'DB' },
+        ],
+      });
+      mockRollback.mockResolvedValueOnce({ ok: true });
+
+      await runRollbackCommand('/app', 'old');
+
+      expect(confirm).toHaveBeenCalledTimes(questions);
+      const warnings = vi.mocked(log.warn).mock.calls.map(([message]) => String(message));
+      expect(warnings.filter((message) => message.includes('D1 database DB'))).toHaveLength(1);
+      expect(warnings[0]).toContain('could not read D1 database DB');
+    },
+  );
+
+  it('confirms every migration that is missing from the applied list of the deployment', async () => {
+    mockListDeployments.mockResolvedValue({
+      activeDeploymentId: 'new',
+      deployments: [
+        { id: 'new', status: 'live', retained: true, applied_migrations: '["001_users.sql"]' },
+        // Its build has the migration, but was deployed with `--skip-migrations`.
+        {
+          id: 'old',
+          status: 'live',
+          retained: true,
+          applied_migrations: '[]',
+          manifest: JSON.stringify({ migrations: { names: ['001_users.sql'] } }),
+        },
+      ],
+    });
+    mockRollback.mockResolvedValueOnce({ ok: true });
+
+    await runRollbackCommand('/app', 'old');
+
+    expect(confirm).toHaveBeenCalledOnce();
+    // Platform 1.21.1 compares exactly these.
+    expect(mockRollback).toHaveBeenCalledWith('project-1', 'old', {
+      allowDestructive: ['001_users.sql'],
+    });
+  });
+
+  it('rolls back a second time, over migrations that the live deployment does not list', async () => {
+    // An earlier rollback from `newest` made `middle` live. The platform still counts c.sql.
+    mockListDeployments.mockResolvedValue({
+      activeDeploymentId: 'middle',
+      deployments: [
+        ['newest', ['a.sql', 'b.sql', 'c.sql']],
+        ['middle', ['a.sql', 'b.sql']],
+        ['old', ['a.sql']],
+      ].map(([id, applied]) => ({
+        id,
+        status: 'live',
+        retained: true,
+        applied_migrations: JSON.stringify(applied),
+      })),
+    });
+    mockRollback
+      .mockRejectedValueOnce(
+        new PlatformApiError(
+          'Rollback failed',
+          400,
+          JSON.stringify({
+            error: 'destructive_rollback',
+            message: 'Rollback is destructive.',
+            destructiveMigrations: ['b.sql', 'c.sql'],
+          }),
+        ),
+      )
+      .mockResolvedValueOnce({ ok: true });
+
+    await runRollbackCommand('/app', 'old');
+
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(messages()).toContain('c.sql');
+    expect(mockRollback.mock.calls.map((call): unknown => call[2])).toEqual([
+      { allowDestructive: ['b.sql'] },
+      { allowDestructive: ['b.sql', 'c.sql'] },
+    ]);
+    expect(output.printSuccess).toHaveBeenCalledWith('Rolled back to old.');
   });
 
   it('stops the spinner once and fails when the rollback request fails', async () => {

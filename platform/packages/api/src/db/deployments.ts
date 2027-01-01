@@ -14,14 +14,9 @@ import {
   getTableColumns,
 } from 'drizzle-orm';
 import { generateId } from '../id.ts';
-import {
-  projects,
-  deployments,
-  deploymentOperations,
-  migrationRenames,
-  projectMigrations,
-} from '../schema.ts';
-import type { Deployment, DeploymentStatus } from '../types.ts';
+import type { DeployedMigrations } from '../migrations/database-migrations.ts';
+import { projects, deployments, deploymentOperations, projectMigrations } from '../schema.ts';
+import type { DeployManifest, Deployment, DeploymentStatus, Project } from '../types.ts';
 import type { Db } from './client.ts';
 import { getProject } from './projects.ts';
 
@@ -91,12 +86,14 @@ export async function updateDeploymentManifest(
     commitUrl?: string | null;
     gitRef?: string | null;
     repositoryUrl?: string | null;
+    admissionProtocol?: number;
   },
 ): Promise<Deployment> {
   const [row] = await db
     .update(deployments)
     .set({
       manifest,
+      admission_protocol: metadata?.admissionProtocol,
       source,
       commit,
       repository_url: metadata?.repositoryUrl ?? null,
@@ -440,6 +437,88 @@ export async function getLatestLiveDeployment(
   return row ?? null;
 }
 
+/**
+ * The deployment a project's routes serve: the one in cutover, otherwise the committed one. Cutover
+ * publishes routes before it commits the project pointer. Read it under the project lock.
+ */
+export async function getRoutedDeployment(
+  db: Db,
+  project: Pick<Project, 'id' | 'active_deployment_id'>,
+): Promise<Deployment | null> {
+  const active = await getActiveDeployment(db, project.id);
+  if (active?.status === 'cutover') {
+    return active;
+  }
+  return project.active_deployment_id
+    ? getDeployment(db, project.active_deployment_id)
+    : getLatestLiveDeployment(db, project.id);
+}
+
+export async function routedDeploymentManifest(
+  db: Db,
+  project: Pick<Project, 'id' | 'active_deployment_id'>,
+): Promise<DeployManifest | null> {
+  const routed = await getRoutedDeployment(db, project);
+  return routed?.manifest ? (JSON.parse(routed.manifest) as DeployManifest) : null;
+}
+
+/**
+ * Whether a route of the project may serve `routing.subdomains`, now or once a running switch ends:
+ * the committed deployment, one in cutover or being undone, or the target of a rollback. A deployment
+ * that is still building doesn't count: when it fails, nothing settles the project afterwards.
+ */
+export async function mayServeSubdomains(
+  db: Db,
+  project: Pick<Project, 'id' | 'active_deployment_id'>,
+): Promise<boolean> {
+  const committed = project.active_deployment_id
+    ? await getDeployment(db, project.active_deployment_id)
+    : await getLatestLiveDeployment(db, project.id);
+  let switching = await getActiveDeployment(db, project.id);
+  if (switching?.source === 'rollback-lease' && switching.manifest) {
+    const { targetDeploymentId } = JSON.parse(switching.manifest) as {
+      /** Null while a database restore holds the lease. */
+      targetDeploymentId: string | null;
+    };
+    switching = targetDeploymentId ? await getDeployment(db, targetDeploymentId) : null;
+  } else if (switching?.status !== 'cutover' && switching?.status !== 'compensating') {
+    switching = null;
+  }
+  return [committed, switching].some(
+    (deployment) =>
+      !!deployment?.manifest &&
+      (JSON.parse(deployment.manifest) as DeployManifest).subdomains === true,
+  );
+}
+
+/**
+ * Whether a deployment that `routing.subdomains` applied to can have left its names at Access
+ * behind: a retained one was live, and an unfinished or the newest one may have failed in cutover.
+ * It stays true after a project turns the setting off, until no retained deployment has it.
+ */
+export async function mayHaveSubdomainsAtAccess(db: Db, projectId: string): Promise<boolean> {
+  const [row] = await db
+    .select({ id: deployments.id })
+    .from(deployments)
+    .where(
+      and(
+        eq(deployments.project_id, projectId),
+        or(
+          eq(deployments.retained, true),
+          notInArray(deployments.status, TERMINAL_DEPLOYMENT_STATUSES),
+          sql`${deployments.id} = (
+            SELECT newest.id FROM deployments newest WHERE newest.project_id = ${projectId}
+            ORDER BY newest.created_at DESC LIMIT 1
+          )`,
+        ),
+        // `manifest` holds JSON.stringify output, which escapes the quotes inside a string value.
+        sql`${deployments.manifest} LIKE '%"subdomains":true%'`,
+      ),
+    )
+    .limit(1);
+  return row !== undefined;
+}
+
 export async function cancelDeployment(
   db: Db,
   deploymentId: string,
@@ -619,47 +698,80 @@ export async function activeDeploymentContainsMigration(
   return result.rows.length > 0;
 }
 
+// A restore can remove a migration from D1 while a previous deployment still needs it.
+// Read only migration and binding data. Full manifests can exceed a Worker's memory.
+function deploymentMigrations(db: Db, projectId: string) {
+  return db
+    .select({
+      id: deployments.id,
+      applied_migrations: deployments.applied_migrations,
+      names: sql<Array<string> | null>`${deployments.manifest}::json #> '{migrations,names}'`,
+      d1: sql<Array<string> | null>`${deployments.manifest}::json #> '{bindings,d1}'`,
+      dialect: sql<string | null>`${deployments.manifest}::json #>> '{migrations,dialect}'`,
+    })
+    .from(deployments)
+    .where(eq(deployments.project_id, projectId));
+}
+
+export async function findMigrationNameConflict(
+  db: Db,
+  projectId: string,
+  targets: ReadonlySet<string>,
+  usesDatabase: (deployed: DeployedMigrations) => boolean,
+): Promise<string | undefined> {
+  for (const row of await deploymentMigrations(db, projectId)) {
+    if (usesDatabase(row)) {
+      const applied = JSON.parse(row.applied_migrations ?? '[]') as Array<string>;
+      const conflict =
+        row.names?.find((name) => targets.has(name)) ?? applied.find((name) => targets.has(name));
+      if (conflict) {
+        return conflict;
+      }
+    }
+  }
+  return undefined;
+}
+
 /**
- * Rewrite `applied_migrations` entries across every deployment of a project.
+ * Rewrite `applied_migrations` entries, and the names of the files in each build, across the
+ * deployments of a project whose migrations run on the database with the rename.
  *
  * The rename endpoint updates remote `_void_migrations` rows in D1 and must
- * also keep the platform-side record consistent. Rollback diffs compare
- * `applied_migrations` arrays, so retained and inactive deployments must not
- * keep the old names; every project deployment is rewritten in one transaction.
+ * also keep the platform-side record consistent. Rollbacks compare
+ * `applied_migrations` with the database, so retained and inactive deployments must not
+ * keep the old names; all of them are rewritten in one transaction.
  */
-export async function renameAppliedMigrationsForProject(
+export async function renameAppliedMigrations(
   db: Db,
   projectId: string,
   renames: ReadonlyArray<{ from: string; to: string }>,
+  usesDatabase: (deployed: DeployedMigrations) => boolean,
 ): Promise<void> {
   if (renames.length === 0) {
     return;
   }
   const fromToMap = new Map(renames.map((r) => [r.from, r.to]));
+  const rename = (names: ReadonlyArray<string>) =>
+    names.some((name) => fromToMap.has(name))
+      ? names.map((name) => fromToMap.get(name) ?? name)
+      : undefined;
   await db.transaction(async (tx) => {
-    const rows = await tx
-      .select({ id: deployments.id, applied_migrations: deployments.applied_migrations })
-      .from(deployments)
-      .where(eq(deployments.project_id, projectId))
-      .for('update');
+    const rows = await deploymentMigrations(tx, projectId).for('update');
     for (const row of rows) {
-      if (!row.applied_migrations) {
+      if (!usesDatabase(row)) {
         continue;
       }
-      const parsed = JSON.parse(row.applied_migrations) as Array<string>;
-      let changed = false;
-      const next = parsed.map((m) => {
-        const to = fromToMap.get(m);
-        if (to !== undefined) {
-          changed = true;
-          return to;
-        }
-        return m;
-      });
-      if (changed) {
+      const applied = rename(JSON.parse(row.applied_migrations ?? '[]') as Array<string>);
+      const names = rename(row.names ?? []);
+      if (applied || names) {
         await tx
           .update(deployments)
-          .set({ applied_migrations: JSON.stringify(next) })
+          .set({
+            ...(applied && { applied_migrations: JSON.stringify(applied) }),
+            ...(names && {
+              manifest: sql`jsonb_set(${deployments.manifest}::jsonb, '{migrations,names}', ${JSON.stringify(names)}::jsonb)::text`,
+            }),
+          })
           .where(eq(deployments.id, row.id));
       }
     }
@@ -671,107 +783,19 @@ export async function renameProjectMigrations(
   projectId: string,
   renames: ReadonlyArray<{ from: string; to: string }>,
 ): Promise<void> {
-  for (const rename of renames) {
-    await db
-      .update(projectMigrations)
-      .set({ name: rename.to })
-      .where(
-        and(eq(projectMigrations.project_id, projectId), eq(projectMigrations.name, rename.from)),
-      );
+  for (const { from, to } of renames) {
+    // A restored D1 database can use a name again that this list still has. Its own list is right.
+    const [row] = await db
+      .delete(projectMigrations)
+      .where(and(eq(projectMigrations.project_id, projectId), eq(projectMigrations.name, from)))
+      .returning();
+    if (row) {
+      await db
+        .insert(projectMigrations)
+        .values({ ...row, name: to })
+        .onConflictDoNothing();
+    }
   }
-}
-
-/**
- * Append committed /migrations/rename pairs to the audit log.
- *
- * The /rename partial-failure heal writes pg's `applied_migrations` before
- * surfacing a later pair's failure, which erases
- * `activeDeploymentContainsMigration(from)` as a corroboration source for
- * same-payload retries of an already-committed prefix. This audit log is
- * the durable, rename-specific second corroboration source:
- * `migrationRenameExists(project_id, from, to)` returning true means the
- * exact pair was already committed here in a previous locked tx, so an
- * idempotent retry must NOT be rejected as ambiguous.
- *
- * Called from the /rename handler inside the same locked tx as
- * `renameAppliedMigrationsForProject`, after every successful/idempotent
- * pair has been folded into `committed`. Uses ON CONFLICT DO NOTHING so
- * retries (and already-landed pairs from prior runs that land here again)
- * are no-ops. Note: the primary key is `(project_id, from_name, to_name)`
- * so this dedupes by the exact tuple — we never overwrite an existing row.
- */
-export async function recordMigrationRenames(
-  db: Db,
-  projectId: string,
-  pairs: ReadonlyArray<{ from: string; to: string }>,
-): Promise<void> {
-  if (pairs.length === 0) {
-    return;
-  }
-  await db
-    .insert(migrationRenames)
-    .values(pairs.map((p) => ({ project_id: projectId, from_name: p.from, to_name: p.to })))
-    .onConflictDoNothing();
-}
-
-/**
- * Returns true iff a committed rename from `from` to `to` has been recorded
- * for the given project. See `recordMigrationRenames` for the rationale.
- */
-export async function migrationRenameExists(
-  db: Db,
-  projectId: string,
-  from: string,
-  to: string,
-): Promise<boolean> {
-  const [row] = await db
-    .select({ project_id: migrationRenames.project_id })
-    .from(migrationRenames)
-    .where(
-      and(
-        eq(migrationRenames.project_id, projectId),
-        eq(migrationRenames.from_name, from),
-        eq(migrationRenames.to_name, to),
-      ),
-    )
-    .limit(1);
-  return row !== undefined;
-}
-
-/**
- * Invalidate stale `migration_renames` rows whose `to_name` matches a
- * migration that is now being renamed AWAY.
- *
- * Migration names can be recycled: if `(a, a1)` is logged, then `a1` is
- * later renamed to `b`, then a different migration `x` is renamed INTO
- * `a1`, the original `(a, a1)` row is stale. A fat-fingered retry of
- * `a → a1` would then pass the classifier on corroborated-by-audit
- * grounds even though `a1` now represents `x`'s migration, not `a`'s
- * lineage — silently rewriting any retained-deployment rows that still
- * mention `a`.
- *
- * Invariant: whenever we record a new rename X→Y, delete any prior
- * `migration_renames` rows where `to_name = X`. Rationale: those rows
- * assume X is still the canonical landing spot, but X is now being
- * renamed away, so their "landed at X" claim is no longer valid.
- *
- * Only `to_name` is invalidated, not `from_name`. If the user previously
- * renamed `a → a1` and now renames `a → a2`, both intents should remain
- * auditable. The stale-lineage issue is specifically about a previously
- * logged LANDING being recycled as a new SOURCE.
- *
- * Must be called inside the same locked tx as `recordMigrationRenames`
- * and `renameAppliedMigrationsForProject` so a rollback also rolls back
- * the invalidation.
- */
-export async function invalidateMigrationRenamesForOldName(
-  db: Db,
-  projectId: string,
-  oldName: string,
-): Promise<void> {
-  await db
-    .delete(migrationRenames)
-    .where(and(eq(migrationRenames.project_id, projectId), eq(migrationRenames.to_name, oldName)));
 }
 
 export async function getRetainedDeploymentsExcluding(

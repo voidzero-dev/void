@@ -9,6 +9,7 @@ import {
   it,
   vi,
 } from 'vite-plus/test';
+import { beginDeploymentCutover } from '../../src/db.ts';
 import type { ApiEnv } from '../../src/env.ts';
 import { FAST_MAINTENANCE_KEY } from '../../src/fast-maintenance.ts';
 import { FAST_CRON, scheduled } from '../../src/index.ts';
@@ -35,6 +36,7 @@ import { getProjectZeroTrustState } from '../../src/zero-trust/state.ts';
 import { zeroTrustStatus } from '../../src/zero-trust/status.ts';
 import {
   clearTables,
+  createTestDeployment,
   createTestProject,
   createTestUser,
   setupEnv,
@@ -347,6 +349,68 @@ describe('project Zero Trust reconciliation', () => {
           audience: expect.stringMatching(/^aud-app-/),
         },
       ],
+    });
+  });
+
+  it('keeps working on applications from before SameSite=Lax until reconcile sets it', async () => {
+    const cloudflare = accessApi();
+    vi.stubGlobal('fetch', cloudflare.fetcher);
+    const bindings = platformBindings();
+    const owner = await createTestUser(env.db, 'older-cookie-owner');
+    const project = await createTestProject(env.db, owner.id, 'older-cookie-app');
+    await configurePlatformZeroTrust(bindings, env.db, PROTECTED_CONFIGURATION);
+    const [shared] = [...cloudflare.applications.values()];
+    expect(shared).toMatchObject({
+      domain: '*.apps.example.com',
+      same_site_cookie_attribute: 'lax',
+    });
+    delete shared.same_site_cookie_attribute;
+
+    // Changing protection, creating a project and deploying need no reconcile first.
+    for (const isProtected of [false, true]) {
+      await setProjectZeroTrustProtection(bindings, env.db, project.id, isProtected);
+      expect(await getProjectZeroTrustState(env.db, project.id)).toMatchObject({
+        effective_protected: isProtected,
+        status: 'ready',
+      });
+    }
+    const newProject = await createTestProject(env.db, owner.id, 'newer-cookie-app');
+    await initializeNewProjectZeroTrust(bindings, env.db, newProject.id);
+    for (const { id } of [project, newProject]) {
+      const deployment = await createTestDeployment(env.db, id, 'pending');
+      expect(await beginDeploymentCutover(env.db, deployment.id)).toBe(true);
+      expect(await resolveProjectZeroTrustRouting(env.db, id)).toMatchObject({
+        audiences: expect.arrayContaining([
+          { hostname: '*.apps.example.com', audience: shared.aud },
+        ]),
+      });
+    }
+    expect(cloudflare.applications.get(String(shared.id))).not.toHaveProperty(
+      'same_site_cookie_attribute',
+    );
+    await expect(zeroTrustStatus(bindings, env.db, { check: true })).resolves.toMatchObject({
+      enabled: true,
+      status: 'ready',
+      live: { present: true, drifted: true },
+    });
+  });
+
+  it('sets SameSite=Lax on older applications when reconciled', async () => {
+    const cloudflare = accessApi();
+    vi.stubGlobal('fetch', cloudflare.fetcher);
+    const bindings = platformBindings();
+    await configurePlatformZeroTrust(bindings, env.db, PROTECTED_CONFIGURATION);
+    const [shared] = [...cloudflare.applications.values()];
+    delete shared.same_site_cookie_attribute;
+
+    for (let run = 0; run < 2; run++) {
+      await reconcilePlatformZeroTrust(bindings, env.db);
+      expect([...cloudflare.applications.values()]).toEqual([
+        { ...shared, same_site_cookie_attribute: 'lax' },
+      ]);
+    }
+    await expect(zeroTrustStatus(bindings, env.db, { check: true })).resolves.toMatchObject({
+      live: { present: true, drifted: false },
     });
   });
 

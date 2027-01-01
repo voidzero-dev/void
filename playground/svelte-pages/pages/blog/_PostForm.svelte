@@ -1,10 +1,15 @@
 <script lang="ts">
-  import { useIslandForm } from "@void/svelte";
+  import { useIslandForm } from '@void/svelte';
 
-  const form = useIslandForm({ title: "", body: "" });
+  const form = useIslandForm({ title: '', body: '' });
 </script>
 
-<form onsubmit={(e) => { e.preventDefault(); return form.post("/blog"); }}>
+<form
+  onsubmit={(e) => {
+    e.preventDefault();
+    return form.post('/blog');
+  }}
+>
   <div>
     <label for="title">Title:</label>
     <input id="title" bind:value={form.data.title} />
@@ -20,6 +25,6 @@
     {/if}
   </div>
   <button type="submit" disabled={form.pending}>
-    {form.pending ? "Saving..." : "Add Post"}
+    {form.pending ? 'Saving...' : 'Add Post'}
   </button>
 </form>

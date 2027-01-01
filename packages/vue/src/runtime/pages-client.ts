@@ -7,6 +7,7 @@ import {
   showTerminalPageError,
 } from 'void/pages-client';
 import type { PagesClientConfig, VoidRouter } from 'void/pages-client';
+import type { PageObject } from 'void/pages-protocol';
 import {
   createApp,
   createSSRApp,
@@ -52,6 +53,17 @@ export type VuePagesConfig = PagesClientConfig<Component> &
 
 export { patchProps } from './patch-props.ts';
 
+/** A page and what its component, layouts and hooks read. */
+type VuePageView = Readonly<{
+  pageData: PageObject;
+  component: Component;
+  layouts: Array<Component>;
+  /** Keys the page component; a new key mounts a new instance. */
+  key: string;
+  url: string;
+  prefetchSignal: AbortSignal | undefined;
+}>;
+
 function replaceRecord(target: Record<string, unknown>, source: object | null | undefined) {
   for (const key of Object.keys(target)) {
     delete target[key];
@@ -79,10 +91,37 @@ export async function startVuePages(config: VuePagesConfig): Promise<{ router: V
   // before its boundary replaces it, so check it is still there.
   let mountedPage: ComponentInternalInstance | null = null;
   const pageOnScreen = () => !!mountedPage && !mountedPage.isUnmounted;
+  // The page being replaced, until it leaves the screen. A Suspense in a layout can keep it
+  // there while the next page's setup waits.
+  let leavingPage: { instance: ComponentInternalInstance; onGone: () => void } | null = null;
+  const pageLeft = (vnode: VNode) => {
+    if (leavingPage && leavingPage.instance === vnode.component) {
+      const { onGone } = leavingPage;
+      leavingPage = null;
+      onGone();
+    }
+  };
+  let shownView: VuePageView | null = null;
   const routeUrl = ref('');
   // The page prefetch the page on screen was rendered from; its router facade reports it.
   let prefetchSignal: AbortSignal | undefined;
   const navigation = reactive(idleNavigationState());
+
+  function showPage(view: VuePageView): void {
+    const { pageData } = view;
+    shownView = view;
+    currentPageId = pageData.component;
+    prefetchSignal = view.prefetchSignal;
+    routeUrl.value = view.url;
+    currentPageKey.value = view.key;
+    replaceRecord(shared, pageData.shared);
+    replaceRecord(params, pageData.params);
+    pageErrors.value = pageData.errors ?? {};
+    queryState.value = { values: pageData.query ?? {} };
+    currentProps.value = pageData.props;
+    currentLayouts.value = view.layouts;
+    currentComponent.value = view.component;
+  }
 
   const {
     router,
@@ -102,33 +141,46 @@ export async function startVuePages(config: VuePagesConfig): Promise<{ router: V
         resolveDeferred(deferred, value);
         return deferred;
       },
-      rejectDeferred(deferred: DeferredRef, error) {
-        rejectDeferred(deferred, error);
+      rejectDeferred(deferred: DeferredRef, error, status) {
+        rejectDeferred(deferred, error, status);
         return deferred;
       },
       isLoading: (deferred: DeferredRef) => deferred.loading,
-      applyUpdate(pageData, component, layouts, options) {
-        currentPageId = pageData.component;
-        prefetchSignal = options.prefetchSignal;
-        routeUrl.value = options.url;
+      async applyUpdate(pageData, component, layouts, options) {
+        const previous = shownView;
+        const previousPage = mountedPage;
+        const { pageKey: key, url, prefetchSignal, superseded } = options;
         boundaryGeneration.value++;
-        if (options.pageKey !== currentPageKey.value) {
-          currentPageKey.value = options.pageKey;
+        if (key !== currentPageKey.value) {
           // The next page renders as a new instance, which may wait in a Suspense before mounting.
           mountedPage = null;
         }
-        replaceRecord(shared, pageData.shared);
-        replaceRecord(params, pageData.params);
-        pageErrors.value = pageData.errors ?? {};
-        queryState.value = { values: pageData.query ?? {} };
-        currentProps.value = pageData.props;
-        currentLayouts.value = layouts;
-        currentComponent.value = component;
-        return nextTick();
+        const replaced =
+          options.untilPreviousGone && previous && previousPage && !mountedPage
+            ? new Promise<boolean>((resolve) => {
+                leavingPage = { instance: previousPage, onGone: () => resolve(true) };
+                const putBack = () => {
+                  if (leavingPage?.instance === previousPage) {
+                    leavingPage = null;
+                    mountedPage = previousPage;
+                    boundaryGeneration.value++;
+                    showPage(previous);
+                    resolve(false);
+                  }
+                };
+                superseded.addEventListener('abort', putBack, { once: true });
+              })
+            : true;
+        showPage({ pageData, component, layouts, key, url, prefetchSignal });
+        await nextTick();
+        return replaced;
       },
     },
     onRouteChange(url) {
       routeUrl.value = url;
+      if (shownView) {
+        shownView = { ...shownView, url };
+      }
     },
     onNavigationChange(next) {
       Object.assign(navigation, next);
@@ -147,16 +199,14 @@ export async function startVuePages(config: VuePagesConfig): Promise<{ router: V
   );
   setActionRouter(reactiveRouter);
 
-  replaceRecord(shared, initialPageData.shared);
-  replaceRecord(params, initialPageData.params);
-  pageErrors.value = initialPageData.errors ?? {};
-  queryState.value = { values: initialPageData.query ?? {} };
-  currentPageId = initialPageData.component;
-  currentPageKey.value = initialPageKey;
-  routeUrl.value = initialRouteUrl;
-  currentProps.value = initialPageData.props;
-  currentComponent.value = initialComponent;
-  currentLayouts.value = initialLayouts;
+  showPage({
+    pageData: initialPageData,
+    component: initialComponent,
+    layouts: initialLayouts,
+    key: initialPageKey,
+    url: initialRouteUrl,
+    prefetchSignal: undefined,
+  });
 
   const appEl = document.getElementById('app');
   if (!appEl) {
@@ -218,7 +268,10 @@ export async function startVuePages(config: VuePagesConfig): Promise<{ router: V
               if (mountedPage === vnode.component) {
                 mountedPage = null;
               }
+              pageLeft(vnode);
             },
+            // A layout's `<KeepAlive>` takes a page off the screen without unmounting it.
+            onVnodeUnmounted: pageLeft,
           });
         };
         const layouts = currentLayouts.value;

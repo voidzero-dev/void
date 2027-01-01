@@ -54,7 +54,7 @@ export const WORKER_UPLOAD_OUT_OF_TIME =
   'The deployment ran out of time before the Worker upload could start. Deploy again.';
 
 export const DURABLE_OBJECT_UPLOAD_OUT_OF_TIME =
-  'The deployment ran out of time before the custom Durable Object upload could start. Deploy again.';
+  'The deployment ran out of time before the Durable Object upload could start. Deploy again.';
 
 /**
  * The time an upload may take: `WORKER_UPLOAD_BUDGET_MS`, or what is left of
@@ -75,7 +75,7 @@ export function workerUploadBudget(
 }
 
 /**
- * The release snapshot of a Worker with custom Durable Objects gets this long.
+ * The release snapshot of a Worker with Durable Objects gets this long.
  * It copies every module, so its time grows with the module count, not with
  * the bytes the upload sends: it has its own budget rather than a share of
  * `WORKER_UPLOAD_BUDGET_MS`.

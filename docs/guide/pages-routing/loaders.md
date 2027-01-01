@@ -70,7 +70,7 @@ const { users } = defineProps<Props>();
 ```svelte [Svelte]
 <!-- pages/users/index.svelte -->
 <script lang="ts">
-  import type { Props } from "./index.server";
+  import type { Props } from './index.server';
 
   let { users }: Props = $props();
 </script>
@@ -118,6 +118,8 @@ export const loader = defineHandler((c) => {
 ```
 
 The browser receives HTTP `503` and a `Retry-After` header, while the page renders with `{ message: 'Down for maintenance' }`. Client-side navigation uses the same status, props, and layouts.
+
+Forms on the page still work. A submission fails only when its [action](./actions-and-forms.md) fails, not because the page answers `503`.
 
 You can also set the status in middleware before `await next()`. Set it before deferred streaming starts. To show an error component instead of the requested page, [throw an `HTTPException`](./errors.md#http-exceptions).
 
@@ -184,6 +186,8 @@ adapter export is typed as `Promise<T>`.
 In production, an unexpected error in a deferred prop reaches the page as
 `Internal Server Error`; throw an
 [`HTTPException`](../../integrations/hono.md#utilities) to show your own message.
+If the page throws that error, [`_error`](./errors.md#http-exceptions) shows its
+status and message.
 
 In Vue, Svelte, and Solid, `Deferred<T>` behaves as a [discriminated union](https://www.typescriptlang.org/docs/handbook/2/narrowing.html#discriminated-unions) with three states:
 
@@ -216,7 +220,7 @@ const { projects, usage } = defineProps<Props>();
 
 ```svelte [Svelte]
 <script lang="ts">
-  import type { Props } from "./dashboard.server";
+  import type { Props } from './dashboard.server';
   let { projects, usage }: Props = $props();
 </script>
 

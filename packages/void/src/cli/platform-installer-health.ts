@@ -1,11 +1,16 @@
 import { setTimeout as delay } from 'node:timers/promises';
-import { normalizeApplicationDomain, PLATFORM_HEALTH_HOSTNAME_LABEL } from '@void/platform';
+import { within } from '@void/deploy-core/async';
+import { normalizeApplicationDomain, platformHealthHostname } from '@void/platform';
+import type { PlatformInstallationManifest } from '@void/platform';
+import type { PlatformRuntimeManifest } from '@void/platform/installer';
 import { cfAccessHeaders } from '../shared/cf-access.ts';
 import {
   isAccessDefaultDeny,
   requestWithAccessPropagation,
 } from './platform-access-propagation.ts';
 import type { PlatformHealthCheckContext } from './platform-installer-types.ts';
+import { platformWorkersDevUrl } from './platform-plan.ts';
+import type { PlatformInstallPlan } from './platform-plan.ts';
 
 export class PlatformAccessBlockedError extends Error {
   constructor(url: string, context?: PlatformHealthCheckContext) {
@@ -17,7 +22,7 @@ export class PlatformAccessBlockedError extends Error {
             'Keep employee Access protection and account-wide Default-Deny enabled.',
             'The reserved dispatch /health endpoint uses a path-only Access exception and still requires Void’s private probe token.',
             'Resume to verify the health exceptions and saved installer credentials.',
-            ...(context.resumeCommand ? [`Resume: ${context.resumeCommand}`] : []),
+            ...(context.resumeCommand ? [`Resume: \`${context.resumeCommand}\``] : []),
             'https://void.cloud/guide/platform/installation/maintenance#cloudflare-access',
           ].join('\n')
         : [
@@ -32,7 +37,7 @@ export class PlatformAccessBlockedError extends Error {
             `   ${context ? context.workers.join(', ') + '.' : "This installation's API, proxy, and dispatch Workers."}`,
             '3. Add a policy: Action → Bypass; Include → Everyone.',
             context?.resumeCommand
-              ? `4. Save the policy and application, then resume:\n\n   ${context.resumeCommand}`
+              ? `4. Save the policy and application, then resume:\n\n   \`${context.resumeCommand}\``
               : '4. Save the policy and application, then rerun your platform command.',
             '',
             'This removes Cloudflare Access protection for these Workers.',
@@ -45,16 +50,48 @@ export class PlatformAccessBlockedError extends Error {
   }
 }
 
+/** Every address that `verifyPlatformHealth()` requests. */
+export type PlatformHealthCheckUrls = Readonly<{
+  api: string;
+  discovery: string;
+  proxy: string;
+  dispatch: string;
+  emailGateway?: string;
+}>;
+
+/** The addresses to check after a deployment. A disabled platform gets no health check. */
+export function platformHealthCheckUrls(
+  plan: PlatformInstallPlan,
+  installation: Pick<PlatformInstallationManifest, 'desiredState'>,
+  runtime: Pick<PlatformRuntimeManifest, 'artifacts'>,
+): PlatformHealthCheckUrls | null {
+  if (installation.desiredState === 'disabled') {
+    return null;
+  }
+  const { application, capabilities, resources } = plan.deployment;
+  // Project Zero Trust leaves only this application-domain hostname outside Access.
+  const dispatchHostname = platformHealthHostname(application);
+  const dispatchUrl = dispatchHostname
+    ? `https://${dispatchHostname}`
+    : platformWorkersDevUrl(plan, resources.dispatchWorker);
+  return {
+    api: `${plan.apiUrl}/health`,
+    discovery: `${plan.apiUrl}/.well-known/void-platform`,
+    proxy: `${plan.proxyUrl}/health`,
+    dispatch: `${dispatchUrl}/health`,
+    ...(runtime.artifacts.emailGateway && capabilities.email
+      ? { emailGateway: `${platformWorkersDevUrl(plan, resources.emailGatewayWorker)}/health` }
+      : {}),
+  };
+}
+
 export async function verifyPlatformHealth(
-  apiUrl: string,
+  urls: PlatformHealthCheckUrls,
   installationId: string,
-  proxyUrl: string,
-  applicationBaseDomain: string,
   platformVersion: string,
   usageProtocolVersion: 0 | 1 | 2,
   healthProbeToken: string,
   fetcher: typeof fetch = fetch,
-  dispatchOrigin?: string,
   context?: PlatformHealthCheckContext,
 ): Promise<void> {
   const controller = new AbortController();
@@ -102,14 +139,50 @@ export async function verifyPlatformHealth(
     }
     return response;
   };
+  // An edge can still serve the previous Worker after Cloudflare confirms activation.
+  // Only wait for that exact version of this installation. Keep the other probes running.
+  let reportRollout = context?.onProgress;
+  const readVersionedHealth = async (label: string, url: string) => {
+    const read = async () =>
+      (await request(label, url)).json<{
+        installationId?: unknown;
+        platformVersion?: unknown;
+        usageProtocolVersion?: unknown;
+        emailProtocolVersion?: unknown;
+      } | null>();
+    let body = await read();
+    const previous = context?.previousVersion;
+    const stillPrevious = () =>
+      body?.installationId === installationId && body.platformVersion === previous;
+    if (!previous || previous === platformVersion || !stillPrevious()) {
+      return body;
+    }
+    reportRollout?.(
+      `Waiting for Cloudflare to propagate platform version ${platformVersion} (currently serving ${previous})…`,
+    );
+    reportRollout = undefined;
+    return within(
+      {
+        ms: 60_000,
+        parent: signal,
+        reason: () =>
+          new Error(
+            `platform: ${label} timed out waiting for version ${platformVersion} after 60 seconds. Last observed version: ${previous}.`,
+          ),
+      },
+      async (rollout) => {
+        do {
+          await delay(2000, undefined, { signal: rollout });
+          rollout.throwIfAborted();
+          body = await read();
+        } while (stillPrevious());
+        return body;
+      },
+    );
+  };
   const verifyDiscovery = async () => {
-    const discovery = await request('Discovery check', `${apiUrl}/.well-known/void-platform`);
-    const body = await discovery.json<{
-      installationId?: unknown;
-      platformVersion?: unknown;
-      usageProtocolVersion?: unknown;
-    }>();
-    if (body.installationId !== installationId) {
+    const body = await readVersionedHealth('Discovery check', urls.discovery);
+    if (body?.installationId !== installationId) {
       throw new Error(
         'platform: Deployed API discovery identity does not match this installation.',
       );
@@ -123,13 +196,8 @@ export async function verifyPlatformHealth(
       );
     }
   };
-  const verifyEmailGateway = async (origin: string) => {
-    const emailGateway = await request('Email gateway health check', origin + '/health');
-    const identity = await emailGateway.json<{
-      installationId?: unknown;
-      platformVersion?: unknown;
-      emailProtocolVersion?: unknown;
-    } | null>();
+  const verifyEmailGateway = async (url: string) => {
+    const identity = await readVersionedHealth('Email gateway health check', url);
     if (
       identity?.installationId !== installationId ||
       identity.platformVersion !== platformVersion ||
@@ -141,16 +209,13 @@ export async function verifyPlatformHealth(
     }
   };
 
-  // Project Zero Trust leaves only this application-domain hostname outside Access.
-  const dispatchUrl =
-    dispatchOrigin ?? `https://${PLATFORM_HEALTH_HOSTNAME_LABEL}.${applicationBaseDomain}`;
   try {
     await Promise.all([
-      request('Health check', `${apiUrl}/health`),
+      request('Health check', urls.api),
       verifyDiscovery(),
-      request('Proxy health check', `${proxyUrl}/health`),
-      request('Dispatch health check', `${dispatchUrl}/health`, true),
-      context?.emailGatewayUrl ? verifyEmailGateway(context.emailGatewayUrl) : undefined,
+      request('Proxy health check', urls.proxy),
+      request('Dispatch health check', urls.dispatch, true),
+      urls.emailGateway ? verifyEmailGateway(urls.emailGateway) : undefined,
     ]);
   } catch (error) {
     controller.abort();

@@ -125,6 +125,18 @@ describe('ensureProjectTsconfig', () => {
     });
   });
 
+  it('keeps existing declaration order when syncing auth files', async () => {
+    await writeFile(join(root, '.void', 'auth.d.ts'), 'export {};\n');
+    await writeFile(join(root, '.void', 'bindings.d.ts'), 'export {};\n');
+    await writeFile(join(root, '.void', 'better-auth-schema.ts'), 'export const userTable = {};\n');
+    ensureProjectTsconfig(root, false, true, false);
+    const before = await readTsconfig();
+    expect(before.files).toEqual(['db.d.ts', 'auth.d.ts', 'bindings.d.ts']);
+
+    syncAuthTypesInProjectTsconfig(root);
+    expect((await readTsconfig()).files).toEqual(before.files);
+  });
+
   it('combines routes, queues, and md when all present', async () => {
     await mkdir(join(root, 'routes'), { recursive: true });
     await mkdir(join(root, 'queues'), { recursive: true });

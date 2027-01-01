@@ -47,6 +47,7 @@ export type {
   AdminEmailSettings,
   AdminEmailProject,
   AdminSecurity,
+  AdminBindings,
   AdminZeroTrust,
 } from './page-server.ts';
 export type { AdminBuildLogs, AdminBuildStatus, AdminDeploymentLogs } from './telemetry.ts';

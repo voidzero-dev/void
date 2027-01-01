@@ -1,5 +1,6 @@
 import { isVoidActionError } from './action-result.ts';
 import type { BoundaryManifest } from './boundary-plans.ts';
+import { httpExceptionMessage, isRecoverableHttpException } from './http-exception.ts';
 import { newPageErrorId } from './page-error.ts';
 import { pageFallbackDevDetail, pageFallbackMarkup } from './page-fallback/index.ts';
 import { PAGE_FALLBACK_STYLE } from './page-fallback/style.ts';
@@ -53,9 +54,14 @@ function clientPageError(error: unknown, dev: boolean): PageError {
       ...stack,
     };
   }
+  const recoverable = isRecoverableHttpException(error);
   return {
-    status: 500,
-    message: dev && error instanceof Error ? error.message : 'Internal Server Error',
+    status: recoverable ? error.status : 500,
+    message: recoverable
+      ? httpExceptionMessage(error)
+      : dev && error instanceof Error
+        ? error.message
+        : 'Internal Server Error',
     id: newPageErrorId(),
     origin: 'browser',
     ...stack,

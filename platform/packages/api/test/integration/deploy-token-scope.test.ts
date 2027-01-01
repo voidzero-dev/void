@@ -9,8 +9,7 @@ import {
   afterEach,
   vi,
 } from 'vite-plus/test';
-import { createDeployment } from '../../src/db.ts';
-import { getProject } from '../../src/db.ts';
+import { createDeployment, getProject } from '../../src/db.ts';
 import app from '../../src/index.ts';
 import {
   builds,
@@ -536,7 +535,11 @@ describe('deploy token scope enforcement', () => {
 
     const res = await read();
     expect(res.status).toBe(401);
-    expect(await res.json()).toMatchObject({ error: 'deploy_credential_revoked' });
+    expect(await res.json()).toMatchObject({
+      error: 'deploy_credential_revoked',
+      message:
+        'This project token has expired or been revoked. Ask the project owner to issue a new one.',
+    });
   });
 
   // A signed deploy token names no revocable row unless it carries a CI credential, so build-token

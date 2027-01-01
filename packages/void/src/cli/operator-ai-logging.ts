@@ -2,6 +2,7 @@ import { AI_LOGGING_SETTLE_MS } from '@void/platform/ai-logging';
 import { cfAccessHeaders } from '../shared/cf-access.ts';
 import { hasOwnKey } from '../shared/has-own-key.ts';
 import { ensurePlatformAccessToken } from './cf-access.ts';
+import { discardResponse } from './discard-response.ts';
 import { OperatorClientError } from './operator-client.ts';
 import { sanitizeTerminalText } from './output.ts';
 import { readPlatformDiscoveryResponse } from './platform-discovery.ts';
@@ -132,7 +133,7 @@ async function probePlatformVersion(origin: string): Promise<DiscoveryProbe> {
     return { kind: 'unknown' };
   }
   if (response.status === 404) {
-    await response.body?.cancel();
+    discardResponse(response);
     return { kind: 'missing' };
   }
   try {

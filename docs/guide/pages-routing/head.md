@@ -337,8 +337,8 @@ useHead(() => ({ titleTemplate: unread.value > 0 ? `(${unread.value}) %s` : unde
 ```svelte [Svelte]
 <!-- pages/layout.svelte -->
 <script lang="ts">
-  import type { Snippet } from 'svelte';
   import { useHead } from '@void/svelte';
+  import type { Snippet } from 'svelte';
 
   let { children }: { children: Snippet } = $props();
   const inbox = useUnreadCount(); // inbox.unread is a number from your client-side state

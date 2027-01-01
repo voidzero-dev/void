@@ -21,6 +21,11 @@ const PROJECT_AUDIT_ACTIONS = [
   'secret_set',
   'secret_deleted',
   'database_url_set',
+  // Data
+  'durable_object_deleted',
+  'durable_object_deletion_canceled',
+  'database_restore_started',
+  'database_restore_ended',
   // Security
   'cap_changed',
   'public_requested',
@@ -48,6 +53,8 @@ export type ProjectAuditActor = Readonly<{
 export type ProjectAuditDetails = Readonly<{
   /** The secret's name, for `secret_set` and `secret_deleted`. */
   secret?: string;
+  /** For `secret_set`: the project token that set it. The actor is the user who created the token. */
+  projectToken?: Readonly<{ id: string; name: string | null }>;
   previousRole?: ProjectMemberRole;
   newRole?: ProjectMemberRole;
   /** For `owner_changed`: the owner before the transfer; the new owner is the subject. */
@@ -59,6 +66,15 @@ export type ProjectAuditDetails = Readonly<{
   /** For public-request events: the request and the state it moved to. */
   requestId?: string;
   requestState?: SecurityPublicRequestState;
+  /** For `durable_object_deleted` and `durable_object_deletion_canceled`: the class. */
+  className?: string;
+  /** For `durable_object_deleted`: the deployments that lost rollback with the class. */
+  retiredDeployments?: ReadonlyArray<string>;
+  /** For a database restore: the bookmark or time asked for, and the bookmark that undoes it. */
+  restoredTo?: string;
+  previousBookmark?: string;
+  /** For `database_restore_ended`. An `unconfirmed` restore may have finished. */
+  outcome?: 'restored' | 'refused' | 'unconfirmed';
 }>;
 
 export type ProjectAuditEvent = Readonly<{

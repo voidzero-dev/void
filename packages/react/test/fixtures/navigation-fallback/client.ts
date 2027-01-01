@@ -1,6 +1,7 @@
 import React from 'react';
 import type { NavigationState, VoidRouter } from 'void/pages-client';
 import { startReactPages } from '../../../src/runtime/pages-client.ts';
+import { useConfirmLeave } from '../../../src/runtime/use-confirm-leave.ts';
 import { useNavigation } from '../../../src/runtime/use-navigation.ts';
 import { useRouter } from '../../../src/runtime/use-router.ts';
 
@@ -12,6 +13,8 @@ declare global {
     __navigateInAction(destination: string, method: string): void;
     __finishAction?: () => void;
     __tryVisit: VoidRouter['visit'];
+    __refresh: VoidRouter['refresh'];
+    __refreshed?: Promise<void>;
     __visit(destination: string, options?: { shallow: boolean }): void;
     // The signal each page's prefetch received, and the one each page read from its router.
     __prefetchSignals: Record<string, AbortSignal>;
@@ -131,6 +134,7 @@ function DraftPage({ saveOnMount }: { saveOnMount?: boolean }) {
     }
   }, [pageRouter, saveOnMount]);
   const [draft, setDraft] = React.useState('');
+  const leaving = useConfirmLeave(location.hash === '#guard' && draft !== '');
   if (draft === 'Render failure') {
     throw new Error('Draft failed');
   }
@@ -152,6 +156,7 @@ function DraftPage({ saveOnMount }: { saveOnMount?: boolean }) {
       },
       'Save',
     ),
+    leaving.asking && React.createElement('button', { onClick: leaving.stay }, 'Keep editing'),
   );
 }
 
@@ -220,6 +225,7 @@ void startReactPages({
 }).then((client) => {
   router = client.router;
   window.__tryVisit = (url, options) => router.visit(url, options);
+  window.__refresh = (options) => router.refresh(options);
   window.__visit = (destination, options) =>
     void router.visit(destination, options).catch(() => {});
   window.__navigateInAction = (destination, method) => {

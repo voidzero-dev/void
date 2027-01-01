@@ -6,14 +6,17 @@
  * the app's rooms run as Durable Objects in the same Miniflare. The public types stay
  * free of Miniflare so another runtime could implement them.
  */
-import { isRecord } from '@void/deploy-core';
-import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
+import { appCallBindingName, isRecord } from '@void/deploy-core';
+import type { DeliveredAppCall } from '@void/edge/app-call';
+import type { Miniflare } from 'miniflare';
 import type { WebSocketRouteMap } from 'void/routes';
+import type { AppName } from '../app-names.ts';
 import { analyzeApplicationSync } from '../application-analysis.ts';
 import type { ApplicationAnalysis } from '../application-analysis.ts';
 import { resolveLocalVoidAuthMigration } from '../auth/node.ts';
 import { readRootWranglerConfig } from '../cli/wrangler.ts';
 import { readConfig } from '../config.ts';
+import { recordAppCallScope } from '../runtime/app-call/state.ts';
 import type { AuthState, AuthUser } from '../runtime/auth/index.ts';
 import { withAuthState } from '../runtime/auth/state.ts';
 import type { MigrationEntry } from '../runtime/db/migrations/d1-handler.ts';
@@ -28,20 +31,41 @@ import { createRoomDriver, testEnvMiniflare } from './rooms.ts';
 import type { TestConnectOptions } from './rooms.ts';
 
 export { createTestApp } from './app.ts';
-export type { TestApp, TestAppLog, TestAppOptions } from './app.ts';
+export type {
+  TestApp,
+  TestAppCaller,
+  TestAppFetchInit,
+  TestAppLog,
+  TestAppOptions,
+} from './app.ts';
+import type { TestAppCaller } from './app.ts';
 export type { TestConnectOptions } from './rooms.ts';
+export { testLiveApp } from './live-app.ts';
+export type { TestLiveApp } from './live-app.ts';
 
 export type TestEnvOptions = {
   /** Project root. Defaults to `process.cwd()`. */
   root?: string | undefined;
-  /** Plain values or bindings to add to the env. They replace detected bindings of the same name. */
+  /**
+   * Plain values or bindings to add to the env. Without `rooms`, Void doesn't create or migrate a
+   * detected binding of the same name, and starts Miniflare only for the app's other D1, KV and R2
+   * bindings. Rooms always use the local bindings.
+   */
   vars?: Record<string, unknown> | undefined;
   /**
    * Build the app's rooms so `room()` can connect to them. Off by default because the first
    * test file after a change to the rooms waits for the build. The build is cached.
    */
   rooms?: boolean | undefined;
+  /**
+   * Stand-ins for the apps this app calls, by their name in `apps`: `callApp(name, ...)` inside
+   * `run()` gets the handler's response, as it would the other app's.
+   */
+  apps?: Partial<Record<AppName, TestAppHandler>> | undefined;
 };
+
+/** A stand-in app for `callApp()`. A response with `Void-App-Error` makes it throw `AppCallError`. */
+export type TestAppHandler = (request: Request) => Response | Promise<Response>;
 
 /** WebSocket route patterns from `.void/routes.d.ts`, or any string before types are generated. */
 export type TestRoomPath = [keyof WebSocketRouteMap] extends [never]
@@ -100,6 +124,8 @@ export type TestRunOptions = {
   user?: AuthUser | null | undefined;
   /** The state that `getSession()` returns. */
   session?: AuthState | null | undefined;
+  /** Run as a call from another app: `getCaller()` and `getAccessIdentity()` return it. */
+  caller?: TestAppCaller | undefined;
 };
 
 export type TestEnv = {
@@ -134,6 +160,7 @@ type Resources = {
   r2: Array<string>;
   migrations: Array<MigrationEntry>;
   auth?: { root: string; configPath: string | null };
+  emailFrom?: string | undefined;
 };
 
 type Bindings = {
@@ -178,6 +205,23 @@ function detectResources(
     r2: names('r2_buckets', app.bindings.needsR2 ? (app.bindingNames?.r2 ?? 'STORAGE') : undefined),
     migrations: sqlite ? app.migrations : [],
     auth: migratedD1 && app.authEnabled ? { root, configPath: app.authConfigPath } : undefined,
+    emailFrom: config.email?.from,
+  };
+}
+
+/** Leave out the bindings that `vars` replaces, with the migrations and auth tables of Void's D1. */
+function omitReplacedBindings(
+  resources: ReturnType<typeof detectResources>,
+  vars: Record<string, unknown>,
+): ReturnType<typeof detectResources> {
+  const { migratedD1, d1, kv, r2 } = resources;
+  const isReplaced = (name: string) => Object.hasOwn(vars, name);
+  return {
+    ...resources,
+    ...(migratedD1 && isReplaced(migratedD1) ? { migratedD1: undefined, auth: undefined } : {}),
+    d1: d1.filter((name) => !isReplaced(name)),
+    kv: kv.filter((name) => !isReplaced(name)),
+    r2: r2.filter((name) => !isReplaced(name)),
   };
 }
 
@@ -188,8 +232,12 @@ const isPlainVar = (value: unknown): value is string | number | boolean =>
 async function createMiniflare(
   resources: ReturnType<typeof detectResources>,
   rooms: boolean,
-  vars: Record<string, unknown> = {},
+  vars: Record<string, unknown>,
 ): Promise<Miniflare | undefined> {
+  if (!rooms && resources.d1.length + resources.kv.length + resources.r2.length === 0) {
+    return undefined;
+  }
+  const { convertV4MiniflareOptions, Miniflare } = await import('miniflare');
   const options = {
     modules: true,
     d1Databases: resources.d1,
@@ -227,9 +275,6 @@ async function createMiniflare(
       }),
     );
   }
-  if (resources.d1.length + resources.kv.length + resources.r2.length === 0) {
-    return undefined;
-  }
   return new Miniflare(
     convertV4MiniflareOptions({
       ...options,
@@ -239,9 +284,46 @@ async function createMiniflare(
   );
 }
 
+/**
+ * A stand-in app behind a binding that behaves like a Worker service binding: the call rejects
+ * with the signal's reason once its signal aborts, whether or not the handler ever answers.
+ */
+function standInBinding(handler: TestAppHandler) {
+  return {
+    fetch: (request: Request) =>
+      new Promise<Response>((resolve, reject) => {
+        const { signal } = request;
+        if (signal.aborted) {
+          reject(signal.reason);
+          return;
+        }
+        const abort = () => reject(signal.reason);
+        signal.addEventListener('abort', abort, { once: true });
+        (async () => await handler(request))()
+          .then(resolve, reject)
+          .finally(() => signal.removeEventListener('abort', abort));
+      }),
+  };
+}
+
+/** The call a test caller stands for, as the hop in front of the app would deliver it. */
+function testAppCall(caller: TestAppCaller): DeliveredAppCall {
+  const { person } = caller;
+  return {
+    target: '',
+    app: caller.app,
+    depth: 1,
+    person: person
+      ? { email: person.email, name: person.name ?? null, sub: person.sub ?? null }
+      : null,
+  };
+}
+
 /** Create local bindings for the resources the app uses, with migrations applied. */
 export async function createTestEnv(options: TestEnvOptions = {}): Promise<TestEnv> {
-  const resources = detectResources(options.root ?? process.cwd());
+  const detected = detectResources(options.root ?? process.cwd());
+  // Rooms run in a separate Worker, which can't use an object from the test.
+  const resources = options.rooms ? detected : omitReplacedBindings(detected, options.vars ?? {});
   const authSchema = resources.auth
     ? (
         await resolveLocalVoidAuthMigration(
@@ -253,7 +335,11 @@ export async function createTestEnv(options: TestEnvOptions = {}): Promise<TestE
     : undefined;
   const bindings: Bindings = { d1: new Map(), kv: [], r2: [] };
   const env: Record<string, unknown> = {};
-  const miniflare = await createMiniflare(resources, options.rooms === true, options.vars);
+  const vars = {
+    ...(resources.emailFrom ? { __VOID_EMAIL_FROM: resources.emailFrom } : {}),
+    ...options.vars,
+  };
+  const miniflare = await createMiniflare(resources, options.rooms === true, vars);
   let rooms: Awaited<ReturnType<typeof createRoomDriver>> | undefined;
   let baseline: D1Baseline | undefined;
   const migrateD1 = async (database: D1Database) => {
@@ -289,7 +375,14 @@ export async function createTestEnv(options: TestEnvOptions = {}): Promise<TestE
       throw error;
     }
   }
-  Object.assign(env, options.vars);
+  Object.assign(env, vars);
+  // Hidden from `env` like the platform's `__VOID_APP_*` bindings; `callApp()` reads them.
+  const runtimeEnv = Object.create(env) as Record<string, unknown>;
+  for (const [name, handler] of Object.entries(options.apps ?? {})) {
+    if (handler) {
+      runtimeEnv[appCallBindingName(name)] = standInBinding(handler);
+    }
+  }
 
   let disposed = false;
   const assertOpen = () => {
@@ -311,7 +404,13 @@ export async function createTestEnv(options: TestEnvOptions = {}): Promise<TestE
       assertOpen();
       const session = runOptions.session ?? null;
       const user = runOptions.user === undefined ? (session?.user ?? null) : runOptions.user;
-      return withRuntimeRequest(env, () => withAuthState({ user, state: session }, fn));
+      const { caller } = runOptions;
+      return withRuntimeRequest(runtimeEnv, () => {
+        if (caller) {
+          recordAppCallScope({ incoming: testAppCall(caller), outgoing: null });
+        }
+        return withAuthState({ user, state: session }, fn);
+      });
     },
     room(path, ...[roomOptions]) {
       assertOpen();

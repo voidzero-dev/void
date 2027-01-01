@@ -122,6 +122,27 @@ describe('worker packaging', () => {
       }
     },
   );
+  it('sends a manifest version that older platforms refuse only when several images are listed', () => {
+    const reference = (name: string) =>
+      `registry.cloudflare.com/account/${name}@sha256:${'a'.repeat(64)}`;
+    const image = { image: reference('app'), platformImage: reference('app') };
+    const manifest = (images: Record<string, typeof image>) =>
+      buildVoidManifest({
+        bindings: makeBindings({ needsSandbox: true }),
+        options: {
+          sandbox: {
+            binding: 'SANDBOX',
+            className: 'Sandbox',
+            containerName: 'void-sandbox',
+            ...image,
+            images,
+          },
+        },
+      });
+    expect(manifest({ python: image }).version).toBe(20);
+    expect(manifest({}).version).toBe(buildVoidManifest({ bindings: makeBindings() }).version);
+  });
+
   it('marks Sandbox bundles as controller-capable and omits metadata for apps without Sandbox', () => {
     const manifest = buildVoidManifest({
       bindings: makeBindings({ needsSandbox: true }),
@@ -134,6 +155,7 @@ describe('worker packaging', () => {
             'registry.cloudflare.com/account/code-sandbox@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
           platformImage:
             'registry.cloudflare.com/account/code-sandbox@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+          images: {},
         },
       },
     });
@@ -197,7 +219,10 @@ describe('buildVoidManifest', () => {
     expect(withStorage.durableObjects).toEqual(durable.durableObjects);
   });
   it('raises the manifest version to the newest feature the app uses', () => {
-    const cloudflareSettings = resolveManagedCloudflareSettings({}, { needsBrowser: true });
+    const cloudflareSettings = resolveManagedCloudflareSettings(
+      {},
+      { needsBrowser: true, needsR2: false },
+    );
     const browser = buildVoidManifest({ bindings: makeBindings(), cloudflareSettings });
     expect(browser.version).toBe(6);
     expect(browser.bindings.browser).toBe('BROWSER');
@@ -218,6 +243,32 @@ describe('buildVoidManifest', () => {
         cloudflareSettings,
       }).version,
     ).toBe(6);
+  });
+  it('declares apps and callers at version 16 only when the app has them', () => {
+    for (const absent of [{}, { apps: {} }]) {
+      const manifest = buildVoidManifest({ bindings: makeBindings(), ...absent });
+      expect(manifest.version).toBe(3);
+      expect(manifest).not.toHaveProperty('apps');
+      expect(manifest).not.toHaveProperty('callers');
+    }
+    const caller = buildVoidManifest({
+      bindings: makeBindings(),
+      apps: { inbox: { project: 'inbox-prod' } },
+    });
+    expect(caller).toMatchObject({ version: 16, apps: { inbox: { project: 'inbox-prod' } } });
+    expect(caller).not.toHaveProperty('callers');
+    const callers = { dashboard: { project: 'dashboard-prod' } };
+    const appCallRoutes = [
+      { pattern: '/api/notifications/secret', methods: ['GET'], apps: [] },
+      { pattern: '/api/notifications/:id', apps: ['dashboard'] },
+    ];
+    const callee = buildVoidManifest({
+      bindings: makeBindings(),
+      appCallGate: { callers, appCallRoutes },
+    });
+    expect(callee).toMatchObject({ version: 16, callers, appCallRoutes });
+    expect(callee).not.toHaveProperty('apps');
+    expect(validateManifestShape(callee)).toBeNull();
   });
   it('advertises authenticated email protocol only for a managed inbound handler', () => {
     expect(

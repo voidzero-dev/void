@@ -1,3 +1,6 @@
+import type { AppCallRoute, CallerProject } from './app-calls.ts';
+import type { SandboxInstanceType } from './sandbox-size.ts';
+import type { VectorizeIndexSettings } from './vectorize.ts';
 import type { WorkflowDefinition } from './workflows.ts';
 export { isWorkflowSettings, type WorkflowDefinition, type WorkflowSettings } from './workflows.ts';
 import type { StorageConfig } from './storage.ts';
@@ -9,18 +12,41 @@ export {
 } from './storage.ts';
 
 export {
+  APP_NAME_PATTERN,
+  PROJECT_SLUG_PATTERN,
+  appCallBindingName,
+  appCallDevUrlVariable,
+} from './app-calls.ts';
+export type { AppCallGate, AppCallRoute, CallerProject } from './app-calls.ts';
+
+export {
   AI_SEARCH_MANIFEST_VERSION,
+  ANALYTICS_AND_MEDIA_MANIFEST_VERSION,
+  APP_CALLS_MANIFEST_VERSION,
+  APP_CALL_SOCKETS_MANIFEST_VERSION,
+  SANDBOX_IMAGES_MANIFEST_VERSION,
   ARTIFACTS_MANIFEST_VERSION,
   BROWSER_MANIFEST_VERSION,
   DURABLE_OBJECTS_MANIFEST_VERSION,
   FLAGS_MANIFEST_VERSION,
   IMAGES_MANIFEST_VERSION,
+  PIPELINES_MANIFEST_VERSION,
   RATE_LIMITS_MANIFEST_VERSION,
   STORAGE_MANIFEST_VERSION,
+  VECTORIZE_MANIFEST_VERSION,
+  WORKER_LOADERS_MANIFEST_VERSION,
   WORKER_SETTINGS_MANIFEST_VERSION,
   WORKFLOWS_MANIFEST_VERSION,
   SUPPORTED_MANIFEST_VERSIONS,
 } from './manifest-version.ts';
+
+export {
+  isVectorizeIndexName,
+  MAX_PLATFORM_VECTORIZE_INDEX_NAME,
+  MAX_VECTORIZE_METADATA_INDEXES,
+  type VectorizeIndexSettings,
+  vectorizeSettingsProblem,
+} from './vectorize.ts';
 
 export {
   FLAGS_BINDING,
@@ -253,17 +279,14 @@ export type SandboxMigrationMeta = {
   deletedClasses?: ReadonlyArray<string>;
 };
 
-/** Named images under the Durable Object scheduling policy must be digest-pinned. */
-export function isSandboxRegistryImage(image: string): boolean {
-  return /^registry\.cloudflare\.com\/[^/@\s]+\/[^@\s]+@sha256:[a-f\d]{64}$/.test(image);
-}
-
 export type SandboxManifestMeta = {
   bindingName: string;
   className: string;
   containerName: string;
   image: string;
-  instanceType?: string;
+  /** The images besides the default, by name. Absent when the app lists none. */
+  images?: Readonly<Record<string, string>>;
+  instanceType?: SandboxInstanceType;
   maxInstances?: number;
   migrations?: ReadonlyArray<SandboxMigrationMeta>;
   /** Written by the managed platform, never accepted from deployment clients. */
@@ -306,6 +329,13 @@ export type RateLimitManifestBinding = {
   simple: { limit: number; period: 10 | 60 };
   /** Count requests across all of Cloudflare's locations, not in each one. */
   scope?: 'global';
+};
+
+/** A Vectorize binding, with the settings to create its index from. */
+export type VectorizeManifestBinding = VectorizeIndexSettings & {
+  name: string;
+  /** The app's own name for the index. */
+  indexName: string;
 };
 
 export type DeployManifest = {
@@ -352,10 +382,31 @@ export type DeployManifest = {
      * 13 or later.
      */
     rateLimits?: Array<RateLimitManifestBinding>;
+    /**
+     * Analytics Engine bindings, each to a dataset the app names. The platform puts the project
+     * in front of that name. Requires manifest version 14 or later.
+     */
+    analyticsEngine?: Array<{ name: string; dataset: string }>;
+    /** Media Transformations binding name. Requires manifest version 14 or later. */
+    media?: string;
+    /** Worker Loader bindings. Requires manifest version 15 or later. */
+    workerLoaders?: Array<{ name: string }>;
+    /**
+     * Vectorize bindings, each to an index the platform creates for the project under `indexName`.
+     * Requires manifest version 17 or later.
+     */
+    vectorize?: Array<VectorizeManifestBinding>;
+    /**
+     * Basin Pipelines binding name. The platform writes its events to files in the project's R2
+     * bucket, so it needs one. Requires manifest version 18 or later.
+     */
+    pipeline?: string;
   };
   migrations?: {
     dialect: 'sqlite' | 'postgresql' | 'mysql';
     pending: number;
+    /** The SQLite files that `pending` counts. An older CLI doesn't send them. */
+    names?: Array<string>;
     protocolVersion?: 2;
     classifierVersion?: number;
     migrationListHash?: string;
@@ -389,13 +440,42 @@ export type DeployManifest = {
   redirectRules?: Array<RedirectRule>;
   /** Omitted values inherit the platform default; preserve explicit false. */
   alwaysUseHttps?: boolean;
+  /**
+   * Also answer every `<name>.<project>.<domain>`, one level deep. New builds that set it use
+   * manifest version 19 or later, because older platforms ignore it. Saved builds can have it on 3.
+   */
+  subdomains?: boolean;
   fallbackRules?: Array<RedirectRule>;
   websocket?: WebSocketManifestMeta;
   sandbox?: SandboxManifestMeta;
   live?: LiveManifestMeta;
   durableObjects?: DurableObjectManifestMeta;
   workflows?: Array<WorkflowDefinition>;
+  /**
+   * The apps this Worker calls with `callApp()`, by the name its code uses, each with the platform
+   * project it calls. Requires manifest version 16 or later.
+   */
+  apps?: Record<string, AppCallTarget>;
+  /**
+   * The projects that may call this Worker, by the name its route files use in `allowApps`.
+   * Requires manifest version 16 or later, and comes with `appCallRoutes`.
+   */
+  callers?: Record<string, CallerProject>;
+  /**
+   * The Worker's routes in the order its router tries them, each with the `callers` names it
+   * grants, so a call is checked against the route that would run it. Routes past the last one
+   * that grants a name are left off: they can only refuse. Requires manifest version 16 or later.
+   */
+  appCallRoutes?: Array<AppCallRoute>;
+  /**
+   * The same for the Worker's WebSocket routes, which only a call that opens a WebSocket can reach.
+   * Unset when no app may open one. Requires manifest version 19 or later.
+   */
+  appCallSocketRoutes?: Array<AppCallRoute>;
 };
+
+/** An app a Worker calls: the platform project's slug. */
+export type AppCallTarget = { project: string };
 
 export type DeployEvent =
   | { event: 'start'; deploymentId: string }
@@ -417,12 +497,14 @@ export type DeployEvent =
   | { event: 'provisioning_done' }
   | { event: 'worker_readiness' }
   | { event: 'migration_start'; pending: number }
+  /** The D1 bookmark from right before the migrations. Older CLIs ignore it. */
+  | { event: 'migration_restore_point'; bookmark: string }
   | { event: 'migration'; name: string; durationMs: number; stability?: 'stable' | 'legacy' }
   | { event: 'migration_warning'; message: string }
   | { event: 'worker_upload'; modules: number }
   /**
-   * Saving the release snapshot of a Worker with custom Durable Objects, before
-   * its upload. Older CLIs ignore it.
+   * Saving the release snapshot of a Worker with Durable Objects, before its
+   * upload. Older CLIs ignore it.
    */
   | { event: 'snapshot'; modules: number }
   | { event: 'snapshot_done' }
@@ -441,6 +523,8 @@ export type DeployEvent =
       workers: number;
       migrations?: number;
       published?: boolean;
+      /** Opening project subdomains required a certificate check at admission. */
+      certificateWarning?: string;
     }
   | {
       event: 'error';
@@ -454,6 +538,7 @@ export {
   MANIFEST_REDIRECT_RULE_STATUSES,
   MAX_REVALIDATE_QUERY_ALLOWLIST_ENTRIES,
   MAX_ROUTING_RULES,
+  manifestBindingNames,
   validateManifestShape,
 } from './validate.ts';
 export {
@@ -503,6 +588,29 @@ export { deployArtifactDigest } from './artifact-digest.ts';
 export { hex, sha256Hex } from './digest.ts';
 export { errorMessage } from './error-message.ts';
 export { isRecord } from './is-record.ts';
+export {
+  DEFAULT_SANDBOX_IMAGE_NAME,
+  isSandboxPlatformImage,
+  isSandboxRegistryImage,
+  SANDBOX_NODE_IMAGE,
+  sandboxImageNamesError,
+  sortedSandboxImageNames,
+} from './sandbox-images.ts';
+export {
+  DEFAULT_SANDBOX_INSTANCE_TYPE,
+  DEFAULT_SANDBOX_MAX_INSTANCE_TYPE,
+  formatSandboxInstanceType,
+  isSandboxInstanceType,
+  isSandboxMaxInstanceType,
+  SANDBOX_INSTANCE_TYPE_RULE,
+  SANDBOX_SIZE_NAMES,
+  sandboxInstanceTypeText,
+  sandboxSize,
+  sandboxSizeLimitError,
+  type SandboxInstanceType,
+  type SandboxMaxInstanceType,
+} from './sandbox-size.ts';
+export { DISCONNECTED_REQUEST_OUTCOMES, NON_ERROR_REQUEST_OUTCOMES } from './request-outcome.ts';
 export { isDestructiveSql } from './destructive-sql.ts';
 export type { DestructiveSqlDialect } from './destructive-sql.ts';
 export { tokenizeSql, type SqlSegment } from './sql-tokenize.ts';

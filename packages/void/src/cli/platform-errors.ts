@@ -9,6 +9,16 @@ type PlatformErrorPayload = {
   minVersion?: string;
   clientVersion?: string;
   reason?: string;
+  /** The D1 bookmark saved before migrations that then failed. */
+  restorePoint?: string;
+  /** The D1 bookmark that undoes a restore Cloudflare did not confirm. */
+  previousBookmark?: string;
+  /** The binding of the D1 database that the error is about. */
+  database?: string;
+  /** The binding of a D1 database that could not be read, so that a saved list was used. */
+  unreadDatabase?: string;
+  missingMigrations?: Array<string>;
+  destructiveMigrations?: Array<string>;
 };
 
 /**
@@ -110,11 +120,23 @@ export function parsePlatformErrorBody(body: string): PlatformErrorPayload | nul
       'minVersion',
       'clientVersion',
       'reason',
+      'restorePoint',
+      'previousBookmark',
+      'database',
+      'unreadDatabase',
     ] as const) {
       const value = (parsed as Record<string, unknown>)[key];
       if (typeof value === 'string') {
         result[key] = value;
       }
+    }
+    const { missingMigrations } = parsed as Record<string, unknown>;
+    if (Array.isArray(missingMigrations)) {
+      result.missingMigrations = missingMigrations.map(String);
+    }
+    const { destructiveMigrations } = parsed as Record<string, unknown>;
+    if (Array.isArray(destructiveMigrations)) {
+      result.destructiveMigrations = destructiveMigrations.map(String);
     }
     return result;
   } catch {

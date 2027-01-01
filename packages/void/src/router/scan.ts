@@ -12,6 +12,7 @@ import { isDeclarationFile, SCRIPT_EXTENSIONS } from '../shared/file-extensions.
 import { readModuleExports } from '../shared/module-exports.ts';
 import { parseRouteSegment } from '../shared/route-segment.ts';
 import { staticExports, staticLiteral, unwrapStaticExpression } from '../shared/static-exports.ts';
+import { readAllowApps } from './app-callers.ts';
 import { detectHttpExports } from './detect-exports.ts';
 import type { DirectoryMiddlewareScan } from './directory-middleware.ts';
 import type { EmailHandlersScan } from './email.ts';
@@ -137,7 +138,8 @@ export async function scanRoutes(
           `routes: '${route.filePath}' exports HEAD. HEAD requests are answered by the GET handler; remove the HEAD export.`,
         );
       }
-      return { ...route, methods };
+      const allowApps = readAllowApps(join(paths.routesDir, route.filePath), route.filePath);
+      return { ...route, methods, ...(allowApps && { allowApps }) };
     })
     .sort(compareRouteSpecificity);
   let middlewareDiagnostic: string | undefined;

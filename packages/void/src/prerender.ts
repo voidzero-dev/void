@@ -9,8 +9,6 @@ import pc from 'picocolors';
 import { getApiUrl, getPluginToken, getProxyUrl } from './cli/auth.ts';
 import { ensurePlatformProxyAccess } from './cli/cf-access.ts';
 import { readProjectIdField } from './cli/project.ts';
-import { ensureWranglerCompat } from './cli/wrangler.ts';
-import { readConfig } from './config.ts';
 import { voidLog, voidWarn } from './log.ts';
 import { PAGES_PRERENDER_HEADER } from './pages/request-kind.ts';
 import {
@@ -170,7 +168,15 @@ export function buildPrerenderBindings(input: PrerenderBindingsInput): Prerender
 
 type PrerenderMiniflareOptions = Pick<
   V4WorkerOptionsShape,
-  'd1Databases' | 'kvNamespaces' | 'r2Buckets' | 'browserRendering' | 'unsafeBindings'
+  | 'd1Databases'
+  | 'kvNamespaces'
+  | 'r2Buckets'
+  | 'browserRendering'
+  | 'analyticsEngineDatasets'
+  | 'workerLoaders'
+  | 'vectorize'
+  | 'pipelines'
+  | 'unsafeBindings'
 > & {
   modules: Array<PrerenderWorkerModule>;
   modulesRoot: string;
@@ -198,6 +204,8 @@ async function createCloudflarePrerenderRunner(options: {
   }
   const wranglerConfig = JSON.parse(readFileSync(wranglerPath, 'utf8')) as {
     main?: string;
+    compatibility_date: string;
+    compatibility_flags?: Array<string>;
     vars?: Record<string, unknown>;
     assets?: { binding?: string };
     d1_databases?: Array<{ binding: string; database_id: string }>;
@@ -205,8 +213,11 @@ async function createCloudflarePrerenderRunner(options: {
     r2_buckets?: Array<{ binding: string; bucket_name: string }>;
     browser?: { binding?: string };
     ratelimits?: Array<{ name: string }>;
+    analytics_engine_datasets?: Array<{ binding: string; dataset?: string }>;
+    worker_loaders?: Array<{ binding: string }>;
+    vectorize?: Array<{ binding: string; index_name: string }>;
+    pipelines?: Array<{ binding: string }>;
   };
-  const wranglerCompat = ensureWranglerCompat(root, readConfig(root), workerDir);
   const workerMain = wranglerConfig.main ?? 'index.js';
 
   // Resolve Void projectId via a three-level chain:
@@ -263,8 +274,9 @@ async function createCloudflarePrerenderRunner(options: {
   const mfOptions: PrerenderMiniflareOptions = {
     modules: collectPrerenderWorkerModules(workerDir, workerMain),
     modulesRoot: workerDir,
-    compatibilityDate: wranglerCompat.compatibilityDate,
-    compatibilityFlags: wranglerCompat.compatibilityFlags ?? [],
+    // As built, not as the app set them: the build adds the flags Void needs.
+    compatibilityDate: wranglerConfig.compatibility_date,
+    compatibilityFlags: wranglerConfig.compatibility_flags ?? [],
     // Marks this Worker as the build-time prerender runner, the only place the
     // built app answers path discovery. Deployed Workers never carry it.
     bindings: { ...bindings, __VOID_PRERENDER: '1' },
@@ -316,6 +328,33 @@ async function createCloudflarePrerenderRunner(options: {
     const plugin = { name: prerenderRateLimitPlugin, package: fileURLToPath(prerenderRenderUrl) };
     const bindingOptions = { type: prerenderRateLimitPlugin, plugin, options: {} };
     mfOptions.unsafeBindings = rateLimits.map(({ name }) => ({ name, ...bindingOptions }));
+  }
+
+  // Accepts writes and drops them, as in `vp dev`.
+  const datasets = wranglerConfig.analytics_engine_datasets;
+  if (Array.isArray(datasets) && datasets.length > 0) {
+    mfOptions.analyticsEngineDatasets = Object.fromEntries(
+      datasets.map(({ binding, dataset = binding }) => [binding, { dataset }]),
+    );
+  }
+
+  const workerLoaders = wranglerConfig.worker_loaders;
+  if (Array.isArray(workerLoaders) && workerLoaders.length > 0) {
+    mfOptions.workerLoaders = Object.fromEntries(workerLoaders.map(({ binding }) => [binding, {}]));
+  }
+
+  // Has no local version. Calling it throws an error that names the binding.
+  const indexes = wranglerConfig.vectorize;
+  if (Array.isArray(indexes) && indexes.length > 0) {
+    mfOptions.vectorize = Object.fromEntries(
+      indexes.map(({ binding, index_name }) => [binding, { index_name }]),
+    );
+  }
+
+  // Accepts events and drops them, as in `vp dev`.
+  const pipelines = wranglerConfig.pipelines;
+  if (Array.isArray(pipelines) && pipelines.length > 0) {
+    mfOptions.pipelines = pipelines.map(({ binding }) => binding);
   }
 
   // Local Chromium, as in `vp dev` and `vp preview`, so pages can render images.

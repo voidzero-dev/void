@@ -1,3 +1,4 @@
+import { BodyTooLarge, readBytes } from '@void/deploy-core/async';
 import { bytesToBase64 } from '../../shared/base64.ts';
 import { cfAccessHeaders } from '../../shared/cf-access.ts';
 import { getRawRuntimeEnv } from '../env/raw.ts';
@@ -7,6 +8,8 @@ import { PROVIDER_KEY_MAP } from './types.ts';
 import type { AiProvider, AiProviderFetchInit, AiProviderOptions } from './types.ts';
 
 const VOID_FILE_MARKER = '__voidFile';
+const PROXY_JSON_MAX_BYTES = 8 * 1024 * 1024;
+const PROVIDER_STREAM_MAX_BYTES = (PROXY_JSON_MAX_BYTES / 4) * 3;
 
 // Per-provider auth header/prefix for the self-host direct gateway path. The
 // gateway passes provider auth through unchanged, so each entry mirrors the
@@ -36,6 +39,8 @@ type SerializedFileInput = {
   name?: string;
   type?: string;
 };
+
+type SerializedDocument = { name: unknown; blob: SerializedFileInput };
 
 type SerializedProviderBody =
   | { type: 'none' }
@@ -114,6 +119,15 @@ function fileNameFromBlob(value: Blob): string | undefined {
   return typeof name === 'string' && name.length > 0 ? name : undefined;
 }
 
+async function serializeFile(file: Blob, name?: string): Promise<SerializedFileInput> {
+  return {
+    [VOID_FILE_MARKER]: true,
+    data: arrayBufferToBase64(await file.arrayBuffer()),
+    name,
+    type: file.type || undefined,
+  };
+}
+
 async function serializeFormData(form: FormData): Promise<SerializedProviderBody> {
   const entries: Array<{ name: string; value: string | SerializedFileInput }> = [];
   for (const [name, value] of form.entries()) {
@@ -121,20 +135,75 @@ async function serializeFormData(form: FormData): Promise<SerializedProviderBody
       entries.push({ name, value });
       continue;
     }
-    entries.push({
-      name,
-      value: {
-        [VOID_FILE_MARKER]: true,
-        data: arrayBufferToBase64(await value.arrayBuffer()),
-        name: fileNameFromBlob(value) ?? name,
-        type: value.type || undefined,
-      },
-    });
+    entries.push({ name, value: await serializeFile(value, fileNameFromBlob(value) ?? name) });
   }
   return { type: 'form', entries };
 }
 
-async function serializeProviderBody(body: unknown): Promise<SerializedProviderBody> {
+/** A document for `toMarkdown()`. Cloudflare's binding also reads only `blob`'s bytes and type. */
+function markdownDocument(document: unknown) {
+  const { name, blob } = (document ?? {}) as { name?: unknown; blob?: Blob };
+  if (typeof blob?.arrayBuffer !== 'function') {
+    throw new TypeError(
+      `ai: ai.toMarkdown() needs a Blob as 'blob'${typeof name === 'string' ? ` for '${name}'` : ''}. For bytes, pass { name, blob: new Blob([bytes], { type: 'application/pdf' }) } with the file's own type.`,
+    );
+  }
+  return { name, blob };
+}
+
+async function serializeDocuments(
+  items: unknown,
+): Promise<SerializedDocument | Array<SerializedDocument>> {
+  const docs = (Array.isArray(items) ? items : [items]).map(markdownDocument);
+  // Each file is padded separately. Even at exactly 8 MiB the JSON envelope won't fit.
+  const encodedBytes = docs.reduce((size, { blob }) => size + 4 * Math.ceil(blob.size / 3), 0);
+  if (encodedBytes >= PROXY_JSON_MAX_BYTES) {
+    throw markdownSizeError(PROVIDER_STREAM_MAX_BYTES);
+  }
+  const files = await Promise.all(
+    docs.map(async ({ name, blob }) => ({ name, blob: await serializeFile(blob) })),
+  );
+  return Array.isArray(items) ? files : files[0];
+}
+
+// A JSON replacer sees the actual values returned by getters and toJSON(), once per property.
+function checkModelValue(_key: string, value: unknown): unknown {
+  if (typeof value === 'object' && value !== null) {
+    for (const type of [Blob, ArrayBuffer, DataView, ReadableStream, FormData]) {
+      if (value instanceof type) {
+        throw new TypeError(
+          `ai: A model on a Void platform can't take the ${type.name} in this call, because Cloudflare's AI Gateway passes only JSON to models. If the model accepts it, send the file as a base64 string or as an array of numbers, such as Array.from(bytes) for a Uint8Array.`,
+        );
+      }
+    }
+  }
+  return value;
+}
+
+async function readProviderStream(
+  stream: ReadableStream,
+  signal: AbortSignal | null | undefined,
+): Promise<Uint8Array> {
+  try {
+    return await readBytes(stream, {
+      limit: PROVIDER_STREAM_MAX_BYTES,
+      signal: signal ?? undefined,
+    });
+  } catch (error) {
+    if (!(error instanceof BodyTooLarge)) {
+      throw error;
+    }
+    throw new Error(
+      `ai: The stream for ai.provider().fetch() is too large. A Void platform takes about ${PROVIDER_STREAM_MAX_BYTES / 1024 / 1024} MiB in one request.`,
+      { cause: error },
+    );
+  }
+}
+
+async function serializeProviderBody(
+  body: unknown,
+  signal: AbortSignal | null | undefined,
+): Promise<SerializedProviderBody> {
   if (body === undefined || body === null) {
     return { type: 'none' };
   }
@@ -169,6 +238,10 @@ async function serializeProviderBody(body: unknown): Promise<SerializedProviderB
 
   if (isBinaryView(body)) {
     return { type: 'base64', data: arrayBufferToBase64(copyBinaryView(body)) };
+  }
+
+  if (body instanceof ReadableStream) {
+    return { type: 'base64', data: bytesToBase64(await readProviderStream(body, signal)) };
   }
 
   return { type: 'json', value: body };
@@ -361,11 +434,43 @@ async function providerRequestBody(
     path,
     method: init?.method,
     headers: headersToRecord(init?.headers),
-    body: await serializeProviderBody(init?.body),
+    body: await serializeProviderBody(init?.body, init?.signal),
     providerKey: resolveProviderKey(provider, runtimeEnv, options),
     apiKeyHeader: options?.apiKeyHeader,
     apiKeyPrefix: options?.apiKeyPrefix,
   };
+}
+
+function markdownSizeError(maxFileBytes: number): Error {
+  return new Error(
+    `ai: The files for ai.toMarkdown() are too large. This Void platform takes about ${maxFileBytes / 1024 / 1024} MiB of files in one call.`,
+  );
+}
+
+/** Why the proxy didn't convert the files, from a response that isn't OK. */
+async function toMarkdownError(response: Response): Promise<Error> {
+  const text = await response.text();
+  // Only a proxy that has this route names its limit.
+  const maxFileBytes = /"maxFileBytes":(\d+)/.exec(text)?.[1];
+  if (response.status === 413 && maxFileBytes) {
+    return markdownSizeError(Number(maxFileBytes));
+  }
+  if (response.status === 408) {
+    return new Error(
+      'ai: The files for ai.toMarkdown() took too long to reach the Void platform. Try again, or send fewer or smaller files in one call.',
+    );
+  }
+  // An older proxy has no route for files. It also reads at most 1 MiB for a route it doesn't know.
+  if (text === '404 Not Found' || text === '{"error":"request body too large"}') {
+    return new Error(
+      'ai: This Void platform cannot convert files with ai.toMarkdown() yet. Ask its administrator to upgrade with `void platform upgrade`.',
+    );
+  }
+  return proxyError(response.status, text);
+}
+
+function proxyError(status: number, text: string): Error {
+  return new Error(`ai: Proxy request failed with ${status}: '${text}'.`);
 }
 
 type ProxySend = (
@@ -394,8 +499,7 @@ function makeProxyBackend(send: ProxySend, runtimeEnv: RuntimeEnv): AiBackend {
       throw limit;
     }
     if (options.throwOnError !== false && !res.ok) {
-      const text = await res.text();
-      throw new Error(`ai: Proxy request failed with ${res.status}: '${text}'.`);
+      throw proxyError(res.status, await res.text());
     }
     return res;
   }
@@ -423,7 +527,19 @@ function makeProxyBackend(send: ProxySend, runtimeEnv: RuntimeEnv): AiBackend {
       return res.json();
     },
     async toMarkdown(items, options) {
-      const res = await proxyFetch('toMarkdown', { inputs: items, options });
+      if (!items || (Array.isArray(items) && items.length === 0)) {
+        return (await proxyFetch('toMarkdown', { inputs: items, options })).json();
+      }
+      const inputs = await serializeDocuments(items);
+      // A separate route, so an older proxy can't pass the encoded files on as they are.
+      const res = await proxyFetch(
+        'toMarkdown-files',
+        { inputs, options },
+        { throwOnError: false },
+      );
+      if (!res.ok) {
+        throw await toMarkdownError(res);
+      }
       return res.json();
     },
   };
@@ -436,12 +552,15 @@ function makeServiceBindingBackend(proxy: Fetcher, runtimeEnv: RuntimeEnv): AiBa
         method: 'POST',
         signal,
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          action,
-          ...payload,
-          projectId: runtimeEnv.__PROJECT_ID,
-          aiToken: runtimeEnv.__VOID_PROXY_TOKEN,
-        }),
+        body: JSON.stringify(
+          {
+            action,
+            ...payload,
+            projectId: runtimeEnv.__PROJECT_ID,
+            aiToken: runtimeEnv.__VOID_PROXY_TOKEN,
+          },
+          action === 'run' ? checkModelValue : undefined,
+        ),
       }),
     runtimeEnv,
   );
@@ -461,7 +580,10 @@ function makeHttpBackend(token: string, projectId: string, runtimeEnv: RuntimeEn
         method: 'POST',
         signal,
         headers,
-        body: JSON.stringify({ action, ...payload, projectId }),
+        body: JSON.stringify(
+          { action, ...payload, projectId },
+          action === 'run' ? checkModelValue : undefined,
+        ),
         redirect: 'manual',
       }),
     runtimeEnv,

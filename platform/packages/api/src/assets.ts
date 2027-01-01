@@ -1,5 +1,6 @@
 import { extname } from 'node:path/posix';
 import {
+  CLOUDFLARE_UNKNOWN_ASSET_TYPE,
   CloudflareAssetDigestError,
   cloudflareAssetBase64Chunks,
   cloudflareAssetHash,
@@ -316,28 +317,9 @@ export async function computeAssetStreamHashes(
   };
 }
 
-/** MIME types that are text-based and should include charset=utf-8. */
-const CHARSET_TYPES = new Set([
-  'application/json',
-  'application/xml',
-  'application/manifest+json',
-  'image/svg+xml',
-]);
-
-/**
- * Determine content type from file path using the `mime` package (same as Wrangler).
- * Falls back to "application/null" for unknown extensions — a sentinel value that
- * signals CF to omit the Content-Type header. Matches Wrangler's behavior at
- * workers-sdk/packages/wrangler/src/assets.ts.
- */
 export function getContentType(path: string): string {
-  let contentType = mime.getType(path);
-  if (contentType && !contentType.includes('charset')) {
-    if (contentType.startsWith('text/') || CHARSET_TYPES.has(contentType)) {
-      contentType = `${contentType}; charset=utf-8`;
-    }
-  }
-  return contentType ?? 'application/null';
+  const type = mime.getType(path) ?? CLOUDFLARE_UNKNOWN_ASSET_TYPE;
+  return type.startsWith('text/') ? `${type}; charset=utf-8` : type;
 }
 
 type AssetUploadMetadata = { jwt: string; config?: AssetConfig };

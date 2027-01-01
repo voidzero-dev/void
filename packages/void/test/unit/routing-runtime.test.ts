@@ -1,8 +1,12 @@
 import { Hono } from 'hono';
 import type { Context, MiddlewareHandler } from 'hono';
+import { compress } from 'hono/compress';
+import { setCookie } from 'hono/cookie';
 import { etag } from 'hono/etag';
 import { HTTPException } from 'hono/http-exception';
+import { prettyJSON } from 'hono/pretty-json';
 import { matchedRoutes } from 'hono/route';
+import { appendTrailingSlash, trimTrailingSlash } from 'hono/trailing-slash';
 import { describe, expect, it, vi } from 'vite-plus/test';
 import { routeUrl } from 'void/routes';
 import { PAGES_PROTOCOL_VERSION } from '../../../edge/src/pages-protocol.ts';
@@ -12,8 +16,14 @@ import { PAGES_PRERENDER_HEADER } from '../../src/pages/request-kind.ts';
 import { decodePageData, serializePageData } from '../../src/pages/serialize.ts';
 import { _validateEnvOnce, defineEnv, env } from '../../src/runtime/env/public.ts';
 import { withRuntimeEnv } from '../../src/runtime/env/runtime.ts';
-import { defineHandler, defineHead, defineMiddleware } from '../../src/runtime/handler/index.ts';
+import {
+  defineHandler,
+  definePageAction,
+  defineHead,
+  defineMiddleware,
+} from '../../src/runtime/handler/index.ts';
 import type { CloudContext } from '../../src/runtime/handler/index.ts';
+import { convertReturnValue } from '../../src/runtime/handler/response.ts';
 import { createClientAssetTags, createManifestLoader } from '../../src/runtime/routing/assets.ts';
 import type { ClientManifest, ManifestLoader } from '../../src/runtime/routing/assets.ts';
 import { createErrorRenderer } from '../../src/runtime/routing/errors.ts';
@@ -23,6 +33,7 @@ import {
   createRoutingRuntime,
   hasRuntimeCredential,
   isDirectoryDenial,
+  isIntentionalNotFound,
   serveNodeRequest,
 } from '../../src/runtime/routing/index.ts';
 import type {
@@ -46,8 +57,9 @@ import {
   applyAssetCachePolicy,
   createAssetCachePolicy,
   createAssetFallback,
+  createBindingFilter,
   createWorkerFetch,
-  filterInternalBindings,
+  intentionalNotFoundRequests,
 } from '../../src/runtime/routing/worker.ts';
 import type { RuntimeEnvironment } from '../../src/runtime/routing/worker.ts';
 import type { StandardSchemaV1 } from '../../src/standard-schema.ts';
@@ -80,6 +92,46 @@ describe('typed HTTP execution', () => {
     await expect(response.text()).resolves.toBe('ok');
   });
 
+  it('calls a handler on its route module', async () => {
+    const app = new Hono();
+    const routes = {
+      GET: () => ({ ok: true }),
+      POST(this: { GET: () => unknown }) {
+        return this.GET();
+      },
+    };
+    app.post(
+      '/self',
+      createHttpRouteHandler(async () => routes, 'POST'),
+    );
+    const response = await app.request('/self', { method: 'POST' });
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ ok: true });
+  });
+
+  it.each([
+    ['with its own `call` property', Object.assign(() => ({ ok: true }), { call: 'x' })],
+    ['without `Function.prototype`', Object.setPrototypeOf(() => ({ ok: true }), null)],
+    [
+      'with its own `call` property after middleware',
+      defineHandler(
+        async (_c, next) => {
+          await next();
+        },
+        Object.assign(() => ({ ok: true }), { call: 'x' }),
+      ),
+    ],
+  ])('calls a handler %s', async (_name, handler) => {
+    const app = new Hono();
+    app.get(
+      '/call',
+      createHttpRouteHandler(async () => ({ GET: handler }), 'GET'),
+    );
+    const response = await app.request('/call');
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ ok: true });
+  });
+
   it('calls a wrapper around an exported composed handler', async () => {
     const app = new Hono();
     const composed = defineHandler(
@@ -101,6 +153,427 @@ describe('typed HTTP execution', () => {
     const response = await app.request('/traced');
     expect(response.headers.get('server-timing')).toBe('app;dur=1');
     await expect(response.text()).resolves.toBe('traced');
+  });
+
+  describe('applies c.status() and c.header() to a returned value', () => {
+    const maintenance = (c: CloudContext) => {
+      c.status(503);
+      c.header('Retry-After', '120');
+      return { message: 'Down for maintenance' };
+    };
+    it.each([
+      ['a handler', defineHandler(maintenance)],
+      [
+        'a handler after middleware',
+        defineHandler(async (_c, next) => {
+          await next();
+        }, maintenance),
+      ],
+      ['a validated handler', defineHandler.withValidator({})(maintenance)],
+    ])('%s', async (_name, handler) => {
+      const app = new Hono();
+      app.get(
+        '/maintenance',
+        createHttpRouteHandler(async () => ({ GET: handler }), 'GET'),
+      );
+      const response = await app.request('/maintenance');
+      expect(response.status).toBe(503);
+      expect(response.headers.get('retry-after')).toBe('120');
+      expect(response.headers.get('content-type')).toBe('application/json');
+      await expect(response.json()).resolves.toEqual({ message: 'Down for maintenance' });
+    });
+
+    describe('a handler that calls another handler as a function', () => {
+      const lookup = defineHandler.withValidator({})(() => ({ user: 1 }));
+      const get = (GET: (c: CloudContext) => unknown, use?: MiddlewareHandler) => {
+        const app = new Hono();
+        if (use) {
+          app.use(use);
+        }
+        app.get(
+          '/',
+          createHttpRouteHandler(async () => ({ GET }), 'GET'),
+        );
+        return app.request('/');
+      };
+
+      it('answers 204 after it drops the result', async () => {
+        const response = await get(async (c) => {
+          c.status(204);
+          await lookup(c);
+          return null;
+        });
+        expect(response.status).toBe(204);
+      });
+
+      it('sees the result without the status on c', async () => {
+        const response = await get(async (c) => {
+          c.status(404);
+          const found = (await lookup(c)) as Response;
+          return c.json({ ok: found.ok, status: found.status });
+        });
+        await expect(response.json()).resolves.toEqual({ ok: true, status: 200 });
+      });
+
+      it('sends a cookie once when it wraps the result again', async () => {
+        const response = await get(
+          async (c) => {
+            const found = (await lookup(c)) as Response;
+            return c.newResponse(found.body, found);
+          },
+          async (c, next) => {
+            setCookie(c, 'sid', '1');
+            await next();
+          },
+        );
+        expect(response.headers.getSetCookie()).toEqual(['sid=1; Path=/']);
+      });
+    });
+
+    const withPendingStatus = (value: null | undefined) => (c: CloudContext) => {
+      // Hono's types reject an informational status, but plain JavaScript can set one.
+      c.status(103);
+      c.header('X-A', 'handler');
+      return value;
+    };
+    it.each([null, undefined])('answers 204 for %s whatever the status on c', async (value) => {
+      const handler = withPendingStatus(value);
+      for (const GET of [
+        defineHandler(handler),
+        defineHandler(async (_c, next) => {
+          await next();
+        }, handler),
+        defineHandler.withValidator({})(handler),
+      ]) {
+        const app = new Hono();
+        app.get(
+          '/empty',
+          createHttpRouteHandler(async () => ({ GET }), 'GET'),
+        );
+        const response = await app.request('/empty');
+        expect(response.status).toBe(204);
+        expect(response.headers.get('x-a')).toBe('handler');
+      }
+    });
+
+    it("answers with the value's Content-Type over one set on c", async () => {
+      const app = new Hono();
+      app.get(
+        '/value',
+        createHttpRouteHandler(
+          async () => ({
+            GET: defineHandler((c) => {
+              c.header('Content-Type', 'text/plain');
+              return { ok: true };
+            }),
+          }),
+          'GET',
+        ),
+      );
+      const response = await app.request('/value');
+      expect(response.headers.get('content-type')).toBe('application/json');
+    });
+
+    it('answers 204 without the Content-Type of a handler called before', async () => {
+      const app = new Hono();
+      const lookup = defineHandler(
+        async (_c, next) => {
+          await next();
+        },
+        () => ({ ok: true }),
+      );
+      app.get(
+        '/empty',
+        createHttpRouteHandler(
+          async () => ({
+            GET: defineHandler(async (c) => {
+              await lookup(c);
+              return null;
+            }),
+          }),
+          'GET',
+        ),
+      );
+      const response = await app.request('/empty');
+      expect(response.status).toBe(204);
+      expect(response.headers.get('content-type')).toBeNull();
+    });
+
+    it('keeps 204 for null and text/html for a string', async () => {
+      const app = new Hono();
+      const respond = (value: string | null) =>
+        createHttpRouteHandler(
+          async () => ({
+            GET: defineHandler((c) => {
+              c.header('X-A', 'handler');
+              return value;
+            }),
+          }),
+          'GET',
+        );
+      app.get('/empty', respond(null));
+      app.get('/html', respond('<p>hi</p>'));
+      const empty = await app.request('/empty');
+      expect(empty.status).toBe(204);
+      expect(empty.headers.get('x-a')).toBe('handler');
+      const html = await app.request('/html');
+      expect(html.headers.get('content-type')).toBe('text/html; charset=utf-8');
+      expect(html.headers.get('x-a')).toBe('handler');
+      await expect(html.text()).resolves.toBe('<p>hi</p>');
+    });
+
+    it('keeps headers and cookies that middleware sets before next()', async () => {
+      const app = new Hono();
+      app.use(async (c, next) => {
+        c.header('X-A', 'middleware');
+        setCookie(c, 'session', 'abc');
+        await next();
+      });
+      app.get(
+        '/value',
+        createHttpRouteHandler(async () => ({ GET: defineHandler(() => ({ ok: true })) }), 'GET'),
+      );
+      const response = await app.request('/value');
+      expect(response.headers.get('x-a')).toBe('middleware');
+      expect(response.headers.get('set-cookie')).toBe('session=abc; Path=/');
+    });
+
+    it.each([204, 304] as const)(
+      'answers a body after c.status(%i) as c.json() does',
+      async (status) => {
+        const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+          const app = new Hono();
+          app.get(
+            '/value',
+            createHttpRouteHandler(
+              async () => ({
+                GET: defineHandler((c) => {
+                  c.status(status);
+                  return { ok: true };
+                }),
+              }),
+              'GET',
+            ),
+          );
+          const lookup = defineHandler.withValidator({})(() => ({ ok: true }));
+          const validated = defineHandler(async (c, next) => {
+            c.status(status);
+            await next();
+          }, lookup);
+          app.get(
+            '/validated',
+            createHttpRouteHandler(async () => ({ GET: validated as never }), 'GET'),
+          );
+          app.get('/json', (c) => {
+            c.status(status);
+            return c.json({ ok: true });
+          });
+          const value = await app.request('/value');
+          expect(value.status).toBe(500);
+          expect(value.status).toBe((await app.request('/json')).status);
+          expect((await app.request('/validated')).status).toBe(500);
+        } finally {
+          log.mockRestore();
+        }
+      },
+    );
+
+    const answer = (GET: unknown, use?: MiddlewareHandler) => {
+      const app = new Hono();
+      if (use) {
+        app.use(use);
+      }
+      app.get(
+        '/',
+        createHttpRouteHandler(async () => ({ GET: GET as (c: CloudContext) => unknown }), 'GET'),
+      );
+      return app.request('/');
+    };
+
+    it('keeps the status when handler middleware sets a header after next()', async () => {
+      const response = await answer(
+        defineHandler(
+          async (c, next) => {
+            await next();
+            c.header('X-After', String(c.res.status));
+          },
+          defineHandler.withValidator({})(maintenance) as never,
+        ),
+      );
+      expect(response.status).toBe(503);
+      expect(response.headers.get('retry-after')).toBe('120');
+      expect(response.headers.get('x-after')).toBe('503');
+    });
+
+    it('applies a status and one cookie that middleware sets before next()', async () => {
+      const before: MiddlewareHandler = async (c, next) => {
+        c.status(202);
+        setCookie(c, 'sid', '1');
+        await next();
+      };
+      for (const response of [
+        await answer(() => ({ ok: true }), before),
+        await answer(defineHandler(before, () => ({ ok: true }))),
+      ]) {
+        expect(response.status).toBe(202);
+        expect(response.headers.getSetCookie()).toEqual(['sid=1; Path=/']);
+      }
+    });
+
+    it('leaves the result of another handler as it is', async () => {
+      const inner = defineHandler.withValidator({})(maintenance);
+      const response = await answer((c: CloudContext) => inner(c));
+      expect(response.status).toBe(200);
+      expect(response.headers.get('retry-after')).toBeNull();
+    });
+
+    it.each([
+      ['a validated handler', defineHandler.withValidator({})(maintenance)],
+      ['a handler with middleware', defineHandler(async (_c, next) => next(), maintenance)],
+    ])('calls a wrapper around %s that other middleware wraps', async (_name, inner) => {
+      const guarded = new Proxy(inner, {
+        apply: (_target, _thisArg, [c]: [CloudContext]) => c.text('denied', 403),
+      });
+      for (const GET of [
+        defineHandler(async (_c, next) => next(), guarded as never),
+        definePageAction(guarded, { reload: false }),
+      ]) {
+        const response = await answer(GET);
+        expect(response.status).toBe(403);
+      }
+    });
+
+    it('runs inner middleware again when outer middleware calls next() again', async () => {
+      const response = await answer(
+        defineHandler(
+          async (_c, next) => {
+            await next();
+            await next();
+          },
+          defineHandler(async (c) => c.text('no', 401), maintenance) as never,
+        ),
+      );
+      expect(response.status).toBe(401);
+    });
+
+    it.each([
+      ['a value', () => ({ ok: true })],
+      ['a Response', (c: CloudContext) => c.json({ ok: true })],
+    ])('answers with %s when middleware does not await next()', async (_name, handler) => {
+      const response = await answer(
+        defineHandler(
+          ((_c: CloudContext, next: () => Promise<void>) => {
+            void next();
+          }) as never,
+          handler as () => unknown,
+        ),
+      );
+      expect(response.headers.get('content-type')).toBe('application/json');
+      await expect(response.json()).resolves.toEqual({ ok: true });
+    });
+
+    describe('waits as often as calling the handler does', () => {
+      const wait: MiddlewareHandler = async (_c, next) => {
+        await next();
+      };
+      const pass: MiddlewareHandler = (_c, next) => next();
+      const drop = ((_c: CloudContext, next: () => Promise<void>) => {
+        void next();
+      }) as never;
+      const validated = defineHandler.withValidator({})((c) => c.json({ ok: true })) as never;
+      it.each([
+        ['nested middleware', defineHandler(wait, drop, defineHandler(drop, validated) as never)],
+        [
+          'a page action',
+          defineHandler(wait, drop, definePageAction(validated, { reload: false }) as never),
+        ],
+        [
+          'a validated handler',
+          defineHandler(
+            wait,
+            defineHandler(drop, defineHandler(pass, validated) as never) as never,
+          ),
+        ],
+      ])('%s', async (_name, handler) => {
+        const app = new Hono();
+        app.get('/', async (c) => convertReturnValue(await handler(c as unknown as CloudContext)));
+        const called = await app.request('/');
+        const routed = await answer(handler);
+        expect(await routed.text()).toBe(await called.text());
+        expect([...routed.headers]).toEqual([...called.headers]);
+      });
+    });
+
+    it('runs each level once per next() call, in order', async () => {
+      const calls: Array<string> = [];
+      const trace =
+        (name: string, times = 1): MiddlewareHandler =>
+        async (_c, next) => {
+          calls.push(name);
+          for (let i = 0; i < times; i++) {
+            await next();
+          }
+          calls.push(`/${name}`);
+        };
+      const inner = defineHandler(trace('inner'), () => {
+        calls.push('handler');
+        return { ok: true };
+      });
+      await answer(defineHandler(trace('outer', 2), inner as never));
+      const once = ['inner', 'handler', '/inner'];
+      expect(calls).toEqual(['outer', ...once, ...once, '/outer']);
+    });
+
+    it("keeps a returned Response's headers over ones set on c in a composed handler", async () => {
+      const response = await answer(
+        defineHandler(
+          async (_c, next) => next(),
+          (c) => {
+            c.header('X-A', 'context');
+            return new Response('ok', { headers: { 'X-A': 'response' } });
+          },
+        ),
+      );
+      expect(response.headers.get('x-a')).toBe('response');
+    });
+
+    it('leaves the response of a handler that a validated handler calls before it returns null', async () => {
+      const called = defineHandler(
+        async (_c, next) => next(),
+        () => ({ called: true }),
+      );
+      const response = await answer(
+        defineHandler.withValidator({})(async (c) => {
+          await called(c);
+          return null;
+        }),
+        async (_c, next) => next(),
+      );
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toEqual({ called: true });
+    });
+
+    it('answers 500 for a value that JSON cannot represent', async () => {
+      const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        expect((await answer(() => () => {})).status).toBe(500);
+      } finally {
+        log.mockRestore();
+      }
+    });
+
+    it('serializes a value once', async () => {
+      const toJSON = vi.fn(() => ({ ok: true }));
+      await answer(() => ({ toJSON }));
+      expect(toJSON).toHaveBeenCalledTimes(1);
+    });
+
+    it('leaves the answer of middleware that does not call next()', async () => {
+      const response = await answer(defineHandler(async (c) => c.text('no', 401), maintenance));
+      expect(response.status).toBe(401);
+      expect(response.headers.get('retry-after')).toBeNull();
+    });
   });
 
   it('keeps directory denials out of the native asset fallback', async () => {
@@ -129,6 +602,223 @@ describe('typed HTTP execution', () => {
     expect((await read('/private', 'HEAD')).status).toBe(404);
     expect(files).not.toHaveBeenCalled();
     expect(await (await read('/missing', 'GET')).text()).toBe('same-path asset');
+  });
+
+  it.each([
+    ['a managed SPA', { managedDispatch: true }],
+    ['the Node dev server', { nodeTarget: true }],
+    ['a native Worker', {}],
+  ])('keeps the 404 of a returned value out of the file fallback of %s', async (_name, options) => {
+    const app = new Hono();
+    const routing = createRoutingRuntime(app, options);
+    app.use(routing.contextMiddleware);
+    if (!('managedDispatch' in options || 'nodeTarget' in options)) {
+      app.notFound(routing.trackNotFound());
+    }
+    app.use('/compressed', compress({ threshold: 0 }));
+    app.use('/cloned', async (c, next) => {
+      await next();
+      c.res = c.res.clone();
+      c.header('x-after', 'yes');
+    });
+    app.use('/wrapped', async (c, next) => {
+      await next();
+      c.res = c.json({ data: await c.res.json() }, c.res.status as 404);
+      c.header('x-route', 'yes');
+    });
+    app.use('/retried', async (c, next) => {
+      await next();
+      c.res = undefined;
+      c.res = await (c as unknown as CloudContext).rewrite('/unknown');
+    });
+    app.use('/retried-rebuilt', async (c, next) => {
+      await next();
+      c.res = undefined;
+      c.res = await (c as unknown as CloudContext).rewrite('/unknown');
+      c.res = new Response(c.res.body, c.res);
+    });
+    app.use('/new-request', async (c, next) => {
+      c.req.raw = new Request(c.req.raw);
+      await next();
+    });
+    app.use('/rewritten', (c) => (c as unknown as CloudContext).rewrite('/plain'));
+    app.use('/rebuilt', async (c, next) => {
+      await next();
+      c.res = new Response(c.res.body, c.res);
+    });
+    app.use('/rewritten-new-request', async (c, next) => {
+      c.req.raw = new Request(c.req.raw);
+      await next();
+    });
+    for (const path of ['/rebuilt', '/rewritten-new-request']) {
+      app.get(path, (c) => (c as unknown as CloudContext).rewrite('/plain'));
+    }
+    app.use('/dropped', async (c, next) => {
+      await (c as unknown as CloudContext).rewrite('/plain');
+      await next();
+    });
+    const missing = createHttpRouteHandler(
+      async () => ({
+        GET: (c: CloudContext) => {
+          c.status(404);
+          c.header('x-route', 'yes');
+          return { missing: true };
+        },
+      }),
+      'GET',
+    );
+    for (const path of [
+      '/plain',
+      '/compressed',
+      '/cloned',
+      '/wrapped',
+      '/new-request',
+      '/retried',
+      '/retried-rebuilt',
+    ]) {
+      app.get(path, missing);
+    }
+    app.get(
+      '/guarded',
+      routing.directoryMiddleware([['_middleware.ts', (_c, next) => next()]], missing, (c) =>
+        c.text('not found', 404),
+      ),
+    );
+    const files = vi.fn(async () => new Response('file'));
+    const assets = createAssetFallback({ serveSpaFallback: true });
+    const read = async (path: string, method = 'GET') => {
+      const request = new Request(`https://app.test${path}`, {
+        method,
+        headers: { 'Accept-Encoding': 'gzip' },
+      });
+      const env = { ASSETS: { fetch: files } };
+      const response = await assets(request, env, await app.fetch(request, env, {} as never));
+      return { response, kept: isIntentionalNotFound(request) };
+    };
+    for (const path of [
+      '/plain',
+      '/compressed',
+      '/cloned',
+      '/wrapped',
+      '/new-request',
+      '/rewritten',
+      '/rebuilt',
+      '/rewritten-new-request',
+      '/guarded',
+    ]) {
+      for (const method of ['GET', 'HEAD']) {
+        const { response, kept } = await read(path, method);
+        expect(response.status, `${method} ${path}`).toBe(404);
+        expect(response.headers.get('x-route'), `${method} ${path}`).toBe('yes');
+        expect(kept, `${method} ${path}`).toBe(true);
+      }
+    }
+    expect(await (await read('/plain')).response.json()).toEqual({ missing: true });
+    expect(files).not.toHaveBeenCalled();
+    for (const path of ['/dropped', '/retried', '/unknown']) {
+      const { response, kept } = await read(path);
+      expect(await response.text(), path).toBe('file');
+      expect(kept, path).toBe(false);
+    }
+    // A native Worker keeps any 404 without a body that middleware rebuilds.
+    if ('managedDispatch' in options || 'nodeTarget' in options) {
+      expect((await read('/retried-rebuilt', 'HEAD')).kept).toBe(false);
+    }
+  });
+
+  describe.each([
+    ['a managed SPA', { managedDispatch: true }],
+    ['the Node dev server', { nodeTarget: true }],
+    ['a native Worker', {}],
+  ])('a returned 404 and c.rewrite() in %s', (_name, options) => {
+    const setup = () => {
+      const app = new Hono();
+      const routing = createRoutingRuntime(app, options);
+      app.use(routing.contextMiddleware);
+      if (!('managedDispatch' in options || 'nodeTarget' in options)) {
+        app.notFound(routing.trackNotFound());
+      }
+      const read = async (path: string) => {
+        const request = new Request(`https://app.test${path}`);
+        const env = { ASSETS: { fetch: async () => new Response('file') } };
+        const response = await createAssetFallback({ serveSpaFallback: true })(
+          request,
+          env,
+          await app.fetch(request, env, {} as never),
+        );
+        return {
+          status: response.status,
+          body: await response.text(),
+          kept: isIntentionalNotFound(request),
+        };
+      };
+      return { app, routing, read };
+    };
+    const missing = createHttpRouteHandler(
+      async () => ({
+        GET: (c: CloudContext) => {
+          c.status(404);
+          return { missing: true };
+        },
+      }),
+      'GET',
+    );
+
+    it('keeps the 404 when middleware on both sides of the rewrite replaces it', async () => {
+      const { app, routing, read } = setup();
+      app.use('/alias', prettyJSON());
+      app.get('/alias', (c) => (c as unknown as CloudContext).rewrite('/dir/missing'));
+      app.get(
+        '/dir/missing',
+        routing.directoryMiddleware([['dir/_middleware.ts', prettyJSON()]], missing, (c) =>
+          c.text('not found', 404),
+        ),
+      );
+      expect(await read('/alias?pretty')).toEqual({
+        status: 404,
+        body: JSON.stringify({ missing: true }, null, 2),
+        kept: true,
+      });
+    });
+
+    it.each(['direct', 'clone', 'body', 'pretty'])(
+      'keeps a saved %s response after a fallback rewrite misses',
+      async (kind) => {
+        const { app, read } = setup();
+        app.use('/saved', async (c, next) => {
+          await next();
+          const original =
+            kind === 'clone'
+              ? c.res.clone()
+              : kind === 'body'
+                ? new Response(c.res.body, c.res)
+                : c.res;
+          c.res = await (c as unknown as CloudContext).rewrite('/none');
+          if (c.res.status === 404) {
+            c.res = original;
+          }
+        });
+        if (kind === 'pretty') {
+          app.use('/saved', prettyJSON());
+        }
+        app.get('/saved', missing);
+        const { status, body, kept } = await read('/saved?pretty');
+        expect({ status, kept }).toEqual({ status: 404, kept: true });
+        expect(JSON.parse(body)).toEqual({ missing: true });
+      },
+    );
+
+    // No directory middleware here, because it makes the runtime track every rewritten 404.
+    it('serves the file for a miss that middleware saved before the route ran', async () => {
+      const { app, read } = setup();
+      app.use('/saved', async (c, next) => {
+        const fallback = await (c as unknown as CloudContext).rewrite('/none');
+        await next();
+        c.res = fallback;
+      });
+      app.get('/saved', missing);
+      expect(await read('/saved')).toEqual({ status: 200, body: 'file', kept: false });
+    });
   });
 
   it('keeps a reused bodyless denial from accumulating clone wrappers', async () => {
@@ -658,12 +1348,179 @@ function worker(overrides: Partial<Parameters<typeof createWorkerFetch>[0]> = {}
     assets: createAssetFallback(),
     withRawEnv: wrap,
     withRuntimeEnv: wrap,
-    filterBindings: (env) => filterInternalBindings(env, ['__VOID_']),
+    filterBindings: createBindingFilter(['__VOID_']),
     internalRoute: async () => new Response(null, { status: 404 }),
     collectPrerenderPaths: async () => ['/page'],
     ...overrides,
   });
 }
+describe('static page at a redirected path', () => {
+  // Like Cloudflare's asset binding: a page has one URL, and other spellings of it redirect there.
+  const ASSETS = {
+    fetch: async (request: Request): Promise<Response> => {
+      const url = new URL(request.url);
+      const clean = url.pathname.replace(/^\/\/+/, '/').replace(/(?:\.html|\/)$/, '');
+      const path = {
+        '/about': '/about',
+        '/admin': '/admin',
+        '/docs': '/docs/',
+        '/docs/index': '/docs/',
+        '/login': '/login/',
+      }[clean];
+      if (path === undefined) {
+        return new Response(null, { status: 404 });
+      }
+      if (request.redirect === 'manual' && path !== url.pathname) {
+        return new Response(null, { status: 307, headers: { Location: path } });
+      }
+      const response = new Response(`page at ${path}`);
+      Object.defineProperty(response, 'redirected', { value: path !== url.pathname });
+      Object.defineProperty(response, 'url', { value: new URL(path + url.search, url).href });
+      return response;
+    },
+  };
+  const get = async (
+    middleware: MiddlewareHandler,
+    url: string,
+    headers?: Record<string, string>,
+    env: RuntimeEnvironment = {},
+  ): Promise<string> => {
+    const app = new Hono();
+    const managedDispatch = env.__VOID_ACCESS_IDENTITY !== undefined;
+    app.use(createRoutingRuntime(app, { managedDispatch }).contextMiddleware);
+    app.use(middleware);
+    const response = await worker({ app })(
+      new Request(url, { headers }),
+      { ...env, ASSETS },
+      context,
+    );
+    return `${response.status} ${response.headers.get('location') ?? (await response.text())}`;
+  };
+
+  it.each(['/admin', '/admin/', '/admin.html', '/admin.html?a=1', '//admin'])(
+    'runs middleware for the page at %s',
+    async (path) => {
+      const seen: Array<string> = [];
+      const guard: MiddlewareHandler = async (c, next) => {
+        seen.push(c.req.path);
+        return c.req.path === '/admin' ? c.redirect('/login') : next();
+      };
+      expect(await get(guard, `https://app.test${path}`)).toBe('302 /login');
+      expect(seen.at(-1)).toBe('/admin');
+      expect(await get((_, next) => next(), `https://app.test${path}`)).toBe('200 page at /admin');
+    },
+  );
+
+  it('serves the page when middleware only redirects back', async () => {
+    expect(await get(trimTrailingSlash(), 'https://app.test/docs?a=1')).toBe('200 page at /docs/');
+    expect(await get(appendTrailingSlash(), 'https://app.test/admin/')).toBe('200 page at /admin');
+    const login: MiddlewareHandler = async (c, next) =>
+      c.req.path === '/login' ? next() : c.redirect(`/login?next=${encodeURIComponent(c.req.url)}`);
+    expect(await get(login, 'https://app.test/login')).toBe('200 page at /login/');
+  });
+
+  it.each([
+    ['/admin/', './', '302 https://app.test/'],
+    ['/docs', 'welcome', '302 https://app.test/docs/welcome'],
+    ['/admin/', 'admin/', '200 page at /admin'],
+  ])('resolves a relative redirect from the page: %s to %s', async (path, location, expected) => {
+    const redirect: MiddlewareHandler = async (c, next) =>
+      ['/admin', '/docs/'].includes(c.req.path) ? c.redirect(location) : next();
+    expect(await get(redirect, `https://app.test${path}`)).toBe(expected);
+    // The Pages client gets the same redirect as a 200.
+    expect(
+      await get(redirect, `https://app.test${path}`, { 'X-VoidPages-Redirect': 'manual' }),
+    ).toBe(expected.replace('302', '200'));
+  });
+
+  it('serves the file when trimming the slash would redirect back to the pre-rewrite URL', async () => {
+    const response = await get(
+      trimTrailingSlash(),
+      'https://app.test/docs/index.html',
+      { 'X-Void-Original-URL': 'https://app.test/docs' },
+      { __VOID_ACCESS_IDENTITY: '2' },
+    );
+    expect(response).toBe('200 page at /docs/');
+  });
+
+  it('keeps a relative redirect at the canonical page after a platform rewrite', async () => {
+    const redirect: MiddlewareHandler = async (c, next) =>
+      c.req.path === '/about' ? c.redirect('welcome') : next();
+    const url = 'https://app.test/about.html';
+    const headers = { 'X-Void-Original-URL': 'https://app.test/legacy/about' };
+    const env = { __VOID_ACCESS_IDENTITY: '2' };
+    expect(await get(redirect, url, headers, env)).toBe('302 https://app.test/welcome');
+    expect(await get(redirect, url, { ...headers, 'X-VoidPages-Redirect': 'manual' }, env)).toBe(
+      '200 https://app.test/welcome',
+    );
+  });
+
+  it('ignores a client-supplied original URL in a native framework Worker', async () => {
+    // Framework wrappers call the fallback directly, without createWorkerFetch.
+    const request = new Request('https://app.test/admin.html', {
+      headers: { 'X-Void-Original-URL': 'https://app.test/login' },
+    });
+    const response = await createAssetFallback()(
+      request,
+      { ASSETS },
+      new Response(null, { status: 404 }),
+      () => Response.redirect('https://app.test/login'),
+    );
+    expect(response.status).toBe(302);
+    expect(response.headers.get('location')).toBe('https://app.test/login');
+  });
+
+  it('keeps a response with a location that is not a redirect', async () => {
+    const report: MiddlewareHandler = async (c, next) =>
+      c.req.path === '/admin' ? c.text('pending', 202, { Location: '/admin.html' }) : next();
+    expect(await get(report, 'https://app.test/admin.html')).toBe('202 /admin.html');
+  });
+
+  const errors = createErrorRenderer({ projectRoot: '/project', homeDir: '/home' });
+  it.each<[string, (routing: RoutingRuntime) => (c: Context) => Promise<Response>]>([
+    ['Pages', (routing) => createPagesFallback({ routing, errors })],
+    [
+      'SSR',
+      (routing) =>
+        createSsrFallback({
+          routing,
+          load: async () => ({}),
+          assets: async () => ({ css: '', body: '', preloads: '' }),
+        }),
+    ],
+    ['asset-only', (routing) => createAssetNotFound({ routing })],
+  ])('serves a rewritten page in place only when a rule names it (%s)', async (_, fallback) => {
+    const app = new Hono();
+    const routing = createRoutingRuntime(app);
+    app.use(routing.contextMiddleware);
+    app.use(
+      routing.routingMiddleware([
+        { source: '/named', destination: '/admin.html', status: 200, force: true },
+        { source: '/files/*', destination: '/:splat', status: 200, force: true },
+      ]),
+    );
+    app.get('/code/*', (c) => (c as unknown as RoutingContext).rewrite(c.req.path.slice(5)));
+    app.notFound(fallback(routing));
+    const answers = ['/named', '/files/admin.html', '/code/admin.html'].map(async (path) => {
+      const request = new Request(`https://app.test${path}`, { redirect: 'manual' });
+      const response = await app.fetch(request, { ASSETS }, context);
+      return `${response.status} ${response.headers.get('location') ?? (await response.text())}`;
+    });
+    expect(await Promise.all(answers)).toEqual(['200 page at /admin', '307 /admin', '307 /admin']);
+  });
+
+  it('keeps an intentional 404 for the page', async () => {
+    const hide: MiddlewareHandler = async (c, next) => {
+      if (c.req.path !== '/admin') {
+        return next();
+      }
+      intentionalNotFoundRequests.add(c.req.raw);
+      return c.text('hidden', 404);
+    };
+    expect(await get(hide, 'https://app.test/admin.html')).toBe('404 hidden');
+  });
+});
+
 describe('Void header boundary', () => {
   const seen = (names: ReadonlyArray<string>) => {
     const app = new Hono<{ Bindings: RuntimeEnvironment }>();
@@ -1017,17 +1874,32 @@ describe('typed Worker fetch execution', () => {
   });
   it('hides capabilities through property lookup, membership, enumeration and descriptors only when selected', () => {
     const env = { __VOID_TOKEN: 'private', VOID_NORMAL: 'public', ISR_CACHE: 'user-cache' };
-    const publicEnv = filterInternalBindings(env, ['__VOID_']);
+    const publicEnv = createBindingFilter(['__VOID_'])(env);
     expect(publicEnv.ISR_CACHE).toBe('user-cache');
-    const hidden = filterInternalBindings(env, ['__VOID_'], ['ISR_CACHE']);
+    const hidden = createBindingFilter(['__VOID_'], ['ISR_CACHE'])(env);
     expect(hidden.__VOID_TOKEN).toBeUndefined();
     expect('ISR_CACHE' in hidden).toBe(false);
     expect(Object.keys(hidden)).toEqual(['VOID_NORMAL']);
     expect(Object.getOwnPropertyDescriptor(hidden, '__VOID_TOKEN')).toBeUndefined();
   });
+  it('gives each env one filtered env, so what is kept for it lasts across requests', () => {
+    const filter = createBindingFilter(['__VOID_']);
+    const env: RuntimeEnvironment = { PUBLIC: 'one' };
+    const filtered = filter(env);
+    env.PUBLIC = 'two';
+    expect(filter(env)).toBe(filtered);
+    expect(filtered.PUBLIC).toBe('two');
+    expect(filter({ ...env })).not.toBe(filtered);
+  });
 });
 
 describe('typed asset fallthrough', () => {
+  it('defaults missing JSON types without adding a charset', () => {
+    const request = new Request('https://app.test/assets/app-settings.json');
+    const response = applyAssetCachePolicy(request, new Response(null));
+    expect(response.headers.get('content-type')).toBe('application/json');
+  });
+
   it.each([['private, max-age=60'], ['no-store'], ['no-cache'], ['public, max-age=120']])(
     'preserves the authored %s policy for hashed assets',
     (policy) => {
@@ -2913,6 +3785,200 @@ describe('page loaders and actions composed with defineHandler middleware', () =
     );
     expect(form.headers.get('Content-Type')).toContain('text/html');
     expect(await form.text()).toContain('"errors":{"title":"Required"}');
+  });
+
+  // The router reads a 4xx or 5xx answer as a failed action.
+  describe.each(['loader', 'loader middleware', 'app middleware'] as const)(
+    'actions on a page with HTTP 503 set by %s',
+    (source) => {
+      const setStatus = defineMiddleware(async (c, next) => {
+        c.status(503);
+        c.header('Retry-After', '120');
+        await next();
+      });
+      const createApp = (create: unknown) =>
+        createPageApp(
+          {
+            loader: defineHandler(source === 'loader middleware' ? setStatus : passThrough, (c) => {
+              if (source === 'loader') {
+                c.status(503);
+                c.header('Retry-After', '120');
+              }
+              return { notes: ['fresh'] };
+            }),
+            actions: { create },
+          },
+          source === 'app middleware' ? setStatus : undefined,
+        );
+
+      it.each([
+        ['a finished action', defineHandler(() => {}), null],
+        [
+          'a validated action',
+          defineHandler.withValidator({ body: schema() })(async () => {}),
+          null,
+        ],
+        [
+          'invalid input',
+          defineHandler.withValidator({ body: schema('Required') })(async () => {}),
+          { title: 'Required' },
+        ],
+        [
+          'a thrown ValidationError',
+          defineHandler((c) => {
+            c.status(422);
+            throw new ValidationError({ title: 'Taken' });
+          }),
+          { title: 'Taken' },
+        ],
+      ])('answers the router with 200 and the page after %s', async (_name, action, errors) => {
+        const response = await post(createApp(action), {});
+        expect(response.status).toBe(200);
+        expect(response.headers.get('X-VoidPages')).toBe('true');
+        expect(response.headers.get('Retry-After')).toBe('120');
+        expect(decodePageData(await response.json())).toMatchObject({
+          props: { notes: ['fresh'] },
+          errors,
+        });
+      });
+
+      it('keeps the page status for a form posted without JavaScript', async () => {
+        const response = await post(createApp(defineHandler(() => {})), {}, false);
+        expect(response.status).toBe(503);
+        expect(response.headers.get('Content-Type')).toContain('text/html');
+        expect(await response.text()).toContain('{"notes":["fresh"]}');
+      });
+
+      it.each([201, 409, 503] as const)(
+        'answers the router with the %i that the action or its middleware sets',
+        async (own) => {
+          const setOwn = defineMiddleware(async (c, next) => {
+            c.status(own);
+            await next();
+          });
+          for (const action of [
+            defineHandler((c) => c.status(own)),
+            defineHandler(setOwn, () => {}),
+          ]) {
+            const response = await post(createApp(action), {});
+            expect(response.status).toBe(own);
+            expect(decodePageData(await response.json())).toMatchObject({
+              props: { notes: ['fresh'] },
+            });
+          }
+        },
+      );
+    },
+  );
+
+  it.each([undefined, 200, 503] as const)(
+    'keeps an action conflict set through a saved status setter when the loader sets %s',
+    async (pageStatus) => {
+      let markConflict: () => void;
+      const app = createPageApp(
+        {
+          loader: defineHandler((c) => {
+            if (pageStatus) {
+              c.status(pageStatus);
+            }
+            return { notes: ['unchanged'] };
+          }),
+          actions: { create: defineHandler(() => markConflict()) },
+        },
+        async (c, next) => {
+          const { status } = c;
+          markConflict = () => status(409);
+          await next();
+        },
+      );
+      expect((await post(app, {})).status).toBe(409);
+    },
+  );
+
+  it.each([103, 204, 205, 304] as const)(
+    'renders the page after an action sets %i, which allows no body',
+    async (status) => {
+      const create = defineHandler((c) => {
+        c.status(status);
+        return status === 204 ? c.body(null) : undefined;
+      });
+      const props = { notes: ['fresh'] };
+      const unavailable = defineMiddleware(async (c, next) => {
+        c.status(503);
+        await next();
+      });
+      for (const [pageStatus, loader, appMiddleware] of [
+        [200, defineHandler(() => props)],
+        [200, defineHandler((c) => c.json(props))],
+        [200, defineHandler((c) => (c.status(200), props))],
+        [503, defineHandler((c) => (c.status(503), props))],
+        [503, defineHandler(() => props), unavailable],
+      ] as const) {
+        const app = createPageApp({ loader, actions: { create } }, appMiddleware);
+        const json = await post(app, {});
+        expect(json.status).toBe(200);
+        expect(decodePageData(await json.json())).toMatchObject({ props });
+        const html = await post(app, {}, false);
+        expect(html.status).toBe(pageStatus);
+        expect(await html.text()).toContain('{"notes":["fresh"]}');
+      }
+    },
+  );
+
+  it.each([201, 303] as const)(
+    'keeps a %i that the loader sets after an action',
+    async (status) => {
+      const loader = defineHandler((c) => {
+        c.status(status);
+        c.header('Location', '/notes/1');
+        return {};
+      });
+      const app = createPageApp({ loader, actions: { create: defineHandler(() => {}) } });
+      const response = await post(app, {});
+      expect(response.status).toBe(status);
+      expect(response.headers.get('Location')).toBe('/notes/1');
+    },
+  );
+
+  it('runs the action after middleware sets a status that no response can have', async () => {
+    const early = defineMiddleware(async (c, next) => {
+      c.status(103);
+      await next();
+    });
+    const loader = defineHandler((c) => (c.status(503), {}));
+    const statusAfter = async (create: (c: CloudContext) => unknown, pages = true) => {
+      const app = createPageApp({ loader, actions: { create: defineHandler(create) } }, early);
+      return (await post(app, {}, pages)).status;
+    };
+    expect(await statusAfter((c) => c.redirect('/next', 303))).toBe(303);
+    expect(await statusAfter((c) => c.text('Taken', 409))).toBe(409);
+    expect(await statusAfter(() => {})).toBe(200);
+    expect(await statusAfter(() => {}, false)).toBe(503);
+  });
+
+  it.each([
+    ['the page', () => {}],
+    ['a redirect', (c: CloudContext) => c.redirect('/next')],
+    ['an error response', (c: CloudContext) => c.json({}, 409)],
+    [
+      'an exception',
+      () => {
+        throw new HTTPException(403);
+      },
+    ],
+  ])('leaves `c.status` as it was after an action that ends in %s', async (_name, create) => {
+    const seen: Array<unknown> = [];
+    const app = createPageApp(
+      { loader: () => ({}), actions: { create: defineHandler(create) } },
+      async (c, next) => {
+        seen.push(Object.getOwnPropertyDescriptor(c, 'status'));
+        await next();
+        seen.push(Object.getOwnPropertyDescriptor(c, 'status'));
+      },
+    );
+    await post(app, {});
+    expect(seen).toHaveLength(2);
+    expect(seen[1]).toEqual(seen[0]);
   });
 
   it('streams deferred props through loader middleware', async () => {

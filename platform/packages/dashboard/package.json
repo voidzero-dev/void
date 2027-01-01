@@ -12,9 +12,7 @@
     "typecheck": "tsrs --noEmit"
   },
   "dependencies": {
-    "@astryxdesign/core": "catalog:",
-    "@astryxdesign/theme-neutral": "catalog:",
-    "@stylexjs/stylex": "catalog:",
+    "@nkzw/design": "catalog:",
     "@void/edge": "workspace:*",
     "@void/platform": "workspace:*",
     "hono": "catalog:",
@@ -24,7 +22,7 @@
   },
   "devDependencies": {
     "@cloudflare/workers-types": "catalog:platform",
-    "@types/react": "^19.3.0",
+    "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@void/react": "workspace:*",
     "@voidcloud/api": "workspace:*",

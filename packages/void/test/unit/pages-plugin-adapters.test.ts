@@ -278,6 +278,7 @@ describe.each(adapters)('$name Pages plugin contract', (adapter) => {
     ];
     plugin.configureServer({
       watcher: {
+        options: {},
         on(event: string, callback: (path: string) => Promise<void>) {
           return events.set(event, callback);
         },
@@ -338,6 +339,7 @@ describe.each(adapters)('$name Pages plugin contract', (adapter) => {
     await handler(plugin.config)({}, { command: 'serve' });
     const events = new Map<string, (path: string) => Promise<void> | void>();
     const watcher = {
+      options: {},
       on(event: string, callback: (path: string) => Promise<void> | void) {
         events.set(event, callback);
       },

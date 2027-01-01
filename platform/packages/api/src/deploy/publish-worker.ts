@@ -9,10 +9,8 @@ import type { IsrCacheMetadata } from '@void/isr/core';
 import { platformProjectHostname, readPlatformApplication } from '@void/platform';
 import { sql as drizzleSql } from 'drizzle-orm';
 import type { Context } from 'hono';
-import { deleteDeploymentAssetIndex } from '../asset-segments/deployment-index.ts';
+import { publishAppCallRouting } from '../app-calls.ts';
 import { collectProjectAssetSegments } from '../asset-segments/lifecycle.ts';
-import { deleteDispatchScript } from '../cf-api.ts';
-import { platformCloudflareApi } from '../cloudflare-client.ts';
 import { clearCronScheduler, syncCronScheduler } from '../cron-scheduler-client.ts';
 import {
   getActiveDeployment,
@@ -33,25 +31,20 @@ import type { DeployLogger } from '../observability/logger.ts';
 import { resolvePlanLimits, workflowScheduleLimitError } from '../plans.ts';
 import { addQueueConsumer, removeQueueConsumer } from '../provisioning/cloudflare-api.ts';
 import {
-  deleteContainerApplicationIdempotent,
-  findContainerApplication,
-  perDeployContainerApplicationName,
-} from '../provisioning/containers.ts';
-import {
   moveDurableObjectHosts,
   reconcileManagedDurableObjects,
 } from '../provisioning/durable-objects.ts';
 import type { provisionBindings } from '../provisioning/provision.ts';
 import { reconcileManagedResources } from '../provisioning/reconcile.ts';
-import {
-  deleteCandidateSandboxController,
-  deleteSandboxController,
-  isManagedSandbox,
-} from '../provisioning/sandbox-controller.ts';
+import { deleteCandidateSandboxController } from '../provisioning/sandbox-controller.ts';
 import { getDeployTimeWorker } from '../routing-limits.ts';
 import { queueRouteKey, queueRouteRecord } from '../routing-records.ts';
-import { domainRouteKey, projectRouteKey } from '../routing.ts';
-import { buildRoutingJson, computeDispatchLimits } from '../routing.ts';
+import {
+  domainRouteKey,
+  projectRouteKey,
+  buildRoutingJson,
+  computeDispatchLimits,
+} from '../routing.ts';
 import { finishSecurityScanEnqueue } from '../security/enqueue.ts';
 import { recheckPublicRequestBestEffort } from '../security/public-gate-flow.ts';
 import { REASON_REQUESTS_EXCEEDED } from '../suspension.ts';
@@ -66,7 +59,11 @@ import type {
 import { collectWorkerModules } from '../worker-modules.ts';
 import type { WorkerModule } from '../worker-upload.ts';
 import { pinnedWorkflowDeployments } from '../workflow-retention.ts';
-import { resolveProjectZeroTrustRouting } from '../zero-trust/routing.ts';
+import {
+  checkpointProjectSubdomains,
+  repairProjectSubdomains,
+  switchProjectProtection,
+} from '../zero-trust/project.ts';
 import { clearIsrCache, serializePrerenderHeaders, packIsrValue } from './cache.ts';
 import {
   SUPERSEDED_BUILD_ERROR_MESSAGE,
@@ -83,6 +80,7 @@ import {
   parseCutoverMarker,
 } from './recovery.ts';
 import type { CutoverMarker, requireActiveDeployAccess } from './recovery.ts';
+import { removeRetiredDeployment } from './retired-deployment.ts';
 import { projectPublicUrls } from './shared.ts';
 
 export async function publishWorkerDeployment(input: {
@@ -123,8 +121,6 @@ export async function publishWorkerDeployment(input: {
   readonly planLimits: Readonly<PlanLimits>;
   /** The deployment that was live before this cutover, if any. */
   readonly previousActiveDeploymentId: string | null;
-  readonly dispatchNamespace: string;
-  readonly evictStoredWorkerBundle: (deploymentId: string) => Promise<void>;
   orphanSweepAfterResponse: (() => Promise<void>) | null;
   readonly projectDomains: Awaited<ReturnType<typeof getDomainsByProjectId>>;
   readonly workerFiles: ReadonlyArray<WorkerModule>;
@@ -157,8 +153,6 @@ export async function publishWorkerDeployment(input: {
     assetConfig,
     actor,
     planLimits,
-    dispatchNamespace,
-    evictStoredWorkerBundle,
     projectDomains,
     workerFiles,
     originalSources,
@@ -181,6 +175,7 @@ export async function publishWorkerDeployment(input: {
     input.cutoverProtected = true;
     input.currentStatus = 'cutover';
   }
+  await checkpointProjectSubdomains(context.env, context.get('db'), projectId, manifest);
 
   input.currentStep = 'queue_setup';
   markPhase('queue_setup');
@@ -393,7 +388,7 @@ export async function publishWorkerDeployment(input: {
 
   await snapshotCronState();
   await assertDeploymentCanProceed(context.get('db'), deployment.id, projectId);
-  // Moving a custom Durable Object host replays every release module onto it,
+  // Moving a Durable Object host replays every release module onto it,
   // which takes minutes for a large app: longer than a transaction holding the
   // project lock keeps its connection. Move the hosts first. The reconcile under
   // the lock then finds them on this release, and moves only a host that another
@@ -520,7 +515,13 @@ export async function publishWorkerDeployment(input: {
     const existingEntry = existingRouting
       ? (JSON.parse(existingRouting) as { suspended?: string })
       : null;
-    const zeroTrust = await resolveProjectZeroTrustRouting(txDb, projectId);
+    const { zeroTrust, afterRouting } = await switchProjectProtection(
+      context.env,
+      txDb,
+      projectId,
+      manifest,
+    );
+    const appCalls = await publishAppCallRouting(context.env, project, manifest);
     const routingJson = buildRoutingJson({
       privatePreview: Boolean(project.preview_client_id),
       workerName,
@@ -538,6 +539,7 @@ export async function publishWorkerDeployment(input: {
       assetManifestId: assetCount > 0 ? deployment.id : undefined,
       assetConfig: assetCount > 0 ? assetConfig : undefined,
       zeroTrust,
+      appCalls,
     });
     const cutoverDomains = await getDomainsByProjectId(txDb, projectId);
     await reconcileManagedResources(
@@ -560,6 +562,7 @@ export async function publishWorkerDeployment(input: {
         await putTrackedRouting(domainKey, routingJson);
       }
     }
+    await afterRouting();
 
     input.currentStep = 'cron_setup';
     markPhase('cron_sync');
@@ -590,6 +593,7 @@ export async function publishWorkerDeployment(input: {
     cutoverOwnerId,
     deployBuild,
     projectType: manifest.type ?? (manifest.framework ? 'framework' : 'void'),
+    manifest,
     env: context.env,
   });
   input.cutoverCommitted = true;
@@ -645,84 +649,16 @@ export async function publishWorkerDeployment(input: {
 
     const isrEvictions: Array<string> = [];
     for (const old of evictable) {
-      try {
-        const oldWorkerName = `user-${project.slug}-${old.id}`;
-        await deleteDispatchScript(
-          platformCloudflareApi(context.env.CF_API_TOKEN),
-          context.env.CF_ACCOUNT_ID,
-          dispatchNamespace,
-          oldWorkerName,
-        ).catch((e: unknown) => {
-          input.logger.warn('retention_cleanup', 'evicted_dispatch_script_delete_failed', {
-            evictedDeploymentId: old.id,
-            err: e instanceof Error ? e.message : String(e),
-          });
-        });
-        await deleteDeploymentAssetIndex(context.env, context.get('db'), projectId, old.id).catch(
-          (e: unknown) => {
-            input.logger.warn('retention_cleanup', 'evicted_asset_index_delete_failed', {
-              evictedDeploymentId: old.id,
-              err: errorMessage(e),
-            });
-          },
-        );
-        if (old.manifest) {
-          try {
-            const oldManifest = JSON.parse(old.manifest) as DeployManifest;
-            if (oldManifest.sandbox) {
-              if (isManagedSandbox(oldManifest)) {
-                await deleteSandboxController(
-                  context.env.CF_ACCOUNT_ID,
-                  context.env.CF_API_TOKEN,
-                  projectId,
-                  old.id,
-                  oldManifest.sandbox,
-                  context.env.SANDBOX_CONCURRENCY_COUNTER,
-                  context.get('db'),
-                );
-              } else {
-                const oldContainerAppName = perDeployContainerApplicationName(
-                  projectId,
-                  old.id,
-                  oldManifest.sandbox.containerName,
-                );
-                const existing = await findContainerApplication(
-                  context.env.CF_ACCOUNT_ID,
-                  context.env.CF_API_TOKEN,
-                  oldContainerAppName,
-                );
-                if (existing) {
-                  await deleteContainerApplicationIdempotent(
-                    context.env.CF_ACCOUNT_ID,
-                    context.env.CF_API_TOKEN,
-                    existing.id,
-                  );
-                }
-              }
-            }
-          } catch (e) {
-            input.logger.error('retention_cleanup', 'evicted_sandbox_container_delete_failed', e, {
-              evictedDeploymentId: old.id,
-            });
-          }
+      await removeRetiredDeployment(context.env, context.get('db'), project, old, (step, error) => {
+        const message = `evicted_${step}_delete_failed`;
+        const fields = { evictedDeploymentId: old.id };
+        if (step === 'dispatch_script' || step === 'asset_index') {
+          input.logger.warn('retention_cleanup', message, { ...fields, err: errorMessage(error) });
+        } else {
+          input.logger.error('retention_cleanup', message, error, fields);
         }
-        // Every Worker deployment may hold a module index (design doc 0097), so
-        // remove the bundle prefix even when no release snapshot was stored.
-        try {
-          await evictStoredWorkerBundle(old.id);
-        } catch (e) {
-          input.logger.error('retention_cleanup', 'evicted_worker_bundle_delete_failed', e, {
-            evictedDeploymentId: old.id,
-          });
-        }
-        isrEvictions.push(old.id);
-      } catch (e) {
-        input.logger.warn('retention_cleanup', 'eviction_partial_failure', {
-          evictedDeploymentId: old.id,
-          err: e instanceof Error ? e.message : String(e),
-        });
-        continue;
-      }
+      });
+      isrEvictions.push(old.id);
     }
 
     // Routing no longer reaches an evicted deployment, and presigned uploads
@@ -778,6 +714,7 @@ export async function publishWorkerDeployment(input: {
     workerFiles,
     originalSources,
   );
+  await repairProjectSubdomains(context.env, context.get('db'), projectId);
   await recheckPublicRequestBestEffort(context.env, context.get('db'), project.id, 'a deploy');
   await finishOrphanSweep();
 }

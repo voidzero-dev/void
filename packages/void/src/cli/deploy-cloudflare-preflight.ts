@@ -20,7 +20,12 @@ import { resolveBindingNames } from '../config.ts';
 import type { VoidConfig } from '../config.ts';
 import type { detectFramework } from '../plugin-inference.ts';
 import { cloudflareQueueName } from '../queues/cloudflare-names.ts';
-import { assertSandboxNamespaceConfig, resolveSandboxConfig } from '../sandbox/config.ts';
+import { appCallServiceBindings } from '../router/app-callers.ts';
+import {
+  assertSandboxNamespaceConfig,
+  largeSandboxWarning,
+  resolveSandboxConfig,
+} from '../sandbox/config.ts';
 import { planWorkflows } from '../workflows/config.ts';
 import { requestedWorkflowLimits, workflowSettingsFit } from '../workflows/limits.ts';
 import type { CloudflareChildReporter } from './cloudflare-child-report.ts';
@@ -74,9 +79,15 @@ import { selfHostSchemaFailureMessage } from './env-validation.ts';
 import type { SelfHostSchemaFacts } from './env-validation.ts';
 import type { CliLogger } from './log-file.ts';
 import { getErrorMessage } from './output.ts';
+import { requirePipelineStreams } from './pipeline-streams.ts';
 import { checkCloudflareProvisionDrift, provisionCloudflareResources } from './provision.ts';
 import type { ProvisionDriftEntry } from './provision.ts';
-import { sameMigrationsDir, writeProvisionedWranglerConfig } from './wrangler.ts';
+import { configuredVectorizeIndexes } from './vectorize-indexes.ts';
+import {
+  bindingEntriesForField,
+  sameMigrationsDir,
+  writeProvisionedWranglerConfig,
+} from './wrangler.ts';
 
 /** Validate source-level native deploy inputs before account operations or project code. */
 export async function prepareCloudflareDeploySource(
@@ -256,12 +267,18 @@ export async function preflightCloudflareWorker(input: {
   if (flagshipAppId && requireFlagshipAppId(rootConfig) !== flagshipAppId) {
     throw new Error('The Cloudflare config must preserve the authored FLAGS app ID.');
   }
+  requirePipelineStreams(rootConfig);
+  const createsVectorize = configuredVectorizeIndexes(rootConfig).some(({ settings }) => settings);
   if (needsSandbox) {
     try {
       assertSandboxNamespaceConfig(rootConfig, resolveSandboxConfig(voidConfig, root));
     } catch (error) {
       log.error(`deploy: ${getErrorMessage(error)}`);
       return exit(1);
+    }
+    const warning = largeSandboxWarning(voidConfig);
+    if (warning) {
+      log.warn(warning);
     }
   }
 
@@ -297,7 +314,8 @@ export async function preflightCloudflareWorker(input: {
   }).filter((workflow) => isLocalWorkflow(workflow, workerName));
   const required = requestedWorkflowLimits(localWorkflows);
   const checkWorkflowPlan = !workflowSettingsFit(required);
-  const authenticateEarly = checkWorkflowPlan || flagshipAppId !== undefined || needsEmail;
+  const authenticateEarly =
+    checkWorkflowPlan || createsVectorize || flagshipAppId !== undefined || needsEmail;
   if (authenticateEarly) {
     if (
       !(await confirmCloudflareDeployAuthentication(connection, configPath, workerName)) ||
@@ -315,6 +333,14 @@ export async function preflightCloudflareWorker(input: {
       throw new Error(
         'Could not verify FLAGS in the pinned Cloudflare account. Check the app ID and grant the deploy token Flagship Read or Flagship App Read.',
       );
+    }
+  }
+  // The upload creates the indexes, but that is after the migrations.
+  if (createsVectorize) {
+    const checked = await runWrangler({ type: 'vectorize.check', configPath }, { capture: true });
+    if (!isCleanCloudflareExit(checked)) {
+      log.error(checked.stderr.trim() || 'deploy: could not check the Vectorize indexes.');
+      return exit(1);
     }
   }
   if (checkWorkflowPlan) {
@@ -786,6 +812,12 @@ export async function preflightCloudflareWorker(input: {
       passthroughIdentitySnapshot: snapshotPassthroughIdentities({
         ...preBuildRootConfig,
         workflows: expectedWorkflows,
+        services: [
+          ...bindingEntriesForField('services', preBuildRootConfig.services).map(
+            ({ entry }) => entry,
+          ),
+          ...appCallServiceBindings(voidConfig, workerName),
+        ],
       }),
       passthroughRawFields: snapshotPassthroughRawFields(preBuildRootConfig),
     },

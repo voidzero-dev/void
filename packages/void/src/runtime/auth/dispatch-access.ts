@@ -13,6 +13,8 @@ import {
   ACCESS_PROJECT_HEADER,
   ACCESS_SUB_HEADER,
 } from '@void/edge';
+import type { AppCallPerson } from '@void/edge/app-call';
+import { readAppCallScope } from '../app-call/state.ts';
 import { readRuntimeEnv } from '../env/current.ts';
 import type { RuntimeEnv } from '../env/current.ts';
 
@@ -39,6 +41,12 @@ export type AccessIdentity = {
  * `VOID_DEV_ACCESS_EMAIL`. Production builds never set it.
  */
 export const DEV_ACCESS_EMAIL: unique symbol = Symbol.for('void.devAccessEmail.v1');
+
+/** `VOID_DEV_ACCESS_EMAIL`, who a call from `void dev` is for when the app verified nobody. */
+export function devPerson(): AppCallPerson | null {
+  const email = (globalThis as { [DEV_ACCESS_EMAIL]?: unknown })[DEV_ACCESS_EMAIL];
+  return typeof email === 'string' ? { email, name: null, sub: null } : null;
+}
 
 function decodeName(value: string | null): string | null {
   if (!value) {
@@ -102,8 +110,15 @@ export function readDispatchAccess(headers: Headers): DispatchAccess | undefined
  * a host whose Access application the platform doesn't manage, outside the Void platform, and for
  * anything else, so callers fail closed. On Void's dev server, in apps that use Void's routes,
  * `VOID_DEV_ACCESS_EMAIL` supplies the identity instead.
+ *
+ * On a call from another app (`callApp()`), it returns the person that call is for, as Void verified
+ * them on the caller's request, and `null` on a call as the app alone.
  */
 export function getAccessIdentity(request: Pick<Request, 'headers'>): AccessIdentity | null {
+  const appCall = readAppCallScope()?.incoming;
+  if (appCall) {
+    return appCall.person;
+  }
   const dispatched = readDispatchAccess(request.headers);
   if (dispatched !== undefined) {
     return dispatched.identity;

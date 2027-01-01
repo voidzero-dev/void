@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 // The preflight hook is synchronous, so its edit lands before the answer.
 import { writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -9,6 +10,7 @@ import { stripVTControlCharacters } from 'node:util';
 import { ASSET_SEGMENT_TARGET_BYTES, DEPLOY_UPLOAD_URLS_BATCH_LIMIT } from '@void/deploy-core';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 import { pathExists } from '../../../../test/path-exists.ts';
+import { PlatformClient } from '../../src/cli/client.ts';
 import { deployTimingsPath, readDeployHistory } from '../../src/cli/deploy-timings.ts';
 import { runDeploy } from '../../src/cli/deploy.ts';
 import { Buffer } from '../../src/cli/node-buffer.ts';
@@ -84,6 +86,31 @@ async function linkFakePlatform(
   }
   return { fake, site };
 }
+
+it('gives each fake platform an address of its own, also when a port comes up again', async () => {
+  const visit = async () => {
+    const fake = await startFakePlatform({ scenario: successScenario() });
+    await new PlatformClient('fake-token', { apiUrl: fake.url }).getProject(fake.projectId);
+    await fake.close();
+    return fake;
+  };
+  const earlier = await visit();
+  // Only the first call, so the one inside is the real one.
+  const again = vi.spyOn(Server.prototype, 'listen').mockImplementationOnce(function (
+    this: Server,
+    ...args: Array<unknown>
+  ) {
+    const { port, hostname: host } = new URL(earlier.url);
+    return this.listen({ port: Number(port), host }, args.at(-1) as () => void);
+  });
+  const later = await visit().finally(() => again.mockRestore());
+  // The CLI remembers the earlier one, so at its address it wouldn't ask what this one supports.
+  expect(later.requests).toEqual([
+    'GET /.well-known/void-platform',
+    `GET /projects/${later.projectId}`,
+  ]);
+  expect(later.url).not.toBe(earlier.url);
+});
 
 it('deploys a static site to the fake platform', async () => {
   const { fake, site } = await linkFakePlatform(successScenario());
@@ -204,6 +231,43 @@ it.each<[string, FakePlatformScenario]>([
   );
   expect(fake.segmentPuts).toEqual([]);
   expect(fake.deployRequests).toEqual([]);
+});
+
+// The frameworks take two paths: TanStack Start deploys like a Void app, Astro through its own build.
+// `dir` is a third, publishing a folder of either as a static site.
+it.each(
+  ['@tanstack/react-start', 'astro'].flatMap((dependency) =>
+    [{ apps: { inbox: { project: 'inbox-prod' } } }, { callers: { inbox: 'inbox-prod' } }].flatMap(
+      (config) =>
+        [{}, { skipBuild: true }, { dir: 'site' }, { projectSlug: 'new-app' }].map(
+          (options) => [dependency, config, options] as const,
+        ),
+    ),
+  ),
+)('refuses %s with %j on a deploy with %j', async (dependency, config, options) => {
+  const { fake } = await linkFakePlatform(successScenario());
+  // An earlier build, for `skipBuild` to upload.
+  await mkdir(join(root, 'dist', 'server'), { recursive: true });
+  await mkdir(join(root, 'dist', 'client'));
+  await writeFile(
+    join(root, 'dist', 'server', 'entry.mjs'),
+    'export default { fetch: () => new Response("built") };',
+  );
+  await writeFile(join(root, 'dist', 'client', 'index.html'), '<h1>Built</h1>');
+  await writeFile(
+    join(root, 'package.json'),
+    JSON.stringify({ name: 'fwapp', dependencies: { [dependency]: '1.0.0' } }),
+  );
+  await writeFile(
+    join(root, 'void.json'),
+    JSON.stringify({ ...config, inference: { build: 'node -e ""' } }),
+  );
+
+  await expect(runDeploy(root, options)).rejects.toThrow(
+    'apps and callers are currently supported in Void apps only',
+  );
+  // Reads only: no project created, nothing provisioned or uploaded.
+  expect(fake.requests.filter((request) => !request.startsWith('GET '))).toEqual([]);
 });
 
 it('uploads more assets than the platform presigns in one request', async () => {

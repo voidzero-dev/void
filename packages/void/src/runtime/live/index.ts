@@ -1,3 +1,6 @@
+import type { HTTPException } from 'hono/http-exception';
+import type { AppName } from '../../app-names.ts';
+import { readAppCallScope } from '../app-call/state.ts';
 import { getUser } from '../auth/index.ts';
 import type { AuthUser } from '../auth/index.ts';
 import { getRawRuntimeEnv } from '../env/raw.ts';
@@ -10,6 +13,12 @@ import {
   topicDigest,
   topicInstanceName,
 } from './names.ts';
+import type {
+  ConnectRequest,
+  ControlRequest,
+  LiveAppCallTerms,
+  LiveRelayTarget,
+} from './server-protocol.ts';
 
 type MaybePromise<T> = T | Promise<T>;
 
@@ -49,6 +58,11 @@ export type LiveControlOperation =
       lastEventId?: string;
       /** The last `cursor` this subscription saw, so the result can say whether it missed events. */
       resume?: string;
+      /**
+       * When the data this subscription keeps up to date was read, in milliseconds since 1970 by the
+       * server's clock, so the result can say whether the topic published after that. `resume` wins.
+       */
+      since?: number;
     }
   | {
       kind: 'unsubscribe';
@@ -82,7 +96,7 @@ export type LiveControlOperationResult =
       topic?: string;
       /** The topic's position when the subscription started. */
       cursor?: string;
-      /** With `resume`: whether the topic published since that cursor, or can't tell. */
+      /** With `resume` or `since`: whether the topic published after that, or can't tell. */
       missed?: boolean;
     }
   | {
@@ -158,9 +172,33 @@ export type LiveStreamOptions = {
     | ((ctx: LiveHookContext) => MaybePromise<string | null | undefined>)
     | undefined;
   onConnect?: ((ctx: LiveConnectHookContext) => MaybePromise<Response | void>) | undefined;
-  /** Decides who can read each topic. Without it, any connection that passes the owner check can subscribe to any topic. Return a Response to reject. */
+  /**
+   * Decides who can read each topic. Without it, any connection that passes the owner check can
+   * subscribe to any topic. Return nothing to allow a topic. To refuse it, return or throw a
+   * `Response`, or throw Hono's `HTTPException`. After a 5xx, any other error or any other
+   * return value, the client tries that topic again later. Any other status refuses it for good.
+   * The topics of one request are checked at the same time.
+   */
   onSubscribe?: ((ctx: LiveSubscribeHookContext) => MaybePromise<Response | void>) | undefined;
   limits?: { [Limit in keyof LiveLimits]?: LiveLimits[Limit] | undefined } | undefined;
+  /**
+   * Other apps' topics this stream relays, by each app's name in `apps`. A tab subscribes to
+   * `<app>:<topic>` here, such as `dashboard:presence`, and the topic's Durable Object holds one
+   * subscription to the other app's stream for all of them, as this app alone.
+   */
+  relay?: Partial<Record<AppName, LiveRelaySource>> | undefined;
+};
+
+/** Where a stream's relayed topics come from in one other app. */
+export type LiveRelaySource = {
+  /** The other app's stream route, which handles both `connect()` and `control()`, such as `/live`. */
+  path: string;
+  /**
+   * Its topics to relay. A segment between colons that is `*` matches any one segment, and a
+   * `*` at the end matches the rest of the topic: `'Person:*'` matches `Person:1` and
+   * `Person:org:1`, and `'changed:*:count'` matches `changed:a:count`.
+   */
+  topics: Array<string>;
 };
 
 export type LiveLimits = {
@@ -185,6 +223,17 @@ export type LiveStream = {
 };
 
 let liveBindingName = 'VOID_LIVE';
+/**
+ * What another app's connection gets (record 0105): it closes after 15 minutes, and one calling
+ * app holds at most 1,000 open subscriptions and 1,000 open connections to a stream. A relay is
+ * one connection with one subscription per relayed topic, so a calling app within its
+ * subscriptions always fits its connections.
+ */
+const APP_CALL_LIMITS: Omit<LiveAppCallTerms, 'caller'> = {
+  lifetimeMs: 15 * 60_000,
+  maxSubscriptions: 1000,
+  maxConnections: 1000,
+};
 // Only the worker entry compiled by the Vite dev server turns this on. Builds
 // never call the setter, so production clients get a fixed internal error.
 let liveDev = false;
@@ -245,12 +294,30 @@ export function defineLiveStream(options: LiveStreamOptions): LiveStream {
     repeatedStreamId ??= streamId;
   }
   definedStreamIds.add(streamId);
+  const relayTarget = compileRelay(options.relay);
 
   async function resolveOwner(
     ctx: CloudContext,
     request: Request,
     connectOptions: LiveConnectOptions | undefined,
-  ): Promise<{ owner: string | null; user: unknown | null }> {
+  ): Promise<{ owner: string | null; user: unknown | null; appCall?: LiveAppCallTerms }> {
+    // Another app's connection is that app alone, whatever the route passes. A subscription
+    // outlives the person's grant, so one that carries a person is refused.
+    const incoming = readAppCallScope()?.incoming;
+    if (incoming) {
+      if (incoming.person) {
+        throw new LiveResponseError(
+          'FORBIDDEN',
+          'live: another app subscribes as the app alone, without a person.',
+          403,
+        );
+      }
+      return {
+        owner: `app:${incoming.app}`,
+        user: null,
+        appCall: { caller: incoming.app, ...APP_CALL_LIMITS },
+      };
+    }
     // `null` means no user; `undefined` is the same as leaving `user` out.
     const resolvedUser =
       connectOptions?.user !== undefined ? connectOptions.user : (getContextUser(ctx) ?? getUser());
@@ -325,7 +392,7 @@ export function defineLiveStream(options: LiveStreamOptions): LiveStream {
       try {
         const request = ctx.req.raw;
         const connectionId = getConnectionId(request);
-        const { owner, user } = await resolveOwner(ctx, request, connectOptions);
+        const { owner, user, appCall } = await resolveOwner(ctx, request, connectOptions);
         const decision = await options.onConnect?.({
           request,
           env: ctx.env,
@@ -340,7 +407,13 @@ export function defineLiveStream(options: LiveStreamOptions): LiveStream {
         const id = binding.idFromName(connectionInstanceName(streamId, connectionId));
         return await binding.get(id).fetch(internalUrl('/connect'), {
           method: 'POST',
-          body: JSON.stringify({ streamId, connectionId, owner, limits }),
+          body: JSON.stringify({
+            streamId,
+            connectionId,
+            owner,
+            limits,
+            appCall,
+          } satisfies ConnectRequest),
         });
       } catch (error) {
         return errorToResponse(error);
@@ -353,83 +426,51 @@ export function defineLiveStream(options: LiveStreamOptions): LiveStream {
         // Taken before any onSubscribe check, so a revoke that lands later still wins.
         const authorizedAt = Date.now();
         const body = await readControlRequest(request, limits);
-        const { owner, user } = await resolveOwner(ctx, request, controlOptions);
-        const authorized: Array<{ operation: LiveControlOperation; index: number }> = [];
-        const results: Array<LiveControlOperationResult | undefined> = [];
-        for (const entry of body.operations) {
-          if (!entry.ok) {
-            results[entry.index] = entry.result;
-            continue;
-          }
-          const { operation, index } = entry;
-          if (operation.kind === 'unsubscribe') {
-            authorized.push({ operation, index });
-            continue;
-          }
-          const decision = await options.onSubscribe?.({
-            request,
-            env: ctx.env,
-            user,
-            owner,
-            connection: { id: body.connectionId },
-            subscription: { id: operation.id },
-            topic: operation.topic,
-            lastEventId: operation.lastEventId,
-          });
-          if (decision instanceof Response) {
-            results[index] = {
-              ok: false,
-              kind: 'subscribe',
-              id: operation.id,
-              error: await responseToControlError(decision),
-            };
-            continue;
-          }
-          authorized.push({ operation, index });
-        }
-        if (authorized.length > 0) {
-          const binding = getLiveBinding(ctx.env);
-          const id = binding.idFromName(connectionInstanceName(streamId, body.connectionId));
-          const response = await binding.get(id).fetch(internalUrl('/control'), {
-            method: 'POST',
-            body: JSON.stringify({
-              streamId,
-              connectionId: body.connectionId,
+        const { owner, user, appCall } = await resolveOwner(ctx, request, controlOptions);
+        return await dispatchControl(
+          body,
+          (operation) =>
+            options.onSubscribe?.({
+              request,
+              env: ctx.env,
+              user,
               owner,
-              operations: authorized.map((entry) => entry.operation),
-              generation: body.generation,
-              limits,
-              authorizedAt,
+              connection: { id: body.connectionId },
+              subscription: { id: operation.id },
+              topic: operation.topic,
+              lastEventId: operation.lastEventId,
             }),
-          });
-          const controlResponse = await response.json<LiveControlResponse>();
-          if (!controlResponse.accepted) {
-            return Response.json(controlResponse, { status: response.status });
-          }
-          for (const [resultIndex, result] of controlResponse.results.entries()) {
-            const operation = authorized[resultIndex];
-            if (operation) {
-              results[operation.index] = result;
+          (operations) => {
+            const relays: Record<string, LiveRelayTarget> = {};
+            if (options.relay) {
+              for (const operation of operations) {
+                if (operation.kind !== 'subscribe') {
+                  continue;
+                }
+                const target = relayTarget(operation.topic);
+                if (target) {
+                  relays[operation.topic] = target;
+                }
+              }
             }
-          }
-        }
-        for (const entry of body.operations) {
-          if (!entry.ok) {
-            continue;
-          }
-          const { operation, index } = entry;
-          results[index] ??= {
-            ok: false,
-            kind: operation.kind,
-            id: operation.id,
-            error: { code: 'INTERNAL_ERROR', message: 'live: missing control result.' },
-          };
-        }
-        return Response.json({
-          accepted: true,
-          connectionId: body.connectionId,
-          results: results as Array<LiveControlOperationResult>,
-        } satisfies LiveControlResponse);
+            const binding = getLiveBinding(ctx.env);
+            const id = binding.idFromName(connectionInstanceName(streamId, body.connectionId));
+            return binding.get(id).fetch(internalUrl('/control'), {
+              method: 'POST',
+              body: JSON.stringify({
+                streamId,
+                connectionId: body.connectionId,
+                owner,
+                operations,
+                generation: body.generation,
+                limits,
+                authorizedAt,
+                appCall,
+                relays,
+              } satisfies ControlRequest),
+            });
+          },
+        );
       } catch (error) {
         return errorToResponse(error);
       }
@@ -472,6 +513,225 @@ export function defineLiveStream(options: LiveStreamOptions): LiveStream {
   };
 }
 
+/**
+ * The other app's topic a topic here relays, if any: `dashboard:presence` is `presence` in the
+ * app named `dashboard`, when one of that app's patterns matches it.
+ */
+function compileRelay(
+  relay: LiveStreamOptions['relay'],
+): (topic: string) => LiveRelayTarget | undefined {
+  const sources = Object.entries(relay ?? {}).flatMap(([app, source]) => {
+    if (!source) {
+      return [];
+    }
+    if (typeof source.path !== 'string' || !source.path.startsWith('/')) {
+      throw new Error(`live: relay.${app}.path must be a route path starting with "/".`);
+    }
+    const patterns = source.topics.map((topic) => topicPattern(app, topic));
+    return [{ app, path: source.path, patterns }];
+  });
+  return (topic) => {
+    for (const source of sources) {
+      const prefix = `${source.app}:`;
+      const upstream = topic.slice(prefix.length);
+      if (topic.startsWith(prefix) && source.patterns.some((pattern) => pattern.test(upstream))) {
+        return { app: source.app, path: source.path, topic: upstream };
+      }
+    }
+    return undefined;
+  };
+}
+
+/** A whole `*` segment matches one segment, or at the end, the rest of the topic. */
+function topicPattern(app: string, topic: string): RegExp {
+  const segments = topic.split(':');
+  const parts = segments.map((segment, index) => {
+    if (segment === '*') {
+      return index === segments.length - 1 ? '.+' : '[^:]+';
+    }
+    if (segment === '' || segment.includes('*')) {
+      throw new Error(
+        `live: relay.${app}.topics has "${topic}". Each segment between colons is a name or a whole "*".`,
+      );
+    }
+    return segment.replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
+  });
+  return new RegExp(`^${parts.join(':')}$`);
+}
+
+// Middleware on a remote app can reject a request before it reaches the live route.
+async function readControlResponse(response: Response): Promise<LiveControlResponse> {
+  if (response.status === 413) {
+    void response.body?.cancel().catch(() => {});
+    return {
+      accepted: false,
+      error: { code: 'PAYLOAD_TOO_LARGE', message: 'live: control request too large.' },
+    };
+  }
+  const denied = response.status === 401 || response.status === 403;
+  const result = denied
+    ? await response.json<LiveControlResponse>().catch(() => null)
+    : await response.json<LiveControlResponse>();
+  if (
+    result?.accepted === false &&
+    typeof result.error?.code === 'string' &&
+    typeof result.error.message === 'string'
+  ) {
+    return result;
+  }
+  if (denied) {
+    return {
+      accepted: false,
+      error: { code: 'FORBIDDEN', message: 'live: control request refused.' },
+    };
+  }
+  if (!response.ok || result?.accepted !== true || !Array.isArray(result.results)) {
+    throw new Error('live: invalid control response.');
+  }
+  return result;
+}
+
+async function dispatchControl(
+  body: ParsedLiveControlRequest,
+  authorize: (
+    operation: Extract<LiveControlOperation, { kind: 'subscribe' }>,
+  ) => MaybePromise<Response | void>,
+  send: (operations: Array<LiveControlOperation>) => Promise<Response>,
+) {
+  // Together, so a check that hangs until its timeout costs a request that time once, not once for
+  // each topic. Every topic of the request waits for the slowest one.
+  const failures: Array<{ topic: string; cause: unknown }> = [];
+  const shared: SharedTopicChecks = { thrown: new Map(), bodies: new Map() };
+  const refusals = await Promise.all(
+    body.operations.map(async (entry) => {
+      if (!entry.ok || entry.operation.kind === 'unsubscribe') {
+        return undefined;
+      }
+      const { operation } = entry;
+      const decision = await checkTopic(() => authorize(operation), shared);
+      if (decision.state === 'allowed') {
+        return undefined;
+      }
+      if (decision.state === 'failed') {
+        failures.push({ topic: operation.topic, cause: decision.cause });
+      }
+      return decision.error;
+    }),
+  );
+  if (failures.length > 0) {
+    // Once for each request: during an outage every tab tries all its topics again and again.
+    const [{ topic, cause }] = failures;
+    console.error(
+      `live: failed topic checks in this request: ${failures.length}. First, "${topic}":`,
+      cause,
+    );
+  }
+  const authorized: Array<{ operation: LiveControlOperation; index: number }> = [];
+  const results: Array<LiveControlOperationResult | undefined> = [];
+  for (const entry of body.operations) {
+    if (!entry.ok) {
+      results[entry.index] = entry.result;
+      continue;
+    }
+    const { operation, index } = entry;
+    const error = refusals[index];
+    if (error) {
+      results[index] = { ok: false, kind: operation.kind, id: operation.id, error };
+    } else {
+      authorized.push({ operation, index });
+    }
+  }
+  if (authorized.length > 0) {
+    const response = await send(authorized.map((entry) => entry.operation));
+    const controlResponse = await readControlResponse(response);
+    if (controlResponse.accepted === false) {
+      return Response.json(controlResponse, { status: response.status });
+    }
+    if (controlResponse.connectionId !== body.connectionId) {
+      throw new Error('live: invalid control response.');
+    }
+    for (const [resultIndex, result] of controlResponse.results.entries()) {
+      const operation = authorized[resultIndex];
+      if (
+        operation &&
+        operation.operation.id === result.id &&
+        operation.operation.kind === result.kind
+      ) {
+        results[operation.index] = result;
+      }
+    }
+  }
+  for (const entry of body.operations) {
+    if (!entry.ok) {
+      continue;
+    }
+    const { operation, index } = entry;
+    results[index] ??= {
+      ok: false,
+      kind: operation.kind,
+      id: operation.id,
+      error: { code: 'INTERNAL_ERROR', message: 'live: missing control result.' },
+    };
+  }
+  return Response.json({
+    accepted: true,
+    connectionId: body.connectionId,
+    results: results as Array<LiveControlOperationResult>,
+  } satisfies LiveControlResponse);
+}
+
+/** Forward a stream to a trusted live route. Only accepted subscriptions reach the owner. */
+export async function forwardLiveStream(
+  request: Request,
+  options: {
+    authorize: (topic: string) => MaybePromise<Response | void>;
+    fetch: (request: Request) => Promise<Response>;
+    /** A previously decoded control body, for hosts with their own request limits. */
+    body?: unknown;
+    maxOperationsPerControlRequest?: number | undefined;
+  },
+): Promise<Response> {
+  try {
+    const url = new URL(request.url);
+    url.search = '';
+    const { signal } = request;
+    if (request.method === 'GET') {
+      url.searchParams.set('connectionId', getConnectionId(request));
+      return await options.fetch(new Request(url, { signal }));
+    }
+    if (request.method !== 'POST') {
+      return new Response(null, { status: 405 });
+    }
+    const body = await readControlRequest(
+      request,
+      resolveLiveLimits({
+        maxOperationsPerControlRequest:
+          options.maxOperationsPerControlRequest ?? DEFAULT_LIMITS.maxOperationsPerControlRequest,
+      }),
+      options.body,
+    );
+    return await dispatchControl(
+      body,
+      ({ topic }) => options.authorize(topic),
+      (operations) =>
+        options.fetch(
+          new Request(url, {
+            method: 'POST',
+            signal,
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              connectionId: body.connectionId,
+              generation: body.generation,
+              operations,
+            }),
+          }),
+        ),
+    );
+  } catch (error) {
+    return errorToResponse(error);
+  }
+}
+
 function topicRoot(
   binding: DurableObjectNamespace,
   streamId: string,
@@ -507,10 +767,12 @@ function parseLiveControlResponse(body: string): LiveControlResponse | null {
 async function readControlRequest(
   request: Request,
   limits: LiveLimits,
+  body?: unknown,
 ): Promise<ParsedLiveControlRequest> {
-  let body: unknown;
   try {
-    body = await request.json();
+    if (body === undefined) {
+      body = await request.json();
+    }
   } catch {
     throw new LiveResponseError('BAD_REQUEST', 'live: control request body must be JSON.', 400);
   }
@@ -530,7 +792,7 @@ async function readControlRequest(
     throw new LiveResponseError(
       'BAD_REQUEST',
       'live: too many operations in one control request.',
-      400,
+      413,
     );
   }
   const { generation } = record;
@@ -572,6 +834,13 @@ function parseOperation(value: unknown, index: number): ParsedControlOperation {
         return invalidOperation(index, 'subscribe', id, 'BAD_REQUEST');
       }
     }
+    const { since } = record;
+    if (
+      since !== undefined &&
+      (typeof since !== 'number' || !Number.isFinite(since) || since < 0)
+    ) {
+      return invalidOperation(index, 'subscribe', id, 'BAD_REQUEST');
+    }
     return {
       ok: true,
       index,
@@ -581,6 +850,7 @@ function parseOperation(value: unknown, index: number): ParsedControlOperation {
         topic,
         ...(lastEventId !== undefined && { lastEventId }),
         ...(resume !== undefined && { resume }),
+        ...(since !== undefined && { since }),
       },
     };
   }
@@ -741,28 +1011,140 @@ function errorToResponse(error: unknown): Response {
       { status: error.status },
     );
   }
-  // Hooks, bindings and the Durable Object can fail with internal details; log them
-  // on the server and send clients a fixed message. Dev keeps the real message.
   console.error(error);
-  const message = liveDev
-    ? error instanceof Error
-      ? error.message
-      : String(error)
-    : 'live: internal error.';
   return Response.json(
-    {
-      accepted: false,
-      error: { code: 'INTERNAL_ERROR', message },
-    } satisfies LiveControlResponse,
+    { accepted: false, error: internalError(error) } satisfies LiveControlResponse,
     { status: 500 },
   );
 }
 
-async function responseToControlError(response: Response): Promise<LiveControlError> {
-  const body = await response.text().catch(() => '');
-  const message = body || response.statusText;
-  if (response.status === 403 || response.status === 401) {
-    return { code: 'FORBIDDEN', message: message || 'Forbidden' };
+/**
+ * Hooks, bindings and the Durable Object can fail with internal details, so clients get a fixed
+ * message and the caller logs the error. Dev keeps the real message.
+ */
+function internalError(error: unknown): LiveControlError {
+  // Apps can throw anything, and `String()` throws for an object without a prototype.
+  const detail = error instanceof Error ? error.message : error;
+  const message = liveDev && typeof detail === 'string' ? detail : 'live: internal error.';
+  return { code: 'INTERNAL_ERROR', message };
+}
+
+/** What the app's check decided for one topic. The client tries a `failed` one again later. */
+type TopicDecision =
+  | { state: 'allowed' }
+  | { state: 'refused'; error: LiveControlError }
+  | { state: 'failed'; error: LiveControlError; cause: unknown };
+
+/** What the checks of one request share, since topics can share a permission lookup. */
+type SharedTopicChecks = {
+  /** By what a check threw: topics can wait for the same rejected promise. */
+  thrown: Map<unknown, Promise<TopicDecision>>;
+  /** Response bodies by response, since each can be read only once. */
+  bodies: Map<unknown, Promise<string>>;
+};
+
+/** Runs the app's check for one topic. Only a check that returns nothing allows the topic. */
+async function checkTopic(
+  authorize: () => MaybePromise<Response | void>,
+  shared: SharedTopicChecks,
+): Promise<TopicDecision> {
+  let returned: unknown;
+  try {
+    returned = await authorize();
+  } catch (error) {
+    let decision = shared.thrown.get(error);
+    if (!decision) {
+      decision = decideThrown(error, shared.bodies);
+      shared.thrown.set(error, decision);
+    }
+    return await decision;
   }
-  return { code: 'BAD_REQUEST', message: message || 'Subscription rejected' };
+  if (returned === undefined) {
+    return { state: 'allowed' };
+  }
+  if (returned instanceof Response) {
+    return await decideResponse(returned, readBody(returned, shared.bodies));
+  }
+  return failedCheck(
+    new TypeError(
+      'live: a topic check must return a Response or nothing. Throw an HTTPException, do not return it.',
+    ),
+  );
+}
+
+async function decideThrown(
+  error: unknown,
+  bodies: SharedTopicChecks['bodies'],
+): Promise<TopicDecision> {
+  if (error instanceof Response) {
+    return await decideResponse(error, readBody(error, bodies), error);
+  }
+  if (!isHttpException(error)) {
+    return failedCheck(error);
+  }
+  // Not `getResponse()`: it fails once the body of `res` is read, and exceptions can share a `res`.
+  if (error.res instanceof Response) {
+    return await decideResponse(
+      { status: error.status, statusText: '' },
+      readBody(error.res, bodies),
+      error,
+    );
+  }
+  let response: unknown;
+  try {
+    response = error.getResponse();
+  } catch (cause) {
+    return failedCheck(cause);
+  }
+  if (!(response instanceof Response)) {
+    return failedCheck(error);
+  }
+  return await decideResponse(response, readBody(response, bodies), error);
+}
+
+/** Reads it even for a 5xx, whose text isn't used: an unread body keeps its connection open. */
+function readBody(response: Response, bodies: SharedTopicChecks['bodies']): Promise<string> {
+  let body = bodies.get(response);
+  if (!body) {
+    body = response.text().catch(() => '');
+    bodies.set(response, body);
+  }
+  return body;
+}
+
+function failedCheck(cause: unknown): TopicDecision {
+  return { state: 'failed', error: internalError(cause), cause };
+}
+
+async function decideResponse(
+  { status, statusText }: Pick<Response, 'status' | 'statusText'>,
+  body: Promise<string>,
+  thrown?: unknown,
+): Promise<TopicDecision> {
+  if (status >= 500) {
+    // The body can contain internal details of a failed service, so the client doesn't get it.
+    const message = `live: checking this topic failed with status ${status}.`;
+    return {
+      state: 'failed',
+      error: { code: 'INTERNAL_ERROR', message },
+      cause: thrown ?? message,
+    };
+  }
+  const message = (await body) || statusText;
+  return {
+    state: 'refused',
+    error:
+      status === 401 || status === 403
+        ? { code: 'FORBIDDEN', message: message || 'Forbidden' }
+        : { code: 'BAD_REQUEST', message: message || 'Subscription rejected' },
+  };
+}
+
+/**
+ * By shape, since the app may use another installed copy of Hono. A `UsageLimit` has no `status`:
+ * its 429 means a service is at its limit, not that the user may not read the topic.
+ */
+function isHttpException(error: unknown): error is HTTPException {
+  const exception = error as Partial<HTTPException> | null | undefined;
+  return typeof exception?.getResponse === 'function' && typeof exception.status === 'number';
 }

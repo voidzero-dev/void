@@ -3,7 +3,7 @@ import type { Context, MiddlewareHandler } from 'hono';
 import { apiError } from '../api-error.ts';
 import { authenticateBearer } from '../auth/bearer.ts';
 import type { BearerRefusal } from '../auth/bearer.ts';
-import type { ProjectCredentialScope } from '../auth/project-credentials.ts';
+import type { ProjectCredential, ProjectCredentialScope } from '../auth/project-credentials.ts';
 import { isDevBypass } from '../env.ts';
 import type { ApiEnv } from '../env.ts';
 import { deploymentOperations, oauthRequests, projects, users } from '../schema.ts';
@@ -29,6 +29,7 @@ import { deploymentOperations, oauthRequests, projects, users } from '../schema.
  *   - `GET  /projects/:id/deployments/:d/events` deployment event stream
  *   - `GET  /projects/:id/secrets`             listSecrets (env.ts schema validation)
  *   - `GET  /projects/:id/security`            deploy notice (counts and F-ids only, spec §11.1)
+ *   - `GET  /projects/:id/deploy/subdomains`   `routing.subdomains` check before the build
  *   - `POST /projects/:id/deploy/preflight`    asset preflight
  *   - `POST /projects/:id/deploy/upload-urls`  presigned R2 PUT URLs
  *   - `POST /projects/:id/deploy/asset-segment-urls` presigned asset segment PUTs
@@ -49,6 +50,7 @@ const DEPLOY_ROUTES: ReadonlyArray<CredentialRoute> = [
   { method: 'GET', segments: ['projects', null, 'deployments', ':deploymentId', 'events'] },
   { method: 'GET', segments: ['projects', null, 'secrets'] },
   { method: 'GET', segments: ['projects', null, 'security'] },
+  { method: 'GET', segments: ['projects', null, 'deploy', 'subdomains'] },
   { method: 'POST', segments: ['projects', null, 'deploy', 'preflight'] },
   { method: 'POST', segments: ['projects', null, 'deploy', 'upload-urls'] },
   { method: 'POST', segments: ['projects', null, 'deploy', 'asset-segment-urls'] },
@@ -59,10 +61,16 @@ const DEPLOY_ROUTES: ReadonlyArray<CredentialRoute> = [
 /** A publish approval uploads and finalizes the one approved deployment, then reads its receipt. */
 const PUBLISH_ROUTES: ReadonlyArray<CredentialRoute> = [
   { method: 'GET', segments: ['projects', null] },
+  { method: 'GET', segments: ['projects', null, 'deploy', 'subdomains'] },
   { method: 'POST', segments: ['projects', null, 'deploy', 'upload-urls'] },
   { method: 'POST', segments: ['projects', null, 'deploy', 'asset-segment-urls'] },
   { method: 'POST', segments: ['projects', null, 'deploy'] },
   { method: 'GET', segments: ['projects', null, 'deployments', ':deploymentId', 'events'] },
+];
+
+/** `void secret put` and `void secret sync` set each secret with one request, and send no other. */
+const SECRETS_ROUTES: ReadonlyArray<CredentialRoute> = [
+  { method: 'PUT', segments: ['projects', null, 'secrets', ':secret'] },
 ];
 
 /** Every API route a credential scope reaches. `bindings` reaches only the proxy. Default-deny. */
@@ -71,24 +79,26 @@ const CREDENTIAL_SCOPE_ROUTES: Readonly<
 > = {
   deploy: DEPLOY_ROUTES,
   publish: PUBLISH_ROUTES,
+  secrets: SECRETS_ROUTES,
   bindings: [],
 };
 
 const SEGMENT_PATTERNS = new Map<string, RegExp>([
   [':deploymentId', /^[A-Za-z0-9_-]{1,128}$/],
-  [':name', /^[A-Za-z_][A-Za-z0-9_]{0,255}$/],
+  // The route itself explains an invalid name.
+  [':secret', /./],
 ]);
 
 /**
  * Whether one of `scopes` reaches `method` + `path`. Paths match as exact, slash-split segments,
  * so `/deploy/upload-urls` is never confused with `/deploy`. The `null` placeholder matches only
- * the credential's own project.
+ * `projectNames`, which all name the credential's own project.
  */
 export function credentialReaches(
   scopes: ReadonlyArray<ProjectCredentialScope>,
   method: string,
   path: string,
-  projectId: string,
+  projectNames: ReadonlyArray<string>,
 ): boolean {
   const segments = path.split('/').filter((segment) => segment.length > 0);
   return scopes.some((scope) =>
@@ -99,7 +109,7 @@ export function credentialReaches(
         entry.segments.every((expected, index) => {
           const segment = segments[index] ?? '';
           if (expected === null) {
-            return segment === projectId;
+            return projectNames.includes(segment);
           }
           const pattern = SEGMENT_PATTERNS.get(expected);
           return pattern ? pattern.test(segment) : segment === expected;
@@ -129,7 +139,7 @@ const REFUSALS = {
     status: 401,
     error: 'deploy_credential_revoked',
     message:
-      'This deploy credential has expired or been revoked. Ask the project owner to issue a new credential and update your deployment configuration.',
+      'This project token has expired or been revoked. Ask the project owner to issue a new one.',
   },
   'build-inactive': {
     status: 403,
@@ -225,22 +235,24 @@ export const authMiddleware: MiddlewareHandler<ApiEnv> = async (context, next) =
   }
   const { credential } = principal;
 
+  // The CLI is told a project's slug, and a secrets token can't look up the ID that belongs to it.
+  // A slug never looks like an ID, because it has no underscore.
+  const projectSlug =
+    credential.kind === 'secrets' ? await slugOfProject(context, credential.project_id) : null;
   // Default-deny: a credential reaches only its scopes' routes, and only for its own project.
   if (
     !credentialReaches(
       credential.scopes,
       context.req.method,
       context.req.path,
-      credential.project_id,
+      projectSlug === null ? [credential.project_id] : [credential.project_id, projectSlug],
     )
   ) {
     return apiError(
       context,
       403,
       'forbidden',
-      credential.kind === 'approval'
-        ? 'This credential permits only the approved deployment.'
-        : 'This credential can only deploy to its assigned project. Use a credential issued for the selected project, or sign in with your account to manage project settings and members.',
+      credentialForbiddenMessage(context, credential, projectSlug),
     );
   }
   context.set('credential', credential);
@@ -281,6 +293,36 @@ export const authMiddleware: MiddlewareHandler<ApiEnv> = async (context, next) =
   }
   await next();
 };
+
+/** What the credential can do, and which command creates one for the refused request. */
+function credentialForbiddenMessage(
+  context: Context<ApiEnv>,
+  credential: ProjectCredential,
+  projectSlug: string | null,
+): string {
+  const { method, path } = context.req;
+  if (projectSlug !== null) {
+    // An older CLI's `secret sync` lists the projects first and ends up here, as does a current
+    // CLI's `secret list`. The request doesn't say which it is, so the text has to fit both.
+    return `This project token can only set the secrets of ${projectSlug}, with \`void secret put\` or \`void secret sync\` from a version of Void that supports it. To deploy, create a token with \`void project token create\`. For anything else, sign in with your account.`;
+  }
+  if (credential.kind === 'approval') {
+    return 'This credential permits only the approved deployment.';
+  }
+  if (credential.kind === 'ci' && method === 'PUT' && /^\/projects\/[^/]+\/secrets\//.test(path)) {
+    return 'This project token can only deploy. To set secrets, ask the project owner to create a token with `void project token create --secrets`.';
+  }
+  return 'This credential can only deploy to its assigned project. Use a credential issued for the selected project, or sign in with your account to manage project settings and members.';
+}
+
+async function slugOfProject(context: Context<ApiEnv>, projectId: string): Promise<string> {
+  const [project] = await context
+    .get('db')
+    .select({ slug: projects.slug })
+    .from(projects)
+    .where(eq(projects.id, projectId));
+  return project.slug;
+}
 
 async function previewApprovalOf(context: Context<ApiEnv>, approvalId: string): Promise<boolean> {
   const [approval] = await context

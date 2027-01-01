@@ -83,7 +83,7 @@ export function emailDevInboxPlugin(options: EmailDevInboxPluginOptions): Plugin
           // No ack header here: the worker must not read a refusal as a capture.
           res.writeHead(401, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' });
           res.end(
-            `Unauthorized: the void dev inbox requires the dev-trigger token — send it as the ${DEV_INBOX_TOKEN_HEADER} header or the ?${DEV_INBOX_TOKEN_QUERY}= query (printed as the inbox URL when void dev starts; stored in .void/dev-trigger-token).`,
+            `Unauthorized: the dev server's inbox requires the dev-trigger token — send it as the ${DEV_INBOX_TOKEN_HEADER} header or the ?${DEV_INBOX_TOKEN_QUERY}= query (printed as the inbox URL when the dev server starts; stored in .void/dev-trigger-token).`,
           );
           return;
         }

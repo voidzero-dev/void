@@ -198,7 +198,7 @@ export async function verifyCandidate(
   ]);
   for (const [os, units, count] of [
     ['windows-latest', ['unit 1/3', 'unit 2/3', 'unit 3/3'], 14],
-    ['ubuntu-latest', ['unit'], 2],
+    ['ubuntu-latest', ['unit'], 6],
   ] as const) {
     const shards = [...units, ...Array.from({ length: count }, (_, i) => i + 1 + '/' + count)];
     requireJobs(

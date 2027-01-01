@@ -218,7 +218,10 @@ export function checkManagedCloudflareBindings(
   const leftovers: Array<string> = [];
   // A Worker manifest carries every binding a key's platform entry resolves; a static one carries
   // none, so the platform would have nothing to bind.
-  for (const { key, fields } of resolveManagedCloudflareSettings(config, { needsBrowser: false })) {
+  for (const { key, fields } of resolveManagedCloudflareSettings(config, {
+    needsBrowser: false,
+    needsR2: true,
+  })) {
     const resolved = fields.bindings ?? {};
     for (const field of Object.keys(resolved) as Array<keyof typeof resolved>) {
       const deployed: unknown = bindings[field];

@@ -30,6 +30,7 @@ Run `void prepare` or start the dev server to generate the type for `c.env.SEARC
 ```ts
 // src/message-index.ts
 import { openSearchInstance } from 'void/ai-search';
+import type { AiSearchNamespace } from 'void/cloudflare';
 
 export const openMessageIndex = (search: AiSearchNamespace) =>
   openSearchInstance(search, {
@@ -169,7 +170,7 @@ Cloudflare bills for the text you index, storage and searches past a monthly all
 
 ## Void platform {#void-platform}
 
-A Void platform binds `cloudflare.ai_search_namespaces` once its administrator [turns AI Search on](/reference/cli/platform-installation#lifecycle-commands). Deploys to a platform without it fail before building.
+A Void platform binds `cloudflare.ai_search_namespaces` once its administrator [turns AI Search on](/reference/cli/platform-installation#lifecycle-commands). Deploys to a platform without it fail before building. [`void platform status`](/reference/cli/platform#platform-features) shows whether yours has it.
 
 Your project gets one namespace of its own, and the platform ignores `namespace`, so declare one binding. Your code doesn't change, and other projects can't reach your indexes. They stay in place when you deploy, roll back, rename or remove the binding, or transfer the project, and are deleted with it.
 

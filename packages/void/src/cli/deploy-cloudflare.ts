@@ -2,6 +2,7 @@ import { readConfig, isNodeTarget } from '../config.ts';
 import { runMySqlMigrations } from '../migrations/runner-mysql.ts';
 import { runPgMigrations } from '../migrations/runner-pg.ts';
 import { detectFramework } from '../plugin-inference.ts';
+import { frameworkAppCallsRefusal } from '../router/app-callers.ts';
 import { hasOwnKey } from '../shared/has-own-key.ts';
 import type { CfBuildOutput } from './cf-build-output.ts';
 import { readCloudflareCandidate } from './cloudflare-candidate.ts';
@@ -171,6 +172,22 @@ export async function runCloudflareDeploy(
     return exit(1);
   }
 
+  if (voidConfig.routing?.subdomains) {
+    log.error(
+      [
+        'deploy: routing.subdomains needs a Void platform with a domain.',
+        'In your own Cloudflare account, create a proxied DNS record for "*.my-app.example.com", order a certificate for it, and add the route "*.my-app.example.com/*" to cloudflare.routes. Then remove routing.subdomains and retry.',
+      ].join('\n'),
+    );
+    return exit(1);
+  }
+
+  const appCallsRefusal = frameworkAppCallsRefusal(root, voidConfig);
+  if (appCallsRefusal) {
+    log.error(appCallsRefusal.message);
+    return exit(1);
+  }
+
   if (detectedFramework?.class === 'a' && hasConfiguredVoidWorkerRoutingRules(voidConfig.routing)) {
     log.error(
       [
@@ -298,6 +315,7 @@ export async function runCloudflareDeploy(
     progress.start('publish');
     await publishCloudflareWorker({
       ...deployment,
+      voidConfig,
       progress,
       reporter,
       atomic,

@@ -808,6 +808,44 @@ describe('platform Cloudflare client', () => {
     expect(paths.at(-1)).toBe('/client/v4/zones/zone/custom_hostnames');
   });
 
+  it('checks that the token can edit Workers routes when custom domains use them', async () => {
+    const deleted: Array<string> = [];
+    // A token with Workers Routes: Read can list the routes, but not delete one.
+    const verify = async (status: number, code: number, customDomainRoutes = true) =>
+      verifyPlatformRuntimeTokenPermissions(
+        new PlatformCloudflareClient('token', {
+          fetcher: async (input, init) => {
+            if (init?.method !== 'DELETE') {
+              return Response.json({ success: true, result: [] });
+            }
+            deleted.push(new URL(String(input)).pathname);
+            return Response.json(
+              { success: false, errors: [{ code, message: 'Failed' }], result: null },
+              { status },
+            );
+          },
+        }),
+        {
+          accountId: 'account',
+          applicationDomain: 'example.com',
+          customDomains: true,
+          customDomainRoutes,
+          zoneId: 'zone',
+        },
+      );
+    await expect(verify(403, 10_000)).rejects.toThrow('Zone → Workers Routes → Edit');
+    await expect(verify(404, 10_007)).resolves.toBeUndefined();
+    expect(deleted).toHaveLength(2);
+    // Cloudflare could return these before it looks at the token's permissions.
+    await expect(verify(400, 7003)).rejects.toThrow();
+    await expect(verify(405, 10_405)).rejects.toThrow();
+    expect(deleted[0]).toMatch(/^\/client\/v4\/zones\/zone\/workers\/routes\/[0-9a-f]{32}$/);
+    expect(deleted[1]).not.toBe(deleted[0]);
+
+    await expect(verify(403, 10_000, false)).resolves.toBeUndefined();
+    expect(deleted).toHaveLength(4);
+  });
+
   it('checks Artifacts access only when the installation enables it', async () => {
     const probe = async (artifacts: boolean) => {
       const requests: Array<string> = [];
@@ -844,6 +882,34 @@ describe('platform Cloudflare client', () => {
       zoneId: null,
     }).catch(String);
     expect(failure).toContain('Account → Artifacts → Write');
+  });
+
+  it.each([
+    ['vectorize', '/vectorize/', 'Account → Vectorize → Write'],
+    ['pipelines', '/pipelines/', 'Account → Pipelines → Write'],
+  ])('checks %s access only when it is enabled', async (feature, path, permission) => {
+    const probe = async (enabled: boolean) => {
+      const requests: Array<string> = [];
+      const client = new PlatformCloudflareClient('token', {
+        fetcher: async (input) => {
+          const { pathname } = new URL(String(input));
+          requests.push(pathname);
+          return pathname.includes(path)
+            ? Response.json({ success: false, errors: [] }, { status: 403 })
+            : Response.json({ success: true, result: [] });
+        },
+      });
+      const failure = await verifyPlatformRuntimeTokenPermissions(client, {
+        accountId: 'account',
+        applicationDomain: '',
+        customDomains: false,
+        [feature]: enabled,
+        zoneId: null,
+      }).then(() => '', String);
+      return { failure, asked: requests.some((request) => request.includes(path)) };
+    };
+    expect(await probe(false)).toEqual({ failure: '', asked: false });
+    expect((await probe(true)).failure).toContain(permission);
   });
 
   it('checks AI Search access, and for a service token, only when it is enabled', async () => {
@@ -1571,6 +1637,40 @@ describe('platform Cloudflare client', () => {
       'DELETE /client/v4/accounts/account/access/service_tokens/token-id',
     ]);
     expect(requests.some((request) => request.includes('force'))).toBe(false);
+  });
+
+  it.each<[string, Array<object | undefined>, Array<string>]>([
+    ['one response without pages', [undefined], ['']],
+    [
+      'numbered pages',
+      [
+        { page: 1, total_pages: 2 },
+        { page: 2, total_pages: 2 },
+      ],
+      ['', '?page=2'],
+    ],
+    ['a cursor', [{ cursor: 'next' }, { cursor: '' }], ['', '?cursor=next']],
+  ])('lists every Workers route of a zone from %s', async (_name, infos, expected) => {
+    const queries: Array<string> = [];
+    const client = new PlatformCloudflareClient('token', {
+      fetcher: async (input) => {
+        const url = new URL(String(input));
+        expect(url.pathname).toBe('/client/v4/zones/zone/workers/routes');
+        const answer = queries.push(url.search) - 1;
+        return Response.json({
+          success: true,
+          // More than a page usually has.
+          result: Array.from({ length: 150 }, (_, index) => ({
+            id: `${answer}-${index}`,
+            pattern: `${answer}-${index}.example.com/*`,
+            script: 'router',
+          })),
+          ...(infos[answer] ? { result_info: infos[answer] } : {}),
+        });
+      },
+    });
+    await expect(client.listWorkerRoutes('zone')).resolves.toHaveLength(150 * infos.length);
+    expect(queries).toEqual(expected);
   });
 
   it('reads what depends on a Worker like wrangler delete, and forces only on request', async () => {

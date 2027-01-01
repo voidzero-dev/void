@@ -144,6 +144,7 @@ const timings: Readonly<Record<string, readonly [linux: number, windows: number]
   'packages/void/test/integration/server-auth-errors-session.test.ts': [18_100, 26_100],
   'packages/void/test/integration/server-auth-errors-signed-in.test.ts': [11_900, 24_800],
   'packages/void/test/integration/server-auth-errors-signed-out.test.ts': [13_400, 20_000],
+  'packages/void/test/integration/solid-start.test.ts': [12_000, 20_000],
   'packages/void/test/integration/spa-middleware-auth.test.ts': [4600, 9700],
   'packages/void/test/integration/ssr-playground.test.ts': [2900, 6100],
   'packages/void/test/integration/static-pages.test.ts': [3300, 7700],

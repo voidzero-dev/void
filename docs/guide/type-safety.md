@@ -500,7 +500,7 @@ import type { Href, RouteUrl } from 'void/routes';
 
 :::
 
-The dev server keeps route types up to date. After changing `routing.typedRoutes`, restart it or run `void prepare`. For CI and standalone typechecking, follow [Setup](#setup). See the [API reference](../reference/api/types.md#void-routes) for the URL helper and route types.
+The dev server keeps route types up to date. For CI and standalone typechecking, follow [Setup](#setup). See the [API reference](../reference/api/types.md#void-routes) for the URL helper and route types.
 
 ## What Gets Checked
 
@@ -593,6 +593,7 @@ Service bindings use `Fetcher`, Durable Objects use `DurableObjectNamespace`, an
 
 ```ts
 import type {} from 'void';
+import type { Fetcher } from 'void/cloudflare';
 
 declare module 'void' {
   interface CloudBindings {
@@ -602,6 +603,113 @@ declare module 'void' {
 ```
 
 Augmentation can refine a generated binding or add one you provide separately. Values declared in `env.ts` keep their schema types. These types apply to Void's `c.env`; for `cloudflare:workers`, use your framework's binding types.
+
+## Cloudflare Types
+
+Import Cloudflare's types from `void/cloudflare`:
+
+```ts
+// src/settings.ts
+import type { KVNamespace } from 'void/cloudflare';
+
+export async function readTheme(settings: KVNamespace) {
+  return (await settings.get('theme')) ?? 'light';
+}
+```
+
+You can pass a binding to this function: `readTheme(c.env.KV)`. The module only contains types, so use `import type`.
+
+`Response`, `ReadableStream`, and other classes that browsers also have are the global types of your project. You can therefore pass the `body` of an R2 object to `new Response(object.body)`. `Request` extends the global `Request`, and you can give it the type of `cf`, as in `Request<unknown, Tenant>`.
+
+`D1Database`, `D1PreparedStatement`, `D1Response` and `D1Result` are also global, because the types of `drizzle-orm/d1` use them without an import. The `Cloudflare` namespace is global too, so that you can add to `Cloudflare.Env`.
+
+### Read `cf` from a request {#read-cf-from-a-request}
+
+Void adds Cloudflare's [`cf`](https://developers.cloudflare.com/workers/runtime-apis/request/#incomingrequestcfproperties) to the global `Request` type and to the options of `fetch()`. You don't need an import:
+
+```ts
+import { defineHandler } from 'void';
+
+export const GET = defineHandler(async (c) => {
+  const weather = await fetch(`https://weather.example.com/${c.req.raw.cf?.country}`, {
+    cf: { cacheTtl: 300 },
+  });
+  return weather.json();
+});
+```
+
+`cf` can also have the options of a request that your app sends, so the type of `country` here is `unknown`. If you need the type of a field, say that the request is an incoming one:
+
+```ts
+import { defineHandler } from 'void';
+import type { IncomingRequestCfProperties } from 'void/cloudflare';
+
+export const GET = defineHandler((c) => {
+  const cf = c.req.raw.cf as IncomingRequestCfProperties | undefined;
+  return { timezone: cf?.timezone };
+});
+```
+
+### Make all of Cloudflare's types global {#global-cloudflare-types}
+
+`void/cloudflare` only has types. If you create an `HTMLRewriter` or a `WebSocketPair`, or return a `Response` with a `webSocket`, install `@cloudflare/workers-types` and add it to `types`:
+
+```sh
+npm install --save-dev @cloudflare/workers-types
+```
+
+```json
+{
+  "compilerOptions": {
+    "types": ["void/env", "@cloudflare/workers-types"]
+  }
+}
+```
+
+All of Cloudflare's types are then global in the whole project. The types in `void/cloudflare` become the same global types, so you can pass values between code that imports them and code that doesn't. This also changes the browser's `Element` type, and `element.append(child)` no longer type-checks. Use `element.appendChild(child)` instead.
+
+Also set `"skipLibCheck": true`. Void and the package both declare `D1Database`, and without this setting TypeScript reports the duplicate. The same goes for the output of `wrangler types`.
+
+If other packages of a monorepo use the declaration files of this project, add `@cloudflare/workers-types` to their `types` too.
+
+### Use Void without the `DOM` library {#without-the-dom-library}
+
+Void, Hono, and Zod use the global types `Request`, `Response`, and `URL`. If your `lib` doesn't include them, for example `"lib": ["ES2022"]`, add `DOM`:
+
+```json
+{
+  "compilerOptions": {
+    "lib": ["ES2022", "DOM"]
+  }
+}
+```
+
+Or [add `@cloudflare/workers-types` and turn on `skipLibCheck`](#global-cloudflare-types).
+
+### Upgrade from Void 1.21 {#upgrade-to-imported-cloudflare-types}
+
+Void 1.21 and earlier made all of Cloudflare's types global. After you upgrade:
+
+1. Run `void prepare` in each app of your repository to update the files in `.void/`.
+2. Run your type check. For each `Cannot find name` error about a Cloudflare type, such as `KVNamespace` or `WorkflowInstance`, import the type from `void/cloudflare`. To do this for a whole file in VS Code, open **Quick Fix...** on one of the errors and choose **Add all missing imports**. It can take `ExecutionContext` from `hono`, so change that import to `void/cloudflare`.
+3. Check your own `.d.ts` files, such as `env.d.ts`. With `skipLibCheck`, TypeScript doesn't report a missing type there and uses `any`. Run `npx tsc --noEmit --skipLibCheck false` once, ignore the errors in `node_modules`, and add the missing imports. If the file has no imports or exports, write `import('void/cloudflare').KVNamespace` instead. An import would make the file a module, and its declarations would no longer be global.
+4. If your `lib` doesn't include `DOM`, [add it](#without-the-dom-library).
+5. Fix the other type errors:
+
+| Error                                                                                                                                    | Fix                                                                                                                       |
+| ---------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `Cannot find name` or `only refers to a type`, for something you create, such as `HTMLRewriter`, `WebSocketPair`, or `FixedLengthStream` | [Add `@cloudflare/workers-types`](#global-cloudflare-types), and remove its import from `void/cloudflare` if there is one |
+| `webSocket`, `serializeAttachment`, `accept`, `encodeBody`, or `scheduler.wait` doesn't exist                                            | [Add `@cloudflare/workers-types`](#global-cloudflare-types)                                                               |
+| `Cannot find namespace 'Rpc'`, or `Cloudflare` has no exported member                                                                    | Import `Rpc` or `Cloudflare` from `void/cloudflare`                                                                       |
+| `Expected 0 type arguments` for `response.json<User>()`                                                                                  | `const user: User = await response.json()`                                                                                |
+
+`response.json()` and `request.json()` now return `any`, as they do in browsers. Before, they returned `unknown`. TypeScript doesn't report this. `c.req.json()` doesn't change.
+
+You can't add members to a type of `void/cloudflare`. Code such as `declare global { interface AiModels { … } }` has no effect, and TypeScript doesn't report it. To keep it working, [add `@cloudflare/workers-types`](#global-cloudflare-types).
+
+If you already use `@cloudflare/workers-types`, its version now decides which types and methods exist. If a Cloudflare type or method is missing, update the package.
+
+Only the types change. The built Worker is the same.
 
 ## Setup
 

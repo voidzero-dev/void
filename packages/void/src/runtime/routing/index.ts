@@ -9,8 +9,15 @@ import {
   protectPageActionResultCache,
   substituteParams,
 } from '@void/edge';
-import type { Context, ErrorHandler, Hono, MiddlewareHandler, Next, NotFoundHandler } from 'hono';
-import type { TypedResponse } from 'hono';
+import type {
+  Context,
+  ErrorHandler,
+  Hono,
+  MiddlewareHandler,
+  Next,
+  NotFoundHandler,
+  TypedResponse,
+} from 'hono';
 import type { RedirectStatusCode } from 'hono/utils/http-status';
 import type { RouteDestination, RouteUrlInput } from 'void/routes';
 import {
@@ -32,9 +39,10 @@ import {
   requestSessionCookies,
   withSessionCookie,
 } from '../auth/response.ts';
+import { executeComposedHandler, getHandlerComposition } from '../handler/composition.ts';
+import type { HandlerLeaf } from '../handler/composition.ts';
 import { VoidAssetRewriteError } from '../handler/index.ts';
 import type { CloudContext } from '../handler/index.ts';
-import { convertReturnValue } from '../handler/response.ts';
 import { getRequestScope, openRequest } from '../request-scope.ts';
 import { ASSET_EXTENSIONS } from './assets.ts';
 import { markRouteResponse, markRuleCachePolicy } from './cache-policy-source.ts';
@@ -42,13 +50,26 @@ import { markRouteHandler } from './pages.ts';
 import { toUrlString } from './route-url.ts';
 import { stripSegmentParams } from './segment-params.ts';
 import type { SegmentParams } from './segment-params.ts';
-import { isUnchangedStaticAsset, markStaticAsset } from './static-asset-marker.ts';
+import {
+  isUnchangedStaticAsset,
+  keepRewrittenAsset,
+  markStaticAsset,
+} from './static-asset-marker.ts';
 import {
   enterVoidRuntime,
+  readDispatchOriginalUrl,
   recordRuntimeCredentials,
   stripUntrustedVoidResponseHeaders,
 } from './void-header-boundary.ts';
 import { intentionalNotFoundRequests } from './worker.ts';
+// Imported only by a worker entry with `callers`: the native `VoidAppCall` entrypoint, and on
+// `void dev` the check of calls from other dev servers.
+export { serveAppCall } from '../app-call/admit.ts';
+export { enterDevAppCall } from '../app-call/dev-entry.ts';
+export { appCallRouteGate, grantAppCalls, grantAppSockets } from '../app-call/route-gate.ts';
+export { appCallEntry } from '../app-call/entry.ts';
+import type { AppCallEntry, DevAppCallEntry } from '../app-call/entry.ts';
+import { isRoutingRuleExempt } from './rule-exemption.ts';
 export { createErrorRenderer } from './errors.ts';
 
 /**
@@ -64,16 +85,34 @@ export function withNodeRequest<T>(fn: () => T): T {
  * @internal A Node target's request, from the built server or the dev server: the runtime's entry
  * (record 0103), then `app` inside a request scope that records the credentials it proved.
  */
-export function serveNodeRequest(
+export async function serveNodeRequest(
   app: { fetch(request: Request, env: Record<string, unknown>): Response | Promise<Response> },
   request: Request,
   env: Record<string, unknown>,
   devAuth: string | undefined,
+  appCalls?: AppCallEntry,
+  devAppCall?: DevAppCallEntry,
 ): Promise<Response> {
-  const entry = enterVoidRuntime(request, env, { devAuth, stripAsserted: true });
+  const entered = appCalls?.enter(request, env, devAppCall, !!devAuth);
+  if (entered instanceof Response) {
+    return entered;
+  }
+  const appCall = entered?.scope ?? null;
+  const entry = enterVoidRuntime(entered?.request ?? request, env, {
+    devAuth,
+    stripAsserted: true,
+  });
   return withNodeRequest(async () => {
     recordRuntimeCredentials(entry.credentials);
-    return stripUntrustedVoidResponseHeaders(await app.fetch(entry.request, env), env);
+    if (appCall) {
+      appCalls?.record(appCall);
+    }
+    const stripped = stripUntrustedVoidResponseHeaders(await app.fetch(entry.request, env), env);
+    if (intentionalNotFoundRequests.has(entry.request)) {
+      // The entry can copy the request, and the Vite middleware asks about its own.
+      intentionalNotFoundRequests.add(request);
+    }
+    return appCalls?.answer(appCall, stripped, request) ?? stripped;
   });
 }
 // Generated routes take Hono from here. Importing it by file path instead gives a dev Worker a
@@ -127,6 +166,10 @@ export type RoutingRuntime = {
   contextMiddleware: MiddlewareHandler;
   trackNotFound: (handler?: NotFoundHandler) => NotFoundHandler;
   preserveNotFound: (response: Response) => Response;
+  /** Whether a route, loader or middleware called `c.notFound()` for this request. */
+  isHandlerNotFound: (context: Context) => boolean;
+  /** Whether a routing rule names this path, instead of taking it from the visitor's URL. */
+  isNamedByRule: (context: Context) => boolean;
   requestMiddleware: MiddlewareHandler;
   routingMiddleware: (rules: Array<RoutingRule>) => MiddlewareHandler;
   headerMiddleware: (rules: Array<RoutingHeaderRule>, phase?: 'auth-error') => MiddlewareHandler;
@@ -144,8 +187,20 @@ export type RoutingRuntime = {
 
 const directoryDenials = new WeakSet<Request>();
 export const isDirectoryDenial = (request: Request): boolean => directoryDenials.has(request);
+/** Whether a 404 on the Node target is an answer, not a path for Vite to look up. */
+export const isIntentionalNotFound = (request: Request): boolean =>
+  intentionalNotFoundRequests.has(request);
 
-type NotFoundOrigin = 'miss' | 'rewritten-miss' | 'guard' | 'endpoint';
+type NotFoundOrigin = 'miss' | 'rewritten-miss' | 'guard' | 'endpoint' | 'returned-value';
+
+/** Requests answered 404 with a value that a route returned, which no file or page replaces. */
+const valueNotFoundRequests = new WeakSet<Request>();
+// Route handlers are created outside the runtime. Register its response tracker so
+// direct 404s follow the same middleware copies and rewrites as dispatched ones.
+const responseTrackers = new WeakMap<
+  Context,
+  (c: Context, response: Response, origin: NotFoundOrigin) => void
+>();
 
 // Match Hono's default response for apps that do not install a Pages error handler.
 const defaultDirectoryError: ErrorHandler = (error, c) => {
@@ -179,6 +234,9 @@ export function createRoutingRuntime(
   // past it, such as notFound, leaves the context out.
   const headerApplied = new WeakSet<Context>();
   const explicitNotFound = new WeakSet<Context>();
+  // Requests a handler answered with `c.notFound()`. Fallback rules leave that 404 alone.
+  const handlerNotFound = new WeakSet<Request>();
+  const namedByRule = new WeakSet<Request>();
   let trackAssetMisses = false;
   let trackDirectoryDenials = false;
   let middlewareDiagnostic = options.middlewareDiagnostic;
@@ -291,7 +349,17 @@ export function createRoutingRuntime(
           if (fromError) {
             guardErrors.delete(c);
           }
-          const origin = fromError && response.status === 404 ? 'guard' : originOf(c, response);
+          let origin = fromError && response.status === 404 ? 'guard' : originOf(c, response);
+          // Middleware such as prettyJSON creates a new body. An actual rewrite miss
+          // already has its own origin and takes precedence.
+          if (
+            !origin &&
+            response.status === 404 &&
+            before &&
+            originOf(c, before) === 'returned-value'
+          ) {
+            origin = 'returned-value';
+          }
           if (origin) {
             markOrigin(c, c.res, origin);
           } else if (
@@ -354,12 +422,17 @@ export function createRoutingRuntime(
         : app.fetch(request, c.env, c.executionCtx)),
       trace,
     );
+    keepRewrittenAsset(c, request);
     if (authDependentRequests.has(request)) {
       // The enclosing response may depend on auth even if middleware clones or replaces it.
       authDependentRequests.add(c.req.raw);
     }
-    if (response.status === 404 && (trackAssetMisses || trackDirectoryDenials)) {
-      if (isDirectoryDenial(request)) {
+    if (response.status === 404) {
+      // Middleware can replace a returned value's 404, which then also reads as a directory denial.
+      if (valueNotFoundRequests.has(request)) {
+        markOrigin(c, response, 'returned-value');
+        intentionalResponses.add(response);
+      } else if (isDirectoryDenial(request)) {
         markOrigin(c, response, 'guard');
         intentionalResponses.add(response);
       } else if (trackAssetMisses && intentionalNotFoundRequests.has(request)) {
@@ -430,6 +503,9 @@ export function createRoutingRuntime(
         const request = new Request(rewriteUrl.toString(), c.req.raw);
         rememberOriginal(request, c);
         keepActionQuery(c.req.raw, request, search);
+        if (destination === rule.destination) {
+          namedByRule.add(request);
+        }
         if (fallback) {
           fallbackHandled.add(request);
           fallbackServed.add(c.req.raw);
@@ -450,18 +526,21 @@ export function createRoutingRuntime(
   };
   const contextMiddleware: MiddlewareHandler = async (context, next) => {
     const c = context as RoutingContext;
+    // Middleware can replace `c.req.raw`. The file fallbacks ask about this one.
+    const received = c.req.raw;
+    responseTrackers.set(c, markOrigin);
     if (options.segmentParams) {
       stripSegmentParams(c, options.segmentParams);
     }
-    if (directoryDenials.delete(c.req.raw)) {
-      intentionalNotFoundRequests.delete(c.req.raw);
-    }
-    if (trackAssetMisses) {
-      intentionalNotFoundRequests.delete(c.req.raw);
+    directoryDenials.delete(received);
+    intentionalNotFoundRequests.delete(received);
+    valueNotFoundRequests.delete(received);
+    if (trackAssetMisses || options.nodeTarget) {
       const notFound = c.notFound.bind(c);
       // Hono calls its fallback directly when the router runs out of handlers.
       replaceContextMethod(c, 'notFound', () => {
         explicitNotFound.add(c);
+        handlerNotFound.add(c.req.raw);
         try {
           return notFound();
         } finally {
@@ -470,13 +549,9 @@ export function createRoutingRuntime(
       });
     }
     if (options.managedDispatch && !originalUrls.has(c.req.raw)) {
-      const original = c.req.raw.headers.get('X-Void-Original-URL');
-      if (original !== null && original !== undefined) {
-        try {
-          originalUrls.set(c.req.raw, new URL(original));
-        } catch {
-          /* Ignore malformed dispatcher metadata. */
-        }
+      const original = readDispatchOriginalUrl(c.req.raw);
+      if (original) {
+        originalUrls.set(c.req.raw, original);
       }
     }
     c.rewrite = (destination) => {
@@ -538,6 +613,10 @@ export function createRoutingRuntime(
         intentionalNotFoundRequests.add(c.req.raw);
         c.header('X-Void-No-Match', undefined);
       }
+      if (origin === 'returned-value') {
+        valueNotFoundRequests.add(received);
+        intentionalNotFoundRequests.add(received);
+      }
       if (trackAssetMisses && origin !== 'miss' && origin !== 'rewritten-miss') {
         intentionalNotFoundRequests.add(c.req.raw);
       }
@@ -568,6 +647,8 @@ export function createRoutingRuntime(
       }
       return response;
     },
+    isHandlerNotFound: (c) => handlerNotFound.has(c.req.raw),
+    isNamedByRule: (c) => namedByRule.has(c.req.raw),
     onError: (handler) => {
       onError = handler;
       app.onError(handler);
@@ -687,7 +768,8 @@ export function createRoutingRuntime(
       await (options.nodeTarget ? withNodeRequest(run) : run());
     },
     routingMiddleware: (rules) => async (c, next) => {
-      if (originalUrls.has(c.req.raw)) {
+      // The gate checked the route this path runs; dispatch applies no rules to app calls either.
+      if (originalUrls.has(c.req.raw) || isRoutingRuleExempt()) {
         return next();
       }
       const response = await applyRules(c, rules, false);
@@ -775,10 +857,16 @@ export function createRoutingRuntime(
       }
     },
     applyFallback: (c, rules) =>
-      fallbackHandled.has(c.req.raw) ? Promise.resolve(undefined) : applyRules(c, rules, true),
+      fallbackHandled.has(c.req.raw) || handlerNotFound.has(c.req.raw) || isRoutingRuleExempt()
+        ? Promise.resolve(undefined)
+        : applyRules(c, rules, true),
     answersWithFallback: (c, rules) =>
-      !fallbackHandled.has(c.req.raw) && matchRule(rules, new URL(c.req.url), false) !== undefined,
-    markNoMatch,
+      !fallbackHandled.has(c.req.raw) &&
+      !handlerNotFound.has(c.req.raw) &&
+      !isRoutingRuleExempt() &&
+      matchRule(rules, new URL(c.req.url), false) !== undefined,
+    markNoMatch: (request, response) =>
+      handlerNotFound.has(request) ? response : markNoMatch(request, response),
   };
 }
 
@@ -873,8 +961,62 @@ export function markNoMatch(request: Request, response: Response): Response {
   });
 }
 
+/**
+ * Answers a route with a returned value, and the status and headers on `c` as `c.json()` does.
+ * Not async, because middleware that doesn't await `next()` would then find no response yet.
+ */
+function routeResponse(c: Context, value: unknown): Response {
+  if (value instanceof Response) {
+    return value;
+  }
+  if (value === null || value === undefined) {
+    const empty = c.newResponse(null, 204);
+    empty.headers.delete('Content-Type');
+    return empty;
+  }
+  const answer = (body: string, contentType: string) => {
+    const response = c.newResponse(body, { headers: { 'Content-Type': contentType } });
+    if (response.status === 404) {
+      responseTrackers.get(c)?.(c, response, 'returned-value');
+    }
+    return response;
+  };
+  if (typeof value === 'string') {
+    return answer(value, 'text/html; charset=utf-8');
+  }
+  const json = JSON.stringify(value);
+  if (json === undefined) {
+    // Hono 4's c.json() would answer with an empty body.
+    throw new TypeError('Value is not JSON serializable');
+  }
+  return answer(json, 'application/json');
+}
+
+/**
+ * Calls a route's handler. A handler with middleware or a validator converts its value without
+ * `c`, so its parts run here, one level at a time. A wrapper around one, such as a Proxy, is called.
+ */
+function callRouteHandler(
+  c: CloudContext,
+  handler: HandlerLeaf,
+  call: HandlerLeaf = (context) => handler(context),
+  // oxlint-disable-next-line quality/no-unknown-returns -- App handlers can return arbitrary values for routeResponse to normalize.
+): unknown {
+  const own = getHandlerComposition(handler)?.own;
+  if (!own || own.handler !== handler) {
+    return call(c);
+  }
+  // Middleware that doesn't await `next()` answers only if the handler is done by then, so each
+  // case waits as often as calling the handler does.
+  const answer = async () => routeResponse(c, await callRouteHandler(c, own.leaf));
+  if (own.middlewares.length > 0) {
+    return (async () => executeComposedHandler(c, own.middlewares, answer))();
+  }
+  return getHandlerComposition(own.leaf) ? callRouteHandler(c, own.leaf) : answer();
+}
+
 export function createHttpRouteHandler(
-  // oxlint-disable-next-line quality/no-unknown-returns -- App handlers can return arbitrary values for convertReturnValue to normalize.
+  // oxlint-disable-next-line quality/no-unknown-returns -- App handlers can return arbitrary values for routeResponse to normalize.
   load: () => Promise<Record<string, (c: CloudContext) => unknown>>,
   method: string,
 ): (c: Context) => Promise<Response> {
@@ -883,7 +1025,14 @@ export function createHttpRouteHandler(
     // handler's response, so it isn't the handler's own. Reading `c.res` here
     // would create Hono's response early and let middleware headers win.
     const inherited = c.newResponse(null).headers.has('cache-control');
-    const response = convertReturnValue(await (await load())[method](c as CloudContext));
+    const routes = await load();
+    const response = routeResponse(
+      c,
+      // Called on the module to keep `this`. A handler's own `call` property rules out `.call()`.
+      await callRouteHandler(c as CloudContext, routes[method], (context) =>
+        routes[method](context),
+      ),
+    );
     return markRouteResponse(c, response, inherited);
   });
 }
@@ -913,8 +1062,8 @@ export function createModuleLoader<T>(load: () => Promise<T>, cache = true): () 
 }
 export {
   createAssetFallback,
+  createBindingFilter,
   createWorkerFetch,
-  filterInternalBindings,
   prerenderPathsResponse,
 } from './worker.ts';
 export { hasRuntimeCredential } from './void-header-boundary.ts';

@@ -133,6 +133,8 @@ export type TestEnv = {
   PLATFORM_CAPABILITIES?: string;
   PLATFORM_DISPLAY_NAME?: string;
   PLATFORM_BOOTSTRAP_GITHUB_ID?: string;
+  PLATFORM_PROJECT_BINDINGS?: string;
+  PLATFORM_BINDING_SERVICE?: string;
   PLATFORM_INSTALLATION_ID?: string;
   PLATFORM_VERSION?: string;
   USAGE_COUNTER: DurableObjectNamespace;
@@ -1230,7 +1232,7 @@ export async function createTestDeployment(
     // (post-parse). Test fixtures seeding rows directly need a non-null
     // manifest so they're counted by `countUserDeploymentsToday` (which
     // filters `manifest IS NOT NULL` to exclude precheck placeholders).
-    manifest: '{}',
+    manifest: JSON.stringify({ version: 3, bindings: {} }),
     deployed_at: status === 'live' ? sql`now()` : null,
   });
   if (status === 'live') {
@@ -1459,10 +1461,9 @@ async function readJsonFormPart(
   return parseJsonObject(part instanceof Blob ? await part.text() : part);
 }
 
-function mintNamespaceId(scriptName: string, className: string): string {
-  // Deterministic and unique per (scriptName, className). Test code only
-  // cares about stability across calls, not the exact format.
-  return `ns_${scriptName}_${className}`;
+/** Deterministic per script and class; like Cloudflare, a script deleted and created again gets new ids. */
+function mintNamespaceId(scriptName: string, className: string, creation: number): string {
+  return `ns_${scriptName}_${className}${creation > 1 ? `_${creation}` : ''}`;
 }
 
 function isMockWorkerBinding(value: unknown): value is SandboxMockHostScript['bindings'][number] {
@@ -1551,6 +1552,9 @@ function parseAppNameQuery(url: string): string | null {
   }
 }
 
+/** The D1 Time Travel bookmark that `mockCfApi` answers unless a test sets its own. */
+export const MOCK_D1_BOOKMARK = '00000085-0000024c-00004ef2-0a83ea2fceebc654';
+
 export type CfApiMocks = {
   createD1: (url: string, init?: RequestInit) => Response;
   createKV: (url: string, init?: RequestInit) => Response;
@@ -1570,6 +1574,8 @@ export type CfApiMocks = {
   deleteQueue: (url: string, init?: RequestInit) => Response;
   deleteWorker: (url: string, init?: RequestInit) => Response | Promise<Response>;
   queryD1: (url: string, init?: RequestInit) => Response | Promise<Response>;
+  readD1Bookmark: (url: string, init?: RequestInit) => Response | Promise<Response>;
+  restoreD1: (url: string, init?: RequestInit) => Response | Promise<Response>;
   uploadWorker: (url: string, init?: RequestInit) => Response | Promise<Response>;
   assetUploadSession: (url: string, init?: RequestInit) => Response | Promise<Response>;
   assetUpload: (url: string, init?: RequestInit) => Response | Promise<Response>;
@@ -1619,6 +1625,8 @@ const baseDefaultMocks: Omit<CfApiMocks, 'uploadWorker' | 'listWorkerBindings' |
   deleteHyperdrive: () => cfSuccess(null),
   deleteQueue: () => cfSuccess(null),
   queryD1: () => cfSuccess([{ results: [] }]),
+  readD1Bookmark: () => cfSuccess({ bookmark: MOCK_D1_BOOKMARK }),
+  restoreD1: () => cfSuccess({ previous_bookmark: MOCK_D1_BOOKMARK }),
   assetUploadSession: async (_url: string, init?: RequestInit) => {
     // Echo the manifest hashes so the mock bucket matches what the deploy
     // route computed.
@@ -1754,6 +1762,7 @@ export type MockCfApiHandle = ReturnType<typeof vi.fn> & {
 };
 
 export function mockCfApi(overrides: Partial<CfApiMocks> = {}): MockCfApiHandle {
+  const namespaceCreations = new Map<string, number>();
   const state = createSandboxMockState();
 
   // ------------------------------------------------------------------------
@@ -1811,7 +1820,10 @@ export function mockCfApi(overrides: Partial<CfApiMocks> = {}): MockCfApiHandle 
     const classes: Map<string, string> = new Map(existing?.classes);
     for (const className of declaredClasses) {
       if (!classes.has(className)) {
-        classes.set(className, mintNamespaceId(scriptName, className));
+        const key = `${scriptName} ${className}`;
+        const creation = (namespaceCreations.get(key) ?? 0) + 1;
+        namespaceCreations.set(key, creation);
+        classes.set(className, mintNamespaceId(scriptName, className, creation));
       }
     }
 
@@ -1842,7 +1854,7 @@ export function mockCfApi(overrides: Partial<CfApiMocks> = {}): MockCfApiHandle 
       metadata,
     });
 
-    return new Response('ok', { status: 200 });
+    return cfSuccess({});
   };
 
   // Default `listWorkerBindings` reads from state when the script has been
@@ -1852,6 +1864,9 @@ export function mockCfApi(overrides: Partial<CfApiMocks> = {}): MockCfApiHandle 
     const script = scriptName ? state.hostScripts.get(scriptName) : undefined;
     if (script) {
       return cfSuccess(script.bindings);
+    }
+    if (scriptName?.startsWith('void-do-')) {
+      return cfError('workers.api.error.script_not_found', 404, 10_007);
     }
     return cfSuccess([
       { type: 'plain_text', name: '__VOID_PROXY_TOKEN', text: 'mock-proxy-token' },
@@ -2270,6 +2285,12 @@ export function mockCfApi(overrides: Partial<CfApiMocks> = {}): MockCfApiHandle 
     }
     if (method === 'POST' && url.includes('/d1/database/') && url.includes('/query')) {
       return mocks.queryD1(url, init);
+    }
+    if (method === 'GET' && url.includes('/time_travel/bookmark')) {
+      return mocks.readD1Bookmark(url, init);
+    }
+    if (method === 'POST' && url.includes('/time_travel/restore')) {
+      return mocks.restoreD1(url, init);
     }
     if (method === 'POST' && url.includes('/d1/database')) {
       return mocks.createD1(url, init);

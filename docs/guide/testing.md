@@ -129,7 +129,7 @@ it('adds a user', async () => {
 });
 ```
 
-`createTestEnv()` provides the app’s D1, KV and R2 bindings under their configured names, including bindings declared in Wrangler config. It applies `db/migrations/*.sql` and creates Better Auth tables when auth is enabled. Each test file gets its own in-memory resources.
+`createTestEnv()` provides the app’s D1, KV and R2 bindings under their configured names, including bindings declared in Wrangler config. It applies `db/migrations/*.sql` and creates Better Auth tables when auth is enabled. Each test file gets its own in-memory resources. As in `vp dev`, [`email.from`](../reference/config.md#email) is the default sender for `sendEmail()`.
 
 Call `t.reset()` between tests to clear KV and R2 and restore D1 to its state just after migrations, including seed rows and AUTOINCREMENT counters. The bindings in `t.env` keep their identity. Await pending writes and multipart uploads before resetting so they finish in the test that started them.
 
@@ -155,13 +155,15 @@ it('reads the signed-in user', async () => {
 });
 ```
 
-To add other env values, or to replace a binding with your own fake, pass `vars`:
+To add other env values, pass `vars`:
 
 ```ts
 const t = await createTestEnv({ vars: { STRIPE_KEY: 'sk_test_123' } });
 ```
 
 The test env provides D1 for SQLite apps. PostgreSQL and MySQL apps pass their own `DATABASE_URL` in `vars`.
+
+To avoid starting local D1, KV or R2, [replace the binding with a fake](#replace-a-binding).
 
 ### Mock a module {#mock-a-module}
 
@@ -204,6 +206,64 @@ it('counts visits', async () => {
   expect(await countVisit()).toBe(2);
 });
 ```
+
+### Replace a binding with a fake {#replace-a-binding}
+
+Pass a fake under the binding's name in `vars`. `void/db`, `void/kv`, `void/storage` and `t.env` then use the fake in `t.run()`. Use `vars` to test your code with Void's own `db`, `kv` or `storage`, and `vi.mock()` to replace the whole module.
+
+For example, this test runs `addUser()` from [Bindings](#bindings) with a fake D1 database:
+
+```ts
+// src/users-fake.test.ts
+import { expect, it } from 'vite-plus/test';
+import { createTestEnv } from 'void/testing';
+import { addUser } from './users';
+
+it('returns the users', async () => {
+  const result = {
+    run: async () => ({ success: true, results: [], meta: {} }),
+    // Each row lists its values in the order of the table's columns.
+    raw: async () => [[1, 'Ada', 'ada@example.com']],
+  };
+  const session = { prepare: () => ({ bind: () => result }) };
+  const DB = { withSession: () => session };
+  await using t = await createTestEnv({ vars: { DB } });
+
+  const rows = await t.run(() => addUser('Ada', 'ada@example.com'));
+  expect(rows[0].name).toBe('Ada');
+});
+```
+
+An insert, update or delete calls `run()`, or `raw()` with `.returning()`. A `select()` calls `raw()`, and `db.all()` calls `all()`.
+
+A fake KV namespace needs the methods that your code calls:
+
+```ts
+// src/visits-fake.test.ts
+import { expect, it } from 'vite-plus/test';
+import { createTestEnv } from 'void/testing';
+import { countVisit } from './visits';
+
+it('counts visits', async () => {
+  const values = new Map<string, string>();
+  const KV = {
+    get: async (key: string) => values.get(key) ?? null,
+    put: async (key: string, value: string) => {
+      values.set(key, value);
+    },
+  };
+  await using t = await createTestEnv({ vars: { KV } });
+
+  await t.run(() => countVisit());
+  expect(values.get('visits')).toBe('1');
+});
+```
+
+`createTestEnv()` starts Miniflare, the local Workers runtime, for the D1, KV and R2 bindings that you don't replace. If your app also has a database, this KV test still starts Miniflare and migrates the database. Pass a fake for every D1, KV and R2 binding to run without Miniflare.
+
+Void doesn't run migrations or create Better Auth tables for a fake database. `t.reset()` doesn't clear fakes. Keep the real binding to test SQL, migrations or constraints.
+
+[Rooms](#rooms) always use the local bindings. A fake only reaches `t.run()` and `t.env`, and `rooms: true` always starts Miniflare.
 
 ### Request state {#request-state}
 
@@ -248,6 +308,18 @@ it('records an audit event for each update', async () => {
   await t.dispose();
 });
 ```
+
+## Calls between apps {#app-calls}
+
+For an app that [calls another app](./calling-another-app.md) or is called by one:
+
+- `createTestApp().fetch(path, { caller: { app, person } })` sends a call from another app through the built Worker, which checks `callers` and `allowApps`.
+- `t.room(path).connect({ caller: { app } })` connects to a room that [other apps open](./calling-another-app.md#websockets).
+- `createTestEnv({ apps: { inbox: (request) => Response.json(...) } })` stands in for the apps `callApp()` reaches. As with a real app, a call that times out or is aborted fails even when the stand-in never answers.
+- `run(fn, { caller })` runs `fn` as a call from another app, for code that reads `getCaller()` or `getAccessIdentity()`.
+- `testLiveApp()` stands in for another app's `void/live` stream in `apps`, and its `publish(topic, data)` reaches every subscription to that topic.
+
+See [Testing](./calling-another-app.md#testing) in that guide for examples.
 
 ## Rooms {#rooms}
 

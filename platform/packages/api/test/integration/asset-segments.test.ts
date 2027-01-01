@@ -33,11 +33,14 @@ import {
   ensureAssetLocationsBackfilled,
   revokeUnreferencedSegments,
 } from '../../src/asset-segments/lifecycle.ts';
-import { DEPLOYMENT_SEGMENT_LIMIT } from '../../src/asset-segments/store.ts';
+import { DEPLOYMENT_SEGMENT_LIMIT, legacyAssetKey } from '../../src/asset-segments/store.ts';
 import { computeAssetHash, R2_DELETE_BATCH } from '../../src/assets.ts';
 import { getDeployment } from '../../src/db.ts';
 import app from '../../src/index.ts';
 import { PER_ASSET_UPLOAD_LIMIT } from '../../src/middleware/cli-version.ts';
+import { reconcileProjectCleanupJobs } from '../../src/provisioning/cleanup.ts';
+import { durableObjectWorkerName } from '../../src/provisioning/durable-objects.ts';
+import type { DeployManifest } from '../../src/types.ts';
 import {
   FAILED_BUNDLE_GRACE_MS,
   sweepEndedDeploymentBundles,
@@ -122,6 +125,8 @@ function cloudflareAssets() {
   const sessions = new Map<string, { script: string; pending: Set<string> }>();
   let next = 0;
   return {
+    /** The asset hashes each script holds. */
+    received,
     assetUploadSession: (url: string, init?: RequestInit): Response => {
       const script = /\/scripts\/([^/]+)\/assets-upload-session/.exec(url)?.[1] ?? '';
       const { manifest } = JSON.parse(init?.body as string) as {
@@ -229,6 +234,7 @@ function deployClient(project: Readonly<{ id: string }>, jwt: string) {
     async deploy(
       list: ReadonlyArray<TestAsset>,
       type: 'void' | 'static' = 'void',
+      features: Partial<DeployManifest> = {},
     ): Promise<string> {
       const pending: Array<Promise<unknown>> = [];
       const ctx = {
@@ -238,7 +244,7 @@ function deployClient(project: Readonly<{ id: string }>, jwt: string) {
       const response = await post(
         '/deploy',
         {
-          manifest: { version: 3, assetManifestVersion: 2, bindings: {}, type },
+          manifest: { version: 3, assetManifestVersion: 2, bindings: {}, type, ...features },
           assetManifest: Object.fromEntries(
             list.map((asset) => [
               asset.path,
@@ -269,6 +275,36 @@ function deployClient(project: Readonly<{ id: string }>, jwt: string) {
         throw new Error(`deploy failed: ${text}`);
       }
       return done.deployment;
+    },
+    /** Review the deletion of a Durable Object class, then confirm it. */
+    async deleteClass(className: string): Promise<Response> {
+      const send = (path: string, method: string) =>
+        app.fetch(
+          new Request(
+            `http://localhost/projects/${project.id}/durable-objects/${className}${path}`,
+            { method, headers: { Authorization: `Bearer ${jwt}` } },
+          ),
+          env,
+        );
+      const { confirmation } = await (
+        await send('/deletion', 'GET')
+      ).json<{ confirmation: string }>();
+      return send(`?confirmation=${confirmation}`, 'DELETE');
+    },
+    async rollback(deploymentId: string): Promise<void> {
+      const response = await post('/rollback', { deploymentId });
+      expect(response.status, await response.clone().text()).toBe(200);
+    },
+    async putSecret(name: string, value: string): Promise<void> {
+      const response = await app.fetch(
+        new Request(`http://localhost/projects/${project.id}/secrets/${name}`, {
+          method: 'PUT',
+          headers: { Authorization: `Bearer ${jwt}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ value }),
+        }),
+        env,
+      );
+      expect(response.status, await response.clone().text()).toBe(200);
     },
     /** Preflight, upload what it asks for one asset at a time, deploy. */
     async deployObjects(list: ReadonlyArray<TestAsset>): Promise<string> {
@@ -306,6 +342,67 @@ async function storedIndexShards(projectId: string): Promise<Array<string>> {
 
 /** A header key, `manifest:{deploymentId}`, as opposed to one of its shards. */
 const INDEX_HEADER = /^manifest:[^:]+$/;
+
+describe('assets of WebSocket and live class scripts', () => {
+  // Neither app has a class of its own in durable-objects/.
+  it.each<[string, string, Partial<DeployManifest>]>([
+    [
+      'WebSocket routes',
+      'ChatWs',
+      { websocket: { routes: [{ className: 'ChatWs' }], classes: ['ChatWs'] } },
+    ],
+    [
+      'a live stream',
+      'VoidLiveStreamDurableObject',
+      {
+        live: {
+          bindingName: 'VOID_LIVE',
+          className: 'VoidLiveStreamDurableObject',
+          storage: 'sqlite',
+          classes: ['VoidLiveStreamDurableObject'],
+        },
+      },
+    ],
+  ])('come from the asset index for an app with only %s', async (_feature, className, features) => {
+    const cloudflare = cloudflareAssets();
+    mockCfApi({
+      assetUploadSession: cloudflare.assetUploadSession,
+      assetUpload: cloudflare.assetUpload,
+    });
+    const user = await createTestUser(env.db, 'class-assets-owner');
+    const project = await createTestProject(env.db, user.id, 'class-assets');
+    const client = deployClient(project, user.jwt);
+    const host = await durableObjectWorkerName(project.id, className);
+    const received = (list: ReadonlyArray<TestAsset>) =>
+      list.filter(({ hash }) => cloudflare.received.get(host)?.has(hash)).length;
+    const older = makeAssets(3, 'older');
+    const newer = makeAssets(2, 'newer');
+    await client.uploadSegment(older);
+    const first = await client.deploy(older, 'void', features);
+    expect(received(older)).toBe(3);
+
+    // The second release reads one asset from the older segment and two from its own.
+    await client.uploadSegment(newer);
+    await client.deploy([older[0], ...newer], 'void', features);
+    expect(received(newer)).toBe(2);
+
+    // Roll back to the first release after its class script lost every asset. Its snapshot was
+    // rewritten by a secret change while it was live, and must still name its index.
+    cloudflare.received.delete(host);
+    await client.rollback(first);
+    expect(received(older)).toBe(3);
+    await client.putSecret('API_KEY', 'changed');
+    await client.deploy([older[0], ...newer], 'void', features);
+    cloudflare.received.delete(host);
+    await client.rollback(first);
+    expect(received(older)).toBe(3);
+
+    // Packed assets have no object of their own to fall back on.
+    for (const { hash } of [...older, ...newer]) {
+      expect(hasObject(legacyAssetKey(project.id, hash))).toBe(false);
+    }
+  });
+});
 
 describe('asset index cleanup', () => {
   // Three shards of 512 files.
@@ -423,6 +520,151 @@ describe('asset segment collection', () => {
       expect(hasObject(`assets/${project.id}/${asset.hash}`)).toBe(true);
     }
   }, 60_000);
+
+  it.each(['a later deploy', 'deleting a class it uses'] as const)(
+    'removes the asset index and stored bundle of a deployment retired by %s',
+    async (retiredBy) => {
+      const cf = mockCfApi(cloudflareAssets());
+      const user = await createTestUser(env.db, 'retire-owner');
+      const project = await createTestProject(env.db, user.id, 'retire-app');
+      const client = deployClient(project, user.jwt);
+      const own = makeAssets(3, 'old');
+      const shared = makeAssets(2, 'new');
+      const segment = await client.uploadSegment(own);
+      const sharedSegment = await client.uploadSegment(shared);
+      const retired = await client.deploy([...own, ...shared], 'void', {
+        websocket: {
+          routes: [{ className: 'LobbyWs', bindingName: 'LobbyWs' }],
+          classes: ['LobbyWs'],
+        },
+      });
+      const live = await client.deploy(shared);
+      const left = async (id: string) => ({
+        script: cf.state.hostScripts.has(`user-${project.slug}-${id}`),
+        index: hasObject(deploymentAssetIndexKey(project.id, id)),
+        header: (await env.ROUTING.get(`manifest:${id}`)) !== null,
+        bundle:
+          (await env.STATIC_ASSETS_R2.list({ prefix: `worker-bundles/${project.id}/${id}/` }))
+            .objects.length > 0,
+      });
+      const everything = { script: true, index: true, header: true, bundle: true };
+      expect(await left(retired)).toEqual(everything);
+      expect(await getDeployment(env.db, retired)).toMatchObject({
+        retained: true,
+        bundle_stored: true,
+        asset_index: expect.any(String),
+      });
+
+      if (retiredBy === 'a later deploy') {
+        // The free plan keeps one deployment besides the active one.
+        await client.deploy(shared);
+      } else {
+        const response = await client.deleteClass('LobbyWs');
+        expect(await response.json()).toMatchObject({ retiredDeployments: [retired] });
+        // Dispatch may still route to it, so all of it stays until the scheduled cleanup.
+        expect(await left(retired)).toEqual(everything);
+        await env.db.execute(sql`UPDATE project_cleanup_jobs SET next_attempt_at = now()`);
+        await reconcileProjectCleanupJobs(
+          env.db,
+          env as unknown as Parameters<typeof reconcileProjectCleanupJobs>[1],
+        );
+        expect(hasObject(segment)).toBe(true);
+        await client.deploy(shared);
+      }
+
+      expect(await left(retired)).toEqual({
+        script: false,
+        index: false,
+        header: false,
+        bundle: false,
+      });
+      expect(await getDeployment(env.db, retired)).toMatchObject({
+        retained: false,
+        bundle_stored: false,
+        asset_index: null,
+      });
+      // The deploy that follows collects what only the retired deployment served.
+      expect(hasObject(segment)).toBe(false);
+      expect(hasObject(sharedSegment)).toBe(true);
+      expect((await getDeployment(env.db, live))?.asset_index).toEqual(expect.any(String));
+    },
+  );
+
+  it.each(['Worker script', 'asset index', 'stored bundle'] as const)(
+    'finishes retiring a deployment on a retry when deleting its %s fails',
+    async (part) => {
+      const cf = mockCfApi(cloudflareAssets());
+      const user = await createTestUser(env.db, 'halfway-owner');
+      const project = await createTestProject(env.db, user.id, 'halfway-app');
+      const client = deployClient(project, user.jwt);
+      const assets = makeAssets(2, 'old');
+      await client.uploadSegment(assets);
+      const retired = await client.deploy(assets, 'void', {
+        websocket: {
+          routes: [{ className: 'LobbyWs', bindingName: 'LobbyWs' }],
+          classes: ['LobbyWs'],
+        },
+      });
+      await client.deploy(assets);
+      const script = `user-${project.slug}-${retired}`;
+      const bundle = `worker-bundles/${project.id}/${retired}/`;
+      const index = deploymentAssetIndexKey(project.id, retired);
+      const response = await client.deleteClass('LobbyWs');
+      expect(response.status).toBe(200);
+      const runCleanup = async () => {
+        await env.db.execute(sql`UPDATE project_cleanup_jobs SET next_attempt_at = now()`);
+        await reconcileProjectCleanupJobs(
+          env.db,
+          env as unknown as Parameters<typeof reconcileProjectCleanupJobs>[1],
+        );
+        const jobs = await env.db.execute(sql`SELECT target FROM project_cleanup_jobs`);
+        return jobs.rows.length;
+      };
+
+      let failures = 0;
+      const provider = globalThis.fetch;
+      if (part === 'Worker script') {
+        vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+          if (init?.method === 'DELETE' && String(input).endsWith(`/scripts/${script}`)) {
+            failures++;
+            return cfError('Internal error', 500);
+          }
+          return provider(input, init);
+        });
+      }
+      const remove = env.STATIC_ASSETS_R2.delete.bind(env.STATIC_ASSETS_R2);
+      const deleting = vi.spyOn(env.STATIC_ASSETS_R2, 'delete').mockImplementation(async (keys) => {
+        const first = Array.isArray(keys) ? keys[0] : keys;
+        if (
+          (part === 'asset index' && first === index) ||
+          (part === 'stored bundle' && first?.startsWith(bundle))
+        ) {
+          failures++;
+          throw new Error('R2 delete failed');
+        }
+        await remove(keys);
+      });
+      expect(await runCleanup()).toBe(1);
+      expect(failures).toBeGreaterThan(0);
+      // The other steps ran.
+      const left = async () => ({
+        'Worker script': cf.state.hostScripts.has(script),
+        'asset index': hasObject(index),
+        'stored bundle': (await env.STATIC_ASSETS_R2.list({ prefix: bundle })).objects.length > 0,
+      });
+      const gone = { 'Worker script': false, 'asset index': false, 'stored bundle': false };
+      expect(await left()).toEqual({ ...gone, [part]: true });
+
+      deleting.mockRestore();
+      vi.stubGlobal('fetch', provider);
+      expect(await runCleanup()).toBe(0);
+      expect(await left()).toEqual(gone);
+      expect(await getDeployment(env.db, retired)).toMatchObject({
+        bundle_stored: false,
+        asset_index: null,
+      });
+    },
+  );
 
   it.each([
     ['an older CLI', 'objects'],

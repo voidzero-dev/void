@@ -27,3 +27,8 @@ export function topicInstanceName(streamId: string, topicKey: string, part = 0):
 export function internalUrl(path: string): string {
   return `https://void.live${path}`;
 }
+
+/** The object that counts one calling app's open subscriptions to a stream. */
+export function callerInstanceName(streamId: string, app: string): string {
+  return `live:${streamId}:caller:${app}`;
+}

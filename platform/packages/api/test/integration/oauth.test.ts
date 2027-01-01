@@ -35,6 +35,7 @@ import type { ApiEnv } from '../../src/env.ts';
 import app from '../../src/index.ts';
 import { setPlatformSetting } from '../../src/platform-settings.ts';
 import { reapExpiredPreviews } from '../../src/provisioning/cleanup.ts';
+import { DomainRequestLimit } from '../../src/provisioning/domain-request-limit.ts';
 import {
   emailDestinations,
   oauthClients,
@@ -413,7 +414,11 @@ describe('registered OAuth applications', () => {
       .set({ preview_expires_at: '2000-01-01T00:00:00Z' })
       .where(eq(projects.id, ids[0]));
     delete env.PLATFORM_CAPABILITIES;
-    await reapExpiredPreviews(env.db, env as unknown as ApiEnv['Bindings']);
+    await reapExpiredPreviews(
+      env.db,
+      env as unknown as ApiEnv['Bindings'],
+      new DomainRequestLimit('hourly'),
+    );
     expect(deleted).toEqual([apps[0].id]);
     expect(await getProjectResources(env.db, ids[0])).toEqual([]);
     expect(await getProjectResources(env.db, ids[1])).toEqual([
@@ -1310,19 +1315,15 @@ describe('registered OAuth applications', () => {
 
     expect(await publish()).toContainEqual(expect.objectContaining({ event: 'done' }));
     const first = await activeScript();
-    expect(first.bindings).toContainEqual(
-      expect.objectContaining({
-        type: 'durable_object_namespace',
-        name: 'VOID_LIVE',
-        class_name: 'VoidLiveStreamDurableObject',
-      }),
-    );
+    const liveStorage = (script: typeof first, name: string) =>
+      script.bindings.find((binding) => binding.name === name)?.namespace_id;
+    const storage = liveStorage(first, 'VOID_LIVE');
+    expect(storage).toContain('VoidLiveStreamDurableObject');
     expect(first.bindings).toContainEqual(
       expect.objectContaining({ type: 'service', name: '__VOID_SANDBOX' }),
     );
-    expect(first.metadata.migrations).toMatchObject({
-      steps: [{ new_sqlite_classes: ['VoidLiveStreamDurableObject'] }],
-    });
+    // The class runs in its own script, so the application script creates none.
+    expect(first.metadata.migrations).toBeUndefined();
     // The Sandbox controller runs the pushed image the artifact references.
     expect(
       [...cf.state.hostScripts.values()].flatMap(
@@ -1333,22 +1334,66 @@ describe('registered OAuth applications', () => {
     expect(await publish()).toContainEqual(expect.objectContaining({ event: 'done' }));
     const second = await activeScript();
     expect(second).not.toBe(first);
-    expect(second.metadata.migrations).toEqual(first.metadata.migrations);
+    // An open stream and the topics it follows stay reachable from the new deployment.
+    expect(liveStorage(second, 'VOID_LIVE')).toBe(storage);
 
-    // A build with other live names exports another class. The new script never had the old one,
-    // so its migrations must not name it.
+    // A build with other live names exports another class, which gets its own script.
     const className = 'VoidLiveStreamDurableObject_a1b2c3d4';
     await configure({
       durable_objects: { bindings: [{ name: 'VOID_LIVE_a1b2c3d4', class_name: className }] },
     });
     expect(await publish()).toContainEqual(expect.objectContaining({ event: 'done' }));
     const third = await activeScript();
-    expect(third.bindings).toContainEqual(
-      expect.objectContaining({ name: 'VOID_LIVE_a1b2c3d4', class_name: className }),
+    expect(liveStorage(third, 'VOID_LIVE_a1b2c3d4')).toContain(className);
+    expect(liveStorage(third, 'VOID_LIVE')).toBeUndefined();
+  });
+  it("lets an app read why the certificate of routing.subdomains wasn't checked, and publish", async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-prepared-subdomains-'));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    await mkdir(join(root, 'dist'));
+    await writeFile(join(root, 'dist/index.html'), '<h1>Previews</h1>');
+    await writeFile(
+      join(root, 'void.config.ts'),
+      "export default { inference: { appType: 'static' }, routing: { subdomains: true } };",
     );
-    expect(third.metadata.migrations).toMatchObject({
-      steps: [{ new_sqlite_classes: [className] }],
+    const { artifact: prepared, assets } = await prepareDeployArtifact(root);
+    const { token } = await connect();
+    const project = await createTestProject(env.db, user.id, 'previews');
+    mockCfApi();
+    const cloudflare = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) =>
+      new URL(input instanceof Request ? input.url : input).pathname.endsWith('/certificate_packs')
+        ? Response.json(
+            { success: false, errors: [{ code: 9109, message: 'Invalid access token' }] },
+            { status: 403 },
+          )
+        : cloudflare(input, init),
+    );
+    const { headers, flowId } = await approvedHeaders(token.access_token, project.slug, prepared);
+    const { segment, bytes } = packSegment(
+      Object.entries(prepared.assetManifest).map(([path, entry]) => ({
+        path,
+        hash: entry.blake3,
+        bytes: Uint8Array.from(atob(assets[path]), (char) => char.charCodeAt(0)),
+      })),
+    );
+    const upload = await signSegment(project.id, headers, segment);
+    expect((await putPresigned(env.STATIC_ASSETS_R2, upload, bytes)).status).toBe(200);
+
+    const inspected = await request('/projects/' + project.id + '/deploy/subdomains', { headers });
+    expect(inspected.status).toBe(200);
+    expect(await inspected.json()).toEqual({
+      hostname: '*.previews.void.app',
+      certificateWarning: expect.stringContaining('SSL and Certificates: Read'),
     });
+    const result = await request('/projects/' + project.id + '/deploy', {
+      method: 'POST',
+      headers: { ...headers, 'x-void-deploy-idempotency-key': flowId },
+      body: JSON.stringify(prepared),
+    });
+    expect(await readAllEvents(result)).toContainEqual(expect.objectContaining({ event: 'done' }));
+    const route = await env.ROUTING.get(project.slug);
+    expect(JSON.parse(route ?? '{}')).toMatchObject({ subdomains: true });
   });
   it('keeps connected-app Worker modules inside the approved artifact', async () => {
     const { token } = await connect();

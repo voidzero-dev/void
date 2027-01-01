@@ -1,9 +1,9 @@
 /** @jsxImportSource react */
 
-import { Collapsible } from '@astryxdesign/core/Collapsible';
-import { Table, TableBody, TableCell, TableHeaderCell, TableRow } from '@astryxdesign/core/Table';
+import { Disclosure } from '@nkzw/design';
 import type { DeployManifest } from '../../../types.ts';
 import { AdminCard } from './AdminCard.tsx';
+import { AdminTable } from './AdminTable.tsx';
 import { CodeBlock } from './CodeBlock.tsx';
 
 export function DeploymentManifestCard({
@@ -15,14 +15,14 @@ export function DeploymentManifestCard({
 }) {
   return (
     <AdminCard title="Manifest">
-      <Table>
-        <TableBody>
+      <AdminTable>
+        <tbody>
           {manifest.bindings &&
             Object.entries(manifest.bindings).map(([type, value]) =>
               Array.isArray(value) && value.length > 0 ? (
-                <TableRow key={type}>
-                  <TableHeaderCell>{type.toUpperCase()}</TableHeaderCell>
-                  <TableCell>
+                <tr key={type}>
+                  <th>{type.toUpperCase()}</th>
+                  <td>
                     {value
                       .map((entry) => (typeof entry === 'string' ? entry : entry.name))
                       .map((name, index) => (
@@ -31,48 +31,41 @@ export function DeploymentManifestCard({
                           <code>{name}</code>
                         </span>
                       ))}
-                  </TableCell>
-                </TableRow>
+                  </td>
+                </tr>
               ) : value === true ? (
-                <TableRow key={type}>
-                  <TableHeaderCell>
-                    {type === 'flagship' ? 'Feature flags' : type.toUpperCase()}
-                  </TableHeaderCell>
-                  <TableCell>enabled</TableCell>
-                </TableRow>
+                <tr key={type}>
+                  <th>{type === 'flagship' ? 'Feature flags' : type.toUpperCase()}</th>
+                  <td>enabled</td>
+                </tr>
               ) : null,
             )}
           {manifest.migrations && (
-            <TableRow>
-              <TableHeaderCell>Migrations</TableHeaderCell>
-              <TableCell>
+            <tr>
+              <th>Migrations</th>
+              <td>
                 {manifest.migrations.dialect} — {manifest.migrations.pending} pending
-              </TableCell>
-            </TableRow>
+              </td>
+            </tr>
           )}
           {manifest.schedules && manifest.schedules.length > 0 && (
-            <TableRow>
-              <TableHeaderCell>Schedules</TableHeaderCell>
-              <TableCell>
+            <tr>
+              <th>Schedules</th>
+              <td>
                 {manifest.schedules.map((schedule, index) => (
                   <span key={schedule.name}>
                     {index > 0 && ', '}
                     {schedule.name}: {schedule.cron}
                   </span>
                 ))}
-              </TableCell>
-            </TableRow>
+              </td>
+            </tr>
           )}
-        </TableBody>
-      </Table>
-      <Collapsible
-        className="void-admin-disclosure"
-        trigger="Raw JSON"
-        chevronPosition="start"
-        defaultIsOpen={false}
-      >
+        </tbody>
+      </AdminTable>
+      <Disclosure title="Raw JSON" caret="start" className="void-admin-disclosure">
         <CodeBlock code={manifestJson} language="json" />
-      </Collapsible>
+      </Disclosure>
     </AdminCard>
   );
 }

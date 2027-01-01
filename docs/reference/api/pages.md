@@ -52,6 +52,8 @@ await router.visit({
 
 A query updater can only target the current page and must return an object. Targeting another page or returning a non-object throws a `TypeError` before navigation starts. `prefetch()` and `flush()` keep accepting query objects. `queryDefaults` works on any query options, including [`routeUrl()`](./types.md#routeurl-path-options).
 
+Pass `{ confirmLeave: false }` to `visit()` or `refresh()` to go without the question [`useConfirmLeave()`](../../guide/pages-routing/actions-and-forms.md#confirm-leave) would ask.
+
 With [`routing.typedRoutes`](../config.md#routing-typedroutes), `href` and router strings must match one of your routes, or be a same-page or external URL. Without it, both accept any string.
 
 See [Typed navigation](../../guide/pages-routing/overview.md#typed-navigation) for framework examples.
@@ -334,6 +336,7 @@ Import these helpers from your framework's adapter (`@void/react`, `@void/vue`, 
 | `useHead(head)`                    | Add a title, meta tags, or links to the page's head in the browser while the component is mounted. See [setting the head from a component](../../guide/pages-routing/head.md#use-head).                                                                                                                                                   |
 | `useNonce()`                       | Return the request's CSP nonce, or `undefined` when the page has none, for an inline `<style>` or `<script>` the component renders. See [inline tags in components](../../guide/pages-routing/content-security-policy.md#use-nonce).                                                                                                      |
 | `useForm(url, defaults, options?)` | Manage a [form](#form) bound to a page action. Submit with `post`, `put`, `patch`, or `delete`.                                                                                                                                                                                                                                           |
+| `useConfirmLeave(hasChanges)`      | Ask before a page with unsaved changes is replaced. Returns `{ asking, leave, stay }`. Pass a value in React, or a function in the other adapters. See [ask before leaving](../../guide/pages-routing/actions-and-forms.md#confirm-leave).                                                                                                |
 | `useIslandForm(defaults)`          | Manage a form in an [island](../../guide/pages-routing/islands.md#forms). Pass the action URL to each submit method. With [typed routes](../config.md#routing-typedroutes), the URL must be a [`RouteUrl`](./types.md#route-types).                                                                                                       |
 | `action(url, options?)`            | Run a page action and await its [`ActionResult`](../../guide/pages-routing/actions-and-forms.md#action-helper). Accepts `data`, `params`, `preserveScroll`, `navigate` (`false` sends a plain request outside the router), and `method` (`POST` by default, or `PUT`, `PATCH`, or `DELETE`).                                              |
 | `isVoidActionError(error)`         | Narrows a thrown action error to `VoidActionError`.                                                                                                                                                                                                                                                                                       |
@@ -346,12 +349,12 @@ On GET links, `data` adds query parameters to the rendered `href`. Primitive val
 
 ## Shared plugin options
 
-| Option                                                                          | What it controls                                                                    |
-| ------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| [`prefetch`](#prefetching)                                                      | When to load a page before the visitor follows its link.                            |
-| [`viewTransitions`](../../guide/pages-routing/view-transitions.md)              | Animations between pages.                                                           |
-| [`scrollRestoration`](../../guide/pages-routing/overview.md#scroll-restoration) | Restore the saved position on Back, Forward, and reload. Defaults to `true`.        |
-| [`deployRecovery`](../../guide/pages-routing/overview.md#after-a-deploy)        | Reload after a deployment when the old page can no longer load. Defaults to `true`. |
+| Option                                                                          | What it controls                                                                                                                                                                                       |
+| ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| [`prefetch`](#prefetching)                                                      | When to load a page before the visitor follows its link.                                                                                                                                               |
+| [`viewTransitions`](../../guide/pages-routing/view-transitions.md)              | Animations between pages.                                                                                                                                                                              |
+| [`scrollRestoration`](../../guide/pages-routing/overview.md#scroll-restoration) | Restore the saved position on Back, Forward, and reload. Defaults to `true`. Covers the window and elements with [`data-void-scroll`](../../guide/pages-routing/overview.md#scroll-inside-an-element). |
+| [`deployRecovery`](../../guide/pages-routing/overview.md#after-a-deploy)        | Reload after a deployment when the old page can no longer load. Defaults to `true`.                                                                                                                    |
 
 ## `@void/vue` {#void-vue}
 

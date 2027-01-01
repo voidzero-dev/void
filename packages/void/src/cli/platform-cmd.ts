@@ -1,14 +1,18 @@
 import type { PlatformDiscoveryDocument, PlatformInstallationManifest } from '@void/platform';
-import { cfAccessHeaders } from '../shared/cf-access.ts';
-import { ensurePlatformAccessToken, isCloudflareAccessChallenge } from './cf-access.ts';
 import { isCancel, log, select, text } from './interactive-prompts.ts';
 import { printSuccess, formatUrl, pc } from './output.ts';
 import type { PlatformArgs } from './platform-args.ts';
-import { PlatformDisabledError, readPlatformDiscoveryResponse } from './platform-discovery.ts';
+import {
+  PlatformDisabledError,
+  readPlatformDiscoveryResponse,
+  requestPlatformDiscovery,
+} from './platform-discovery.ts';
+import { platformFeatureStates } from './platform-features.ts';
 import {
   getActivePlatformConnection,
   listPlatformConnections,
   normalizePlatformApiUrl,
+  resolvePlatformConnection,
   savePlatformConnection,
   selectPlatformConnection,
   listInstallationManifests,
@@ -29,20 +33,7 @@ export async function discoverPlatform(
   fetcher: typeof fetch = fetch,
 ): Promise<PlatformDiscoveryDocument> {
   const apiUrl = normalizePlatformInputUrl(input);
-  ensurePlatformAccessToken(apiUrl);
-  const request = () =>
-    fetcher(`${apiUrl}/.well-known/void-platform`, {
-      headers: { Accept: 'application/json', ...cfAccessHeaders(process.env, apiUrl) },
-      redirect: 'manual',
-      signal: AbortSignal.timeout(15_000),
-    });
-  let response = await request();
-  if (isCloudflareAccessChallenge(response)) {
-    await response.body?.cancel();
-    ensurePlatformAccessToken(apiUrl, true);
-    response = await request();
-  }
-  return readPlatformDiscoveryResponse(apiUrl, response);
+  return readPlatformDiscoveryResponse(apiUrl, await requestPlatformDiscovery(apiUrl, fetcher));
 }
 
 export async function promptPlatformUrl(): Promise<string> {
@@ -69,18 +60,22 @@ export async function promptPlatformUrl(): Promise<string> {
   return value;
 }
 
-async function resolveConnection(selector: string): Promise<PlatformConnection> {
+/** The saved platform a command names or the user picks. Only `use` then makes it the default. */
+async function resolveConnection(
+  selector: string,
+  interactive = process.stdin.isTTY,
+): Promise<PlatformConnection> {
   if (selector) {
-    return selectPlatformConnection(selector);
+    return resolvePlatformConnection(selector);
   }
   const connections = listPlatformConnections();
   if (connections.length === 0) {
     throw new Error('platform: No platforms configured. Run `void connect <url>`.');
   }
   if (connections.length === 1) {
-    return selectPlatformConnection(connections[0].id);
+    return connections[0];
   }
-  if (!process.stdin.isTTY) {
+  if (!interactive) {
     throw new Error(
       'platform: Multiple platforms are configured; specify a slug, name, ID, or URL.',
     );
@@ -96,7 +91,7 @@ async function resolveConnection(selector: string): Promise<PlatformConnection> 
   if (isCancel(picked)) {
     throw new Error('platform: Cancelled.');
   }
-  return selectPlatformConnection(String(picked));
+  return resolvePlatformConnection(String(picked));
 }
 
 function showPlatform(
@@ -169,7 +164,7 @@ export async function runPlatformCommand(_root: string, args: PlatformArgs): Pro
   }
 
   if (args.subcommand === 'use') {
-    const connection = await resolveConnection(args.selector);
+    const connection = selectPlatformConnection((await resolveConnection(args.selector)).id);
     printSuccess(`Using ${pc.bold(connection.displayName)} (${connection.apiUrl}).`);
     return;
   }
@@ -180,25 +175,32 @@ export async function runPlatformCommand(_root: string, args: PlatformArgs): Pro
           (manifest) => manifest.id === args.selector && manifest.status !== 'uninstalled',
         )
       : undefined;
-    const connection = local ? null : await resolveConnection(args.selector);
+    // The picker draws on stdout, which `--json` keeps for the result.
+    const connection = local
+      ? null
+      : await resolveConnection(args.selector, process.stdin.isTTY && !args.json);
     const saved =
       local ??
       (connection?.installationId
         ? listInstallationManifests().find((manifest) => manifest.id === connection.installationId)
         : undefined);
-    if (saved) {
+    if (saved && !args.json) {
       showSavedInstallationStatus(saved);
     }
+    const apiUrl = local?.endpoints.apiUrl ?? connection?.apiUrl;
     if (args.check) {
       if (!saved) {
         throw new Error(
           'platform: --check reads the installation in your Cloudflare account, so it needs an installation saved on this machine. Recover it with `void platform discover`.',
         );
       }
-      await checkSavedInstallation(saved);
+      await checkSavedInstallation(saved, apiUrl ?? saved.id);
     }
-    const apiUrl = local?.endpoints.apiUrl ?? connection?.apiUrl;
     if (!apiUrl) {
+      if (args.json) {
+        printPlatformStatusJson({ traffic: 'unknown', apiUrl: null, saved });
+        return;
+      }
       log.info('No verified API endpoint is saved yet. Live traffic availability is unknown.');
       return;
     }
@@ -207,13 +209,17 @@ export async function runPlatformCommand(_root: string, args: PlatformArgs): Pro
       discovery = await discoverPlatform(apiUrl);
     } catch (error) {
       if (error instanceof PlatformDisabledError && !error.maintenance) {
+        if (args.json) {
+          printPlatformStatusJson({ traffic: 'disabled', apiUrl, saved });
+          return;
+        }
         console.log('Platform: disabled (API and application traffic are paused).');
         if (!saved?.operation) {
           console.log(`Enable it: void platform enable${saved ? ` ${saved.id}` : ''}`);
         }
         return;
       }
-      if (saved) {
+      if (saved && !args.json) {
         log.info(
           'Live availability could not be confirmed. The saved checkpoint above may be out of date.',
         );
@@ -225,6 +231,10 @@ export async function runPlatformCommand(_root: string, args: PlatformArgs): Pro
         );
       }
       throw error;
+    }
+    if (args.json) {
+      printPlatformStatusJson({ traffic: 'live', apiUrl: discovery.apiUrl, saved, discovery });
+      return;
     }
     log.info(`${discovery.displayName} is reachable.`);
     console.log(`API: ${formatUrl(discovery.apiUrl)}`);
@@ -242,6 +252,7 @@ export async function runPlatformCommand(_root: string, args: PlatformArgs): Pro
         .map(([name]) => name)
         .join(', ')}`,
     );
+    showPlatformFeatures(discovery);
     return;
   }
 
@@ -250,7 +261,10 @@ export async function runPlatformCommand(_root: string, args: PlatformArgs): Pro
 }
 
 /** Checks the installation's state in Cloudflare for settings an upgrade could not fix on its own. */
-async function checkSavedInstallation(manifest: PlatformInstallationManifest): Promise<void> {
+async function checkSavedInstallation(
+  manifest: PlatformInstallationManifest,
+  connection: string,
+): Promise<void> {
   const [auth, cloudflare, provisioning, registry] = await Promise.all([
     import('./platform-auth.ts'),
     import('./platform-cloudflare.ts'),
@@ -273,10 +287,53 @@ async function checkSavedInstallation(manifest: PlatformInstallationManifest): P
     await provisioning.readSignupAllowlist(client, manifest.account.id, routingKv),
   );
   if (logins.length > 0) {
-    log.warn(provisioning.signupAllowlistUsernameWarning(logins));
+    log.warn(provisioning.signupAllowlistUsernameWarning(logins, manifest.id, connection));
   } else {
     log.info('Signup allowlist: every GitHub grant names an account, not a username.');
   }
+}
+
+function showPlatformFeatures(discovery: PlatformDiscoveryDocument): void {
+  const features = platformFeatureStates(discovery);
+  const width = Math.max(...features.map(({ title }) => title.length)) + 3;
+  for (const [index, { title, enabled }] of features.entries()) {
+    const state = enabled === null ? 'unknown' : enabled ? 'on' : 'off';
+    console.log(`${(index === 0 ? 'Features' : '').padEnd(11)}${title.padEnd(width)}${state}`);
+  }
+}
+
+/** Prints `void platform status --json`. Only a live platform reports what `discovery` holds. */
+function printPlatformStatusJson({
+  traffic,
+  apiUrl,
+  saved,
+  discovery,
+}: {
+  traffic: 'live' | 'disabled' | 'unknown';
+  apiUrl: string | null;
+  saved: PlatformInstallationManifest | undefined;
+  discovery?: PlatformDiscoveryDocument;
+}): void {
+  console.log(
+    JSON.stringify(
+      {
+        traffic,
+        apiUrl,
+        displayName: discovery?.displayName ?? null,
+        installationId: discovery?.installationId ?? saved?.id ?? null,
+        proxyUrl: discovery?.proxyUrl ?? null,
+        applicationDomain: discovery?.applicationDomain ?? null,
+        version: discovery?.platformVersion ?? null,
+        features: discovery
+          ? Object.fromEntries(
+              platformFeatureStates(discovery).map(({ name, enabled }) => [name, enabled]),
+            )
+          : null,
+      },
+      null,
+      2,
+    ),
+  );
 }
 
 function showSavedInstallationStatus(manifest: PlatformInstallationManifest): void {

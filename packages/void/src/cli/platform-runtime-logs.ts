@@ -5,7 +5,7 @@ import type { PlatformCloudflareClient } from './platform-cloudflare.ts';
 
 /**
  * Namespace scripts that run project code: one `user-<slug>-<deployment>` per
- * deployment, and `void-do-<project>-<hash>` hosts for custom Durable Objects.
+ * deployment, and `void-do-<project>-<hash>` hosts for its Durable Object classes.
  */
 const PROJECT_WORKER_PREFIXES = ['user-', 'void-do-'];
 const CONCURRENCY = 4;

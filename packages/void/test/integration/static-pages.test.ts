@@ -8,6 +8,7 @@ import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts
 import { pathExists } from '../../../../test/path-exists.ts';
 import { GENERATED_ASSET_HEADERS_MARKER } from '../../src/asset-worker-bypass.ts';
 import type { ManifestOnlyDeployPayload, PlatformClient } from '../../src/cli/client.ts';
+import { resolveDeployWranglerCompat } from '../../src/cli/deploy-helpers.ts';
 import { runFullDeploy } from '../../src/cli/deploy-managed-full.ts';
 import { savePlatformConnection } from '../../src/cli/platform-registry.ts';
 import { renderVoidConfig } from '../../src/config-write.ts';
@@ -85,6 +86,128 @@ export default defineMiddleware(async (c, next) => {
   };
   expect(wrangler.ratelimits).toEqual(ratelimits);
   expect(await pathExists(join(root, '.void/v3/ratelimit'))).toBe(false);
+});
+
+it('prerenders a page when its middleware and loader record events', async () => {
+  const { root, cleanup } = await createIsolatedPlayground(ROOT, PLAYGROUND);
+  onTestFinished(cleanup);
+  await removeWranglerConfig(root);
+  await writeFile(
+    join(root, 'void.config.ts'),
+    renderVoidConfig({
+      ...readConfig(root),
+      cloudflare: { analytics_engine_datasets: [{ binding: 'EXPORTS', dataset: 'exports' }] },
+    }),
+  );
+  await mkdir(join(root, 'middleware'), { recursive: true });
+  await writeFile(
+    join(root, 'middleware/01.events.ts'),
+    `import { defineMiddleware } from 'void';
+export default defineMiddleware(async (c, next) => {
+  c.env.EXPORTS.writeDataPoint({ blobs: [c.req.path] });
+  await next();
+});
+`,
+  );
+  await writeFile(
+    join(root, 'pages/about.server.ts'),
+    `import { defineHandler } from 'void';
+export const loader = defineHandler((c) => {
+  c.env.EXPORTS.writeDataPoint({ doubles: [1], indexes: ['about'] });
+  return { content: 'Recorded' };
+});
+`,
+  );
+
+  await execFileAsync('vp', ['build'], { cwd: root, stdio: 'pipe' });
+
+  expect(await readFile(join(root, 'dist/client/about.html'), 'utf8')).toContain('Recorded');
+});
+
+/** Builds an app whose About page runs `loader` with the given bindings while it is prerendered. */
+async function prerenderAboutPage(cloudflare: Record<string, unknown>, loader: string) {
+  const { root, cleanup } = await createIsolatedPlayground(ROOT, PLAYGROUND);
+  onTestFinished(cleanup);
+  await removeWranglerConfig(root);
+  await writeFile(
+    join(root, 'void.config.ts'),
+    renderVoidConfig({ ...readConfig(root), cloudflare }),
+  );
+  await writeFile(
+    join(root, 'pages/about.server.ts'),
+    `import { defineHandler } from 'void';\nexport const loader = defineHandler(${loader});\n`,
+  );
+  await execFileAsync('vp', ['build'], { cwd: root, stdio: 'pipe' });
+  return readFile(join(root, 'dist/client/about.html'), 'utf8');
+}
+
+it('prerenders with the compatibility flags the build added to the ones the app sets', async () => {
+  const { root, cleanup } = await createIsolatedPlayground(ROOT, PLAYGROUND);
+  onTestFinished(cleanup);
+  await removeWranglerConfig(root);
+  await writeFile(
+    join(root, 'void.config.ts'),
+    renderVoidConfig({
+      ...readConfig(root),
+      worker: {
+        compatibility_date: '2026-02-12',
+        compatibility_flags: ['global_fetch_strictly_public'],
+      },
+      cloudflare: { compatibility_flags: ['no_global_navigator'] },
+    }),
+  );
+
+  await execFileAsync('vp', ['build'], { cwd: root, stdio: 'pipe' });
+
+  expect(await readFile(join(root, 'dist/client/about.html'), 'utf8')).toContain(
+    'About page content',
+  );
+  const built = JSON.parse(await readFile(join(root, 'dist/ssr/wrangler.json'), 'utf8')) as {
+    compatibility_flags?: Array<string>;
+  };
+  expect(built.compatibility_flags).toEqual(
+    expect.arrayContaining(['global_fetch_strictly_public', 'no_global_navigator', 'nodejs_als']),
+  );
+  const deployed = resolveDeployWranglerCompat(root, readConfig(root), join(root, 'dist/ssr'));
+  expect(deployed?.compatibilityFlags).toEqual(built.compatibility_flags);
+});
+
+it('runs a Dynamic Worker while prerendering', async () => {
+  const page = await prerenderAboutPage(
+    { worker_loaders: [{ binding: 'LOADER' }] },
+    `async (c) => {
+  const worker = c.env.LOADER.load({
+    compatibilityDate: '2026-03-24',
+    mainModule: 'main.js',
+    modules: { 'main.js': 'export default { fetch: () => new Response("Made at " + "build time") }' },
+    globalOutbound: null,
+  });
+  const response = await worker.getEntrypoint().fetch('https://worker/');
+  return { content: await response.text() };
+}`,
+  );
+  expect(page).toContain('Made at build time');
+});
+
+it('names a Vectorize binding that a prerendered page calls', async () => {
+  // Vectorize has no local version, so the build has to say more than "undefined".
+  await expect(
+    prerenderAboutPage(
+      { vectorize: [{ binding: 'PRODUCTS', index_name: 'products' }] },
+      `async (c) => ({ content: String((await c.env.PRODUCTS.query([1])).count) })`,
+    ),
+  ).rejects.toThrow('PRODUCTS needs to be run remotely');
+});
+
+it('accepts pipeline events from a prerendered page', async () => {
+  const page = await prerenderAboutPage(
+    { pipelines: [{ binding: 'EVENTS', stream: 'events' }] },
+    `async (c) => {
+  await c.env.EVENTS.send([{ type: 'view' }]);
+  return { content: 'Sent' };
+}`,
+  );
+  expect(page).toContain('Sent');
 });
 
 it('deploys prerendered flag fallbacks as a static site when feature flags are available', async () => {

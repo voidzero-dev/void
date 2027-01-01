@@ -61,7 +61,7 @@ const data = await fetch('/api/search', {
 
 ## Error Handling
 
-Non-2xx responses throw a `FetchError`:
+Responses with a `4xx` or `5xx` status throw a `FetchError`:
 
 ```ts
 import { fetch, FetchError } from 'void/client';

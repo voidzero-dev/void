@@ -2,7 +2,8 @@ import { readUsageSigningKey, signUsageEvent } from '@voidcloud/api/usage-auth';
 import type { Env } from './env.ts';
 import type { PageView } from './page-view.ts';
 
-export type RequestType = 'api' | 'static' | 'ssr' | 'isr' | 'websocket';
+/** `app` is a call from another app through `AppCallDispatcher` (record 0105). */
+export type RequestType = 'api' | 'static' | 'ssr' | 'isr' | 'websocket' | 'app';
 export type FailureKind =
   | 'platform-static-asset-timeout'
   | 'platform-static-asset-error'

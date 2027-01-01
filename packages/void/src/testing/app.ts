@@ -15,7 +15,9 @@ import {
 } from '@cloudflare/build-output-utils';
 import type { TestServerOptions } from '@cloudflare/test-server';
 import type { CloudflareConfig } from '@cloudflare/vite-plugin';
+import { setAppCallPersonHeaders } from '@void/edge/app-call';
 import { join, resolve } from 'pathslash';
+import type { CallerName } from '../app-names.ts';
 import { analyzeApplicationSync } from '../application-analysis.ts';
 import type { ApplicationAnalysis } from '../application-analysis.ts';
 import { resolveVoidAuthMigrationSchema } from '../auth/drizzle.ts';
@@ -34,6 +36,22 @@ export type TestAppOptions = {
   vars?: Record<string, string | number | boolean> | undefined;
 };
 
+/** A call from another app, as `run(fn, { caller })` and `createTestApp().fetch()` send it. */
+export type TestAppCaller = {
+  /** The calling app's name in `callers`, which `getCaller()` returns. */
+  app: CallerName;
+  /** The person the call is for, which `getAccessIdentity()` returns. Omit for a call as the app alone. */
+  person?: { email: string; name?: string | undefined; sub?: string | undefined } | undefined;
+};
+
+export type TestAppFetchInit = RequestInit & {
+  /**
+   * Send the request as a call from another app. It reaches the built Worker's `VoidAppCall`
+   * entrypoint, which checks the caller against `callers` and the route's `allowApps`.
+   */
+  caller?: TestAppCaller | undefined;
+};
+
 export type TestAppLog = {
   readonly level: string;
   readonly message: string;
@@ -43,7 +61,7 @@ export type TestApp = {
   /** Base URL for browsers and WebSocket clients. Read it again after reset(). */
   readonly url: URL;
   /** Dispatch through assets, middleware, routes and pages. Relative paths resolve against url. */
-  fetch(input: string | URL | Request, init?: RequestInit): Promise<Response>;
+  fetch(input: string | URL | Request, init?: TestAppFetchInit): Promise<Response>;
   /** Worker bindings. Read them again after reset(). */
   readonly env: Record<string, unknown>;
   /** Runtime logs and uncaught Worker errors since startup or the last reset. */
@@ -134,6 +152,55 @@ const stubWorker = {
   },
 } as const;
 
+const callerName = '__void_test_caller';
+/** Which of the caller Worker's bindings a request goes through. Only the test server sees it. */
+const CALLER_BINDING_HEADER = 'x-test-app-caller';
+/** A caller this app's `callers` doesn't list, for testing a refusal. */
+const UNLISTED_CALLER = '__void_test_unlisted';
+
+/**
+ * A Worker that stands in for the other apps in `callers`: one service binding per caller to the
+ * app's `VoidAppCall` entrypoint, with that caller's project in its props, as a native deploy of
+ * that app would have.
+ */
+function callerWorker(appWorker: string, callers: Record<string, string | undefined>) {
+  const env: Record<
+    string,
+    { type: 'worker'; worker: string; exportName: string; props: Record<string, string> }
+  > = {};
+  for (const [app, project] of [...Object.entries(callers), [UNLISTED_CALLER, UNLISTED_CALLER]]) {
+    if (project !== undefined) {
+      env[app] = {
+        type: 'worker',
+        worker: appWorker,
+        exportName: 'VoidAppCall',
+        props: { caller: project },
+      };
+    }
+  }
+  return {
+    name: callerName,
+    compatibilityDate: DEFAULT_WORKER_COMPAT_DATE,
+    env,
+    manifest: {
+      mainModule: 'index.js',
+      modules: {
+        'index.js': {
+          type: 'esm',
+          contents: `export default {
+            fetch(request, env) {
+              const binding = env[request.headers.get(${JSON.stringify(CALLER_BINDING_HEADER)})];
+              const headers = new Headers(request.headers);
+              headers.delete(${JSON.stringify(CALLER_BINDING_HEADER)});
+              return binding.fetch(new Request(request, { headers }));
+            }
+          }`,
+        },
+      },
+    },
+  } as const;
+}
+
 /** Give the test server a private default Worker and an empty env directory. */
 async function prepareWorkers(
   app: ApplicationAnalysis,
@@ -144,7 +211,7 @@ async function prepareWorkers(
   const { root } = app;
   const worker = JSON.parse(readFileSync(getWorkerConfigPath(root), 'utf8')) as Pick<
     CloudflareConfig['worker'],
-    'env'
+    'env' | 'name'
   >;
   // The sources can need a database that the last build didn't include.
   if (d1 && worker.env?.[d1]?.type !== 'd1') {
@@ -225,6 +292,10 @@ async function prepareWorkers(
   if (stubbed) {
     workers.push({ miniflareConfig: stubWorker });
   }
+  const callers = readConfig(root).callers ?? {};
+  if (Object.keys(callers).length > 0 && worker.name) {
+    workers.push({ miniflareConfig: callerWorker(worker.name, callers) });
+  }
   if (usesLocalAiSearch) {
     workers.push({
       miniflareConfig: {
@@ -249,7 +320,7 @@ async function prepareWorkers(
   cpSync(getWorkerDir(root), getWorkerDir(projectDir), { recursive: true });
   copyFileSync(getRootConfigPath(root), getRootConfigPath(projectDir));
   writeFileSync(getWorkerConfigPath(projectDir), JSON.stringify(worker));
-  return { workers, hyperdriveOverrides, workerVars };
+  return { workers, hyperdriveOverrides, workerVars, callers };
 }
 
 /** Serve the default Worker from the app's most recent `vp build` with fresh local storage. */
@@ -295,7 +366,7 @@ export async function createTestApp(options: TestAppOptions = {}): Promise<TestA
     }
   };
   try {
-    const { workers, hyperdriveOverrides, workerVars } = await prepareWorkers(
+    const { workers, hyperdriveOverrides, workerVars, callers } = await prepareWorkers(
       app,
       projectDir,
       vars,
@@ -331,6 +402,26 @@ export async function createTestApp(options: TestAppOptions = {}): Promise<TestA
     };
     let session = await listen();
     let dirty = false;
+    const fetchAsCaller = async (caller: TestAppCaller, request: Request): Promise<Response> => {
+      const project = callers[caller.app];
+      if (project === undefined && Object.keys(callers).length === 0) {
+        throw new Error(
+          `testing: fetch() with caller needs callers in void.config.ts, and a build after adding them. This app takes no app calls.`,
+        );
+      }
+      const headers = new Headers(request.headers);
+      headers.set(CALLER_BINDING_HEADER, project === undefined ? UNLISTED_CALLER : caller.app);
+      if (caller.person) {
+        setAppCallPersonHeaders(headers, {
+          email: caller.person.email,
+          name: caller.person.name ?? null,
+          sub: caller.person.sub ?? null,
+        });
+      }
+      // oxlint-disable-next-line quality/no-chained-type-assertions -- Miniflare implements the Fetch API without the Workers-specific Response.cf type.
+      const callerFetch = server.getWorker(callerName).fetch as unknown as TestApp['fetch'];
+      return await callerFetch(request.url, new Request(request, { headers }));
+    };
     return {
       get url() {
         assertOpen();
@@ -346,13 +437,23 @@ export async function createTestApp(options: TestAppOptions = {}): Promise<TestA
         assertOpen();
         return server.getLogs().map(({ level, message }) => ({ level, message }));
       },
-      async fetch(input, init) {
+      async fetch(input, fetchInit) {
         assertOpen();
         dirty = true;
+        const { caller, ...init } = fetchInit ?? {};
+        if (caller) {
+          return await fetchAsCaller(
+            caller,
+            new Request(
+              new URL(input instanceof Request ? input.url : input, session.url),
+              input instanceof Request ? new Request(input, init) : init,
+            ),
+          );
+        }
         // Miniflare uses its own Request class. Pass a Node Request as init to
         // preserve the method, headers, stream and duplex across implementations.
         if (input instanceof Request) {
-          const request = init ? new Request(input, init) : input;
+          const request = fetchInit ? new Request(input, init) : input;
           return dispatch(request.url, request);
         }
         return dispatch(input, init);

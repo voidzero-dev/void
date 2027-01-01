@@ -20,7 +20,14 @@ import type {
   ProjectAnalyticsSettingsBody,
 } from './analytics-api-types.ts';
 import { getApiUrl } from './auth.ts';
-import { ensurePlatformAccessToken, isCloudflareAccessChallenge } from './cf-access.ts';
+import {
+  ensurePlatformAccessToken,
+  PlatformSignInCancelledError,
+  isCloudflareAccessChallenge,
+  retryWithAccessSignIn,
+} from './cf-access.ts';
+import { CliCommandError } from './cli-command.ts';
+import { discardResponse } from './discard-response.ts';
 import type { CliLogger } from './log-file.ts';
 import { Buffer } from './node-buffer.ts';
 import { readPlatformDiscoveryResponse } from './platform-discovery.ts';
@@ -77,7 +84,7 @@ function readCliVersion(): string | null {
 const VOID_CLI_VERSION = readCliVersion();
 
 /** The oldest Void platform release this CLI supports. */
-export const MIN_PLATFORM_VERSION = '1.18.1';
+export const MIN_PLATFORM_VERSION = '1.22.0';
 
 const RELEASE_VERSION = /^(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/;
 
@@ -98,22 +105,25 @@ const platformVersionProbes = new Map<string, Promise<PlatformVersionProbe>>();
  *   Access login page, or an invalid document)
  */
 type PlatformVersionProbe =
-  | { kind: 'version'; version: string; workerModuleStore: boolean; assetSegments: boolean }
+  | {
+      kind: 'version';
+      version: string;
+      installationId: string | null;
+      workerModuleStore: boolean;
+      assetSegments: boolean;
+    }
   | { kind: 'missing' }
   | { kind: 'unknown' };
 
 /**
- * Returns whether `version` is older than the release `minimumVersion`, or null
- * when it is not a release version. A prerelease sorts before its release.
+ * Returns whether `version` is older than `minimumVersion`, or null when one of them
+ * is not a release version. A prerelease sorts before its release.
  */
 export function isOlderPlatformVersion(version: string, minimumVersion: string): boolean | null {
   const actual = RELEASE_VERSION.exec(version);
   const minimum = RELEASE_VERSION.exec(minimumVersion);
-  if (!actual) {
+  if (!actual || !minimum) {
     return null;
-  }
-  if (!minimum) {
-    throw new Error(`Invalid minimum platform release version: ${minimumVersion}.`);
   }
   for (const part of [1, 2, 3]) {
     const difference = Number(actual[part]) - Number(minimum[part]);
@@ -126,6 +136,16 @@ export function isOlderPlatformVersion(version: string, minimumVersion: string):
 
 const UPGRADE_PLATFORM_ACTION =
   'Ask its administrator to upgrade the platform runtime with `void platform upgrade`.';
+
+/**
+ * Adds the installation's id to the `void platform upgrade` that `message` tells an administrator
+ * to run, since one with several installations has to name it.
+ */
+function nameInstallationToUpgrade(message: string, probe: PlatformVersionProbe): string {
+  return probe.kind === 'version' && probe.installationId
+    ? message.replace('`void platform upgrade', (command) => `${command} ${probe.installationId}`)
+    : message;
+}
 
 function assertSupportedPlatform(apiUrl: string, probe: PlatformVersionProbe): void {
   if (probe.kind === 'unknown') {
@@ -148,7 +168,7 @@ function assertSupportedPlatform(apiUrl: string, probe: PlatformVersionProbe): v
     return;
   }
   throw new Error(
-    `The Void platform at ${apiUrl} runs version ${version}, but this CLI requires ${MIN_PLATFORM_VERSION} or later. ${UPGRADE_PLATFORM_ACTION}`,
+    `The Void platform at ${apiUrl} runs version ${version}, but this CLI requires ${MIN_PLATFORM_VERSION} or later. ${nameInstallationToUpgrade(UPGRADE_PLATFORM_ACTION, probe)}`,
   );
 }
 
@@ -198,6 +218,31 @@ export class PlatformApiError extends Error {
     this.code = platformErrorCode(parsePlatformErrorBody(body));
   }
 }
+
+export type DurableObjectClassResponse = {
+  className: string;
+  inUse: boolean;
+  /** Null when every deploy with the class failed. */
+  lastDeployedAt: string | null;
+  /** How many older deployments can't be rolled back to once the class is deleted. */
+  rollbackTargets: number;
+};
+
+/** What deleting a class would remove. */
+export type DurableObjectDeletionResponse = {
+  className: string;
+  /** False for a class that was never created, which holds no data. */
+  storesData: boolean;
+  /** Older deployments that can't be rolled back to afterwards, newest first. */
+  rollbackDeployments: Array<{ id: string; deployedAt: string | null }>;
+  /** Sent with the delete, so the platform removes only this. */
+  confirmation: string;
+};
+
+export type DurableObjectClassesResponse = {
+  limit: number;
+  classes: Array<DurableObjectClassResponse>;
+};
 
 /** Whether `error` is a platform API refusal with `code`. */
 export function hasPlatformErrorCode(
@@ -444,9 +489,14 @@ type ProjectInvitationDelivery = {
   status: 'sent' | 'not_configured' | 'rate_limited' | 'failed';
 };
 
+/** Tells the platform that this CLI shows what each project token can do. */
+const KNOWN_TOKEN_SCOPES = 'scopes=deploy,secrets';
+
 export type ProjectDeployCredentialResponse = {
   id: string;
   name: string;
+  /** What the token can do. Absent on older platforms, whose tokens all deploy. */
+  scopes?: ReadonlyArray<string>;
   createdAt: string;
   expiresAt: string;
   revokedAt: string | null;
@@ -461,14 +511,28 @@ type ProjectZeroTrustState = {
   updated_at: string;
 };
 
-/** `/capabilities` flags that a `cloudflare` key's platform entry can require. */
+/** `/capabilities` flags that a deploy can require before it builds. */
 export type PlatformCapability =
   | 'aiSearch'
+  | 'analyticsEngine'
+  | 'appCallSockets'
   | 'artifacts'
   | 'browserRun'
+  | 'databaseRestore'
   | 'images'
+  | 'media'
+  | 'pipelines'
+  | 'vectorize'
+  | 'dynamicWorkers'
   | 'rateLimits'
+  | 'sandboxImages'
+  | 'sandboxSizes'
   | 'workersAi'
+  | 'd1ReadReplication'
+  | 'flagship'
+  | 'originalSources'
+  | 'skipMigrations'
+  | 'subdomains'
   | 'workerSettings';
 
 /** `GET /projects/:id/zero-trust`. */
@@ -543,6 +607,8 @@ export type DeploymentResponse = {
   error_message: string | null;
   retained: boolean;
   applied_migrations: string | null;
+  /** The binding of its D1 database, if the platform couldn't read it and used the saved list. */
+  unread_database?: string;
   created_at: string;
   deployed_at: string | null;
 };
@@ -777,8 +843,12 @@ export type DomainStatusResponse = DomainResponse & {
   cname_target: string;
   ssl_status: string;
   verification_errors?: Array<string>;
+  /** What stops the certificate from being issued or renewed. A live domain can have these too. */
+  certificate_errors?: Array<string>;
   cf_status?: string;
   awaiting_deployment?: boolean;
+  /** Why the platform couldn't create the domain's Workers route. */
+  route_problem?: string;
 };
 
 export type GithubInstallation = {
@@ -878,6 +948,7 @@ function parseDeployEvent(value: unknown): SequencedDeployEvent {
         event.assets < 0 ||
         !Number.isSafeInteger(event.workers) ||
         event.workers < 0 ||
+        (event.certificateWarning !== undefined && typeof event.certificateWarning !== 'string') ||
         (event.published !== undefined && typeof event.published !== 'boolean'))) ||
     (event.event === 'error' &&
       (typeof event.message !== 'string' ||
@@ -891,15 +962,31 @@ function parseDeployEvent(value: unknown): SequencedDeployEvent {
   return event;
 }
 
+/** The names below a project's own, from `routing.subdomains`. */
+export type ProjectSubdomains = {
+  /** Such as `*.my-app.example.app`. */
+  hostname: string;
+  /** Why the platform couldn't check the certificate of the names, and who can change that. */
+  certificateWarning?: string;
+};
+
 /**
  * HTTP client for the Void platform API.
  */
-type RollbackRequest = { deploymentId: string; allowDestructive?: Array<string> };
+type RollbackRequest = {
+  deploymentId: string;
+  allowDestructive?: Array<string>;
+  allowMissingMigrations?: Array<string>;
+};
 
 export class PlatformClient {
   private capabilitiesRequest: Promise<Record<string, unknown> | null> | undefined;
+  /** The platform's clock minus this computer's, by its last answer. */
+  clockSkewMs = 0;
   /** Set when preflight refused per-asset uploads, which only a segment platform does. */
   private assetSegmentsRequired = false;
+  /** Whether the token acts for one project, such as one from `void project token create`. */
+  readonly hasProjectToken: boolean;
   private readonly baseUrl: string;
   private readonly authHeaders: Record<string, string>;
   private readonly accessHeaders: Record<string, string>;
@@ -926,6 +1013,7 @@ export class PlatformClient {
     this.apiUrl = this.baseUrl;
     ensurePlatformAccessToken(this.baseUrl);
     this.accessHeaders = cfAccessHeaders(process.env, this.baseUrl);
+    this.hasProjectToken = token.startsWith('void_p_');
     this.authHeaders = {
       Authorization: `Bearer ${token}`,
       ...(VOID_CLI_VERSION !== null && { 'X-Void-CLI-Version': VOID_CLI_VERSION }),
@@ -939,7 +1027,12 @@ export class PlatformClient {
     if (this.checkPlatformVersion) {
       await this.ensureSupportedPlatform();
     }
-    return this.send(url, options);
+    const response = await this.send(url, options);
+    const date = response.headers.get('date');
+    if (date) {
+      this.clockSkewMs = Date.parse(date) - Date.now();
+    }
+    return response;
   }
 
   /**
@@ -994,7 +1087,7 @@ export class PlatformClient {
         signal: AbortSignal.timeout(15_000),
       });
       if (response.status === 404) {
-        await response.body?.cancel();
+        discardResponse(response);
         return null;
       }
       if (!response.ok) {
@@ -1005,49 +1098,74 @@ export class PlatformClient {
     return this.capabilitiesRequest;
   }
 
+  async supports(capability: PlatformCapability): Promise<boolean> {
+    return (await this.capabilities())?.[capability] === true;
+  }
+
   /**
    * Stop before the build when the platform lacks a capability, since an older platform would
    * refuse the manifest only after the upload starts.
    */
   async requireCapability(capability: PlatformCapability, unavailable: string): Promise<void> {
-    if ((await this.capabilities())?.[capability] !== true) {
-      throw new Error(unavailable);
+    if (!(await this.supports(capability))) {
+      throw new Error(nameInstallationToUpgrade(unavailable, await this.platformProbe()));
     }
   }
 
   /** Older servers otherwise ignore the execution mode and apply SQL anyway. */
   async requireMigrationSkipSupport(): Promise<void> {
-    if ((await this.capabilities())?.skipMigrations !== true) {
-      throw new Error(
-        'deploy: This Void platform does not support --skip-migrations. Ask its administrator to upgrade with `void platform upgrade`.',
-      );
-    }
+    await this.requireCapability(
+      'skipMigrations',
+      'deploy: This Void platform does not support --skip-migrations. Ask its administrator to upgrade with `void platform upgrade`.',
+    );
   }
 
   /** Platforms that predate the flag ignore the setting and keep replication on. */
   async requireD1ReadReplicationSupport(): Promise<void> {
-    if ((await this.capabilities())?.d1ReadReplication !== true) {
-      throw new Error(
-        'deploy: This Void platform cannot apply `database.readReplication` from void.config.ts. Ask its administrator to upgrade with `void platform upgrade`.',
-      );
-    }
+    await this.requireCapability(
+      'd1ReadReplication',
+      'deploy: This Void platform cannot apply `database.readReplication` from void.config.ts. Ask its administrator to upgrade with `void platform upgrade`.',
+    );
   }
 
   /** Older platforms accept a deploy and drop its original sources, which its maps no longer hold. */
   async requireOriginalSourcesSupport(): Promise<void> {
-    if ((await this.capabilities())?.originalSources !== true) {
-      throw new Error(
-        "deploy: This Void platform cannot keep the deployment's original sources, which Worker source maps no longer carry. Ask its administrator to upgrade with `void platform upgrade`.",
+    await this.requireCapability(
+      'originalSources',
+      "deploy: This Void platform cannot keep the deployment's original sources, which Worker source maps no longer carry. Ask its administrator to upgrade with `void platform upgrade`.",
+    );
+  }
+
+  /** Platforms that predate `routing.subdomains` ignore it, and its names would answer 404. */
+  async requireSubdomainsSupport(): Promise<void> {
+    await this.requireCapability(
+      'subdomains',
+      'deploy: This Void platform does not support `routing.subdomains` from void.config.ts. Ask its administrator to upgrade with `void platform upgrade`.',
+    );
+  }
+
+  /** The names a deploy with `routing.subdomains` would answer. */
+  async getProjectSubdomains(projectId: string): Promise<ProjectSubdomains> {
+    try {
+      return await this.json<ProjectSubdomains>(
+        `${this.baseUrl}/projects/${projectId}/deploy/subdomains`,
+        'Failed to check routing.subdomains',
+        { permission: 'deploy' },
       );
+    } catch (error) {
+      // The platform's sentence says what is missing and who can add it.
+      if (error instanceof PlatformApiError && (error.status === 409 || error.status === 503)) {
+        error.message = platformErrorMessage(parsePlatformErrorBody(error.body)) ?? error.message;
+      }
+      throw error;
     }
   }
 
   async requireFlagsSupport(): Promise<void> {
-    if ((await this.capabilities())?.flagship !== true) {
-      throw new Error(
-        'deploy: Feature flags are unavailable on this Void platform. Choose a platform with feature flags enabled or configure flags for a direct Cloudflare deployment. See https://void.cloud/guide/flags.',
-      );
-    }
+    await this.requireCapability(
+      'flagship',
+      'deploy: Feature flags are unavailable on this Void platform. Choose a platform with feature flags enabled or configure flags for a direct Cloudflare deployment. See https://void.cloud/guide/flags.',
+    );
   }
 
   /** Reads the platform version from public discovery, without credentials. */
@@ -1058,13 +1176,16 @@ export class PlatformClient {
         headers: { Accept: 'application/json' },
         signal: AbortSignal.timeout(15_000),
       });
-    } catch {
-      // A network error or timeout says nothing about the version. The real
+    } catch (error) {
+      if (error instanceof PlatformSignInCancelledError) {
+        throw error;
+      }
+      // A network error, a timeout or a missing sign-in says nothing about the version. The real
       // request reports its own error if the platform is unreachable.
       return { kind: 'unknown' };
     }
     if (response.status === 404) {
-      await response.body?.cancel();
+      discardResponse(response);
       return { kind: 'missing' };
     }
     try {
@@ -1072,6 +1193,7 @@ export class PlatformClient {
       return {
         kind: 'version',
         version: discovery.platformVersion,
+        installationId: discovery.installationId,
         workerModuleStore: discovery.workerModuleStore === true,
         assetSegments: discovery.assetSegments === true,
       };
@@ -1120,11 +1242,14 @@ export class PlatformClient {
       return response;
     }
 
-    await response.body?.cancel();
-    ensurePlatformAccessToken(this.baseUrl, true, false, first.accessHeaders['cf-access-token']);
-    // One retry only, at the exact original endpoint. `redirect: 'manual'`
-    // above means credentials are never forwarded to the challenge Location.
-    return send().response;
+    discardResponse(response);
+    // Only at the exact original endpoint. `redirect: 'manual'` above means
+    // credentials are never forwarded to the challenge Location.
+    return retryWithAccessSignIn(
+      this.baseUrl,
+      first.accessHeaders['cf-access-token'],
+      () => send().response,
+    );
   }
 
   /** Sends an authenticated request and throws `PlatformApiError` unless it succeeds. */
@@ -1237,7 +1362,7 @@ export class PlatformClient {
 
   async listProjectTokens(projectId: string): Promise<Array<ProjectDeployCredentialResponse>> {
     return this.json(
-      `${this.baseUrl}/projects/${projectId}/tokens`,
+      `${this.baseUrl}/projects/${projectId}/tokens?${KNOWN_TOKEN_SCOPES}`,
       'Failed to list project tokens',
       {
         permission: 'owner',
@@ -1550,6 +1675,56 @@ export class PlatformClient {
     );
   }
 
+  /** Older platforms don't have this route. On the one above they would create a deploy token. */
+  async createSecretsToken(
+    { projectId, slug }: Readonly<{ projectId: string; slug: string }>,
+    input: { name?: string; expiresInDays?: number },
+  ): Promise<IssuedProjectDeployCredentialResponse> {
+    let issued: IssuedProjectDeployCredentialResponse | null;
+    try {
+      issued = await this.json(
+        `${this.baseUrl}/projects/${projectId}/tokens/secrets`,
+        'Failed to create project token',
+        { method: 'POST', body: input, permission: 'owner' },
+      );
+    } catch (error) {
+      if (
+        error instanceof PlatformApiError &&
+        error.status === 404 &&
+        error.code !== 'project_not_found'
+      ) {
+        throw new Error(
+          nameInstallationToUpgrade(
+            'project: This Void platform cannot create a token that only sets secrets, so no token was created. Ask its administrator to upgrade with `void platform upgrade`.',
+            await this.platformProbe(),
+          ),
+          { cause: error },
+        );
+      }
+      throw error;
+    }
+    if (!issued?.id) {
+      throw new Error(
+        `project: The platform gave an unexpected answer, so no token is shown. If \`void project token list --project ${slug}\` shows a new one, revoke it.`,
+      );
+    }
+    if (issued.scopes?.length === 1 && issued.scopes[0] === 'secrets') {
+      return issued;
+    }
+    const wrongToken = 'project: The platform created a token that can do more than set secrets.';
+    try {
+      await this.revokeProjectToken(projectId, issued.id);
+    } catch (error) {
+      throw new Error(
+        `${wrongToken} Void could not revoke it. Revoke it now with \`void project token revoke ${issued.id} --project ${slug}\`.`,
+        { cause: error },
+      );
+    }
+    throw new Error(
+      `${wrongToken} Void revoked it. Ask the platform's administrator to upgrade with \`void platform upgrade\`, then run the command again.`,
+    );
+  }
+
   async listProjectMembers(projectId: string): Promise<ProjectMemberListResponse> {
     const body = await this.json<ProjectMemberListResponse>(
       `${this.baseUrl}/projects/${projectId}/members`,
@@ -1590,7 +1765,7 @@ export class PlatformClient {
     expiresInDays?: number,
   ): Promise<IssuedProjectDeployCredentialResponse> {
     return this.json(
-      `${this.baseUrl}/projects/${projectId}/tokens/${encodeURIComponent(credentialId)}/renew`,
+      `${this.baseUrl}/projects/${projectId}/tokens/${encodeURIComponent(credentialId)}/renew?${KNOWN_TOKEN_SCOPES}`,
       'Failed to renew project token',
       { method: 'POST', body: expiresInDays ? { expiresInDays } : {}, permission: 'owner' },
     );
@@ -1606,6 +1781,79 @@ export class PlatformClient {
       'Failed to change project member role',
       { method: 'PATCH', body: { role }, permission: 'members' },
     );
+  }
+
+  async listDurableObjectClasses(projectId: string): Promise<DurableObjectClassesResponse> {
+    return this.durableObjects(projectId, '', 'Failed to list Durable Object classes', {
+      permission: 'read',
+    });
+  }
+
+  /** What deleting a class would remove. Fails with the reason when it can't be deleted. */
+  async reviewDurableObjectDeletion(
+    projectId: string,
+    className: string,
+  ): Promise<DurableObjectDeletionResponse> {
+    return this.durableObjects(
+      projectId,
+      `/${encodeURIComponent(className)}/deletion`,
+      'Failed to review the Durable Object class',
+      { permission: 'settings' },
+    );
+  }
+
+  async deleteDurableObjectClass(
+    projectId: string,
+    { className, confirmation }: DurableObjectDeletionResponse,
+  ): Promise<{
+    className: string;
+    /** `pending` while the platform still has to retry deleting the data at Cloudflare. */
+    storage: 'deleted' | 'pending';
+    retiredDeployments: Array<string>;
+    /** Classes the project has left. */
+    remaining: number;
+    limit: number;
+  }> {
+    return this.durableObjects(
+      projectId,
+      `/${encodeURIComponent(className)}?confirmation=${encodeURIComponent(confirmation)}`,
+      'Failed to delete the Durable Object class',
+      { method: 'DELETE', permission: 'settings' },
+    );
+  }
+
+  private async durableObjects<T>(
+    projectId: string,
+    path: string,
+    action: string,
+    options: { method?: string; permission: ProjectPermission },
+  ): Promise<T> {
+    try {
+      return await this.json<T>(
+        `${this.baseUrl}/projects/${projectId}/durable-objects${path}`,
+        action,
+        options,
+      );
+    } catch (error) {
+      if (
+        error instanceof PlatformApiError &&
+        error.status === 404 &&
+        parsePlatformErrorBody(error.body) === null
+      ) {
+        throw new Error(
+          'project: This Void platform cannot list or delete Durable Object classes yet. Ask its administrator to upgrade with `void platform upgrade`.',
+          { cause: error },
+        );
+      }
+      // A refusal is one sentence with its next step, such as deploying without the class first.
+      const message =
+        error instanceof PlatformApiError
+          ? platformErrorMessage(parsePlatformErrorBody(error.body))
+          : undefined;
+      throw error instanceof PlatformApiError && error.status < 500 && message
+        ? new CliCommandError(`project: ${message}`, error.code ?? 'request_failed', error.status)
+        : error;
+    }
   }
 
   async revokeProjectToken(projectId: string, credentialId: string): Promise<{ ok: boolean }> {
@@ -1670,11 +1918,16 @@ export class PlatformClient {
   async rollback(
     projectId: string,
     deploymentId: string,
-    options?: { allowDestructive?: Array<string> },
+    options?: {
+      allowDestructive?: Array<string>;
+      /** An older platform ignores it, and never asks for it. */
+      allowMissingMigrations?: Array<string>;
+    },
   ): Promise<{
     ok: boolean;
     deploymentId?: string;
     migrationDiff?: Array<string>;
+    certificateWarning?: string;
     error?: string;
   }> {
     const body: RollbackRequest = {
@@ -1682,6 +1935,9 @@ export class PlatformClient {
     };
     if (options?.allowDestructive && options.allowDestructive.length > 0) {
       body.allowDestructive = options.allowDestructive;
+    }
+    if (options?.allowMissingMigrations) {
+      body.allowMissingMigrations = options.allowMissingMigrations;
     }
     return this.json(`${this.baseUrl}/projects/${projectId}/rollback`, 'Rollback failed', {
       method: 'POST',
@@ -2060,7 +2316,7 @@ export class PlatformClient {
     const receipt = res.headers.get('x-void-deployment-id');
     const observationDeadline = Date.now() + DEPLOY_OBSERVATION_DEADLINE_MS;
     if (receipt === null || !/^[A-Za-z0-9_-]{1,128}$/.test(receipt)) {
-      void res.body?.cancel().catch(() => {});
+      discardResponse(res);
       throw new Error(
         receipt === null
           ? 'Platform returned no deployment receipt.'
@@ -2301,12 +2557,26 @@ export class PlatformClient {
     });
   }
 
-  async setSecret(projectId: string, name: string, value: string): Promise<SecretResponse> {
-    return this.json(
-      `${this.baseUrl}/projects/${projectId}/secrets/${encodeURIComponent(name)}`,
-      'Failed to set secret',
-      { method: 'PUT', body: { value }, permission: 'configure' },
-    );
+  /** `project` is the project's ID, or its slug with a project token. */
+  async setSecret(project: string, name: string, value: string): Promise<SecretResponse> {
+    try {
+      return await this.json(
+        `${this.baseUrl}/projects/${encodeURIComponent(project)}/secrets/${encodeURIComponent(name)}`,
+        'Failed to set secret',
+        { method: 'PUT', body: { value }, permission: 'configure' },
+      );
+    } catch (error) {
+      if (
+        this.hasProjectToken &&
+        error instanceof PlatformApiError &&
+        (error.status === 401 || error.status === 403)
+      ) {
+        // The platform's sentence says what the token can do, and who can replace it.
+        const message = platformErrorMessage(parsePlatformErrorBody(error.body));
+        error.message = message ? `secret: ${message}` : error.message;
+      }
+      throw error;
+    }
   }
 
   async setFlag(
@@ -2340,7 +2610,11 @@ export class PlatformClient {
   async getMigrationStatus(
     projectId: string,
     dialect?: 'sqlite' | 'postgresql' | 'mysql',
-  ): Promise<{ applied: Array<{ name: string; applied_at: string }> }> {
+  ): Promise<{
+    applied: Array<{ name: string; applied_at: string }>;
+    /** The binding of the D1 database they are in. Missing without one, and from an older platform. */
+    database?: string;
+  }> {
     const url = new URL(`${this.baseUrl}/projects/${projectId}/migrations`);
     if (dialect) {
       url.searchParams.set('dialect', dialect);
@@ -2355,16 +2629,40 @@ export class PlatformClient {
   async applyRemoteMigrations(
     projectId: string,
     migrations: Array<{ name: string; sql: string }>,
+    /** What was applied when `migrations` was put together. An older platform ignores it. */
+    expectedApplied: ReadonlyArray<string>,
+    /** The binding of the database that has them. The platform migrates no other one. */
+    database: string | undefined,
   ): Promise<{
     ok: boolean;
     applied: Array<string>;
     skipped: Array<string>;
     error?: string;
+    /** The D1 bookmark saved first. Missing from an older platform. */
+    restorePoint?: string;
   }> {
     return this.json(
       `${this.baseUrl}/projects/${projectId}/migrations/apply`,
       'Failed to apply remote migrations',
-      { method: 'POST', body: { migrations }, permission: 'configure' },
+      { method: 'POST', body: { migrations, expectedApplied, database }, permission: 'configure' },
+    );
+  }
+
+  async restoreDatabase(
+    projectId: string,
+    target: { bookmark: string } | { timestamp: string },
+    /** The binding that the user confirmed. The platform restores no other database. */
+    database: string,
+  ): Promise<{
+    previousBookmark?: string;
+    applied?: Array<string>;
+    /** Why the platform could not read the applied migrations of the restored database. */
+    migrationsError?: string;
+  }> {
+    return this.json(
+      `${this.baseUrl}/projects/${projectId}/database/restore`,
+      'Failed to restore the database',
+      { method: 'POST', body: { ...target, database }, permission: 'configure' },
     );
   }
 
@@ -2405,7 +2703,10 @@ export class PlatformClient {
     }
   }
 
-  async removeDomain(projectId: string, domainId: string): Promise<{ ok: boolean }> {
+  async removeDomain(
+    projectId: string,
+    domainId: string,
+  ): Promise<{ ok: boolean; warnings?: Array<string> }> {
     return this.json(
       `${this.baseUrl}/projects/${projectId}/domains/${domainId}`,
       'Failed to remove domain',

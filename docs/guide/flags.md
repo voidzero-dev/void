@@ -57,7 +57,7 @@ Flags also accept strings, finite numbers, booleans, and arrays. For an object f
 
 ## Roll out the checkout
 
-Your Void platform must support feature flags. Platforms created with `void platform install` have them disabled. On a platform without flag support, importing `void/flags` stops a source deploy before the build. If the whole site is prerendered, you can still build locally and publish it with `void deploy --platform void --dir dist/client`.
+Your Void platform must support feature flags. Platforms created with `void platform install` have them disabled, and [`void platform status`](/reference/cli/platform#platform-features) shows it. On a platform without flag support, importing `void/flags` stops a source deploy before the build. If the whole site is prerendered, you can still build locally and publish it with `void deploy --platform void --dir dist/client`.
 
 On a platform with flags enabled, deploy to set up your project’s flags. Then create `new-checkout` with the existing checkout as its live default.
 

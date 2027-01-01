@@ -81,8 +81,8 @@ export default defineRoom({
 `defineRoom()` adds room helpers to the hook context:
 
 - `ctx.room.broadcast(event, excludeIds?)`: sends to every open connection. It skips connections that are closing, such as the one in `onClose`.
-- `ctx.room.getConnections()`
-- `ctx.room.getConnection(id)`
+- `ctx.room.getConnections()`: returns every open connection. Like `broadcast`, it leaves out connections that are closing, even if the browser hasn't answered the close yet.
+- `ctx.room.getConnection(id)`: returns the open connection with that ID, or `undefined`.
 - `ctx.connection.send(event)`
 - `ctx.connection.close(code?, reason?)`
 - `ctx.connection.setState(data)`
@@ -328,6 +328,8 @@ Connections from another origin are anonymous unless that origin is in your auth
 
 `ctx.user` identifies the user who opened the connection. If someone signs out or their role changes while the socket is open, that value still describes their original session. Check your current records in `onMessage` when a ban or role change matters. To disconnect the user, call `ctx.connection.close()` in a room or `ctx.socket.close()` in `defineWebSocket()`. `connect()` reconnects after any close, so pass a code your client [stops on](#reconnecting), such as `4001`.
 
+To take connections from another Void app instead of from people, export `allowApps` from the route file. It then turns everyone else away, for every request that reaches the file, and closes the connections people already have. See [Calling Another App](./calling-another-app.md#websockets).
+
 ## Server-side actions
 
 Suppose a user signs out while they have a WebSocket open in another tab. You can close that connection as soon as you revoke the session. Give the room a `revokeSession` action and save the authenticated session ID when each connection opens.
@@ -410,6 +412,10 @@ The upgrade, each message and each close run as separate [requests](./request-st
 Void completes the WebSocket close handshake automatically. Use `onClose` for application cleanup;
 you do not need to close the socket again in this hook.
 
+In `onClose`, `ctx.room.getConnections()` doesn't include the connection that closed, so counting it
+tells you how many are still connected. Earlier versions still included it in a deployed app. If your
+`onClose` subtracts one from the count, remove that.
+
 Every hook receives a context with:
 
 - `ctx.id`: deterministic route instance id
@@ -444,9 +450,59 @@ TypeScript reports a pattern that no WebSocket route uses, and a param name the 
 
 Keep IDs and small flags in connection state. Cloudflare restores that state when a hibernating socket wakes up. The serialized attachment has a 16 KiB limit shared with the route params, user and session. Custom auth fields count toward it too. `setState()` throws if the total exceeds the limit.
 
-For larger data, store a record in `ctx.storage` keyed by `ctx.connection.id` (`ctx.socket.id` in `defineWebSocket()`). Delete it in `onClose`.
+For larger data, store a record in `ctx.storage` keyed by `ctx.connection.id` (`ctx.socket.id` in `defineWebSocket()`). Delete it in `onClose`. A room that restarts can drop its connections without running `onClose`, and its [storage lasts](#room-storage), so also delete records whose connection is no longer in `ctx.room.getConnections()`.
 
 If a route does not define `onRequest()`, non-WebSocket requests return `426 Upgrade Required`.
+
+## Room storage
+
+`ctx.storage` is the room's own [Durable Object storage](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/), with key-value methods and SQLite through `ctx.storage.sql`. For example, a chat room can keep its history and send it to everyone who joins:
+
+```ts
+// routes/chat/[room].ws.ts, using the schemas from defineRoom() above
+export default defineRoom({
+  messages: { client: ClientMessage, server: ServerMessage },
+  async onConnect(ctx) {
+    const history = (await ctx.storage.get<v.InferOutput<typeof ServerMessage>[]>('history')) ?? [];
+    for (const message of history) {
+      await ctx.connection.send(message);
+    }
+  },
+  async onMessage(ctx, event) {
+    const message = {
+      type: 'chat.message' as const,
+      id: crypto.randomUUID(),
+      text: event.text,
+      userId: ctx.user?.id ?? 'anonymous',
+    };
+    const history = (await ctx.storage.get<v.InferOutput<typeof ServerMessage>[]>('history')) ?? [];
+    await ctx.storage.put('history', [...history, message].slice(-50));
+    await ctx.room.broadcast(message);
+  },
+});
+```
+
+A room keeps its storage through restarts, deploys and rollbacks, on your own Cloudflare account and on a Void platform. A rollback changes the code and leaves the data, so a room must be able to read what a newer or older version of it saved. When you use SQL, create tables with `CREATE TABLE IF NOT EXISTS`.
+
+On a Void platform:
+
+- Removing a route makes its rooms inactive. Adding it back with the same [name](#move-a-route-while-keeping-its-state) restores their data. To delete the data for good, [delete the class](./durable-state.md#delete-a-class-you-no-longer-use).
+- A project can have 32 Durable Object classes. Each WebSocket route counts as one, as do [`void/live`](./live.md) and each class in [`durable-objects/`](./durable-state.md). Removed classes count until you [delete them](./durable-state.md#delete-a-class-you-no-longer-use).
+
+::: warning Upgrading a Void platform
+Earlier platform releases started every room empty on each deploy. After you upgrade the platform, the first deploy of an app does that one last time. Until the platform removes the previous deployment, you can [roll back](./deployment.md#logs-and-rollback) to it to reach its rooms.
+
+People connected during that first deploy stay in the previous deployment's rooms. Their connections remain open but hear nothing from the new ones, so ask them to reload. The same happens if you roll back to a deployment from before the upgrade.
+
+Before that deploy, check that:
+
+- Your rooms don't rely on starting empty. A `CREATE TABLE` without `IF NOT EXISTS` succeeds on the first deploy and fails on the next.
+- The app has at most 32 Durable Object classes. Earlier releases didn't count WebSocket routes, so an app with more could deploy. Now the deploy is refused, and the live app keeps running. Combine routes to get under the limit.
+:::
+
+### Open connections during a deploy
+
+People stay in the same room when you deploy. A quiet room switches to the new code the next time it wakes, and its connections stay open. A busy room can keep running the old code for [up to five minutes](https://developers.cloudflare.com/durable-objects/deployments/durable-objects-code-updates/). Then it restarts, its connections drop, and `connect()` [reconnects](#reconnecting).
 
 ## Move a route while keeping its state
 
@@ -467,9 +523,7 @@ export default defineRoom({
 });
 ```
 
-Move the file to `routes/rooms/[room].ws.ts`, update clients to connect to `/rooms/[room]`, and deploy normally. Keep the same parameter names and values. When you deploy to your own Cloudflare account, room `general` still uses its existing storage, and the Worker class, binding, and migration history stay the same.
-
-On a Void platform, the Worker class and binding stay the same too, but [every deploy starts rooms with empty storage](#deployment), whether or not you move the route.
+Move the file to `routes/rooms/[room].ws.ts`, update clients to connect to `/rooms/[room]`, and deploy normally. Keep the same parameter names and values: room `general` still uses its existing storage. The Worker class and binding stay the same on both Cloudflare and Void platform deployments, and so does the migration history on Cloudflare.
 
 Both `defineRoom()` and `defineWebSocket()` accept optional `name`. Use a static string, inline or in a local `const`. Each route must produce a distinct Worker class; changing the name selects a different resource. If you already moved a route, `void info` also shows unmatched identities recorded in `void.lock.json`. Identify the original resource before adopting its suggested name; otherwise restore the original source and discover the name there.
 
@@ -489,7 +543,7 @@ export default defineRoom({
 });
 ```
 
-Clients now connect to `/rooms/[id]` with `params: { id: 'general' }`. The key remains `room=general`, so `ctx.id` stays the same, and so does storage when you deploy to your own Cloudflare account. Returning only `params.id` would select a different instance.
+Clients now connect to `/rooms/[id]` with `params: { id: 'general' }`. The key remains `room=general`, so `ctx.id` and storage stay the same. Returning only `params.id` would select a different instance.
 
 `key` is optional on both WebSocket helpers. It must return a string synchronously and consistently for the same parameters. Preserve the complete old key when migrating multiple parameters. Keep the callback stable after deployment.
 
@@ -505,4 +559,4 @@ To connect to a room from Vitest, use `t.room()` from `void/testing`. See [Rooms
 
 WebSocket routes work on Cloudflare and Void platform deployments. Commit `void.lock.json` when Void adds a binding or migration. If you deploy to your own Cloudflare account, do not delete or reorder deployed migration steps.
 
-On a Void platform, each deployment has its own rooms, and their `ctx.storage` starts empty. A rollback returns to the rooms of the deployment you roll back to. Keep data that must outlast a deploy in [Durable State](./durable-state.md) or a [database](./database.md).
+On a Void platform, a deploy or rollback changes your rooms' code and [keeps their storage](#room-storage). Platform releases before this started rooms empty on every deploy, and the first deploy after you upgrade the platform does so one last time.

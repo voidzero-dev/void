@@ -421,7 +421,7 @@ describe('operator argument and help coverage', () => {
         command,
       })),
     );
-    expect(operations).toHaveLength(103);
+    expect(operations).toHaveLength(108);
     for (const { group, action, command } of operations) {
       // Security commands check their own words and flags; each has a sample.
       const security = group === 'security' ? SECURITY_SAMPLES[action] : [];

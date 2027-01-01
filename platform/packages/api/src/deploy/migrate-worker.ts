@@ -7,6 +7,12 @@ import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { generateId } from '../id.ts';
 import type { InvocationBudget } from '../invocation-budget.ts';
+import {
+  addKnownMigrations,
+  saveRestorePoint,
+  usesExternalDatabase,
+} from '../migrations/database-migrations.ts';
+import { isMigrationListApplied, readD1Bookmark } from '../migrations/time-travel.ts';
 import type { DeployLogger } from '../observability/logger.ts';
 import type { provisionBindings } from '../provisioning/provision.ts';
 import { DispatchLimitError, getDeployTimeWorker } from '../routing-limits.ts';
@@ -240,11 +246,66 @@ export async function migrateDeploymentWorker(input: {
 
     emit({ event: 'migration_start', pending: manifest.migrations.pending });
 
+    const migrations = manifest.migrations;
+    const databaseId = usesExternalDatabase(migrations.dialect)
+      ? undefined
+      : workerBindings.find((binding) => binding.type === 'd1')?.id;
+    const recordApplied = async (tx: Db, names: ReadonlyArray<string>): Promise<void> => {
+      if (names.length === 0) {
+        return;
+      }
+      await appendProjectMigrations(tx, projectId, names, deployment.id);
+      await setAppliedMigrations(tx, deployment.id, names);
+      if (databaseId) {
+        await addKnownMigrations(tx, projectId, databaseId, names);
+      }
+    };
+    /**
+     * A Worker rollback doesn't undo a migration, but D1 can go back to a bookmark from right
+     * before it. Read it under the project lock, so no other migration comes in between.
+     *
+     * Auth tables that change without an app migration get no point: those changes only add tables
+     * and columns, so going back would discard data and fix nothing.
+     */
+    const createRestorePoint = async (tx: Db): Promise<void> => {
+      if (!databaseId || (await isMigrationListApplied(context.env, databaseId, migrations))) {
+        return;
+      }
+      let bookmark: string;
+      try {
+        bookmark = await readD1Bookmark(context.env, databaseId);
+      } catch (error) {
+        throw new Error(
+          `could not save a D1 restore point, so no migration was applied. Deploy again once Cloudflare can be reached. Cloudflare: ${error instanceof Error ? error.message : String(error)}`,
+          { cause: error },
+        );
+      }
+      await saveRestorePoint(tx, projectId, databaseId, bookmark);
+      logger.info('migrate', 'restore_point_saved', { bookmark });
+      emit({ event: 'migration_restore_point', bookmark });
+    };
+    /** Run migrations under the project lock. A failed run keeps its restore point too. */
+    const migrateLocked = async <Outcome>(
+      migrate: (tx: Db) => Promise<Outcome>,
+    ): Promise<Outcome> => {
+      const settled = await context.get('db').transaction(async (tx) => {
+        await lockProjectForDeploy(tx);
+        await createRestorePoint(tx);
+        return migrate(tx).then(
+          (outcome) => ({ outcome }),
+          (error: unknown) => ({ error }),
+        );
+      });
+      if ('error' in settled) {
+        throw settled.error;
+      }
+      return settled.outcome;
+    };
+
     const runMigrations = async (): Promise<void> => {
       if (canUseStable) {
         const attemptId = generateId('migatt');
-        const stableOutcome = await context.get('db').transaction(async (tx) => {
-          await lockProjectForDeploy(tx);
+        const stableOutcome = await migrateLocked(async (tx) => {
           const appResult = await dispatchStableAppMigration(
             migrationWorker(),
             proxyToken,
@@ -257,10 +318,7 @@ export async function migrateDeploymentWorker(input: {
             ...(appResult.confirmedApplied ?? []),
             ...(appResult.confirmedSkipped ?? []),
           ];
-          if (confirmed.length > 0) {
-            await appendProjectMigrations(tx, projectId, confirmed, deployment.id);
-            await setAppliedMigrations(tx, deployment.id, confirmed);
-          }
+          await recordApplied(tx, confirmed);
           return { confirmed, result: appResult };
         });
 
@@ -289,8 +347,7 @@ export async function migrateDeploymentWorker(input: {
           await dispatchStableAuthMigration(migrationWorker(), proxyToken, budget);
         }
       } else {
-        const result = await context.get('db').transaction(async (tx) => {
-          await lockProjectForDeploy(tx);
+        const result = await migrateLocked(async (tx) => {
           const externalResult = await retryWithBackoff<UserWorkerMigrationResult>(
             async (attempt) => {
               const attemptStart = Date.now();
@@ -341,13 +398,12 @@ export async function migrateDeploymentWorker(input: {
               errorMessage: 'migration dispatch failed after retries',
             },
           );
-          const allApplied = externalResult.migrations
-            .filter((migration) => !migration.error)
-            .map((migration) => migration.name);
-          if (allApplied.length > 0) {
-            await appendProjectMigrations(tx, projectId, allApplied, deployment.id);
-            await setAppliedMigrations(tx, deployment.id, allApplied);
-          }
+          await recordApplied(
+            tx,
+            externalResult.migrations
+              .filter((migration) => !migration.error)
+              .map((migration) => migration.name),
+          );
           return externalResult;
         });
 

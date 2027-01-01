@@ -1,16 +1,20 @@
 import {
+  DEFAULT_SANDBOX_INSTANCE_TYPE,
   DEPLOY_ASSET_LIMIT,
   FLAGS_BINDING,
   MIGRATION_CLASSIFIER_VERSION,
   validateManifestShape,
-  isSandboxRegistryImage,
+  isSandboxPlatformImage,
   isWorkerManifestWithFlags,
+  sandboxSizeLimitError,
 } from '@void/deploy-core';
+import type { PlatformCapabilityName } from '@void/platform';
 import { and, eq, sql as drizzleSql } from 'drizzle-orm';
 import type { Context } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { apiError, apiErrorSentence } from '../api-error.ts';
 import type { ApiErrorCode } from '../api-error.ts';
+import { appCallProjectIds, AppCallProjectError, withAppCallProjects } from '../app-calls.ts';
 import { bindDeploymentSegments, findAssetLocations } from '../asset-segments/store.ts';
 import { paginatedR2Delete } from '../assets.ts';
 import type { AssetManifestEntry } from '../assets.ts';
@@ -43,6 +47,7 @@ import {
   dispatchDeploymentOperation,
   findDeploymentOperation,
   getDeploymentOperation,
+  inlineDeploymentInput,
   installationDeploymentAdmissionClosed,
   prepareDeploymentInput,
   recordUploadedDeploymentInput,
@@ -56,11 +61,18 @@ import {
 import type { ApiEnv } from '../env.ts';
 import type { InvocationBudget } from '../invocation-budget.ts';
 import { checkCliVersionOrRespond } from '../middleware/cli-version.ts';
+import { databaseRestoreUnsettled, settleDatabaseRestore } from '../migrations/database-restore.ts';
 import { createDeployLogger } from '../observability/logger.ts';
 import type { DeployLogger } from '../observability/logger.ts';
-import { resolvePlanLimits, resourceLimitError, workflowScheduleLimitError } from '../plans.ts';
+import {
+  resolvePlan,
+  resolvePlanLimits,
+  resourceLimitError,
+  workflowScheduleLimitError,
+} from '../plans.ts';
 import { ProjectAccessDeniedError, projectAccessErrorResponse } from '../project-access.ts';
 import { ProjectRequiresNormalizationError, requireNormalizedProject } from '../project-state.ts';
+import { inspectProjectSubdomains } from '../project-subdomains.ts';
 import {
   DurableObjectHostsNotInPlaceError,
   finishAfterHostMoves,
@@ -82,12 +94,14 @@ import {
 import { blobWorkerModule } from '../worker-upload.ts';
 import type { WorkerModule } from '../worker-upload.ts';
 import { zeroTrustNotReadyMessage } from '../zero-trust/errors.ts';
+import { markUnusedProjectSubdomains } from '../zero-trust/project.ts';
 import { resolveProjectZeroTrustRouting } from '../zero-trust/routing.ts';
 import {
   PROJECT_DELETING_ERROR_MESSAGE,
   ConcurrentDeployError,
   assertBoundBuildStillActive,
   SUPERSEDED_BUILD_ERROR_MESSAGE,
+  UnsettledDatabaseRestoreError,
 } from './guards.ts';
 import { runDeploymentPipeline } from './pipeline.ts';
 import { prerenderLimitError } from './prerender.ts';
@@ -188,6 +202,21 @@ type AdmissionTakeover = Readonly<{
   /** The intent marker the claiming admission wrote, which later ones reuse. */
   marker: CutoverMarker;
 }>;
+
+/** Manifest bindings that a platform must enable, with the capability that does. */
+const BINDING_CAPABILITIES = [
+  ['images', 'images'],
+  ['artifacts', 'artifacts'],
+  ['aiSearch', 'aiSearch'],
+  ['workersAi', 'ai'],
+  ['analyticsEngine', 'analyticsEngine'],
+  ['media', 'media'],
+  ['workerLoaders', 'dynamicWorkers'],
+  ['vectorize', 'vectorize'],
+  ['pipeline', 'pipelines'],
+] as const satisfies ReadonlyArray<
+  readonly [keyof DeployManifest['bindings'], PlatformCapabilityName]
+>;
 
 /**
  * JSON-mode (manifest-only) deploy handler — direct-to-R2 asset upload flow.
@@ -481,20 +510,12 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       'Managed Sandboxes require an updated Void runtime. Upgrade void, rebuild the app, and deploy again.',
     );
   }
-  if (
-    incomingManifest.sandbox &&
-    ((incomingManifest.sandbox.image !== 'cloudflare/debian-trixie' &&
-      !isSandboxRegistryImage(incomingManifest.sandbox.image)) ||
-      (incomingManifest.sandbox.instanceType !== undefined &&
-        !['lite', 'basic', 'standard-1', 'standard-2', 'standard-3', 'standard-4'].includes(
-          incomingManifest.sandbox.instanceType,
-        )))
-  ) {
+  if (incomingManifest.sandbox && !isSandboxPlatformImage(incomingManifest.sandbox.image)) {
     return deployRejected(
       context,
       400,
       'invalid_sandbox_configuration',
-      'Sandbox requires a digest-pinned Cloudflare registry image and a supported instance type.',
+      'Sandbox requires a digest-pinned Cloudflare registry image.',
     );
   }
   if (incomingManifest.sandbox && 'runtime' in incomingManifest.sandbox) {
@@ -743,29 +764,13 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       return capabilityUnavailable(context, 'flagship');
     }
   }
-  if (
-    incomingManifest.bindings.images !== undefined &&
-    !getPlatformCapabilities(context.env).images
-  ) {
-    return capabilityUnavailable(context, 'images');
-  }
-  if (
-    incomingManifest.bindings.artifacts !== undefined &&
-    !getPlatformCapabilities(context.env).artifacts
-  ) {
-    return capabilityUnavailable(context, 'artifacts');
-  }
-  if (
-    incomingManifest.bindings.aiSearch !== undefined &&
-    !getPlatformCapabilities(context.env).aiSearch
-  ) {
-    return capabilityUnavailable(context, 'aiSearch');
-  }
-  if (
-    incomingManifest.bindings.workersAi !== undefined &&
-    !getPlatformCapabilities(context.env).ai
-  ) {
-    return capabilityUnavailable(context, 'ai');
+  for (const [binding, capability] of BINDING_CAPABILITIES) {
+    if (
+      incomingManifest.bindings[binding] !== undefined &&
+      !getPlatformCapabilities(context.env)[capability]
+    ) {
+      return capabilityUnavailable(context, capability);
+    }
   }
 
   // Reject worker files for static manifest types. Without this check a
@@ -789,7 +794,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       context,
       400,
       'worker_required',
-      'Custom Durable Objects require a Worker deployment.',
+      'Durable Objects require a Worker deployment.',
     );
   }
   const workerFilesProblem = workerFilesError(
@@ -836,7 +841,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       size: originalSources.size,
     };
   }
-  if (uploadedInput) {
+  if (uploadedInput || (durable && incomingManifest.subdomains)) {
     // A retry of an admitted deploy gets its receipt even after the
     // operation's input cleanup deleted the upload. The precheck below
     // rejects the same key with different input.
@@ -846,13 +851,24 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       actor.id,
       idempotencyKey,
     );
-    if (
-      existing &&
-      existing.input_digest === uploadedInput.digest &&
-      existing.build_id === (deployBuild ?? null)
-    ) {
-      return deploymentReceiptResponse(context.get('db'), existing.id);
+    if (existing) {
+      // Static and inline Worker retries can match before any certificate read or R2 write.
+      const input =
+        uploadedInput ?? (await inlineDeploymentInput(projectId, body, inlineFiles, inputOptions));
+      if (existing.input_digest === input.digest && existing.build_id === (deployBuild ?? null)) {
+        return deploymentReceiptResponse(context.get('db'), existing.id);
+      }
     }
+  }
+  // Admission decides. The queued run checks protection again under the cutover lock.
+  let certificateWarning = execution?.operation.payload.certificateWarning;
+  if (incomingManifest.subdomains && !execution) {
+    const inspected = await inspectProjectSubdomains(context.env, context.get('db'), project);
+    if ('refusal' in inspected) {
+      const { status, code, message } = inspected.refusal;
+      return deployRejected(context, status, code, message);
+    }
+    certificateWarning = inspected.certificateWarning;
   }
   if (workerInput && uploadPrefix !== null && !storeInput) {
     const uploadProblem = await uploadedWorkerInputProblem(
@@ -906,14 +922,19 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
           maximum: number;
         }>;
       }
+    | { sandboxSizeLimit: string }
     | { resourceLimit: string }
+    | { appCallProject: AppCallProjectError }
     | { missingWorkerModules: ReadonlyArray<string> };
+  // The manifest with the project IDs its `apps` and `callers` name, resolved once under the
+  // project lock; the deployment stores it, and nothing looks the slugs up again (record 0105).
+  let manifestWithAppCallProjects = incomingManifest;
   // Set only inside the admission transaction; read only after it commits.
   let recoveredSecurityScan: SecurityScanEnqueued | null = null;
   let recoveredDeploymentId: string | null = null;
   let replacedDeploymentId: string | null = null;
-  // A takeover of an abandoned cutover in a project with custom Durable
-  // Objects is claimed in one admission transaction, its hosts move outside
+  // A takeover of an abandoned cutover in a project with Durable Objects
+  // is claimed in one admission transaction, its hosts move outside
   // the lock, and the next transaction finishes it.
   let takeover: AdmissionTakeover | undefined;
   // Whether this admission is the takeover's last try to find its hosts in
@@ -936,6 +957,20 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
         throw new Error(PROJECT_DELETING_ERROR_MESSAGE);
       }
       const lockedAccess = await requireActiveDeployAccess(tx, projectId, actor.id);
+      // Before anything that may have changed since the deploy was accepted, such as its limits or
+      // the projects it names: a retry gets the receipt of the deploy it already made.
+      if (stagedInput) {
+        const existing = await findDeploymentOperation(tx, projectId, actor.id, idempotencyKey);
+        if (existing) {
+          if (
+            existing.input_digest !== stagedInput.digest ||
+            existing.build_id !== (deployBuild ?? null)
+          ) {
+            throw new Error('deployment idempotency key was reused for different input');
+          }
+          return { receipt: existing.id } as const;
+        }
+      }
       if (usesFlags) {
         const secrets = await listProjectSecretNames(tx, projectId);
         const collision = secrets.find(({ name }) => name === FLAGS_BINDING);
@@ -943,7 +978,19 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
           return { conflictingFlagSecret: collision.name } as const;
         }
       }
-      const planLimits = await resolvePlanLimits(tx, lockedAccess.owner.plan);
+      const { limits: planLimits, sandboxMaxInstanceType } = await resolvePlan(
+        tx,
+        lockedAccess.owner.plan,
+      );
+      if (incomingManifest.sandbox) {
+        const sandboxSizeLimit = sandboxSizeLimitError(
+          incomingManifest.sandbox.instanceType ?? DEFAULT_SANDBOX_INSTANCE_TYPE,
+          sandboxMaxInstanceType,
+        );
+        if (sandboxSizeLimit) {
+          return { sandboxSizeLimit } as const;
+        }
+      }
       // A plan value of 0 sets no ceiling. Rollback clamps instead; see computeDispatchLimits.
       for (const [field, requested, maximum] of [
         ['limits.cpuMs', incomingManifest.limits?.cpuMs, planLimits.maxCpuMsPerRequest],
@@ -963,6 +1010,20 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       const resourceLimit = await resourceLimitError(tx, projectId, incomingManifest, planLimits);
       if (resourceLimit) {
         return { resourceLimit } as const;
+      }
+      try {
+        manifestWithAppCallProjects = await withAppCallProjects(
+          tx,
+          lockedProject,
+          incomingManifest,
+          // Every platform that accepts a manifest with `apps` or `callers` stores these.
+          execution && (execution.operation.payload.appCallProjects ?? {}),
+        );
+      } catch (error) {
+        if (error instanceof AppCallProjectError) {
+          return { appCallProject: error } as const;
+        }
+        throw error;
       }
       await requireNormalizedProject(tx, lockedProject);
       if (execution) {
@@ -987,33 +1048,21 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
           owner: lockedAccess.owner,
         } as const;
       }
-      if (stagedInput) {
-        const existing = await findDeploymentOperation(tx, projectId, actor.id, idempotencyKey);
-        if (existing) {
-          if (
-            existing.input_digest !== stagedInput.digest ||
-            existing.build_id !== (deployBuild ?? null)
-          ) {
-            throw new Error('deployment idempotency key was reused for different input');
-          }
-          return { receipt: existing.id } as const;
-        }
-        if (workerInput) {
-          // One operation owns an uploaded prefix, and its input cleanup
-          // deletes it. A retry of the same deploy matched the key above.
-          const [claimed] = await tx
-            .select({ id: deploymentOperations.id })
-            .from(deploymentOperations)
-            .where(
-              and(
-                eq(deploymentOperations.project_id, projectId),
-                eq(deploymentOperations.input_prefix, stagedInput.prefix),
-              ),
-            )
-            .limit(1);
-          if (claimed) {
-            throw new Error(WORKER_UPLOAD_CLAIMED_MESSAGE);
-          }
+      if (stagedInput && workerInput) {
+        // One operation owns an uploaded prefix, and its input cleanup
+        // deletes it. A retry of the same deploy matched the key above.
+        const [claimed] = await tx
+          .select({ id: deploymentOperations.id })
+          .from(deploymentOperations)
+          .where(
+            and(
+              eq(deploymentOperations.project_id, projectId),
+              eq(deploymentOperations.input_prefix, stagedInput.prefix),
+            ),
+          )
+          .limit(1);
+        if (claimed) {
+          throw new Error(WORKER_UPLOAD_CLAIMED_MESSAGE);
         }
       }
       const [unfinishedOperation] = await tx
@@ -1030,6 +1079,10 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
         throw new ConcurrentDeployError(unfinishedOperation.id);
       }
       const committedActiveDeploymentId = lockedProject.active_deployment_id;
+      const unsettled = await settleDatabaseRestore(tx, context.env, projectId);
+      if (unsettled) {
+        throw new UnsettledDatabaseRestoreError(unsettled);
+      }
       let activeDeploy = await getActiveDeployment(tx, projectId);
       if (activeDeploy) {
         const operation = await getDeploymentOperation(tx, activeDeploy.id);
@@ -1079,6 +1132,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
             deploymentId: protectedDeployment.id,
             trigger: 'recovery',
           });
+          await markUnusedProjectSubdomains(tx, projectId, cutoverManifest);
           recoveredCutover = { ...protectedDeployment, status: 'live', retained: true };
           recoveredDeploymentId = protectedDeployment.id;
           replacedDeploymentId = committedActiveDeploymentId;
@@ -1425,7 +1479,13 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
           idempotency_key: idempotencyKey,
           input_digest: stagedInput.digest,
           input_prefix: stagedInput.prefix,
-          payload: stagedInput.input,
+          payload: {
+            ...stagedInput.input,
+            ...(certificateWarning && { certificateWarning }),
+            ...((incomingManifest.apps || incomingManifest.callers) && {
+              appCallProjects: appCallProjectIds(manifestWithAppCallProjects),
+            }),
+          },
         });
       }
       if (workerInput && storeInput) {
@@ -1519,6 +1579,9 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
     if (err instanceof ProjectRequiresNormalizationError) {
       return apiError(context, 409, err.code, err.message);
     }
+    if (err instanceof UnsettledDatabaseRestoreError) {
+      return databaseRestoreUnsettled(context, err.unsettled);
+    }
     if (err instanceof ConcurrentDeployError) {
       return apiError(
         context,
@@ -1590,6 +1653,14 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       { missing },
     );
   }
+  if ('sandboxSizeLimit' in precheckResult) {
+    return deployRejected(
+      context,
+      400,
+      'sandbox_size_limit_exceeded',
+      `${precheckResult.sandboxSizeLimit} Set a smaller sandbox.instanceType in void.config.ts.`,
+    );
+  }
   if ('planLimit' in precheckResult) {
     const { field, requested, maximum } = precheckResult.planLimit;
     return deployRejected(
@@ -1598,6 +1669,10 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       'plan_limit_exceeded',
       `The requested ${field} of ${requested} exceeds your plan maximum of ${maximum}.`,
     );
+  }
+  if ('appCallProject' in precheckResult) {
+    const { code, message } = precheckResult.appCallProject;
+    return deployRejected(context, 409, code, message);
   }
   if ('resourceLimit' in precheckResult) {
     return deployRejected(
@@ -1653,6 +1728,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
     });
   return await runDeploymentPipeline({
     context,
+    certificateWarning,
     owner: precheckResult.owner,
     preDeployment,
     logger,
@@ -1664,7 +1740,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
     project,
     incomingAssetManifest,
     currentLiveDeployment,
-    incomingManifest,
+    incomingManifest: manifestWithAppCallProjects,
     hasWorkerFiles,
     source,
     commit,

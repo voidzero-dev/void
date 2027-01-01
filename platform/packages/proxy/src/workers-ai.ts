@@ -1,6 +1,9 @@
+import { isRecord } from '@void/deploy-core';
+import { platformFeatureOffMessage } from '@void/platform';
 import { isProjectId } from '@voidcloud/api/id';
 import { WorkerEntrypoint } from 'cloudflare:workers';
-import { projectGatewayOptions } from './ai.ts';
+import { readProjectAiLoggingMode } from './ai-logging.ts';
+import { DEFAULT_GATEWAY_ID, projectGatewayOptions } from './ai.ts';
 import { proxyCapabilityEnabled } from './capabilities.ts';
 import { isUsageBlocked } from './metered.ts';
 import { isPlatformDisabled } from './platform-lifecycle.ts';
@@ -31,7 +34,7 @@ async function admitWorkersAi(env: Env, projectId: unknown): Promise<string> {
     throw new Error('Platform disabled');
   }
   if (!proxyCapabilityEnabled(env.PLATFORM_CAPABILITIES, 'ai')) {
-    throw new Error('This Void platform does not enable AI.');
+    throw new Error(platformFeatureOffMessage('ai', env.PLATFORM_INSTALLATION_ID));
   }
   if (await isUsageBlocked(env, 'ai', projectId)) {
     throw new Error(WORKERS_AI_USAGE_LIMIT_MESSAGE);
@@ -52,7 +55,7 @@ async function workersAiGatewayOptions(env: Env, projectId: string, options: unk
  * Tenant Workers AI binding on Void platforms, under the app's own binding name.
  * `run()`, `models()` and `toMarkdown()` match the native binding and go through the
  * platform gateway with the project's usage tag, so `void/ai` and this binding share
- * one allowance.
+ * one allowance. `websearch()` isn't metered.
  */
 export class WorkersAi extends WorkerEntrypoint<Env, WorkersAiProps> {
   // oxlint-disable-next-line quality/no-unknown-returns -- Workers AI returns provider-specific values or a stream.
@@ -79,6 +82,39 @@ export class WorkersAi extends WorkerEntrypoint<Env, WorkersAiProps> {
       files,
       await workersAiGatewayOptions(this.env, projectId, options),
     );
+  }
+
+  /**
+   * Web Search through the platform's gateway. The app's `gatewayId` and `byokAlias` would name
+   * the operator's gateways and stored keys, so only the search itself is passed on.
+   */
+  async websearch(request: unknown): Promise<Response> {
+    const projectId = await admitWorkersAi(this.env, this.ctx.props?.projectId);
+    // Hosted Void Cloud sets no capabilities, which turns the older ones on. This one is off there.
+    const { PLATFORM_CAPABILITIES } = this.env;
+    if (!PLATFORM_CAPABILITIES || !proxyCapabilityEnabled(PLATFORM_CAPABILITIES, 'webSearch')) {
+      throw new Error(platformFeatureOffMessage('webSearch', this.env.PLATFORM_INSTALLATION_ID));
+    }
+    if (!isRecord(request)) {
+      throw new TypeError('Workers AI websearch() needs an object with a query.');
+    }
+    const logging = await readProjectAiLoggingMode(this.env, projectId);
+    if (!logging.ok) {
+      throw new Error(logging.refusal.message);
+    }
+    // Cloudflare stores the query in the gateway's log whatever the logging headers say.
+    if (logging.mode === 'off' || logging.mode === 'metadata') {
+      throw new Error(
+        `Web Search is not available to this project. Its AI logging setting is "${logging.mode}", and Cloudflare always logs the text of a web search.`,
+      );
+    }
+    const { query, provider, limit } = request;
+    return this.env.AI.websearch({
+      gatewayId: this.env.AI_GATEWAY_ID ?? DEFAULT_GATEWAY_ID,
+      query,
+      provider,
+      limit,
+    });
   }
 
   /** Gateway calls would use the platform's gateway outside the project's usage tag. */

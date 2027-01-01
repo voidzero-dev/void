@@ -8,6 +8,11 @@ import { applySecurityArgs } from './operator-security-args.ts';
  * A `:name` segment takes the argument of that name; other arguments go in the body.
  */
 const OPERATOR_ROUTES = {
+  'bindings list': 'GET /bindings',
+  'bindings enable': 'POST /bindings/enable',
+  'bindings disable': 'POST /bindings/disable',
+  'bindings grant': 'POST /bindings/grant',
+  'bindings revoke': 'POST /bindings/revoke',
   'auth login': 'GET /session',
   'auth logout': 'GET /session/logout',
   'auth status': 'GET /session',

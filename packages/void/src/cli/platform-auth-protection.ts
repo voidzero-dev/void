@@ -160,7 +160,7 @@ export async function runPlatformProtectionConfig(args: PlatformConfigArgs): Pro
       manifest.deployment.authentication.accessProtection ||
       provisioning?.resources?.protection?.id
     ) {
-      ensurePlatformAccessToken(origin, false, true);
+      ensurePlatformAccessToken(origin, true);
     }
   }
   const live = await operator.request('/config/auth/protection');
@@ -342,7 +342,7 @@ export async function runPlatformProtectionConfig(args: PlatformConfigArgs): Pro
           await releaseDatabase();
         }
       }
-      ensurePlatformAccessToken(origin, false, true);
+      ensurePlatformAccessToken(origin, true);
       if (!cfAccessHeaders(process.env, origin)['cf-access-token']) {
         throw new Error(
           'platform: Sign in interactively through company Access to enable protection. Service credentials cannot authorize this change.',

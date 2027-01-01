@@ -41,9 +41,13 @@ import {
   assertVoidCreatedHyperdriveTrustsDatabase,
   claimPlatformDatabase,
   assertPlatformRuntimeSafety,
-  PLATFORM_ROLLBACK_GUARDED_PROTOCOLS,
+  removedRollbackProtocols,
 } from './platform-installer-database.ts';
-import { verifyPlatformHealth, verifyPlatformSandboxDrain } from './platform-installer-health.ts';
+import {
+  platformHealthCheckUrls,
+  verifyPlatformHealth,
+  verifyPlatformSandboxDrain,
+} from './platform-installer-health.ts';
 import {
   requireId,
   writeRemoteInstallationCheckpointWithoutDatabase,
@@ -243,7 +247,10 @@ export async function installPlatform(
   const resolvedRuntime = dependencies.runtime ?? resolvePlatformRuntime();
   const runtimeDirectory = resolvedRuntime.directory;
   const runtime = resolvedRuntime.manifest;
-  assertPlatformRuntimeSupportsDeployment(plan.deployment, runtime);
+  // `assertPlatformRollbackCompatibility` checked a rollback's runtime.
+  if (dependencies.operation !== 'rollback') {
+    assertPlatformRuntimeSupportsDeployment(plan.deployment, runtime);
+  }
   const hasEmailGatewayArtifact = runtime.artifacts.emailGateway !== undefined;
   if (
     existing?.steps.some((step) => step.key === 'private-previews-initialized:v1') &&
@@ -412,16 +419,14 @@ export async function installPlatform(
   const upgradePreflightLock = dependencies.upgradePreflightLock;
   const authenticationInput = { state, runtime, authenticationProtocolTransition, dependencies };
   let checkedAuthentication: PlatformLiveAuthenticationState | null | undefined;
+  const installedRuntimes = [state.manifest, dependencies.databaseRollbackSource?.manifest];
+  const removed =
+    hadPriorWorkers || existing?.databaseSchemaDigest
+      ? removedRollbackProtocols(runtime, installedRuntimes)
+      : [];
   const checkResourceCompatibility = async (
     lock: Pick<PlatformDatabaseLifecycleLock, 'assertRollbackSafe'>,
   ) => {
-    // Protocols the installed runtime or the rollback source had and the new runtime lacks.
-    const removed = PLATFORM_ROLLBACK_GUARDED_PROTOCOLS.filter(
-      (protocol) =>
-        runtime[protocol] !== 1 &&
-        (state.manifest[protocol] === 1 ||
-          dependencies.databaseRollbackSource?.manifest[protocol] === 1),
-    );
     if (removed.length === 0) {
       return;
     }
@@ -547,6 +552,7 @@ export async function installPlatform(
       previousOperation.toVersion === version &&
       previousOperation.runtimeManifestSha256 === resolvedRuntime.manifestSha256 &&
       previousOperation.phase !== 'complete';
+    const fromVersion = resuming ? previousOperation.fromVersion : sourcePlatformVersion;
     const startedAt = now();
     operationStarted = true;
     state.manifest = {
@@ -554,9 +560,10 @@ export async function installPlatform(
       operation: {
         id: resuming ? previousOperation.id : randomUUID(),
         action,
-        fromVersion: resuming ? previousOperation.fromVersion : sourcePlatformVersion,
+        fromVersion,
         toVersion: version,
         runtimeManifestSha256: resolvedRuntime.manifestSha256,
+        runtimeSource: resolvedRuntime.source,
         phase: 'preparing',
         startedAt: resuming ? previousOperation.startedAt : startedAt,
         updatedAt: startedAt,
@@ -901,7 +908,8 @@ export async function installPlatform(
       },
       now(),
     );
-    if (preserveDisabled) {
+    const healthCheckUrls = platformHealthCheckUrls(state.plan, state.manifest, runtime);
+    if (!healthCheckUrls) {
       state.workerDeploymentCommitted = true;
       state.manifest = recordWorkerCutoverResolution(
         state.manifest,
@@ -932,6 +940,7 @@ export async function installPlatform(
         managedWorkflows: runtime.managedWorkflows ?? 0,
         projectLimits: runtime.projectLimits,
         sandboxSnapshotLimits: runtime.sandboxSnapshotLimits,
+        sandboxSizeLimit: runtime.sandboxSizeLimit,
         schemaVersion: runtime.managedWorkflows === 1 ? 2 : 1,
         platformVersion: version,
         runtime: runtimeProvenance,
@@ -1071,39 +1080,32 @@ export async function installPlatform(
       await writeRemoteInstallationCheckpoint(dependencies.client, state.plan, state.manifest);
     }
     dependencies.onProgress?.('Verifying platform health');
-    const emailGatewayUrl =
-      hasEmailGatewayArtifact && state.plan.deployment.capabilities.email
-        ? platformWorkersDevUrl(state.plan, state.plan.deployment.resources.emailGatewayWorker)
-        : undefined;
     if (state.plan.deployment.authentication.accessProtection) {
-      ensurePlatformAccessToken(state.plan.apiUrl, false, true);
-      ensurePlatformAccessToken(state.plan.proxyUrl, false, true);
+      ensurePlatformAccessToken(state.plan.apiUrl, true);
+      ensurePlatformAccessToken(state.plan.proxyUrl, true);
     }
     const healthCheckContext: PlatformHealthCheckContext = {
       accountName: state.plan.account.name,
+      ...(fromVersion && fromVersion !== version ? { previousVersion: fromVersion } : {}),
       onProgress: dependencies.onProgress,
       ...(state.plan.deployment.authentication.accessProtection ? { accessProtected: true } : {}),
       workers: [
         state.plan.deployment.resources.apiWorker,
         state.plan.deployment.resources.proxyWorker,
-        ...(emailGatewayUrl ? [state.plan.deployment.resources.emailGatewayWorker] : []),
+        ...(healthCheckUrls.emailGateway
+          ? [state.plan.deployment.resources.emailGatewayWorker]
+          : []),
         state.plan.deployment.resources.dispatchWorker,
       ],
       resumeCommand: dependencies.healthCheckResumeCommand,
-      ...(emailGatewayUrl ? { emailGatewayUrl } : {}),
     };
     await (dependencies.verifyHealth ?? verifyPlatformHealth)(
-      state.plan.apiUrl,
+      healthCheckUrls,
       state.manifest.id,
-      state.plan.proxyUrl,
-      state.plan.deployment.application.baseDomain,
       version,
       targetUsageProtocolVersion,
       createPlatformHealthProbeToken(state.manifest.ownershipNonce),
       undefined,
-      !state.plan.deployment.application.zoneName
-        ? platformWorkersDevUrl(state.plan, state.plan.deployment.resources.dispatchWorker)
-        : undefined,
       healthCheckContext,
     );
     if (requiresSandboxDrain) {
@@ -1178,6 +1180,7 @@ export async function installPlatform(
       releaseDatabaseLock,
       version,
       targetUsageProtocolVersion,
+      healthCheckUrls,
       healthCheckContext,
       runtime,
       runtimeProvenance,
@@ -1236,6 +1239,10 @@ export {
 export { recordResource } from './platform-installer-resources.ts';
 
 export {
+  assertPlatformRollbackSafe,
+  removedRollbackProtocols,
+  PLAN_DATABASE_TIMEOUTS,
+  PlatformDatabaseUnreachableError,
   platformDatabaseClientUrl,
   acquirePlatformDatabaseLifecycleLock,
   claimPlatformDatabase,

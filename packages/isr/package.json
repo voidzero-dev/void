@@ -1,6 +1,6 @@
 {
   "name": "@void/isr",
-  "version": "1.18.1",
+  "version": "1.22.0",
   "description": "Incremental revalidation and cache helpers for Void runtimes.",
   "homepage": "https://void.cloud",
   "bugs": {
@@ -39,10 +39,10 @@
     "typecheck": "tsrs --noEmit"
   },
   "dependencies": {
-    "@cloudflare/workers-types": "catalog:",
     "@void/edge": "workspace:*"
   },
   "devDependencies": {
+    "@cloudflare/workers-types": "catalog:",
     "tsrs": "catalog:",
     "typescript": "catalog:",
     "vite-plus": "catalog:"

@@ -4,6 +4,7 @@ import type { PageObject } from 'void/pages-protocol';
 import type { ApiEnv } from '../../env.ts';
 import { formatPlatformPageTitle } from '../../platform-identity.ts';
 import type { createAdminFateClient } from '../fate/client.ts';
+import { loadNewPlatformVersion } from '../platform-upgrade.ts';
 import { loadSecurityChrome } from '../security-data.ts';
 import { adminComponents, adminLayoutTree } from './pages.ts';
 import type { AdminPageId } from './pages.ts';
@@ -23,6 +24,7 @@ export async function renderAdminPage(
   const platformName = String(props.platformName ?? 'Void');
   // Banners and the nav badge for security audits; `null` while the capability is off.
   const securityChrome = context.get('user') ? await loadSecurityChrome(context) : null;
+  const newVersion = context.get('user') ? await loadNewPlatformVersion(context) : null;
   const { pathname, search } = new URL(context.req.url);
   const pageObj: PageObject = {
     component,
@@ -30,8 +32,10 @@ export async function renderAdminPage(
     params: {},
     shared: {
       platformName,
+      selfHosted: !!context.env?.PLATFORM_INSTALLATION_ID,
       adminPageUrl: pathname + search,
       ...(securityChrome ? { securityChrome } : {}),
+      ...(newVersion ? { newVersion } : {}),
       adminFateSession: `${context.get('user')?.id ?? 'guest'}:${context.get('humanSession')?.id ?? 'none'}`,
       ...(options.fateSnapshot ? { adminFateSnapshot: options.fateSnapshot } : {}),
     },
@@ -39,7 +43,7 @@ export async function renderAdminPage(
     errors: null,
     head: {
       title: formatPlatformPageTitle(title, platformName),
-      htmlAttrs: { lang: 'en', 'data-astryx-theme': 'neutral' },
+      htmlAttrs: { lang: 'en', 'data-nkzw': 'auto' },
       meta: [
         // oxlint-disable-next-line unicorn/text-encoding-identifier-case -- HTML declares the canonical UTF-8 encoding label.
         { charset: 'utf-8' },

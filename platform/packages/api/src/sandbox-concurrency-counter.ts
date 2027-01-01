@@ -23,17 +23,25 @@ export type SandboxUsageAttribution = Readonly<{
 /** What the platform answers a Sandbox controller: admission and snapshot checks alike. */
 export type SandboxControlResult =
   | { ok: true }
+  | { ok: false; reason: 'instance_type' | 'snapshots'; message: string }
   | {
       ok: false;
       reason:
         | 'concurrency'
         | 'runtime_budget'
         | 'unavailable'
-        | 'snapshots'
         | 'snapshot_unavailable'
         | 'internet_disabled'
         | 'redeploy';
     };
+
+/** One start of a run's container. A container can stop and start again within a run. */
+export type SandboxBoot = {
+  /** Tells which of two starts is the later one. */
+  startedAt: number;
+  /** The snapshot it started from. Null for an image. */
+  snapshot: string | null;
+};
 
 type Entry = {
   generation: string;
@@ -41,6 +49,8 @@ type Entry = {
   /** Only a confirmed container start begins billing. Reservations are unbilled. */
   startedAt?: number;
   meteredThrough?: number;
+  /** The container that runs. Its snapshot must stay until it stops. */
+  boot?: SandboxBoot | undefined;
   /** Persist before publishing, so a queue outage cannot bill time after stop. */
   stoppedAt?: number;
 };
@@ -66,6 +76,9 @@ const unavailable: SandboxControlResult = { ok: false, reason: 'unavailable' };
 const dayOf = (time: number) => Math.floor(time / DAY_MS);
 const receiptDay = (day: number) => `${RECEIPT_PREFIX}${String(day).padStart(8, '0')}:`;
 const runKey = (id: string, generation: string) => JSON.stringify([id, generation]);
+/** A report can arrive after a later one. Controllers from 1.21 don't say which container runs. */
+const latestBoot = (known?: SandboxBoot, reported?: SandboxBoot) =>
+  known && (!reported || reported.startedAt < known.startedAt) ? known : reported;
 /** When the receipts of `day` expire. */
 const sweepTime = (day: number) => (day + 2) * DAY_MS;
 
@@ -301,7 +314,12 @@ export class SandboxConcurrencyCounter extends DurableObject<ApiEnv['Bindings']>
     });
   }
 
-  async started(id: string, generation: string, limit: number): Promise<SandboxControlResult> {
+  async started(
+    id: string,
+    generation: string,
+    limit: number,
+    boot?: SandboxBoot,
+  ): Promise<SandboxControlResult> {
     return this.serialize(async () => {
       const entries = await this.getEntries();
       const current = entries[id];
@@ -311,15 +329,34 @@ export class SandboxConcurrencyCounter extends DurableObject<ApiEnv['Bindings']>
       if (!this.withinLimit(entries, id, limit)) {
         return { ok: false, reason: 'concurrency' };
       }
-      if (current.startedAt === undefined) {
-        entries[id] = { ...current, startedAt: Date.now() };
-        await this.saveEntries(entries);
-      }
+      entries[id] = {
+        ...current,
+        startedAt: current.startedAt ?? Date.now(),
+        boot: latestBoot(current.boot, boot),
+      };
+      await this.saveEntries(entries);
       return { ok: true };
     });
   }
 
-  async heartbeat(id: string, generation: string, limit: number): Promise<SandboxControlResult> {
+  /**
+   * The snapshots this account's running Sandboxes run from. Reads what was last saved instead of
+   * waiting for its turn: a heartbeat can hold up the queue while it sends a usage event.
+   */
+  async snapshotsInUse(): Promise<Array<string>> {
+    const entries = this.entries ?? (await this.ctx.storage.get<EntriesMap>(STORAGE_KEY)) ?? {};
+    return Object.values(entries).flatMap(({ boot, stoppedAt }) =>
+      boot?.snapshot && stoppedAt === undefined ? [boot.snapshot] : [],
+    );
+  }
+
+  /** Each one says again which container runs, which a restart changes. */
+  async heartbeat(
+    id: string,
+    generation: string,
+    limit: number,
+    boot?: SandboxBoot,
+  ): Promise<SandboxControlResult> {
     return this.serialize(async () => {
       const entries = await this.getEntries();
       const current = entries[id];
@@ -329,7 +366,11 @@ export class SandboxConcurrencyCounter extends DurableObject<ApiEnv['Bindings']>
       if (!this.withinLimit(entries, id, limit)) {
         return { ok: false, reason: 'concurrency' };
       }
-      entries[id] = await this.meterThrough(id, current, Date.now());
+      entries[id] = await this.meterThrough(
+        id,
+        { ...current, boot: latestBoot(current.boot, boot) },
+        Date.now(),
+      );
       await this.saveEntries(entries);
       return { ok: true };
     });

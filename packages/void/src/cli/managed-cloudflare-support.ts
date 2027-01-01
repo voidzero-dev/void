@@ -1,16 +1,10 @@
-import {
-  AI_SEARCH_MANIFEST_VERSION,
-  ARTIFACTS_MANIFEST_VERSION,
-  BROWSER_MANIFEST_VERSION,
-  IMAGES_MANIFEST_VERSION,
-  RATE_LIMITS_MANIFEST_VERSION,
-  WORKER_SETTINGS_MANIFEST_VERSION,
-  isRecord,
-} from '@void/deploy-core';
+import { MAX_PLATFORM_VECTORIZE_INDEX_NAME, isRecord } from '@void/deploy-core';
 import type { DeployManifest } from '@void/deploy-core';
 import type { VoidConfig } from '../config.ts';
 import type { InferredBindings } from '../inference/walk.ts';
+import { configuredBindingEntries } from './binding-entries.ts';
 import type { PlatformCapability } from './client.ts';
+import { configuredVectorizeIndexes } from './vectorize-indexes.ts';
 
 /**
  * How a Void platform deploy treats each `cloudflare` key in `void.config.ts`.
@@ -27,8 +21,8 @@ import type { PlatformCapability } from './client.ts';
  * A key missing from this table is refused, so a new Wrangler key never ships silently.
  * `docs/reference/cloudflare-platform-support.md` renders this table; a test keeps them equal.
  *
- * A key the platform applies also carries its `platform` entry here, so its capability check,
- * its manifest fields and the manifest version it needs can't drift apart.
+ * A key the platform applies also carries its `platform` entry here, so its capability check and
+ * its manifest fields can't drift apart. `manifest-field-versions.ts` has the fields' versions.
  */
 export type ManagedCloudflareKeyStatus =
   | 'supported'
@@ -67,17 +61,18 @@ type ManagedCloudflareManifestFields = {
   readonly placement?: DeployManifest['placement'];
 };
 
+/** What the app uses, which some keys depend on. */
+type ManagedSettingInputs = Pick<InferredBindings, 'needsBrowser' | 'needsR2'>;
+
 type ManagedCloudflareKeyPlatform = {
   /** The `/capabilities` flag a platform reports when it can apply the key. */
   readonly capability: PlatformCapability;
   /** The deploy error from a platform without that capability, thrown before the build. */
   readonly unavailable: string;
-  /** The oldest manifest version that carries the key, so an older platform refuses it. */
-  readonly manifestVersion: number;
   /** The manifest fields for this app, or `undefined` when it doesn't use the key. */
   readonly resolve: (
     config: VoidConfig,
-    bindings: Pick<InferredBindings, 'needsBrowser'>,
+    bindings: ManagedSettingInputs,
   ) => ManagedCloudflareManifestFields | undefined;
 };
 
@@ -89,7 +84,6 @@ function workerSetting(
   return {
     capability: 'workerSettings',
     unavailable: `deploy: This Void platform cannot apply ${setting} from void.config.ts. Ask its administrator to upgrade with \`void platform upgrade\`.`,
-    manifestVersion: WORKER_SETTINGS_MANIFEST_VERSION,
     resolve,
   };
 }
@@ -124,14 +118,13 @@ const SUPPORT = {
   agent_memory: { status: 'refused' },
   ai: {
     status: 'proxied',
-    note: 'Bound to the platform’s Workers AI proxy, which shares the [`void/ai`](../guide/ai.md) allowance, when the platform enables AI. `run()`, `models()` and `toMarkdown()` work.',
+    note: 'Bound to the platform’s Workers AI proxy, which shares the [`void/ai`](../guide/ai.md) allowance, when the platform enables AI. `run()`, `models()` and `toMarkdown()` work. `websearch()` works when the platform enables [Web Search](../guide/ai.md#web-search).',
     fields: ['binding', 'remote'],
     // The platform release that reports `workersAi` also applies the other manifest v10 settings.
     platform: {
       capability: 'workersAi',
       unavailable:
         'deploy: This Void platform does not enable Workers AI, which `cloudflare.ai` in void.config.ts binds. Ask its administrator to enable AI or upgrade with `void platform upgrade`, or deploy with `void deploy --platform cloudflare`.',
-      manifestVersion: WORKER_SETTINGS_MANIFEST_VERSION,
       resolve(config) {
         const workersAi = configuredBinding(config, 'ai');
         return workersAi === undefined ? undefined : { bindings: { workersAi } };
@@ -149,7 +142,6 @@ const SUPPORT = {
       capability: 'aiSearch',
       unavailable:
         'deploy: This Void platform does not enable AI Search, which `cloudflare.ai_search_namespaces` in void.config.ts binds. Ask its administrator to run `void platform upgrade --ai-search`, or deploy with `void deploy --platform cloudflare`.',
-      manifestVersion: AI_SEARCH_MANIFEST_VERSION,
       resolve(config) {
         const [name, ...others] = configuredBindings(config, 'ai_search_namespaces');
         if (others.length > 0) {
@@ -163,7 +155,25 @@ const SUPPORT = {
   },
   alias: VOID_BUILD_OWNS,
   analytics: { status: 'refused' },
-  analytics_engine_datasets: { status: 'refused' },
+  analytics_engine_datasets: {
+    status: 'per-project',
+    note: 'Datasets of the project’s own, when the platform enables Analytics Engine. Apps can write but not read. See [Analytics Engine](../guide/analytics-engine.md#void-platform).',
+    platform: {
+      capability: 'analyticsEngine',
+      unavailable:
+        'deploy: This Void platform does not enable Analytics Engine, which `cloudflare.analytics_engine_datasets` in void.config.ts binds. Ask its administrator to run `void platform upgrade --analytics-engine`, or deploy with `void deploy --platform cloudflare`.',
+      resolve(config) {
+        const entries: unknown = config.cloudflare?.analytics_engine_datasets;
+        // Wrangler names the dataset after the binding when it isn't set.
+        const analyticsEngine = (Array.isArray(entries) ? entries : []).flatMap((entry: unknown) =>
+          isRecord(entry) && typeof entry.binding === 'string'
+            ? [{ name: entry.binding, dataset: String(entry.dataset ?? entry.binding) }]
+            : [],
+        );
+        return analyticsEngine.length ? { bindings: { analyticsEngine } } : undefined;
+      },
+    },
+  },
   artifacts: {
     status: 'per-project',
     note: 'Each binding gets its own Artifacts namespace for the project when the platform enables Artifacts, and the platform ignores `namespace`. See [Artifacts](../guide/artifacts.md#void-platform).',
@@ -171,7 +181,6 @@ const SUPPORT = {
       capability: 'artifacts',
       unavailable:
         'deploy: This Void platform does not enable Cloudflare Artifacts, which `cloudflare.artifacts` in void.config.ts binds. Ask its administrator to run `void platform upgrade --artifacts`, or deploy with `void deploy --platform cloudflare`.',
-      manifestVersion: ARTIFACTS_MANIFEST_VERSION,
       resolve(config) {
         const artifacts = configuredBindings(config, 'artifacts');
         return artifacts.length ? { bindings: { artifacts } } : undefined;
@@ -190,7 +199,6 @@ const SUPPORT = {
       capability: 'browserRun',
       unavailable:
         'deploy: This Void platform does not support Browser Run, which void/image renders with. Ask its administrator to upgrade with `void platform upgrade`, or set `inference.bindings.browser: false` in void.config.ts if the app renders only with a third-party renderer.',
-      manifestVersion: BROWSER_MANIFEST_VERSION,
       // `cloudflare.browser` when configured, otherwise the inferred name for an app that imports
       // `void/image`.
       resolve(config, bindings) {
@@ -249,8 +257,7 @@ const SUPPORT = {
     platform: {
       capability: 'images',
       unavailable:
-        'deploy: This Void platform does not enable Cloudflare Images, which `cloudflare.images` in void.config.ts binds. Ask its administrator to enable Images, or deploy with `void deploy --platform cloudflare`.',
-      manifestVersion: IMAGES_MANIFEST_VERSION,
+        'deploy: This Void platform does not enable Cloudflare Images, which `cloudflare.images` in void.config.ts binds. Ask its administrator to run `void platform upgrade --images`, or deploy with `void deploy --platform cloudflare`.',
       resolve(config) {
         const images = configuredBinding(config, 'images');
         return images === undefined ? undefined : { bindings: { images } };
@@ -282,8 +289,17 @@ const SUPPORT = {
   logpush: { status: 'refused' },
   main: { status: 'supported' },
   media: {
-    status: 'refused',
-    note: 'Not supported on a Void platform yet.',
+    status: 'supported',
+    note: 'When the platform enables Media Transformations. See [Video](../guide/video.md#void-platform).',
+    platform: {
+      capability: 'media',
+      unavailable:
+        'deploy: This Void platform does not enable Media Transformations, which `cloudflare.media` in void.config.ts binds. Ask its administrator to run `void platform upgrade --media`, or deploy with `void deploy --platform cloudflare`.',
+      resolve(config) {
+        const media = configuredBinding(config, 'media');
+        return media === undefined ? undefined : { bindings: { media } };
+      },
+    },
   },
   migrations: {
     status: 'per-project',
@@ -301,7 +317,33 @@ const SUPPORT = {
   oidc_tokens: { status: 'refused' },
   otlp: { status: 'refused' },
   pages_build_output_dir: { status: 'refused' },
-  pipelines: { status: 'refused' },
+  pipelines: {
+    status: 'per-project',
+    note: 'One binding, to the project’s own pipeline, when the platform enables Basin Pipelines. The platform ignores `stream` and writes to the project’s storage. See [Pipelines](../guide/pipelines.md#void-platform).',
+    platform: {
+      capability: 'pipelines',
+      unavailable:
+        'deploy: This Void platform does not enable Basin Pipelines, which `cloudflare.pipelines` in void.config.ts binds. Ask its administrator to run `void platform upgrade --pipelines`, or deploy with `void deploy --platform cloudflare`.',
+      resolve(config, { needsR2 }) {
+        const entries = configuredBindingEntries(config.cloudflare ?? {}, 'pipelines');
+        const [pipeline, ...others] = entries;
+        if (!pipeline) {
+          return undefined;
+        }
+        if (others.length > 0) {
+          throw new Error(
+            'deploy: A Void platform gives each project one pipeline, so `cloudflare.pipelines` in void.config.ts can have only one entry. Send different kinds of events through it with a field such as `type`.',
+          );
+        }
+        if (!needsR2) {
+          throw new Error(
+            'deploy: A Void platform writes the events of `cloudflare.pipelines` to your project’s storage, and this app doesn’t use storage. Read the files with `void/storage`, or set `inference.bindings.storage` to `true` in void.config.ts.',
+          );
+        }
+        return { bindings: { pipeline: pipeline.binding } };
+      },
+    },
+  },
   placement: {
     status: 'supported',
     note: 'Smart Placement only: `mode` (`smart` or `off`) and `hint`.',
@@ -318,7 +360,7 @@ const SUPPORT = {
   },
   preserve_file_names: VOID_BUILD_OWNS,
   preview_urls: { status: 'native-only', note: 'The platform gives every project its own URL.' },
-  previews: { status: 'refused' },
+  previews: { status: 'native-only', note: "Void platforms don't create Cloudflare Previews." },
   python_modules: VOID_BUILD_OWNS,
   queues: {
     status: 'refused',
@@ -335,7 +377,6 @@ const SUPPORT = {
       capability: 'rateLimits',
       unavailable:
         'deploy: This Void platform cannot apply cloudflare.ratelimits from void.config.ts. Ask its administrator to upgrade with `void platform upgrade`.',
-      manifestVersion: RATE_LIMITS_MANIFEST_VERSION,
       resolve(config) {
         const rateLimits: unknown = config.cloudflare?.ratelimits;
         return Array.isArray(rateLimits) && rateLimits.length
@@ -376,7 +417,29 @@ const SUPPORT = {
     status: 'supported',
     note: 'String values, merged with [`worker.vars`](./config.md#worker). Deploys skip the `__VOID_*` variables Void writes for local development.',
   },
-  vectorize: { status: 'refused' },
+  vectorize: {
+    status: 'per-project',
+    note: 'Indexes of the project’s own, when the platform enables Vectorize. Needs `dimensions` and `metric`. See [Vectorize](../guide/vectorize.md#void-platform).',
+    platform: {
+      capability: 'vectorize',
+      unavailable:
+        'deploy: This Void platform does not enable Vectorize, which `cloudflare.vectorize` in void.config.ts binds. Ask its administrator to run `void platform upgrade --vectorize`, or deploy with `void deploy --platform cloudflare`.',
+      resolve(config) {
+        const vectorize = configuredVectorizeIndexes(
+          config.cloudflare ?? {},
+          MAX_PLATFORM_VECTORIZE_INDEX_NAME,
+        ).map(({ binding, indexName, settings }) => {
+          if (!settings) {
+            throw new Error(
+              `deploy: A Void platform creates the Vectorize index "${indexName}" for your project, so its entry in cloudflare.vectorize in void.config.ts needs \`dimensions\` and \`metric\`.`,
+            );
+          }
+          return { name: binding, indexName, ...settings };
+        });
+        return vectorize.length ? { bindings: { vectorize } } : undefined;
+      },
+    },
+  },
   version_metadata: {
     status: 'supported',
     platform: workerSetting('cloudflare.version_metadata', (config) => {
@@ -388,7 +451,21 @@ const SUPPORT = {
   vpc_services: { status: 'refused' },
   wasm_modules: { status: 'refused' },
   websearch: { status: 'refused' },
-  worker_loaders: { status: 'refused' },
+  worker_loaders: {
+    status: 'supported',
+    note: 'When the platform enables Dynamic Workers. See [Dynamic Workers](../guide/dynamic-workers.md#void-platform).',
+    platform: {
+      capability: 'dynamicWorkers',
+      unavailable:
+        'deploy: This Void platform does not enable Dynamic Workers, which `cloudflare.worker_loaders` in void.config.ts binds. Ask its administrator to run `void platform upgrade --dynamic-workers`, or deploy with `void deploy --platform cloudflare`.',
+      resolve(config) {
+        const workerLoaders = configuredBindings(config, 'worker_loaders').map((name) => ({
+          name,
+        }));
+        return workerLoaders.length ? { bindings: { workerLoaders } } : undefined;
+      },
+    },
+  },
   workers_dev: { status: 'native-only', note: 'The platform gives every project its own URL.' },
   workflows: {
     status: 'supported',
@@ -416,7 +493,7 @@ export type ResolvedManagedCloudflareSetting = {
 /** Every platform-applied `cloudflare` key this app uses. */
 export function resolveManagedCloudflareSettings(
   config: VoidConfig,
-  bindings: Pick<InferredBindings, 'needsBrowser'>,
+  bindings: ManagedSettingInputs,
 ): Array<ResolvedManagedCloudflareSetting> {
   const settings: Array<ResolvedManagedCloudflareSetting> = [];
   for (const [key, { platform }] of SUPPORT_BY_KEY) {

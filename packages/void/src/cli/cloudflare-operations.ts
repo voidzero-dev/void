@@ -1,6 +1,10 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import type { CloudflareCommandResult, CloudflareOperation } from '@void/deploy-cloudflare';
+import type {
+  CloudflareCommandResult,
+  CloudflareOperation,
+  CloudflareVersionMetadata,
+} from '@void/deploy-cloudflare';
 import {
   cloudflareVersionAnnotation,
   encodeCloudflareVersionMessage,
@@ -14,7 +18,6 @@ import {
   readWranglerTopLevelString,
   resolveD1MigrateTarget,
 } from '@void/deploy-cloudflare';
-import type { CloudflareVersionMetadata } from '@void/deploy-cloudflare';
 import type { FlagValue } from '@void/deploy-core';
 import { FLAGS_BINDING } from '@void/deploy-core';
 import { join } from 'pathslash';
@@ -327,6 +330,16 @@ export async function readCloudflareD1Migrations(
     }
     throw error;
   }
+}
+
+/** The bookmark to restore the D1 database to its state from right now. */
+export async function readCloudflareD1Bookmark(context: CloudflareD1Context): Promise<string> {
+  const result = await run(context.operation, {
+    type: 'd1.time-travel.bookmark',
+    database: context.migrateToken,
+    configPath: context.operation.configPath,
+  });
+  return (result.data as { bookmark: string }).bookmark;
 }
 
 export async function applyCloudflareD1Migrations(context: CloudflareD1Context): Promise<void> {

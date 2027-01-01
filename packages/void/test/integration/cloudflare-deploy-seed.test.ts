@@ -4,7 +4,7 @@ import { cp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { delimiter, dirname, join } from 'node:path';
-import { text } from 'node:stream/consumers';
+import { buffer, text } from 'node:stream/consumers';
 import { afterEach, expect, it } from 'vite-plus/test';
 import {
   collectServerOutput,
@@ -67,6 +67,8 @@ async function project(parent: string, name: string): Promise<string> {
 
 async function withProvider(
   run: (api: string, requests: Array<string>, titles: Array<string>) => Promise<void>,
+  /** Answers a request the fake would otherwise fail. */
+  answer?: (request: Request) => Promise<Response | undefined>,
 ): Promise<void> {
   const requests: Array<string> = [];
   const titles: Array<string> = [];
@@ -84,6 +86,19 @@ async function withProvider(
       // The namespace exists even though the create response reports failure.
       const { title } = JSON.parse(await text(req)) as { title: string };
       titles.push(title);
+    } else {
+      const response = await answer?.(
+        new Request(new URL(path, 'http://127.0.0.1'), {
+          method: req.method,
+          headers: { 'content-type': req.headers['content-type'] ?? '' },
+          ...(req.method !== 'GET' && { body: new Uint8Array(await buffer(req)) }),
+        }),
+      );
+      if (response) {
+        res.statusCode = response.status;
+        res.end(await response.text());
+        return;
+      }
     }
     res.statusCode = 503;
     res.end(
@@ -319,4 +334,57 @@ it('uses the managed fallback only while the seed from a failed deploy is unchan
     );
     expect(requests).toHaveLength(calls);
   });
+});
+
+it('uploads the service bindings `apps` adds beside the ones the project declares', async () => {
+  const parent = await createPackageFixtureDir(packageRoot, 'cloudflare-app-calls-');
+  roots.push(parent);
+  const root = await project(parent, 'dashboard');
+  await writeFile(
+    join(root, 'void.config.ts'),
+    `export default {
+      cloudflare: { name: 'dashboard-prod', services: [{ binding: 'AUDIT', service: 'audit-prod' }] },
+      apps: { inbox: { project: 'inbox-prod' } },
+    };`,
+  );
+
+  const uploaded: Array<{ type: string; name: string }> = [];
+  await withProvider(
+    async (api) => {
+      const output = await deploy(root, api);
+      expect(
+        uploaded.filter(({ type }) => type === 'service'),
+        output,
+      ).toEqual([
+        {
+          type: 'service',
+          name: '__VOID_APP_INBOX',
+          service: 'inbox-prod',
+          entrypoint: 'VoidAppCall',
+          props: { caller: 'dashboard-prod' },
+        },
+        { type: 'service', name: 'AUDIT', service: 'audit-prod' },
+      ]);
+    },
+    async (request) => {
+      // The account has no such Worker, and lets the deploy create it.
+      if (request.method === 'GET') {
+        return Response.json(
+          { success: false, errors: [{ code: 10_007, message: 'This Worker does not exist' }] },
+          { status: 404 },
+        );
+      }
+      if (new URL(request.url).pathname.endsWith('/versions')) {
+        const upload = await request.json<{ bindings: typeof uploaded }>();
+        uploaded.push(...upload.bindings);
+        // Refused once it's recorded: the rest of the deploy isn't what this test is about.
+        return Response.json(
+          { success: false, errors: [{ code: 10_001, message: 'Mock Cloudflare stop' }] },
+          { status: 400 },
+        );
+      }
+      // The create, then the asset session, which has every asset already.
+      return Response.json({ success: true, result: { jwt: 'assets-token', buckets: [] } });
+    },
+  );
 });

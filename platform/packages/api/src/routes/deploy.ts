@@ -69,6 +69,7 @@ import { createDeployLogger } from '../observability/logger.ts';
 import type { DeployLogger } from '../observability/logger.ts';
 import { ProjectAccessDeniedError, projectAccessErrorResponse } from '../project-access.ts';
 import { ProjectRequiresNormalizationError, requireNormalizedProject } from '../project-state.ts';
+import { inspectProjectSubdomains } from '../project-subdomains.ts';
 import { presignAssetPut } from '../r2-presign.ts';
 import {
   checkStoredWorkerModule,
@@ -1012,7 +1013,7 @@ export async function executeQueuedDeployment(
   // operation references. Store bytes stream from R2 during the Cloudflare
   // upload and are checked against their digests there, so a store object
   // lost out of band fails the deployment before cutover. The exception is a
-  // module the upload takes from the live release pack (custom Durable
+  // module the upload takes from the live release pack (Durable
   // Objects, design doc 0098): that deploy can go live while its index names
   // a missing store key, and the next CLI deploy uploads the module again.
   const workerFiles: Array<WorkerModule> = [];
@@ -1123,6 +1124,25 @@ app.get('/:id/deployments/:deploymentId/events', projectAccess('read'), async (c
   return context.json(deploymentEventPage(operation, since));
 });
 
+// Asked before the build by a deploy with `routing.subdomains`: the names it would answer, with a
+// warning when their certificate couldn't be checked, or why not.
+app.get('/:id/deploy/subdomains', projectAccess('deploy'), async (context) => {
+  const { project } = context.get('projectAccess');
+  if (project.status === 'deleting') {
+    return projectDeleting(
+      context,
+      410,
+      'Wait for deletion to finish before creating a replacement.',
+    );
+  }
+  const inspected = await inspectProjectSubdomains(context.env, context.get('db'), project);
+  if ('refusal' in inspected) {
+    const { status, code, message } = inspected.refusal;
+    return apiError(context, status, code, message);
+  }
+  return context.json(inspected);
+});
+
 // Deploy preflight — returns which assets need uploading based on diff with last deploy
 app.post('/:id/deploy/preflight', projectAccess('deploy'), async (context) => {
   const { project } = context.get('projectAccess');
@@ -1197,13 +1217,6 @@ export default app;
 
 export { databaseTimestampMs, settleDeploymentForSandboxDrain } from '../deploy/recovery.ts';
 
-export {
-  buildDurableObjectUploadMigrations,
-  buildWebSocketUploadBindings,
-  buildSandboxUploadBindings,
-  buildLiveUploadBindings,
-  enrichWebSocketManifest,
-  enrichLiveManifest,
-} from '../deploy/durable-bindings.ts';
+export { buildSandboxUploadBindings, hostRoomAndLiveClasses } from '../deploy/durable-bindings.ts';
 
 export { clearIsrCache } from '../deploy/cache.ts';

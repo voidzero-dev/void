@@ -1,3 +1,5 @@
+export { projectBindingCatalog, projectResourceBinding } from './project-bindings.ts';
+export type { ProjectBindingResource } from './project-bindings.ts';
 export {
   isPlatformAccessCompanyIdentityProvider,
   isPlatformAccessEmailDomain,
@@ -50,6 +52,8 @@ export {
   PLATFORM_FEATURES,
   PLATFORM_FLAG_FEATURES,
   isPlatformLoginCapability,
+  platformCustomDomainZone,
+  platformFeatureOffMessage,
   mapPlatformCapabilities,
   platformRuntimeTokenPermissions,
   unsupportedPlatformRuntimeRequirement,
@@ -133,18 +137,22 @@ export {
   platformHealthHostname,
   platformProjectHostname,
   platformProjectHostnames,
+  platformProjectSubdomains,
   matchesPlatformProjectIngressBindings,
   platformProjectIngressBindings,
   platformProjectIngressName,
   platformProjectIngressPrefix,
   platformProjectWorkersDevHostname,
   platformWorkersDevAliasKey,
+  platformZone,
   readPlatformApplication,
+  readPlatformZone,
   PLATFORM_APPLICATION_KEY,
   PLATFORM_PROJECT_INGRESS_SOURCE,
   resolvePlatformApplicationEnvironment,
   type PlatformApplication,
   type PlatformApplicationProject,
+  type PlatformZone,
 } from './application.ts';
 
 export * from './plans.ts';

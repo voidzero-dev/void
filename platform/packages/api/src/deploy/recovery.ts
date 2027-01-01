@@ -1,4 +1,5 @@
 import { and, desc, eq, gt, ne, or, sql as drizzleSql } from 'drizzle-orm';
+import { publishAppCallRouting } from '../app-calls.ts';
 import { DEFAULT_DISPATCH_NAMESPACE } from '../constants.ts';
 import { clearCronScheduler, syncCronScheduler } from '../cron-scheduler-client.ts';
 import {
@@ -45,16 +46,22 @@ import {
   queueRouteKey,
   queueRouteRecord,
 } from '../routing-records.ts';
-import { domainRouteKey, projectRouteKey } from '../routing.ts';
-import { buildRoutingJson, buildStaticRoutingJson, computeDispatchLimits } from '../routing.ts';
+import {
+  domainRouteKey,
+  projectRouteKey,
+  buildRoutingJson,
+  buildStaticRoutingJson,
+  computeDispatchLimits,
+} from '../routing.ts';
 import { deployments, projects } from '../schema.ts';
 import { enqueueSecurityScanInTx } from '../security/enqueue.ts';
 import type { SecurityScanEnqueued } from '../security/enqueue.ts';
 import type { DeployManifest, Deployment, Project } from '../types.ts';
 import {
-  resolveProjectZeroTrustRouting,
-  resolveProjectZeroTrustRoutingForPublication,
-} from '../zero-trust/routing.ts';
+  markUnusedProjectSubdomains,
+  openProjectSubdomains,
+  switchProjectProtection,
+} from '../zero-trust/project.ts';
 import {
   PROJECT_DELETING_ERROR_MESSAGE,
   SUPERSEDED_BUILD_ERROR_MESSAGE,
@@ -92,6 +99,7 @@ export async function commitCutoverLive(
     cutoverOwnerId: string;
     deployBuild: string | undefined;
     projectType: Project['type'];
+    manifest: DeployManifest;
     env: Pick<ApiEnv['Bindings'], 'PLATFORM_CAPABILITIES' | 'STATIC_ASSETS_R2'>;
   }>,
 ): Promise<SecurityScanEnqueued | null> {
@@ -135,6 +143,8 @@ export async function commitCutoverLive(
       deploymentId,
       trigger: 'deploy',
     });
+    // After the scan is queued: it skips a protected project only while the project is settled.
+    await markUnusedProjectSubdomains(tx, projectId, input.manifest);
     return { scan, outgoingId: lockedProject.active_deployment_id };
   });
 
@@ -369,9 +379,13 @@ export async function replayDeploymentCutover(
   // Restoring committed code must not wait for Zero Trust reconciliation. The
   // publication resolver fails closed, as deploy compensation does. Promoting
   // a new deployment keeps the strict readiness gate.
-  const zeroTrust = options.restoreCommitted
-    ? await resolveProjectZeroTrustRoutingForPublication(db, project.id)
-    : await resolveProjectZeroTrustRouting(db, project.id);
+  const { zeroTrust, afterRouting } = await switchProjectProtection(
+    env,
+    db,
+    project.id,
+    manifest,
+    options,
+  );
   const hasAssets = deploymentAssetCount(deployment) > 0;
   const routingJson = isStatic
     ? buildStaticRoutingJson({
@@ -401,6 +415,7 @@ export async function replayDeploymentCutover(
         assetManifestId: hasAssets ? deployment.id : undefined,
         assetConfig: hasAssets ? manifest.assetConfig : undefined,
         zeroTrust,
+        appCalls: await publishAppCallRouting(env, project, manifest),
       });
 
   // Complete every PostgreSQL read and validation before the first external
@@ -439,6 +454,7 @@ export async function replayDeploymentCutover(
   );
   await env.ROUTING.put(projectRouteKey(project), routingJson);
   await reconcileProjectDomainRoutes(env, domains, routingJson);
+  await afterRouting();
   if (!isStatic && manifest.schedules?.length) {
     if (!proxyToken) {
       throw new Error('cutover recovery requires the Worker proxy token for schedules');
@@ -510,8 +526,11 @@ export async function clearProjectExternalState(
   await reconcileManagedResources(env, db, project.id, null, null, undefined, undefined, {
     verifyHosts,
   });
+  await markUnusedProjectSubdomains(db, project.id, null);
+  const afterRouting = await openProjectSubdomains(env, db, project.id, null);
   await env.ROUTING.delete(projectRouteKey(project));
   await reconcileProjectDomainRoutes(env, domains, null);
+  await afterRouting();
   await clearCronScheduler(env, project.id);
   const dispatchWorkerName = env.DISPATCH_WORKER_NAME ?? 'void-dispatch';
   for (const queueName of queueNames) {

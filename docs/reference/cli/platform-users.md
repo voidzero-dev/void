@@ -32,7 +32,7 @@ Removing administrator access ends existing dashboard admin and operator session
 for that account. The user can still use their apps and ordinary account session.
 
 `sign-out` ends every login session of the account: browsers, CLI logins, connected apps
-and administrator sessions. The user can sign in again. Project deploy tokens keep working.
+and administrator sessions. The user can sign in again. Project tokens keep working.
 The admin dashboard has the same action under **Sessions** on the user's page.
 
 Changing a user's plan updates their resource limits and their projects' [AI Gateway logging default](#ai-gateway-logging). An administrator suspension stays in effect. The command updates AI logging for up to 100 projects per run; if it reports unfinished work, repeat the same command to continue.
@@ -74,7 +74,7 @@ void platform project normalize <id> --yes
 
 The project keeps serving traffic with its existing Cloudflare resources. If verification fails, check the route or queue name in the error before retrying. If the active deployment is missing, finish recovery on the previous compatible runtime before you upgrade.
 
-`owner` transfers a project to another registered user. Preview it with `--plan`; apply it interactively or with `--yes`. The preview reports blockers, such as active work or the new owner's project limit, and the account plan that will apply. The former owner becomes a project administrator, existing project-scoped CI deploy credentials are revoked, and usage already incurred remains with the former owner.
+`owner` transfers a project to another registered user. Preview it with `--plan`; apply it interactively or with `--yes`. The preview reports blockers, such as active work or the new owner's project limit, and the account plan that will apply. The former owner becomes a project administrator, existing project tokens are revoked, and usage already incurred remains with the former owner.
 
 Use `browser-rate` to override the owner’s plan for one project: `1` or `300` requests per 10 seconds, `0` for unlimited, or `inherit` to return to the plan rate. See [Browser Run rate](../../guide/platform/administration/projects.md#browser-run-rate).
 
@@ -150,7 +150,7 @@ Until a change is published, requests keep the previous logging behavior. `show`
 
 #### What the Setting Covers
 
-The setting covers new Workers AI, Markdown conversion, and provider requests through the platform, including requests from deployed apps and linked projects running `void dev`. It also applies when an app supplies its own provider key.
+The setting covers new Workers AI, Markdown conversion, and provider requests through the platform, including requests from deployed apps and linked projects running `vp dev`. It also applies when an app supplies its own provider key.
 
 It does not change requests already running, earlier logs, separately configured Logpush exports, Cloudflare's Unified Billing records, or gateway log retention. AI usage limits still apply in every mode. See [Cloudflare logging controls](https://developers.cloudflare.com/ai-gateway/observability/logging/).
 
@@ -196,7 +196,7 @@ void platform signup disallow identity <connection-id> <subject>
 
 Connection IDs are shown by `void platform config auth list`. Identity subjects match exactly and case-sensitively; wildcards, email inference, and account linking are not applied. The login method's domain or group restrictions must still pass, and a newly admitted account has the ordinary user role. Under invited/allowlisted signup, an empty allowlist blocks new accounts. Under company-approved signup, explicit grants admit people in addition to the company rules.
 
-Entries also decide who keeps access. At each sign-in Void checks the account again: GitHub entries match its GitHub username or that of any GitHub login linked to it, email entries its saved email, and identity entries any login linked to it. `disallow` refuses an account at its next sign-in once no other entry or company rule admits it. Void then ends its sessions and revokes the project deploy tokens it created. Administrators are not checked. The `restrict` and `disallow` previews list the accounts the change would refuse in `refusedAtNextSignIn`, and `show` lists the accounts the saved rules already refuse, such as ones that joined while signup was open. [Removing someone's access](/guide/platform/administration/access#removing-someone-s-access)
+Entries also decide who keeps access. At each sign-in Void checks the account again: GitHub entries match its GitHub username or that of any GitHub login linked to it, email entries its saved email, and identity entries any login linked to it. `disallow` refuses an account at its next sign-in once no other entry or company rule admits it. Void then ends its sessions and revokes the project tokens it created. Administrators are not checked. The `restrict` and `disallow` previews list the accounts the change would refuse in `refusedAtNextSignIn`, and `show` lists the accounts the saved rules already refuse, such as ones that joined while signup was open. [Removing someone's access](/guide/platform/administration/access#removing-someone-s-access)
 
 ## Invitations {#operator-invitations}
 
