@@ -222,8 +222,8 @@ export function pagesPlugin(
       root: options?.root,
       deployRecovery: options?.deployRecovery,
       prefetchContext: options?.prefetch?.context,
-      generateRenderer(scan) {
-        return generateRendererModule(scan, pagesDir, appSetup);
+      generateRenderer(scan, isDev) {
+        return generateRendererModule(scan, pagesDir, appSetup, isDev);
       },
       client: {
         runtime: '@void/vue/pages-client',
@@ -278,9 +278,10 @@ function generateRendererModule(
   scan: PageScanResult,
   pagesDir: string,
   appSetup: AppSetupModule | undefined,
+  isDev: boolean,
 ): string {
   return `
-import { createSSRApp, h, reactive, provide, shallowRef } from "vue";
+import { Comment, createSSRApp, h, reactive, provide, shallowRef } from "vue";
 import { renderToString } from "vue/server-renderer";
 import { createSsrRouter, idleNavigationState } from "void/pages-client";
 import { renderPageDocument${appSetup ? ', appStateScript, requestAppSetup' : ''} } from "void/pages-server";
@@ -315,7 +316,7 @@ export async function renderPage(pageObj, assetTags, requestUrl${appSetup ? ', r
     }
   }${appSetup ? ', request' : ''});
 
-  ${generateSsrRender(appSetup)}
+  ${generateSsrRender(appSetup, isDev)}
   // Vue keeps a lazy component once it loads, so its \`import()\` runs only on the first render.
   // plugin-vue lists every component that rendered, which notes it on later renders too.
   recordRenderedModules(ssrContext.modules ?? []);

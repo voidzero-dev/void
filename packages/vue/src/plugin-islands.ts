@@ -136,7 +136,14 @@ export function islandsPlugin(
             }
             const mdScriptIds = mdClientScriptIds(resolvedConfig);
             const needsJS = computePagesNeedingClientJS(pageScan, pagesDir, resolvedConfig);
-            return generateIslandRenderer(pageScan, pagesDir, mdScriptIds, needsJS, appSetup);
+            return generateIslandRenderer(
+              pageScan,
+              pagesDir,
+              mdScriptIds,
+              needsJS,
+              appSetup,
+              isDev,
+            );
           }
           if (id === '\0' + ISLANDS_CLIENT_ENTRY_ID) {
             if (!pageScan) {
@@ -251,12 +258,13 @@ function generateIslandRenderer(
   mdScriptIds: Set<string>,
   pagesNeedingClientJS: Set<string>,
   appSetup: AppSetupModule | undefined,
+  isDev: boolean,
 ): string {
   const mdScriptIdsCode = `const __mdClientScriptIds = new Set(${JSON.stringify([...mdScriptIds])});`;
   const needsJSCode = `const __pagesNeedingClientJS = new Set(${JSON.stringify([...pagesNeedingClientJS])});`;
 
   return `
-import { createSSRApp, h, reactive, provide } from "vue";
+import { Comment, createSSRApp, h, reactive, provide } from "vue";
 import { renderToString } from "vue/server-renderer";
 import { renderHeadToString, renderHtmlAttrs, renderBodyAttrs } from "void/pages-head";
 import { islandFrontmatterScript${appSetup ? ', requestAppSetup' : ''} } from "void/pages-server";${appSetup ? generateSsrAppSetup(appSetup) : ''}
@@ -295,7 +303,7 @@ export async function renderIslandPage(pageObj, assetTags${appSetup ? ', request
     }
   }${appSetup ? ', request' : ''});
 
-  ${generateSsrRender(appSetup)}
+  ${generateSsrRender(appSetup, isDev)}
   // Islands hydrate as separate roots. Send the page frontmatter so their
   // useFrontmatter() returns the same value in the browser.
   const __frontmatterScript = __pagesNeedingClientJS.has(pageObj.component) && html.includes("data-island=")
