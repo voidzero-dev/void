@@ -35,11 +35,15 @@ export type PagesFetchResult = {
 };
 export type PagesFetchOptions = Omit<RequestInit, 'headers'> & { headers: Record<string, string> };
 
-/** Follow negotiated redirects with HTTP method rules and origin checks. */
+/**
+ * Follow negotiated redirects with HTTP method rules and origin checks. `follow` limits which:
+ * `'mutations'` only repeats a mutation a 307 or 308 redirects, `'none'` returns every redirect
+ * to the caller.
+ */
 export async function fetchPages(
   url: string,
   options: PagesFetchOptions,
-  followGetRedirects = true,
+  follow: 'all' | 'mutations' | 'none' = 'all',
 ): Promise<PagesFetchResult> {
   const headers: PagesFetchOptions['headers'] = { ...options.headers, [REDIRECT_HEADER]: 'manual' };
   const init = { ...options, headers };
@@ -80,7 +84,8 @@ export async function fetchPages(
       ((status === 301 || status === 302) && method === 'POST');
     if (
       !isSameOrigin(destination, window.location.origin) ||
-      (!followGetRedirects && (get || method === 'GET' || method === 'HEAD'))
+      follow === 'none' ||
+      (follow === 'mutations' && (get || method === 'GET' || method === 'HEAD'))
     ) {
       return { response, redirectedTo, method: finalMethod() };
     }
