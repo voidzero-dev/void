@@ -27,7 +27,7 @@ const STRANGER = 'stranger@example.test';
 const teamKey = await generateKeyPair('RS256', { extractable: true });
 const publicJwk = { ...(await exportJWK(teamKey.publicKey)), kid: 'team-key', use: 'sig' };
 const certs = createServer((request, response) => {
-  if (request.url === '/cdn-cgi/access/certs') {
+  if (request.url === '/cdn-cgi/access/keys') {
     response.writeHead(200, { 'content-type': 'application/json' });
     response.end(JSON.stringify({ keys: [publicJwk] }));
     return;
