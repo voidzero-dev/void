@@ -431,6 +431,8 @@ export default defineConfig({
 });
 ```
 
+On a Void platform, the platform's own token checks still accept only `RS256`, so keep the Access applications it verifies on `RS256`. Where the platform verifies a request, an `ML-DSA-44` token gets a `403` response, even with the compatibility flag on your app.
+
 - A session lasts only while the requests carry a valid token for the same person. A request without one ends the session. A token for someone else replaces it.
 - If Access's signing keys can't be fetched, the request is signed out but the session is kept.
 - Void reads only the `Cf-Access-Jwt-Assertion` header. It ignores the unsigned `Cf-Access-Authenticated-User-Email` header and the `CF_Authorization` cookie. If you keep the plugin on a Void platform, it uses the identity the platform verified, and the AUD the platform verified must still be in `audience`. Ask your platform operator for it. Each request also carries it as [`Void-Access-Audience`](./platform/administration/zero-trust.md#what-your-app-receives).
