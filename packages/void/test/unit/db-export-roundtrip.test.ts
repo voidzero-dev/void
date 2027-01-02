@@ -159,12 +159,14 @@ describe('SQL export restore', () => {
     source.exec(`CREATE TABLE _drafts (id INTEGER PRIMARY KEY, title TEXT);
       CREATE VIEW _draft_titles AS SELECT title FROM _drafts;
       CREATE TABLE _void_migrations (name TEXT PRIMARY KEY, applied_at TEXT);
+      CREATE TABLE _void_auth_dev_objects (kind TEXT, name TEXT, tbl TEXT);
       CREATE TABLE _cf_METADATA (key INTEGER PRIMARY KEY, value BLOB);
       INSERT INTO _drafts VALUES (1, 'draft');`);
     source.close();
     await runDbCommand(root, { action: 'export', output: 'dump.sql' });
     const dump = await readFile(join(root, 'dump.sql'), 'utf8');
     expect(dump).not.toContain('_void_migrations');
+    expect(dump).not.toContain('_void_auth_dev_objects');
     expect(dump).not.toContain('_cf_METADATA');
     const restored = new Database(':memory:');
     try {

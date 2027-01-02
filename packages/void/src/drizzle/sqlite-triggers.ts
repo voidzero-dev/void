@@ -106,11 +106,11 @@ export function canonicalTriggerSql(sql: string): string {
   return text.replaceAll(/\0(\d+)\0/g, (_, index: string) => strings[Number(index)]);
 }
 
-function identifierName(token: string): string {
+export function identifierName(token: string): string {
   return (/^[`"[]/.test(token) ? token.slice(1, -1) : token).toLowerCase();
 }
 
-const IDENTIFIER = String.raw`(\`[^\`]+\`|"[^"]+"|\[[^\]]+\]|[\w$]+)`;
+export const IDENTIFIER: string = String.raw`(\`[^\`]+\`|"[^"]+"|\[[^\]]+\]|[\w$]+)`;
 
 /** The tables a migration's table SQL changes, and the subsets it rebuilds and drops for good. */
 export type SqliteTablesChangedBy = {
@@ -155,13 +155,13 @@ export function tablesChangedBy(tableSql: string): SqliteTablesChangedBy {
   };
 }
 
-/** The table a `CREATE INDEX` statement indexes. */
-export function indexedTable(statement: string): string | undefined {
-  const match = new RegExp(
-    String.raw`^CREATE\s+(?:UNIQUE\s+)?INDEX\s+${IDENTIFIER}\s+ON\s+${IDENTIFIER}`,
+/** The index and table names of a `CREATE INDEX` statement. */
+export function parseCreateIndex(statement: string): { index: string; table: string } | undefined {
+  const m = new RegExp(
+    String.raw`^CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?${IDENTIFIER}\s+ON\s+${IDENTIFIER}`,
     'i',
   ).exec(statement);
-  return match ? identifierName(match[2]) : undefined;
+  return m ? { index: identifierName(m[1]), table: identifierName(m[2]) } : undefined;
 }
 
 const byName = (a: { name: string }, b: { name: string }) =>
