@@ -7,13 +7,14 @@ const router = useRouter();
 const postStatus = useLinkStatus('/link-behavior', { method: 'post' });
 
 type LinkBehaviorWindow = Window & {
-  __linkOnClick?: boolean;
+  __linkClicks?: number;
   __preventedClick?: boolean;
   __preventedNavigate?: boolean;
 };
 
-function setClicked() {
-  (window as LinkBehaviorWindow).__linkOnClick = true;
+function countClick() {
+  const linkWindow = window as LinkBehaviorWindow;
+  linkWindow.__linkClicks = (linkWindow.__linkClicks ?? 0) + 1;
 }
 
 function preventClick(event: Event) {
@@ -55,7 +56,7 @@ function preventNavigate(event: { preventDefault(): void }) {
     </p>
 
     <p>
-      <Link href="/users" data-testid="onclick-link" @click="setClicked">
+      <Link href="/users" data-testid="onclick-link" @click="countClick">
         User handler then SPA
       </Link>
     </p>

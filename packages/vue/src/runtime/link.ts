@@ -77,20 +77,53 @@ const linkPropsMatchRuntime: Same<
 > = true;
 void linkPropsMatchRuntime;
 
+type Listener = (event: Event) => void | Promise<void>;
+
+function toListeners(handler: unknown): Array<Listener> {
+  return [handler].flat().filter((fn): fn is Listener => typeof fn === 'function');
+}
+
+// What the app's listeners returned to `callHandler` for an event, up to one that threw.
+const returned = new WeakMap<Event, Array<ReturnType<Listener>>>();
+
 function callHandler(handler: unknown, event: Event): void {
-  if (Array.isArray(handler)) {
-    for (const fn of handler as Array<unknown>) {
-      if (typeof fn === 'function') {
-        (fn as (event: Event) => void)(event);
-      }
-    }
-  } else if (typeof handler === 'function') {
-    (handler as (event: Event) => void)(event);
+  const results: Array<ReturnType<Listener>> = [];
+  returned.set(event, results);
+  for (const [i, listener] of toListeners(handler).entries()) {
+    results[i] = undefined; // Counts a listener that throws as called.
+    results[i] = listener(event);
   }
+}
+
+/**
+ * Adds the app's listeners after Void's, as Vue does by default, but without running them twice.
+ * `callHandler` has called them by then, so they only return their result, for Vue to report a
+ * rejected promise. If one threw, those after it run here, and can still cancel the click.
+ */
+function withAppListeners(
+  handlers: LinkEventHandlers,
+  attrs: Record<string, unknown>,
+): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(handlers).map(([name, own]) => [
+      name,
+      attrs[name]
+        ? [
+            own,
+            ...toListeners(attrs[name]).map((listener, i) => (event: Event) => {
+              const results = returned.get(event) ?? [];
+              return i < results.length ? results[i] : listener(event);
+            }),
+          ]
+        : own,
+    ]),
+  );
 }
 
 const LinkComponent = defineComponent({
   name: 'Link',
+  // Otherwise Vue adds the app's listeners itself, and they run twice.
+  inheritAttrs: false,
   props: linkPropOptions,
   slots: Object as SlotsType<{ default: LinkStatus }>,
   setup(props, { slots, attrs }) {
@@ -189,11 +222,11 @@ const LinkComponent = defineComponent({
         tag,
         {
           ...linkStatusAttributes(status.value),
+          ...(isGet ? { href } : { type: 'button' }),
           ...attrs,
           ref: elRef,
-          ...(isGet ? { href } : { type: 'button' }),
           style: [{ touchAction: 'manipulation' }, (attrs as { style?: unknown }).style],
-          ...eventHandlers,
+          ...withAppListeners(eventHandlers, attrs),
         },
         slots.default?.(status.value),
       );
