@@ -3,7 +3,6 @@ import { hasStandalonePragma, isDestructiveSql } from '@void/deploy-core';
 import type { DestructiveSqlDialect } from '@void/deploy-core';
 import { join } from 'pathslash';
 import { mergedMigrationsHint, readJournal, stripSqlExt } from './collect.ts';
-import type { DrizzleJournal } from './collect.ts';
 import { DESTRUCTIVE_PRAGMA } from './plan.ts';
 
 export type MigrationFile = {
@@ -48,8 +47,7 @@ export function validateMigrations(
  * and `db/migrations/migrations.js`, passed through `sourceRelative` so they
  * include the configured `sourceDir`. Empty when none are present.
  *
- * Shared across `assertJournalCoherence`, `void gen migration`, and
- * `void db rename-migrations` so all three agree on what counts as a
+ * Shared across `assertJournalCoherence` and `void gen migration` so both agree on what counts as a
  * "partial drizzle-kit state" (journal gone but other metadata lingering).
  */
 export function listDrizzleArtifacts(
@@ -85,16 +83,12 @@ export function listDrizzleArtifacts(
  *
  * `sourceRelative` (`ProjectPaths.sourceRelative`) adds the configured
  * `sourceDir` to the paths in error messages.
- *
- * `renamedTag` gives the tag that a file will have after a rename. The journal can list it before
- * the file has its new name.
  */
 export function assertJournalCoherence(
   migrationsDir: string,
   collected: Array<{ name: string; sql: string }>,
   sourceRelative: (path: string) => string = (path) => path,
-  renamedTag: (tag: string) => string = (tag) => tag,
-): DrizzleJournal | undefined {
+): void {
   const dir = sourceRelative('db/migrations');
   const journal = readJournal(migrationsDir, sourceRelative);
   const drizzleArtifacts = listDrizzleArtifacts(migrationsDir, sourceRelative);
@@ -119,8 +113,8 @@ export function assertJournalCoherence(
     return;
   }
 
-  // `readJournal` only guarantees valid JSON. `version` and `dialect` are
-  // required because `void db rename-migrations` writes them back verbatim.
+  // `readJournal` only guarantees valid JSON. `void gen migration` writes `version` and `dialect`
+  // back verbatim.
   if (
     journal === null ||
     typeof journal !== 'object' ||
@@ -134,9 +128,8 @@ export function assertJournalCoherence(
     );
   }
 
-  // `void gen migration` and `void db rename-migrations` read these entry
-  // fields back when rewriting the journal (next `idx`, inherited `version`
-  // and `breakpoints`, `tag` as the key).
+  // `void gen migration` reads these entry fields back when rewriting the journal (next `idx`,
+  // inherited `version` and `breakpoints`).
   for (let i = 0; i < journal.entries.length; i++) {
     const entry = journal.entries[i];
     if (
@@ -170,8 +163,7 @@ export function assertJournalCoherence(
     );
   }
 
-  // The Set-based diff below would hide duplicate tags, and
-  // `rename-migrations` would rewrite both copies to the same new tag.
+  // The Set-based diff below would hide duplicate tags.
   const tagCounts = new Map<string, number>();
   for (const entry of journal.entries) {
     tagCounts.set(entry.tag, (tagCounts.get(entry.tag) ?? 0) + 1);
@@ -191,19 +183,15 @@ export function assertJournalCoherence(
   }
 
   const journalTags = new Set(journal.entries.map((e) => e.tag));
-  const listedTag = ({ name }: { name: string }): string => {
-    const tag = stripSqlExt(name);
-    return journalTags.has(tag) ? tag : renamedTag(tag);
-  };
-  const collectedTags = new Set(collected.map(listedTag));
+  const collectedTags = new Set(collected.map((m) => stripSqlExt(m.name)));
 
-  const orphans = collected.flatMap((m) => (journalTags.has(listedTag(m)) ? [] : [m.name]));
+  const orphans = collected.flatMap((m) => (journalTags.has(stripSqlExt(m.name)) ? [] : [m.name]));
   const missing = journal.entries
     .filter((e) => !collectedTags.has(e.tag))
     .map((e) => `${e.tag}.sql`);
 
   if (orphans.length === 0 && missing.length === 0) {
-    return journal;
+    return;
   }
 
   const lines: Array<string> = [

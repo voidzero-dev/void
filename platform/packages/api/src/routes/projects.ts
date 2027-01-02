@@ -2675,7 +2675,7 @@ const app = new Hono<ApiEnv>()
     return response;
   })
 
-  // Rename migration records in a project's remote D1 database
+  // Rename migration records in a project's remote D1 database. The Void CLI up to 1.22 calls it.
   .post('/:id/migrations/rename', projectAccess('configure'), async (context) => {
     const projectId = context.get('projectAccess').project.id;
 

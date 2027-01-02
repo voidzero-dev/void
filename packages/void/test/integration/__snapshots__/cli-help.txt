@@ -219,7 +219,6 @@
 │  void db set-url                    Update the external database URL         │
 │  void db restore                    Restore the deployed D1 database to an   │
 │  earlier point                                                               │
-│  void db rename-migrations          Rename migrations to timestamp format    │
 │                                                                              │
 │  env                                                                         │
 │  void env check                     Validate local .env or remote secret     │
@@ -6275,7 +6274,6 @@ https://void.cloud
 │  set-url                            Update the external database URL         │
 │  restore                            Restore the deployed D1 database to an   │
 │  earlier point                                                               │
-│  rename-migrations                  Rename migrations to timestamp format    │
 │                                                                              │
 │  Run `void help db <command>` for command-specific help.                     │
 │                                                                              │
@@ -6492,17 +6490,6 @@ https://void.cloud
 │   time                                                                       │
 │                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
-
-=== void help db rename-migrations (exit 0)
---- stdout
-╭─void db rename-migrations────────────────╮
-│                                          │
-│  Rename migrations to timestamp format.  │
-│                                          │
-│  Usage                                   │
-│    void db rename-migrations             │
-│                                          │
-╰──────────────────────────────────────────╯
 
 === void help env (exit 0)
 --- stdout

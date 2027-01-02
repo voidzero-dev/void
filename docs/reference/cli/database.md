@@ -255,26 +255,48 @@ On a Void platform:
 - An older CLI doesn't send the names of the migration files. For its deployments, the command compares the migrations that were applied while the deployment was live.
 - The command restores the database that the live deployment uses. The confirmation and the final message name its binding, also when the platform can't read that database. If the platform doesn't answer, the command restores nothing. Run it again. If you renamed the D1 binding, the project still has the earlier database too. When no live deployment says which one to use, the command fails before it changes anything. Deploy the app, then try again.
 - The platform remembers which database a bookmark belongs to for 30 days. If you pass a bookmark of a database that the live deployment doesn't use, the command names both bindings and restores nothing. A `--timestamp` always restores the database of the live deployment, and so does a bookmark that the platform didn't save, such as one from Wrangler.
-- If you restore to a point before [`void db rename-migrations`](#void-db-rename-migrations), Void renames the migration records again. It can't do that for a rename that an older platform made, if the project has more than one D1 database, the migration was renamed more than once, or a second D1 binding was deployed right after the platform was upgraded. The old names then come back, and the next deploy would apply the renamed files again. Undo that restore with the command it printed, and restore to a point after the rename.
+- If an older CLI [renamed migrations](#numbered-migrations) and you restore to a point before that, Void renames the migration records again. It can't do that for a rename that an older platform made, if the project has more than one D1 database, the migration was renamed more than once, or a second D1 binding was deployed right after the platform was upgraded. The old names then come back, and the next deploy would apply the renamed files again. Undo that restore with the command it printed, and restore to a point after the rename.
 - If a restore finishes or another D1 database goes live after `void db migrate --remote` read which migrations are applied, that command applies nothing and fails. Run it again.
 - An older CLI doesn't tell the platform which D1 database it read. If the project has more than one, for example because you renamed the binding, `void db migrate --remote` then applies nothing and fails. Update the CLI.
 - An older platform can't restore a database. The command says so before it changes anything. Ask the platform's administrator to run `void platform upgrade`.
 
-## `void db rename-migrations` {#void-db-rename-migrations}
+## Migrations with a number in their name {#numbered-migrations}
 
-For linked Void platform projects, rename migrations from numeric prefixes (`0001_name.sql`) to timestamps and update local and remote migration records. Sign in and run `void project link` first.
+Older versions of Void named migrations `0001_name.sql`. These names keep working. New migrations have a timestamp and run after them, in a new database and in one that already has the older ones.
 
-The new timestamps are on `2000-01-01`, so these migrations run before the ones you generate later. They don't show when a migration was created. The new name depends only on the old one. For example, `0001_name.sql` always becomes `20000101000001_name.sql`.
+If you ran `void db rename-migrations` and it failed or was stopped, read [what to do](#unfinished-rename) first.
 
-Void stops before changing any records if an existing timestamp would fall between the renamed files or if a previous deployment still needs a different migration with the new name. This can happen after a database restore. Keep the current filenames so a new database runs the migrations in the same order.
+Don't rename a migration that was already applied. Void compares file names with the names that a database has recorded, so it would run the migration again.
 
-The command renames the records on the platform first, then the records in the local database, then the files. If the platform refuses, for example because you don't have access, nothing changes.
+Void compares file names as text, not as numbers. Names that start with `0` or `1` run before a timestamp. A name that starts with another digit can run after it: a new database runs `20261229000000_insert.sql` before `3_add.sql`. If your project has such names, run `void db status` each time you add a migration. It lists the migrations in the order they run. If the new one isn't last:
 
-If the command stops after that, run it again before you deploy or migrate from this checkout. Otherwise migrations that are already applied can run again. This also applies if you press Ctrl+C or the platform doesn't answer. The second run finishes the rename.
+- **You wrote it yourself, and `meta/_journal.json` doesn't list it:** rename it before any database applies it, for example to `4_insert.sql`. After `9_name.sql`, continue with `9a_name.sql`, because `10_name.sql` would run first.
+- **`meta/_journal.json` lists it:** keep its name. Drizzle can't continue from a renamed migration. A database that already has `3_add.sql` isn't affected. A new database runs the new migration first, which fails if it needs a table from `3_add.sql`.
 
-Commit the renamed files. If another checkout uses the same database, pull them there, or run the command there too, before you migrate from it.
+### If `void db rename-migrations` failed or was stopped {#unfinished-rename}
 
-For direct Cloudflare deployments, keep existing filenames. New migrations use timestamps and run after them.
+Older versions of Void could change `0001_name.sql` to a timestamp with `void db rename-migrations`. That command was removed.
+
+If it failed or was stopped, your files, your local database and the deployed database can have different names for the same migration. Applied migrations can then run again, or new databases can run them in another order. This can also be the case if you ran the command again and it finished.
+
+- Don't deploy, start the dev server, or run any `void db` command except `void db status`.
+- Don't run `void db rename-migrations` again with any version, even if its error says so.
+- Keep every file in `db/migrations/`, with the name it has now.
+
+Run `void db status`. It changes no files and no database. If it prints an error, don't follow the steps in it. They are for other problems, and some of them delete migrations. Then [open an issue](https://github.com/voidzero-dev/void/issues/new) with the output.
+
+You can continue without an issue only if all of these are true, because then no database has the new names:
+
+- Every file in `db/migrations/` still has its old name.
+- `void db status` prints no error or warning.
+- It shows every migration that ran before as `applied` under `local`, and also under `remote` if you deploy to a Void platform.
+
+### If another checkout has the renamed files {#renamed-migrations}
+
+If `void db rename-migrations` finished the first time you ran it, keep the new names and commit them. The database of another checkout can still have the old names, and would run the migrations again. Stop the dev server there before you pull the new files. Then, before you start it again or run `void db migrate`:
+
+- **Local D1:** run `void db reset`. It deletes the data in your local database. If you need that data, [open an issue](https://github.com/voidzero-dev/void/issues/new) instead.
+- **PostgreSQL or MySQL:** don't reset or migrate the database, because the `DATABASE_URL` in `.env` can be your deployed database. Run `void db status`. If it shows a migration as `pending` that already ran, [open an issue](https://github.com/voidzero-dev/void/issues/new).
 
 ## `void db connect` {#void-db-connect}
 

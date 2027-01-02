@@ -139,16 +139,16 @@
 
 === void db --json (exit 1)
 --- stderr
-{"error":"invalid_command","message":"db: Usage: void db <push|generate|status|reset|seed|execute|migrate|studio|export|connect|set-url|restore|rename-migrations>."}
+{"error":"invalid_command","message":"db: Usage: void db <push|generate|status|reset|seed|execute|migrate|studio|export|connect|set-url|restore>."}
 
 === void db bogus-command (exit 1)
 --- stderr
 ■ db: Usage: void db <push|generate|status|reset|seed|execute|migrate|studio|exp
-  ort|connect|set-url|restore|rename-migrations>.
+  ort|connect|set-url|restore>.
 
 === void db bogus-command --json (exit 1)
 --- stderr
-{"error":"invalid_command","message":"db: Usage: void db <push|generate|status|reset|seed|execute|migrate|studio|export|connect|set-url|restore|rename-migrations>."}
+{"error":"invalid_command","message":"db: Usage: void db <push|generate|status|reset|seed|execute|migrate|studio|export|connect|set-url|restore>."}
 
 === void env --json (exit 1)
 --- stderr
@@ -1194,10 +1194,6 @@
 --- stderr
 {"error":"invalid_command","message":"db: Unknown option '--bogus-option'."}
 
-=== void db rename-migrations --bogus-option --json (exit 1)
---- stderr
-{"error":"invalid_command","message":"db: Unknown option '--bogus-option'."}
-
 === void env check --bogus-option --json (exit 1)
 --- stderr
 {"error":"invalid_command","message":"env: Unknown option '--bogus-option'."}
@@ -1703,6 +1699,16 @@
 === void db restore --json (exit 1)
 --- stderr
 {"error":"invalid_command","message":"db: Unknown option '--json'."}
+
+=== void db rename-migrations (exit 1)
+--- stderr
+■ db: `void db rename-migrations` was removed. Migrations with a number, such as 0001_create.sql, keep working, so you don't have to rename them. New migrations have a timestamp and run after names that start with 0 or 1.
+  If a name starts with another digit, such as 3_add.sql, read https://void.cloud/reference/cli/database#numbered-migrations before you add a migration.
+  If an earlier run of this command failed or was stopped, don't deploy, migrate or run it again with an older version. Read https://void.cloud/reference/cli/database#unfinished-rename first.
+
+=== void db rename-migrations --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"db: `void db rename-migrations` was removed. Migrations with a number, such as 0001_create.sql, keep working, so you don't have to rename them. New migrations have a timestamp and run after names that start with 0 or 1.\nIf a name starts with another digit, such as 3_add.sql, read https://void.cloud/reference/cli/database#numbered-migrations before you add a migration.\nIf an earlier run of this command failed or was stopped, don't deploy, migrate or run it again with an older version. Read https://void.cloud/reference/cli/database#unfinished-rename first."}
 
 === void db export --table (exit 1)
 --- stderr

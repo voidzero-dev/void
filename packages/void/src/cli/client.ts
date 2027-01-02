@@ -2666,17 +2666,6 @@ export class PlatformClient {
     );
   }
 
-  async renameMigrations(
-    projectId: string,
-    renames: Array<{ from: string; to: string }>,
-  ): Promise<{ ok: boolean }> {
-    return this.json(
-      `${this.baseUrl}/projects/${projectId}/migrations/rename`,
-      'Failed to rename remote migrations',
-      { method: 'POST', body: { renames }, permission: 'configure' },
-    );
-  }
-
   async addDomain(projectId: string, hostname: string): Promise<DomainResponse> {
     return this.json(`${this.baseUrl}/projects/${projectId}/domains`, 'Failed to add domain', {
       method: 'POST',

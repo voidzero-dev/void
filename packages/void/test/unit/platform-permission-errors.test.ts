@@ -30,7 +30,6 @@ describe('PlatformClient permission errors', () => {
     ['database URL read', (c) => c.getDatabaseUrl(project), owner],
     ['migration status', (c) => c.getMigrationStatus(project), reader],
     ['migrate', (c) => c.applyRemoteMigrations(project, [], [], 'DB'), collaborator],
-    ['rename migrations', (c) => c.renameMigrations(project, []), collaborator],
     ['rollback', (c) => c.rollback(project, 'deploy_1'), collaborator],
     ['cancel', (c) => c.cancelDeployment(project, 'deploy_1'), collaborator],
     ['purge', (c) => c.purgeCache(project), collaborator],

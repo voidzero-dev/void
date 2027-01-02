@@ -3872,14 +3872,6 @@ void db restore --timestamp <iso-time> [options]
 | `--platform cloudflare`  | Restore after a one-off deploy with --platform cloudflare           |
 | `--yes`                  | Skip the confirmation prompt (required without a TTY)               |
 
-#### `void db rename-migrations` {#void-db-rename-migrations}
-
-Rename migrations to timestamp format.
-
-```
-void db rename-migrations
-```
-
 ### `void env` {#void-env}
 
 Validate env.ts and generate environment types.
