@@ -21,6 +21,14 @@ export const isCloudflareDenied = (error: unknown): error is CloudflareApiError 
   error instanceof CloudflareApiError && (error.status === 401 || error.status === 403);
 
 /**
+ * Whether Cloudflare limits the token's requests, or a limit of the caller ended them. Every other
+ * request of the platform uses the same token.
+ */
+export const isRateLimit = (error: unknown): boolean =>
+  error instanceof PlatformBusyError ||
+  (error instanceof CloudflareApiError && error.status === 429);
+
+/**
  * Whether Cloudflare can have created a route although the request failed. A 409 means that the
  * pattern has a route, which can be the platform's own. A 408 doesn't say whether Cloudflare created
  * the route. After any other 4xx there is none.
@@ -150,15 +158,16 @@ export class RouterRoutes {
    * Delete the route with exactly this pattern if it goes to the router. Reads it right before,
    * because an administrator can have given it to another Worker since the list. Cloudflare has no
    * delete that depends on the destination, so a change between these two requests is not noticed.
+   * Returns whether there was such a route.
    */
-  async delete(pattern: string): Promise<void> {
+  async delete(pattern: string): Promise<boolean> {
     const routes = await this.#routes();
     if (!this.goesToRouter(routes.get(pattern))) {
-      return;
+      return false;
     }
     const route = await this.refresh(pattern);
     if (!route || !this.goesToRouter(route)) {
-      return;
+      return false;
     }
     try {
       await this.#request('DELETE', apiPath`/zones/${this.#zoneId}/workers/routes/${route.id}`);
@@ -168,6 +177,7 @@ export class RouterRoutes {
       }
     }
     routes.delete(pattern);
+    return true;
   }
 
   async #request<T>(method: 'GET' | 'POST' | 'DELETE', path: string, json?: object): Promise<T> {

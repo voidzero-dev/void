@@ -21,6 +21,8 @@ const PROJECT_AUDIT_ACTIONS = [
   'secret_set',
   'secret_deleted',
   'database_url_set',
+  'domain_assigned',
+  'domain_removed',
   // Data
   'durable_object_deleted',
   'durable_object_deletion_canceled',
@@ -70,6 +72,8 @@ export type ProjectAuditDetails = Readonly<{
   className?: string;
   /** For `durable_object_deleted`: the deployments that lost rollback with the class. */
   retiredDeployments?: ReadonlyArray<string>;
+  /** For `domain_assigned` and `domain_removed`: the domain of the project. */
+  hostname?: string;
   /** For a database restore: the bookmark or time asked for, and the bookmark that undoes it. */
   restoredTo?: string;
   previousBookmark?: string;

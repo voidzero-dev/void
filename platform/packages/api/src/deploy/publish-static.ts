@@ -16,6 +16,7 @@ import {
   getProject,
   beginDeploymentCutover,
   getDomainsByProjectId,
+  getProjectDomain,
   markDeploymentRetained,
   getRetainedDeploymentsExcluding,
   getProjectResources,
@@ -27,7 +28,12 @@ import type { DeployLogger } from '../observability/logger.ts';
 import { removeQueueConsumer } from '../provisioning/cloudflare-api.ts';
 import { reconcileManagedResources } from '../provisioning/reconcile.ts';
 import { queueRouteKey } from '../routing-records.ts';
-import { domainRouteKey, projectRouteKey, buildStaticRoutingJson } from '../routing.ts';
+import {
+  domainRouteKey,
+  projectRouteKey,
+  buildStaticRoutingJson,
+  subdomainRouteFields,
+} from '../routing.ts';
 import { finishSecurityScanEnqueue } from '../security/enqueue.ts';
 import { recheckPublicRequestBestEffort } from '../security/public-gate-flow.ts';
 import { REASON_REQUESTS_EXCEEDED } from '../suspension.ts';
@@ -194,11 +200,15 @@ export async function publishStaticDeployment(input: {
     const existingEntry = existingRouting
       ? (JSON.parse(existingRouting) as { suspended?: string })
       : null;
+    const subdomains = {
+      enabled: manifest.subdomains === true,
+      onPlatformDomain: manifest.subdomains === true && deployment.platform_subdomains,
+    };
     const { zeroTrust, afterRouting } = await switchProjectProtection(
       context.env,
       txDb,
       projectId,
-      manifest,
+      subdomains,
     );
     const routingJson = buildStaticRoutingJson({
       privatePreview: Boolean(project.preview_client_id),
@@ -207,6 +217,7 @@ export async function publishStaticDeployment(input: {
       deploymentId: deployment.id,
       assetConfig,
       manifest,
+      subdomainRoute: subdomainRouteFields(subdomains, await getProjectDomain(txDb, projectId)),
       suspended:
         existingEntry?.suspended ??
         (currentOwner.suspended_reason === REASON_REQUESTS_EXCEEDED

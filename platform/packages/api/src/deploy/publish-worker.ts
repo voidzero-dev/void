@@ -19,6 +19,7 @@ import {
   updateDeploymentStatus,
   beginDeploymentCutover,
   getDomainsByProjectId,
+  getProjectDomain,
   markDeploymentRetained,
   getRetainedDeploymentsExcluding,
   getProjectResources,
@@ -44,6 +45,7 @@ import {
   projectRouteKey,
   buildRoutingJson,
   computeDispatchLimits,
+  subdomainRouteFields,
 } from '../routing.ts';
 import { finishSecurityScanEnqueue } from '../security/enqueue.ts';
 import { recheckPublicRequestBestEffort } from '../security/public-gate-flow.ts';
@@ -515,11 +517,15 @@ export async function publishWorkerDeployment(input: {
     const existingEntry = existingRouting
       ? (JSON.parse(existingRouting) as { suspended?: string })
       : null;
+    const subdomains = {
+      enabled: manifest.subdomains === true,
+      onPlatformDomain: manifest.subdomains === true && deployment.platform_subdomains,
+    };
     const { zeroTrust, afterRouting } = await switchProjectProtection(
       context.env,
       txDb,
       projectId,
-      manifest,
+      subdomains,
     );
     const appCalls = await publishAppCallRouting(context.env, project, manifest);
     const routingJson = buildRoutingJson({
@@ -528,6 +534,7 @@ export async function publishWorkerDeployment(input: {
       projectId,
       userId: project.user_id,
       manifest,
+      subdomainRoute: subdomainRouteFields(subdomains, await getProjectDomain(txDb, projectId)),
       deploymentId: deployment.id,
       dispatchLimits,
       suspended:

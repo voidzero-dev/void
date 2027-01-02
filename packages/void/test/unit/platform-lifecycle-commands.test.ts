@@ -49,12 +49,12 @@ function runtimeCopy(manifest: PlatformRuntimeManifest): string {
 
 /**
  * Two releases, as far as a rollback can tell: the older one doesn't create Workers routes for
- * custom domains, and the newer one lists it as safe to roll back to.
+ * custom domains or separate domains, and the newer one lists it as safe to roll back to.
  */
 function twoRuntimes() {
   const manifest = readPlatformRuntimeManifest();
-  const { customDomainRoutes, ...withoutRoutes } = manifest;
-  expect(customDomainRoutes).toBe(1);
+  const { customDomainRoutes, projectDomains, ...withoutRoutes } = manifest;
+  expect([customDomainRoutes, projectDomains]).toEqual([1, 1]);
   const { schemaDigest } = manifest.database;
   return {
     older: runtimeCopy({ ...withoutRoutes, platformVersion: '1.0.0' }),
@@ -144,22 +144,27 @@ it('installs, upgrades, repairs, rolls back and uninstalls a platform with custo
   expect(routeWarnings()).toEqual([]);
 
   // Someone removed a domain, or the hourly job removed one that was never verified.
-  const removeDomain = (hostname: string) =>
+  const removeDomain = (kind: 'custom-domain-route' | 'project-domain', hostname: string) =>
     postgres.database!.query(
       `INSERT INTO project_cleanup_jobs (target, project_id, kind, payload, next_attempt_at)
-       VALUES ($1, 'project', 'custom-domain-route', $2, now())`,
-      [`custom-domain-route:${hostname}`, JSON.stringify({ hostname })],
+       VALUES ($1, 'project', $2, $3, now())`,
+      [`${kind}:${hostname}`, kind, JSON.stringify({ hostname, assignment: hostname })],
     );
-  await removeDomain('old.example.test');
-  await removeDomain('older.example.test');
+  await removeDomain('custom-domain-route', 'old.example.test');
+  await removeDomain('custom-domain-route', 'older.example.test');
   await rollback('--plan');
   expect(routeWarnings()).toEqual([
-    expect.stringMatching(/The older version doesn't delete them\..*--purge-resources/),
+    expect.stringMatching(
+      /The older version doesn't delete it\.[^]*\n- Workers routes of custom domains[^\n]*$/,
+    ),
   ]);
   expect(cloudflare.variable(api, 'PLATFORM_VERSION')).toBe('2.0.0');
   warn.mockClear();
+  await removeDomain('project-domain', 'app.example.net');
   await rollback();
-  expect(routeWarnings()).toHaveLength(1);
+  expect(routeWarnings()).toEqual([
+    expect.stringMatching(/\n- Workers routes of custom.*\n- DNS records and Workers routes of/),
+  ]);
   expect(cloudflare.variable(api, 'PLATFORM_VERSION')).toBe('1.0.0');
   expect(customDomains()).toBe(true);
   expect(cloudflare.routes()).toEqual(withProjectRoute);
@@ -175,6 +180,11 @@ it('installs, upgrades, repairs, rolls back and uninstalls a platform with custo
   // Worker of the user and to a second Void platform.
   cloudflare.addRoute('blog.example.com/*', 'blog');
   cloudflare.addRoute('shop.example.org/*', 'void-second-dispatch');
+  // The routes and DNS records of a separate domain are in another zone, which this can't clean up.
+  await expect(run('uninstall', 'team', '--purge-resources')).rejects.toThrow(
+    /project-domain: 1 job\n[^]*Upgrade the platform to run it\./,
+  );
+  await postgres.database.exec("DELETE FROM project_cleanup_jobs WHERE kind = 'project-domain'");
   await run('uninstall', 'team', '--purge-resources');
   expect(cloudflare.workerNames()).toEqual([]);
   expect(cloudflare.routes()).toEqual([

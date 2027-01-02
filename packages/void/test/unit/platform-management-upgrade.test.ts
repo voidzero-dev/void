@@ -266,6 +266,7 @@ vi.mock('../../src/cli/platform-installer.ts', async (importOriginal) => {
     loadPlatformRuntime: vi.fn(() => state.runtime),
     readPlatformDatabaseLifecycleManifest: state.readDatabaseManifest,
     assertPlatformRollbackSafe: state.assertPlanRollbackSafe,
+    readPendingProjectCleanup: async () => [],
     readPlatformProjectZeroTrustState: state.readPlanZeroTrust,
     resolveBootstrapGitHubId: vi.fn(),
   };

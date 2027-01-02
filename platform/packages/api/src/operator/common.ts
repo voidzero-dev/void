@@ -4,6 +4,7 @@ import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { busyBody } from '../cloudflare-read-budget.ts';
 import type { PlatformBusyError } from '../cloudflare-read-budget.ts';
 import type { ApiEnv } from '../env.ts';
+import type { ProjectDomainErrorCode } from '../project-domain-error.ts';
 import type { SecurityErrorCode } from '../security/errors.ts';
 
 /**
@@ -13,6 +14,7 @@ import type { SecurityErrorCode } from '../security/errors.ts';
  */
 export type OperatorErrorCode =
   | SecurityErrorCode
+  | ProjectDomainErrorCode
   | 'access_human_identity_required'
   | 'access_verification_required'
   | 'ai_logging_publish_failed'
@@ -67,7 +69,7 @@ export type OperatorErrorCode =
   | 'platform_busy'
   | 'preview_changed'
   | 'project_busy'
-  | 'project_deleting'
+  | 'project_domain_step_failed'
   | 'project_limit'
   | 'queue_routing_requires_reconciliation'
   | 'reauthentication_required'

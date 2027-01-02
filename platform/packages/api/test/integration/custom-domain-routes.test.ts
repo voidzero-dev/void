@@ -365,7 +365,10 @@ describe('a custom domain on a platform without a dedicated zone', () => {
     const { body } = await add();
 
     expect(body.cname_target).toBe('cname.apps.example.com');
-    expect(await status(body.id)).toMatchObject({ status: 'active' });
+    expect(body).not.toHaveProperty('zone_setup');
+    const active = await status(body.id);
+    expect(active).toMatchObject({ status: 'active' });
+    expect(active).not.toHaveProperty('zone_setup');
     expect(changes).toEqual([
       'POST custom hostname',
       `POST route ${ROUTE} ${ROUTER}`,
@@ -703,6 +706,44 @@ describe('removing the route', () => {
     expect(response.status, await response.text()).toBe(200);
     expect(routes.map(({ pattern }) => pattern)).not.toContain(ROUTE);
     expect(await env.db.select().from(domains)).toEqual([]);
+  });
+});
+
+describe('a domain that an administrator assigned to a project', () => {
+  const assign = (project_id: string) =>
+    env.db.insert(domains).values({
+      id: 'dom_assigned',
+      project_id,
+      hostname: HOSTNAME,
+      cf_hostname_id: 'zone-of-the-domain',
+      status: 'active',
+      zone_setup: { revision: 1, step: 'https', error: null, activatedAt: null },
+    });
+
+  it("gets no route in the platform's zone from the hourly job", async () => {
+    const { project } = await liveProject();
+    await assign(project.id);
+
+    await run('0 * * * *');
+
+    expect(routeCalls).toEqual({});
+    expect(routesOfDomain()).toEqual([]);
+  });
+
+  it("loses the route in the platform's zone that it had as a custom domain", async () => {
+    const { project, add, status, remove } = await liveProject();
+    const { body } = await add();
+    await status(body.id);
+    answerRoutes = (method) => (method === 'DELETE' ? cfError('Unavailable', 503) : undefined);
+    await remove(body.id);
+    answerRoutes = undefined;
+    expect(routesOfDomain()).toHaveLength(1);
+
+    await assign(project.id);
+    await makeJobsDue();
+    await run(FAST_CRON);
+
+    expect(routesOfDomain()).toEqual([]);
   });
 });
 
@@ -1896,6 +1937,31 @@ describe('a hostname that another project adds while its old route is being dele
     await makeJobsDue();
     await run(FAST_CRON);
     expect(routesOfDomain()).toEqual([]);
+  });
+
+  it('keeps its routing entry when a second deletion for the old project overlaps', async () => {
+    const first = await liveProject();
+    const old = await first.add();
+    await first.status(old.body.id);
+    const second = await liveProject('docs');
+    let next: Awaited<ReturnType<typeof second.add>> | undefined;
+    // The second request has read the domain. Before it has the lock, the first one ends and the
+    // other project gets the hostname.
+    const transaction = env.db.transaction.bind(env.db);
+    vi.spyOn(env.db, 'transaction').mockImplementationOnce(async (...args) => {
+      expect(await first.remove(old.body.id)).toMatchObject({ ok: true });
+      next = await second.add();
+      expect(await second.status(next.body.id)).toMatchObject({ status: 'active' });
+      return transaction(...args);
+    });
+
+    const overlapping = await first.request(`/domains/${old.body.id}`, { method: 'DELETE' });
+    expect(JSON.parse(String(await env.ROUTING.get(`domain:${HOSTNAME}`)))).toMatchObject({
+      projectId: second.project.id,
+    });
+    expect(await second.status(String(next?.body.id))).toMatchObject({ status: 'active' });
+    expect(routesOfDomain()).toHaveLength(1);
+    expect(overlapping.status).toBe(404);
   });
 
   it('has a route when the deletion ends just before it becomes active', async () => {

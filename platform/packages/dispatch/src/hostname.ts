@@ -46,8 +46,17 @@ export function extractSubdomainSlug(
   hostname: string,
   baseHostname: string = SITE_DOMAIN,
 ): string | null {
+  const name = splitName(hostname);
+  return name ? extractSlug(name.parent, baseHostname) : null;
+}
+
+/**
+ * The first label of a hostname and what it is below, or null when that label can't be a name.
+ *
+ * Example: "x.my-app.void.app" → { label: "x", parent: "my-app.void.app" }
+ */
+export function splitName(hostname: string): { label: string; parent: string } | null {
   const dot = hostname.indexOf('.');
-  return PROJECT_LABEL.test(hostname.slice(0, Math.max(dot, 0)))
-    ? extractSlug(hostname.slice(dot + 1), baseHostname)
-    : null;
+  const label = hostname.slice(0, Math.max(dot, 0));
+  return PROJECT_LABEL.test(label) ? { label, parent: hostname.slice(dot + 1) } : null;
 }

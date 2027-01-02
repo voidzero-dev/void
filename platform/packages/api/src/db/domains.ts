@@ -1,4 +1,4 @@
-import { and, asc, eq, gte, inArray, or } from 'drizzle-orm';
+import { and, asc, eq, gte, inArray, isNotNull, isNull } from 'drizzle-orm';
 import { generateId } from '../id.ts';
 import type { DomainVerificationData } from '../schema.ts';
 import { domains } from '../schema.ts';
@@ -23,6 +23,30 @@ export async function createDomain(
       hostname,
       cf_hostname_id: cfHostnameId,
       verification_data: verificationData ?? null,
+    })
+    .returning();
+  return row;
+}
+
+/**
+ * Assign a zone of the platform's Cloudflare account to a project. It needs no verification, so it is
+ * active from the start.
+ */
+export async function createProjectDomain(
+  db: Db,
+  projectId: string,
+  hostname: string,
+  zoneId: string,
+): Promise<Domain> {
+  const [row] = await db
+    .insert(domains)
+    .values({
+      id: generateId('dom'),
+      project_id: projectId,
+      hostname,
+      cf_hostname_id: zoneId,
+      zone_setup: { revision: 1, step: 'access', error: null, activatedAt: null },
+      status: 'active',
     })
     .returning();
   return row;
@@ -63,17 +87,77 @@ export async function getDomainByHostname(db: Db, hostname: string): Promise<Dom
   return row ?? null;
 }
 
-export async function getDomainByHostnameOrCfHostnameId(
+/** The custom domain with this hostname, or null. A project domain isn't a custom domain. */
+export async function getCustomDomainByHostname(db: Db, hostname: string): Promise<Domain | null> {
+  const domain = await getDomainByHostname(db, hostname);
+  return domain?.zone_setup ? null : domain;
+}
+
+/** The custom domain with this custom hostname at Cloudflare. */
+export async function getCustomDomainByHostnameId(
   db: Db,
-  hostname: string,
   cfHostnameId: string,
 ): Promise<Domain | null> {
   const [row] = await db
     .select()
     .from(domains)
-    .where(or(eq(domains.hostname, hostname), eq(domains.cf_hostname_id, cfHostnameId)))
+    .where(and(eq(domains.cf_hostname_id, cfHostnameId), isNull(domains.zone_setup)))
     .limit(1);
   return row ?? null;
+}
+
+/** A domain in the API of a project, where every member can read it. */
+export type ShownDomain = Omit<Domain, 'cf_hostname_id' | 'zone_setup'> & {
+  /** The ID of the custom hostname. */
+  readonly cf_hostname_id?: string;
+  /** An administrator assigned the domain, so the project can't change it. */
+  readonly project_domain?: true;
+};
+
+/**
+ * The row of a project domain is active from the start, because its route is. This returns it as
+ * pending until the domain passed the HTTPS check. Only administrators get the zone ID and the last
+ * setup error, which can contain DNS records.
+ */
+export function shownDomain(domain: Domain): ShownDomain {
+  const { cf_hostname_id, zone_setup, ...shown } = domain;
+  return zone_setup
+    ? { ...shown, project_domain: true, status: zone_setup.activatedAt ? shown.status : 'pending' }
+    : { ...shown, cf_hostname_id };
+}
+
+/** The fields of a project domain that the project's routes need. */
+export type AssignedProjectDomain = Readonly<{
+  /** The ID of this assignment. */
+  id: string;
+  hostname: string;
+  /** `*.<slug>.<platform domain>` is redirected to this domain. */
+  redirectsOldSubdomains: boolean;
+}>;
+
+export function projectDomainOf(rows: ReadonlyArray<Domain>): AssignedProjectDomain | null {
+  const row = rows.find((domain) => domain.zone_setup);
+  return row?.zone_setup
+    ? {
+        id: row.id,
+        hostname: row.hostname,
+        redirectsOldSubdomains: row.zone_setup.activatedAt !== null,
+      }
+    : null;
+}
+
+/** The domain that an administrator assigned to the project, or null. A project has at most one. */
+export async function getProjectDomain(
+  db: Db,
+  projectId: string,
+): Promise<AssignedProjectDomain | null> {
+  return projectDomainOf(
+    await db
+      .select()
+      .from(domains)
+      .where(and(eq(domains.project_id, projectId), isNotNull(domains.zone_setup)))
+      .limit(1),
+  );
 }
 
 export async function getDomain(db: Db, id: string): Promise<Domain | null> {
@@ -97,13 +181,14 @@ export async function getPendingDomainsNewerThan(
     .where(and(eq(domains.status, 'pending'), gte(domains.created_at, isoCutoff)));
 }
 
+/** The active custom domains. A project domain has its routes in its own zone. */
 export async function getActiveDomains(
   db: Db,
 ): Promise<ReadonlyArray<Pick<Domain, 'id' | 'hostname'>>> {
   return db
     .select({ id: domains.id, hostname: domains.hostname })
     .from(domains)
-    .where(eq(domains.status, 'active'));
+    .where(and(eq(domains.status, 'active'), isNull(domains.zone_setup)));
 }
 
 export async function updateDomainStatus(

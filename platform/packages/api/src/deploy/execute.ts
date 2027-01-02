@@ -72,7 +72,8 @@ import {
 } from '../plans.ts';
 import { ProjectAccessDeniedError, projectAccessErrorResponse } from '../project-access.ts';
 import { ProjectRequiresNormalizationError, requireNormalizedProject } from '../project-state.ts';
-import { inspectProjectSubdomains } from '../project-subdomains.ts';
+import { inspectProjectSubdomains, projectDomainChangedMessage } from '../project-subdomains.ts';
+import type { ProjectSubdomainPlacement } from '../project-subdomains.ts';
 import {
   DurableObjectHostsNotInPlaceError,
   finishAfterHostMoves,
@@ -862,6 +863,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
   }
   // Admission decides. The queued run checks protection again under the cutover lock.
   let certificateWarning = execution?.operation.payload.certificateWarning;
+  let inspectedSubdomains: ProjectSubdomainPlacement | undefined;
   if (incomingManifest.subdomains && !execution) {
     const inspected = await inspectProjectSubdomains(context.env, context.get('db'), project);
     if ('refusal' in inspected) {
@@ -869,6 +871,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       return deployRejected(context, status, code, message);
     }
     certificateWarning = inspected.certificateWarning;
+    inspectedSubdomains = inspected.placement;
   }
   if (workerInput && uploadPrefix !== null && !storeInput) {
     const uploadProblem = await uploadedWorkerInputProblem(
@@ -913,6 +916,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       }
     | { receipt: string }
     | { canceling: string }
+    | { projectDomainChanged: string }
     | { conflictingFlagSecret: string }
     | { recoveryFailed: string }
     | {
@@ -1132,7 +1136,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
             deploymentId: protectedDeployment.id,
             trigger: 'recovery',
           });
-          await markUnusedProjectSubdomains(tx, projectId, cutoverManifest);
+          await markUnusedProjectSubdomains(tx, projectId, cutoverManifest.subdomains === true);
           recoveredCutover = { ...protectedDeployment, status: 'live', retained: true };
           recoveredDeploymentId = protectedDeployment.id;
           replacedDeploymentId = committedActiveDeploymentId;
@@ -1435,6 +1439,18 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       const currentLiveDeployment =
         recoveredCutover ??
         (committedActiveDeploymentId ? await getDeployment(tx, committedActiveDeploymentId) : null);
+      if (inspectedSubdomains) {
+        // A cutover that this admission finished is the live deployment now.
+        const changed = await projectDomainChangedMessage(
+          context.env,
+          tx,
+          { ...lockedProject, active_deployment_id: currentLiveDeployment?.id ?? null },
+          inspectedSubdomains,
+        );
+        if (changed) {
+          return { projectDomainChanged: changed } as const;
+        }
+      }
       // Store modules must still exist. The collector takes this lock too, and
       // the module index written below protects them once this commits. The
       // lookup reads only the hashes this deploy names, so a store that grows
@@ -1454,6 +1470,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
         cliVersion,
         billingUserId: lockedAccess.owner.id,
         initiatedByUserId: actor.id,
+        platformSubdomains: inspectedSubdomains?.onPlatformDomain,
       });
       // Protect the stored segments this deploy reuses before admission. Unlike
       // new uploads, they have no pending expiry. GC takes this same project
@@ -1622,6 +1639,14 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
   // stale-input sweep removes it.
   if (stagedInput && !workerInput && !('deployment' in precheckResult)) {
     await paginatedR2Delete(context.env.STATIC_ASSETS_R2, stagedInput.prefix).catch(() => {});
+  }
+  if ('projectDomainChanged' in precheckResult) {
+    return deployRejected(
+      context,
+      409,
+      'project_domain_changed',
+      precheckResult.projectDomainChanged,
+    );
   }
   if ('conflictingFlagSecret' in precheckResult) {
     return deployRejected(

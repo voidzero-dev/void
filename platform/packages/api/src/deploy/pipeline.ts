@@ -17,7 +17,6 @@ import type { CronSyncState } from '../cron-scheduler-client.ts';
 import {
   enqueueProjectCleanupJobs,
   getProject,
-  getUser,
   getDeployment,
   updateDeploymentManifest,
   updateDeploymentStatus,
@@ -32,20 +31,13 @@ import {
 } from '../deployment-execution.ts';
 import type { ApiEnv } from '../env.ts';
 import type { DeployLogger } from '../observability/logger.ts';
-import { PLAN_CATALOG_SETTING, resolvePlanLimits } from '../plans.ts';
-import { getPlatformSetting } from '../platform-settings.ts';
+import { resolvePlanLimits } from '../plans.ts';
 import { ensureProjectIngress, projectIngressCleanupJob } from '../project-ingress.ts';
 import { restoreQueueConsumer, snapshotQueueConsumer } from '../provisioning/cloudflare-api.ts';
 import type { QueueConsumerInfo } from '../provisioning/cloudflare-api.ts';
 import { SEVERAL_IMAGES_ADMISSION_PROTOCOL } from '../provisioning/sandbox-controller.ts';
-import {
-  computeDispatchLimits,
-  isDomainRouteKey,
-  projectRouteKey,
-  resolveRoutingUndo,
-} from '../routing.ts';
+import { resolveRoutingUndo } from '../routing.ts';
 import { deployments } from '../schema.ts';
-import { routingSuspensionReason } from '../suspension.ts';
 import { isWithinLimit } from '../tiers.ts';
 import type {
   DeployManifest,
@@ -57,8 +49,7 @@ import type {
 import type { WorkerModule } from '../worker-upload.ts';
 import {
   resolveProjectZeroTrustRoutingForPublication,
-  rewriteProjectRouteMetadata,
-  withProjectZeroTrustRouting,
+  projectRouteRefresh,
 } from '../zero-trust/routing.ts';
 import { approvedSegmentContentCheck, verifyApprovedAssets } from './approved-assets.ts';
 import { recoverFailedDeployment } from './compensate.ts';
@@ -331,27 +322,10 @@ export async function runDeploymentPipeline(input: {
       await withProjectCompensationFence(async (txDb) => {
         const zeroTrust = await resolveProjectZeroTrustRoutingForPublication(txDb, projectId);
         const currentProject = await getProject(txDb, projectId);
-        const currentOwner = currentProject ? await getUser(txDb, currentProject.user_id) : null;
-        if (!currentProject || !currentOwner) {
-          throw new Error('project owner is unavailable during routing compensation');
+        if (!currentProject) {
+          throw new Error('project is unavailable during routing compensation');
         }
-        const refreshPolicy =
-          currentOwner.id !== owner.id ||
-          currentOwner.plan !== owner.plan ||
-          (await getPlatformSetting(txDb, PLAN_CATALOG_SETTING)) !== null;
-        const committedDeployment =
-          refreshPolicy && currentProject.active_deployment_id
-            ? await getDeployment(txDb, currentProject.active_deployment_id)
-            : null;
-        const committedManifest = committedDeployment?.manifest
-          ? (JSON.parse(committedDeployment.manifest) as DeployManifest)
-          : null;
-        const currentLimits = refreshPolicy
-          ? computeDispatchLimits(
-              await resolvePlanLimits(txDb, currentOwner.plan),
-              committedManifest?.limits,
-            )
-          : null;
+        const refresh = await projectRouteRefresh(txDb, currentProject, zeroTrust);
         const errors: Array<unknown> = [];
         for (const [key, previous] of [...routingValuesBeforeWrite].reverse()) {
           try {
@@ -366,19 +340,7 @@ export async function runDeploymentPipeline(input: {
             if (undo.value === null) {
               await context.env.ROUTING.delete(key);
             } else {
-              let value = undo.value;
-              if (key === projectRouteKey(project) || isDomainRouteKey(key)) {
-                value = refreshPolicy
-                  ? rewriteProjectRouteMetadata(JSON.parse(value) as Record<string, unknown>, {
-                      projectId,
-                      userId: currentOwner.id,
-                      limits: currentLimits,
-                      suspended: routingSuspensionReason(currentOwner.suspended_reason),
-                      zeroTrust,
-                    })
-                  : withProjectZeroTrustRouting(value, zeroTrust, projectId);
-              }
-              await context.env.ROUTING.put(key, value);
+              await context.env.ROUTING.put(key, await refresh(key, undo.value));
             }
           } catch (error) {
             errors.push(error);
@@ -613,7 +575,10 @@ export async function runDeploymentPipeline(input: {
       }
 
       if (!hasWorkerFiles && currentLiveDeployment && currentLiveDeployment.status === 'live') {
-        const sameManifest = currentLiveDeployment.manifest === finalManifestRaw;
+        // The same subdomains can also be served in another place now, after a certificate check.
+        const sameManifest =
+          currentLiveDeployment.manifest === finalManifestRaw &&
+          currentLiveDeployment.platform_subdomains === preDeployment.platform_subdomains;
         // Admission found every asset stored, so equal indexes serve equal bytes.
         // A deployment from before segments may serve assets from KV or an
         // unscoped store, so redeploying it always writes a new index.

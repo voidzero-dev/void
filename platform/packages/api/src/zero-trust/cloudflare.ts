@@ -577,6 +577,16 @@ export class ZeroTrustCloudflareClient {
       : null;
   }
 
+  /** Whether the application exists at Cloudflare and has all of `destinations`. */
+  async applicationHasDestinations(
+    id: string,
+    destinations: ReadonlyArray<string>,
+  ): Promise<boolean> {
+    const application = await this.application(id);
+    const existing = application ? destinationList(application) : [];
+    return destinations.every((destination) => existing.includes(destination));
+  }
+
   async inspectApplication(
     application: ManagedAccessApplication,
     spec: AccessApplicationSpec,

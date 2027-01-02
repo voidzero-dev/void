@@ -5,6 +5,7 @@ import { describeLimitExceeded } from '../../src/routing-limits.ts';
 import {
   applyRoutingSuspension,
   buildRoutingJson,
+  subdomainRouteFields,
   buildStaticRoutingJson,
   computeDispatchLimits,
   resolveRoutingUndo,
@@ -32,6 +33,7 @@ describe.each([
           deploymentId: 'dep_1',
           dispatchLimits: null,
           assetConfig: { not_found_handling: 'none' },
+          subdomainRoute: {},
           manifest: {
             version: 3,
             bindings: {},
@@ -58,6 +60,10 @@ describe.each([
         deploymentId: 'dep_1',
         dispatchLimits: null,
         assetConfig: { not_found_handling: 'none' },
+        subdomainRoute: subdomainRouteFields(
+          { enabled: subdomains === true, onPlatformDomain: subdomains === true },
+          null,
+        ),
         manifest: {
           version: 3,
           bindings: {},
@@ -372,6 +378,7 @@ describe('buildRoutingJson', () => {
     projectId: 'proj_1',
     userId: 'user_1',
     manifest: null,
+    subdomainRoute: {},
     deploymentId: 'dep_1',
     dispatchLimits: null,
   };
@@ -464,6 +471,7 @@ describe('buildStaticRoutingJson', () => {
         deploymentId: 'dep_1',
         assetConfig: { not_found_handling: 'single-page-application' },
         manifest: null,
+        subdomainRoute: {},
       }),
     );
     expect(parsed.staticDeploymentId).toBe('dep_1');

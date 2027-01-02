@@ -3117,7 +3117,13 @@ describe('POST /projects/:id/rollback', () => {
       expect(response.status).toBe(500);
       expect(injected).toBe(true);
       expect((await db.getProject(realDb, project.id))?.active_deployment_id).toBe(target.id);
-      expect(await env.ROUTING.get(project.slug)).toBe(previousRouting);
+      // The deployment's own fields are the old ones. The owner and the limits come from the database.
+      expect(JSON.parse((await env.ROUTING.get(project.slug))!)).toEqual({
+        workerName: 'previous-route',
+        version: target.id,
+        userId: user.id,
+        limits: { cpuMs: 10, subRequests: 50 },
+      });
       expect((await db.getActiveDeployment(realDb, project.id))?.source).not.toBe('rollback-lease');
     } finally {
       setTestDb(realDb);

@@ -486,6 +486,8 @@ export async function readPlatformProjectSlugsConnection(
 /**
  * Cleanup jobs that deleted projects left for the running platform, by kind.
  * Only the platform Worker runs them, so --purge-resources waits for them.
+ * A separate domain has a job from the start, which has nothing to do while a
+ * project has the domain.
  */
 export async function readPendingProjectCleanupConnection(
   client: QueryConnection,
@@ -497,7 +499,11 @@ export async function readPendingProjectCleanupConnection(
     return [];
   }
   const rows = await client.query<{ kind: string; jobs: number; last_error: string | null }>(
-    'SELECT "kind", count(*)::int AS "jobs", max("last_error") AS "last_error" FROM "project_cleanup_jobs" GROUP BY "kind" ORDER BY "kind"',
+    `SELECT "kind", count(*)::int AS "jobs", max("last_error") AS "last_error"
+     FROM "project_cleanup_jobs"
+     WHERE "kind" <> 'project-domain'
+       OR NOT EXISTS (SELECT 1 FROM "domains" WHERE "id" = "payload"->>'assignment')
+     GROUP BY "kind" ORDER BY "kind"`,
   );
   return rows.rows.map((row) => ({ kind: row.kind, jobs: row.jobs, lastError: row.last_error }));
 }

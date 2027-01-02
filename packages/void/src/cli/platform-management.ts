@@ -123,8 +123,8 @@ import { commandArgument } from './platform-setup.ts';
 import {
   assertPlatformProjectsGone,
   checkPurgeResourcesCredentials,
-  CUSTOM_DOMAIN_ROUTE_JOB,
   describePurgeResourcesPlan,
+  domainsLeftByRollback,
   isPlatformTailWorker,
   isPurgeResourcesCandidate,
   isPurgedAccessResource,
@@ -444,17 +444,11 @@ export async function runInstalledPlatformCommand(
       ? databaseLock.readPendingCleanup
       : () => readPendingProjectCleanup(databaseUrl, manifest.id, manifest.ownershipNonce);
 
-    if (
-      args.subcommand === 'rollback' &&
-      runtime?.manifest.customDomainRoutes !== 1 &&
-      // Missing when a plan can't reach the database.
-      assertRollbackSafe
-    ) {
-      const left = (await readPendingCleanup?.()) ?? [];
-      if (left.some(({ kind }) => kind === CUSTOM_DOMAIN_ROUTE_JOB)) {
-        log.warn(
-          "Removed custom domains can still have Workers routes in your zone. The older version doesn't delete them. The next upgrade does, and so does `void platform uninstall --purge-resources`.",
-        );
+    // Without `assertRollbackSafe`, a plan couldn't reach the database.
+    if (args.subcommand === 'rollback' && runtime && assertRollbackSafe) {
+      const left = domainsLeftByRollback(runtime.manifest, (await readPendingCleanup?.()) ?? []);
+      if (left) {
+        log.warn(left);
       }
     }
     if (args.subcommand === 'disable') {

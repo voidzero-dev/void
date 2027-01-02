@@ -98,7 +98,7 @@ export function formatDeploySummary(details: DeploySummaryDetails): string {
       certificateWarning || details.certificateWarning
         ? `${pc.dim(' · ')}${pc.yellow('certificate not checked')}`
         : '';
-    rows.push(['Names', pc.bold(hostname) + unchecked]);
+    rows.push(['Subdomains', pc.bold(hostname) + unchecked]);
   }
   if (details.typeLabel) {
     rows.push(['Type', details.typeLabel]);

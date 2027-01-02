@@ -4,12 +4,18 @@ import {
   readPlatformApplication,
 } from '@void/platform';
 import { and, eq, isNotNull, or, sql } from 'drizzle-orm';
-import type { Db, DbOrTx } from '../db.ts';
-import { getDomainsByProjectId, mayServeSubdomains, routedDeploymentManifest } from '../db.ts';
+import type { Db, DbOrTx, DeploymentSubdomains } from '../db.ts';
+import {
+  deploymentSubdomains,
+  getDomainsByProjectId,
+  getProjectDomain,
+  getRoutedDeployment,
+  mayServeSubdomains,
+} from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { decryptPlatformCredential } from '../project-secrets.ts';
 import { projectZeroTrust } from '../schema.ts';
-import type { DeployManifest, Project, ProjectZeroTrust } from '../types.ts';
+import type { Domain, Project, ProjectZeroTrust } from '../types.ts';
 import { resolveZeroTrustApplicationEnvironment } from './application.ts';
 import { ZeroTrustCloudflareClient } from './cloudflare.ts';
 import {
@@ -23,11 +29,74 @@ import { errorMessage, ZeroTrustUnavailableError } from './errors.ts';
 export const MAX_ZERO_TRUST_CUSTOM_DOMAINS_PER_PROJECT = 100;
 
 /**
- * An Access application takes 100 destinations. In a protected project's one, the names of
- * `routing.subdomains` use one of them.
+ * An Access application takes 100 destinations. In a protected project's one, the subdomains of
+ * `routing.subdomains` use one of them, and the subdomains of a project domain use another.
  */
-export function projectCustomDomainLimit(protectedSubdomains: boolean): number {
-  return MAX_ZERO_TRUST_CUSTOM_DOMAINS_PER_PROJECT - (protectedSubdomains ? 1 : 0);
+function projectCustomDomainLimit(
+  uses: Readonly<{ protectedSubdomains: boolean; projectDomain: boolean }>,
+): number {
+  return (
+    MAX_ZERO_TRUST_CUSTOM_DOMAINS_PER_PROJECT -
+    (uses.protectedSubdomains ? 1 : 0) -
+    (uses.projectDomain ? 1 : 0)
+  );
+}
+
+/**
+ * The domains of a project if one of its Access applications lists them, or null. The application of
+ * a protected project does, and of a public one with `managePublicCustomDomains`.
+ */
+async function domainsAtAccess(
+  db: Db,
+  projectId: string,
+  protectedProject: boolean,
+): Promise<ReadonlyArray<Domain> | null> {
+  return protectedProject || (await readZeroTrustConfigurationStrict(db))?.managePublicCustomDomains
+    ? getDomainsByProjectId(db, projectId)
+    : null;
+}
+
+export type ProjectDomainLimit = Readonly<{
+  /** The domains that the project has, also the ones that aren't active yet. */
+  count: number;
+  limit: number;
+  protectedProject: boolean;
+  protectedSubdomains: boolean;
+  projectDomain: boolean;
+}>;
+
+/**
+ * How many domains the project can have, now or after a change that `adds` something, or null without
+ * a limit. A domain that isn't active yet counts, because Access lists it as soon as it is.
+ */
+export async function projectDomainLimit(
+  db: Db,
+  project: Pick<Project, 'id' | 'active_deployment_id'>,
+  adds: Readonly<{ projectDomain?: true; subdomains?: true }> = {},
+): Promise<ProjectDomainLimit | null> {
+  const protectedProject =
+    (await getProjectZeroTrustState(db, project.id))?.desired_protected === true;
+  const listed = await domainsAtAccess(db, project.id, protectedProject);
+  if (!listed) {
+    return null;
+  }
+  const protectedSubdomains =
+    protectedProject && (adds.subdomains ?? (await mayServeSubdomains(db, project)));
+  const projectDomain = adds.projectDomain ?? listed.some((domain) => domain.zone_setup);
+  return {
+    count: listed.length,
+    limit: projectCustomDomainLimit({ protectedSubdomains, projectDomain }),
+    protectedProject,
+    protectedSubdomains,
+    projectDomain,
+  };
+}
+
+/** What Access protects for a domain row: `*.<domain>` doesn't cover the domain itself. */
+export function domainDestinations(
+  domain: Pick<Domain, 'hostname' | 'zone_setup'>,
+): ReadonlyArray<string> {
+  return domain.zone_setup ? [domain.hostname, `*.${domain.hostname}`] : [domain.hostname];
 }
 
 export function installationId(env: ApiEnv['Bindings']): string {
@@ -193,8 +262,18 @@ export async function updateProjectState(
   return row;
 }
 
+/** The hostnames of the API, dashboard, proxy and email gateway. */
+export function platformServiceHostnames(env: PlatformAddressEnv): ReadonlyArray<string> {
+  return urlHostnames([
+    env.AUTH_REDIRECT_URI,
+    env.DASHBOARD_URL,
+    env.PROXY_URL,
+    env.EMAIL_GATEWAY_ORIGIN,
+  ]);
+}
+
 /** The hostnames of the platform's own URLs that are set. An installation may lack some. */
-export function urlHostnames(values: ReadonlyArray<string | undefined>): ReadonlyArray<string> {
+function urlHostnames(values: ReadonlyArray<string | undefined>): ReadonlyArray<string> {
   return values.flatMap((value) =>
     !!value && URL.canParse(value) ? [new URL(value).hostname.toLowerCase()] : [],
   );
@@ -208,14 +287,7 @@ type PlatformAddressEnv = Pick<
 /** A platform hostname that `wildcard` covers at any depth, or null. */
 export function platformHostnameUnder(env: PlatformAddressEnv, wildcard: string): string | null {
   const suffix = wildcard.slice(1).toLowerCase();
-  return (
-    urlHostnames([
-      env.AUTH_REDIRECT_URI,
-      env.DASHBOARD_URL,
-      env.PROXY_URL,
-      env.EMAIL_GATEWAY_ORIGIN,
-    ]).find((hostname) => hostname.endsWith(suffix)) ?? null
-  );
+  return platformServiceHostnames(env).find((hostname) => hostname.endsWith(suffix)) ?? null;
 }
 
 function assertOutsidePlatformHostnames(
@@ -241,6 +313,7 @@ function assertOutsidePlatformHostnames(
 /** The hostnames an Access application of the project lists. */
 export type ProjectDestinations = Readonly<{
   platform: ReadonlyArray<string>;
+  /** Custom domains, and the project domain with `*.<domain>`, also without `routing.subdomains`. */
   custom: ReadonlyArray<string>;
   /**
    * `*.<project>.<domain>` while the routed deployment has `routing.subdomains`. The shared
@@ -250,6 +323,15 @@ export type ProjectDestinations = Readonly<{
   subdomains: ReadonlyArray<string>;
 }>;
 
+/** Whether `*.<slug>.<platform domain>` is served or redirected to the project's domain. */
+async function publicSubdomainsWork(
+  db: Db,
+  project: Pick<Project, 'id'>,
+  { enabled, onPlatformDomain }: DeploymentSubdomains,
+): Promise<boolean> {
+  return enabled && (onPlatformDomain || (await getProjectDomain(db, project.id)) !== null);
+}
+
 export async function projectDestinations(
   env: ApiEnv['Bindings'],
   db: Db,
@@ -258,7 +340,7 @@ export async function projectDestinations(
   options: Readonly<{
     verifiedDomainId?: string;
     /** The deployment a route switch is about to serve; otherwise the routed one is read. */
-    next?: Pick<DeployManifest, 'subdomains'> | null;
+    next?: DeploymentSubdomains;
   }> = {},
 ): Promise<ProjectDestinations> {
   const application = readPlatformApplication(
@@ -266,38 +348,33 @@ export async function projectDestinations(
   );
   // A public exception opens the names, so it follows the route exactly. A protected application
   // only asks for a sign-in, and deleting it would lose the audience a failed switch restores.
-  const listsSubdomains =
-    options.next !== undefined
-      ? options.next?.subdomains
-      : protectedProject
-        ? await mayServeSubdomains(db, project)
-        : (await routedDeploymentManifest(db, project))?.subdomains;
+  const listsSubdomains = protectedProject
+    ? (options.next?.enabled ?? (await mayServeSubdomains(db, project)))
+    : await publicSubdomainsWork(
+        db,
+        project,
+        options.next ?? deploymentSubdomains(await getRoutedDeployment(db, project)),
+      );
   const wildcard = listsSubdomains ? platformProjectSubdomains(project, application) : null;
   const subdomains = wildcard ? [wildcard] : [];
   const platform = [...new Set(platformProjectHostnames(project, application))];
   assertOutsidePlatformHostnames(env, [...platform, ...subdomains]);
-  if (
-    !protectedProject &&
-    !(await readZeroTrustConfigurationStrict(db))?.managePublicCustomDomains
-  ) {
+  const domains = await domainsAtAccess(db, project.id, protectedProject);
+  if (!domains) {
     return { platform, custom: [], subdomains };
   }
-  const custom = [
-    ...new Set(
-      (await getDomainsByProjectId(db, project.id))
-        // Public rules must never authorize an unverified hostname. Activation passes
-        // its freshly verified domain while the durable row is still pending.
-        .filter(
-          (domain) =>
-            protectedProject ||
-            domain.status === 'active' ||
-            domain.id === options.verifiedDomainId,
-        )
-        .map((domain) => domain.hostname),
-    ),
-  ];
-  const limit = projectCustomDomainLimit(protectedProject && subdomains.length > 0);
-  if (custom.length > limit) {
+  // Public rules must never authorize an unverified hostname. Activation passes
+  // its freshly verified domain while the durable row is still pending.
+  const listed = domains.filter(
+    (domain) =>
+      protectedProject || domain.status === 'active' || domain.id === options.verifiedDomainId,
+  );
+  const custom = [...new Set(listed.flatMap(domainDestinations))];
+  const limit = projectCustomDomainLimit({
+    protectedSubdomains: protectedProject && subdomains.length > 0,
+    projectDomain: listed.some((domain) => domain.zone_setup),
+  });
+  if (listed.length > limit) {
     throw new ZeroTrustUnavailableError(
       `Project Zero Trust supports at most ${limit} custom domains for this project.`,
     );

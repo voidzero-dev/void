@@ -211,13 +211,13 @@ describe('workers.dev routing', () => {
     const cache = { match: vi.fn(), put: vi.fn(), delete: vi.fn() };
     vi.stubGlobal('caches', { default: cache });
     const request = new Request(`https://${hostname}/page`);
-    await applicationEdgeCache.match(request);
-    await applicationEdgeCache.put(request, new Response('body'));
-    await applicationEdgeCache.delete(request);
+    await applicationEdgeCache({}).match(request);
+    await applicationEdgeCache({}).put(request, new Response('body'));
+    await applicationEdgeCache({}).delete(request);
     expect(cache.match).not.toHaveBeenCalled();
     expect(cache.put).not.toHaveBeenCalled();
     expect(cache.delete).not.toHaveBeenCalled();
-    await applicationEdgeCache.match(new Request('https://kitchen-sink.example.com/page'));
+    await applicationEdgeCache({}).match(new Request('https://kitchen-sink.example.com/page'));
     expect(cache.match).toHaveBeenCalledTimes(1);
   });
 });

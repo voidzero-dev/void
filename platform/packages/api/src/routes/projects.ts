@@ -5,7 +5,6 @@ import {
 } from '@void/deploy-cloudflare/api';
 import { isDestructiveSql, NON_ERROR_REQUEST_OUTCOMES, tokenizeSql } from '@void/deploy-core';
 import { readTextPrefix, retry, sleep } from '@void/deploy-core/async';
-import type { ProjectZeroTrustRouting } from '@void/edge';
 import { sql as drizzleSql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
@@ -48,6 +47,9 @@ import {
   getTerminalFailedDeployments,
   getDomainsByProjectId,
   getDomainsByProjectIds,
+  deploymentSubdomains,
+  getProjectDomain,
+  setPlatformSubdomains,
   getDeployment,
   getActiveDeployment,
   createDeployment,
@@ -129,7 +131,8 @@ import { recordProjectAuditEvent, userActor } from '../project-audit.ts';
 import { MAX_SLUG_LENGTH, heldProjectNameMessage, projectNameError } from '../project-names.ts';
 import { encryptProjectSecret, decryptProjectSecret } from '../project-secrets.ts';
 import { ProjectRequiresNormalizationError, requireNormalizedProject } from '../project-state.ts';
-import { inspectProjectSubdomains } from '../project-subdomains.ts';
+import { inspectProjectSubdomains, projectDomainChangedMessage } from '../project-subdomains.ts';
+import type { ProjectSubdomainPlacement } from '../project-subdomains.ts';
 import { projectWithUrl } from '../project-url.ts';
 import {
   CloudflareApiError,
@@ -173,6 +176,7 @@ import {
   initializeNewProjectUsagePolicy,
   buildRoutingJson,
   buildStaticRoutingJson,
+  subdomainRouteFields,
   computeDispatchLimits,
   resolveRoutingUndo,
 } from '../routing.ts';
@@ -197,6 +201,7 @@ import {
   switchProjectProtection,
 } from '../zero-trust/project.ts';
 import {
+  projectRouteRefresh,
   resolveProjectZeroTrustRoutingForPublication,
   withProjectZeroTrustRouting,
 } from '../zero-trust/routing.ts';
@@ -1069,6 +1074,7 @@ const app = new Hono<ApiEnv>()
       return deploymentNotRetained(context, deploymentId);
     }
     let certificateWarning: string | undefined;
+    let inspectedSubdomains: ProjectSubdomainPlacement | undefined;
     if (preCheck.manifest) {
       const manifest = JSON.parse(preCheck.manifest) as DeployManifest;
       if (manifest.sandbox && !getPlatformCapabilities(context.env).sandbox) {
@@ -1084,6 +1090,7 @@ const app = new Hono<ApiEnv>()
           return apiError(context, status, code, message);
         }
         certificateWarning = inspected.certificateWarning;
+        inspectedSubdomains = inspected.placement;
       }
     }
 
@@ -1094,7 +1101,10 @@ const app = new Hono<ApiEnv>()
     // we restore KV, cron, and queue state from the callback's undo log.
     let rollbackLeaseId: string | undefined;
     const rollbackOwnerId = crypto.randomUUID();
-    const externalUndo: Array<(zeroTrust: ProjectZeroTrustRouting | null) => Promise<void>> = [];
+    /** `refresh` updates what changed in a route since the rollback read it. */
+    const externalUndo: Array<
+      (refresh: (key: string, raw: string) => string | Promise<string>) => Promise<void>
+    > = [];
     const routingValuesWritten = new Map<string, string | null>();
     let externalCompensated = false;
     let rollbackCommitted = false;
@@ -1237,6 +1247,17 @@ const app = new Hono<ApiEnv>()
             }
           }
           throw deploymentInProgress(activeDeploy.id);
+        }
+        if (inspectedSubdomains) {
+          const changed = await projectDomainChangedMessage(
+            context.env,
+            tx,
+            lockedProject,
+            inspectedSubdomains,
+          );
+          if (changed) {
+            throw new RollbackError(apiError(context, 409, 'project_domain_changed', changed));
+          }
         }
         const lease = await createDeployment(
           tx,
@@ -1429,14 +1450,20 @@ const app = new Hono<ApiEnv>()
           const outgoingManifest = outgoing?.manifest
             ? (JSON.parse(outgoing.manifest) as DeployManifest)
             : null;
+          const outgoingSubdomains = deploymentSubdomains(outgoing);
+          const subdomains = deploymentSubdomains({
+            ...target,
+            platform_subdomains:
+              inspectedSubdomains?.onPlatformDomain ?? target.platform_subdomains,
+          });
           const { zeroTrust, afterRouting } = await switchProjectProtection(
             context.env,
             tx,
             projectId,
-            manifest,
+            subdomains,
             {
               undo: {
-                outgoing: outgoingManifest,
+                outgoing: outgoingSubdomains,
                 record: (undo) => externalUndo.push(async () => undo()),
               },
             },
@@ -1448,9 +1475,9 @@ const app = new Hono<ApiEnv>()
           });
           // What a failed rollback puts back on the outgoing deployment's routes.
           const outgoingZeroTrust =
-            zeroTrust && (manifest?.subdomains || outgoingManifest?.subdomains)
+            zeroTrust && (subdomains.enabled || outgoingSubdomains.enabled)
               ? await resolveProjectZeroTrustRoutingForPublication(tx, projectId, {
-                  next: outgoingManifest,
+                  next: outgoingSubdomains,
                 })
               : zeroTrust;
           const targetType =
@@ -1488,6 +1515,13 @@ const app = new Hono<ApiEnv>()
             ? Object.keys(legacyAssets).length > 0
             : (target.asset_count ?? 0) > 0;
 
+          if (inspectedSubdomains) {
+            await setPlatformSubdomains(tx, target.id, inspectedSubdomains.onPlatformDomain);
+          }
+          const subdomainRoute = subdomainRouteFields(
+            subdomains,
+            await getProjectDomain(tx, projectId),
+          );
           let routingJson: string;
           if (isStaticDeployment) {
             const assetConfig = manifest?.assetConfig ?? {
@@ -1500,6 +1534,7 @@ const app = new Hono<ApiEnv>()
               deploymentId: target.id,
               assetConfig,
               manifest,
+              subdomainRoute,
               suspended: existingEntry?.suspended,
               zeroTrust,
             });
@@ -1510,6 +1545,7 @@ const app = new Hono<ApiEnv>()
               projectId,
               userId: lockedProject.user_id,
               manifest,
+              subdomainRoute,
               deploymentId: target.id,
               dispatchLimits,
               suspended: existingEntry?.suspended,
@@ -1529,7 +1565,7 @@ const app = new Hono<ApiEnv>()
           await setActiveDeployment(tx, projectId, target.id);
           // An open public request follows the live deployment (spec §5.5, edge #73).
           await retargetOpenPublicRequest(tx, projectId, target.id);
-          await markUnusedProjectSubdomains(tx, projectId, manifest);
+          await markUnusedProjectSubdomains(tx, projectId, subdomains.enabled);
 
           const snapshottedRoutingKeys = new Set<string>();
           const snapshotRoutingKey = async (key: string): Promise<void> => {
@@ -1538,7 +1574,7 @@ const app = new Hono<ApiEnv>()
             }
             const previous = await context.env.ROUTING.get(key);
             snapshottedRoutingKeys.add(key);
-            externalUndo.push(async (currentZeroTrust) => {
+            externalUndo.push(async (refresh) => {
               const written = routingValuesWritten.get(key);
               if (written === undefined) {
                 return;
@@ -1554,12 +1590,7 @@ const app = new Hono<ApiEnv>()
               if (undo.value === null) {
                 await context.env.ROUTING.delete(key);
               } else {
-                await context.env.ROUTING.put(
-                  key,
-                  key === projectRouteKey(lockedProject) || isDomainRouteKey(key)
-                    ? withProjectZeroTrustRouting(undo.value, currentZeroTrust, lockedProject.id)
-                    : undo.value,
-                );
+                await context.env.ROUTING.put(key, await refresh(key, undo.value));
               }
             });
           };
@@ -1803,7 +1834,12 @@ const app = new Hono<ApiEnv>()
             const compensationErrors: Array<unknown> = [];
             for (const undo of externalUndo.reverse()) {
               try {
-                await undo(outgoingZeroTrust);
+                // The project was locked since then, so only this rollback changed the routes.
+                await undo((key, raw) =>
+                  key === projectRouteKey(lockedProject) || isDomainRouteKey(key)
+                    ? withProjectZeroTrustRouting(raw, outgoingZeroTrust, lockedProject.id)
+                    : raw,
+                );
               } catch (compensationError) {
                 compensationErrors.push(compensationError);
               }
@@ -1942,13 +1978,15 @@ const app = new Hono<ApiEnv>()
                   // Corrupt or replaced ownership always suppresses stale undo.
                 }
               }
-              if (!stillOwnsLease) {
+              const currentProject = await getProject(tx, projectId);
+              if (!stillOwnsLease || !currentProject) {
                 return;
               }
               const zeroTrust = await resolveProjectZeroTrustRoutingForPublication(tx, projectId);
+              const refresh = await projectRouteRefresh(tx, currentProject, zeroTrust);
               for (const undo of [...externalUndo].reverse()) {
                 try {
-                  await undo(zeroTrust);
+                  await undo(refresh);
                 } catch (compensationError) {
                   compensationErrors.push(compensationError);
                 }

@@ -61,7 +61,7 @@ import type {
 import type { Env } from './env.ts';
 import { createErrorResponse, createMaintenanceResponse } from './error-page.ts';
 import { applyHeaderRules } from './headers.ts';
-import { extractSubdomainSlug } from './hostname.ts';
+import { extractSubdomainSlug, splitName } from './hostname.ts';
 import {
   readIsrCache,
   writeIsrCache,
@@ -92,7 +92,13 @@ import { recordPlatformLog, recordRequest, sendUsageEvent } from './metering.ts'
 import type { FailureKind, RequestType } from './metering.ts';
 import { classifyPageView, isHtmlResponse } from './page-view.ts';
 import type { PageView } from './page-view.ts';
-import { applicationEdgeCache, resolveProjectHostname } from './project-hostname.ts';
+import {
+  respondToProjectDomainCheck,
+  applicationEdgeCache,
+  isSubdomainOfProjectDomain,
+  readProjectDomainRoute,
+  resolveProjectHostname,
+} from './project-hostname.ts';
 import { isProjectSuspended } from './project-suspension.ts';
 import { classifyDynamicRequestType, hasExtension, isApiPath } from './request-type.ts';
 import { applyRoutingRules, mergeQueryIntoLocation } from './routing-rules.ts';
@@ -278,8 +284,8 @@ async function deleteSharedIsrEntry(env: Env, entry: SharedIsrEntry): Promise<vo
       entry.pathname,
       entry.originalUrl,
     ),
-    applicationEdgeCache.delete(entry.htmlKey),
-    applicationEdgeCache.delete(entry.jsonKey),
+    applicationEdgeCache({}).delete(entry.htmlKey),
+    applicationEdgeCache({}).delete(entry.jsonKey),
   ]);
 }
 
@@ -704,7 +710,10 @@ async function maybeServeWfpAssetFallback(opts: {
 
 /** What the entry point needs to know about an answer; `fetch` below fills it in. */
 type DispatchOutcome = {
-  /** The hostname is one level below a project's own, whether or not such a project exists. */
+  /**
+   * The hostname is one level below a project's own, whether or not such a project exists, or
+   * below a domain that belongs to a project. Unset while dispatch hasn't looked that up.
+   */
   subdomain?: boolean;
   /** The answer came from the app's code or one of its files, not from dispatch. */
   answeredByApp?: boolean;
@@ -720,7 +729,7 @@ const dispatcher = {
   ): Promise<Response> {
     env = await resolvePlatformApplicationEnvironment(env);
     const subdomainSlug = projectSubdomainSlug(request, env);
-    outcome.subdomain = subdomainSlug !== null;
+    outcome.subdomain = subdomainSlug !== null || undefined;
     // Record 0103: dispatch checks the one credential it reads, then strips every credential and
     // every header a Void hop asserts. Dispatch sets its own after this, so app code only sees the
     // copies dispatch verified and never a secret.
@@ -778,7 +787,10 @@ const dispatcher = {
     // Block Void-internal routes from external HTTP access, at the edge so we don't rely solely
     // on worker-side token checks.
     if (isReservedWorkerPath(getPath(request))) {
-      return createErrorResponse(request, 404, 'Not Found');
+      return (
+        (await respondToProjectDomainCheck(url, env)) ??
+        createErrorResponse(request, 404, 'Not Found')
+      );
     }
 
     const selected: Awaited<ReturnType<typeof resolveProjectHostname>> = subdomainSlug
@@ -789,6 +801,7 @@ const dispatcher = {
       return createErrorResponse(request, 404, 'Not Found');
     }
     const routingKey = slug ?? domainRouteKey(url.hostname);
+    let onProjectDomain = false;
 
     let routingRaw = await env.ROUTING.get(
       privatePreview ? previewRouteKey(routingKey) : routingKey,
@@ -801,6 +814,11 @@ const dispatcher = {
       routingRaw = await env.ROUTING.get(previewRouteKey(routingKey), { cacheTtl: 60 });
       previewRoute = true;
     }
+    if (!routingRaw && !slug && !privatePreview) {
+      routingRaw = await readProjectDomainRoute(url.hostname, env);
+      onProjectDomain = routingRaw !== null;
+    }
+    outcome.subdomain = subdomainSlug !== null || onProjectDomain;
     if (!routingRaw) {
       return createErrorResponse(request, 404, 'Not Found', {
         'Cache-Control': 'public, max-age=30',
@@ -817,12 +835,23 @@ const dispatcher = {
     if (selected.projectId && selected.projectId !== routing.projectId) {
       return createErrorResponse(request, 404, 'Not Found');
     }
-    if (subdomainSlug) {
-      if (!routing.subdomains || privatePreview) {
+    const { projectDomain } = routing;
+    // A subdomain of the project, on its project domain or on the platform domain.
+    const isSubdomain = subdomainSlug !== null || onProjectDomain;
+    const redirectsToProjectDomain =
+      subdomainSlug !== null && projectDomain?.redirectsOldSubdomains === true;
+    if (isSubdomain) {
+      const enabled =
+        redirectsToProjectDomain || onProjectDomain
+          ? projectDomain?.subdomains
+          : routing.subdomains;
+      if (!enabled || privatePreview) {
         return createErrorResponse(request, 404, 'Not Found', {
           'Cache-Control': 'public, max-age=30',
         });
       }
+    }
+    if (isSubdomain || url.hostname === projectDomain?.hostname) {
       const redirect = redirectToHttps(request);
       if (redirect) {
         return redirect;
@@ -857,11 +886,11 @@ const dispatcher = {
     }
     // Anyone can make up a project's subdomains, so they would fill the shared caches, and an app
     // that caches one by mistake would show it to others. Every request there reaches the app.
-    const usesSharedCache = !subdomainSlug;
+    const usesSharedCache = !isSubdomain;
     // Only a GET outside a preview and a project's subdomains can be a page view. Start the
     // setting read now so it has usually finished by the time `meter()` runs.
     const analyticsSetting =
-      request.method === 'GET' && !previewRoute && !routing.privatePreview && !subdomainSlug
+      request.method === 'GET' && !previewRoute && !routing.privatePreview && !isSubdomain
         ? readAnalyticsSetting(env.ROUTING, routing.projectId)
         : undefined;
 
@@ -947,7 +976,7 @@ const dispatcher = {
         status: response.status,
         responseBytes,
         durationMs: Date.now() - startTime,
-        slug: slug ?? url.hostname,
+        slug: slug ?? (onProjectDomain ? projectDomain?.hostname : undefined) ?? url.hostname,
         ...(failureKind && { failureKind }),
         userAgent: viewRequest.headers.get('User-Agent'),
         path: viewPathname,
@@ -986,7 +1015,7 @@ const dispatcher = {
           sendUsageEvent(env, {
             projectId: routing.projectId,
             userId: routing.userId,
-            slug: slug ?? url.hostname,
+            slug: slug ?? (onProjectDomain ? projectDomain?.hostname : undefined) ?? url.hostname,
             requests: 1,
             responseBytes,
             ...(response.status >= 500 && { status: response.status }),
@@ -1027,6 +1056,22 @@ const dispatcher = {
       }
       return meter(timeoutResponse(503, 'dispatch'));
     };
+
+    // Redirect before the app's rules, files and code, so the app is never served on the domain that
+    // it shares with other projects. The redirect is temporary and not cached, because the project
+    // domain can be removed again.
+    if (redirectsToProjectDomain) {
+      const target = new URL(request.url);
+      target.protocol = 'https:';
+      target.port = '';
+      target.hostname = `${splitName(url.hostname)?.label}.${projectDomain.hostname}`;
+      return meter(
+        new Response(null, {
+          status: 307,
+          headers: { Location: target.href, 'Cache-Control': 'no-store' },
+        }),
+      );
+    }
 
     // Routing rules — redirects short-circuit, rewrites modify pathname
     // Two distinct values flow out of a rewrite:
@@ -1153,7 +1198,7 @@ const dispatcher = {
           return meter(ruled, failureKind);
         };
 
-        const cache = applicationEdgeCache;
+        const cache = applicationEdgeCache(routing);
         const cached = await cache.match(cacheKey);
         if (
           cached?.headers.get('Cache-Control')?.includes('immutable') &&
@@ -1343,7 +1388,7 @@ const dispatcher = {
       ) {
         const isPagesRequest = request.headers.has('X-VoidPages');
         const isrDeploymentId = routing.version ?? 'legacy';
-        const cache = applicationEdgeCache;
+        const cache = applicationEdgeCache(routing);
         const isrOriginalUrlVariant = buildFallbackOriginalUrlVariant(
           request.url,
           pathname,
@@ -1715,7 +1760,7 @@ const dispatcher = {
       cacheUrl.searchParams.set('_v', String(routing.version));
       const candidateCacheKey = new Request(cacheUrl.toString());
       staticCacheKey = candidateCacheKey;
-      const staticCache = applicationEdgeCache;
+      const staticCache = applicationEdgeCache(routing);
       const cached = await staticCache.match(candidateCacheKey);
       if (cached && isCurrentStaticCacheResponse(cached)) {
         requestType = 'static';
@@ -1891,7 +1936,7 @@ const dispatcher = {
           'public, s-maxage=31536000, max-age=0, must-revalidate',
         );
         markSharedCachePolicy(cached.headers);
-        ctx.waitUntil(applicationEdgeCache.put(edgeCacheKey, cached.clone()));
+        ctx.waitUntil(applicationEdgeCache(routing).put(edgeCacheKey, cached.clone()));
       }
 
       return meterAppAnswer(clientRevalidateResponse(finalRes));
@@ -2088,7 +2133,7 @@ const dispatcher = {
           'public, s-maxage=31536000, max-age=0, must-revalidate',
         );
         markSharedCachePolicy(cacheRes.headers);
-        ctx.waitUntil(applicationEdgeCache.put(staticCacheKey, cacheRes.clone()));
+        ctx.waitUntil(applicationEdgeCache(routing).put(staticCacheKey, cacheRes.clone()));
         return meter(clientRevalidateResponse(finalRes), responseFailureKind);
       }
 
@@ -2181,7 +2226,13 @@ const dispatcher = {
             originalUrlVariant,
           );
           ctx.waitUntil(
-            populateJsonEdgeCache(applicationEdgeCache, jsonCacheKey, response, isrTtl, 'HIT'),
+            populateJsonEdgeCache(
+              applicationEdgeCache(routing),
+              jsonCacheKey,
+              response,
+              isrTtl,
+              'HIT',
+            ),
           );
         }
       }
@@ -2398,6 +2449,14 @@ function projectSubdomainSlug(request: Request, env: Env): string | null {
   return extractSubdomainSlug(new URL(request.url).hostname, env.BASE_HOSTNAME);
 }
 
+/** For an answer dispatch gave before it looked for the route, such as a reserved path's 404. */
+async function isProjectName(request: Request, env: Env): Promise<boolean> {
+  return (
+    projectSubdomainSlug(request, env) !== null ||
+    isSubdomainOfProjectDomain(new URL(request.url).hostname, env)
+  );
+}
+
 export default {
   ...dispatcher,
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
@@ -2407,7 +2466,7 @@ export default {
       response = await dispatcher.fetch(request, env, ctx, false, outcome);
     } catch (error) {
       // Unset when reading the platform's own state failed, before dispatch looked at the name.
-      outcome.subdomain ??= projectSubdomainSlug(request, env) !== null;
+      outcome.subdomain ??= await isProjectName(request, env);
       if (!outcome.subdomain) {
         throw error;
       }
@@ -2418,7 +2477,7 @@ export default {
         'Cache-Control': 'no-store',
       });
     }
-    if (!outcome.subdomain || outcome.answeredByApp) {
+    if (outcome.answeredByApp || !(outcome.subdomain ?? (await isProjectName(request, env)))) {
       return response;
     }
     const guarded = new Response(response.body, response);
@@ -2721,7 +2780,7 @@ async function revalidateInBackground(
       return false;
     }
     const ttl = resolveRevalidateTtl(response, defaultTtl);
-    const cache = applicationEdgeCache;
+    const cache = applicationEdgeCache(routing);
     // Evict every shared representation of this entry: KV + HTML edge + JSON edge.
     const evictSharedEntry = async () => {
       await deleteIsrCache(

@@ -674,7 +674,9 @@ function purgeResourcesDatabaseRefusal(subject: string): (reason: string) => str
 }
 
 /** The job that checks once more that the Workers route of a removed custom domain is gone. */
-export const CUSTOM_DOMAIN_ROUTE_JOB = 'custom-domain-route';
+const CUSTOM_DOMAIN_ROUTE_JOB = 'custom-domain-route';
+/** The job that deletes the DNS records and Workers routes of a separate domain in its own zone. */
+const PROJECT_DOMAIN_JOB = 'project-domain';
 
 /** Cleanup jobs of one kind that deleted projects left for the running platform. */
 export type PendingProjectCleanup = Readonly<{
@@ -726,10 +728,46 @@ export async function assertPlatformProjectsGone(
             `  ${cleanup.kind}: ${cleanup.jobs === 1 ? '1 job' : `${cleanup.jobs} jobs`}${cleanup.lastError ? ` (last error: ${cleanup.lastError})` : ''}`,
         ),
         'The running platform finishes these on its own, usually within minutes; emptying a large storage bucket or Artifacts namespace can take an hour or more, and a bucket with an unfinished multipart upload waits about a week for Cloudflare to discard it. --purge-resources deletes the platform, which would leave those resources behind.',
-        'Retry once they finish. To uninstall without waiting, delete those Cloudflare resources yourself, remove their rows from the "project_cleanup_jobs" table, then retry.',
+        'A disabled platform does none of this. Turn it on with `void platform enable`.',
+        ...(pending.some(({ kind }) => kind === PROJECT_DOMAIN_JOB)
+          ? [
+              'A project-domain job usually runs within 75 minutes after a domain is removed. After a rollback, the older version never runs this job. Upgrade the platform to run it.',
+            ]
+          : []),
+        'Retry once they finish. To uninstall without waiting, or if the platform no longer works, delete what is left yourself: https://void.cloud/guide/platform/installation/uninstall#unfinished-cleanup',
       ].join('\n'),
     );
   }
+}
+
+/**
+ * What a rollback to a runtime that never runs the jobs of removed domains leaves in Cloudflare, or
+ * null. The rollback doesn't wait for them: usually nothing is left, and a domain that is removed on
+ * the older version leaves the same.
+ */
+export function domainsLeftByRollback(
+  target: Readonly<{ customDomainRoutes?: 1; projectDomains?: 1 }>,
+  cleanups: ReadonlyArray<PendingProjectCleanup>,
+): string | null {
+  const has = (job: string) => cleanups.some(({ kind }) => kind === job);
+  const left = [
+    ...(target.customDomainRoutes !== 1 && has(CUSTOM_DOMAIN_ROUTE_JOB)
+      ? [
+          "Workers routes of custom domains, in the platform's zone. `void platform uninstall --purge-resources` deletes them too.",
+        ]
+      : []),
+    ...(target.projectDomains !== 1 && has(PROJECT_DOMAIN_JOB)
+      ? [
+          'DNS records and Workers routes of separate domains, in the zones of these domains. `void platform uninstall --purge-resources` fails while they are left.',
+        ]
+      : []),
+  ];
+  return left.length > 0
+    ? [
+        "Removed domains can still have something in Cloudflare. The older version doesn't delete it. The next upgrade does:",
+        ...left.map((line) => `- ${line}`),
+      ].join('\n')
+    : null;
 }
 
 export type PurgeResourcesContext = Readonly<{

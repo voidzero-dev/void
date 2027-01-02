@@ -5,6 +5,7 @@ import { createTestPostgres, pgQueryConnection } from '../../../../test/postgres
 import {
   assertRollbackSafe,
   claimPlatformDatabase,
+  readPendingProjectCleanupConnection,
 } from '../../src/cli/platform-installer-database.ts';
 import { acquirePlatformDatabaseLifecycleLock } from '../../src/cli/platform-installer.ts';
 import type { PlatformDatabaseLifecycleLock } from '../../src/cli/platform-installer.ts';
@@ -209,6 +210,21 @@ it('allows an additive schema rollback until a Workflow, cleanup job or saved Wo
   await expect(check()).rejects.toThrow('supports managed Workflows');
   await database.exec('DELETE FROM platform_settings');
   await check();
+});
+
+it('counts the cleanup of a separate domain only after its removal', async () => {
+  await database.exec(`
+    CREATE TABLE domains (id text);
+    CREATE TABLE project_cleanup_jobs (kind text, payload jsonb, last_error text);
+    INSERT INTO domains VALUES ('dom_1');
+    INSERT INTO project_cleanup_jobs VALUES
+      ('project-domain', '{"assignment":"dom_1"}', NULL), ('worker', '{"name":"w"}', 'failed');
+  `);
+  const read = () => readPendingProjectCleanupConnection(pgQueryConnection(database));
+  const worker = { kind: 'worker', jobs: 1, lastError: 'failed' };
+  expect(await read()).toEqual([worker]);
+  await database.exec('DELETE FROM domains');
+  expect(await read()).toEqual([{ kind: 'project-domain', jobs: 1, lastError: null }, worker]);
 });
 
 it('refuses a rollback past project limits only while the catalog saves one', async () => {

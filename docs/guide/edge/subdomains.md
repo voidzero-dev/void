@@ -34,8 +34,8 @@ export default defineConfig({
 
 ```text
 ┌ https://previews.example.app
-│ Names   *.previews.example.app
-│ Took    38s
+│ Subdomains  *.previews.example.app
+│ Took        38s
 ```
 
 When Cloudflare doesn't let the platform look up certificates, the deploy goes through with a warning, and the names say `certificate not checked`. They open only if a certificate covers them, so open one to find out. If the browser reports a TLS or SSL error, ask an administrator to [order the certificate](../platform/installation/domains.md#project-subdomains). You don't need to deploy again.

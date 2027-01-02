@@ -15,7 +15,7 @@ const { savePlatformConnection } = await import('../../src/cli/platform-registry
 
 const NAMES = '*.previews.example.app';
 const CERTIFICATE_WARNING =
-  "Cloudflare didn't let this Void platform check certificates. The project's names open only if a certificate covers *.previews.example.app.";
+  "Cloudflare didn't let this Void platform check certificates. The project's subdomains only work if a certificate covers *.previews.example.app.";
 let root: string;
 let output: string;
 let requests: Array<string>;
@@ -150,7 +150,7 @@ describe('void deploy with routing.subdomains', () => {
     await deploy();
 
     expect(deployed?.manifest.subdomains).toBe(true);
-    expect(stripVTControlCharacters(output)).toMatch(/Names\s+\*\.previews\.example\.app/);
+    expect(stripVTControlCharacters(output)).toMatch(/Subdomains\s+\*\.previews\.example\.app/);
     expect(output).not.toContain('certificate');
   });
 
@@ -162,7 +162,7 @@ describe('void deploy with routing.subdomains', () => {
 
     const lines = terminalText();
     expect(lines.split(CERTIFICATE_WARNING)).toHaveLength(2);
-    expect(lines).toMatch(/Names \*\.previews\.example\.app · certificate not checked/);
+    expect(lines).toMatch(/Subdomains \*\.previews\.example\.app · certificate not checked/);
   });
 
   it("warns before the build when the platform couldn't check the certificate", async () => {
@@ -175,7 +175,7 @@ describe('void deploy with routing.subdomains', () => {
     const lines = terminalText();
     expect(lines.split(CERTIFICATE_WARNING)).toHaveLength(2);
     expect(lines.indexOf(CERTIFICATE_WARNING)).toBeLessThan(lines.indexOf('node build.mjs'));
-    expect(lines).toMatch(/Names \*\.previews\.example\.app · certificate not checked/);
+    expect(lines).toMatch(/Subdomains \*\.previews\.example\.app · certificate not checked/);
   });
 
   it.each([undefined, { subdomains: false }])(
@@ -189,7 +189,7 @@ describe('void deploy with routing.subdomains', () => {
       expect(deployed?.manifest).not.toHaveProperty('subdomains');
       expect(requests).not.toContain('GET /capabilities');
       expect(requests).not.toContain('GET /projects/proj_1/deploy/subdomains');
-      expect(output).not.toContain('Names');
+      expect(output).not.toContain('Subdomains');
     },
   );
 

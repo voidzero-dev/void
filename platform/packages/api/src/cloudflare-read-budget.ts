@@ -136,7 +136,7 @@ export type PlatformBusyBody = {
 };
 
 /** "about a minute" up to 60 s, else "about N minutes" (rounded up). */
-function busyWait(retryAfterSeconds: number): string {
+export function busyWait(retryAfterSeconds: number): string {
   if (retryAfterSeconds <= 60) {
     return 'about a minute';
   }

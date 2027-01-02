@@ -1,7 +1,7 @@
 import { CloudflareApiError, isDefinitiveRefusalStatus } from '@void/deploy-cloudflare/api';
 import { readPlatformZone } from '@void/platform';
 import { sql } from 'drizzle-orm';
-import { getDomainByHostname } from '../db.ts';
+import { getCustomDomainByHostname } from '../db.ts';
 import type { Db, DbOrTx } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { isPlatformAddress } from '../platform-addresses.ts';
@@ -56,7 +56,7 @@ export async function syncCustomDomainRoute(
     return;
   }
   const needsRoute = async () => {
-    const domain = await getDomainByHostname(db, hostname);
+    const domain = await getCustomDomainByHostname(db, hostname);
     return domain !== null && (domain.status === 'active' || domain.id === activating);
   };
   let needed = await needsRoute();

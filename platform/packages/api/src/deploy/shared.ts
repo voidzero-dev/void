@@ -1,7 +1,8 @@
 import { DEPLOY_UPLOAD_URLS_BATCH_LIMIT } from '@void/deploy-core';
 import { platformProjectHostname, readPlatformApplication } from '@void/platform';
+import { shownDomain } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
-import type { Project } from '../types.ts';
+import type { Domain, Project } from '../types.ts';
 import { isCfAssetPlainText } from './migrations.ts';
 
 const DEFAULT_TAIL_SERVICE_NAME = 'void-tail';
@@ -68,15 +69,18 @@ export function decodeBase64ToBytes(raw: string): Uint8Array {
   return out;
 }
 
-/** Public URLs for a project: active custom domains first, then the platform hostname. */
+/**
+ * Public URLs for a project: active custom domains first, then the platform hostname. A project
+ * domain counts once it passed the HTTPS check.
+ */
 export function projectPublicUrls(
   env: ApiEnv['Bindings'],
   project: Project,
-  domains: ReadonlyArray<Readonly<{ hostname: string; status: string }>>,
+  domains: ReadonlyArray<Domain>,
 ): Array<string> {
   return [
     ...domains.flatMap((domain) =>
-      domain.status === 'active' ? [`https://${domain.hostname}`] : [],
+      shownDomain(domain).status === 'active' ? [`https://${domain.hostname}`] : [],
     ),
     `https://${platformProjectHostname(project, readPlatformApplication(env))}`,
   ];

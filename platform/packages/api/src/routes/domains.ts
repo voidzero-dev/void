@@ -2,7 +2,11 @@ import { sql as drizzleSql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { apiError } from '../api-error.ts';
-import { capabilityMiddleware } from '../capabilities.ts';
+import {
+  capabilityMiddleware,
+  capabilityUnavailable,
+  getPlatformCapabilities,
+} from '../capabilities.ts';
 import { PlatformBusyError, busyResponse, readBudgetFor } from '../cloudflare-read-budget.ts';
 import { SITE_DOMAIN } from '../constants.ts';
 import { CUSTOM_HOSTNAME_SHAPE, pendingDomainChallenge } from '../custom-domain-verification.ts';
@@ -12,15 +16,16 @@ import {
   getDomainsByProjectId,
   getDomain,
   getDomainByHostname,
-  getDomainByHostnameOrCfHostnameId,
+  getCustomDomainByHostnameId,
   deleteDomain,
-  getProject,
-  mayServeSubdomains,
+  routedDeploymentManifest,
+  shownDomain,
 } from '../db.ts';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { projectAccess } from '../middleware/project-access.ts';
 import { isPlatformAddress, platformAddressMessage } from '../platform-addresses.ts';
+import { getProjectDomainAbove, lockHostnames } from '../project-domain.ts';
 import { tryActivateDomain } from '../provisioning/activate-domain.ts';
 import {
   CloudflareApiError,
@@ -37,14 +42,12 @@ import { RouterRoutes } from '../provisioning/router-routes.ts';
 import { PublicDnsError } from '../public-dns.ts';
 import { domainRouteKey } from '../routing.ts';
 import type { DomainVerificationData } from '../schema.ts';
+import type { Project } from '../types.ts';
 import { ZeroTrustUnavailableError } from '../zero-trust/errors.ts';
 import { lockZeroTrustConfiguration } from '../zero-trust/lock.ts';
 import { reconcileProjectZeroTrustDomains } from '../zero-trust/project.ts';
-import {
-  getProjectZeroTrustState,
-  markProjectCustomDomainsChanged,
-  projectCustomDomainLimit,
-} from '../zero-trust/state.ts';
+import { markProjectCustomDomainsChanged, projectDomainLimit } from '../zero-trust/state.ts';
+import type { ProjectDomainLimit } from '../zero-trust/state.ts';
 import { projectDeleting, requireProjectRouteCapability } from './project-access.ts';
 
 const ORPHAN_ADOPTION_MIN_AGE_MS = 60_000;
@@ -79,12 +82,33 @@ function hostnameInUse(context: Context) {
   );
 }
 
-function domainLimitReached(context: Context, limit: number) {
+function domainLimitReached(
+  context: Context,
+  { limit, protectedProject, protectedSubdomains, projectDomain }: ProjectDomainLimit,
+) {
+  // What else takes room in the project's Access application.
+  const uses = [
+    ...(protectedSubdomains ? ['routing.subdomains'] : []),
+    ...(projectDomain ? ['a separate domain'] : []),
+  ];
+  const allowed = projectDomain
+    ? `can have at most ${limit} domains, including the separate one`
+    : `support at most ${limit} custom domains`;
   return apiError(
     context,
     409,
     'domain_limit_reached',
-    `Protected projects${limit < projectCustomDomainLimit(false) ? ' with routing.subdomains' : ''} support at most ${limit} custom domains.`,
+    `${protectedProject ? 'Protected projects' : 'Projects on this platform'}${uses.length > 0 ? ` with ${uses.join(' and ')}` : ''} ${allowed}.`,
+  );
+}
+
+/** A project domain has no custom hostname to read or delete. */
+function projectDomainManaged(context: Context, hostname: string, ask: string) {
+  return apiError(
+    context,
+    409,
+    'domain_managed_by_platform',
+    `A platform administrator manages ${hostname}. ${ask}`,
   );
 }
 
@@ -106,18 +130,34 @@ function customHostnameRejected(
   return apiError(context, status, 'custom_hostname_create_failed', error.message);
 }
 
-/** The custom domain limit of a protected project that has reached it, or null. */
-async function reachedProtectedDomainLimit(db: Db, projectId: string): Promise<number | null> {
-  const zeroTrust = await getProjectZeroTrustState(db, projectId);
-  if (!zeroTrust?.desired_protected) {
-    return null;
-  }
-  const project = await getProject(db, projectId);
-  const limit = projectCustomDomainLimit(!!project && (await mayServeSubdomains(db, project)));
-  return (await getDomainsByProjectId(db, projectId)).length >= limit ? limit : null;
+/** The domain limit of a project that has reached it, or null. */
+async function reachedDomainLimit(
+  db: Db,
+  project: Pick<Project, 'id' | 'active_deployment_id'>,
+): Promise<ProjectDomainLimit | null> {
+  const domains = await projectDomainLimit(db, project);
+  return domains && domains.count >= domains.limit ? domains : null;
 }
 
 const app = new Hono<ApiEnv>()
+  // List domains for a project. A project domain works without custom domains on the platform.
+  .get('/:id/domains', projectAccess('read'), async (context) => {
+    const { project } = context.get('projectAccess');
+    const db = context.get('db');
+    const domains = await getDomainsByProjectId(db, project.id);
+    if (!domains.some((domain) => domain.zone_setup)) {
+      return getPlatformCapabilities(context.env).customDomains
+        ? context.json(domains.map(shownDomain))
+        : capabilityUnavailable(context, 'customDomains');
+    }
+    const subdomains = (await routedDeploymentManifest(db, project))?.subdomains === true;
+    return context.json(
+      domains.map((domain) =>
+        domain.zone_setup ? { ...shownDomain(domain), subdomains } : shownDomain(domain),
+      ),
+    );
+  })
+
   .use('/:id/domains/*', capabilityMiddleware('customDomains'))
 
   .post('/:id/domains', projectAccess('settings'), async (context) => {
@@ -146,11 +186,16 @@ const app = new Hono<ApiEnv>()
       );
     }
 
-    const existing = await getDomainByHostname(context.get('db'), hostname);
+    const existing =
+      (await getDomainByHostname(context.get('db'), hostname)) ??
+      (await getProjectDomainAbove(context.get('db'), hostname));
     if (existing) {
       return hostnameInUse(context);
     }
-    const domainLimit = await reachedProtectedDomainLimit(context.get('db'), projectId);
+    const domainLimit = await reachedDomainLimit(
+      context.get('db'),
+      context.get('projectAccess').project,
+    );
     if (domainLimit !== null) {
       return domainLimitReached(context, domainLimit);
     }
@@ -255,9 +300,8 @@ const app = new Hono<ApiEnv>()
       if (!createdCfHostname) {
         return;
       }
-      const persistedDomain = await getDomainByHostnameOrCfHostnameId(
+      const persistedDomain = await getCustomDomainByHostnameId(
         context.get('db'),
-        hostname,
         createdCfHostname.id,
       );
       if (!persistedDomain) {
@@ -292,11 +336,13 @@ const app = new Hono<ApiEnv>()
 
         // Recheck after waiting for the project lock. A prior request for this
         // project may have committed while this request was queued.
-        const lockedExisting = await getDomainByHostname(tx, hostname);
+        await lockHostnames(tx);
+        const lockedExisting =
+          (await getDomainByHostname(tx, hostname)) ?? (await getProjectDomainAbove(tx, hostname));
         if (lockedExisting) {
           return hostnameInUse(context);
         }
-        const domainLimit = await reachedProtectedDomainLimit(tx, projectId);
+        const domainLimit = await reachedDomainLimit(tx, lockedAccess.project);
         if (domainLimit !== null) {
           return domainLimitReached(context, domainLimit);
         }
@@ -312,7 +358,7 @@ const app = new Hono<ApiEnv>()
         const domain = await createDomain(tx, projectId, hostname, cfHostname.id, verificationData);
 
         return context.json({
-          ...domain,
+          ...shownDomain(domain),
           cname_target: `cname.${context.env.SITE_DOMAIN ?? SITE_DOMAIN}`,
           ownership_verification: cfHostname.ownership_verification,
           ssl_validation_records: cfHostname.ssl.validation_records ?? [],
@@ -333,13 +379,6 @@ const app = new Hono<ApiEnv>()
     }
   })
 
-  // List domains for a project
-  .get('/:id/domains', projectAccess('read'), async (context) => {
-    const projectId = context.get('projectAccess').project.id;
-    const domains = await getDomainsByProjectId(context.get('db'), projectId);
-    return context.json(domains);
-  })
-
   // Get domain status (polls CF API for live status)
   .get('/:id/domains/:domainId', projectAccess('read'), async (context) => {
     const { project } = context.get('projectAccess');
@@ -348,6 +387,13 @@ const app = new Hono<ApiEnv>()
       return domainNotFound(context);
     }
 
+    if (domain.zone_setup) {
+      return projectDomainManaged(
+        context,
+        domain.hostname,
+        'Ask them about its DNS and certificate.',
+      );
+    }
     // Every request takes one unit from the shared Cloudflare read budget, and
     // its raw response goes to the budget first, so a 429 with any body is
     // recorded. The reconcile cron still activates domains while this answers busy.
@@ -371,7 +417,7 @@ const app = new Hono<ApiEnv>()
     const certificateErrors = cf.ssl.status === 'active' ? [] : (cf.ssl.validation_errors ?? []);
 
     return context.json({
-      ...domain,
+      ...shownDomain(domain),
       status: activated || domain.status === 'active' ? 'active' : domain.status,
       cname_target: `cname.${context.env.SITE_DOMAIN ?? SITE_DOMAIN}`,
       ssl_status: cf.ssl.status,
@@ -395,6 +441,13 @@ const app = new Hono<ApiEnv>()
       return domainNotFound(context);
     }
 
+    if (domain.zone_setup) {
+      return projectDomainManaged(
+        context,
+        domain.hostname,
+        `Ask them to run: void platform domain remove ${domain.hostname}`,
+      );
+    }
     const warnings: Array<string> = [];
 
     // CF cleanup is best-effort. KV + DB deletion serialize with deploy,
@@ -415,6 +468,11 @@ const app = new Hono<ApiEnv>()
       const lockedAccess = await requireProjectRouteCapability(context, projectId, 'settings', tx);
       if (lockedAccess instanceof Response) {
         return lockedAccess;
+      }
+      // Another request can have deleted the domain since it was read above. Its hostname, and the
+      // routing entry of the hostname, can belong to another project now.
+      if (!(await getDomain(tx, domain.id))) {
+        return domainNotFound(context);
       }
       await deleteCustomHostname(
         context.env.CF_ZONE_ID,

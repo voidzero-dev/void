@@ -17,7 +17,7 @@ import { generateId } from '../id.ts';
 import type { DeployedMigrations } from '../migrations/database-migrations.ts';
 import { projects, deployments, deploymentOperations, projectMigrations } from '../schema.ts';
 import type { DeployManifest, Deployment, DeploymentStatus, Project } from '../types.ts';
-import type { Db } from './client.ts';
+import type { Db, DbOrTx } from './client.ts';
 import { getProject } from './projects.ts';
 
 export const TERMINAL_DEPLOYMENT_STATUSES: Array<DeploymentStatus> = ['live', 'failed', 'canceled'];
@@ -43,6 +43,7 @@ export async function createDeployment(
     assetHashes?: string;
     billingUserId?: string | null;
     initiatedByUserId?: string | null;
+    platformSubdomains?: boolean;
   },
 ): Promise<Deployment> {
   const id = generateId('dpl');
@@ -63,6 +64,7 @@ export async function createDeployment(
       asset_hashes: metadata?.assetHashes ?? null,
       billing_user_id: billingUserId,
       initiated_by_user_id: metadata?.initiatedByUserId ?? null,
+      platform_subdomains: metadata?.platformSubdomains,
     })
     .returning();
   return row;
@@ -449,9 +451,45 @@ export async function getRoutedDeployment(
   if (active?.status === 'cutover') {
     return active;
   }
+  return getCommittedDeployment(db, project);
+}
+
+/** The deployment that is live, whether or not another one is going live. */
+export async function getCommittedDeployment(
+  db: Db,
+  project: Pick<Project, 'id' | 'active_deployment_id'>,
+): Promise<Deployment | null> {
   return project.active_deployment_id
     ? getDeployment(db, project.active_deployment_id)
     : getLatestLiveDeployment(db, project.id);
+}
+
+/** Where the `routing.subdomains` of one deployment are served. */
+export type DeploymentSubdomains = Readonly<{
+  /** The deployment has the setting. */
+  enabled: boolean;
+  /** Without a project domain, they are served on `*.<slug>.<platform domain>`. */
+  onPlatformDomain: boolean;
+}>;
+
+export function deploymentSubdomains(
+  deployment: Pick<Deployment, 'manifest' | 'platform_subdomains'> | null,
+): DeploymentSubdomains {
+  const enabled =
+    !!deployment?.manifest &&
+    (JSON.parse(deployment.manifest) as DeployManifest).subdomains === true;
+  return { enabled, onPlatformDomain: enabled && deployment.platform_subdomains };
+}
+
+export async function setPlatformSubdomains(
+  db: DbOrTx,
+  deploymentId: string,
+  served: boolean,
+): Promise<void> {
+  await db
+    .update(deployments)
+    .set({ platform_subdomains: served })
+    .where(eq(deployments.id, deploymentId));
 }
 
 export async function routedDeploymentManifest(
@@ -471,9 +509,7 @@ export async function mayServeSubdomains(
   db: Db,
   project: Pick<Project, 'id' | 'active_deployment_id'>,
 ): Promise<boolean> {
-  const committed = project.active_deployment_id
-    ? await getDeployment(db, project.active_deployment_id)
-    : await getLatestLiveDeployment(db, project.id);
+  const committed = await getCommittedDeployment(db, project);
   let switching = await getActiveDeployment(db, project.id);
   if (switching?.source === 'rollback-lease' && switching.manifest) {
     const { targetDeploymentId } = JSON.parse(switching.manifest) as {
@@ -484,11 +520,7 @@ export async function mayServeSubdomains(
   } else if (switching?.status !== 'cutover' && switching?.status !== 'compensating') {
     switching = null;
   }
-  return [committed, switching].some(
-    (deployment) =>
-      !!deployment?.manifest &&
-      (JSON.parse(deployment.manifest) as DeployManifest).subdomains === true,
-  );
+  return [committed, switching].some((deployment) => deploymentSubdomains(deployment).enabled);
 }
 
 /**

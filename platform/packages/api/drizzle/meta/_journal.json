@@ -561,6 +561,13 @@
       "when": 1798474004415,
       "tag": "0086_project_secrets_tokens",
       "breakpoints": true
+    },
+    {
+      "idx": 87,
+      "version": "7",
+      "when": 1798511443500,
+      "tag": "0087_project_domains",
+      "breakpoints": true
     }
   ]
 }

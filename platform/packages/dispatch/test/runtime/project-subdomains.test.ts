@@ -1,3 +1,4 @@
+import { PROJECT_DOMAIN_CHECK_PATH } from '@void/platform';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { createAssetStore, writeShardedDeployment } from '../asset-index-fixture.ts';
 import { bundleFixture, dispatchSource, startRuntime } from './bundle.ts';
@@ -33,7 +34,55 @@ const site = {
   hashedAssetsPrefix: 'assets',
   assetConfig: { not_found_handling: '404-page' },
 };
+/** The same record is stored for the project's address and for every domain it has. */
+const owned = {
+  ...app,
+  subdomains: undefined,
+  assetManifestId: 'app-release',
+  projectDomain: {
+    hostname: 'example-previews.dev',
+    subdomains: true,
+    redirectsOldSubdomains: true,
+  },
+};
+const quiet = {
+  ...owned,
+  projectDomain: { hostname: 'example-quiet.dev', subdomains: false, redirectsOldSubdomains: true },
+};
+/** The domain is set up, but nobody has seen it answer yet. */
+const waiting = {
+  ...owned,
+  subdomains: true,
+  projectDomain: {
+    hostname: 'example-waiting.dev',
+    subdomains: true,
+    redirectsOldSubdomains: false,
+  },
+};
+const redirectRules = [
+  { source: '/*', destination: 'https://example-previews.dev/app', status: 302 },
+];
 const routes: Record<string, object | string> = {
+  owned,
+  'domain:example-previews.dev': owned,
+  'domain:www.example.com': owned,
+  quiet,
+  'domain:example-quiet.dev': quiet,
+  waiting,
+  'domain:example-waiting.dev': waiting,
+  'waiting-closed': { ...waiting, subdomains: undefined },
+  'owned-ruled': { ...owned, redirectRules, headerRules },
+  'owned-suspended': { ...owned, suspended: 'admin_suspended' },
+  'owned-guarded': { ...owned, zeroTrust: { teamDomain: '', audiences: [] } },
+  'domain:example-guarded.dev': {
+    ...owned,
+    projectDomain: {
+      hostname: 'example-guarded.dev',
+      subdomains: true,
+      redirectsOldSubdomains: true,
+    },
+    zeroTrust: { teamDomain: '', audiences: [] },
+  },
   previews: app,
   images: { ...app, assetManifestId: 'app-release' },
   ruled: { ...app, headerRules },
@@ -378,5 +427,205 @@ describe('content policy on those names', () => {
       expect(response.status).toBe(status);
       expect(policy(response)).toBe(FILE_POLICY);
     }
+  });
+});
+
+describe('a project domain', () => {
+  it.each([
+    ['the domain', 'https://example-previews.dev/x?a=1', 'domain:example-previews.dev'],
+    [
+      'a name below it',
+      'https://x7k2.example-previews.dev/x?a=1',
+      'domain:x7k2.example-previews.dev domain:example-previews.dev',
+    ],
+    [
+      'www',
+      'https://www.example-previews.dev/',
+      'domain:www.example-previews.dev domain:example-previews.dev',
+    ],
+  ])('serves the app on %s', async (_name, url, keys) => {
+    const response = await visit(url);
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('X-Url')).toBe(url);
+    expect(response.headers.get('X-Test-Keys')).toBe(keys);
+    expect(policy(response)).toBeNull();
+  });
+
+  it.each([
+    ['two levels below it', 'a.b.example-previews.dev'],
+    ["a name below the project's other custom domain", 'x.www.example.com'],
+    ['a name without the setting', 'x.example-quiet.dev'],
+    ['an unknown domain', 'x.example.org'],
+  ])('returns 404 for %s', async (_name, host) => {
+    const response = await visit(`https://${host}/`);
+
+    expect(response.status).toBe(404);
+    expect(response.headers.get('X-Url')).toBeNull();
+  });
+
+  it('serves the domain itself without the setting', async () => {
+    expect((await visit('https://example-quiet.dev/')).status).toBe(200);
+  });
+
+  it.each(['example-previews.dev', 'x7k2.example-previews.dev'])(
+    'redirects HTTP to HTTPS on %s',
+    async (host) => {
+      const response = await visit(`http://${host}/page`);
+
+      expect(response.status).toBe(308);
+      expect(response.headers.get('Location')).toBe(`https://${host}/page`);
+    },
+  );
+
+  it.each(['example-guarded.dev', 'x7k2.example-guarded.dev'])(
+    'asks for a sign-in on %s of a protected project',
+    async (host) => {
+      const response = await visit(`https://${host}/`);
+
+      expect(response.status).toBe(403);
+      expect(response.headers.get('X-Url')).toBeNull();
+    },
+  );
+
+  it.each(['/page', '/assets/app-1234.js', '/logo.svg'])(
+    'keeps %s out of the edge cache, which the platform could not purge there',
+    async (path) => {
+      for (const host of ['example-previews.dev', 'x7k2.example-previews.dev']) {
+        for (let visits = 0; visits < 2; visits += 1) {
+          const response = await visit(`https://${host}${path}`);
+          expect(response.status).toBe(200);
+          const writes = response.headers.get('X-Test-Writes')?.split(',');
+          expect(writes).not.toContain('put');
+          expect(writes).not.toContain('match');
+          if (host !== 'example-previews.dev') {
+            expect(writes?.join()).not.toMatch(/isr/);
+          }
+        }
+      }
+    },
+  );
+
+  it.each([
+    ['a reserved path', '/__void/x', 404],
+    ['maintenance', '/?test=maintenance', 503],
+    ['a failed routing read', '/?test=routing-error', 500],
+    ['an app that throws', '/unknown?test=throw', 500],
+  ])(
+    "adds the router's policy to its own response on a subdomain: %s",
+    async (_name, path, status) => {
+      const response = await visit(`https://x7k2.example-previews.dev${path}`);
+
+      expect(response.status).toBe(status);
+      expect(policy(response)).toBe(ROUTER_POLICY);
+    },
+  );
+
+  it.each(['example-waiting.dev', 'x7k2.example-waiting.dev'])(
+    'returns the ID of this installation on %s, for any page to read',
+    async (host) => {
+      const response = await visit(`https://${host}${PROJECT_DOMAIN_CHECK_PATH}`);
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({
+        installationId: 'installation',
+        hostname: 'example-waiting.dev',
+      });
+      expect(response.headers.get('Access-Control-Allow-Origin')).toBe('*');
+      expect(response.headers.get('Cache-Control')).toBe('no-store');
+    },
+  );
+
+  it.each([
+    'http://example-waiting.dev',
+    'https://waiting.example.app',
+    'https://x7k2.waiting.example.app',
+    'https://www.example.com',
+    'https://x.example.org',
+  ])('says nothing of that kind on %s', async (origin) => {
+    const response = await visit(`${origin}${PROJECT_DOMAIN_CHECK_PATH}`);
+
+    expect(response.status).toBe(404);
+    expect(response.headers.get('Access-Control-Allow-Origin')).toBeNull();
+  });
+
+  it("doesn't change the router's responses on a custom domain", async () => {
+    const response = await visit('https://www.example.com/__void/x');
+
+    expect(response.status).toBe(404);
+    expect(policy(response)).toBeNull();
+  });
+});
+
+describe('the old subdomains of a project with a project domain', () => {
+  it.each([
+    ['a path and a query', 'https://x7k2.owned.example.app/cart?step=2', '/cart?step=2'],
+    [
+      'a path that looks like a host',
+      'https://x7k2.owned.example.app//other.example/',
+      '//other.example/',
+    ],
+    ['a port', 'https://x7k2.owned.example.app:8443/a', '/a'],
+    ['a file', 'https://x7k2.owned.example.app/logo.svg', '/logo.svg'],
+    ['a prerendered page', 'https://x7k2.owned.example.app/page', '/page'],
+    ['an encoded path', 'https://x7k2.owned.example.app/a%2Fb%20c', '/a%2Fb%20c'],
+  ])('redirect %s to the same subdomain of the project domain', async (_name, url, target) => {
+    const response = await visit(url);
+
+    expect(response.status).toBe(307);
+    expect(response.headers.get('Location')).toBe(`https://x7k2.example-previews.dev${target}`);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(response.headers.get('X-Url')).toBeNull();
+    expect(policy(response)).toBe(ROUTER_POLICY);
+    expect(response.headers.get('X-Test-Writes')).toContain('row plain');
+  });
+
+  it('redirect a POST and a WebSocket without the app', async () => {
+    const post = await runtime.dispatchFetch('https://x7k2.owned.example.app/form', {
+      method: 'POST',
+      body: 'a=1',
+      redirect: 'manual',
+    });
+    const socket = await visit('https://x7k2.owned.example.app/live', { Upgrade: 'websocket' });
+
+    for (const response of [post, socket]) {
+      expect(response.status).toBe(307);
+      expect(response.headers.get('X-Url')).toBeNull();
+    }
+  });
+
+  it("redirect before the app's own rules and headers", async () => {
+    const response = await visit('https://x7k2.owned-ruled.example.app/');
+
+    expect(response.headers.get('Location')).toBe('https://x7k2.example-previews.dev/');
+    expect(policy(response)).toBe(ROUTER_POLICY);
+  });
+
+  it.each([
+    ['without the setting', 'x7k2.quiet.example.app', 404],
+    ['of a suspended project', 'x7k2.owned-suspended.example.app', 429],
+    ['of a protected project without a sign-in', 'x7k2.owned-guarded.example.app', 403],
+  ])('do not redirect %s', async (_name, host, status) => {
+    const response = await visit(`https://${host}/`);
+
+    expect(response.status).toBe(status);
+    expect(response.headers.get('Location')).toBeNull();
+  });
+
+  it('serve the app until the domain passed the HTTPS check', async () => {
+    for (const host of ['x7k2.waiting.example.app', 'x7k2.example-waiting.dev']) {
+      const response = await visit(`https://${host}/cart`);
+
+      expect(response.status).toBe(200);
+      expect(response.headers.get('X-Url')).toBe(`https://${host}/cart`);
+    }
+    // They weren't served before the domain was assigned.
+    const closed = await visit('https://x7k2.waiting-closed.example.app/cart');
+    expect(closed.status).toBe(404);
+    expect(closed.headers.get('Location')).toBeNull();
+  });
+
+  it("serve the app on the project's platform hostname", async () => {
+    expect((await visit('https://owned.example.app/')).status).toBe(200);
   });
 });

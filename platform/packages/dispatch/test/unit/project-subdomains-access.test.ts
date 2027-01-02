@@ -24,7 +24,34 @@ const route = (project: string, extra: object = {}) => ({
   zeroTrust: protection(project),
   ...extra,
 });
+const OWN = 'example-previews.dev';
+const owned = route('owned', {
+  subdomains: undefined,
+  projectDomain: { hostname: OWN, subdomains: true, redirectsOldSubdomains: true },
+  zeroTrust: {
+    teamDomain,
+    audiences: [
+      ...protection('owned').audiences,
+      { hostname: OWN, audience: 'owned-audience' },
+      { hostname: `*.${OWN}`, audience: 'owned-audience' },
+    ],
+  },
+});
+const moved = {
+  redirectRules: [
+    {
+      source: '/*',
+      host: 'moved.void.app',
+      destination: 'https://example-app.dev/:splat',
+      status: 307,
+    },
+  ],
+};
 const routes: Record<string, object> = {
+  owned,
+  [`domain:${OWN}`]: owned,
+  moved: route('moved', moved),
+  'domain:example-app.dev': route('moved', { ...moved, zeroTrust: undefined }),
   teams: route('teams'),
   other: route('other'),
   // The states of a change that stopped halfway.
@@ -173,5 +200,58 @@ describe('the names of a protected project', () => {
     });
 
     expect(response.status).toBe(404);
+  });
+});
+
+describe('a protected project with a project domain', () => {
+  it('checks the sign-in on the domain and on its names', async () => {
+    const { received, visit } = createInstallation();
+    const token = { 'Cf-Access-Jwt-Assertion': await sign('owned-audience') };
+
+    for (const hostname of [OWN, `x7k2.${OWN}`]) {
+      expect((await visit(hostname)).status).toBe(403);
+      expect((await visit(hostname, token)).status).toBe(200);
+    }
+    expect(received.map((request) => request.headers.get('Void-Access-Email'))).toEqual([
+      'alice@company.com',
+      'alice@company.com',
+    ]);
+  });
+
+  it('redirects an old subdomain only after the sign-in there', async () => {
+    const { received, visit } = createInstallation();
+    const signedOut = await visit('x7k2.owned.void.app');
+    expect(signedOut.status).toBe(403);
+    expect(signedOut.headers.get('Location')).toBeNull();
+
+    const response = await visit('x7k2.owned.void.app', {
+      'Cf-Access-Jwt-Assertion': await sign('owned-audience'),
+    });
+
+    expect(response.status).toBe(307);
+    expect(response.headers.get('Location')).toBe(`https://x7k2.${OWN}/team`);
+    expect(received).toEqual([]);
+  });
+});
+
+describe('a redirect from the platform address of a project', () => {
+  it('comes after the sign-in of a protected project', async () => {
+    const { received, visit } = createInstallation();
+    expect((await visit('moved.void.app')).status).toBe(403);
+
+    const response = await visit('moved.void.app', {
+      'Cf-Access-Jwt-Assertion': await sign('shared-audience'),
+    });
+
+    expect(response.status).toBe(307);
+    expect(response.headers.get('Location')).toBe('https://example-app.dev/team');
+    expect(received).toEqual([]);
+  });
+
+  it('leaves the address it leads to with the app', async () => {
+    const { received, visit } = createInstallation();
+
+    expect((await visit('example-app.dev')).status).toBe(200);
+    expect(received).toHaveLength(1);
   });
 });

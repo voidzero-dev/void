@@ -95,6 +95,7 @@ import { getPlatformApiUrl, getPlatformDisplayName } from './platform-identity.t
 import { hasInstallerProbe } from './platform-probe.ts';
 import { processPlatformQueue } from './platform-queue.ts';
 import { runDailyVersionCheck } from './platform-version-check.ts';
+import { reconcileProjectDomains } from './project-domain.ts';
 import { reconcileProjectCleanupJobs, reapExpiredPreviews } from './provisioning/cleanup.ts';
 import { maintainCustomDomains } from './provisioning/custom-domain-maintenance.ts';
 import { DomainRequestLimit } from './provisioning/domain-request-limit.ts';
@@ -572,6 +573,8 @@ const app = new Hono<ApiEnv>()
       skipMigrations: true,
       // Dispatch answers `<name>.<project>.<domain>` for a deployment with `routing.subdomains`.
       subdomains: true,
+      // An administrator can assign a separate domain to a project.
+      projectDomains: true,
       d1ReadReplication: true,
       // `POST /projects/:id/database/restore`.
       databaseRestore: true,
@@ -1032,6 +1035,10 @@ async function runScheduledMaintenance(
         console.error('[scheduled] failed to purge expired authentication state:', err),
       );
   }
+
+  await reconcileProjectDomains(env, db, domainRequests).catch((error: unknown) =>
+    console.error('[scheduled] project domain job failed:', error),
+  );
 
   // Catch up on missed GitHub webhooks (design-doc 0074): list GitHub's own
   // `status=failure` delivery log and redeliver any failed event we haven't

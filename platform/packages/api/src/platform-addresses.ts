@@ -1,7 +1,7 @@
 import { readPlatformZone } from '@void/platform';
 import { SITE_DOMAIN } from './constants.ts';
 import type { ApiEnv } from './env.ts';
-import { urlHostnames } from './zero-trust/state.ts';
+import { platformServiceHostnames } from './zero-trust/state.ts';
 
 type PlatformAddressEnv = Pick<
   ApiEnv['Bindings'],
@@ -15,10 +15,26 @@ type PlatformAddressEnv = Pick<
   | 'SITE_DOMAIN'
 >;
 
+/** The platform's zone and application domain. All hostnames in them belong to the platform. */
+function platformDomains(env: PlatformAddressEnv): ReadonlyArray<string> {
+  return [readPlatformZone(env)?.name, env.SITE_DOMAIN ?? SITE_DOMAIN].filter(
+    (domain) => domain !== undefined,
+  );
+}
+
+/** Every domain and hostname that the platform uses itself. */
+export function platformAddresses(env: PlatformAddressEnv): ReadonlyArray<string> {
+  return [
+    ...platformDomains(env),
+    ...(env.EMAIL_SENDER_DOMAIN ? [env.EMAIL_SENDER_DOMAIN] : []),
+    ...platformServiceHostnames(env),
+  ];
+}
+
 /** The platform's zone or application domain, when `hostname` is it or one of its subdomains. */
 function platformDomainOf(env: PlatformAddressEnv, hostname: string): string | undefined {
-  return [readPlatformZone(env)?.name, env.SITE_DOMAIN ?? SITE_DOMAIN].find(
-    (domain) => domain && (hostname === domain || hostname.endsWith(`.${domain}`)),
+  return platformDomains(env).find(
+    (domain) => hostname === domain || hostname.endsWith(`.${domain}`),
   );
 }
 
@@ -30,16 +46,7 @@ function platformDomainOf(env: PlatformAddressEnv, hostname: string): string | u
  * includes every hostname in the zone.
  */
 export function isPlatformAddress(env: PlatformAddressEnv, hostname: string): boolean {
-  return (
-    platformDomainOf(env, hostname) !== undefined ||
-    hostname === env.EMAIL_SENDER_DOMAIN ||
-    urlHostnames([
-      env.AUTH_REDIRECT_URI,
-      env.DASHBOARD_URL,
-      env.PROXY_URL,
-      env.EMAIL_GATEWAY_ORIGIN,
-    ]).includes(hostname)
-  );
+  return platformDomainOf(env, hostname) !== undefined || platformAddresses(env).includes(hostname);
 }
 
 /** Why a project can't add `hostname`, when `isPlatformAddress` is true. */

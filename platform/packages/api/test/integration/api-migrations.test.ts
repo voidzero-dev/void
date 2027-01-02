@@ -5152,8 +5152,15 @@ describe('POST /projects/:id/migrations/rename', () => {
         env,
       );
       expect(response.status).toBe(500);
-      expect((await env.ROUTING.get(project.slug))!).toBe(previousRouting);
-      expect(await env.ROUTING.get(`domain:${lateHostname}`)).toBe(previousRouting);
+      // The deployment's own fields are the old ones. The owner and the limits come from the database.
+      for (const key of [project.slug, `domain:${lateHostname}`]) {
+        expect(JSON.parse((await env.ROUTING.get(key))!)).toEqual({
+          workerName: `user-${project.slug}-${current.id}`,
+          version: current.id,
+          userId: user.id,
+          limits: { cpuMs: 10, subRequests: 50 },
+        });
+      }
       const restored = await env.db
         .select({ activeDeploymentId: projects.active_deployment_id })
         .from(projects)

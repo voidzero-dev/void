@@ -6,6 +6,7 @@ import {
   beginDeploymentCompensation,
   getProject,
   getUser,
+  deploymentSubdomains,
   getDeployment,
   holdsDeploymentCompensation,
   refreshRollbackLease,
@@ -15,6 +16,7 @@ import {
   deleteRollbackLease,
   updateRollbackLeaseState,
   getDomainsByProjectId,
+  getProjectDomain,
   getProjectResources,
   getAllProjectDeployments,
   markDeploymentRetained,
@@ -52,6 +54,7 @@ import {
   buildRoutingJson,
   buildStaticRoutingJson,
   computeDispatchLimits,
+  subdomainRouteFields,
 } from '../routing.ts';
 import { deployments, projects } from '../schema.ts';
 import { enqueueSecurityScanInTx } from '../security/enqueue.ts';
@@ -144,7 +147,7 @@ export async function commitCutoverLive(
       trigger: 'deploy',
     });
     // After the scan is queued: it skips a protected project only while the project is settled.
-    await markUnusedProjectSubdomains(tx, projectId, input.manifest);
+    await markUnusedProjectSubdomains(tx, projectId, input.manifest.subdomains === true);
     return { scan, outgoingId: lockedProject.active_deployment_id };
   });
 
@@ -379,14 +382,16 @@ export async function replayDeploymentCutover(
   // Restoring committed code must not wait for Zero Trust reconciliation. The
   // publication resolver fails closed, as deploy compensation does. Promoting
   // a new deployment keeps the strict readiness gate.
+  const subdomains = deploymentSubdomains(deployment);
   const { zeroTrust, afterRouting } = await switchProjectProtection(
     env,
     db,
     project.id,
-    manifest,
+    subdomains,
     options,
   );
   const hasAssets = deploymentAssetCount(deployment) > 0;
+  const subdomainRoute = subdomainRouteFields(subdomains, await getProjectDomain(db, project.id));
   const routingJson = isStatic
     ? buildStaticRoutingJson({
         privatePreview: Boolean(project.preview_client_id),
@@ -399,6 +404,7 @@ export async function replayDeploymentCutover(
             not_found_handling: targetType === 'spa' ? 'single-page-application' : '404-page',
           } as const),
         manifest,
+        subdomainRoute,
         suspended: existingEntry.suspended,
         zeroTrust,
       })
@@ -408,6 +414,7 @@ export async function replayDeploymentCutover(
         projectId: project.id,
         userId: project.user_id,
         manifest,
+        subdomainRoute,
         deploymentId: deployment.id,
         dispatchLimits: computeDispatchLimits(planLimits, manifest.limits),
         suspended: existingEntry.suspended,
@@ -526,8 +533,8 @@ export async function clearProjectExternalState(
   await reconcileManagedResources(env, db, project.id, null, null, undefined, undefined, {
     verifyHosts,
   });
-  await markUnusedProjectSubdomains(db, project.id, null);
-  const afterRouting = await openProjectSubdomains(env, db, project.id, null);
+  await markUnusedProjectSubdomains(db, project.id, false);
+  const afterRouting = await openProjectSubdomains(env, db, project.id, deploymentSubdomains(null));
   await env.ROUTING.delete(projectRouteKey(project));
   await reconcileProjectDomainRoutes(env, domains, null);
   await afterRouting();

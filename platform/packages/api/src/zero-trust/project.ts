@@ -1,6 +1,6 @@
 import { retry } from '@void/deploy-core/async';
 import type { ProjectZeroTrustRouting } from '@void/edge';
-import type { Db } from '../db.ts';
+import type { Db, DeploymentSubdomains } from '../db.ts';
 import { getProject, mayHaveSubdomainsAtAccess, mayServeSubdomains } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { requireProjectCapability } from '../project-access.ts';
@@ -478,6 +478,31 @@ async function reconcileProjectZeroTrustLocked(
   });
 }
 
+/**
+ * Whether the project's Access application has all of its custom domains, including the subdomains of
+ * a project domain. A project that isn't ready is left to its own hourly repair.
+ */
+export async function accessListsProjectDomains(
+  env: ApiEnv['Bindings'],
+  db: Db,
+  project: Project,
+): Promise<boolean> {
+  const configuration = await readZeroTrustConfigurationStrict(db);
+  const row = await getProjectZeroTrustState(db, project.id);
+  if (!configuration?.enabled || row?.status !== 'ready') {
+    return true;
+  }
+  const { custom } = await projectDestinations(env, db, project, row.desired_protected);
+  if (custom.length === 0) {
+    return true;
+  }
+  const client = await clientForConfiguration(env, configuration);
+  return (
+    row.protected_application_id !== null &&
+    (await client.applicationHasDestinations(row.protected_application_id, custom))
+  );
+}
+
 export type GatedReconciliation = Readonly<{
   row: ProjectZeroTrust;
   /** The public request this call stored, returned, closed or canceled. */
@@ -642,7 +667,7 @@ export async function checkpointProjectSubdomains(
 }
 
 type SubdomainsUndo = Readonly<{
-  outgoing: DeployManifest | null;
+  outgoing: DeploymentSubdomains;
   record: (restore: () => Promise<void>) => void;
 }>;
 
@@ -665,11 +690,10 @@ export async function openProjectSubdomains(
   env: ApiEnv['Bindings'],
   lockedDb: Db,
   projectId: string,
-  next: DeployManifest | null,
+  next: DeploymentSubdomains,
   undo?: SubdomainsUndo,
 ): Promise<() => Promise<void>> {
-  const opens = next?.subdomains === true;
-  if (!opens && !(await mayHaveSubdomainsAtAccess(lockedDb, projectId))) {
+  if (!next.enabled && !(await mayHaveSubdomainsAtAccess(lockedDb, projectId))) {
     return nothingToClose;
   }
   await lockZeroTrustConfiguration(lockedDb, 'shared');
@@ -681,43 +705,46 @@ export async function openProjectSubdomains(
   }
   if (row.desired_protected) {
     // Until the project is protected, its reconciliation owns the application.
-    if (opens && row.effective_protected) {
+    if (next.enabled && row.effective_protected) {
       await protectProjectSubdomains(env, lockedDb, project, row, configuration, next);
     }
     return nothingToClose;
   }
   const name = row.bypass_application_name;
   // While the project is still becoming public, the protected application may hold the names.
-  if (!name || (opens && row.status !== 'ready')) {
+  if (!name || (next.enabled && row.status !== 'ready')) {
     return nothingToClose;
   }
   // Read everything before the first Access request, so a restore needs no database.
   const client = await clientForConfiguration(env, configuration);
-  const { platform, subdomains } = await projectDestinations(env, lockedDb, project, false, {
-    next: opens ? next : (undo?.outgoing ?? null),
-  });
-  const put = (open: boolean) =>
+  const destinations = await projectDestinations(env, lockedDb, project, false, { next });
+  const put = ({ platform, subdomains }: ProjectDestinations) =>
     client.ensureApplication(
       {
         name,
-        destinations: open ? [...platform, ...subdomains] : platform,
+        destinations: [...platform, ...subdomains],
         policies: bypassPolicy('Void project is public'),
       },
       projectApplicationReference(row, 'bypass'),
     );
-  const change = async (open: boolean) => {
-    const { id } = await put(open);
+  const change = async () => {
+    const { id } = await put(destinations);
     if (id !== row.bypass_application_id) {
       await updateProjectState(lockedDb, projectId, { bypass_application_id: id });
     }
   };
-  undo?.record(async () => {
-    await put(undo.outgoing?.subdomains === true);
-  });
-  if (!opens) {
-    return () => change(false);
+  if (undo) {
+    const outgoing = await projectDestinations(env, lockedDb, project, false, {
+      next: undo.outgoing,
+    });
+    undo.record(async () => {
+      await put(outgoing);
+    });
   }
-  await change(true);
+  if (destinations.subdomains.length === 0) {
+    return change;
+  }
+  await change();
   return nothingToClose;
 }
 
@@ -727,7 +754,7 @@ async function protectProjectSubdomains(
   project: Project,
   row: ProjectZeroTrust,
   configuration: ZeroTrustConfiguration,
-  next: DeployManifest,
+  next: DeploymentSubdomains,
 ): Promise<void> {
   if (!row.protected_application_name) {
     throw new ZeroTrustUnavailableError('The Access application for the project is not ready.');
@@ -758,7 +785,7 @@ export async function switchProjectProtection(
   env: ApiEnv['Bindings'],
   lockedDb: Db,
   projectId: string,
-  next: DeployManifest | null,
+  next: DeploymentSubdomains,
   options: Readonly<{ restoreCommitted?: boolean; undo?: SubdomainsUndo }> = {},
 ): Promise<{ zeroTrust: ProjectZeroTrustRouting | null; afterRouting: () => Promise<void> }> {
   const resolve = () =>
@@ -768,26 +795,27 @@ export async function switchProjectProtection(
   // Refuse before the first Access request. An application created here has a new audience.
   const zeroTrust = await resolve();
   if (options.restoreCommitted) {
-    await markUnusedProjectSubdomains(lockedDb, projectId, next);
+    await markUnusedProjectSubdomains(lockedDb, projectId, next.enabled);
   }
   const afterRouting = await openProjectSubdomains(env, lockedDb, projectId, next, options.undo);
-  return { zeroTrust: zeroTrust && next?.subdomains ? await resolve() : zeroTrust, afterRouting };
+  return { zeroTrust: zeroTrust && next.enabled ? await resolve() : zeroTrust, afterRouting };
 }
 
 /**
- * Mark a protected project whose application may still list names that `committed` doesn't have.
- * Call it in the transaction that makes `committed` final, after a switch or by undoing one. The
- * project then reads as pending, so the hourly repair takes the names out even when nothing else
- * runs, as after a custom domain is removed. Until then they ask for a sign-in and answer 404.
+ * Mark a protected project whose application may still list names that its deployment doesn't have.
+ * `enabled` says whether that deployment has `routing.subdomains`. Call it in the transaction that
+ * makes the deployment final, after a switch or by undoing one. The project then reads as pending, so
+ * the hourly repair takes the names out even when nothing else runs, as after a custom domain is
+ * removed. Until then they ask for a sign-in and answer 404.
  */
 export async function markUnusedProjectSubdomains(
   lockedDb: Db,
   projectId: string,
-  committed: Pick<DeployManifest, 'subdomains'> | null,
+  enabled: boolean,
 ): Promise<void> {
   const row = await getProjectZeroTrustState(lockedDb, projectId);
   if (
-    !committed?.subdomains &&
+    !enabled &&
     row?.desired_protected &&
     row.protected_application_name &&
     (await mayHaveSubdomainsAtAccess(lockedDb, projectId))
@@ -811,7 +839,7 @@ export async function repairProjectSubdomains(
     }
     const project = await getProject(db, projectId);
     if (project && !(await mayServeSubdomains(db, project))) {
-      await markUnusedProjectSubdomains(db, projectId, null);
+      await markUnusedProjectSubdomains(db, projectId, false);
     }
     const row = await getProjectZeroTrustState(db, projectId);
     if (

@@ -8,6 +8,7 @@ import { platformCloudflareApi } from '../cloudflare-client.ts';
 import {
   enqueueProjectCleanupJobs,
   getProject,
+  deploymentSubdomains,
   getDeployment,
   updateDeploymentStatus,
   beginDeploymentCompensation,
@@ -530,12 +531,13 @@ export async function recoverFailedDeployment(input: {
               { verifyHosts: true },
             );
             // The routes are back on the committed deployment already, or never left it.
-            await markUnusedProjectSubdomains(tx, projectId, committedManifest);
+            const committedSubdomains = deploymentSubdomains(committedActive);
+            await markUnusedProjectSubdomains(tx, projectId, committedSubdomains.enabled);
             const closeSubdomains = await openProjectSubdomains(
               context.env,
               tx,
               projectId,
-              committedManifest,
+              committedSubdomains,
             );
             await closeSubdomains();
             if (!routingSwitched) {

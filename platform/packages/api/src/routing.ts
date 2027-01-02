@@ -1,10 +1,11 @@
+import { canonicalJson } from '@void/deploy-core';
 import type { ProjectZeroTrustRouting } from '@void/edge';
 import type { BrowserRequestRate } from '@void/platform/plans';
 import { eq, sql as drizzleSql } from 'drizzle-orm';
 import type { AppCallRouting } from './app-calls.ts';
 import { readProjectBrowserRateOverride, writeProjectBrowserRateOverride } from './browser-rate.ts';
 import { getDomainsByProjectIds, getProject } from './db.ts';
-import type { Db, DbOrTx } from './db.ts';
+import type { Db, DbOrTx, AssignedProjectDomain, DeploymentSubdomains } from './db.ts';
 import type { ApiEnv } from './env.ts';
 import { resolvePlanLimits } from './plans.ts';
 import { computeDispatchLimits } from './routing-limits.ts';
@@ -16,6 +17,7 @@ import type { AssetConfig, DeployManifest, Project, User } from './types.ts';
 import type { MeteredUsageKind } from './usage-metered.ts';
 import {
   assertRouteBelongsToProject,
+  REFRESHED_ROUTE_FIELDS,
   resolveProjectZeroTrustRoutingForPublication,
   withProjectZeroTrustRouting,
 } from './zero-trust/routing.ts';
@@ -280,9 +282,9 @@ type RoutingUndo = { restore: boolean; value: string | null };
  * Resolve a routing undo without overwriting a later authoritative mutation.
  * Exact matches restore directly. A suspension-only rewrite still belongs to
  * the attempted deployment, so restore its prior route while carrying the
- * newest `suspended` marker. Mutable owner, plan-limit and Zero Trust metadata
- * do not block the undo either; callers refresh them from PostgreSQL under the
- * project fence. Deployment identity and all other payload fields still match.
+ * newest `suspended` marker. The other `REFRESHED_ROUTE_FIELDS` do not block the
+ * undo either; callers refresh them from PostgreSQL under the project fence.
+ * Deployment identity and all other payload fields still match, in any order.
  * Any other change (including deletion) wins and suppresses the stale undo.
  */
 export function resolveRoutingUndo(
@@ -301,17 +303,12 @@ export function resolveRoutingUndo(
     const writtenEntry = JSON.parse(written) as Record<string, unknown>;
     const hasCurrentSuspension = Object.hasOwn(currentEntry, 'suspended');
     const currentSuspension = currentEntry.suspended;
-    delete currentEntry.suspended;
-    delete writtenEntry.suspended;
-    delete currentEntry.zeroTrust;
-    delete writtenEntry.zeroTrust;
-    delete currentEntry.limits;
-    delete writtenEntry.limits;
-    delete currentEntry.userId;
-    delete writtenEntry.userId;
-    delete currentEntry.plan;
-    delete writtenEntry.plan;
-    if (JSON.stringify(currentEntry) !== JSON.stringify(writtenEntry)) {
+    // Old versions wrote `plan`.
+    for (const field of [...REFRESHED_ROUTE_FIELDS, 'plan']) {
+      delete currentEntry[field];
+      delete writtenEntry[field];
+    }
+    if (canonicalJson(currentEntry) !== canonicalJson(writtenEntry)) {
       return { restore: false, value: null };
     }
     if (previous === null) {
@@ -466,12 +463,41 @@ export async function setProjectsRoutingSuspension(
   }
 }
 
+/** Whether `*.<slug>.<platform domain>` is served. An active project domain gets a redirect instead. */
+export function servesPlatformSubdomains(
+  { onPlatformDomain }: DeploymentSubdomains,
+  projectDomain: Pick<AssignedProjectDomain, 'redirectsOldSubdomains'> | null,
+): boolean {
+  return onPlatformDomain && !projectDomain?.redirectsOldSubdomains;
+}
+
+/** The route fields that say where the subdomains of a deployment are served. */
+export function subdomainRouteFields(
+  subdomains: DeploymentSubdomains,
+  projectDomain: AssignedProjectDomain | null,
+): Pick<RoutingEntry, 'subdomains' | 'projectDomain'> {
+  return {
+    ...(servesPlatformSubdomains(subdomains, projectDomain) ? { subdomains: true } : {}),
+    ...(projectDomain
+      ? {
+          projectDomain: {
+            hostname: projectDomain.hostname,
+            subdomains: subdomains.enabled,
+            redirectsOldSubdomains: projectDomain.redirectsOldSubdomains,
+          },
+        }
+      : {}),
+  };
+}
+
 export function buildRoutingJson(opts: {
   privatePreview?: boolean;
   workerName: string;
   projectId: string;
   userId: string;
   manifest: DeployManifest | null;
+  /** From `subdomainRouteFields`. */
+  subdomainRoute: Pick<RoutingEntry, 'subdomains' | 'projectDomain'>;
   deploymentId: string;
   dispatchLimits: { cpuMs?: number; subRequests?: number } | null;
   suspended?: string;
@@ -498,7 +524,7 @@ export function buildRoutingJson(opts: {
     ...(manifest?.hashedAssetsPrefix ? { hashedAssetsPrefix: manifest.hashedAssetsPrefix } : {}),
     ...(manifest?.headerRules?.length ? { headerRules: manifest.headerRules } : {}),
     ...(manifest?.alwaysUseHttps !== undefined ? { alwaysUseHttps: manifest.alwaysUseHttps } : {}),
-    ...(manifest?.subdomains ? { subdomains: true } : {}),
+    ...opts.subdomainRoute,
     ...(manifest?.redirectRules?.length ? { redirectRules: manifest.redirectRules } : {}),
     ...(manifest?.fallbackRules?.length ? { fallbackRules: manifest.fallbackRules } : {}),
     ...(manifest?.revalidateQueryAllowlist
@@ -522,6 +548,8 @@ export function buildStaticRoutingJson(opts: {
   deploymentId: string;
   assetConfig: AssetConfig;
   manifest: DeployManifest | null;
+  /** From `subdomainRouteFields`. */
+  subdomainRoute: Pick<RoutingEntry, 'subdomains' | 'projectDomain'>;
   suspended?: string;
   zeroTrust?: ProjectZeroTrustRouting | null;
 }): string {
@@ -537,7 +565,7 @@ export function buildStaticRoutingJson(opts: {
     ...(manifest?.hashedAssetsPrefix ? { hashedAssetsPrefix: manifest.hashedAssetsPrefix } : {}),
     ...(manifest?.headerRules?.length ? { headerRules: manifest.headerRules } : {}),
     ...(manifest?.alwaysUseHttps !== undefined ? { alwaysUseHttps: manifest.alwaysUseHttps } : {}),
-    ...(manifest?.subdomains ? { subdomains: true } : {}),
+    ...opts.subdomainRoute,
     ...(manifest?.redirectRules?.length ? { redirectRules: manifest.redirectRules } : {}),
     ...(manifest?.fallbackRules?.length ? { fallbackRules: manifest.fallbackRules } : {}),
     ...(manifest?.revalidateQueryAllowlist

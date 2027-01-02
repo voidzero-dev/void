@@ -226,6 +226,9 @@ function auditTarget(
     if (segments[2] === 'delete' || segments[2] === 'normalize') {
       return JSON.stringify({ projectId: id });
     }
+    if (segments[2] === 'domain' && segments.length === 3) {
+      return JSON.stringify({ projectId: id, hostname: boundedString(body.hostname, 253, true) });
+    }
     if (segments[2] === 'custom-domains' && segments[3] === 'approve') {
       return JSON.stringify({ projectId: id, hostname: boundedString(body.hostname, 253, true) });
     }
@@ -271,6 +274,12 @@ function auditTarget(
   }
   if (segments[0] === 'deployments' && id && segments[2] === 'cancel') {
     return JSON.stringify({ deploymentId: id });
+  }
+  if (segments[0] === 'project-domains' && segments[1]) {
+    return JSON.stringify({
+      hostname: boundedString(segments[1], 253, true),
+      action: pathIdentifier(segments[2]),
+    });
   }
   if (segments[0] === 'custom-domains' && segments[1] === 'verified-zones') {
     return JSON.stringify({ zones: boundedString(body.zones, 100 * 254, true) });
