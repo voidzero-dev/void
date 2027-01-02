@@ -1004,7 +1004,7 @@ describe('preflightEmail', () => {
       plan: 'existing _dmarc.mail.acme.com kept',
     },
     {
-      // A wildcard TXT record answers for `_dmarc` too; onboarding still adds p=reject.
+      // There is no DMARC record to keep, so the plan still lists p=reject.
       name: 'a TXT record that is not DMARC',
       dns: { txt: { '_dmarc.mail.acme.com': ['v=spf1 -all'] } },
       dmarc: 'absent',

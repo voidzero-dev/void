@@ -761,8 +761,8 @@ export async function preflightEmail(inputs: EmailCloudflareInputs): Promise<Ema
     pre.apexMx =
       pre.apex && pre.apex !== domain ? await probeMx(inputs.dns, pre.apex) : pre.domainMx;
   }
-  // Never a conflict: onboarding leaves an existing DMARC record unchanged. A wildcard TXT
-  // record answers for `_dmarc` too, so only a DMARC value counts as one.
+  // Never a conflict: onboarding leaves an existing DMARC record unchanged. Other TXT values
+  // don't count, so the plan never promises to keep a DMARC record that isn't there.
   pre.sending.dmarc = await probeTxt(inputs.dns, `_dmarc.${domain}`, (value) =>
     /^v\s*=\s*DMARC1\b/i.test(value),
   );
