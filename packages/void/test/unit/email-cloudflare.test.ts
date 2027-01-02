@@ -156,6 +156,7 @@ function fakeDns(overrides: {
   mx?: Record<string, Array<string>>;
   txt?: Record<string, Array<string>>;
   mxError?: Record<string, string>;
+  txtError?: Record<string, string>;
 }): EmailDns {
   const noData = (): Error => Object.assign(new Error('queryMx ENODATA'), { code: 'ENODATA' });
   return {
@@ -170,6 +171,11 @@ function fakeDns(overrides: {
       return list.map((exchange, i) => ({ exchange, priority: (i + 1) * 10 }));
     },
     resolveTxt: async (name) => {
+      if (overrides.txtError?.[name]) {
+        throw Object.assign(new Error(overrides.txtError[name]), {
+          code: overrides.txtError[name],
+        });
+      }
       const list = overrides.txt?.[name];
       if (!list || list.length === 0) {
         throw noData();
@@ -555,7 +561,7 @@ describe('preflightEmail', () => {
     expect(pre.domainMx).toEqual({ state: 'empty', exchanges: [] });
     expect(pre.routing.state).toBe('pending');
     expect(pre.subaddressing.state).toBe('off');
-    expect(pre.sending).toEqual({ state: 'pending', dnsConflicts: [] });
+    expect(pre.sending).toEqual({ state: 'pending', dnsConflicts: [], dmarc: 'absent' });
     expect(pre.rules).toEqual({
       state: 'pending',
       mine: [],
@@ -950,7 +956,7 @@ describe('preflightEmail', () => {
     });
   });
 
-  it('refuses sending onboarding when _dmarc / cf-bounce TXT already exist (sending-scoped)', async () => {
+  it('refuses sending onboarding when a cf-bounce TXT already exists (sending-scoped)', async () => {
     const { inputs } = transcriptInputs({
       dns: fakeDns({
         mx: { 'acme.com': ['aspmx.l.google.com'] },
@@ -961,17 +967,65 @@ describe('preflightEmail', () => {
       }),
     });
     const pre = await preflightEmail(inputs);
-    expect(pre.sending.dnsConflicts).toEqual(['_dmarc.mail.acme.com', 'cf-bounce.mail.acme.com']);
+    expect(pre.sending.dnsConflicts).toEqual(['cf-bounce.mail.acme.com']);
     expect(pre.blockers).toEqual([
       {
         scope: 'sending',
-        message: expect.stringContaining(
-          '_dmarc.mail.acme.com, cf-bounce.mail.acme.com already exists',
-        ),
+        message: expect.stringMatching(/^cf-bounce\.mail\.acme\.com already exists/),
       },
     ]);
+    // Removing a DMARC record would make onboarding add p=reject, so the advice never names it.
+    expect(pre.blockers[0].message).not.toContain('_dmarc');
     // Routing is still on the table — the sending blocker is not an `all` blocker.
     expect(pre.addresses).toEqual(['support@mail.acme.com']);
+  });
+
+  it('still refuses sending onboarding when the cf-bounce lookup fails', async () => {
+    const { inputs } = transcriptInputs({
+      dns: fakeDns({
+        mx: { 'acme.com': ['aspmx.l.google.com'] },
+        txtError: { 'cf-bounce.mail.acme.com': 'ETIMEOUT' },
+      }),
+    });
+    const pre = await preflightEmail(inputs);
+    expect(pre.blockers).toEqual([
+      {
+        scope: 'sending',
+        message: expect.stringContaining('DNS lookup failed for cf-bounce.mail.acme.com'),
+      },
+    ]);
+  });
+
+  it.each([
+    {
+      name: 'a DMARC record',
+      dns: { txt: { '_dmarc.mail.acme.com': ['v=DMARC1; p=none'] } },
+      dmarc: 'present',
+      plan: 'existing _dmarc.mail.acme.com kept',
+    },
+    {
+      // A wildcard TXT record answers for `_dmarc` too; onboarding still adds p=reject.
+      name: 'a TXT record that is not DMARC',
+      dns: { txt: { '_dmarc.mail.acme.com': ['v=spf1 -all'] } },
+      dmarc: 'absent',
+      plan: '_dmarc.mail.acme.com (p=reject)',
+    },
+    {
+      name: 'a failed DMARC lookup',
+      dns: { txtError: { '_dmarc.mail.acme.com': 'ETIMEOUT' } },
+      dmarc: 'unknown',
+      plan: '_dmarc.mail.acme.com (p=reject) unless one exists',
+    },
+  ])('offers sending onboarding with $name', async ({ dns, dmarc, plan }) => {
+    const { inputs } = transcriptInputs({
+      dns: fakeDns({ mx: { 'acme.com': ['aspmx.l.google.com'] }, ...dns }),
+    });
+    const pre = await preflightEmail(inputs);
+    expect(pre.sending).toEqual({ state: 'pending', dnsConflicts: [], dmarc });
+    expect(pre.blockers).toEqual([]);
+    expect(renderEmailChecklist(pre).split('\n')).toContain(
+      `    + onboard mail.acme.com for Email Sending     MX/SPF/DKIM on cf-bounce.mail.acme.com, ${plan}`,
+    );
   });
 
   it('prunes an address already routed elsewhere and reports the owner (decision 12)', async () => {
@@ -1204,7 +1258,7 @@ describe('preflightEmail', () => {
     expect(pre.blockers).toEqual([]);
   });
 
-  it('a refused handler or a DMARC conflict does not keep a set-up deploy from reading ready', async () => {
+  it('a refused handler or a bounce-domain conflict does not keep a set-up deploy from reading ready', async () => {
     const { inputs } = transcriptInputs({
       runnerTable: {
         'email routing rules list acme.com': {
@@ -1217,7 +1271,7 @@ describe('preflightEmail', () => {
       fetchTable: { [`GET /zones/${ZONE_ID}/email/routing`]: routingGet(true) },
       dns: fakeDns({
         mx: { 'acme.com': ['aspmx.l.google.com'], 'mail.acme.com': ['route1.mx.cloudflare.net'] },
-        txt: { '_dmarc.mail.acme.com': ['v=DMARC1; p=none'] },
+        txt: { 'cf-bounce.mail.acme.com': ['v=spf1'] },
       }),
       // `_default.ts` stays refused on the subdomain; sending stays blocked by the TXT.
       existingSendEmail: [{ name: 'SEND_EMAIL' }],
@@ -1272,7 +1326,7 @@ describe('preflightEmail', () => {
             'acme.com': ['aspmx.l.google.com'],
             'mail.acme.com': ['route1.mx.cloudflare.net', 'route2.mx.cloudflare.net'],
           },
-          txt: { '_dmarc.mail.acme.com': ['v=DMARC1; p=none'] },
+          txt: { 'cf-bounce.mail.acme.com': ['v=spf1'] },
         }),
       }).inputs,
     );
@@ -1965,13 +2019,39 @@ describe('applyEmailSetup', () => {
     expect(next.sender.state).toBe('ready');
   });
 
-  it('a sending-scoped blocker (DMARC present) skips sending enable, routing still applies', async () => {
+  it('onboards sending on a domain that already has a DMARC record', async () => {
+    const calls: Array<Call> = [];
+    const { inputs } = readyAccount({
+      calls,
+      runnerTable: {
+        'email sending settings mail.acme.com': sendingNotFound('mail.acme.com'),
+        'email sending enable mail.acme.com': sendingEnabled('mail.acme.com'),
+      },
+      dns: fakeDns({
+        mx: {
+          'acme.com': ['aspmx.l.google.com'],
+          'mail.acme.com': ['route1.mx.cloudflare.net'],
+        },
+        txt: { '_dmarc.mail.acme.com': ['v=DMARC1; p=none'] },
+      }),
+    });
+    const pre = await preflightEmail(inputs);
+    calls.length = 0;
+    const out = await applyEmailSetup(pre, inputs);
+    expect(calls.map((call) => call.args.join(' '))).toEqual([
+      'email sending enable mail.acme.com',
+    ]);
+    expect(out.sendingReady).toBe(true);
+    expect(out.lines).toContain('  ✔ sending   mail.acme.com onboarded');
+  });
+
+  it('a sending-scoped blocker (cf-bounce TXT present) skips sending enable, routing still applies', async () => {
     const calls: Array<Call> = [];
     const { inputs } = transcriptInputs({
       calls,
       dns: fakeDns({
         mx: { 'acme.com': ['aspmx.l.google.com'] },
-        txt: { '_dmarc.mail.acme.com': ['v=DMARC1'] },
+        txt: { 'cf-bounce.mail.acme.com': ['v=spf1'] },
       }),
       fetchTable: {
         [ROUTING_DNS_POST]: () => jsonResponse(200, { success: true, result: {} }),
@@ -1985,7 +2065,7 @@ describe('applyEmailSetup', () => {
     expect(out.sendingReady).toBe(false);
     expect(out.routingReady).toBe(true);
     expect(
-      out.lines.some((l) => l.startsWith('  ! sending   _dmarc.mail.acme.com already exists')),
+      out.lines.some((l) => l.startsWith('  ! sending   cf-bounce.mail.acme.com already exists')),
     ).toBe(true);
   });
 

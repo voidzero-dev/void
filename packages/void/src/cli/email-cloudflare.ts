@@ -507,7 +507,12 @@ export interface EmailPreflight {
   routing: { state: ReadyState; status?: string; enabled?: boolean };
   /** Readable only through the bearer (`GET /zones/{z}/email/routing`); `unknown` without it. */
   subaddressing: { state: 'on' | 'off' | 'unknown' };
-  sending: { state: ReadyState; dnsConflicts: Array<string> };
+  sending: {
+    state: ReadyState;
+    dnsConflicts: Array<string>;
+    /** Onboarding keeps an existing DMARC record and adds `p=reject` only when there is none. */
+    dmarc: 'present' | 'absent' | 'unknown';
+  };
   rules: {
     state: ReadyState;
     mine: Array<string>;
@@ -570,10 +575,14 @@ export async function probeMx(
   }
 }
 
-async function probeTxt(dns: EmailDns, name: string): Promise<'present' | 'absent' | 'unknown'> {
+async function probeTxt(
+  dns: EmailDns,
+  name: string,
+  matches: (value: string) => boolean = () => true,
+): Promise<'present' | 'absent' | 'unknown'> {
   try {
     const records = await dns.resolveTxt(name);
-    return records.length > 0 ? 'present' : 'absent';
+    return records.some((chunks) => matches(chunks.join(''))) ? 'present' : 'absent';
   } catch (err) {
     return isNoRecord(err) ? 'absent' : 'unknown';
   }
@@ -640,7 +649,7 @@ export async function preflightEmail(inputs: EmailCloudflareInputs): Promise<Ema
     domainMx: { state: 'unknown', exchanges: [] },
     routing: { state: 'unknown' },
     subaddressing: { state: 'unknown' },
-    sending: { state: 'unknown', dnsConflicts: [] },
+    sending: { state: 'unknown', dnsConflicts: [], dmarc: 'unknown' },
     rules: { state: 'unknown', mine: [], foreign: [], absent: [] },
     binding: { state: 'absent' },
     sender: { state: 'absent' },
@@ -752,16 +761,17 @@ export async function preflightEmail(inputs: EmailCloudflareInputs): Promise<Ema
     pre.apexMx =
       pre.apex && pre.apex !== domain ? await probeMx(inputs.dns, pre.apex) : pre.domainMx;
   }
-  const dmarc = await probeTxt(inputs.dns, `_dmarc.${domain}`);
+  // Never a conflict: onboarding leaves an existing DMARC record unchanged. A wildcard TXT
+  // record answers for `_dmarc` too, so only a DMARC value counts as one.
+  pre.sending.dmarc = await probeTxt(inputs.dns, `_dmarc.${domain}`, (value) =>
+    /^v\s*=\s*DMARC1\b/i.test(value),
+  );
   const bounce = await probeTxt(inputs.dns, `cf-bounce.${domain}`);
-  if (dmarc === 'present') {
-    pre.sending.dnsConflicts.push(`_dmarc.${domain}`);
-  }
   if (bounce === 'present') {
     pre.sending.dnsConflicts.push(`cf-bounce.${domain}`);
   }
-  if (dmarc === 'unknown' || bounce === 'unknown') {
-    pre.sending.dnsConflicts.push(`(DNS lookup failed for _dmarc.${domain} / cf-bounce.${domain})`);
+  if (bounce === 'unknown') {
+    pre.sending.dnsConflicts.push(`(DNS lookup failed for cf-bounce.${domain})`);
   }
 
   // 4. The bearer, borrowed once for the reads keyed on the resolved zone: `GET /zones?name=`
@@ -1007,7 +1017,7 @@ export async function preflightEmail(inputs: EmailCloudflareInputs): Promise<Ema
   } else if (pre.sending.state === 'pending' && pre.sending.dnsConflicts.length > 0) {
     block(
       'sending',
-      `${pre.sending.dnsConflicts.join(', ')} already exists; onboarding writes its own _dmarc (p=reject) and DKIM records and would conflict — remove them or keep sending off`,
+      `${pre.sending.dnsConflicts.join(', ')} already exists; onboarding writes its own bounce and DKIM records and would conflict — remove them or keep sending off`,
     );
   }
 
@@ -1270,9 +1280,13 @@ export function renderEmailChecklist(pre: EmailPreflight): string {
     change(`turn on subaddressing for ${apex}`, 'support+anything@ reaches support@');
   }
   if (pre.sending.state === 'pending' && !pre.blockers.some((b) => b.scope === 'sending')) {
+    const dmarc =
+      pre.sending.dmarc === 'present'
+        ? `existing _dmarc.${pre.domain} kept`
+        : `_dmarc.${pre.domain} (p=reject)${pre.sending.dmarc === 'unknown' ? ' unless one exists' : ''}`;
     change(
       `onboard ${pre.domain} for Email Sending`,
-      `MX/SPF/DKIM on cf-bounce.${pre.domain}, _dmarc.${pre.domain} (p=reject)`,
+      `MX/SPF/DKIM on cf-bounce.${pre.domain}, ${dmarc}`,
     );
   }
   // The config write, listed by the members that actually change (a config-only row —
