@@ -1,9 +1,29 @@
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { applyClientHead } from '../../src/pages/head-client.ts';
 
+/** A text node or comment between head tags. */
+class HeadMarker {
+  nextSibling: HeadNode | null = null;
+  readonly nodeType: number;
+  readonly nodeValue: string;
+
+  constructor(nodeType: number, nodeValue: string) {
+    this.nodeType = nodeType;
+    this.nodeValue = nodeValue;
+  }
+}
+
+const text = (value: string) => new HeadMarker(3, value);
+const comment = (value: string) => new HeadMarker(8, value);
+
+type HeadNode = HeadElement | HeadMarker;
+
 class HeadElement {
+  readonly nodeType = 1;
+  readonly nodeValue = null;
   readonly tagName: string;
-  nextSibling: HeadElement | null = null;
+  nextSibling: HeadNode | null = null;
+  nextElementSibling: HeadElement | null = null;
   removed = false;
   private readonly attrs = new Map<string, string>();
   private onRemove: ((el: HeadElement) => void) | null = null;
@@ -38,24 +58,30 @@ class HeadElement {
   }
 }
 
-function stubDocumentHead(initialChildren: Array<HeadElement> = []) {
-  const children = [...initialChildren];
+function stubDocumentHead(initialNodes: Array<HeadNode> = []) {
+  const nodes = [...initialNodes];
+  // The elements in `nodes`, like `ParentNode.children`.
+  const children: Array<HeadElement> = [];
   const syncSiblings = () => {
+    children.splice(0, children.length, ...nodes.filter((node) => node instanceof HeadElement));
+    for (let i = 0; i < nodes.length; i++) {
+      nodes[i].nextSibling = nodes[i + 1] ?? null;
+    }
     for (let i = 0; i < children.length; i++) {
-      children[i].nextSibling = children[i + 1] ?? null;
+      children[i].nextElementSibling = children[i + 1] ?? null;
     }
   };
   const removeChild = (el: HeadElement) => {
-    const index = children.indexOf(el);
+    const index = nodes.indexOf(el);
     if (index !== -1) {
-      children.splice(index, 1);
+      nodes.splice(index, 1);
       syncSiblings();
     }
   };
+  syncSiblings();
   for (const child of children) {
     child._setRemoveCallback(removeChild);
   }
-  syncSiblings();
 
   const documentStub = {
     createElement: vi.fn((tag: string) => new HeadElement(tag)),
@@ -63,21 +89,21 @@ function stubDocumentHead(initialChildren: Array<HeadElement> = []) {
       appendChild: vi.fn((el: HeadElement) => {
         removeChild(el);
         el._setRemoveCallback(removeChild);
-        children.push(el);
+        nodes.push(el);
         syncSiblings();
         return el;
       }),
-      insertBefore: vi.fn((el: HeadElement, before: HeadElement | null) => {
+      insertBefore: vi.fn((el: HeadElement, before: HeadNode | null) => {
         if (el === before) {
           return el;
         }
         removeChild(el);
         el._setRemoveCallback(removeChild);
-        const index = before ? children.indexOf(before) : -1;
+        const index = before ? nodes.indexOf(before) : -1;
         if (index === -1) {
-          children.push(el);
+          nodes.push(el);
         } else {
-          children.splice(index, 0, el);
+          nodes.splice(index, 0, el);
         }
         syncSiblings();
         return el;
@@ -95,11 +121,12 @@ function stubDocumentHead(initialChildren: Array<HeadElement> = []) {
         return children.filter((el) => !el.removed && el.getAttribute('data-void-head') !== null);
       }),
     },
+    baseURI: 'https://app.test/',
     title: 'Initial',
   };
 
   vi.stubGlobal('document', documentStub);
-  return { children, documentStub };
+  return { children, documentStub, nodes };
 }
 
 describe('head-client', () => {
@@ -164,6 +191,126 @@ describe('head-client', () => {
       '/src/index.css',
       '/fonts/SalesforceSans.woff2',
     ]);
+  });
+
+  it('leaves unchanged tags in place when line breaks separate them', () => {
+    const managed = (tag: string, attrs: Record<string, string>) =>
+      new HeadElement(tag, { 'data-void-head': '', ...attrs });
+    const description = managed('meta', { name: 'description', content: 'App' });
+    const canonical = managed('link', { rel: 'canonical', href: '/one' });
+    const font = managed('link', { rel: 'preload', href: '/body.woff2', as: 'font' });
+    const icon = managed('link', { rel: 'icon', href: '/favicon.ico' });
+    const { children, documentStub } = stubDocumentHead([
+      description,
+      text('\n'),
+      canonical,
+      text('\n'),
+      font,
+      text('\n'),
+      icon,
+    ]);
+
+    applyClientHead({
+      meta: [{ name: 'description', content: 'App' }],
+      link: [
+        { rel: 'canonical', href: '/two' },
+        { rel: 'preload', href: '/body.woff2', as: 'font' },
+        { rel: 'icon', href: '/favicon.ico' },
+      ],
+    });
+
+    // Only the new canonical is inserted: moving the font link would start its preload again.
+    expect(documentStub.head.insertBefore).toHaveBeenCalledTimes(1);
+    expect(canonical.removed).toBe(true);
+    expect(children).toEqual([description, expect.any(HeadElement), font, icon]);
+    expect(children[1].getAttribute('href')).toBe('/two');
+  });
+
+  it.each([
+    ['a hydration comment', comment('[')],
+    ['an empty text node', text('')],
+    ['a line break', text('\n')],
+  ])('inserts a new tag before %s that opens a framework range', (_name, open) => {
+    const description = new HeadElement('meta', {
+      'data-void-head': '',
+      name: 'description',
+      content: 'App',
+    });
+    const childMeta = new HeadElement('meta', { name: 'child', content: 'shown' });
+    const { nodes } = stubDocumentHead([description, open, childMeta]);
+
+    applyClientHead({
+      meta: [{ name: 'description', content: 'App' }],
+      link: [{ rel: 'stylesheet', href: '/parent.css' }],
+    });
+
+    // Inside the range, the framework would remove the stylesheet along with its own tags.
+    expect(nodes).toEqual([description, expect.any(HeadElement), open, childMeta]);
+    expect((nodes[1] as HeadElement).getAttribute('href')).toBe('/parent.css');
+  });
+
+  it.each([
+    ['a relative stylesheet', { rel: 'stylesheet', href: './theme.css' }],
+    [
+      'a relative responsive preload',
+      { rel: 'preload', as: 'image', href: '', imagesrcset: '/a.png 1x,b.png 2x' },
+    ],
+  ])('replaces %s only when a navigation changes its resolved URL', (_name, link) => {
+    const { children, documentStub } = stubDocumentHead();
+    documentStub.baseURI = 'https://app.test/a/one';
+    applyClientHead({ link: [link] });
+    const [loaded] = children;
+
+    documentStub.baseURI = 'https://app.test/a/two?q=1';
+    applyClientHead({ link: [link] });
+    expect(children).toEqual([loaded]);
+    expect(children[0]).toBe(loaded);
+
+    documentStub.baseURI = 'https://app.test/b/one';
+    applyClientHead({ link: [link] });
+    expect(loaded.removed).toBe(true);
+    expect(children).toHaveLength(1);
+    expect(children[0]).not.toBe(loaded);
+  });
+
+  it('puts new tags where the managed tags were when none of them survive', () => {
+    const managed = (tag: string, attrs: Record<string, string>) =>
+      new HeadElement(tag, { 'data-void-head': '', ...attrs });
+    const viewport = new HeadElement('meta', { name: 'viewport' });
+    const description = managed('meta', { name: 'description', content: 'One' });
+    const theme = managed('link', { rel: 'stylesheet', href: '/one.css' });
+    const open = comment('[');
+    const layout = new HeadElement('link', { rel: 'stylesheet', href: '/layout.css' });
+    const { children, nodes } = stubDocumentHead([viewport, description, theme, open, layout]);
+
+    applyClientHead({
+      meta: [{ name: 'description', content: 'Two' }],
+      link: [{ rel: 'stylesheet', href: '/two.css' }],
+    });
+
+    // The layout's stylesheet still comes last, so its rules win as they do on a full load.
+    expect(children.map((el) => el.getAttribute('href') ?? el.getAttribute('content'))).toEqual([
+      null,
+      'Two',
+      '/two.css',
+      '/layout.css',
+    ]);
+    expect(nodes.indexOf(open)).toBe(3);
+  });
+
+  it('keeps absolute links when a navigation changes the directory', () => {
+    const { children, documentStub } = stubDocumentHead();
+    const link = [
+      { rel: 'stylesheet', href: '/app.css' },
+      { rel: 'preload', as: 'image', href: '/a.png', imagesrcset: '/a.png 1x, /b.png 2x' },
+    ];
+    documentStub.baseURI = 'https://app.test/a/one';
+    applyClientHead({ link });
+    const loaded = [...children];
+
+    documentStub.baseURI = 'https://app.test/b/one';
+    applyClientHead({ link });
+    expect(loaded.some((el) => el.removed)).toBe(false);
   });
 
   it('reorders reused managed tags to match the next head descriptor', () => {
@@ -605,6 +752,42 @@ describe('client head link overrides', () => {
     ]);
     entry.dispose();
     expect(links(children)).toEqual(loaderLinks);
+  });
+
+  it('reloads a relative link for the next page, not for an override on the current one', async () => {
+    const { applyClientHead, addClientHead } = await loadHeadClient();
+    const { children, documentStub } = stubDocumentHead();
+    const link = [{ rel: 'stylesheet', href: './theme.css' }];
+    documentStub.baseURI = 'https://app.test/a/one';
+    applyClientHead({ link });
+    const [loaded] = children;
+
+    // Back moves the document URL while the old page is still on screen.
+    documentStub.baseURI = 'https://app.test/b/one';
+    addClientHead({ title: 'Saving' }).dispose();
+    expect(loaded.removed).toBe(false);
+
+    applyClientHead({ link });
+    expect(loaded.removed).toBe(true);
+    expect(links(children)).toEqual(['stylesheet ./theme.css']);
+  });
+
+  it('tracks the URL a link loads when an override moves it', async () => {
+    const { applyClientHead, addClientHead } = await loadHeadClient();
+    const { children, documentStub } = stubDocumentHead();
+    const theme = { rel: 'stylesheet', href: './theme.css' };
+    documentStub.baseURI = 'https://app.test/a/one';
+    const app = { rel: 'stylesheet', href: '/app.css' };
+    applyClientHead({ link: [app, theme] });
+    const loaded = children[1];
+
+    // The override puts `app` last, which moves `theme` first and loads it from the new directory.
+    documentStub.baseURI = 'https://app.test/b/one';
+    addClientHead({ link: [app] });
+    expect(children[0]).toBe(loaded);
+
+    applyClientHead({ link: [app, theme] });
+    expect(loaded.removed).toBe(false);
   });
 
   it('keeps stylesheet variants for the same href', async () => {

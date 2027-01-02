@@ -1073,6 +1073,95 @@ export function registerSharedClientTests({
     }
   });
 
+  it('leaves unchanged server-rendered head links in place on navigation', async () => {
+    const page = await newPage();
+    const waitForCanonical = (path: string) =>
+      page.waitForSelector(`link[rel="canonical"][href="${path}"]`, { state: 'attached' });
+    try {
+      // No `useHead` here: it would reconcile the server's tags before the navigation.
+      await page.goto(BASE + '/users');
+      await waitForHydration(page);
+      await page.evaluate(() => {
+        // Moving a link removes it first, and re-inserting a preload starts it again.
+        const removed: Array<string | null> = [];
+        (window as unknown as { __removedLinks: Array<string | null> }).__removedLinks = removed;
+        new MutationObserver((records) => {
+          for (const node of records.flatMap((record) => Array.from(record.removedNodes))) {
+            if (node instanceof HTMLLinkElement && node.rel === 'alternate') {
+              removed.push(node.getAttribute('href'));
+            }
+          }
+        }).observe(document.head, { childList: true });
+      });
+
+      await page.click('a[href="/users/1"]');
+      await waitForCanonical('/users/1');
+      await page.click('nav a[href="/users"]');
+      await waitForCanonical('/users');
+
+      const { removed, links } = await page.evaluate(() => ({
+        removed: (window as unknown as { __removedLinks: Array<string | null> }).__removedLinks,
+        links: Array.from(document.head.querySelectorAll('link[rel="alternate"]'), (el) =>
+          el.getAttribute('href'),
+        ),
+      }));
+      expect(removed).toEqual([]);
+      expect(links).toEqual(['/en', '/de', '/fr']);
+    } finally {
+      await page.context().close();
+    }
+  });
+
+  it('loads a relative stylesheet again when navigation changes what it resolves to', async () => {
+    const page = await newPage();
+    const waitForTheme = (theme: string) =>
+      page.waitForFunction(
+        (expected) =>
+          getComputedStyle(document.documentElement).getPropertyValue('--theme').trim() ===
+          expected,
+        theme,
+      );
+    try {
+      // Both pages declare `./styles/theme.css`, which is a different file for each of them.
+      await page.goto(BASE + '/users');
+      await waitForHydration(page);
+      await waitForTheme('list');
+      await page.click('a[href="/users/1"]');
+      await waitForTheme('detail');
+      await page.goBack();
+      await waitForTheme('list');
+      expect(await page.locator('head link[href="./styles/theme.css"]').count()).toBe(1);
+    } finally {
+      await page.context().close();
+    }
+  });
+
+  it("keeps the layout's stylesheet after a relative one that navigation replaces", async () => {
+    const page = await newPage();
+    // Both stylesheets set `--accent` with the same specificity, so the later one wins.
+    const waitForStyles = (theme: string) =>
+      page.waitForFunction((expected) => {
+        const styles = getComputedStyle(document.documentElement);
+        return (
+          styles.getPropertyValue('--theme').trim() === expected &&
+          styles.getPropertyValue('--accent').trim() === 'layout'
+        );
+      }, theme);
+    try {
+      // The stylesheet is the only tag in these pages' heads, so no managed tag survives. In React's
+      // playground, the config's meta tags do.
+      await page.goto(BASE + '/head-prefix');
+      await waitForHydration(page);
+      await waitForStyles('list');
+      await page.click('a[href="/head-prefix/untitled"]');
+      await waitForStyles('untitled');
+      await page.goBack();
+      await waitForStyles('list');
+    } finally {
+      await page.context().close();
+    }
+  });
+
   it('wraps the page title with a useHead titleTemplate, and leaves a default title unwrapped', async () => {
     // The server renders a default title as written and wraps the page's own.
     const ssrTitle = async (path: string) =>
@@ -2150,7 +2239,30 @@ export default function Page() {
 const HEAD_PREFIX_MIDDLEWARE = `import { defineMiddleware } from 'void';
 export default defineMiddleware(async (c, next) => {
   if (c.req.path.startsWith('/head-prefix')) {
-    c.set('headDefaults', { ...c.get('headDefaults'), title: 'Head Demo', titleTemplate: '%s | Head Demo' });
+    c.set('headDefaults', {
+      ...c.get('headDefaults'),
+      title: 'Head Demo',
+      titleTemplate: '%s | Head Demo',
+      link: [{ rel: 'stylesheet', href: './styles/theme.css' }],
+    });
+  }
+  await next();
+});
+`;
+
+const HEAD_LINKS_MIDDLEWARE = `import { defineMiddleware } from 'void';
+export default defineMiddleware(async (c, next) => {
+  if (c.req.path.startsWith('/users')) {
+    c.set('headDefaults', {
+      ...c.get('headDefaults'),
+      link: [
+        { rel: 'canonical', href: c.req.path },
+        { rel: 'alternate', hreflang: 'en', href: '/en' },
+        { rel: 'alternate', hreflang: 'de', href: '/de' },
+        { rel: 'alternate', hreflang: 'fr', href: '/fr' },
+        { rel: 'stylesheet', href: './styles/theme.css' },
+      ],
+    });
   }
   await next();
 });
@@ -2165,6 +2277,7 @@ const HEAD_PREFIX_PAGES: Record<PagesFramework, Record<string, string>> = {
     'layout.tsx': `import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { Link, useHead } from '@void/react';
+import './layout.css';
 export default function Layout({ children }: { children: ReactNode }) {
   const [unread, setUnread] = useState(0);
   useHead({ titleTemplate: unread ? '(' + unread + ') %s' : undefined });
@@ -2184,6 +2297,7 @@ export default function Layout({ children }: { children: ReactNode }) {
     'layout.vue': `<script setup lang="ts">
 import { ref } from 'vue';
 import { Link, useHead } from '@void/vue';
+import './layout.css';
 const unread = ref(0);
 useHead(() => ({ titleTemplate: unread.value ? '(' + unread.value + ') %s' : undefined }));
 </script>
@@ -2202,6 +2316,7 @@ useHead(() => ({ titleTemplate: unread.value ? '(' + unread.value + ') %s' : und
     'layout.svelte': `<script lang="ts">
   import type { Snippet } from 'svelte';
   import { Link, useHead } from '@void/svelte';
+  import './layout.css';
   let { children }: { children: Snippet } = $props();
   let unread = $state(0);
   useHead(() => ({ titleTemplate: unread ? '(' + unread + ') %s' : undefined }));
@@ -2219,6 +2334,7 @@ ${HEAD_PREFIX_LINKS}
     'layout.tsx': `import { createSignal } from 'solid-js';
 import type { JSX } from 'solid-js';
 import { Link, useHead } from '@void/solid';
+import './layout.css';
 export default function Layout(props: { children: JSX.Element }) {
   const [unread, setUnread] = createSignal(0);
   useHead(() => ({ titleTemplate: unread() ? '(' + unread() + ') %s' : undefined }));
@@ -2261,6 +2377,17 @@ export async function writeHeadOverrideFixture(
 export const head = defineHead(() => ({ title: 'Inbox' }));
 `,
     ...HEAD_PREFIX_PAGES[framework],
+    'layout.css': ':root { --accent: layout; }\n',
   });
-  await write('middleware', { '03.head-prefix.ts': HEAD_PREFIX_MIDDLEWARE });
+  // What `./styles/theme.css` resolves to on `/users` and `/head-prefix`, on `/users/1`, and on
+  // `/head-prefix/untitled`.
+  await write('public/styles', { 'theme.css': ':root { --theme: list; --accent: theme; }\n' });
+  await write('public/users/styles', { 'theme.css': ':root { --theme: detail; }\n' });
+  await write('public/head-prefix/styles', {
+    'theme.css': ':root { --theme: untitled; --accent: theme; }\n',
+  });
+  await write('middleware', {
+    '03.head-prefix.ts': HEAD_PREFIX_MIDDLEWARE,
+    '04.head-links.ts': HEAD_LINKS_MIDDLEWARE,
+  });
 }
