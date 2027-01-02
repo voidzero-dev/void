@@ -239,7 +239,7 @@ export default {
       const panel = "router.query.get('panel') ?? 'files'";
       const visitPanel = "router.visit('?panel=billing', { shallow: true })";
       const empty = '<div id="empty"><div id="list" data-void-scroll="list"></div></div>';
-      const refresh = 'router.refresh()';
+      const refresh = "router.refresh().then(() => { document.body.dataset.refreshed = 'true'; })";
       const openTab = "router.visit('?tab=all', { shallow: true, replace: true })";
       files[`pages/empty.${extension}`] = {
         react: `${useRouter}
@@ -248,8 +248,9 @@ export default function Empty() {
   return <div><button onClick={() => ${refresh}}>refresh</button><button onClick={() => ${openTab}}>tab</button>${empty}</div>;
 }`,
         vue: `<script setup>${useRouter}
-const router = useRouter();</script>
-<template><div><button @click="${refresh}">refresh</button><button @click="${openTab}">tab</button>${empty}</div></template>`,
+const router = useRouter();
+const refresh = () => ${refresh};</script>
+<template><div><button @click="refresh">refresh</button><button @click="${openTab}">tab</button>${empty}</div></template>`,
         svelte: `<script>${useRouter}
 const router = useRouter();</script>
 <button onclick={() => ${refresh}}>refresh</button><button onclick={() => ${openTab}}>tab</button>${empty}`,
@@ -689,16 +690,16 @@ export default function Panels() {
           await page.close();
         });
 
-        it.runIf(mode === 'preview')('goes on after a refresh and a shallow visit', async () => {
+        it.runIf(mode === 'preview')('goes on after refreshing a shallow visit', async () => {
           const page = await returnToEmpty();
           // A click from code, because the visitor's own click stops it.
           const click = (name: string) =>
             page.getByRole('button', { name }).evaluate((button: HTMLElement) => button.click());
-          const response = page.waitForResponse(/\/empty/);
-          await click('refresh');
-          await response;
           await click('tab');
           await expect.poll(() => page.url()).toContain('?tab=all');
+          // Wait for the refresh to commit before the rest of the content arrives.
+          await click('refresh');
+          await page.locator('body[data-refreshed]').waitFor();
           await fill(page, 'empty', 4000);
           await fill(page, 'list', 3000);
           await expect.poll(() => offsets(page)).toEqual(SCROLLED_LATE);

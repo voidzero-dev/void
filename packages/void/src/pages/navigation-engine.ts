@@ -2281,7 +2281,7 @@ export async function createPageNavigationEngine<Component>(
       _committedShared = result.pageData.shared;
       _committedSession = commitTarget.session;
       _defaultHead = result.pageData.defaultHead ?? result.pageData.head;
-      if (!preserveScroll || commitTarget.fetchUrl !== _currentFetchUrl) {
+      if (!preserveScroll || commitTarget.fetchUrl !== _currentUrl) {
         forgetLateScroll();
       }
       _currentFetchUrl = commitTarget.fetchUrl;
