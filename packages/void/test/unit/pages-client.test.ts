@@ -1008,6 +1008,23 @@ describe('Pages build recovery', () => {
     expect(document.body.replaceChildren).toHaveBeenCalled();
   });
 
+  it('reloads a destination again right after a click', async () => {
+    stubClientGlobals();
+    stubPageBuild('build-2');
+    stubReloadGuard();
+    sessionStorage.setItem('__void_pages_reload:/next', String(Date.now()));
+    vi.stubGlobal('navigator', { userActivation: { isActive: true } });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => staleReloadResponse()),
+    );
+    const { router } = await createTestRouter({});
+
+    await router.visit('/next');
+    expect(window.location.href).toBe('/next');
+    expect(document.body.replaceChildren).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['the first reload', false],
     ['the recovery page', true],
@@ -1016,10 +1033,7 @@ describe('Pages build recovery', () => {
     stubPageBuild('build-2');
     stubReloadGuard();
     if (reloadSpent) {
-      sessionStorage.setItem(
-        '__void_pages_reload',
-        JSON.stringify({ url: '/old', at: Date.now() }),
-      );
+      sessionStorage.setItem('__void_pages_reload:/old', String(Date.now()));
     }
     // The old visit's response arrives after the newer visit aborted it, as a
     // fetch that already resolved does.
@@ -1123,7 +1137,7 @@ describe('Pages build recovery', () => {
     await router.visit('/b#h', { preserveState: true, _popstate: true });
 
     expect(reload).toHaveBeenCalledOnce();
-    expect(history.replaceState).not.toHaveBeenCalled();
+    expect(history.replaceState).toHaveBeenCalledWith(history.state, '', '/b#h');
   });
 
   it('reloads a back/forward visit whose prefetch was answered by another build', async () => {
@@ -1415,6 +1429,8 @@ describe('createVoidRouter', () => {
       'data-hydrate': 'load',
     };
     const element = { getAttribute: (name: string) => attributes[name] ?? null };
+    const stop = vi.fn();
+    vi.stubGlobal('window', { __voidMissingFiles: { stop } });
     vi.stubGlobal('document', {
       getElementById: () => ({ textContent: serializePageData(frontmatter) }),
       querySelectorAll: () => [element],
@@ -1425,6 +1441,7 @@ describe('createVoidRouter', () => {
     await vi.waitFor(() =>
       expect(hydrate).toHaveBeenCalledWith(element, component, props, frontmatter),
     );
+    expect(stop).toHaveBeenCalledOnce();
   });
   describe.each(
     ['navigation', 'prefetch'].flatMap((operation) =>
@@ -3539,10 +3556,7 @@ describe('createVoidRouter', () => {
   it('shows the failure on the fallback screen in dev when the boundary layout fails too', async () => {
     const documentStub = stubClientGlobals();
     stubReloadGuard();
-    sessionStorage.setItem(
-      '__void_pages_reload',
-      JSON.stringify({ url: '/users', at: Date.now() }),
-    );
+    sessionStorage.setItem('__void_pages_reload:/users', String(Date.now()));
     window.location.href = 'http://localhost/';
     vi.stubGlobal(
       'fetch',

@@ -3256,6 +3256,38 @@ describe('typed client asset tags', () => {
     expect(binding).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['pages', 'islands'] as const)(
+    'marks the build files of %s and watches them from an inline script',
+    async (kind) => {
+      const manifest = {
+        entry: { file: 'static/entry.js', imports: ['shared'] },
+        shared: { file: 'static/shared.js' },
+      };
+      const load = async (method: string) =>
+        createClientAssetTags({ entryId: 'entry', entryUrl: '/entry', kind }, async () => manifest)(
+          new Request('https://app.test/page', { method }),
+          {},
+          undefined,
+          'abc',
+        );
+      // Without a build id, as in development or with `deployRecovery: false`.
+      const plain = await load('GET');
+      expect(plain.recovery).toBeUndefined();
+      expect(plain.preloads + plain.body).not.toContain('data-void');
+      vi.stubGlobal('__VOID_PAGES_BUILD_ID__', 'build-1');
+      try {
+        const { recovery, preloads, body } = await load('GET');
+        expect(recovery).toContain('<script nonce="abc">');
+        expect(preloads).toContain('href="/static/shared.js" data-void-build-file nonce="abc">');
+        expect(body).toContain('src="/static/entry.js" data-void-build-file nonce="abc">');
+        // A reload would send the form again.
+        expect((await load('POST')).recovery).toBeUndefined();
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
   it('preloads the active route chunks and their static imports with the entry graph', async () => {
     const manifest = {
       entry: { file: 'entry.js', imports: ['shared'], dynamicImports: ['layout', 'page', 'other'] },

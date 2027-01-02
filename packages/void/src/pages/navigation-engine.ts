@@ -418,7 +418,8 @@ function abortError(): DOMException {
   return new DOMException('Navigation aborted', 'AbortError');
 }
 
-const DOCUMENT_RELOAD_KEY = '__void_pages_reload';
+/** With the URL, a session storage key. Pages in frames share the storage, so each has its own. */
+const DOCUMENT_RELOAD_KEY = '__void_pages_reload:';
 /** A reload that lands on the same failure must not reload again. */
 const DOCUMENT_RELOAD_WINDOW_MS = 10_000;
 
@@ -426,7 +427,9 @@ const DOCUMENT_RELOAD_WINDOW_MS = 10_000;
  * Claims the one full document load this tab may spend to recover `url`, after a
  * newer build answered or a page or layout module failed to load. Returns false when
  * that load already happened: a cache can keep serving the old document, or the
- * module can keep failing, and loading it again would loop.
+ * module can keep failing, and loading it again would loop. A navigation within a few
+ * seconds of a click or key press is the visitor's, not part of a loop, so it can always
+ * load. `hasBeenActive` doesn't show that: in Chromium the next document inherits it.
  *
  * When storage is blocked or full the claim cannot be recorded. A navigation still
  * reloads once, since the new document's start-up then refuses the next reload. The
@@ -436,20 +439,14 @@ function claimDocumentReload(url: string, { startup = false } = {}): boolean {
   try {
     // The initial load names the document's URL, a navigation its path.
     const target = resolveRenderedPageUrl(url, window.location.origin);
-    url = target.pathname + target.search + target.hash;
+    const key = DOCUMENT_RELOAD_KEY + target.pathname + target.search + target.hash;
     const now = Date.now();
-    const previous = JSON.parse(sessionStorage.getItem(DOCUMENT_RELOAD_KEY) ?? 'null') as {
-      url?: unknown;
-      at?: unknown;
-    } | null;
-    if (
-      previous?.url === url &&
-      typeof previous.at === 'number' &&
-      now - previous.at < DOCUMENT_RELOAD_WINDOW_MS
-    ) {
-      return false;
+    if (now - Number(sessionStorage.getItem(key)) < DOCUMENT_RELOAD_WINDOW_MS) {
+      // Safari before 16.4 and Firefox before 120 don't have `userActivation`.
+      const { userActivation } = navigator as { userActivation?: UserActivation };
+      return !startup && userActivation?.isActive === true;
     }
-    sessionStorage.setItem(DOCUMENT_RELOAD_KEY, JSON.stringify({ url, at: now }));
+    sessionStorage.setItem(key, String(now));
     return true;
   } catch {
     return !startup;
@@ -463,7 +460,7 @@ function claimDocumentReload(url: string, { startup = false } = {}): boolean {
  */
 function loadDocument(url: string): void {
   url = pageRequestUrl(url);
-  const { origin, pathname, search, hash } = window.location;
+  const { origin, pathname, search } = window.location;
   const target = new URL(url, `${origin}${pathname}${search}`);
   const sameDocument =
     isSameOrigin(target, origin) && target.pathname === pathname && target.search === search;
@@ -471,9 +468,8 @@ function loadDocument(url: string): void {
     window.location.href = url;
     return;
   }
-  if (target.hash !== hash) {
-    history.replaceState(history.state, '', url);
-  }
+  // On a page that answered a form, Chromium's reload sends the form again unless the URL was set.
+  history.replaceState(history.state, '', url);
   window.location.reload();
 }
 
@@ -2351,6 +2347,10 @@ export async function createPageNavigationEngine<Component>(
   try {
     [initialComponent, initialLayouts] = await loadPage(initialPageData.component).rendered;
   } catch (error) {
+    // The server's markup stays on screen while the page waits for its missing files.
+    if (await window.__voidMissingFiles?.reload()) {
+      return new Promise<never>(() => {});
+    }
     // As on a navigation: one new document load, then the nearest boundary or the fallback.
     if (claimDocumentReload(window.location.href, { startup: true })) {
       loadDocument(window.location.href);
@@ -2378,6 +2378,7 @@ export async function createPageNavigationEngine<Component>(
     app?.setAttribute('data-void-ssr', 'false');
     app?.replaceChildren();
   }
+  window.__voidMissingFiles?.stop();
 
   if (
     CACHE_VISITED_PAGE_DATA &&

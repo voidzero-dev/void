@@ -146,6 +146,7 @@ type PageRenderOptions = {
     | undefined;
 };
 type AssetTags = {
+  recovery?: ClientAssetTags['recovery'] | undefined;
   css: string;
   preloads: string;
   body: string;

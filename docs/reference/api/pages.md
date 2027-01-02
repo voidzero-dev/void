@@ -354,7 +354,7 @@ On GET links, `data` adds query parameters to the rendered `href`. Primitive val
 | [`prefetch`](#prefetching)                                                      | When to load a page before the visitor follows its link.                                                                                                                                               |
 | [`viewTransitions`](../../guide/pages-routing/view-transitions.md)              | Animations between pages.                                                                                                                                                                              |
 | [`scrollRestoration`](../../guide/pages-routing/overview.md#scroll-restoration) | Restore the saved position on Back, Forward, and reload. Defaults to `true`. Covers the window and elements with [`data-void-scroll`](../../guide/pages-routing/overview.md#scroll-inside-an-element). |
-| [`deployRecovery`](../../guide/pages-routing/overview.md#after-a-deploy)        | Reload after a deployment when the old page can no longer load. Defaults to `true`.                                                                                                                    |
+| [`deployRecovery`](../../guide/pages-routing/overview.md#after-a-deploy)        | Reload a page that misses a file after a deployment. `false` also leaves the inline script out. Defaults to `true`.                                                                                    |
 
 ## `@void/vue` {#void-vue}
 

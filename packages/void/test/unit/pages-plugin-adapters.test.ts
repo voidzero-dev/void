@@ -92,7 +92,14 @@ describe.each(adapters)('$name Pages plugin contract', (adapter) => {
       );
     }
 
-    const config = await handler(plugin.config)({}, { command: 'build' });
+    const { define, ...rest } = (await handler(plugin.config)({}, { command: 'build' })) as Record<
+      string,
+      unknown
+    > & { define?: Record<string, string> };
+    // Island pages reload for missing files too, so they need the build without a Pages client.
+    expect(define).toEqual({
+      __VOID_PAGES_BUILD_ID__: expect.stringMatching(/^"[0-9a-f]{12}"$/),
+    });
     if (adapter.scansBuild ? scanned : filenames) {
       const clientConfig = {
         build: {
@@ -100,13 +107,6 @@ describe.each(adapters)('$name Pages plugin contract', (adapter) => {
           rollupOptions: { input: { 'pages-client': 'virtual:void-pages-client' } },
         },
       };
-      const { define, ...rest } = config as Record<string, unknown> & {
-        define?: Record<string, string>;
-      };
-      // Every Pages client carries the build it was compiled into.
-      expect(define).toEqual({
-        __VOID_PAGES_BUILD_ID__: expect.stringMatching(/^"[0-9a-f]{12}"$/),
-      });
       expect(rest).toEqual(
         adapter.name === 'vue'
           ? { environments: { client: clientConfig } }
@@ -115,20 +115,23 @@ describe.each(adapters)('$name Pages plugin contract', (adapter) => {
             : clientConfig,
       );
     } else {
-      expect(config).toBeUndefined();
+      expect(rest).toEqual({});
     }
   });
 
-  it('omits the build id when deploy recovery is off', async () => {
-    const { plugin, write } = await setup({ deployRecovery: false });
-    await write(`about.${adapter.extension}`);
+  it.each(['about', 'about.island'])(
+    'omits the build id of %s when deploy recovery is off',
+    async (page) => {
+      const { plugin, write } = await setup({ deployRecovery: false });
+      await write(`${page}.${adapter.extension}`);
 
-    const config = (await handler(plugin.config)({}, { command: 'build' })) as
-      | { define?: Record<string, string> }
-      | undefined;
+      const config = (await handler(plugin.config)({}, { command: 'build' })) as
+        | { define?: Record<string, string> }
+        | undefined;
 
-    expect(config?.define).toBeUndefined();
-  });
+      expect(config?.define).toBeUndefined();
+    },
+  );
 
   it('resolves only the Pages virtual module IDs', async () => {
     const { plugin } = await setup();
