@@ -25,7 +25,8 @@ export function clearProxyTokenStateCache() {
 }
 
 /**
- * The API checks the signature and whether the project's rotation away from generation 0 is pending.
+ * Only the API holds the root key a generation-0 token is signed with, and only
+ * it knows whether the project's rotation away from generation 0 is pending.
  */
 async function verifyGenerationZeroToken(
   env: ProxyApiBindings,
