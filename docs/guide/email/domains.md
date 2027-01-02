@@ -91,7 +91,7 @@ Configure your sender domain's SPF, DKIM, and DMARC records using [Cloudflare's 
 
 Sending to arbitrary recipients requires [Workers Paid](https://dash.cloudflare.com/?to=/:account/workers/plans) and Email Sending onboarding. After upgrading, run `void email setup --platform cloudflare`. Once setup is saved, deploys don't retry onboarding.
 
-Existing DMARC or bounce-domain records can block onboarding; the checklist identifies conflicts to resolve. Apps with `email/` handlers keep inbound mail.
+Onboarding keeps an existing DMARC record. If the domain has none, Cloudflare adds one with `p=reject`, so if other services also send from the domain, add your own record first. Existing records on `cf-bounce.<domain>` can block onboarding; the checklist identifies conflicts to resolve. Apps with `email/` handlers keep inbound mail.
 
 The `void email usage`, `logs`, `destinations`, `allow`, and `disallow` commands apply to Void platforms.
 
