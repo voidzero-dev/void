@@ -22,11 +22,13 @@ export function ignoreMaterializedCloudflareConfig(root: string): void {
 }
 
 type JsonObject = Record<string, unknown>;
-type CloudflareState = {
+export type CloudflareState = {
   version: 1;
   source: JsonObject;
   resolved: JsonObject;
   text: string;
+  /** Flags added by the framework compatibility sync, so they can be removed later. */
+  frameworkCompatibilityFlags?: Array<string>;
 };
 
 function arrayIdentity(value: unknown): string {
@@ -120,7 +122,12 @@ function readState(root: string): CloudflareState | undefined {
     value.version !== 1 ||
     !isRecord(value.source) ||
     !isRecord(value.resolved) ||
-    typeof value.text !== 'string'
+    typeof value.text !== 'string' ||
+    (value.frameworkCompatibilityFlags !== undefined &&
+      (!Array.isArray(value.frameworkCompatibilityFlags) ||
+        !value.frameworkCompatibilityFlags.every(
+          (flag): flag is string => typeof flag === 'string',
+        )))
   ) {
     throw new Error(`config: Invalid ${VOID_LOCK_FILE}. Fix or restore it before continuing.`);
   }
@@ -130,6 +137,29 @@ function readState(root: string): CloudflareState | undefined {
     state.text = `${provenance(state.text)}${JSON.stringify(state.resolved, null, 2)}\n`;
   }
   return state;
+}
+
+export function readCloudflareConfigState(root: string): CloudflareState | undefined {
+  return readState(root);
+}
+
+/** Record the flags the framework compatibility sync contributed. */
+export function writeCloudflareFrameworkCompatibilityFlags(
+  root: string,
+  flags: Array<string> | undefined,
+): void {
+  const state = readState(root);
+  if (!state) {
+    return;
+  }
+  if (isDeepStrictEqual(state.frameworkCompatibilityFlags, flags)) {
+    return;
+  }
+  const nextState: CloudflareState =
+    flags === undefined
+      ? { version: state.version, source: state.source, resolved: state.resolved, text: state.text }
+      : { ...state, frameworkCompatibilityFlags: flags };
+  writeState(root, nextState);
 }
 
 function writeState(root: string, state: CloudflareState): void {
@@ -250,7 +280,15 @@ export function materializeCloudflareConfig(root: string): string {
     writeFileAtomic(path, text);
   }
   if (state) {
-    writeState(root, { version: 1, source: authored, resolved, text });
+    writeState(root, {
+      version: 1,
+      source: authored,
+      resolved,
+      text,
+      ...(state.frameworkCompatibilityFlags !== undefined
+        ? { frameworkCompatibilityFlags: state.frameworkCompatibilityFlags }
+        : {}),
+    });
   }
   return path;
 }
@@ -268,12 +306,21 @@ export function persistCloudflareConfig(root: string): void {
   const resolved = parseCloudflareText(text, path);
   const authored = (readConfig(root).cloudflare ?? {}) as JsonObject;
   const unchanged = withPipelineStreams(authored);
+  const existing = readState(root);
   if (
-    readState(root) ||
+    existing ||
     !isDeepStrictEqual(resolved, unchanged) ||
     text !== `${JSON.stringify(unchanged, null, 2)}\n`
   ) {
-    writeState(root, { version: 1, source: authored, resolved, text });
+    writeState(root, {
+      version: 1,
+      source: authored,
+      resolved,
+      text,
+      ...(existing?.frameworkCompatibilityFlags !== undefined
+        ? { frameworkCompatibilityFlags: existing.frameworkCompatibilityFlags }
+        : {}),
+    });
   }
 }
 

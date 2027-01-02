@@ -11,6 +11,7 @@ import {
   recordCloudflareCandidate,
 } from '../../src/cli/cloudflare-link.ts';
 import { readDeploymentPlatform } from '../../src/cli/project.ts';
+import { syncFrameworkCompatibility } from '../../src/cli/wrangler.ts';
 import { materializeCloudflareConfig } from '../../src/cloudflare-config.ts';
 import { renderDeploySeedConfig } from '../../src/config-write.ts';
 
@@ -193,6 +194,234 @@ describe('verified existing Worker link', () => {
     expect(readDeploymentPlatform(root)).toBeNull();
     expect(readCloudflareLink(root)).toBeNull();
     expect(await readFile(deps.configPath, 'utf8')).toBe(config);
+  });
+  it('reconciles tracked framework flags before validating a link', async () => {
+    const deps = options();
+    await rm(deps.configPath);
+    await writeFile(
+      join(root, 'void.config.ts'),
+      `export default { cloudflare: { name: 'site' }, worker: { compatibility_flags: ['nodejs_compat'] } };\n`,
+    );
+    syncFrameworkCompatibility(root, {
+      compatibilityDate: '2026-02-24',
+      workerFlags: ['nodejs_compat'],
+      cloudflareFlags: [],
+      requiredFlags: ['nodejs_als'],
+    });
+    await writeFile(
+      join(root, 'void.config.ts'),
+      `export default { cloudflare: { name: 'site' } };\n`,
+    );
+    deps.configPath = materializeCloudflareConfig(root);
+    deps.readExistingWorker.mockResolvedValue({
+      ...worker,
+      runtime: {
+        compatibility_date: '2026-02-24',
+        compatibility_flags: ['nodejs_als'],
+      },
+    });
+
+    await prepareExistingCloudflareDeploy(deps);
+
+    expect(JSON.parse(await readFile(deps.configPath, 'utf8')).compatibility_flags).toEqual([
+      'nodejs_als',
+    ]);
+  });
+  it('keeps Astro nodejs_als when linking a Worker with both flags', async () => {
+    const deps = options();
+    await rm(deps.configPath);
+    await writeFile(
+      join(root, 'package.json'),
+      JSON.stringify({ dependencies: { astro: '^5.0.0' } }),
+    );
+    await writeFile(
+      join(root, 'void.config.ts'),
+      `export default { cloudflare: { name: 'site', compatibility_flags: ['nodejs_compat'] } };\n`,
+    );
+    syncFrameworkCompatibility(root, {
+      compatibilityDate: '2026-02-24',
+      workerFlags: undefined,
+      cloudflareFlags: ['nodejs_compat'],
+      requiredFlags: ['nodejs_als'],
+    });
+    deps.configPath = materializeCloudflareConfig(root);
+    deps.readExistingWorker.mockResolvedValue({
+      ...worker,
+      runtime: {
+        compatibility_date: '2026-02-24',
+        compatibility_flags: ['nodejs_als', 'nodejs_compat'],
+      },
+    });
+
+    await prepareExistingCloudflareDeploy(deps);
+
+    expect(JSON.parse(await readFile(deps.configPath, 'utf8')).compatibility_flags).toEqual([
+      'nodejs_compat',
+      'nodejs_als',
+    ]);
+  });
+  it('imports existing Worker flags over framework-generated SvelteKit flags', async () => {
+    const deps = options();
+    await rm(deps.configPath);
+    await writeFile(
+      join(root, 'package.json'),
+      JSON.stringify({ dependencies: { '@sveltejs/kit': '^2.0.0' } }),
+    );
+    await writeFile(
+      join(root, 'void.config.ts'),
+      `export default { cloudflare: { name: 'site' } };\n`,
+    );
+    syncFrameworkCompatibility(root, {
+      compatibilityDate: '2026-02-24',
+      workerFlags: undefined,
+      cloudflareFlags: undefined,
+      requiredFlags: ['nodejs_als'],
+    });
+    deps.configPath = materializeCloudflareConfig(root);
+    deps.readExistingWorker.mockResolvedValue({
+      ...worker,
+      runtime: {
+        compatibility_date: '2026-02-24',
+        compatibility_flags: ['nodejs_compat', 'nodejs_als'],
+      },
+    });
+
+    await prepareExistingCloudflareDeploy(deps);
+
+    expect(JSON.parse(await readFile(deps.configPath, 'utf8')).compatibility_flags).toEqual([
+      'nodejs_compat',
+      'nodejs_als',
+    ]);
+    expect(
+      JSON.parse(await readFile(join(root, 'void.lock.json'), 'utf8')).frameworkCompatibilityFlags,
+    ).toBeUndefined();
+  });
+  it('keeps validating authored compatibility flags when linking', async () => {
+    const deps = options();
+    await rm(deps.configPath);
+    await writeFile(
+      join(root, 'package.json'),
+      JSON.stringify({ dependencies: { '@sveltejs/kit': '^2.0.0' } }),
+    );
+    await writeFile(
+      join(root, 'void.config.ts'),
+      `export default { cloudflare: { name: 'site', compatibility_flags: ['nodejs_als'] } };\n`,
+    );
+    deps.configPath = materializeCloudflareConfig(root);
+    deps.readExistingWorker.mockResolvedValue({
+      ...worker,
+      runtime: {
+        compatibility_date: '2026-02-24',
+        compatibility_flags: ['nodejs_compat', 'nodejs_als'],
+      },
+    });
+
+    await expect(prepareExistingCloudflareDeploy(deps)).rejects.toThrow('Keep the existing Worker');
+  });
+  it('keeps an imported nodejs_compat through the next Astro build', async () => {
+    const deps = options();
+    await rm(deps.configPath);
+    await writeFile(
+      join(root, 'package.json'),
+      JSON.stringify({ dependencies: { astro: '^5.0.0' } }),
+    );
+    await writeFile(
+      join(root, 'void.config.ts'),
+      `export default { cloudflare: { name: 'site' } };\n`,
+    );
+    syncFrameworkCompatibility(root, {
+      compatibilityDate: '2026-02-24',
+      workerFlags: undefined,
+      cloudflareFlags: undefined,
+      requiredFlags: ['nodejs_als'],
+      command: 'build',
+    });
+    deps.configPath = materializeCloudflareConfig(root);
+    deps.readExistingWorker.mockResolvedValue({
+      ...worker,
+      runtime: {
+        compatibility_date: '2026-02-24',
+        compatibility_flags: ['nodejs_compat'],
+      },
+    });
+
+    await prepareExistingCloudflareDeploy(deps);
+    syncFrameworkCompatibility(root, {
+      compatibilityDate: '2026-02-24',
+      workerFlags: undefined,
+      cloudflareFlags: undefined,
+      requiredFlags: ['nodejs_als'],
+      command: 'build',
+    });
+
+    expect(JSON.parse(await readFile(deps.configPath, 'utf8')).compatibility_flags).toEqual([
+      'nodejs_compat',
+    ]);
+    expect(
+      JSON.parse(await readFile(join(root, 'void.lock.json'), 'utf8')).frameworkCompatibilityFlags,
+    ).toBeUndefined();
+  });
+  it('rejects a first-time link when authored Worker flags differ from the existing Worker', async () => {
+    const deps = options();
+    await rm(deps.configPath);
+    await writeFile(
+      join(root, 'package.json'),
+      JSON.stringify({ dependencies: { astro: '^5.0.0' } }),
+    );
+    await writeFile(
+      join(root, 'void.config.ts'),
+      `export default {
+  cloudflare: { name: 'site' },
+  worker: { compatibility_flags: ['nodejs_compat'] },
+};
+`,
+    );
+    deps.configPath = materializeCloudflareConfig(root);
+    deps.readExistingWorker.mockResolvedValue({
+      ...worker,
+      runtime: {
+        compatibility_date: '2026-02-24',
+        compatibility_flags: ['nodejs_als'],
+      },
+    });
+
+    await expect(prepareExistingCloudflareDeploy(deps)).rejects.toThrow('compatibility_flags');
+    expect(readCloudflareLink(root)).toBeNull();
+    expect(readDeploymentPlatform(root)).toBeNull();
+  });
+  it('leaves generated framework flags untouched when link validation fails', async () => {
+    const deps = options();
+    await rm(deps.configPath);
+    await writeFile(
+      join(root, 'package.json'),
+      JSON.stringify({ dependencies: { astro: '^5.0.0' } }),
+    );
+    await writeFile(
+      join(root, 'void.config.ts'),
+      `export default { cloudflare: { name: 'site' } };\n`,
+    );
+    syncFrameworkCompatibility(root, {
+      compatibilityDate: '2026-02-24',
+      workerFlags: undefined,
+      cloudflareFlags: undefined,
+      requiredFlags: ['nodejs_als'],
+      command: 'build',
+    });
+    deps.configPath = materializeCloudflareConfig(root);
+    const configBefore = await readFile(deps.configPath, 'utf8');
+    const lockBefore = await readFile(join(root, 'void.lock.json'), 'utf8');
+    deps.readExistingWorker.mockResolvedValue({
+      ...worker,
+      runtime: {
+        compatibility_date: '2026-03-01',
+        compatibility_flags: ['nodejs_compat', 'nodejs_als'],
+      },
+    });
+
+    await expect(prepareExistingCloudflareDeploy(deps)).rejects.toThrow('compatibility_date');
+
+    expect(await readFile(deps.configPath, 'utf8')).toBe(configBefore);
+    expect(await readFile(join(root, 'void.lock.json'), 'utf8')).toBe(lockBefore);
   });
   it.each([
     ['legacy', '__VOID_VERSION_METADATA'],

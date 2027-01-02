@@ -19,6 +19,8 @@ import {
   materializeCloudflareConfig,
   MATERIALIZED_CLOUDFLARE_FILE,
   persistCloudflareConfig,
+  readCloudflareConfigState,
+  writeCloudflareFrameworkCompatibilityFlags,
 } from '../cloudflare-config.ts';
 import { TYPED_CONFIG_FILE } from '../config-loader.ts';
 import { writeVoidProjectConfig } from '../config-write.ts';
@@ -884,29 +886,172 @@ export function readWranglerDurableObjectTombstones(
 
 /** Write the resolved compatibility date for frameworks that read the Wrangler config. */
 export function ensureWranglerCompatibilityDate(root: string, compatibilityDate: string): boolean {
-  const { configPath, parsed } = readOrCreateProjectWranglerConfig(root);
-  if (parsed.compatibility_date === compatibilityDate) {
+  return writeProvisionedWranglerConfig(root, { setCompatibilityDate: compatibilityDate }).modified;
+}
+
+/** Add compatibility flags without removing existing ones. Returns true if the file was written. */
+export function ensureWranglerCompatibilityFlags(
+  root: string,
+  compatibilityFlags: ReadonlyArray<string>,
+): boolean {
+  if (compatibilityFlags.length === 0) {
     return false;
   }
-
-  parsed.compatibility_date = compatibilityDate;
-  writeProjectWranglerFile(configPath, JSON.stringify(parsed, null, 2) + '\n');
-  return true;
+  return writeProvisionedWranglerConfig(root, { compatibilityFlags: [...compatibilityFlags] })
+    .modified;
 }
 
 /** Add the `nodejs_als` compatibility flag. Returns true if the file was written. */
 export function ensureWranglerNodejsAlsFlag(root: string): boolean {
-  const { configPath, parsed } = readOrCreateProjectWranglerConfig(root);
-  const compatibilityFlags = Array.isArray(parsed.compatibility_flags)
-    ? (parsed.compatibility_flags as Array<unknown>)
-    : [];
-  if (compatibilityFlags.includes(NODEJS_ALS_FLAG)) {
-    return false;
+  return ensureWranglerCompatibilityFlags(root, [NODEJS_ALS_FLAG]);
+}
+
+function stringFlags(value: unknown, field: string): Array<string> {
+  if (value === undefined) {
+    return [];
+  }
+  if (!Array.isArray(value) || !value.every((flag): flag is string => typeof flag === 'string')) {
+    throw new Error(`config: "${field}" must be an array of strings.`);
+  }
+  return value;
+}
+
+/** Compatibility flags a framework needs from Void in its generated config. */
+export function frameworkRequiredCompatibilityFlags(
+  frameworkName: string | undefined,
+  command: 'serve' | 'build' | 'deploy',
+): Array<string> {
+  if (!frameworkName) {
+    return [];
+  }
+  if (command === 'serve') {
+    return ['nodejs_als'];
+  }
+  // Nitro-based frameworks generate their own compatibility flags.
+  return frameworkName === 'nuxt' || frameworkName === 'analog' ? [] : ['nodejs_als'];
+}
+
+const ALS_CAPABLE_FLAGS = new Set(['nodejs_als', 'nodejs_compat', 'nodejs_compat_v2']);
+
+/** Whether a set of flags satisfies a framework's required compatibility flags. */
+export function frameworkFlagsSatisfyRequirements(
+  flags: ReadonlyArray<string>,
+  requiredFlags: ReadonlyArray<string>,
+): boolean {
+  return requiredFlags.every((flag) =>
+    flag === 'nodejs_als'
+      ? flags.some((candidate) => ALS_CAPABLE_FLAGS.has(candidate))
+      : flags.includes(flag),
+  );
+}
+
+/** Combine configured flags with framework deploy requirements. */
+export function frameworkDeployCompatibilityFlags(
+  configuredFlags: ReadonlyArray<string>,
+  presetFlags: ReadonlyArray<string> | undefined,
+  needsNodejsCompat: boolean,
+): Array<string> {
+  const requiredFlags = [...(presetFlags ?? []), ...(needsNodejsCompat ? ['nodejs_compat'] : [])];
+  return [
+    ...new Set([
+      ...configuredFlags,
+      ...requiredFlags.filter(
+        (flag) => !frameworkFlagsSatisfyRequirements(configuredFlags, [flag]),
+      ),
+    ]),
+  ];
+}
+
+/**
+ * Sync compatibility settings into the Wrangler config that framework adapters read.
+ *
+ * Typed projects reconcile the generated flags against the authored `cloudflare` and
+ * `worker` flags, so removing `worker.compatibility_flags` removes the flags it added.
+ * Legacy projects keep the root Wrangler config's authored flags and only add.
+ */
+export function syncFrameworkCompatibility(
+  root: string,
+  options: {
+    compatibilityDate?: string;
+    workerFlags?: ReadonlyArray<string>;
+    cloudflareFlags?: ReadonlyArray<string>;
+    requiredFlags?: ReadonlyArray<string>;
+    onlyWhenTracked?: boolean;
+    command?: 'serve' | 'build' | 'deploy';
+  },
+): boolean {
+  const workerFlags = stringFlags(options.workerFlags, 'worker.compatibility_flags');
+  const requiredFlags = stringFlags(options.requiredFlags, 'required compatibility flags');
+
+  if (existsSync(join(root, TYPED_CONFIG_FILE))) {
+    const cloudflareFlags = stringFlags(options.cloudflareFlags, 'cloudflare.compatibility_flags');
+    materializeCloudflareConfig(root);
+    const state = readCloudflareConfigState(root);
+    const previousFrameworkFlags = state?.frameworkCompatibilityFlags;
+    if (options.onlyWhenTracked && previousFrameworkFlags === undefined) {
+      return false;
+    }
+    const previousFlags = previousFrameworkFlags ?? [];
+    const existingFlags = stringFlags(
+      state?.resolved.compatibility_flags,
+      'resolved compatibility_flags',
+    );
+    const nonFrameworkFlags = existingFlags.filter((flag) => !previousFlags.includes(flag));
+    const importedFlags = nonFrameworkFlags.filter(
+      (flag) => !cloudflareFlags.includes(flag) && !workerFlags.includes(flag),
+    );
+    const unsatisfiedRequiredFlags = requiredFlags.filter(
+      (flag) => !frameworkFlagsSatisfyRequirements(importedFlags, [flag]),
+    );
+    const desiredFrameworkFlags = [...new Set([...workerFlags, ...unsatisfiedRequiredFlags])];
+    const removeFlags = previousFlags.filter(
+      (flag) => !desiredFrameworkFlags.includes(flag) && !cloudflareFlags.includes(flag),
+    );
+    const addFlags = desiredFrameworkFlags.filter((flag) => !existingFlags.includes(flag));
+    const contributedFlags = [
+      ...new Set([
+        ...previousFlags.filter(
+          (flag) => desiredFrameworkFlags.includes(flag) && !cloudflareFlags.includes(flag),
+        ),
+        ...desiredFrameworkFlags.filter(
+          (flag) => !existingFlags.includes(flag) && !cloudflareFlags.includes(flag),
+        ),
+      ]),
+    ];
+    const authoredEmptyArray = options.cloudflareFlags !== undefined;
+    const workerEmptyOverrideActive = options.workerFlags !== undefined && workerFlags.length === 0;
+    const nextFrameworkFlags =
+      contributedFlags.length > 0
+        ? contributedFlags
+        : workerEmptyOverrideActive && !authoredEmptyArray
+          ? []
+          : undefined;
+    const keepEmptyArray = authoredEmptyArray || workerEmptyOverrideActive;
+    const removed = new Set(removeFlags);
+    const resultingFlags = [...existingFlags.filter((flag) => !removed.has(flag)), ...addFlags];
+    const result = writeProvisionedWranglerConfig(root, {
+      ...(options.compatibilityDate !== undefined
+        ? { setCompatibilityDate: options.compatibilityDate }
+        : {}),
+      removeCompatibilityFlags: removeFlags,
+      compatibilityFlags: addFlags,
+      dropEmptyCompatibilityFlags: !keepEmptyArray && resultingFlags.length === 0,
+    });
+    const trackingChanged = !isDeepStrictEqual(previousFrameworkFlags, nextFrameworkFlags);
+    if (trackingChanged) {
+      writeCloudflareFrameworkCompatibilityFlags(root, nextFrameworkFlags);
+    }
+    return result.modified || trackingChanged;
   }
 
-  parsed.compatibility_flags = [...compatibilityFlags, NODEJS_ALS_FLAG];
-  writeProjectWranglerFile(configPath, JSON.stringify(parsed, null, 2) + '\n');
-  return true;
+  if (options.onlyWhenTracked || options.compatibilityDate === undefined) {
+    return false;
+  }
+  const legacyFlags = options.command === 'serve' ? requiredFlags : [];
+  return writeProvisionedWranglerConfig(root, {
+    setCompatibilityDate: options.compatibilityDate,
+    compatibilityFlags: legacyFlags,
+  }).modified;
 }
 
 /** A Wrangler `queues.producers[]` entry. */
@@ -938,8 +1083,14 @@ export type ProvisionedWranglerPatch = {
   name?: string;
   /** Compatibility date → top-level `compatibility_date` (only written when absent). */
   compatibilityDate?: string;
+  /** Compatibility date to set even when the config already has one. */
+  setCompatibilityDate?: string;
   /** Compatibility flags to add without removing existing flags. */
   compatibilityFlags?: Array<string>;
+  /** Compatibility flags to remove without touching other flags. */
+  removeCompatibilityFlags?: Array<string>;
+  /** Remove `compatibility_flags` when it becomes empty. */
+  dropEmptyCompatibilityFlags?: boolean;
   /** Fills `migrations_dir` on the existing `d1_databases[]` entry with this binding. */
   d1MigrationsDir?: { binding: string; dir: string };
   /**
@@ -1142,11 +1293,49 @@ export function writeProvisionedWranglerConfig(
   if (patch.name !== undefined && parsed.name === undefined) {
     set(['name'], patch.name);
   }
-  if (patch.compatibilityDate !== undefined && parsed.compatibility_date === undefined) {
+  if (patch.setCompatibilityDate !== undefined) {
+    if (parsed.compatibility_date !== patch.setCompatibilityDate) {
+      set(['compatibility_date'], patch.setCompatibilityDate);
+    }
+  } else if (patch.compatibilityDate !== undefined && parsed.compatibility_date === undefined) {
     set(['compatibility_date'], patch.compatibilityDate);
   }
-  if (patch.compatibilityFlags !== undefined) {
+  if (patch.removeCompatibilityFlags !== undefined && patch.removeCompatibilityFlags.length > 0) {
     const existingFlags = parsed.compatibility_flags;
+    if (
+      existingFlags !== undefined &&
+      (!Array.isArray(existingFlags) ||
+        !existingFlags.every((flag): flag is string => typeof flag === 'string'))
+    ) {
+      throw new Error(
+        `deploy: cannot update "${configPath}" — "compatibility_flags" must be an array of strings.`,
+      );
+    }
+    const flags = existingFlags ?? [];
+    const remove = new Set(patch.removeCompatibilityFlags);
+    for (let index = flags.length - 1; index >= 0; index--) {
+      if (remove.has(flags[index])) {
+        text = removeArrayElement(text, ['compatibility_flags', index], { formattingOptions });
+      }
+    }
+  }
+  if (patch.dropEmptyCompatibilityFlags) {
+    const currentFlags = parseJsonc(text).compatibility_flags;
+    if (Array.isArray(currentFlags) && currentFlags.length === 0) {
+      const root = parseTree(text, undefined, { allowTrailingComma: true });
+      const node = root ? findNodeAtLocation(root, ['compatibility_flags']) : undefined;
+      const property = node?.parent;
+      const propertyText =
+        property?.type === 'property'
+          ? text.slice(property.offset, property.offset + property.length)
+          : '';
+      if (extractCommentTokens(propertyText).length === 0) {
+        text = removeMember(text, ['compatibility_flags'], { formattingOptions });
+      }
+    }
+  }
+  if (patch.compatibilityFlags !== undefined) {
+    const existingFlags = parseJsonc(text).compatibility_flags;
     if (
       existingFlags !== undefined &&
       (!Array.isArray(existingFlags) ||
@@ -2070,6 +2259,79 @@ const isTrivia = (kind: SyntaxKind): boolean =>
   kind === SyntaxKind.LineBreakTrivia ||
   kind === SyntaxKind.LineCommentTrivia ||
   kind === SyntaxKind.BlockCommentTrivia;
+
+/**
+ * Remove the array element at `path`, keeping every comment. `modify(…, undefined)` also
+ * deletes comments between the previous element and this one, so splice out the element,
+ * one separating comma (the following one, else the preceding one, so strict JSON gains no
+ * trailing comma) and its blank line. Falls back to `modify()` when the result's data differs.
+ */
+function removeArrayElement(
+  text: string,
+  path: Array<string | number>,
+  options: { formattingOptions: FormattingOptions },
+): string {
+  const root = parseTree(text, undefined, { allowTrailingComma: true });
+  const valueNode = root ? findNodeAtLocation(root, path) : undefined;
+  if (!root || !valueNode || valueNode.parent?.type !== 'array') {
+    return valueNode ? applyEdits(text, modify(text, path, undefined, options)) : text;
+  }
+  const start = valueNode.offset;
+  const end = valueNode.offset + valueNode.length;
+
+  const scanner = createScanner(text, false);
+  const tokens: Array<{ kind: SyntaxKind; offset: number; length: number }> = [];
+  for (let kind = scanner.scan(); kind !== SyntaxKind.EOF; kind = scanner.scan()) {
+    tokens.push({ kind, offset: scanner.getTokenOffset(), length: scanner.getTokenLength() });
+  }
+  const following = tokens.find((token) => token.offset >= end && !isTrivia(token.kind));
+  const preceding = [...tokens]
+    .reverse()
+    .find((token) => token.offset + token.length <= start && !isTrivia(token.kind));
+  const comma =
+    following?.kind === SyntaxKind.CommaToken
+      ? following
+      : preceding?.kind === SyntaxKind.CommaToken
+        ? preceding
+        : undefined;
+
+  const ranges = [{ offset: start, length: end - start }];
+  if (comma) {
+    ranges.push({ offset: comma.offset, length: comma.length });
+  }
+  ranges.sort((a, b) => b.offset - a.offset);
+  let spliced = text;
+  for (const range of ranges) {
+    spliced = spliced.slice(0, range.offset) + spliced.slice(range.offset + range.length);
+  }
+
+  // Drop the element's line when only whitespace is left (LF, CRLF or CR endings).
+  const cursor = comma && comma.offset < start ? start - comma.length : start;
+  let lineStart = cursor;
+  while (lineStart > 0 && spliced[lineStart - 1] !== '\n' && spliced[lineStart - 1] !== '\r') {
+    lineStart--;
+  }
+  let lineEnd = cursor;
+  while (lineEnd < spliced.length && spliced[lineEnd] !== '\n' && spliced[lineEnd] !== '\r') {
+    lineEnd++;
+  }
+  if (spliced.slice(lineStart, lineEnd).trim() === '') {
+    const terminator = spliced.startsWith('\r\n', lineEnd) ? 2 : lineEnd < spliced.length ? 1 : 0;
+    spliced = spliced.slice(0, lineStart) + spliced.slice(lineEnd + terminator);
+  }
+
+  const plainResult = applyEdits(text, modify(text, path, undefined, options));
+  let splicedParsed: Record<string, unknown>;
+  try {
+    splicedParsed = parseJsonc(spliced);
+  } catch {
+    return plainResult;
+  }
+  if (!isDeepStrictEqual(splicedParsed, parseJsonc(plainResult))) {
+    return plainResult;
+  }
+  return spliced;
+}
 
 /**
  * Remove the object member at `path`, keeping every comment. `modify(…, undefined)` also

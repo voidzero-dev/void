@@ -201,4 +201,25 @@ describe('materializeCloudflareConfig', () => {
     materializeCloudflareConfig(root);
     expect(await readFile(lockPath, 'utf8')).toBe(formatted);
   });
+
+  it('preserves framework compatibility tracking across materialize and persist', async () => {
+    await config('export default { cloudflare: { name: "app" } };\n');
+    const path = materializeCloudflareConfig(root);
+    writeProvisionedWranglerConfig(root, { compatibilityFlags: ['nodejs_compat'] });
+    const lockPath = join(root, 'void.lock.json');
+    const lock = JSON.parse(await readFile(lockPath, 'utf8'));
+    lock.frameworkCompatibilityFlags = ['nodejs_compat'];
+    await writeFile(lockPath, `${JSON.stringify(lock, null, 2)}\n`);
+
+    materializeCloudflareConfig(root);
+    expect(JSON.parse(await readFile(lockPath, 'utf8')).frameworkCompatibilityFlags).toEqual([
+      'nodejs_compat',
+    ]);
+
+    await writeFile(path, JSON.stringify({ name: 'app', compatibility_flags: ['nodejs_compat'] }));
+    persistCloudflareConfig(root);
+    expect(JSON.parse(await readFile(lockPath, 'utf8')).frameworkCompatibilityFlags).toEqual([
+      'nodejs_compat',
+    ]);
+  });
 });

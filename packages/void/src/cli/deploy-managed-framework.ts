@@ -189,6 +189,7 @@ export async function runFrameworkDeploy(
   const wranglerCompat = resolveDeployWranglerCompat(root, voidConfig, workerDir, {
     dialect,
     framework: true,
+    frameworkName: detected.name,
   });
 
   const revalidate = collectRevalidate(voidConfig, null);
