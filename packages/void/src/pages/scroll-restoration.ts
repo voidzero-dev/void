@@ -1,5 +1,6 @@
 import { currentHistoryEntry, historyPlaceState, startHistoryRun } from './history-entry.ts';
 import type { HistoryEntryPosition, HistoryPlace } from './history-entry.ts';
+import { scrollOnceLoaded, stopLateScroll } from './late-scroll.ts';
 
 /** Names an element whose scroll Void keeps with the window's: `<main data-void-scroll="main">`. */
 const SCROLL_ELEMENT_ATTRIBUTE = 'data-void-scroll';
@@ -42,12 +43,183 @@ export function isUnscrolled(): boolean {
  * the top. With `scroll-behavior: smooth` this would animate, and leaving meanwhile would save a
  * place on the way.
  */
-export function scrollToSaved({ x, y, elements = [] }: ScrollPosition): void {
+export function scrollToSaved(saved: ScrollPosition): void {
+  const { x, y, elements = [] } = saved;
   window.scrollTo({ left: x, top: y, behavior: 'instant' });
   const positions = new Map(elements.map(([name, left, top]) => [name, { left, top }]));
   for (const [name, element] of namedScrollElements()) {
     element.scrollTo({ left: 0, top: 0, ...positions.get(name), behavior: 'instant' });
   }
+  scrollToLateContent(saved);
+}
+
+/**
+ * Where an element is scrolled to, and how far it can scroll. Only vertically: a page that is
+ * narrower than before, such as on a rotated phone, can stay that way.
+ */
+type ScrollMeasure = {
+  element: Element;
+  top: number;
+  maxTop: number;
+};
+
+/** The window (`null`) or a named element that is too short for its saved position. */
+type LateScroller = {
+  name: string | null;
+  left: number;
+  top: number;
+  /** How Void left it. Null until it renders. */
+  last: ScrollMeasure | null;
+  resized: boolean;
+};
+
+let lateScrollers: Array<LateScroller> = [];
+
+function measureScrollers(): Map<string | null, ScrollMeasure> {
+  const scrollers = new Map<string | null, ScrollMeasure>();
+  for (const [name, element] of [
+    [null, document.documentElement] as const,
+    ...namedScrollElements(),
+  ]) {
+    // A phone that hides its address bar makes the window taller than `clientHeight`.
+    const height = Math.max(element.clientHeight, name === null ? window.innerHeight : 0);
+    // A hidden element, such as one that suspends again, gets its position back once it shows.
+    if (height > 0) {
+      scrollers.set(name, {
+        element,
+        // Negative in a reversed column.
+        top: Math.abs(element.scrollTop),
+        maxTop: element.scrollHeight - height,
+      });
+    }
+  }
+  return scrollers;
+}
+
+function isPast(top: number, saved: LateScroller): boolean {
+  return top >= Math.abs(saved.top) - 1;
+}
+
+/** Whether something other than Void, or the content getting shorter, moved a scroller. */
+function isMoved({ last }: LateScroller, now: ScrollMeasure): boolean {
+  const { element, top } = last ?? { element: null, top: 0 };
+  return (
+    now.top > top + 1 ||
+    // A new element starts at the top, or where a refresh left the one it replaces.
+    (now.element === element && now.top < Math.min(top, now.maxTop) - 1)
+  );
+}
+
+/** Moves the late scrollers as far as their content allows. Keeps those that are still short. */
+function continueLateScroll(): void {
+  const before = measureScrollers();
+  lateScrollers = lateScrollers.filter((scroller) => {
+    const now = before.get(scroller.name);
+    return !now || !isMoved(scroller, now);
+  });
+  for (const { name, left, top, resized } of lateScrollers) {
+    // One frame after its size changed. A list that loads more at its end has to see that end
+    // leave the view first, or it wouldn't notice when it comes back.
+    if (resized) {
+      before.get(name)?.element.scrollTo({ left, top, behavior: 'instant' });
+    }
+  }
+  const after = measureScrollers();
+  lateScrollers = lateScrollers.filter((scroller) => {
+    const now = after.get(scroller.name);
+    if (!now) {
+      return true;
+    }
+    const { last } = scroller;
+    scroller.resized = now.element !== last?.element || now.maxTop !== last.maxTop;
+    scroller.last = now;
+    return !isPast(now.top, scroller);
+  });
+}
+
+/**
+ * When something above changes size, browsers move a scroller to keep its content in place, which
+ * looks the same as the visitor scrolling. This turns that off for the late scrollers. A style
+ * sheet, because an attribute on the app's elements would not match when they hydrate.
+ */
+function holdScrollAnchoring() {
+  const sheet = new CSSStyleSheet();
+  document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+  return {
+    update: () => {
+      const selectors = lateScrollers.map(({ name }) =>
+        name === null ? ':root' : `[${SCROLL_ELEMENT_ATTRIBUTE}="${CSS.escape(name)}"]`,
+      );
+      sheet.replaceSync(`${selectors.join()} { overflow-anchor: none !important; }`);
+    },
+    release: () => {
+      document.adoptedStyleSheets = document.adoptedStyleSheets.filter((other) => other !== sheet);
+    },
+  };
+}
+
+/**
+ * Goes on scrolling to a saved position that is out of reach because the page still loads its
+ * content. A scroller that the visitor or the app moves meanwhile stays where they left it.
+ */
+export function scrollToLateContent({ x, y, elements = [] }: ScrollPosition): void {
+  const scrollers = measureScrollers();
+  lateScrollers = [];
+  for (const [name, left, top] of [[null, x, y] as const, ...elements]) {
+    const last = scrollers.get(name) ?? null;
+    const scroller = { name, left, top, last, resized: false };
+    const isThere = isPast(last?.top ?? 0, scroller) || isPast(last?.maxTop ?? 0, scroller);
+    if (!isThere) {
+      lateScrollers.push(scroller);
+    }
+  }
+  if (lateScrollers.length === 0) {
+    return;
+  }
+  // Safari before 16.4 has no such sheets, and doesn't move scrollers by itself either.
+  const anchoring = 'adoptedStyleSheets' in document ? holdScrollAnchoring() : undefined;
+  anchoring?.update();
+  scrollOnceLoaded(() => {
+    const { length } = lateScrollers;
+    continueLateScroll();
+    if (lateScrollers.length !== length) {
+      anchoring?.update();
+    }
+    return lateScrollers.length === 0;
+  }, anchoring?.release);
+}
+
+/** For when another page renders: nothing of the last one is out of reach anymore. */
+export function forgetLateScroll(): void {
+  stopLateScroll();
+  lateScrollers = [];
+}
+
+/**
+ * The position to save for the page on screen. A page left while it is still too short for the
+ * position it was given keeps that one, or going back twice would lose the place. It counts
+ * after the wait has stopped too: the click or key that leaves the page stops it.
+ */
+function positionToSave(): ScrollPosition {
+  const position = currentPosition();
+  if (lateScrollers.length === 0) {
+    return position;
+  }
+  const scrollers = measureScrollers();
+  const late = lateScrollers.filter((scroller) => {
+    const now = scrollers.get(scroller.name);
+    return !now || (!isPast(now.maxTop, scroller) && !isMoved(scroller, now));
+  });
+  const elements = new Map(position.elements?.map((element) => [element[0], element]));
+  for (const { name, left, top } of late) {
+    if (name === null) {
+      position.x = left;
+      position.y = top;
+    } else {
+      elements.set(name, [name, left, top]);
+    }
+  }
+  return { ...position, elements: [...elements.values()] };
 }
 
 export function scrollNamedElementsToTop(): void {
@@ -201,7 +373,7 @@ export function createScrollRestoration(restore = true): ScrollRestoration {
     if (!restore || !ready || !renderedKey) {
       return;
     }
-    const position = currentPosition();
+    const position = positionToSave();
     positions.set(renderedKey, position);
     try {
       sessionStorage.setItem(STORAGE_PREFIX + renderedKey, JSON.stringify(position));

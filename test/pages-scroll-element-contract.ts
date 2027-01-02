@@ -23,6 +23,9 @@ footer, .tall { height: 3000px; }
 #nav, #main { height: 300px; overflow: auto; }
 #list { height: 100px; overflow: auto; }
 #section { margin-top: 1500px; }
+/* Too short to scroll until its content arrives. */
+body:has(#loading, #empty) footer { height: 0; }
+body:has(#loading, #empty) #main { height: auto; overflow: visible; }
 `;
 
 const LIST = `<div id="list" data-void-scroll="list"><div className="tall" /></div>`;
@@ -42,6 +45,38 @@ export const loader = defineHandler(async () => {
   return {};
 });
 `;
+
+/** The content of the page arrives first, and that of its list after it. */
+const LATE_LOADER = `import { defineHandler, defer } from 'void';
+
+const later = (ms: number, height: string) =>
+  defer(async () => {
+    await new Promise((resolve) => setTimeout(resolve, ms));
+    return { height };
+  });
+
+export const loader = defineHandler(() => ({
+  rows: later(400, '5000px'),
+  items: later(800, '3000px'),
+}));
+`;
+
+const LATE_PAGES: Record<PagesFramework, string> = {
+  react: `import { Suspense, use } from 'react';
+function Rows({ rows }) {
+  return <div style={{ height: use(rows).height }} />;
+}
+export default function Late({ rows, items }) {
+  return <div id="loading"><Suspense fallback="Loading"><Rows rows={rows} /></Suspense><div id="list" data-void-scroll="list"><Suspense fallback="Loading"><Rows rows={items} /></Suspense></div></div>;
+}`,
+  vue: `<script setup>defineProps(['rows', 'items']);</script>
+<template><div id="loading"><div v-if="rows.value" :style="rows.value" /><div id="list" data-void-scroll="list"><div v-if="items.value" :style="items.value" /></div></div></template>`,
+  svelte: `<script>let { rows, items } = $props();</script>
+<div id="loading">{#if rows.value}<div style:height={rows.value.height}></div>{/if}<div id="list" data-void-scroll="list">{#if items.value}<div style:height={items.value.height}></div>{/if}</div></div>`,
+  solid: `export default function Late(props) {
+  return <div id="loading">{props.rows.value && <div style={props.rows.value} />}<div id="list" data-void-scroll="list">{props.items.value && <div style={props.items.value} />}</div></div>;
+}`,
+};
 
 function component(framework: PagesFramework, script: string, markup: string): string {
   if (framework === 'react') {
@@ -63,6 +98,7 @@ function layout(framework: PagesFramework): string {
   const links = [
     '<Link href="/" data-testid="index-link">index</Link>',
     '<Link href="/other" data-testid="other-link">other</Link>',
+    '<Link href="/late" data-testid="late-link">late</Link>',
     '<Link href="/other#section" data-testid="section-link">section</Link>',
     '<Link href="/third" preserveScroll data-testid="third-link">third</Link>',
     '<Link href="/slow" preserveScroll data-testid="slow-link">slow</Link>',
@@ -140,12 +176,28 @@ const recordPaints = (page: Page) =>
     requestAnimationFrame(frame);
   });
 
+/** Adds content to `/empty` or its list, as an app does once it has loaded. */
+const fill = (page: Page, id: 'empty' | 'list', height: number) =>
+  page.locator(`#${id}`).evaluate((parent, size) => {
+    parent.insertAdjacentHTML('beforeend', `<div style="height: ${size}px"></div>`);
+  }, height);
+
+/** Waits until the page has had time to scroll. */
+const paint = (page: Page) =>
+  page.evaluate(async () => {
+    for (let frame = 0; frame < 3; frame++) {
+      await new Promise(requestAnimationFrame);
+    }
+  });
+
 async function visit(page: Page, link: string, target: string): Promise<void> {
   await page.getByTestId(`${link}-link`).click();
   await page.locator(`#${target}`).waitFor();
 }
 
 const SCROLLED = { window: 700, nav: 200, main: 900, list: 400 };
+/** Out of reach on `/late` until its content arrives. */
+const SCROLLED_LATE = { window: 4000, nav: 200, main: 0, list: 1500 };
 
 /** Checks `data-void-scroll` in a browser, in `vp preview` and in `vp dev` with view transitions. */
 export function definePagesScrollElementContract(framework: PagesFramework): void {
@@ -179,11 +231,35 @@ export default {
 `,
         'src/scroll.css': STYLES,
         'pages/slow.server.ts': SLOW_LOADER,
+        'pages/late.server.ts': LATE_LOADER,
+        [`pages/late.${extension}`]: LATE_PAGES[framework],
         [`pages/layout.${extension}`]: layout(framework),
       };
       const useRouter = `import { useRouter } from '@void/${framework}';`;
       const panel = "router.query.get('panel') ?? 'files'";
       const visitPanel = "router.visit('?panel=billing', { shallow: true })";
+      const empty = '<div id="empty"><div id="list" data-void-scroll="list"></div></div>';
+      const refresh = "router.refresh().then(() => { document.body.dataset.refreshed = 'true'; })";
+      const openTab = "router.visit('?tab=all', { shallow: true, replace: true })";
+      files[`pages/empty.${extension}`] = {
+        react: `${useRouter}
+export default function Empty() {
+  const router = useRouter();
+  return <div><button onClick={() => ${refresh}}>refresh</button><button onClick={() => ${openTab}}>tab</button>${empty}</div>;
+}`,
+        vue: `<script setup>${useRouter}
+const router = useRouter();
+const refresh = () => ${refresh};</script>
+<template><div><button @click="refresh">refresh</button><button @click="${openTab}">tab</button>${empty}</div></template>`,
+        svelte: `<script>${useRouter}
+const router = useRouter();</script>
+<button onclick={() => ${refresh}}>refresh</button><button onclick={() => ${openTab}}>tab</button>${empty}`,
+        solid: `${useRouter}
+export default function Empty() {
+  const router = useRouter();
+  return <div><button onClick={() => ${refresh}}>refresh</button><button onClick={() => ${openTab}}>tab</button>${empty}</div>;
+}`,
+      }[framework];
       const list = LIST.replace('className', 'class').replace(' />', '></div>');
       files[`pages/panels.${extension}`] = {
         react: `${useRouter}
@@ -236,7 +312,7 @@ export default function Panels() {
         ));
         // Loads every page once, so a cold dev server doesn't reload one a test is on.
         const page = await browser.newPage();
-        for (const path of ['/', '/other', '/third', '/slow']) {
+        for (const path of ['/', '/other', '/third', '/slow', '/late', '/empty']) {
           await page.goto(base + path, { waitUntil: 'networkidle' });
         }
         await page.close();
@@ -311,6 +387,324 @@ export default function Panels() {
         expect(await page.evaluate(() => window.__sameDocument)).toBeUndefined();
         await expect.poll(() => offsets(page)).toEqual(SCROLLED);
         await page.close();
+      });
+
+      describe('content that loads late', () => {
+        async function openLate(): Promise<Page> {
+          const page = await browser.newPage();
+          await page.goto(`${base}/late`, { waitUntil: 'networkidle' });
+          await expect
+            .poll(async () => {
+              await scrollAll(page, SCROLLED_LATE);
+              return offsets(page);
+            })
+            .toEqual(SCROLLED_LATE);
+          return page;
+        }
+
+        it('returns to where the visitor was on Back and Forward', async () => {
+          const page = await openLate();
+          await visit(page, 'other', 'other');
+          await expect.poll(async () => (await offsets(page)).window).toBe(0);
+          await page.goBack();
+          await expect.poll(() => offsets(page), { timeout: 3000 }).toEqual(SCROLLED_LATE);
+          await page.close();
+        });
+
+        it('returns to where the visitor was on a reload', async () => {
+          const page = await openLate();
+          await page.reload({ waitUntil: 'networkidle' });
+          await expect.poll(() => offsets(page), { timeout: 3000 }).toEqual(SCROLLED_LATE);
+          await page.close();
+        });
+
+        /** Goes back to `/empty`, which has only 1000px of content instead of 5000px. */
+        async function returnToEmpty(): Promise<Page> {
+          const page = await browser.newPage();
+          await page.goto(`${base}/empty`, { waitUntil: 'networkidle' });
+          await fill(page, 'empty', 5000);
+          await fill(page, 'list', 3000);
+          await scrollAll(page, SCROLLED_LATE);
+          expect(await offsets(page)).toEqual(SCROLLED_LATE);
+          await visit(page, 'other', 'other');
+          await expect.poll(async () => (await offsets(page)).window).toBe(0);
+          await page.goBack();
+          await page.locator('#empty').waitFor();
+          await fill(page, 'empty', 1000);
+          await paint(page);
+          return page;
+        }
+
+        const end = (page: Page) =>
+          page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight);
+
+        it.runIf(mode === 'preview')('follows each scroller until it gets there', async () => {
+          const page = await returnToEmpty();
+          expect(await offsets(page)).toEqual({
+            ...SCROLLED_LATE,
+            window: await end(page),
+            list: 0,
+          });
+          await fill(page, 'list', 700);
+          await paint(page);
+          expect((await offsets(page)).list).toBe(600);
+          // React hides an element while something in it suspends again.
+          await page.locator('#list').evaluate(async (list) => {
+            list.style.display = 'none';
+            await new Promise(requestAnimationFrame);
+            await new Promise(requestAnimationFrame);
+            list.style.display = '';
+          });
+          await fill(page, 'empty', 4000);
+          await paint(page);
+          expect(await offsets(page)).toEqual({ ...SCROLLED_LATE, list: 600 });
+          // It is where it belongs, so more content doesn't move it.
+          await fill(page, 'empty', 4000);
+          await fill(page, 'list', 3000);
+          await paint(page);
+          expect(await offsets(page)).toEqual(SCROLLED_LATE);
+          await page.close();
+        });
+
+        it.runIf(mode === 'preview')('stays where the visitor or the app scrolls', async () => {
+          const page = await returnToEmpty();
+          await fill(page, 'list', 700);
+          await paint(page);
+          // As find in page and `focus()` do. No event tells them apart from Void's own scrolling.
+          await page.evaluate(() => {
+            window.scrollBy(0, -50);
+          });
+          const left = (await offsets(page)).window;
+          await fill(page, 'empty', 4000);
+          await fill(page, 'list', 3000);
+          await paint(page);
+          expect(await offsets(page)).toEqual({ ...SCROLLED_LATE, window: left });
+          await page.close();
+        });
+
+        it.runIf(mode === 'preview')('stays at an end that the app scrolls to', async () => {
+          const page = await returnToEmpty();
+          // A chat that shows its latest message. Void has seen the new height by then.
+          await page.locator('#empty').evaluate((empty) => {
+            new ResizeObserver(() => {
+              window.scrollTo(0, document.documentElement.scrollHeight);
+            }).observe(empty);
+          });
+          await fill(page, 'empty', 9000);
+          await paint(page);
+          expect((await offsets(page)).window).toBe(await end(page));
+          await page.close();
+        });
+
+        it.runIf(mode === 'preview')(
+          'returns to where the visitor scrolled on a page that stayed short',
+          async () => {
+            const page = await returnToEmpty();
+            await page.keyboard.press('Shift');
+            await page.evaluate(() => {
+              window.scrollBy(0, -50);
+            });
+            const left = (await offsets(page)).window;
+            await visit(page, 'other', 'other');
+            await page.goBack();
+            await page.locator('#empty').waitFor();
+            await fill(page, 'empty', 5000);
+            await paint(page);
+            expect((await offsets(page)).window).toBe(left);
+            await page.close();
+          },
+        );
+
+        it.runIf(mode === 'preview')(
+          'keeps the rows in place on a page that got narrower',
+          async () => {
+            const page = await openIndex();
+            await page.evaluate(() => {
+              document.body.insertAdjacentHTML(
+                'beforeend',
+                '<div id="wide" style="width: 3000px; height: 1px"></div>',
+              );
+              window.scrollTo(120, 700);
+            });
+            // A click from code, because Playwright scrolls the link into view for its own.
+            await page.getByTestId('other-link').evaluate((link: HTMLElement) => link.click());
+            await page.locator('#other').waitFor();
+            await page.evaluate(() => document.getElementById('wide')?.remove());
+            await page.goBack();
+            await expect.poll(async () => (await offsets(page)).window).toBe(700);
+            // The browser's scroll anchoring makes up for a banner above.
+            await page.evaluate(() => {
+              document.body.insertAdjacentHTML('afterbegin', '<div style="height: 400px"></div>');
+            });
+            await paint(page);
+            expect((await offsets(page)).window).toBe(1100);
+            await page.close();
+          },
+        );
+
+        it.runIf(mode === 'preview')(
+          'does not scroll to a late hash target once the page has moved',
+          async () => {
+            const page = await browser.newPage();
+            await page.goto(`${base}/empty#late`, { waitUntil: 'networkidle' });
+            await fill(page, 'empty', 5000);
+            const response = page.waitForResponse(/\/empty/);
+            await page
+              .getByRole('button', { name: 'refresh' })
+              .evaluate((button: HTMLElement) => button.click());
+            await response;
+            await page.evaluate(() => {
+              window.scrollTo(0, 1200);
+            });
+            await paint(page);
+            await page.locator('#empty').evaluate((empty) => {
+              empty.insertAdjacentHTML('beforeend', '<h2 id="late">late</h2>');
+            });
+            await paint(page);
+            expect((await offsets(page)).window).toBe(1200);
+            await page.close();
+          },
+        );
+
+        it.runIf(mode === 'preview')(
+          'waits for a hash target while the page scrolls smoothly to the top',
+          async () => {
+            const page = await browser.newPage();
+            await page.goto(`${base}/empty`, { waitUntil: 'networkidle' });
+            await fill(page, 'empty', 5000);
+            await scrollAll(page, { window: 3000, nav: 0, main: 0, list: 0 });
+            await page.addStyleTag({ content: 'html { scroll-behavior: smooth; }' });
+            await page.getByTestId('late-anchor').click();
+            await expect.poll(async () => (await offsets(page)).window).toBe(0);
+            await page.locator('#empty').evaluate((empty) => {
+              empty.insertAdjacentHTML('beforeend', '<h2 id="late">late</h2>');
+            });
+            await expect.poll(async () => (await offsets(page)).window).toBeGreaterThan(4500);
+            await page.close();
+          },
+        );
+
+        it.runIf(mode === 'preview')('stays put once the visitor presses a key', async () => {
+          const page = await returnToEmpty();
+          const before = await offsets(page);
+          await page.keyboard.press('Shift');
+          await fill(page, 'empty', 4000);
+          await fill(page, 'list', 3000);
+          await paint(page);
+          expect(await offsets(page)).toEqual(before);
+          await page.close();
+        });
+
+        it.runIf(mode === 'preview')(
+          'keeps the place when the page is left too early',
+          async () => {
+            const page = await returnToEmpty();
+            await visit(page, 'other', 'other');
+            await page.goBack();
+            await page.locator('#empty').waitFor();
+            await paint(page);
+            await page.reload({ waitUntil: 'networkidle' });
+            await fill(page, 'empty', 5000);
+            await fill(page, 'list', 3000);
+            await expect.poll(() => offsets(page)).toEqual(SCROLLED_LATE);
+            await page.close();
+          },
+        );
+
+        it.runIf(mode === 'preview')('goes on when content above it changes size', async () => {
+          const page = await returnToEmpty();
+          await page.locator('#empty').evaluate((empty) => {
+            empty.insertAdjacentHTML(
+              'afterbegin',
+              '<div id="placeholder" style="height: 300px"></div>',
+            );
+            empty.insertAdjacentHTML(
+              'beforeend',
+              '<p>visible</p><div style="height: 300px"></div>',
+            );
+          });
+          await paint(page);
+          expect((await offsets(page)).window).toBe(await end(page));
+          // A placeholder makes way for something shorter in the same frame as the content.
+          await page.locator('#empty').evaluate((empty) => {
+            empty.querySelector('#placeholder')?.remove();
+            empty.insertAdjacentHTML('beforeend', '<div style="height: 5000px"></div>');
+          });
+          await fill(page, 'list', 3000);
+          await paint(page);
+          expect(await offsets(page)).toEqual(SCROLLED_LATE);
+          await page.close();
+        });
+
+        it.runIf(mode === 'preview')(
+          'lets a list load more at its end until it is long enough',
+          async () => {
+            const page = await returnToEmpty();
+            await page.locator('#empty').evaluate((empty) => {
+              const end = document.createElement('p');
+              empty.insertAdjacentElement('beforeend', end);
+              new IntersectionObserver((entries) => {
+                if (entries.some((entry) => entry.isIntersecting)) {
+                  setTimeout(() => {
+                    end.insertAdjacentHTML(
+                      'beforebegin',
+                      '<div class="more" style="height: 900px"></div>',
+                    );
+                  }, 20);
+                }
+              }).observe(end);
+            });
+            await expect.poll(async () => (await offsets(page)).window).toBe(SCROLLED_LATE.window);
+            expect(await page.locator('.more').count()).toBe(4);
+            await page.close();
+          },
+        );
+
+        it.runIf(mode === 'preview')('finds an element that renders late', async () => {
+          const page = await returnToEmpty();
+          await fill(page, 'list', 700);
+          await paint(page);
+          await page.locator('#list').evaluate((list) => {
+            // A refresh gives a new element the position of the one it replaces.
+            const { scrollTop } = list;
+            const next = list.cloneNode(true);
+            list.insertAdjacentElement('afterend', next as Element);
+            list.remove();
+            (next as Element).scrollTop = scrollTop;
+          });
+          await fill(page, 'list', 200);
+          await paint(page);
+          expect((await offsets(page)).list).toBe(800);
+          await page.locator('#list').evaluate((list) => {
+            list.remove();
+          });
+          await paint(page);
+          await page.locator('#empty').evaluate((empty) => {
+            empty.insertAdjacentHTML(
+              'beforeend',
+              '<div id="list" data-void-scroll="list"><div style="height: 3000px"></div></div>',
+            );
+          });
+          await fill(page, 'empty', 4000);
+          await expect.poll(() => offsets(page)).toEqual(SCROLLED_LATE);
+          await page.close();
+        });
+
+        it.runIf(mode === 'preview')('goes on after refreshing a shallow visit', async () => {
+          const page = await returnToEmpty();
+          // A click from code, because the visitor's own click stops it.
+          const click = (name: string) =>
+            page.getByRole('button', { name }).evaluate((button: HTMLElement) => button.click());
+          await click('tab');
+          await expect.poll(() => page.url()).toContain('?tab=all');
+          // Wait for the refresh to commit before the rest of the content arrives.
+          await click('refresh');
+          await page.locator('body[data-refreshed]').waitFor();
+          await fill(page, 'empty', 4000);
+          await fill(page, 'list', 3000);
+          await expect.poll(() => offsets(page)).toEqual(SCROLLED_LATE);
+          await page.close();
+        });
       });
 
       it('keeps an element for preserveScroll, also when the next page renders its own', async () => {

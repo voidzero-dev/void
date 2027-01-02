@@ -11,6 +11,8 @@ function scrollElement(name: string, scrollTop = 0) {
   const element = {
     scrollLeft: 0,
     scrollTop,
+    scrollHeight: 10_000,
+    clientHeight: 1,
     getAttribute: () => name,
     scrollTo(to: { left: number; top: number }) {
       element.scrollLeft = to.left;
@@ -32,12 +34,15 @@ async function setup(
     scrollElements = [],
     hash = '',
     navigationType,
+    reach = 10_000,
   }: {
     scrollRestoration?: boolean;
     elements?: Record<string, object>;
     scrollElements?: Array<ReturnType<typeof scrollElement>>;
     hash?: string;
     navigationType?: NavigationTimingType;
+    /** How far the window can scroll. */
+    reach?: number;
   } = {},
 ) {
   if (navigationType) {
@@ -50,11 +55,24 @@ async function setup(
     location: { origin: 'http://localhost', pathname: '/', search: '', hash },
     scrollX: 0,
     scrollY: 0,
+    innerHeight: 1,
     scrollTo: vi.fn((...[x, y]: [number, number] | [ScrollToOptions, undefined?]) => {
       windowStub.scrollX = typeof x === 'object' ? (x.left ?? 0) : x;
       windowStub.scrollY = typeof x === 'object' ? (x.top ?? 0) : (y ?? 0);
+      windowStub.scrollY = Math.min(windowStub.scrollY, root.scrollHeight);
     }),
   });
+  const root = {
+    scrollHeight: reach,
+    clientHeight: 1,
+    get scrollLeft() {
+      return windowStub.scrollX;
+    },
+    get scrollTop() {
+      return windowStub.scrollY;
+    },
+    scrollTo: windowStub.scrollTo,
+  };
   const updateHistory = (
     next: Record<string, unknown>,
     _title: string,
@@ -84,6 +102,7 @@ async function setup(
   });
   vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => frames.push(callback));
   vi.stubGlobal('document', {
+    documentElement: root,
     getElementById: (id: string) =>
       id === '__VOID_PAGE_DATA__'
         ? { textContent: JSON.stringify({ component: 'home', props: {} }) }
@@ -119,7 +138,9 @@ async function setup(
     window: windowStub,
     history: historyStub,
     storage,
-    frame: () => frames.splice(0).forEach((callback) => callback(0)),
+    root,
+    frames,
+    frame: (now = 0) => frames.splice(0).forEach((callback) => callback(now)),
     popVisit: () => popVisit,
   };
 }
@@ -365,6 +386,31 @@ describe('Pages scroll restoration', () => {
     page.engine.commitInitialRender();
     page.engine.commitInitialRender();
     expect(page.window.scrollTo).toHaveBeenCalledExactlyOnceWith(SAVED);
+  });
+
+  it('does nothing more once a page is at its saved position', async () => {
+    const { state, storage } = await departedPage({ scrollElements: [scrollElement('main', 900)] });
+    const page = await setup(state, storage, { scrollElements: [scrollElement('main')] });
+    const listen = vi.spyOn(page.window, 'addEventListener');
+    page.engine.start();
+    page.engine.commitInitialRender();
+    expect(page.window.scrollY).toBe(3500);
+    expect(page.frames).toEqual([]);
+    expect(listen.mock.calls.map(([type]) => type)).toEqual(['pagehide', 'popstate']);
+  });
+
+  it('scrolls on for ten seconds when the page is too short for its saved position', async () => {
+    const { state, storage } = await departedPage();
+    const page = await setup(state, storage, { reach: 400 });
+    page.engine.start();
+    page.engine.commitInitialRender();
+    for (let now = 0; now <= 10_000; now += 100) {
+      expect(page.frames).toHaveLength(1);
+      page.frame(now);
+      page.root.scrollHeight = 600;
+    }
+    expect(page.window.scrollY).toBe(600);
+    expect(page.frames).toEqual([]);
   });
 
   it('does not reuse a previous visit for a fresh entry at the same URL', async () => {
