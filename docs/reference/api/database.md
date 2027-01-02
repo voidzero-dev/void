@@ -49,6 +49,8 @@ import { createDb } from 'void/db';
 const db = createDb('postgres://user:password@host:5432/app');
 ```
 
+In a Durable Object, a query inside `storage.transaction()` or `blockConcurrencyWhile()` hangs if its connection was opened before the callback. After 30 seconds, Cloudflare resets the object with `A call to blockConcurrencyWhile() in a Durable Object waited for too long`. Create the client inside the callback. Its connection closes when it has been idle for 10 seconds on PostgreSQL or 60 seconds on MySQL. See [Query PostgreSQL or MySQL in a storage transaction](../../guide/durable-state.md#query-in-a-storage-transaction).
+
 **Signature:**
 
 ```ts

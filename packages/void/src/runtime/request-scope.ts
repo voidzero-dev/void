@@ -8,8 +8,8 @@
  * read the same store through `globalThis`, so that module never imports this one.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { onWorkerd, REQUEST_SCOPE_SYMBOL } from './request-local.ts';
-import type { RequestLocal, RequestScopeView } from './request-local.ts';
+import { onWorkerd, readRequestResource, REQUEST_SCOPE_SYMBOL } from './request-local.ts';
+import type { RequestLocal, RequestResources, RequestScopeView } from './request-local.ts';
 import { isPrerender } from './routing/prerender-context.ts';
 
 /**
@@ -20,7 +20,16 @@ export type WaitUntilHost = {
   waitUntil(promise: Promise<unknown>): void;
 };
 
+/** The database pools opened inside one `storage.transaction()` callback of a Durable Object. */
+type CriticalSection = {
+  pools: RequestResources;
+  closePools: Array<() => void>;
+  ended: boolean;
+  outer: CriticalSection | undefined;
+};
+
 export type RuntimeRequestScope = RequestScopeView & {
+  criticalSection?: CriticalSection;
   /**
    * Void handles the whole request, including D1 bookmarks, so `void/db` may read D1
    * through one replica-capable session for it. A framework's request reads the primary.
@@ -95,6 +104,62 @@ async function settleBackground(scope: RuntimeRequestScope): Promise<void> {
   while (scope.background.size > 0) {
     await Promise.all(scope.background);
   }
+}
+
+/** @internal Read a database pool from the current critical section, else from the request. */
+export function readRequestPool<T>(
+  scope: RuntimeRequestScope,
+  key: object,
+  open: () => T,
+  close: (pool: T) => void,
+): T {
+  let section = scope.criticalSection;
+  // A query that the callback didn't await can run after the section ended.
+  while (section?.ended) {
+    section = section.outer;
+  }
+  return readRequestResource(section?.pools ?? scope.resources, key, () => {
+    const pool = open();
+    section?.closePools.push(() => close(pool));
+    return pool;
+  });
+}
+
+/**
+ * @internal Use separate database pools inside each `storage.transaction()` callback. Until the
+ * callback returns, workerd doesn't deliver data to reads that started before it. The drivers always
+ * have a pending read, so a query on a connection opened before the callback would never resolve.
+ */
+export function separateTransactionPools(storage: DurableObjectStorage): void {
+  const transaction = storage.transaction.bind(storage);
+  storage.transaction = <T>(
+    callback: (txn: DurableObjectTransaction) => Promise<T>,
+  ): Promise<T> => {
+    const scope = getRequestScope();
+    if (!scope) {
+      return transaction(callback);
+    }
+    const section: CriticalSection = {
+      pools: new Map(),
+      closePools: [],
+      ended: false,
+      outer: scope.criticalSection,
+    };
+    const run = async (txn: DurableObjectTransaction): Promise<T> => {
+      try {
+        // Await inside the scope: the callback can return a Drizzle query, which runs when awaited.
+        return await callback(txn);
+      } finally {
+        section.ended = true;
+        for (const closePool of section.closePools) {
+          closePool();
+        }
+      }
+    };
+    return transaction((txn) =>
+      requestScopeStorage.run({ ...scope, criticalSection: section }, run, txn),
+    );
+  };
 }
 
 /** @internal Run `fn` as a new request, even inside another. */

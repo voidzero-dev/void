@@ -484,6 +484,8 @@ export default defineRoom({
 
 A room keeps its storage through restarts, deploys and rollbacks, on your own Cloudflare account and on a Void platform. A rollback changes the code and leaves the data, so a room must be able to read what a newer or older version of it saved. When you use SQL, create tables with `CREATE TABLE IF NOT EXISTS`.
 
+Inside `ctx.storage.transaction()`, query PostgreSQL or MySQL with `db` from `void/db`. [Create a `createDb()` client inside the callback](./durable-state.md#query-in-a-storage-transaction).
+
 On a Void platform:
 
 - Removing a route makes its rooms inactive. Adding it back with the same [name](#move-a-route-while-keeping-its-state) restores their data. To delete the data for good, [delete the class](./durable-state.md#delete-a-class-you-no-longer-use).

@@ -1,6 +1,7 @@
 import { DurableObject as CloudflareDurableObject } from 'cloudflare:workers';
 import { isResourceName } from '../../shared/resource-name.ts';
 import { withRuntimeEnv } from '../env/runtime.ts';
+import { separateTransactionPools } from '../request-scope.ts';
 import { createResourceBinding } from '../resource-binding.ts';
 
 const DEFAULT_STORAGE_KEY = '__void_durable_state';
@@ -208,6 +209,7 @@ export function defineDurableState<
 
     constructor(objectState: DurableObjectState, env: TEnv) {
       super(objectState, env);
+      separateTransactionPools(objectState.storage);
       this.#objectState = objectState;
       this.#runtimeEnv = env;
       this.#ready = objectState.blockConcurrencyWhile(() =>
