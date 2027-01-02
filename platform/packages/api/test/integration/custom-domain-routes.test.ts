@@ -33,6 +33,7 @@ import {
   teardownEnv,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
+import { installPlatformRecord } from './security-fixtures.ts';
 
 type WorkerRoute = { id: string; pattern: string; script?: string };
 
@@ -239,6 +240,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   await clearTables(database.db);
+  await installPlatformRecord(database, PLATFORM.PLATFORM_INSTALLATION_ID, { customDomains: true });
   env = { ...database, ...PLATFORM };
   await env.ROUTING.delete(`domain:${HOSTNAME}`);
   for (const tier of ['hourly', 'fast']) {

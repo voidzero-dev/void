@@ -364,6 +364,22 @@ function writeJsonAtomically(path: string, value: unknown): void {
   writeFileAtomic(path, `${JSON.stringify(value, null, 2)}\n`, 0o600);
 }
 
+const LIFECYCLE_LOCK_STALE_MS = 2 * 60 * 60 * 1000;
+
+function lifecycleLockPath(accountId: string, installationSlug: string, directory: string): string {
+  return join(directory, 'locks', `${accountId}-${installationSlug}.lock`);
+}
+
+/** Whether a lifecycle command for this installation is running on this computer. */
+export function isPlatformLifecycleRunning(
+  accountId: string,
+  installationSlug: string,
+  directory: string = platformRegistryDirectory(),
+): boolean {
+  const holder = readLockFile(lifecycleLockPath(accountId, installationSlug, directory));
+  return holder !== null && !isLockOwnerGone(holder, LIFECYCLE_LOCK_STALE_MS);
+}
+
 export function acquirePlatformLifecycleLock(
   accountId: string,
   installationSlug: string,
@@ -372,11 +388,10 @@ export function acquirePlatformLifecycleLock(
   if (!/^[A-Za-z0-9_-]+$/.test(accountId) || !/^[a-z0-9][a-z0-9-]{0,79}$/.test(installationSlug)) {
     throw new Error('platform: Invalid lifecycle lock identity.');
   }
-  const lockDirectory = join(directory, 'locks');
-  mkdirSync(lockDirectory, { recursive: true, mode: 0o700 });
+  mkdirSync(join(directory, 'locks'), { recursive: true, mode: 0o700 });
   return acquireLockFile(
-    join(lockDirectory, `${accountId}-${installationSlug}.lock`),
-    2 * 60 * 60 * 1000,
+    lifecycleLockPath(accountId, installationSlug, directory),
+    LIFECYCLE_LOCK_STALE_MS,
     `platform: Another lifecycle operation is active for ${installationSlug} in account ${accountId}.`,
   );
 }

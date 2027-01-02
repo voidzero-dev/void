@@ -1,7 +1,9 @@
 import { isRecord } from '@void/deploy-core';
 import { platformFeatureOffMessage } from '@void/platform';
+import { withFeatureSettings } from '@voidcloud/api/feature-settings';
 import { isProjectId } from '@voidcloud/api/id';
 import { RpcTarget, WorkerEntrypoint } from 'cloudflare:workers';
+import { proxyCapabilityEnabled } from './capabilities.ts';
 import { admitMetered, isUsageBlocked } from './metered.ts';
 import type { MeteredCapability } from './metered.ts';
 import { isPlatformDisabled } from './platform-lifecycle.ts';
@@ -66,8 +68,19 @@ export async function admitImages(env: Env, projectId: unknown): Promise<ImagesB
   if (await isPlatformDisabled(env)) {
     throw new Error('Platform disabled');
   }
+  const settings = await withFeatureSettings(env);
+  // Hosted Void Cloud sets no capabilities, which turns the older ones on. This one is off there.
+  if (
+    !settings.PLATFORM_CAPABILITIES ||
+    !proxyCapabilityEnabled(settings.PLATFORM_CAPABILITIES, 'images')
+  ) {
+    throw new Error(platformFeatureOffMessage('images', settings));
+  }
   if (!env.IMAGES) {
-    throw new Error(platformFeatureOffMessage('images', env.PLATFORM_INSTALLATION_ID));
+    // A CLI from before the setting only binds Images when it was on at its last upgrade.
+    throw new Error(
+      'Images is on, but the platform needs an upgrade to use it. A platform administrator can run `void platform upgrade`.',
+    );
   }
   return env.IMAGES;
 }

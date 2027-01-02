@@ -2,7 +2,7 @@ import { sql as drizzleSql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { apiError } from '../api-error.ts';
-import { capabilityMiddleware } from '../capabilities.ts';
+import { capabilityMiddleware, capabilityUnavailable } from '../capabilities.ts';
 import { PlatformBusyError, busyResponse, readBudgetFor } from '../cloudflare-read-budget.ts';
 import { SITE_DOMAIN } from '../constants.ts';
 import { CUSTOM_HOSTNAME_SHAPE, pendingDomainChallenge } from '../custom-domain-verification.ts';
@@ -19,6 +19,7 @@ import {
 } from '../db.ts';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
+import { isFeatureOnInRecord } from '../installation-record.ts';
 import { projectAccess } from '../middleware/project-access.ts';
 import { isPlatformAddress, platformAddressMessage } from '../platform-addresses.ts';
 import { tryActivateDomain } from '../provisioning/activate-domain.ts';
@@ -118,7 +119,10 @@ async function reachedProtectedDomainLimit(db: Db, projectId: string): Promise<n
 }
 
 const app = new Hono<ApiEnv>()
-  .use('/:id/domains/*', capabilityMiddleware('customDomains'))
+  // Only adding a domain needs the feature, so projects can still list and delete what they have. An
+  // older version can't do that while it's off, which the CLI's `FEATURE_LEFTOVERS`
+  // (platform-installer-database.ts) checks before a rollback, so change both.
+  .on('POST', '/:id/domains', capabilityMiddleware('customDomains'))
 
   .post('/:id/domains', projectAccess('settings'), async (context) => {
     const projectId = context.get('projectAccess').project.id;
@@ -288,6 +292,10 @@ const app = new Hono<ApiEnv>()
         }
         if (lockedAccess.project.status === 'deleting') {
           return projectDeleting(context, 410);
+        }
+        // This Worker can still have the setting from before custom domains were turned off.
+        if (!(await isFeatureOnInRecord(tx, context.env, 'customDomains'))) {
+          return capabilityUnavailable(context, 'customDomains');
         }
 
         // Recheck after waiting for the project lock. A prior request for this

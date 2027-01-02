@@ -46,7 +46,11 @@ import {
   teardownEnv,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
-import { saveSecurityPolicy, securityBindings } from './security-fixtures.ts';
+import {
+  installPlatformRecord,
+  saveSecurityPolicy,
+  securityBindings,
+} from './security-fixtures.ts';
 
 const OWN = 'previews.example.app';
 const NAMES = '*.previews.example.app';
@@ -1331,6 +1335,7 @@ describe('the names of a protected project', () => {
       worker: true,
       bindings: { PLATFORM_CAPABILITIES, SECURITY_SCAN_SCHEDULER },
     });
+    await installPlatformRecord(env, 'installation-test', { sandbox: true, securityAudits: true });
     await saveSecurityPolicy(env, { mode: 'public' });
     await fixture.deploy(true);
     await fixture.protect(true);

@@ -327,7 +327,7 @@ Run the printed command, or update the CLI. The command repeats the options that
 
 To go back to an older version, use `void platform rollback`. The check doesn't apply when you pass `--runtime`.
 
-`upgrade`, `repair`, `enable` and `rollback` with `--plan` read the installed version from the platform's database. If they can't reach the database within 10 seconds, they show a warning and use the installation record on your computer, which can be out of date.
+With `--plan`, `upgrade`, `repair`, `enable`, `disable`, `rollback` and `uninstall` read the installed version and the features that are on from the platform's database. If they can't reach the database within 10 seconds, they show a warning and use the installation record on your computer, which can be out of date.
 
 CLI versions up to 1.21.1 don't have this check, and install their own version without a warning. Update the CLI on every computer and CI job that manages the platform.
 
@@ -424,6 +424,24 @@ After a successful upgrade, you can restore a declared-compatible earlier runtim
 void platform rollback [id] --runtime /path/to/earlier/runtime --plan
 void platform rollback [id] --runtime /path/to/earlier/runtime
 ```
+
+**The rollback first checks for things that the older version can't handle**, and so does `--plan`:
+
+- **Features:** a [feature that the older version lacks](../administration/features.md#upgrades) is on, or projects still have something of it, such as a Vectorize index.
+- **Features that are off:** projects still have something of a feature, such as custom domains, that [the older version only manages while the feature is on](../administration/features.md#rollback-off).
+- **Workflows and plans:** the platform has Workflows, or a plan has a limit that the older version doesn't know. See below.
+
+The rollback then fails before it changes anything, and the error says what to do or how long to wait. If `--plan` can't reach the database, it says that it didn't check what projects and plans have.
+
+**A rollback to a version from before `void platform feature` waits for deployments.** They can create something that the older version can't handle, so the rollback does these checks again when they have ended. New deployments fail in the meantime.
+
+- A running deployment ends within 18 minutes.
+- A queued deployment normally starts within 5 minutes. If none has been running for that long, the rollback continues without it, and the older version starts it.
+- The rollback doesn't wait for a deployment whose Worker stopped. The older version cleans up after it.
+
+If deployments are still running after 25 minutes, the rollback fails and lists their projects. Nothing has changed, and you can try again when they have ended. Versions before 0.23.0 can't end a deployment that another version started. A rollback to one waits for every deployment. If that never ends, run `void platform repair` so that the installed version can end them, or choose a later version.
+
+If a check fails after the wait, nothing changes and apps can be deployed again. Ctrl+C, a closed terminal or a cancelled CI job also stops the rollback and opens deployments again. New credentials that you gave the command aren't saved either. If the command is killed, new deployments keep failing until you run `void platform repair` on any computer that has the installation. The errors of those deployments and **Platform status** in the dashboard say so.
 
 Use Void CLI 1.13 or later to manage an installation running a runtime with managed Workflows. Once an installation has Workflow resources or saves Workflow limits in its plan catalog, choose a rollback runtime that supports managed Workflows.
 

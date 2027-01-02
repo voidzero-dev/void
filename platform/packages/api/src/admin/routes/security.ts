@@ -8,12 +8,11 @@ import type { Context } from 'hono';
 import { getPlatformCapabilities } from '../../capabilities.ts';
 import type { ApiEnv } from '../../env.ts';
 import { executeAuditedMutation, operatorAuditIntent } from '../../operator/audit.ts';
-import { OperatorError } from '../../operator/common.ts';
+import { asOperatorError, OperatorError } from '../../operator/common.ts';
 import {
   cancelScanThroughScheduler,
   requireCancelableScan,
   requireProject,
-  securityOperatorError,
 } from '../../operator/security-routes.ts';
 import { getPlatformDisplayName } from '../../platform-identity.ts';
 import { pokeSecurityScanScheduler } from '../../security/enqueue.ts';
@@ -49,7 +48,7 @@ function requireCapability(context: Pick<AdminContext, 'env'>): void {
   if (!getPlatformCapabilities(context.env).securityAudits) {
     throw new OperatorError(
       501,
-      platformFeatureOffMessage('securityAudits', context.env.PLATFORM_INSTALLATION_ID),
+      platformFeatureOffMessage('securityAudits', context.env),
       'capability_unavailable',
     );
   }
@@ -106,8 +105,7 @@ function repost(
 }
 
 /**
- * An audited write: refusals of the security operations map to the operator error (so
- * the audit row keeps their status), then the browser goes to `redirect`.
+ * An audited write, after which the browser goes to `redirect`.
  */
 function audited<T>(
   context: AdminContext,
@@ -117,11 +115,7 @@ function audited<T>(
   run: () => Promise<T>,
 ) {
   return executeAuditedMutation(context, operatorAuditIntent(action, body), async () => {
-    try {
-      await run();
-    } catch (error) {
-      throw securityOperatorError(error);
-    }
+    await run();
     return { response: context.redirect(redirect), succeeded: true };
   });
 }
@@ -130,7 +124,7 @@ async function preview<T>(run: () => Promise<T>): Promise<T> {
   try {
     return await run();
   } catch (error) {
-    throw securityOperatorError(error);
+    throw asOperatorError(error);
   }
 }
 
@@ -189,7 +183,9 @@ app.post('/policy', async (context) => {
   const db = context.get('db');
   const userId = context.get('user').id;
   if (text(form, 'step') !== 'apply') {
-    const result = await preview(() => changeSecurityPolicy(db, body, { userId, preview: true }));
+    const result = await preview(() =>
+      changeSecurityPolicy(db, body, { env: context.env, userId, preview: true }),
+    );
     if (!('dryRun' in result)) {
       throw new OperatorError(500, 'The preview did not return a plan.');
     }
@@ -207,6 +203,7 @@ app.post('/policy', async (context) => {
   }
   return audited(context, 'security/policy', body, SECURITY_HOME, async () => {
     const result = await changeSecurityPolicy(db, body, {
+      env: context.env,
       userId,
       preview: false,
       // Leaving `disabled` re-runs the probe (and provisions the scanner) first.

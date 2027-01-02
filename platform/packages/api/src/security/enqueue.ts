@@ -7,10 +7,10 @@
 import { and, eq, inArray, ne, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import { paginatedR2Delete } from '../assets.ts';
-import { getPlatformCapabilities } from '../capabilities.ts';
 import type { Db, DbOrTx } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { generateId } from '../id.ts';
+import { isFeatureOnInRecord } from '../installation-record.ts';
 import { deploymentOperations, deployments, projects, projectZeroTrust, users } from '../schema.ts';
 import { withKnownLength } from '../worker-upload.ts';
 import type { WorkerModule } from '../worker-upload.ts';
@@ -80,16 +80,7 @@ export type SecurityScanEnqueued = Readonly<{
   inputPrefix: string | null;
 }>;
 
-type EnqueueEnv = Pick<ApiEnv['Bindings'], 'PLATFORM_CAPABILITIES'>;
-
-/** The `securityAudits` capability; unreadable capabilities count as off. */
-export function securityAuditsOn(env: EnqueueEnv): boolean {
-  try {
-    return getPlatformCapabilities(env).securityAudits;
-  } catch {
-    return false;
-  }
-}
+type EnqueueEnv = Pick<ApiEnv['Bindings'], 'PLATFORM_CAPABILITIES' | 'PLATFORM_INSTALLATION_ID'>;
 
 /** The singleton `SecurityScanScheduler` stub. */
 export function securityScheduler(env: Pick<ApiEnv['Bindings'], 'SECURITY_SCAN_SCHEDULER'>) {
@@ -122,12 +113,9 @@ export async function enqueueSecurityScanInTx(
     trigger: Extract<SecurityScanTrigger, 'deploy' | 'recovery'>;
   }>,
 ): Promise<SecurityScanEnqueued | null> {
-  if (!securityAuditsOn(env)) {
-    return null;
-  }
   try {
     // A savepoint: a failed statement must not abort the deploy's transaction.
-    return await tx.transaction((savepoint) => enqueueInSavepoint(savepoint, input));
+    return await tx.transaction((savepoint) => enqueueInSavepoint(savepoint, env, input));
   } catch (error) {
     console.error('[security-scan] enqueue failed; the deploy goes on without a scan row', {
       projectId: input.projectId,
@@ -148,9 +136,6 @@ export async function enqueueSecurityScanForLiveDeployment(
   env: EnqueueEnv,
   input: Readonly<{ projectId: string; deploymentId: string }>,
 ): Promise<SecurityScanEnqueued | null> {
-  if (!securityAuditsOn(env)) {
-    return null;
-  }
   return db.transaction(async (tx) => {
     await tx.execute(sql`SELECT id FROM projects WHERE id = ${input.projectId} FOR UPDATE`);
     const [live] = await tx
@@ -170,6 +155,7 @@ export async function enqueueSecurityScanForLiveDeployment(
 
 async function enqueueInSavepoint(
   tx: DbOrTx,
+  env: EnqueueEnv,
   input: Readonly<{ projectId: string; deploymentId: string; trigger: SecurityScanTrigger }>,
 ): Promise<SecurityScanEnqueued | null> {
   const { projectId, deploymentId } = input;
@@ -179,7 +165,9 @@ async function enqueueInSavepoint(
     sql`SELECT pg_advisory_xact_lock_shared(hashtextextended('void:platform:security-policy', 0))`,
   );
   const policy = await readSecurityPolicyLenient(tx);
-  if (policy.mode === 'disabled') {
+  // Turning security audits off keeps the policy. A deploy is scanned once, so the saved setting
+  // decides: `env` can be a minute old.
+  if (policy.mode === 'disabled' || !(await isFeatureOnInRecord(tx, env, 'securityAudits'))) {
     return null;
   }
   const [project] = await tx

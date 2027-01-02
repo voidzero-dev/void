@@ -11,6 +11,8 @@ import type { SandboxSnapshot } from 'void/_sandbox-container';
 import { getPlatformCapabilities } from './capabilities.ts';
 import { createDb } from './db.ts';
 import type { ApiEnv } from './env.ts';
+import { withFeatureSettings } from './feature-settings.ts';
+import { confirmFeatureSettings } from './installation-record.ts';
 import { resolvePlan, resolvePlanLimits } from './plans.ts';
 import { platformDisabled } from './platform-gate.ts';
 import { admissionProtocol } from './provisioning/sandbox-controller.ts';
@@ -106,7 +108,6 @@ export class SandboxControl extends WorkerEntrypoint<
     | { ok: false; reason: 'runtime_budget' | 'unavailable' }
   > {
     if (
-      !getPlatformCapabilities(this.env).sandbox ||
       this.env.PLATFORM_TRAFFIC_STATE === 'staging' ||
       this.env.PLATFORM_TRAFFIC_STATE === 'sandbox-drain' ||
       (await platformDisabled(this.env))
@@ -236,6 +237,14 @@ export class SandboxControl extends WorkerEntrypoint<
     if (action === 'started' && reused === true) {
       // `reserve` just checked the plan's size and concurrency limits (0 means no limit).
       return counter.started(id, generation, 0, boot);
+    }
+    // Turning Sandboxes off keeps new ones from starting. One that runs continues, so its
+    // heartbeats and snapshots don't depend on the setting.
+    if (action !== 'heartbeat') {
+      const env = await confirmFeatureSettings(await withFeatureSettings(this.env), 'sandbox');
+      if (!getPlatformCapabilities(env).sandbox) {
+        return unavailable;
+      }
     }
     const authority = await this.authorize(identity);
     if (!authority.ok) {

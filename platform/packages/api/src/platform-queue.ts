@@ -3,6 +3,7 @@ import type { CronFireMessage } from './cron-fires-queue.ts';
 import { processDeploymentBatch } from './deployment-execution.ts';
 import type { ApiEnv } from './env.ts';
 import { armFastMaintenance } from './fast-maintenance.ts';
+import { withFeatureSettings } from './feature-settings.ts';
 import { platformDisabled } from './platform-gate.ts';
 import { processUsageEventBatch } from './usage-queue.ts';
 
@@ -29,7 +30,7 @@ export async function processPlatformQueue(
     // A delivery that fails or is abandoned is recovered by the two-minute
     // outbox once its lease expires.
     await armFastMaintenance(env);
-    await (processors.deployments ?? processDeploymentBatch)(batch, env);
+    await (processors.deployments ?? processDeploymentBatch)(batch, await withFeatureSettings(env));
     return;
   }
   const cronQueue = env.CRON_FIRES_QUEUE_NAME ?? 'void-cron-fires';

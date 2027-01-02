@@ -13,6 +13,7 @@ import {
   PLATFORM_DISABLED_VALUE,
   recordInstallationResource,
   recordInstallationStep,
+  SECURITY_SCANNER_STEP,
   transitionInstallation,
 } from '@void/platform';
 import type {
@@ -1642,6 +1643,32 @@ describe('platform lifecycle management', () => {
     expect(plan).not.toContain('dispatch-namespace:');
     expect(plan).not.toContain('Email Routing');
     expect(fake.deleted).toEqual([]);
+  });
+
+  it('removes the security scanner after security audits were turned off', async () => {
+    const manifest = recordInstallationStep(
+      installedManifest(),
+      { key: SECURITY_SCANNER_STEP, completedAt: '2026-10-05T00:00:00.000Z', resultHash: '1' },
+      '2026-10-05T00:00:00.000Z',
+    );
+    expect(manifest.deployment.capabilities.securityAudits).toBe(false);
+    await persistInstallation(manifest, directories);
+    const deleteSecurityScanner = vi.fn(async () => ({ deleted: [], kept: [] }));
+
+    await uninstallPlatform(
+      client(manifest),
+      manifest,
+      { ...uninstallArgs, plan: true },
+      { ...uninstallDependencies, deleteSecurityScanner },
+    );
+    expect(noteText('Uninstall plan')).toContain('Delete the security scanner Worker');
+    expect(deleteSecurityScanner).not.toHaveBeenCalled();
+
+    await uninstallPlatform(client(manifest), manifest, uninstallArgs, {
+      ...uninstallDependencies,
+      deleteSecurityScanner,
+    });
+    expect(deleteSecurityScanner).toHaveBeenCalledOnce();
   });
 
   it('says Email Routing is kept when the installation sends email', async () => {

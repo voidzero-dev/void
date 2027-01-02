@@ -268,10 +268,7 @@ class PageRefusalError extends Error {
 /** `capabilityOff` in `project-security.ts`: model and budget need the capability. */
 function requireCapability(context: Context<ApiEnv>): void {
   if (!securityAuditsEnabled(context.env)) {
-    throw new PageRefusalError(
-      platformFeatureOffMessage('securityAudits', context.env.PLATFORM_INSTALLATION_ID),
-      501,
-    );
+    throw new PageRefusalError(platformFeatureOffMessage('securityAudits', context.env), 501);
   }
 }
 

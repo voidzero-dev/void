@@ -34,6 +34,7 @@ import type { SecurityScanTrigger } from './schema.ts';
 /** One start plus one retry after an infrastructure error (spec §6.2). */
 export const SECURITY_SCAN_MAX_ATTEMPTS = 2;
 const LEASE_GRACE_MS = 5 * 60_000;
+/** The CLI's `FEATURE_LEFTOVERS` (platform-installer-database.ts) names this time, so change both. */
 const MAX_QUEUE_WAIT_MS = 24 * 60 * 60_000;
 /** A `pending_input` row older than this lost its after-commit step. */
 const PENDING_INPUT_REPOKE_MS = 10 * 60_000;

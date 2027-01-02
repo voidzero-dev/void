@@ -2,7 +2,6 @@ import type { PublicApprovalMode } from '@void/platform/security-policy';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { apiError } from '../api-error.ts';
-import { securityAuditsEnabled } from '../capabilities.ts';
 import type { ApiEnv } from '../env.ts';
 import { projectAccess } from '../middleware/project-access.ts';
 import {
@@ -11,7 +10,7 @@ import {
   projectAccessErrorResponse,
 } from '../project-access.ts';
 import { SecurityApiError } from '../security/errors.ts';
-import { readSecurityPolicyLenient } from '../security/policy.ts';
+import { publicGateApplies, readSecurityPolicyLenient } from '../security/policy.ts';
 import { securityDetailLevel } from '../security/project-view.ts';
 import {
   bypassNotReadyRefusal,
@@ -77,13 +76,8 @@ function zeroTrustErrorResponse(
   return apiError(context, 502, 'zero_trust_reconciliation_failed', RECONCILIATION_FAILED_MESSAGE);
 }
 
-/** Whether the public gate is on for this request (capability on, policy gate on). */
 async function publicGateOn(context: Context<ApiEnv>): Promise<boolean> {
-  if (!securityAuditsEnabled(context.env)) {
-    return false;
-  }
-  const policy = await readSecurityPolicyLenient(context.get('db'));
-  return policy.mode !== 'disabled' && policy.publicGate;
+  return publicGateApplies(await readSecurityPolicyLenient(context.get('db')));
 }
 
 function requestCopy(

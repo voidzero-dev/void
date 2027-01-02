@@ -29,6 +29,7 @@ import { routeAdminToApp } from './admin-browser.ts';
 import { clearTables, createTestUser, setupEnv, teardownEnv } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
 import {
+  createInstallationTable,
   insertSecurityFinding,
   liveProject,
   saveSecurityPolicy,
@@ -44,6 +45,7 @@ let cookie: string;
 
 beforeAll(async () => {
   env = await setupEnv();
+  await createInstallationTable(env);
 });
 afterAll(teardownEnv);
 beforeEach(async () => {
@@ -104,7 +106,7 @@ describe('admin security pages', () => {
     const { project } = await liveProject(env);
     const offEnv = securityOff(env);
     expect(text(await (await get('/admin/security', offEnv)).text())).toContain(
-      'void platform upgrade --security-audits',
+      'void platform feature security-audits on',
     );
     expect(text(await (await get('/admin/users', offEnv)).text())).not.toContain('/admin/security');
     for (const path of [

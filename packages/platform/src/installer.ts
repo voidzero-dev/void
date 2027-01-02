@@ -72,6 +72,7 @@ export type PlatformRuntimeProtocol =
   | 'deploymentExecution'
   | 'privatePreviews'
   | 'customDomainRoutes'
+  | 'featureSettings'
   | 'emailProtocolVersion';
 
 export const PLATFORM_RUNTIME_PROTOCOLS: Readonly<
@@ -121,6 +122,11 @@ export const PLATFORM_RUNTIME_PROTOCOLS: Readonly<
   privatePreviews: { label: 'private preview protocol' },
   /** The API creates and deletes a Workers route for each custom domain. */
   customDomainRoutes: { label: 'custom domain route protocol' },
+  /**
+   * The Workers read which features are on from the installation record, so one that is off has its
+   * bindings too. An older proxy serves Images whenever it has the binding.
+   */
+  featureSettings: { label: 'feature settings protocol' },
   /** Requires an `emailGateway` runtime artifact. */
   emailProtocolVersion: { label: 'email protocol version' },
 };

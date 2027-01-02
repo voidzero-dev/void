@@ -770,7 +770,7 @@ describe('platform Cloudflare client', () => {
     await verifyPlatformRuntimeTokenPermissions(client, {
       accountId: 'account',
       applicationDomain: 'apps.example.com',
-      customDomains: false,
+      capabilities: {},
       zoneId: 'zone',
     });
 
@@ -801,11 +801,34 @@ describe('platform Cloudflare client', () => {
     await verifyPlatformRuntimeTokenPermissions(client, {
       accountId: 'account',
       applicationDomain: 'example.com',
-      customDomains: true,
+      capabilities: { customDomains: true },
       zoneId: 'zone',
     });
 
     expect(paths.at(-1)).toBe('/client/v4/zones/zone/custom_hostnames');
+  });
+
+  it('accepts a token for custom domains before Cloudflare for SaaS is on', async () => {
+    const verify = (code: number) =>
+      verifyPlatformRuntimeTokenPermissions(
+        new PlatformCloudflareClient('token', {
+          fetcher: async (input) =>
+            String(input).includes('custom_hostnames')
+              ? Response.json(
+                  { success: false, errors: [{ code, message: 'Refused' }], result: null },
+                  { status: 403 },
+                )
+              : Response.json({ success: true, result: [] }),
+        }),
+        {
+          accountId: 'account',
+          applicationDomain: 'example.com',
+          capabilities: { customDomains: true },
+          zoneId: 'zone',
+        },
+      );
+    await expect(verify(1404)).resolves.toBeUndefined();
+    await expect(verify(10_000)).rejects.toThrow('Zone → SSL and Certificates → Edit');
   });
 
   it('checks that the token can edit Workers routes when custom domains use them', async () => {
@@ -828,7 +851,7 @@ describe('platform Cloudflare client', () => {
         {
           accountId: 'account',
           applicationDomain: 'example.com',
-          customDomains: true,
+          capabilities: { customDomains: true },
           customDomainRoutes,
           zoneId: 'zone',
         },
@@ -859,8 +882,7 @@ describe('platform Cloudflare client', () => {
       await verifyPlatformRuntimeTokenPermissions(client, {
         accountId: 'account',
         applicationDomain: '',
-        artifacts,
-        customDomains: false,
+        capabilities: { artifacts },
         zoneId: null,
       });
       return requests;
@@ -871,14 +893,16 @@ describe('platform Cloudflare client', () => {
     const denied = new PlatformCloudflareClient('token', {
       fetcher: async (input) =>
         new URL(String(input)).pathname.includes('/artifacts/')
-          ? Response.json({ success: false, errors: [] }, { status: 403 })
+          ? Response.json(
+              { success: false, errors: [{ code: 10_000, message: 'Authentication error' }] },
+              { status: 403 },
+            )
           : Response.json({ success: true, result: [] }),
     });
     const failure = await verifyPlatformRuntimeTokenPermissions(denied, {
       accountId: 'account',
       applicationDomain: '',
-      artifacts: true,
-      customDomains: false,
+      capabilities: { artifacts: true },
       zoneId: null,
     }).catch(String);
     expect(failure).toContain('Account → Artifacts → Write');
@@ -895,15 +919,17 @@ describe('platform Cloudflare client', () => {
           const { pathname } = new URL(String(input));
           requests.push(pathname);
           return pathname.includes(path)
-            ? Response.json({ success: false, errors: [] }, { status: 403 })
+            ? Response.json(
+                { success: false, errors: [{ code: 10_000, message: 'Authentication error' }] },
+                { status: 403 },
+              )
             : Response.json({ success: true, result: [] });
         },
       });
       const failure = await verifyPlatformRuntimeTokenPermissions(client, {
         accountId: 'account',
         applicationDomain: '',
-        customDomains: false,
-        [feature]: enabled,
+        capabilities: { [feature]: enabled },
         zoneId: null,
       }).then(() => '', String);
       return { failure, asked: requests.some((request) => request.includes(path)) };
@@ -927,8 +953,7 @@ describe('platform Cloudflare client', () => {
       const failure = await verifyPlatformRuntimeTokenPermissions(client, {
         accountId: 'account',
         applicationDomain: '',
-        aiSearch,
-        customDomains: false,
+        capabilities: { aiSearch },
         zoneId: null,
       }).then(() => null, String);
       return { failure, asked: requests.some((path) => path.includes('/ai-search/')) };
@@ -936,12 +961,19 @@ describe('platform Cloudflare client', () => {
     const none = () => Response.json({ success: true, result: [] });
     // Any project could index every R2 bucket in the account through a service token.
     const registered = () => Response.json({ success: true, result: [{ id: 'service-token' }] });
-    const denied = () => Response.json({ success: false, errors: [] }, { status: 403 });
+    const denied = () =>
+      Response.json(
+        { success: false, errors: [{ code: 10_000, message: 'Authentication error' }] },
+        { status: 403 },
+      );
 
     expect(await probe(true, none)).toEqual({ failure: null, asked: true });
     expect(await probe(false, registered)).toEqual({ failure: null, asked: false });
     expect((await probe(true, registered)).failure).toContain('AI Search service token');
     expect((await probe(true, denied)).failure).toContain('Account → AI Search → Write');
+    // Without a list, nothing says that the account has no service token.
+    const unclear = () => Response.json({ success: true, result: null });
+    expect((await probe(true, unclear)).failure).toContain('Account → AI Search → Write');
   });
 
   it.each([401, 403, 404, 429, 500, 503])(
@@ -951,7 +983,7 @@ describe('platform Cloudflare client', () => {
       const client = new PlatformCloudflareClient(secret, {
         fetcher: async () =>
           Response.json(
-            { success: false, errors: [{ message: `upstream echoed ${secret}` }] },
+            { success: false, errors: [{ code: 10_000, message: `upstream echoed ${secret}` }] },
             { status },
           ),
       });
@@ -959,7 +991,7 @@ describe('platform Cloudflare client', () => {
         verifyPlatformRuntimeTokenPermissions(client, {
           accountId: 'account',
           applicationDomain: '',
-          customDomains: false,
+          capabilities: {},
           zoneId: null,
         }),
       ).catch((error: unknown) => error);
@@ -984,6 +1016,26 @@ describe('platform Cloudflare client', () => {
     },
   );
 
+  it.each([401, 403])(
+    'does not blame the token when a proxy responds with a %s',
+    async (status) => {
+      const client = new PlatformCloudflareClient('synthetic-runtime-secret', {
+        fetcher: async (input) =>
+          String(input).includes('/vectorize/')
+            ? new Response('<html>Forbidden</html>', { status })
+            : Response.json({ success: true, result: [] }),
+      });
+      const failure = await verifyPlatformRuntimeTokenPermissions(client, {
+        accountId: 'account',
+        applicationDomain: '',
+        capabilities: { vectorize: true },
+        zoneId: null,
+      }).then(() => '', String);
+      expect(failure).toContain('does not establish that a permission is missing');
+      expect(failure).not.toContain('Cloudflare denied');
+    },
+  );
+
   it('does not describe transport failures as missing token permissions', async () => {
     const client = new PlatformCloudflareClient('synthetic-runtime-secret', {
       fetcher: async () => {
@@ -993,7 +1045,7 @@ describe('platform Cloudflare client', () => {
     const failure = verifyPlatformRuntimeTokenPermissions(client, {
       accountId: 'account',
       applicationDomain: '',
-      customDomains: false,
+      capabilities: {},
       zoneId: null,
     });
     await expect(failure).rejects.toThrow('does not establish that a permission is missing');
@@ -1026,7 +1078,7 @@ describe('platform Cloudflare client', () => {
       verifyPlatformRuntimeTokenPermissions(client, {
         accountId: 'account',
         applicationDomain: '',
-        customDomains: false,
+        capabilities: {},
         emailZoneId: 'mail-zone',
         zoneId: null,
       });
@@ -1037,7 +1089,7 @@ describe('platform Cloudflare client', () => {
       await verifyPlatformRuntimeTokenPermissions(client, {
         accountId: 'account',
         applicationDomain: 'apps.example.com',
-        customDomains: true,
+        capabilities: { customDomains: true },
         zoneId: 'zone',
       });
       expect(requests.filter((request) => /\/email\/|\/zones\/zone$/.test(request))).toEqual([]);
@@ -1058,7 +1110,10 @@ describe('platform Cloudflare client', () => {
       const { client } = emailClient((pathname) =>
         pathname === path
           ? Response.json(
-              { success: false, errors: [{ message: 'upstream echoed synthetic-runtime-secret' }] },
+              {
+                success: false,
+                errors: [{ code: 10_000, message: 'upstream echoed synthetic-runtime-secret' }],
+              },
               { status: 403 },
             )
           : Response.json({ success: true, result: [] }),
@@ -1116,7 +1171,10 @@ describe('platform Cloudflare client', () => {
       // they can use a different token.
       const { client } = emailClient((pathname) =>
         pathname.endsWith('/email/routing/rules')
-          ? Response.json({ success: false, errors: [] }, { status: 403 })
+          ? Response.json(
+              { success: false, errors: [{ code: 10_000, message: 'Authentication error' }] },
+              { status: 403 },
+            )
           : Response.json({ success: true, result: [] }),
       );
       const check = (savedToken?: boolean) =>
@@ -1142,7 +1200,10 @@ describe('platform Cloudflare client', () => {
       const { client, requests } = emailClient((pathname) =>
         pathname.endsWith('/hyperdrive/configs')
           ? Response.json({ success: true, result: [] })
-          : Response.json({ success: false, errors: [] }, { status: 401 }),
+          : Response.json(
+              { success: false, errors: [{ code: 10_000, message: 'Authentication error' }] },
+              { status: 401 },
+            ),
       );
 
       await expect(verifyEmail(client)).rejects.toThrow(
@@ -1163,6 +1224,18 @@ describe('platform Cloudflare client', () => {
         await expect(withoutRetryBackoff(() => verifyEmail(client))).resolves.toBeUndefined();
         // Each of the four email reads is tried four times before it counts as inconclusive.
         expect(requests).toHaveLength(1 + 4 * 4);
+      },
+    );
+
+    it.each([401, 403])(
+      'does not treat a %s from a proxy as a missing email permission',
+      async (status) => {
+        const { client } = emailClient((pathname) =>
+          pathname.endsWith('/hyperdrive/configs')
+            ? Response.json({ success: true, result: [] })
+            : new Response('<html>Forbidden</html>', { status }),
+        );
+        await expect(verifyEmail(client)).resolves.toBeUndefined();
       },
     );
 
@@ -2264,7 +2337,7 @@ describe('naming the Cloudflare credential in errors', () => {
       const { pathname } = new URL(String(input));
       return deny(pathname)
         ? Response.json(
-            { success: false, errors: [{ message: 'Authentication error' }] },
+            { success: false, errors: [{ code: 10_000, message: 'Authentication error' }] },
             { status },
           )
         : Response.json({ success: true, result: [] });
@@ -2312,7 +2385,7 @@ describe('naming the Cloudflare credential in errors', () => {
     const client = new PlatformCloudflareClient('token', { fetcher: denyingFetcher(403) });
     const error = await failure(client.listQueues('account', 'usage'));
     expect(error.message).toBe(
-      'Cloudflare API error: Authentication error (HTTP 403; GET /accounts/account/queues).',
+      'Cloudflare API error: Authentication error (code 10000) (HTTP 403; GET /accounts/account/queues).',
     );
   });
 
@@ -2389,7 +2462,7 @@ describe('naming the Cloudflare credential in errors', () => {
       accountId: 'account',
       applicationDomain: 'apps.example.com',
       credential: { role: 'runtime', source: 'environment' },
-      customDomains: true,
+      capabilities: { customDomains: true },
       zoneId: 'zone',
     }).then(expectedRejection, (error: unknown) => error);
     expect(paths).toEqual([
@@ -2416,7 +2489,7 @@ describe('naming the Cloudflare credential in errors', () => {
       accountId: 'account',
       applicationDomain: '',
       credential: { role: 'runtime', source: 'saved' },
-      customDomains: false,
+      capabilities: {},
       zoneId: null,
     }).then(expectedRejection, (error: unknown) => error);
     assert.instanceOf(error, Error);
@@ -2434,7 +2507,7 @@ describe('naming the Cloudflare credential in errors', () => {
       accountId: 'account',
       applicationDomain: '',
       credential: { role: 'runtime', source: 'saved' },
-      customDomains: false,
+      capabilities: {},
       emailZoneId: 'mail-zone',
       zoneId: null,
     } as const;
@@ -2471,7 +2544,7 @@ describe('naming the Cloudflare credential in errors', () => {
       accountId: 'account',
       applicationDomain: 'apps.example.com',
       credential: { role: 'runtime', source: 'saved' },
-      customDomains: true,
+      capabilities: { customDomains: true },
       zoneId: 'zone',
     }).then(expectedRejection, (error: unknown) => error);
     expect(error).not.toBeInstanceOf(PlatformRuntimeTokenEmailPermissionError);
@@ -2498,7 +2571,7 @@ describe('naming the Cloudflare credential in errors', () => {
         accountId: 'account',
         applicationDomain: 'apps.example.com',
         credential: { role: 'runtime', source: 'saved' },
-        customDomains: false,
+        capabilities: {},
         emailZoneId: 'mail-zone',
         zoneId: 'zone',
       }),
@@ -2556,7 +2629,7 @@ describe('naming the Cloudflare credential in errors', () => {
       accountId: 'account',
       applicationDomain: '',
       credential: { role: 'runtime', source: 'environment' },
-      customDomains: false,
+      capabilities: {},
       zoneId: null,
     }).then(expectedRejection, (error: unknown) => error);
     assert.instanceOf(error, Error);

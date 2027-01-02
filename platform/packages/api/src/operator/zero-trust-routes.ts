@@ -29,7 +29,14 @@ import {
 import { reconcileProjectZeroTrust, setProjectZeroTrustProtection } from '../zero-trust/project.ts';
 import { getProjectZeroTrustState, operatorProjectZeroTrustState } from '../zero-trust/state.ts';
 import { zeroTrustStatus } from '../zero-trust/status.ts';
-import { dryRun, OperatorError, pagination, preview, readBody } from './common.ts';
+import {
+  dryRun,
+  OperatorError,
+  pagination,
+  preview,
+  readBody,
+  securityOperatorError,
+} from './common.ts';
 
 export const zeroTrustOperatorRoutes = new Hono<ApiEnv>();
 
@@ -47,7 +54,7 @@ async function requireOperatorProject(db: Db, projectId: string, active: boolean
 export function zeroTrustOperatorError(error: unknown, failure: string): OperatorError {
   if (error instanceof SecurityApiError) {
     // The public gate refuses an installation disable or public-only switch (spec §5.5).
-    return new OperatorError(error.status, error.message, error.code, error.details);
+    return securityOperatorError(error);
   }
   if (error instanceof ZeroTrustSavedConfigurationError) {
     // Stored state, not the request, is wrong; retrying the request cannot help.
@@ -93,7 +100,7 @@ zeroTrustOperatorRoutes.post('/zero-trust/configure', async (context) => {
     let saved: ZeroTrustConfiguration | null = null;
     try {
       if (input.publicAccess) {
-        await assertPublicGateOff(context.get('db'), context.env);
+        await assertPublicGateOff(context.get('db'));
       }
       saved = await readZeroTrustConfigurationStrict(context.get('db'));
       assertExistingProjectsChoice(saved, input);
@@ -149,7 +156,7 @@ zeroTrustOperatorRoutes.post('/zero-trust/disable', async (context) => {
   const body = await readBody(context);
   if (dryRun(body)) {
     try {
-      await assertPublicGateOff(context.get('db'), context.env);
+      await assertPublicGateOff(context.get('db'));
     } catch (error) {
       operationError(error);
     }
@@ -209,7 +216,7 @@ zeroTrustOperatorRoutes.post('/zero-trust/projects/:id', async (context) => {
     // Gate on: turning protection off becomes a public request, not a change (spec §5.5).
     let gateOn = false;
     try {
-      gateOn = await publicGateIsOn(context.get('db'), context.env);
+      gateOn = await publicGateIsOn(context.get('db'));
     } catch (error) {
       operationError(error);
     }

@@ -1649,6 +1649,22 @@ void platform system rotate-proxy-tokens [options]
 | `--project <value>`          | Project ID                                                                          |
 | `--all`                      | Rotate every project                                                                |
 
+#### `void platform feature` {#void-platform-feature}
+
+Turn a platform feature, such as vectorize or custom-domains, on or off. The change reaches every location within about a minute, and nothing is deployed. `void platform status` lists the features.
+
+```
+void platform feature <name> <on|off>
+```
+
+| Option                       | Description                                                                         |
+| ---------------------------- | ----------------------------------------------------------------------------------- |
+| `--connection <slug-or-url>` | Choose a registered connection; otherwise use VOID_API_URL or the active connection |
+| `--json`                     | Write structured JSON to stdout (JSON Lines while following logs)                   |
+| `--plan`                     | Validate and preview without changing anything                                      |
+| `--yes`                      | Apply after preview without prompting; required in unattended scripts               |
+| `--timeout <seconds>`        | Mutation deadline (default 300 seconds; maximum 3600 seconds)                       |
+
 #### `void platform custom-domains verified-zones` {#void-platform-custom-domains-verified-zones}
 
 Show the zones whose custom hostnames need a TXT record.
@@ -2578,17 +2594,6 @@ void platform upgrade [id] [options]
 | `--plan`                               | Print the exact plan without making changes                                                                                                 |
 | `--runtime <path>`                     | Deploy an integrity-checked runtime directory instead of the package                                                                        |
 | `--dashboard-url <origin>`             | Configure a separately deployed dashboard; omission keeps its saved origin                                                                  |
-| `--custom-domains`                     | Turn on project custom domains; omission keeps the saved setting                                                                            |
-| `--security-audits`                    | Allow security audits (needs Containers and Workers AI); omission keeps the saved setting                                                   |
-| `--images`                             | Let projects bind Cloudflare Images; omission keeps the saved setting                                                                       |
-| `--artifacts`                          | Give each project its own Cloudflare Artifacts namespace; omission keeps the saved setting                                                  |
-| `--ai-search`                          | Let up to 100 projects bind Cloudflare AI Search, unmetered; omission keeps the saved setting                                               |
-| `--analytics-engine`                   | Let projects write to Analytics Engine datasets of their own; omission keeps the saved setting                                              |
-| `--media`                              | Let projects bind Cloudflare Media Transformations; omission keeps the saved setting                                                        |
-| `--web-search`                         | Let projects search the web through the platform AI Gateway; omission keeps the saved setting                                               |
-| `--dynamic-workers`                    | Let projects load code as Dynamic Workers; omission keeps the saved setting                                                                 |
-| `--vectorize`                          | Give projects Vectorize indexes of their own; omission keeps the saved setting                                                              |
-| `--pipelines`                          | Let up to 20 projects send events to files in their own storage with Basin Pipelines; omission keeps the saved setting                      |
 | `--control-plane-domain <hostname>`    | Use the first Custom Domain attached to the API Worker as its login and API origin                                                          |
 | `--runtime-logs <full\|minimal>`       | minimal keeps request URLs, console and exception messages out of runtime logs; omission keeps the saved setting                            |
 | `--bindings <file>`                    | Replace the approved project binding catalog from a JSON file. Use [] to remove all resources.                                              |
@@ -2621,24 +2626,13 @@ Reconcile drift using the installation ownership manifest, or change the login s
 void platform repair [id] [options]
 ```
 
-| Option                     | Description                                                                                                            |
-| -------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `--plan`                   | Print the exact plan without making changes                                                                            |
-| `--runtime <path>`         | Deploy an integrity-checked runtime directory instead of the package                                                   |
-| `--dashboard-url <origin>` | Configure a separately deployed dashboard; omission keeps its saved origin                                             |
-| `--custom-domains`         | Turn on project custom domains; omission keeps the saved setting                                                       |
-| `--security-audits`        | Allow security audits (needs Containers and Workers AI); omission keeps the saved setting                              |
-| `--images`                 | Let projects bind Cloudflare Images; omission keeps the saved setting                                                  |
-| `--artifacts`              | Give each project its own Cloudflare Artifacts namespace; omission keeps the saved setting                             |
-| `--ai-search`              | Let up to 100 projects bind Cloudflare AI Search, unmetered; omission keeps the saved setting                          |
-| `--analytics-engine`       | Let projects write to Analytics Engine datasets of their own; omission keeps the saved setting                         |
-| `--media`                  | Let projects bind Cloudflare Media Transformations; omission keeps the saved setting                                   |
-| `--web-search`             | Let projects search the web through the platform AI Gateway; omission keeps the saved setting                          |
-| `--dynamic-workers`        | Let projects load code as Dynamic Workers; omission keeps the saved setting                                            |
-| `--vectorize`              | Give projects Vectorize indexes of their own; omission keeps the saved setting                                         |
-| `--pipelines`              | Let up to 20 projects send events to files in their own storage with Basin Pipelines; omission keeps the saved setting |
-| `--auth-config <path>`     | While first administrator setup is pending, replace its login settings (install file format)                           |
-| `--yes`                    | Acknowledge non-interactive Cloudflare changes                                                                         |
+| Option                     | Description                                                                                  |
+| -------------------------- | -------------------------------------------------------------------------------------------- |
+| `--plan`                   | Print the exact plan without making changes                                                  |
+| `--runtime <path>`         | Deploy an integrity-checked runtime directory instead of the package                         |
+| `--dashboard-url <origin>` | Configure a separately deployed dashboard; omission keeps its saved origin                   |
+| `--auth-config <path>`     | While first administrator setup is pending, replace its login settings (install file format) |
+| `--yes`                    | Acknowledge non-interactive Cloudflare changes                                               |
 
 #### `void platform disable` {#void-platform-disable}
 

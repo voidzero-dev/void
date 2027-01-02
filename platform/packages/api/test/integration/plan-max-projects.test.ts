@@ -45,17 +45,13 @@ function catalogSavedBeforeMaxProjects() {
 async function withTeamLimit(maxProjects: number) {
   const catalog = createDefaultPlanCatalog('free');
   const pro = catalog.plans.find((plan) => plan.id === 'pro')!;
-  await writePlanCatalog(
-    env.db,
-    {
-      ...catalog,
-      plans: [
-        ...catalog.plans,
-        { ...pro, id: 'team', name: 'Team', limits: { ...pro.limits, maxProjects } },
-      ],
-    },
-    { images: false },
-  );
+  await writePlanCatalog(env.db, {
+    ...catalog,
+    plans: [
+      ...catalog.plans,
+      { ...pro, id: 'team', name: 'Team', limits: { ...pro.limits, maxProjects } },
+    ],
+  });
 }
 
 function createProjectAs(jwt: string, slug: string) {

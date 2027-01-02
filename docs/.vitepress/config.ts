@@ -207,6 +207,7 @@ const platformSidebar = [
       { text: 'Sign-in and Access', link: '/guide/platform/administration/access' },
       { text: 'Connected apps', link: '/guide/platform/administration/connected-apps' },
       { text: 'Users and Projects', link: '/guide/platform/administration/projects' },
+      { text: 'Features', link: '/guide/platform/administration/features' },
       { text: 'Plans and Limits', link: '/guide/platform/administration/plans' },
       { text: 'Project Zero Trust', link: '/guide/platform/administration/zero-trust' },
       { text: 'Security Audits', link: '/guide/platform/administration/security-audits' },

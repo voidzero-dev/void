@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
+  canHaveSecurityScanner,
   projectBindingCatalog,
   parsePlatformInstallationManifest,
   PLATFORM_DISABLED_KEY,
@@ -8,6 +9,7 @@ import {
   PLATFORM_FEATURES,
   PLATFORM_R2_OWNERSHIP_MARKER_KEY,
   platformCustomDomainZone,
+  platformFeatureTokenChecks,
   recordInstallationResource,
   recordInstallationStep,
   setInstallationDesiredState,
@@ -56,7 +58,11 @@ import {
   readLoginReplacementFile,
   replacePendingInstallationAuthentication,
 } from './platform-install-auth.ts';
-import { activateInstallationAccessCredentials } from './platform-install-preparation.ts';
+import {
+  activateInstallationAccessCredentials,
+  PlatformUnchangedError,
+  reopenDeploymentAdmission,
+} from './platform-install-preparation.ts';
 import { platformHealthCheckUrls } from './platform-installer-health.ts';
 import {
   findPlatformWorkerOutsideChanges,
@@ -322,8 +328,8 @@ async function readInstallationForPlan(local: PlatformInstallationManifest): Pro
     return {
       manifest: selectAuthoritativePlatformManifest(local, authoritative),
       databaseCheckpointExists: authoritative !== null,
-      assertRollbackSafe: (protocols) =>
-        assertPlatformRollbackSafe(databaseUrl, local.id, local.ownershipNonce, protocols),
+      assertRollbackSafe: (target, protocols) =>
+        assertPlatformRollbackSafe(databaseUrl, local.id, local.ownershipNonce, target, protocols),
     };
   } catch (error) {
     if (!(error instanceof PlatformDatabaseUnreachableError)) {
@@ -405,20 +411,37 @@ export async function runInstalledPlatformCommand(
     databaseCheckpointExists = false,
     assertRollbackSafe = databaseLock?.assertRollbackSafe,
   ): Promise<void> => {
+    if (
+      args.subcommand === 'enable' &&
+      manifest.desiredState === 'enabled' &&
+      manifest.status === 'installed'
+    ) {
+      log.info(`${manifest.deployment.displayName} is already enabled.`);
+      return;
+    }
     if (args.subcommand === 'rollback') {
       if (!runtime || !rollbackSourceRuntime) {
         throw new Error('platform: Both runtimes are required to check rollback compatibility.');
       }
+      // First, so that nobody deletes projects for a rollback that can never happen.
+      assertPlatformRollbackCompatibility(manifest, runtime, rollbackSourceRuntime);
+    }
+    // The other commands check this when they install the runtime, which their plan doesn't get to.
+    if (
+      runtime &&
+      (args.subcommand === 'rollback' || (args.plan && manifest.databaseSchemaDigest))
+    ) {
+      const removed = removedRollbackProtocols(runtime.manifest, [
+        manifest,
+        rollbackSourceRuntime?.manifest,
+      ]);
       if (assertRollbackSafe) {
-        await assertRollbackSafe(
-          removedRollbackProtocols(runtime.manifest, [manifest, rollbackSourceRuntime.manifest]),
-        );
-      } else {
+        await assertRollbackSafe(runtime.manifest, removed);
+      } else if (removed.length > 0) {
         log.warn(
-          "This plan doesn't check whether the platform has something that only the installed version can handle. The rollback checks it.",
+          "This plan doesn't check whether the platform has something that only the installed version can handle. The command checks it when it runs without `--plan`.",
         );
       }
-      assertPlatformRollbackCompatibility(manifest, runtime, rollbackSourceRuntime);
     }
     // `void platform config auth protection` changes the database, not the installation record.
     const withLiveAuthentication = async (deployment: PlatformDeploymentManifest) => {
@@ -517,14 +540,6 @@ export async function runInstalledPlatformCommand(
       });
       return;
     }
-    if (
-      args.subcommand === 'enable' &&
-      manifest.desiredState === 'enabled' &&
-      manifest.status === 'installed'
-    ) {
-      log.info(`${manifest.deployment.displayName} is already enabled.`);
-      return;
-    }
 
     if (!runtime) {
       throw new Error('platform: No runtime loaded for this operation.');
@@ -614,7 +629,6 @@ export async function runInstalledPlatformCommand(
     // exactly the changes the original plan accepted.
     const planOptions = {
       includeEmailGateway: runtime.manifest.artifacts.emailGateway !== undefined,
-      enableSandbox: runtime.manifest.safetyProtocols.sandboxDrain >= 3,
       deploymentExecution: runtime.manifest.deploymentExecution === 1,
       allowRuntimeLogsChange: args.subcommand === 'upgrade',
       allowStorageLocationChange: args.subcommand === 'upgrade',
@@ -785,6 +799,7 @@ export async function runInstalledPlatformCommand(
       ...replacedLogin,
     });
     const runtimeTokenToPreflight = resolvePlatformRuntimeTokenToPreflight(plan, secrets, {
+      customDomainRoutes: platformCustomDomainZone(plan.deployment) !== null,
       enabling: enabledPlatformCapabilities(
         manifest.deployment.capabilities,
         plan.deployment.capabilities,
@@ -810,12 +825,8 @@ export async function runInstalledPlatformCommand(
         {
           accountId: manifest.account.id,
           applicationDomain: deployment.application.baseDomain,
-          aiSearch: plan.deployment.capabilities.aiSearch === true,
-          pipelines: plan.deployment.capabilities.pipelines === true,
-          vectorize: plan.deployment.capabilities.vectorize === true,
-          artifacts: plan.deployment.capabilities.artifacts === true,
+          capabilities: plan.deployment.capabilities,
           credential,
-          customDomains: plan.deployment.capabilities.customDomains,
           customDomainRoutes: platformCustomDomainZone(plan.deployment) !== null,
           ...(emailZoneId ? { emailZoneId } : {}),
           zoneId: plan.zone?.id ?? null,
@@ -904,9 +915,6 @@ export async function runInstalledPlatformCommand(
             ? 'Enabling the platform'
             : 'Repairing the platform',
     );
-    if (installation !== manifest) {
-      writeInstallationManifest(installation);
-    }
     // The platform refuses new login settings once an administrator signed in.
     // Keep the saved settings the platform still has, so later lifecycle
     // commands do not resend the refused ones.
@@ -947,6 +955,7 @@ export async function runInstalledPlatformCommand(
           prepareSandboxDrain: databaseLock?.prepareSandboxDrain,
           publishAiLogging: databaseLock?.publishAiLogging,
           readAuthenticationState: databaseLock?.readAuthenticationState,
+          readOpenDeployments: databaseLock?.readOpenDeployments,
           requiredSafetyProtocols: databaseLock?.requiredSafetyProtocols,
           verifyDatabase: databaseLock?.verifyDatabase,
         }),
@@ -1074,22 +1083,14 @@ export async function runInstalledPlatformCommand(
   };
 
   if (args.plan) {
-    if (
-      args.subcommand === 'upgrade' ||
-      args.subcommand === 'repair' ||
-      args.subcommand === 'enable' ||
-      args.subcommand === 'rollback'
-    ) {
-      const recorded = await readInstallationForPlan(manifest);
-      await execute(
-        recorded.manifest,
-        undefined,
-        recorded.databaseCheckpointExists,
-        recorded.assertRollbackSafe,
-      );
-    } else {
-      await execute(manifest);
-    }
+    // The database also has the features that administrators changed since the last command.
+    const recorded = await readInstallationForPlan(manifest);
+    await execute(
+      recorded.manifest,
+      undefined,
+      recorded.databaseCheckpointExists,
+      recorded.assertRollbackSafe,
+    );
     return;
   }
   const release = acquirePlatformLifecycleLock(
@@ -1112,12 +1113,13 @@ export async function runInstalledPlatformCommand(
     try {
       const authoritative = releaseDatabase.authoritativeManifest;
       const databaseCheckpointExists = authoritative !== null && authoritative !== undefined;
-      const currentManifest = selectAuthoritativePlatformManifest(current, authoritative);
+      const recorded = selectAuthoritativePlatformManifest(current, authoritative);
+      const currentManifest = reopenDeploymentAdmission(recorded, new Date().toISOString());
       savedManifest = currentManifest;
-      if (authoritative && JSON.stringify(authoritative) !== JSON.stringify(current)) {
-        writeInstallationManifest(authoritative);
+      if (authoritative && JSON.stringify(currentManifest) !== JSON.stringify(current)) {
+        writeInstallationManifest(currentManifest);
       }
-      if (!authoritative) {
+      if (!authoritative || currentManifest !== recorded) {
         await releaseDatabase.checkpoint?.(currentManifest);
       }
       await execute(currentManifest, releaseDatabase, databaseCheckpointExists);
@@ -1129,10 +1131,13 @@ export async function runInstalledPlatformCommand(
   } catch (error) {
     const operation = savedManifest?.operation;
     const interruptedOperation = operation !== undefined && operation.phase !== 'complete';
+    const unchanged = error instanceof PlatformUnchangedError;
     const needsRecovery =
       args.subcommand === 'upgrade'
-        ? upgradeWritten || interruptedOperation || savedManifest?.status === 'failed'
-        : progress !== undefined;
+        ? (upgradeWritten && !unchanged) ||
+          interruptedOperation ||
+          savedManifest?.status === 'failed'
+        : progress !== undefined && !unchanged;
     if (needsRecovery) {
       progress?.error(`Platform ${args.subcommand} failed.`);
     } else {
@@ -1204,7 +1209,7 @@ export function assertPlatformRollbackCompatibility(
       'platform: The rollback target predates the email gateway and cannot safely replace this installation. Use a runtime with email protocol version 1.',
     );
   }
-  assertRollbackTargetSupportsDeployment(installation.deployment, target.manifest);
+  assertRollbackTargetSupportsDeployment(installation, target.manifest, source.manifest);
   if (!installation.runtime) {
     throw new Error(
       'platform: The installed runtime has no artifact provenance, so post-success rollback cannot identify its compatibility manifest.',
@@ -1315,7 +1320,10 @@ export function resolvePlatformRuntimeTokenToPreflight(
     ReturnType<typeof createPlatformInstallationSecrets>,
     'cloudflareApiToken' | 'workerSecretUpdates'
   >,
-  options: { enabling?: ReadonlyArray<PlatformCapabilityName> } = {},
+  options: {
+    customDomainRoutes?: boolean;
+    enabling?: ReadonlyArray<PlatformCapabilityName>;
+  } = {},
 ): string {
   const explicitUpdate = secrets.workerSecretUpdates?.CF_API_TOKEN;
   if (explicitUpdate) {
@@ -1325,13 +1333,17 @@ export function resolvePlatformRuntimeTokenToPreflight(
   // token, such as custom hostnames or Artifacts cleanup. Check it before the
   // installer can pause traffic.
   for (const name of options.enabling ?? []) {
-    const { label, runtimeTokenCheck } = PLATFORM_FEATURES[name];
-    if (!runtimeTokenCheck) {
+    const checks = platformFeatureTokenChecks(name, {
+      customDomainRoutes: options.customDomainRoutes === true,
+      installing: true,
+    });
+    if (checks.length === 0) {
       continue;
     }
     if (!secrets.cloudflareApiToken) {
+      const permissions = [...new Set(checks.map((check) => check.permission))].join(' and ');
       throw new Error(
-        `platform: Before enabling ${label}, set VOID_PLATFORM_RUNTIME_CLOUDFLARE_API_TOKEN to the platform runtime token with ${runtimeTokenCheck} so Void can check its access.`,
+        `platform: Before enabling ${PLATFORM_FEATURES[name].label}, set VOID_PLATFORM_RUNTIME_CLOUDFLARE_API_TOKEN to the platform runtime token with ${permissions} so Void can check its access.`,
       );
     }
     return secrets.cloudflareApiToken;
@@ -1506,8 +1518,8 @@ export async function uninstallPlatform(
     writeRemoteManifest(client, state, dependencies.checkpoint);
   const retainData = !args.purgeData;
   const purgeResources = args.purgeResources;
-  const securityAudits = manifest.deployment.capabilities.securityAudits === true;
-  if (securityAudits && !dependencies.deleteSecurityScanner) {
+  const deletesSecurityScanner = canHaveSecurityScanner(manifest);
+  if (deletesSecurityScanner && !dependencies.deleteSecurityScanner) {
     throw new Error(
       'platform: Refusing to uninstall because the security scanner cannot be removed from here.',
     );
@@ -1543,7 +1555,7 @@ export async function uninstallPlatform(
               ]
             : ['Turn off project Zero Trust; no platform user exists yet.']
           : []),
-        ...(securityAudits
+        ...(deletesSecurityScanner
           ? [
               'Delete the security scanner Worker, its container applications, its scan copies, and the scanner images it copied.',
             ]
@@ -1771,7 +1783,7 @@ export async function uninstallPlatform(
         }
       }
     }
-    if (securityAudits && dependencies.deleteSecurityScanner) {
+    if (deletesSecurityScanner && dependencies.deleteSecurityScanner) {
       // The scanner holds no data. It is billable, so uninstall always removes it; an
       // object that is not this installation's is left alone.
       const teardown = await dependencies.deleteSecurityScanner(next);

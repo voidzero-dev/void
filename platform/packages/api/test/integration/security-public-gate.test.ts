@@ -9,6 +9,7 @@ import {
   it,
   vi,
 } from 'vite-plus/test';
+import { app } from '../../src/index.ts';
 import {
   deployments,
   securityFindings,
@@ -36,6 +37,7 @@ import {
   scanResult,
   schedulerStub,
   securityBindings,
+  securityOff,
   setProjectType,
 } from './security-fixtures.ts';
 import {
@@ -132,6 +134,24 @@ describe('public gate (I6)', () => {
     const rechecked = await recheckPublicRequest(s.platform, env.db, s.project.id);
     expect(rechecked?.state).toBe('passed');
     expect((await ztRow(s)).desired_protected).toBe(false);
+  });
+
+  it("holds a request when this isolate doesn't have security audits on yet", async () => {
+    const s = await setup();
+    const zeroTrust = (init?: RequestInit) =>
+      app.fetch(
+        new Request(`https://api.test/projects/${s.project.id}/zero-trust`, {
+          headers: { Authorization: `Bearer ${s.user.jwt}`, 'Content-Type': 'application/json' },
+          ...init,
+        }),
+        { ...s.platform, PLATFORM_CAPABILITIES: securityOff(env).PLATFORM_CAPABILITIES },
+      );
+    const asked = await zeroTrust({ method: 'PUT', body: JSON.stringify({ protected: false }) });
+    expect(asked.status).toBe(202);
+    expect(await asked.json()).toMatchObject({ publicRequest: { state: 'needs_deploy' } });
+    expect((await ztRow(s)).desired_protected).toBe(true);
+    const shown = await zeroTrust();
+    expect(await shown.json()).toMatchObject({ publicGate: true });
   });
 
   it('keeps the project protected while an urgent finding is open', async () => {

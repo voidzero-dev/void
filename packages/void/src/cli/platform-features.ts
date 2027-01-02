@@ -3,6 +3,9 @@ import {
   PLATFORM_CAPABILITY_NAMES,
   PLATFORM_FEATURES,
   PLATFORM_FLAG_FEATURES,
+  PLATFORM_SWITCH_FEATURES,
+  platformFeatureSlug,
+  platformFeatureWorks,
   unsupportedPlatformRuntimeRequirement,
 } from '@void/platform';
 import type {
@@ -11,6 +14,7 @@ import type {
   PlatformDeploymentManifest,
   PlatformDiscoveryDocument,
   PlatformFeatureCommand,
+  PlatformInstallationManifest,
 } from '@void/platform';
 import type { PlatformRuntimeProtocol } from '@void/platform/installer';
 import type { CliInput } from './cli-command.ts';
@@ -79,7 +83,7 @@ export function platformFeatureStates(
       title: PLATFORM_FEATURES[name].title,
       enabled: discovery.unreportedCapabilities?.includes(name)
         ? null
-        : discovery.capabilities[name] === true,
+        : platformFeatureWorks(name, discovery.capabilities),
     }),
   );
 }
@@ -95,13 +99,25 @@ export function assertPlatformRuntimeSupportsDeployment(
   }
 }
 
-/** Refuses a rollback target that lacks a protocol the installed `deployment` needs there. */
+/**
+ * Refuses a rollback target that lacks a protocol the installation needs there. `source`
+ * is the installed runtime.
+ */
 export function assertRollbackTargetSupportsDeployment(
-  deployment: PlatformDeploymentManifest,
+  { deployment, id }: Pick<PlatformInstallationManifest, 'deployment' | 'id'>,
   target: Readonly<Partial<Record<PlatformRuntimeProtocol, 1>>>,
+  source: Readonly<Partial<Record<PlatformRuntimeProtocol, 1>>>,
 ): void {
   const unsupported = unsupportedPlatformRuntimeRequirement(deployment, target, true);
-  if (unsupported) {
-    throw new Error(`platform: ${unsupported.rollback ?? unsupported.unsupported}`);
+  if (!unsupported) {
+    return;
   }
+  const feature = PLATFORM_SWITCH_FEATURES.find(
+    (name) => PLATFORM_FEATURES[name].runtime === unsupported,
+  );
+  const turnOff =
+    feature && source.featureSettings === 1
+      ? `The rollback target does not support ${PLATFORM_FEATURES[feature].title}. Turn it off with \`void platform feature ${platformFeatureSlug(feature)} off --connection ${id}\`, then roll back.`
+      : unsupported.unsupported;
+  throw new Error(`platform: ${unsupported.rollback ?? turnOff}`);
 }

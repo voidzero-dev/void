@@ -10,7 +10,7 @@ import type { ApiEnv } from '../env.ts';
 import { isProjectId } from '../id.ts';
 import { operatorEvents } from '../schema.ts';
 import { isSecurityProjectPolicyOverride } from '../security/project-policy.ts';
-import { dryRun, OperatorError, pagination, readBody } from './common.ts';
+import { asOperatorError, dryRun, OperatorError, pagination, readBody } from './common.ts';
 
 const WORKER_NAMES = ['dispatch', 'dashboard', 'api', 'tail', 'proxy', 'email-gateway'] as const;
 
@@ -103,6 +103,9 @@ function auditTarget(
       alias: boundedString(body.alias, 63),
       grantId: boundedString(body.grantId, 64),
     });
+  }
+  if (segments[0] === 'features') {
+    return JSON.stringify({ feature: id, state: boundedString(body.state, 3) });
   }
   if (segments[0] === 'oauth' && segments[1] === 'clients') {
     if (segments[2] === 'register') {
@@ -633,6 +636,8 @@ async function completeAudit(
 export type AuditedMutationResult = Readonly<{
   response: Response;
   succeeded: boolean;
+  /** False when the platform already was as requested, so there is no change to log. */
+  changed?: boolean;
 }>;
 
 /** Execute a browser mutation behind the same durable intent/outcome audit as the CLI. */
@@ -646,6 +651,10 @@ export async function executeAuditedMutation(
   const id = await insertAuditIntent(context, intent);
   try {
     const result = await mutation();
+    if (result.changed === false) {
+      await discardAuditIntent(context, id);
+      return result.response;
+    }
     return (
       (await completeAudit(
         context,
@@ -655,7 +664,8 @@ export async function executeAuditedMutation(
         result.response,
       )) ?? result.response
     );
-  } catch (error) {
+  } catch (thrown) {
+    const error = asOperatorError(thrown);
     await completeAudit(
       context,
       id,
@@ -668,9 +678,23 @@ export async function executeAuditedMutation(
   }
 }
 
+/** An intent that stays only looks interrupted, so failing to delete it doesn't fail the request. */
+async function discardAuditIntent(context: Context<ApiEnv>, id: string): Promise<void> {
+  try {
+    await context.get('db').delete(operatorEvents).where(eq(operatorEvents.id, id));
+  } catch (error) {
+    console.error('[operator] audit intent deletion failed', id, error);
+  }
+}
+
 /** Persist intent before a mutation so an interrupted request stays observable. */
 export const operatorAudit: MiddlewareHandler<ApiEnv> = async (context, next) => {
-  if (context.req.method !== 'POST' || context.req.path.endsWith('/session/logout')) {
+  if (
+    context.req.method !== 'POST' ||
+    context.req.path.endsWith('/session/logout') ||
+    // These log their changes themselves, and nothing when a feature already was on or off.
+    context.req.path.startsWith('/operator/v1/features/')
+  ) {
     return next();
   }
   const body = await readBody(context);

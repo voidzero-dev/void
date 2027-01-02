@@ -266,6 +266,7 @@ export function createFakeCloudflareAccount(): FakeCloudflareAccount {
           default_environment: { script: { last_deployed_from: 'wrangler', tag: path[2] } },
         };
       case 'workers/tails':
+      case 'vectorize/v2':
         return [];
       case 'workers/domains': {
         if (method === 'DELETE') {
@@ -505,7 +506,7 @@ export function createFakeCloudflareAccount(): FakeCloudflareAccount {
   }
 
   /** What the installed platform answers. Its version and state are bindings of the API Worker. */
-  function platformRequest(url: URL): Response {
+  async function platformRequest(url: URL): Promise<Response> {
     const apiWorker = [...workers.keys()].find((name) => name.endsWith('-api'));
     const variables = new Map(
       activeVersion(String(apiWorker)).bindings.map(({ name, text }) => [name, text]),
@@ -530,13 +531,6 @@ export function createFakeCloudflareAccount(): FakeCloudflareAccount {
           generation: 'generation',
           updatedAt: new Date().toISOString(),
           phase: 'resources',
-        });
-      case '/__void/platform/deployment-execution':
-        return Response.json({
-          protocolVersion: 1,
-          installationId,
-          admissionClosed: true,
-          pendingDeployments: 0,
         });
       default:
         throw new Error(`The fake platform can't serve ${url.href}`);

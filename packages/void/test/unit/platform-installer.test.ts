@@ -6264,7 +6264,7 @@ describe('platform installer', () => {
         runtime: { ...current, manifest: withoutWorkflows, manifestSha256: 'f'.repeat(64) },
       }),
     ).rejects.toThrow('existing Workflow resources');
-    expect(guard).toHaveBeenCalledExactlyOnceWith(['managedWorkflows']);
+    expect(guard).toHaveBeenCalledExactlyOnceWith(expect.anything(), ['managedWorkflows']);
     expect(deployWorker).not.toHaveBeenCalled();
   });
 
@@ -6289,7 +6289,7 @@ describe('platform installer', () => {
       rollBack({ ...current, manifest: withoutProjectLimits, manifestSha256: 'f'.repeat(64) }),
     ).rejects.toThrow('saved project limits');
     expect(guard).toHaveBeenCalledOnce();
-    expect(guard.mock.calls[0][0]).toContain('projectLimits');
+    expect(guard.mock.calls[0][1]).toContain('projectLimits');
     expect(deployWorker).not.toHaveBeenCalled();
   });
 
@@ -6321,7 +6321,7 @@ describe('platform installer', () => {
         },
       }),
     ).rejects.toThrow('saved Sandbox snapshot limits');
-    expect(guard).toHaveBeenCalledExactlyOnceWith(['sandboxSnapshotLimits']);
+    expect(guard).toHaveBeenCalledExactlyOnceWith(expect.anything(), ['sandboxSnapshotLimits']);
     expect(deployWorker).not.toHaveBeenCalled();
   });
 
@@ -6342,7 +6342,7 @@ describe('platform installer', () => {
         runtime: { ...current, manifest: withoutSizeLimit, manifestSha256: 'f'.repeat(64) },
       }),
     ).rejects.toThrow('saved Sandbox size limit');
-    expect(guard).toHaveBeenCalledExactlyOnceWith(['sandboxSizeLimit']);
+    expect(guard).toHaveBeenCalledExactlyOnceWith(expect.anything(), ['sandboxSizeLimit']);
     expect(preflightDatabaseUpgrade).not.toHaveBeenCalled();
   });
 
@@ -6362,7 +6362,7 @@ describe('platform installer', () => {
         runtime: { ...current, manifest: { ...current.manifest, flagship: undefined } },
       }),
     ).rejects.toThrow('existing Flagship app');
-    expect(guard).toHaveBeenCalledExactlyOnceWith(['flagship']);
+    expect(guard).toHaveBeenCalledExactlyOnceWith(expect.anything(), ['flagship']);
     expect(deployWorker).not.toHaveBeenCalled();
   });
 
@@ -6409,12 +6409,23 @@ describe('platform installer', () => {
       },
     };
     const verifiedRollbackSchemas: Array<string> = [];
-    const checkWorkflows = vi.fn().mockResolvedValue(undefined);
+    const steps: Array<string> = [];
     const rollbackResult = await installPlatform(upgradedPlan, secrets, rollbackStartingPoint, {
       acquireDatabaseLifecycleLock: async () =>
         Object.assign(async () => {}, {
           prepareSandboxDrain: async () => sandboxDrainPreparation('complete'),
-          assertRollbackSafe: checkWorkflows,
+          assertRollbackSafe: async () => {
+            steps.push('check');
+          },
+          checkpoint: async ({ status }: PlatformInstallationManifest) => {
+            if (steps.at(-1) !== status) {
+              steps.push(status);
+            }
+          },
+          readOpenDeployments: async () => {
+            steps.push('drained');
+            return [];
+          },
           verifyDatabase: async (
             _runtimeDirectory: string,
             database: PlatformRuntimeDatabaseManifest,
@@ -6431,7 +6442,8 @@ describe('platform installer', () => {
       verifyHealth: async () => {},
     });
     expect(verifiedRollbackSchemas).toEqual([rollbackSource.manifest.database.schemaDigest]);
-    expect(checkWorkflows).toHaveBeenCalledOnce();
+    expect(steps.slice(0, 4)).toEqual(['check', 'provisioning', 'drained', 'check']);
+    expect(steps.filter((step) => step === 'check')).toHaveLength(2);
     expect(rollbackResult.manifest).toMatchObject({
       managedWorkflows: 0,
       schemaVersion: 1,

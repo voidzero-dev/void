@@ -20,7 +20,11 @@ import { deployTokenTtlSecondsForBuildMinutes } from '../auth/deploy-token.ts';
 import { issueProjectCredential } from '../auth/project-credentials.ts';
 import { buildManagerNamespace } from '../build-namespace.ts';
 import { isTerminalBuildStatus } from '../build-status.ts';
-import { getPlatformCapabilities } from '../capabilities.ts';
+import {
+  capabilityUnavailable,
+  getPlatformCapabilities,
+  unavailableDeployFeature,
+} from '../capabilities.ts';
 import { PlatformBusyError, busyResponse, readBudgetFor } from '../cloudflare-read-budget.ts';
 import { DEFAULT_DISPATCH_NAMESPACE } from '../constants.ts';
 import {
@@ -315,15 +319,6 @@ function deploymentNotRetained(context: Context<ApiEnv>, deploymentId: string) {
     400,
     'deployment_not_retained',
     `Deployment ${deploymentId} is no longer retained, so it cannot be rolled back to.`,
-  );
-}
-
-function sandboxRollbackUnavailable(context: Context<ApiEnv>) {
-  return apiError(
-    context,
-    501,
-    'capability_unavailable',
-    'This Void platform does not enable rollback to Sandbox deployments.',
   );
 }
 
@@ -1069,23 +1064,21 @@ const app = new Hono<ApiEnv>()
       return deploymentNotRetained(context, deploymentId);
     }
     let certificateWarning: string | undefined;
-    if (preCheck.manifest) {
+    // Why this platform can't start a rollback to the target. A rollback that started earlier
+    // doesn't ask: its lease blocks the project until a retry finishes it.
+    const newRollbackRefusal = (): Response | null => {
+      if (!preCheck.manifest) {
+        return null;
+      }
       const manifest = JSON.parse(preCheck.manifest) as DeployManifest;
-      if (manifest.sandbox && !getPlatformCapabilities(context.env).sandbox) {
-        return sandboxRollbackUnavailable(context);
+      const unavailable = unavailableDeployFeature(context.env, manifest);
+      if (unavailable) {
+        return capabilityUnavailable(context, unavailable, { usedByApp: true });
       }
-      if (manifest.sandbox && (!isManagedSandbox(manifest) || admissionProtocol(preCheck) < 3)) {
-        return sandboxRedeployRequired(context);
-      }
-      if (manifest.subdomains) {
-        const inspected = await inspectProjectSubdomains(context.env, context.get('db'), project);
-        if ('refusal' in inspected) {
-          const { status, code, message } = inspected.refusal;
-          return apiError(context, status, code, message);
-        }
-        certificateWarning = inspected.certificateWarning;
-      }
-    }
+      return manifest.sandbox && (!isManagedSandbox(manifest) || admissionProtocol(preCheck) < 3)
+        ? sandboxRedeployRequired(context)
+        : null;
+    };
 
     // A committed rollback lease blocks deploys and other rollbacks while
     // the cutover transaction commits or external compensation runs. Keeping
@@ -1238,6 +1231,10 @@ const app = new Hono<ApiEnv>()
           }
           throw deploymentInProgress(activeDeploy.id);
         }
+        const refusal = newRollbackRefusal();
+        if (refusal) {
+          throw new RollbackError(refusal);
+        }
         const lease = await createDeployment(
           tx,
           projectId,
@@ -1291,6 +1288,18 @@ const app = new Hono<ApiEnv>()
             ? (JSON.parse(unlockedTarget.manifest) as DeployManifest)
             : null;
           await rollbackLimits(context, context.get('db'), rollbackLease.ownerPlan, targetManifest);
+          if (targetManifest?.subdomains) {
+            const inspected = await inspectProjectSubdomains(
+              context.env,
+              context.get('db'),
+              project,
+            );
+            if ('refusal' in inspected) {
+              const { status, code, message } = inspected.refusal;
+              throw new RollbackError(apiError(context, status, code, message));
+            }
+            certificateWarning = inspected.certificateWarning;
+          }
           await checkpointProjectSubdomains(
             context.env,
             context.get('db'),
@@ -1336,9 +1345,6 @@ const app = new Hono<ApiEnv>()
           }
           if (target.manifest) {
             const manifest = JSON.parse(target.manifest) as DeployManifest;
-            if (manifest.sandbox && !getPlatformCapabilities(context.env).sandbox) {
-              throw new RollbackError(sandboxRollbackUnavailable(context));
-            }
             if (manifest.sandbox) {
               if (!isManagedSandbox(manifest) || admissionProtocol(target) < 3) {
                 throw new RollbackError(sandboxRedeployRequired(context));

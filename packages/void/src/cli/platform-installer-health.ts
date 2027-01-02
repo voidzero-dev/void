@@ -291,51 +291,7 @@ export async function verifyPlatformSandboxDrain(
   return status.state === 'complete';
 }
 
-export async function verifyPlatformDeploymentExecutionDrain(
-  apiUrl: string,
-  healthProbeToken: string,
-  installationId: string,
-  fetcher: typeof fetch = fetch,
-): Promise<void> {
-  const response = await fetcher(`${apiUrl}/__void/platform/deployment-execution`, {
-    headers: {
-      'X-Void-Platform-Probe': healthProbeToken,
-      ...cfAccessHeaders(process.env, apiUrl),
-    },
-    signal: AbortSignal.timeout(30_000),
-    redirect: 'manual',
-  });
-  if (!response.ok) {
-    throw new Error(
-      `platform: Deployment execution drain probe failed (HTTP ${response.status}). Keep the current runtime until its durable deployment operations have drained.`,
-    );
-  }
-  let value: unknown;
-  try {
-    value = await response.json();
-  } catch {
-    throw new Error('platform: Deployment execution drain probe returned an invalid document.');
-  }
-  const status =
-    value !== null && typeof value === 'object' && !Array.isArray(value)
-      ? (value as Record<string, unknown>)
-      : null;
-  if (
-    status?.protocolVersion !== 1 ||
-    status.installationId !== installationId ||
-    typeof status.admissionClosed !== 'boolean' ||
-    !Number.isSafeInteger(status.pendingDeployments) ||
-    Number(status.pendingDeployments) < 0
-  ) {
-    throw new Error('platform: Deployment execution drain probe returned an invalid document.');
-  }
-  if (!status.admissionClosed || status.pendingDeployments !== 0) {
-    throw new Error(
-      'platform: Durable deployment operations are still admitted or unfinished. Keep the current runtime and retry this command after they finish.',
-    );
-  }
-}
-
+/** The platform didn't respond, or responded with an error that can pass. */
 // The Cloudflare permission that each shared email step uses with the runtime
 // token: Email Routing DNS and settings need Zone Settings, and the sender
 // onboarding needs Email Sending.

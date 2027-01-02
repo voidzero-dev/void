@@ -186,6 +186,8 @@ export type PlatformInstallationManifest = Readonly<{
   sandboxSnapshotLimits?: 1;
   /** Sandbox size limit support in the last activated runtime. */
   sandboxSizeLimit?: 1;
+  /** Whether the last activated runtime checks each feature's setting. */
+  featureSettings?: 1;
   /** Desired domain while DNS/TLS activation is pending; current addressing remains live. */
   pendingDomain?: PlatformDeploymentManifest['application'];
   desiredState: 'enabled' | 'disabled';
@@ -412,6 +414,25 @@ export function setInstallationEndpoints(
   };
 }
 
+/**
+ * Whether the record is the one of a rollback that waits for deployments to end. New deployments fail
+ * meanwhile, and nothing else has changed. Only that wait saves `provisioning` while the last
+ * operation is complete: every other command saves its own operation first.
+ *
+ * A rollback that was killed leaves the same record. No command holds the lifecycle lock then.
+ */
+export function isWaitingForDeployments({
+  operation,
+  status,
+}: Pick<PlatformInstallationManifest, 'operation' | 'status'>): boolean {
+  return status === 'provisioning' && operation?.phase === 'complete';
+}
+
+/** For a platform that `isWaitingForDeployments` although no command runs. */
+export function stoppedRollbackMessage(repair = 'void platform repair'): string {
+  return `A rollback stopped while it waited for deployments, so new deployments fail. Run \`${repair}\`.`;
+}
+
 export function transitionInstallation(
   manifest: PlatformInstallationManifest,
   status: InstallationStatus,
@@ -459,6 +480,22 @@ export function recordInstallationStep(
   }
   const steps = existing ? manifest.steps : [...manifest.steps, { ...step }];
   return { ...manifest, steps, updatedAt: assertTimestamp(updatedAt, 'updatedAt') };
+}
+
+/**
+ * The step that says a platform has had security audits, so its scanner can exist while they're
+ * off. A step, because every CLI keeps the steps when it saves the record.
+ */
+export const SECURITY_SCANNER_STEP = 'security-scanner-created:v1';
+
+/** Whether uninstall has to look for the security scanner. */
+export function canHaveSecurityScanner({
+  deployment,
+  steps,
+}: Pick<PlatformInstallationManifest, 'deployment' | 'steps'>): boolean {
+  return (
+    deployment.capabilities.securityAudits || steps.some(({ key }) => key === SECURITY_SCANNER_STEP)
+  );
 }
 
 export function parsePlatformInstallationManifest(value: unknown): PlatformInstallationManifest {
@@ -610,6 +647,9 @@ export function parsePlatformInstallationManifest(value: unknown): PlatformInsta
   if (value.sandboxSizeLimit !== undefined && value.sandboxSizeLimit !== 1) {
     throw new Error('Unsupported Sandbox size limit protocol.');
   }
+  if (value.featureSettings !== undefined && value.featureSettings !== 1) {
+    throw new Error('Unsupported feature settings protocol.');
+  }
   return {
     ...next,
     schemaVersion: value.schemaVersion,
@@ -617,6 +657,7 @@ export function parsePlatformInstallationManifest(value: unknown): PlatformInsta
     ...(value.projectLimits === 1 && { projectLimits: 1 }),
     ...(value.sandboxSnapshotLimits === 1 && { sandboxSnapshotLimits: 1 }),
     ...(value.sandboxSizeLimit === 1 && { sandboxSizeLimit: 1 }),
+    ...(value.featureSettings === 1 && { featureSettings: 1 }),
     ...(value.managedWorkflows !== undefined && { managedWorkflows: value.managedWorkflows }),
     databaseSchemaDigest: recordedDatabaseSchemaDigest,
     updatedAt,

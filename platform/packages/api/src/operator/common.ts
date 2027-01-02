@@ -4,7 +4,9 @@ import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { busyBody } from '../cloudflare-read-budget.ts';
 import type { PlatformBusyError } from '../cloudflare-read-budget.ts';
 import type { ApiEnv } from '../env.ts';
+import { SecurityApiError } from '../security/errors.ts';
 import type { SecurityErrorCode } from '../security/errors.ts';
+import { ZeroTrustUnavailableError } from '../zero-trust/errors.ts';
 
 /**
  * Every `error` code the operator API answers with. Operator clients branch on these, so a
@@ -23,6 +25,7 @@ export type OperatorErrorCode =
   | 'build_logs_read_failed'
   | 'build_not_found'
   | 'capability_unavailable'
+  | 'confirmation_required'
   | 'conflict'
   | 'custom_plan_reset'
   | 'default_plan'
@@ -78,6 +81,8 @@ export type OperatorErrorCode =
   | 'security_scan_in_progress'
   | 'security_scan_not_cancelable'
   | 'security_scheduler_unavailable'
+  | 'token_check_failed'
+  | 'token_permission_missing'
   | 'unauthorized'
   | 'worker_read_failed'
   | 'workflow_runtime_unsupported'
@@ -102,6 +107,22 @@ export class OperatorError extends Error {
     this.code = code;
     this.details = details;
   }
+}
+
+export function securityOperatorError(error: SecurityApiError): OperatorError {
+  return new OperatorError(error.status, error.message, error.code, error.details);
+}
+
+/** A refusal of the security or Zero Trust code as an `OperatorError`. Other errors stay as they are. */
+export function asOperatorError<T>(error: T): T | OperatorError {
+  if (error instanceof SecurityApiError) {
+    return securityOperatorError(error);
+  }
+  if (error instanceof ZeroTrustUnavailableError) {
+    // A Zero Trust change that can't run now. Nothing was recorded.
+    return new OperatorError(409, error.message, 'zero_trust_not_ready');
+  }
+  return error;
 }
 
 /**

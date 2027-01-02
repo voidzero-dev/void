@@ -7,6 +7,7 @@ import {
   createCloudflareApi,
   listZoneWorkerRoutes,
   hasActiveCertificateForHostname,
+  isDefinitiveCloudflareRefusal,
 } from '@void/deploy-cloudflare/api';
 import type {
   CloudflareApi,
@@ -15,6 +16,8 @@ import type {
   CloudflareApiRequestInit,
   CloudflarePaginationInit,
 } from '@void/deploy-cloudflare/api';
+import { PLATFORM_CAPABILITY_NAMES, platformFeatureTokenChecks } from '@void/platform';
+import type { PlatformCapabilities, PlatformTokenCheck } from '@void/platform';
 import { withCloudflareCliHeaders } from './cloudflare-request-headers.ts';
 import { discardResponse } from './discard-response.ts';
 import { formatUrl } from './output.ts';
@@ -233,26 +236,31 @@ export type PlatformRuntimeTokenPreflightClient = Pick<
   'listHyperdriveConfigs' | 'request'
 >;
 
+/**
+ * Whether Cloudflare itself denied the token. A proxy in front of its API can respond with a 401 or
+ * 403 too, and says nothing about the token.
+ */
+export function isPlatformTokenDenial(error: unknown): error is PlatformCloudflareApiError {
+  return (
+    error instanceof PlatformCloudflareApiError &&
+    isDefinitiveCloudflareRefusal(error) &&
+    (error.status === 401 || error.status === 403)
+  );
+}
+
 export async function verifyPlatformRuntimeTokenPermissions(
   client: PlatformRuntimeTokenPreflightClient,
   input: {
     accountId: string;
     applicationDomain: string;
-    /** Deploys create each project's AI Search namespace with this token. */
-    aiSearch?: boolean;
-    /** Projects get Artifacts namespaces, which the API cleans up with this token. */
-    artifacts?: boolean;
-    customDomains: boolean;
+    /** The features the platform has on, each of which can need a permission. */
+    capabilities: Partial<PlatformCapabilities>;
     /** The API uses this token to create a Workers route in the zone for each custom domain. */
     customDomainRoutes?: boolean;
     /** Where the token came from, so a failure can name it. */
     credential?: PlatformCredentialLabel;
     /** The shared email zone, only when platform email is on. */
     emailZoneId?: string;
-    /** Deploys create each project's pipeline with this token. */
-    pipelines?: boolean;
-    /** Deploys create each project's Vectorize indexes with this token. */
-    vectorize?: boolean;
     zoneId: string | null;
   },
 ): Promise<void> {
@@ -261,7 +269,7 @@ export async function verifyPlatformRuntimeTokenPermissions(
   // authorization answer shows a missing permission; anything else stops.
   const denials: Array<PlatformCredentialDenial & { error: PlatformCloudflareApiError }> = [];
   let emailDenial: PlatformRuntimeTokenEmailPermissionError | undefined;
-  let aiSearchServiceToken = false;
+  let refusal: string | undefined;
   // Callers keep a token that only lacks email access, so this error keeps
   // its own class when email is the only problem.
   const deniedError = (): Error | undefined =>
@@ -275,11 +283,11 @@ export async function verifyPlatformRuntimeTokenPermissions(
     try {
       await action();
     } catch (error) {
-      if (
-        error instanceof PlatformCloudflareApiError &&
-        (error.status === 401 || error.status === 403)
-      ) {
-        denials.push({ error, permission, status: error.status });
+      if (isPlatformTokenDenial(error)) {
+        // Two checks can read with one permission.
+        if (!denials.some((denial) => denial.permission === permission)) {
+          denials.push({ error, permission, status: error.status });
+        }
         return;
       }
       // Report a denial already seen, so callers still see the rejected token.
@@ -289,36 +297,50 @@ export async function verifyPlatformRuntimeTokenPermissions(
 
   await check('Account → Hyperdrive → Write', () => client.listHyperdriveConfigs(input.accountId));
 
-  // A read cannot prove Edit access, but it finds a token without the Artifacts permission
-  // before project deletion and transfers need it.
-  if (input.artifacts) {
-    await check('Account → Artifacts → Write', () =>
-      client.request(`${apiPath`/accounts/${input.accountId}/artifacts/namespaces`}?limit=1`),
-    );
-  }
-
-  if (input.aiSearch) {
-    await check('Account → AI Search → Write', async () => {
-      const aiSearch = apiPath`/accounts/${input.accountId}/ai-search`;
-      await client.request(`${aiSearch}/namespaces?per_page=1`);
-      const serviceTokens = await client.request<ReadonlyArray<unknown>>(
-        `${aiSearch}/tokens?per_page=1`,
-      );
-      aiSearchServiceToken = serviceTokens.length > 0;
-    });
-  }
-
-  if (input.pipelines) {
-    await check('Account → Pipelines → Write', () =>
-      client.request(`${apiPath`/accounts/${input.accountId}/pipelines/v1/streams`}?per_page=1`),
-    );
-  }
-
-  if (input.vectorize) {
-    await check('Account → Vectorize → Write', () =>
-      client.request(apiPath`/accounts/${input.accountId}/vectorize/v2/indexes`),
-    );
-  }
+  // A read can't prove Edit access, but it finds a token without the permission before a deploy or
+  // a project deletion needs it.
+  const checks = PLATFORM_CAPABILITY_NAMES.flatMap((name) =>
+    input.capabilities[name]
+      ? platformFeatureTokenChecks(name, {
+          customDomainRoutes: input.customDomainRoutes === true,
+          installing: true,
+        })
+      : [],
+  );
+  const checkScope = async (scope: PlatformTokenCheck['scope'], id: string) => {
+    for (const { permission, read, refuse, scope: checkedScope } of checks) {
+      if (checkedScope !== scope) {
+        continue;
+      }
+      await check(permission, async () => {
+        if (read === 'worker-routes') {
+          await assertWorkerRoutesWritable(
+            (path) => client.request(path, { method: 'DELETE' }),
+            id,
+          );
+          return;
+        }
+        const base = scope === 'account' ? apiPath`/accounts/${id}` : apiPath`/zones/${id}`;
+        try {
+          const found = await client.request<unknown>(`${base}${read}`);
+          if (refuse?.when === 'found') {
+            if (!Array.isArray(found)) {
+              throw new TypeError(`Cloudflare's response to ${read} has no list.`);
+            }
+            if (found.length > 0) {
+              refusal = refuse.message;
+            }
+          }
+        } catch (error) {
+          // The token was accepted, and the rest can be set up after the install or upgrade.
+          if (!refuse || !(error instanceof CloudflareApiError) || error.code !== refuse.when) {
+            throw error;
+          }
+        }
+      });
+    }
+  };
+  await checkScope('account', input.accountId);
 
   if (input.emailZoneId) {
     try {
@@ -344,28 +366,15 @@ export async function verifyPlatformRuntimeTokenPermissions(
         method: 'POST',
       }),
     );
-    if (input.customDomains) {
-      await check('Zone → SSL and Certificates → Edit', () =>
-        client.request(`${apiPath`/zones/${zoneId}/custom_hostnames`}?per_page=1`),
-      );
-    }
-    if (input.customDomainRoutes) {
-      await check('Zone → Workers Routes → Edit', () =>
-        assertWorkerRoutesWritable((path) => client.request(path, { method: 'DELETE' }), zoneId),
-      );
-    }
+    await checkScope('zone', zoneId);
   }
 
   const denied = deniedError();
   if (denied) {
     throw denied;
   }
-  // Projects hold their namespace binding directly, and `create({ type: 'r2', source })` reads any
-  // bucket in the account through the account's service token.
-  if (aiSearchServiceToken) {
-    throw new Error(
-      'platform: This Cloudflare account has an AI Search service token, which lets every project that binds AI Search index any R2 bucket in the account, including other projects’ files. Delete the token in the Cloudflare dashboard under AI Search, or install the platform in an account of its own, then retry.',
-    );
+  if (refusal) {
+    throw new Error(`platform: ${refusal}`);
   }
 }
 
@@ -408,10 +417,7 @@ export async function verifyPlatformRuntimeTokenEmailPermissions(
     } catch (error) {
       // Only an authorization answer shows a missing permission. A rate limit,
       // a Cloudflare outage or a network failure does not stop the command.
-      if (
-        error instanceof PlatformCloudflareApiError &&
-        (error.status === 401 || error.status === 403)
-      ) {
+      if (isPlatformTokenDenial(error)) {
         denials.push({ permission, status: error.status });
         denial ??= error;
         // A token that is not valid gets 403 on the zone read, but 401 on

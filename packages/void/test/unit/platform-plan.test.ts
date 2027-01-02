@@ -28,6 +28,7 @@ import {
 } from '../../src/cli/platform-plan.ts';
 import type { PlatformInstallPlan } from '../../src/cli/platform-plan.ts';
 import { ownershipMarker } from '../helpers/platform-installation.ts';
+import { tokenDenial } from '../helpers/token-denial.ts';
 
 const expectedRejection = (): never => {
   throw new Error('expected a rejection');
@@ -722,13 +723,13 @@ describe('platform installation planning', () => {
     );
   });
 
-  it('enables managed Sandbox for current installs and upgrades without adding a resource action', async () => {
+  it('turns Sandboxes on for an install, and keeps the setting of an installed platform', async () => {
     const legacy = legacyInstallation();
     expect(legacy.deployment.capabilities.sandbox).toBe(false);
     const upgraded = await createPlatformInstallPlan(client(), input, legacy, {
       enableSandbox: true,
     });
-    expect(upgraded.deployment.capabilities.sandbox).toBe(true);
+    expect(upgraded.deployment.capabilities.sandbox).toBe(false);
     expect(upgraded.actions.map((action) => action.key)).toEqual(
       expect.not.arrayContaining([expect.stringContaining('sandbox')]),
     );
@@ -840,11 +841,7 @@ describe('platform installation planning', () => {
   it('keeps an explicit pending AI Gateway check in previews, then verifies it without changing resource names', async () => {
     const denied = client({
       listAiGateways: async () => {
-        throw new PlatformCloudflareApiError(
-          'Authentication error',
-          403,
-          '/accounts/account/ai-gateway/gateways',
-        );
+        throw tokenDenial(403, '/accounts/account/ai-gateway/gateways');
       },
     });
     const preview = await createPlatformInstallPlan(denied, input, null, {
@@ -873,11 +870,7 @@ describe('platform installation planning', () => {
     const preview = await createPlatformInstallPlan(
       client({
         listAiGateways: async () => {
-          throw new PlatformCloudflareApiError(
-            'Authentication error',
-            403,
-            '/accounts/account/ai-gateway/gateways',
-          );
+          throw tokenDenial(403, '/accounts/account/ai-gateway/gateways');
         },
       }),
       input,
@@ -888,7 +881,7 @@ describe('platform installation planning', () => {
       credential: { role: 'management', source: 'oauth' },
       fetcher: async () =>
         Response.json(
-          { success: false, errors: [{ message: 'Authentication error' }] },
+          { success: false, errors: [{ code: 10_000, message: 'Authentication error' }] },
           { status: 403 },
         ),
     }).withAiGatewayToken('runtime-token', { role: 'runtime', source: 'entered' });
@@ -1020,7 +1013,7 @@ describe('platform installation planning', () => {
         const { pathname } = new URL(String(request));
         return pathname.includes('/storage/kv/') || pathname.endsWith('/queues')
           ? Response.json(
-              { success: false, errors: [{ message: 'Authentication error' }] },
+              { success: false, errors: [{ code: 10_000, message: 'Authentication error' }] },
               { status: 403 },
             )
           : Response.json({ success: true, result: [] });
@@ -1050,11 +1043,7 @@ describe('platform installation planning', () => {
   });
 
   it('throws one denied read as it is', async () => {
-    const denied = new PlatformCloudflareApiError(
-      'Authentication error',
-      401,
-      '/accounts/account/queues',
-    );
+    const denied = tokenDenial(401, '/accounts/account/queues');
     await expect(
       createPlatformInstallPlan(
         client({
@@ -1068,7 +1057,7 @@ describe('platform installation planning', () => {
 
   it('names the DNS permission when the token cannot read DNS records', async () => {
     const deniedDns = async () => {
-      throw new PlatformCloudflareApiError('Authentication error', 403, '/zones/zone/dns_records');
+      throw tokenDenial(403, '/zones/zone/dns_records');
     };
     const wildcard = createPlatformInstallPlan(
       client({ findZone: async () => activeZone, listDnsRecords: deniedDns }),

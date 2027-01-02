@@ -9,7 +9,7 @@ You can have Void review each deployment and tell your team when it finds a secu
 
 ## Requirements
 
-- A platform installed or upgraded with `--security-audits`. See [Turn security audits on](/reference/cli/platform-security#enable).
+- Security audits [turned on](./features.md) for the platform.
 - Workers Paid on the platform's Cloudflare account, with Cloudflare Containers.
 - Workers AI access for the default model: Workers Paid or prepaid AI credits.
 - For the optional scan before a project goes public, [project Zero Trust](./zero-trust.md) must be on and not public-only.
@@ -25,7 +25,7 @@ The upgrade that adds security audits includes a database migration for the scan
 Suppose you want to scan public apps and spend up to $500 a month across the platform. Enable the feature, check your account, then set the budget before choosing which apps to scan.
 
 ```sh
-void platform upgrade --security-audits
+void platform feature security-audits on
 void platform security probe
 void platform security budget --platform-usd 500
 void platform security policy public

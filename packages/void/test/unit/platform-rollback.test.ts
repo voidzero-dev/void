@@ -163,6 +163,14 @@ describe('platform post-success rollback', () => {
       assertPlatformRollbackCompatibility({ ...installation, deployment }, target, source),
     ).toThrow('Cloudflare Images is enabled');
     expect(() =>
+      assertPlatformRollbackCompatibility({ ...installation, deployment }, target, {
+        ...source,
+        manifest: { ...source.manifest, featureSettings: 1 },
+      }),
+    ).toThrow(
+      `does not support Images. Turn it off with \`void platform feature images off --connection ${installation.id}\`, then roll back.`,
+    );
+    expect(() =>
       assertPlatformRollbackCompatibility(
         { ...installation, deployment },
         { ...target, manifest: { ...target.manifest, images: 1 } },

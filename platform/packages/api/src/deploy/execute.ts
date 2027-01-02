@@ -8,7 +8,6 @@ import {
   isWorkerManifestWithFlags,
   sandboxSizeLimitError,
 } from '@void/deploy-core';
-import type { PlatformCapabilityName } from '@void/platform';
 import { and, eq, sql as drizzleSql } from 'drizzle-orm';
 import type { Context } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
@@ -19,7 +18,11 @@ import { bindDeploymentSegments, findAssetLocations } from '../asset-segments/st
 import { paginatedR2Delete } from '../assets.ts';
 import type { AssetManifestEntry } from '../assets.ts';
 import { verifyOAuthDeployment, OAuthError } from '../auth/oauth.ts';
-import { capabilityUnavailable, getPlatformCapabilities } from '../capabilities.ts';
+import {
+  capabilityUnavailable,
+  getPlatformCapabilities,
+  unavailableDeployFeature,
+} from '../capabilities.ts';
 import {
   getProject,
   getDeployment,
@@ -59,6 +62,7 @@ import {
   reconcileSharedEmailRecipient,
 } from '../email/shared-recipient-service.ts';
 import type { ApiEnv } from '../env.ts';
+import { confirmFeatureSettings, readRollbackWait } from '../installation-record.ts';
 import type { InvocationBudget } from '../invocation-budget.ts';
 import { checkCliVersionOrRespond } from '../middleware/cli-version.ts';
 import { databaseRestoreUnsettled, settleDatabaseRestore } from '../migrations/database-restore.ts';
@@ -138,6 +142,10 @@ import type { WorkerInput } from './shared.ts';
 const WORKER_UPLOAD_CLAIMED_MESSAGE =
   'this Worker upload belongs to another deployment; run the deploy again';
 
+/** To whoever deploys, who often isn't the one that rolled back the platform. */
+const PLATFORM_NEEDS_REPAIR_MESSAGE =
+  'A rollback of the platform stopped while it waited for deployments, so new deployments fail. Ask an administrator to run `void platform repair`.';
+
 /** Admission failures thrown out of the claim transaction, with the code each answers. */
 const ADMISSION_CONFLICTS = {
   'deployment admission closed for platform maintenance': {
@@ -202,21 +210,6 @@ type AdmissionTakeover = Readonly<{
   /** The intent marker the claiming admission wrote, which later ones reuse. */
   marker: CutoverMarker;
 }>;
-
-/** Manifest bindings that a platform must enable, with the capability that does. */
-const BINDING_CAPABILITIES = [
-  ['images', 'images'],
-  ['artifacts', 'artifacts'],
-  ['aiSearch', 'aiSearch'],
-  ['workersAi', 'ai'],
-  ['analyticsEngine', 'analyticsEngine'],
-  ['media', 'media'],
-  ['workerLoaders', 'dynamicWorkers'],
-  ['vectorize', 'vectorize'],
-  ['pipeline', 'pipelines'],
-] as const satisfies ReadonlyArray<
-  readonly [keyof DeployManifest['bindings'], PlatformCapabilityName]
->;
 
 /**
  * JSON-mode (manifest-only) deploy handler — direct-to-R2 asset upload flow.
@@ -526,8 +519,22 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       'The sandbox.runtime field is reserved for the platform.',
     );
   }
-  if (incomingManifest.sandbox && !getPlatformCapabilities(context.env).sandbox) {
-    return capabilityUnavailable(context, 'sandbox');
+  let unavailable = unavailableDeployFeature(context.env, incomingManifest);
+  if (unavailable) {
+    // A deploy that was accepted in an isolate with newer settings fails for good here.
+    context.env = await confirmFeatureSettings(context.env, unavailable);
+    unavailable = unavailableDeployFeature(context.env, incomingManifest);
+  }
+  if (unavailable) {
+    // A retry of a deploy that was accepted while the feature was on gets its receipt below.
+    const retriedKey = context.req.header('x-void-deploy-idempotency-key');
+    const accepted =
+      retriedKey !== undefined &&
+      !context.get('deploymentExecution') &&
+      (await findDeploymentOperation(context.get('db'), projectId, actor.id, retriedKey));
+    if (!accepted) {
+      return capabilityUnavailable(context, unavailable, { usedByApp: true });
+    }
   }
   // Reject before any paid or slow work (Sandbox controllers, uploads,
   // migrations) when routing could not carry this project's protection yet.
@@ -761,15 +768,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       );
     }
     if (!getPlatformCapabilities(context.env).flagship) {
-      return capabilityUnavailable(context, 'flagship');
-    }
-  }
-  for (const [binding, capability] of BINDING_CAPABILITIES) {
-    if (
-      incomingManifest.bindings[binding] !== undefined &&
-      !getPlatformCapabilities(context.env)[capability]
-    ) {
-      return capabilityUnavailable(context, capability);
+      return capabilityUnavailable(context, 'flagship', { usedByApp: true });
     }
   }
 
@@ -1592,8 +1591,14 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       );
     }
     if (err instanceof Error && Object.hasOwn(ADMISSION_CONFLICTS, err.message)) {
-      const conflict = ADMISSION_CONFLICTS[err.message as keyof typeof ADMISSION_CONFLICTS];
-      return apiError(context, 409, conflict.code, conflict.message);
+      const { code, message } =
+        ADMISSION_CONFLICTS[err.message as keyof typeof ADMISSION_CONFLICTS];
+      const installationId = context.env.PLATFORM_INSTALLATION_ID;
+      const needsRepair =
+        code === 'deployment_admission_closed' &&
+        installationId !== undefined &&
+        (await readRollbackWait(context.get('db'), installationId)) === 'stopped';
+      return apiError(context, 409, code, needsRepair ? PLATFORM_NEEDS_REPAIR_MESSAGE : message);
     }
     if (err instanceof Error && err.message === PROJECT_DELETING_ERROR_MESSAGE) {
       return projectDeleting(

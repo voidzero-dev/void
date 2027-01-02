@@ -6,6 +6,8 @@ import { getPlatformCapabilities } from '../capabilities.ts';
 import { createDb } from '../db.ts';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
+import { withFeatureSettings } from '../feature-settings.ts';
+import { confirmFeatureSettings } from '../installation-record.ts';
 import { securityScannerNames, securityScannerTarget } from '../provisioning/security-scanner.ts';
 import type { StartResult, StartScanRequest } from '../security-scanner-controller-runtime.ts';
 import { errorMessage } from '../zero-trust/errors.ts';
@@ -555,25 +557,27 @@ export class SecurityScanScheduler extends DurableObject<ApiEnv['Bindings']> {
   }
 
   async alarm(): Promise<void> {
-    if (!getPlatformCapabilities(this.env).securityAudits) {
+    // Without another alarm, the queue waits for the hourly maintenance.
+    const env = await confirmFeatureSettings(await withFeatureSettings(this.env), 'securityAudits');
+    if (!getPlatformCapabilities(env).securityAudits) {
       return;
     }
     const passStart = Date.now();
     // A disabled or staged platform starts no scan. Queued work waits until it is enabled.
-    if (await securityWorkPaused(this.env)) {
+    if (await securityWorkPaused(env)) {
       await armAlarmBy(this.ctx.storage, passStart + PAUSED_RECHECK_MS);
       return;
     }
-    const db = createDb(this.env.HYPERDRIVE.connectionString);
+    const db = createDb(env.HYPERDRIVE.connectionString);
     try {
       await runSecurityScanQueue({
         now: () => passStart,
         storage: this.ctx.storage,
         readPolicy: () => readSecurityPolicyLenient(db),
         store: endNotifyingStore(securityScanQueueStore(db), (scanId) =>
-          recheckPublicRequestForScan(this.env, db, scanId),
+          recheckPublicRequestForScan(env, db, scanId),
         ),
-        controller: securityScanControllerClient(this.env),
+        controller: securityScanControllerClient(env),
         onBudgetRefused: async ({ projectId, cap }) => {
           await enqueueSecurityCapRefused(db, {
             projectId,
@@ -586,13 +590,13 @@ export class SecurityScanScheduler extends DurableObject<ApiEnv['Bindings']> {
       console.error('[security-scan] scheduler pass failed', error);
       await armAlarmBy(this.ctx.storage, Date.now() + RESCAN_MS);
     }
-    await this.sendNotifications(db);
+    await this.sendNotifications(env, db);
   }
 
   /** Drains the security email outbox (`notifications.ts`) and arms the alarm for what is left. */
-  private async sendNotifications(db: Db): Promise<void> {
+  private async sendNotifications(env: ApiEnv['Bindings'], db: Db): Promise<void> {
     try {
-      const run = await runSecurityNotifications(db, this.env);
+      const run = await runSecurityNotifications(db, env);
       if (run.nextAt !== null) {
         await armAlarmBy(this.ctx.storage, Math.max(run.nextAt, Date.now() + POKE_DELAY_MS));
       }

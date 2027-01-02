@@ -30,6 +30,7 @@ import { CliCommandError } from './cli-command.ts';
 import { discardResponse } from './discard-response.ts';
 import type { CliLogger } from './log-file.ts';
 import { Buffer } from './node-buffer.ts';
+import { sanitizeTerminalText } from './output.ts';
 import { readPlatformDiscoveryResponse } from './platform-discovery.ts';
 import {
   formatPlatformApiError,
@@ -1108,6 +1109,14 @@ export class PlatformClient {
    */
   async requireCapability(capability: PlatformCapability, unavailable: string): Promise<void> {
     if (!(await this.supports(capability))) {
+      // A platform with feature settings says who can turn the feature on.
+      const messages = (await this.capabilities())?.offMessages as
+        | Partial<Record<string, string>>
+        | undefined;
+      const off = messages?.[capability];
+      if (off) {
+        throw new Error(`deploy: ${sanitizeTerminalText(off)}`);
+      }
       throw new Error(nameInstallationToUpgrade(unavailable, await this.platformProbe()));
     }
   }

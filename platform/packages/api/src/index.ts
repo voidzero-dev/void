@@ -69,6 +69,7 @@ import { isDevBypass } from './env.ts';
 import type { ApiEnv } from './env.ts';
 import { ErrorAlertMonitor } from './error-alert-monitor.ts';
 import { armFastMaintenance, fastMaintenanceArmedAt } from './fast-maintenance.ts';
+import { withFeatureSettings } from './feature-settings.ts';
 import { cancelContainerBuildDos } from './github/cancel-builds.ts';
 import { ManagedWorkflowControl, reapWorkflowRuns } from './managed-workflow-control.ts';
 import { authMiddleware } from './middleware/auth.ts';
@@ -90,6 +91,7 @@ import { initialPlanDefaultFor } from './plans.ts';
 import { platformAppAccess, platformAppAccessTurnOff } from './platform-app-access.ts';
 import { platformDomainActivation } from './platform-domain-activation.ts';
 import { platformDomainPreflight } from './platform-domain-preflight.ts';
+import { publishPlatformFeatures } from './platform-features.ts';
 import { platformDisabled } from './platform-gate.ts';
 import { getPlatformApiUrl, getPlatformDisplayName } from './platform-identity.ts';
 import { hasInstallerProbe } from './platform-probe.ts';
@@ -237,6 +239,21 @@ const app = new Hono<ApiEnv>()
   })
   .use('*', async (context, next) => {
     context.env = await resolvePlatformApplicationEnvironment(context.env);
+    await next();
+  })
+  .use('*', async (context, next) => {
+    try {
+      context.env = await withFeatureSettings(context.env);
+    } catch (error) {
+      console.error('[features] reading the settings failed:', error);
+      context.header('Retry-After', '5');
+      return apiError(
+        context,
+        503,
+        'platform_unavailable',
+        'The platform could not read its feature settings. Try again.',
+      );
+    }
     await next();
   })
 
@@ -753,7 +770,7 @@ async function runScheduledMaintenance(
   env: ApiEnv['Bindings'],
   fastTier: { unfinished: boolean },
 ): Promise<void> {
-  env = await resolvePlatformApplicationEnvironment(env);
+  env = await withFeatureSettings(await resolvePlatformApplicationEnvironment(env));
   const deploymentDb = env.DEPLOYMENTS_QUEUE ? createDb(env.HYPERDRIVE.connectionString) : null;
   // Durable jobs admitted before maintenance must still execute and settle.
   if (deploymentDb) {
@@ -781,6 +798,11 @@ async function runScheduledMaintenance(
     );
   }
 
+  if (env.PLATFORM_INSTALLATION_ID) {
+    await publishPlatformFeatures(db, env).catch((error: unknown) =>
+      console.error('[scheduled] publishing the feature settings failed:', error),
+    );
+  }
   const domainRequests = new DomainRequestLimit(controller.cron === FAST_CRON ? 'fast' : 'hourly');
 
   // Continue a backlog that made progress. Failed retries wait for the hourly cron.
@@ -856,18 +878,17 @@ async function runScheduledMaintenance(
   // continue an unfinished usage rollover pass. The heavier hourly maintenance
   // does not run on this tick.
   if (controller.cron === FAST_CRON) {
-    if (capabilities.customDomains) {
-      const cutoff = new Date(controller.scheduledTime - RECENT_PENDING_WINDOW_MS).toISOString();
-      const recent = await getPendingDomainsNewerThan(db, cutoff);
-      fastTier.unfinished ||= recent.length > 0;
-      await maintainCustomDomains(env, db, {
-        nowMs: controller.scheduledTime,
-        requests: domainRequests,
-        recent,
-      }).catch((error: unknown) =>
-        console.error('[scheduled] custom domain maintenance failed:', error),
-      );
-    }
+    // Turning custom domains off keeps the ones that projects have, so this doesn't check the setting.
+    const cutoff = new Date(controller.scheduledTime - RECENT_PENDING_WINDOW_MS).toISOString();
+    const recent = await getPendingDomainsNewerThan(db, cutoff);
+    fastTier.unfinished ||= recent.length > 0;
+    await maintainCustomDomains(env, db, {
+      nowMs: controller.scheduledTime,
+      requests: domainRequests,
+      recent,
+    }).catch((error: unknown) =>
+      console.error('[scheduled] custom domain maintenance failed:', error),
+    );
     // Continue a usage rollover pass that did not fit the hourly slice.
     await runUsageRolloverSlice(env, db)
       .then((result) => {
@@ -886,27 +907,22 @@ async function runScheduledMaintenance(
     console.error('[scheduled] ended deployment bundle sweep failed', error),
   );
 
-  if (capabilities.pipelines) {
-    await refreshPipelineStorageKeys(db, env).catch((error: unknown) =>
-      console.error('[scheduled] pipeline storage key refresh failed:', error),
-    );
-  }
+  await refreshPipelineStorageKeys(db, env).catch((error: unknown) =>
+    console.error('[scheduled] pipeline storage key refresh failed:', error),
+  );
 
-  // Security audits: reaper, re-poke, backlog skip, sweeps, retention, daily probe.
-  if (capabilities.securityAudits) {
-    await runSecurityMaintenance(env, db, Date.now()).catch((error: unknown) =>
-      console.error('[scheduled] security audit maintenance failed:', error),
-    );
-  }
+  // Security audits: reaper, re-poke, backlog skip, sweeps, retention, daily probe. The cleanup of
+  // earlier scans also runs after they're turned off.
+  await runSecurityMaintenance(env, db, Date.now()).catch((error: unknown) =>
+    console.error('[scheduled] security audit maintenance failed:', error),
+  );
 
-  if (capabilities.sandbox) {
-    await retrySandboxControllerCleanup(db, env).catch((error: unknown) =>
-      console.error('[scheduled] Sandbox controller cleanup failed:', error),
-    );
-    await sweepSandboxSnapshots(db, env).catch((error: unknown) =>
-      console.error('[scheduled] Sandbox snapshot sweep failed:', error),
-    );
-  }
+  await retrySandboxControllerCleanup(db, env).catch((error: unknown) =>
+    console.error('[scheduled] Sandbox controller cleanup failed:', error),
+  );
+  await sweepSandboxSnapshots(db, env).catch((error: unknown) =>
+    console.error('[scheduled] Sandbox snapshot sweep failed:', error),
+  );
 
   const routingBudget: RoutingBudget = { remaining: MAX_ROUTING_KEYS_PER_RUN };
   await reconcilePendingProjectZeroTrust(env, db, undefined, routingBudget).catch(
@@ -1051,16 +1067,14 @@ async function runScheduledMaintenance(
     }
   }
 
-  if (capabilities.customDomains) {
-    const cutoff = new Date(Date.now() - RECENT_PENDING_WINDOW_MS).toISOString();
-    fastTier.unfinished ||= (await getPendingDomainsNewerThan(db, cutoff)).length > 0;
-    await maintainCustomDomains(env, db, {
-      nowMs: controller.scheduledTime,
-      requests: domainRequests,
-    }).catch((error: unknown) =>
-      console.error('[scheduled] custom domain maintenance failed:', error),
-    );
-  }
+  const cutoff = new Date(Date.now() - RECENT_PENDING_WINDOW_MS).toISOString();
+  fastTier.unfinished ||= (await getPendingDomainsNewerThan(db, cutoff)).length > 0;
+  await maintainCustomDomains(env, db, {
+    nowMs: controller.scheduledTime,
+    requests: domainRequests,
+  }).catch((error: unknown) =>
+    console.error('[scheduled] custom domain maintenance failed:', error),
+  );
 
   // Usage rollover: one budgeted slice. A pass that does not fit keeps the
   // two-minute tier armed until it finishes.

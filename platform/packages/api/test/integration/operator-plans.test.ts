@@ -26,6 +26,7 @@ import {
   teardownEnv,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
+import { installPlatformRecord } from './security-fixtures.ts';
 
 let env: TestEnv;
 let token: string;
@@ -162,11 +163,10 @@ describe('operator installation plans', () => {
 
   test('reset adds the built-in standard plan to a catalog saved before it existed', async () => {
     const catalog = createDefaultPlanCatalog('free');
-    await writePlanCatalog(
-      env.db,
-      { ...catalog, plans: catalog.plans.filter((plan) => plan.id !== 'standard') },
-      { images: true },
-    );
+    await writePlanCatalog(env.db, {
+      ...catalog,
+      plans: catalog.plans.filter((plan) => plan.id !== 'standard'),
+    });
     const reset = await change('/standard/reset', {});
     expect(reset.status).toBe(200);
     const standard = (await readPlanCatalog(env.db)).plans.find((plan) => plan.id === 'standard');
@@ -202,10 +202,12 @@ describe('operator installation plans', () => {
         .from(platformSettings)
         .where(eq(platformSettings.key, PLAN_CATALOG_SETTING)),
     ).toHaveLength(0);
+
+    await installPlatformRecord(env, 'team-a1b2c3d4');
     const result = await req(
       '/add',
       { id: 'team', name: 'Team', copyFrom: 'pro', expectedRevision: 0 },
-      { PLATFORM_INSTALLATION_ID: 'team' },
+      { PLATFORM_INSTALLATION_ID: 'team-a1b2c3d4' },
     );
     expect(result.status).toBe(200);
     expect(await result.json()).toMatchObject({ catalog: { defaultPlanId: 'standard' } });
@@ -282,7 +284,7 @@ describe('operator installation plans', () => {
     expect(await saved()).toEqual([['custom', 'none']]);
   });
 
-  test('keeps the Images limit out of the saved catalog while Images is off', async () => {
+  test('saves the Images limit only when it is not the default', async () => {
     const savedLimitKeys = async () => {
       const [row] = await env.db
         .select({ value: platformSettings.value })
@@ -321,7 +323,7 @@ describe('operator installation plans', () => {
       editableLimits: expect.not.arrayContaining(['imageTransformationsPerMonth']),
     });
 
-    // The edit would be dropped, so it is refused, previews included. Resending the
+    // Nothing uses the limit, so an edit is refused, previews included. Resending the
     // current value, as the admin form does with every field, is not an edit.
     const before = await readPlanCatalog(env.db);
     for (const dryRun of [true, false]) {
@@ -332,7 +334,7 @@ describe('operator installation plans', () => {
       expect(refused.status).toBe(400);
       expect(await refused.json()).toMatchObject({
         error: 'images_disabled',
-        message: expect.stringContaining('void platform upgrade --images'),
+        message: expect.stringContaining('void platform feature images on'),
       });
     }
     expect(await readPlanCatalog(env.db)).toEqual(before);

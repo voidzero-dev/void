@@ -16,6 +16,7 @@
     "./person-grant-key": "./src/person-grant-key.ts",
     "./proxy-token": "./src/proxy-token.ts",
     "./platform-gate": "./src/platform-gate.ts",
+    "./feature-settings": "./src/feature-settings.ts",
     "./suspension": "./src/suspension.ts"
   },
   "scripts": {

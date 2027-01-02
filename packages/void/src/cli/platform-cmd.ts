@@ -1,3 +1,4 @@
+import { isWaitingForDeployments, stoppedRollbackMessage } from '@void/platform';
 import type { PlatformDiscoveryDocument, PlatformInstallationManifest } from '@void/platform';
 import { isCancel, log, select, text } from './interactive-prompts.ts';
 import { printSuccess, formatUrl, pc } from './output.ts';
@@ -17,6 +18,7 @@ import {
   selectPlatformConnection,
   listInstallationManifests,
   platformConnectionSlug,
+  isPlatformLifecycleRunning,
 } from './platform-registry.ts';
 import type { PlatformConnection } from './platform-registry.ts';
 
@@ -346,6 +348,12 @@ function showSavedInstallationStatus(manifest: PlatformInstallationManifest): vo
     const operation = manifest.operation;
     console.log(`Saved operation: ${operation.action} — ${operation.phase}`);
     console.log(`Runtime: ${operation.fromVersion ?? 'new installation'} → ${operation.toVersion}`);
+  }
+  if (
+    isWaitingForDeployments(manifest) &&
+    !isPlatformLifecycleRunning(manifest.account.id, manifest.deployment.installationSlug)
+  ) {
+    log.warn(stoppedRollbackMessage(`void platform repair ${manifest.id}`));
   }
   if (manifest.endpoints.apiUrl) {
     console.log(`Administrator status: ${formatUrl(`${manifest.endpoints.apiUrl}/admin/status`)}`);

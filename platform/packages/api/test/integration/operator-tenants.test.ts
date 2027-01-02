@@ -2123,17 +2123,13 @@ async function targetAtProjectLimit() {
   const { writePlanCatalog } = await import('../../src/plans.ts');
   const catalog = createDefaultPlanCatalog('free');
   const pro = catalog.plans.find((plan) => plan.id === 'pro')!;
-  await writePlanCatalog(
-    env.db,
-    {
-      ...catalog,
-      plans: [
-        ...catalog.plans,
-        { ...pro, id: 'team', name: 'Team', limits: { ...pro.limits, maxProjects: 1 } },
-      ],
-    },
-    { images: false },
-  );
+  await writePlanCatalog(env.db, {
+    ...catalog,
+    plans: [
+      ...catalog.plans,
+      { ...pro, id: 'team', name: 'Team', limits: { ...pro.limits, maxProjects: 1 } },
+    ],
+  });
   const owner = await createTestUser(env.db, 'limit-owner');
   const target = await createTestUser(env.db, 'limit-target', 'github', undefined, 'team');
   await createTestProject(env.db, target.id, 'target-project');

@@ -9,12 +9,11 @@ Use your administrator session for these commands. See [Platform Management](./p
 
 ## Turn security audits on {#enable}
 
-Security audits need Cloudflare Containers and Workers AI on the platform's Cloudflare account. Allow them when you install or upgrade:
+Security audits need Cloudflare Containers and Workers AI on the platform's Cloudflare account. Allow them when you install, or later:
 
 ```sh
 void platform install --security-audits [options]
-void platform upgrade [id] --security-audits
-void platform repair [id] --security-audits
+void platform feature security-audits on
 ```
 
 Install with a runtime token that has the [Containers permissions](../../guide/platform/installation/credentials.md#runtime-token-permissions) listed for security audits. Once the scanner is installed, choose which projects to scan. Uninstall removes the scanner, container applications, scan copies, and copied scanner images.

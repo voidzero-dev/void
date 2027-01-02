@@ -4,6 +4,7 @@
  * that the admin panel (M18) and the operator CLI share.
  */
 import { isRecord } from '@void/deploy-core';
+import { platformFeatureOffMessage } from '@void/platform';
 import {
   getSecurityModel,
   isSecurityModelId,
@@ -41,6 +42,9 @@ import type {
 import { and, asc, count, eq, gte, inArray, ne, notLike, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import type { Db, DbOrTx } from '../db.ts';
+import type { ApiEnv } from '../env.ts';
+import { isFeatureOnInRecord } from '../installation-record.ts';
+import { OperatorError } from '../operator/common.ts';
 import { getPlatformSetting, setPlatformSetting } from '../platform-settings.ts';
 import { projects, projectZeroTrust } from '../schema.ts';
 import {
@@ -124,6 +128,11 @@ export async function readSecurityPolicyStrict(db: DbOrTx): Promise<SecurityPoli
     throw new SecurityPolicyUnreadableError(stored.unreadable);
   }
   return stored.policy;
+}
+
+/** Whether a project's request to go public waits for a scan. */
+export function publicGateApplies({ mode, publicGate }: SecurityPolicy): boolean {
+  return mode !== 'disabled' && publicGate;
 }
 
 /** Every policy writer takes this lock first, then checks the revision it read. */
@@ -1162,6 +1171,10 @@ export async function changeSecurityPolicy(
   db: Db,
   body: Record<string, unknown>,
   options: Readonly<{
+    env: Pick<
+      ApiEnv['Bindings'],
+      'PLATFORM_CAPABILITIES' | 'PLATFORM_DISPLAY_NAME' | 'PLATFORM_INSTALLATION_ID'
+    >;
     userId: string;
     preview: boolean;
     now?: number;
@@ -1179,6 +1192,8 @@ export async function changeSecurityPolicy(
     policy.mode === 'disabled' && request.mode !== undefined && request.mode !== 'disabled';
   let entitlement: SecurityEntitlement | undefined;
   let keyIds: SecurityProviderKeyIds | undefined;
+  // Before the probe, which creates the scanner.
+  await assertSecurityAuditsOn(db, options.env);
   if (options.probe && !options.preview) {
     const before = await readStoredSecurityPolicy(db);
     if (leavesDisabled(before.policy) && request.expectedRevision === before.policy.revision) {
@@ -1207,6 +1222,8 @@ export async function changeSecurityPolicy(
       await lockZeroTrustConfiguration(tx, 'shared');
     }
     await lockSecurityPolicy(tx);
+    // Turning security audits off reads the policy under this lock, so one of the two sees the other.
+    await assertSecurityAuditsOn(tx, options.env);
     const stored = await readStoredSecurityPolicy(tx);
     const current = stored.policy;
     if (request.expectedRevision !== undefined && request.expectedRevision !== current.revision) {
@@ -1264,6 +1281,19 @@ export async function changeSecurityPolicy(
     }
     return { ok: true as const, policy: written, changes, canceledScans, canceledRequests };
   });
+}
+
+async function assertSecurityAuditsOn(
+  db: DbOrTx,
+  env: Parameters<typeof changeSecurityPolicy>[2]['env'],
+): Promise<void> {
+  if (!(await isFeatureOnInRecord(db, env, 'securityAudits'))) {
+    throw new OperatorError(
+      501,
+      platformFeatureOffMessage('securityAudits', env),
+      'capability_unavailable',
+    );
+  }
 }
 
 /** The refusal for a failed turn-on probe: each failing check's copy (spec §5.2) and probe id. */

@@ -24,11 +24,13 @@ import type {
   PlatformCloudflareClient,
   ReadCloudflare,
 } from './platform-cloudflare.ts';
-import type { PlatformRollbackGuardedProtocol } from './platform-installer-database.ts';
+import type {
+  PlatformRollbackGuardedProtocol,
+  PlatformRollbackTarget,
+} from './platform-installer-database.ts';
 import type {
   bootstrapPlatformSharedEmail,
   verifyPlatformHealth,
-  verifyPlatformDeploymentExecutionDrain,
 } from './platform-installer-health.ts';
 import type { runPlatformWrangler } from './platform-installer-workers.ts';
 import type { PlatformInstallPlan, PlatformInstallPlanAction } from './platform-plan.ts';
@@ -163,13 +165,27 @@ export type PlatformDatabaseLifecycleLock = (() => Promise<void>) & {
   /** Let API Zero Trust writers run again; called before traffic is enabled. */
   liftProjectZeroTrustFence?: () => Promise<void>;
   requiredSafetyProtocols?: Readonly<{ sandboxDrain: 0 | 1 | 2 | 3 }>;
-  /** Refuses a rollback the platform database still needs `protocols` for. */
-  assertRollbackSafe?: (protocols: ReadonlyArray<PlatformRollbackGuardedProtocol>) => Promise<void>;
+  readOpenDeployments?: () => Promise<ReadonlyArray<PlatformOpenDeployment>>;
+  /** Refuses a rollback to `target`, which lacks `protocols` that the platform database still needs. */
+  assertRollbackSafe?: (
+    target: PlatformRollbackTarget,
+    protocols: ReadonlyArray<PlatformRollbackGuardedProtocol>,
+  ) => Promise<void>;
   verifyDatabase?: (
     runtimeDirectory: string,
     database: PlatformRuntimeDatabaseManifest,
   ) => Promise<void>;
 };
+
+/**
+ * A deployment that the platform admitted and that hasn't ended. One is `running` while a Worker holds
+ * its lease. After that it's `abandoned`: the platform only cleans up what it left, and never runs it
+ * again.
+ */
+export type PlatformOpenDeployment = Readonly<{
+  slug: string;
+  state: 'queued' | 'running' | 'abandoned';
+}>;
 
 export type PlatformLiveAuthenticationState = NonNullable<
   Awaited<ReturnType<NonNullable<PlatformDatabaseLifecycleLock['readAuthenticationState']>>>
@@ -357,7 +373,6 @@ export type PlatformInstallerDependencies = Readonly<{
   bootstrapEmail?: typeof bootstrapPlatformSharedEmail;
   verifyHealth?: typeof verifyPlatformHealth;
   verifySandboxDrain?: (apiUrl: string, healthProbeToken: string) => Promise<boolean>;
-  verifyDeploymentExecutionDrain?: typeof verifyPlatformDeploymentExecutionDrain;
   verifyWorkerCutover?: (
     manifest: PlatformInstallationManifest,
     generation: number,

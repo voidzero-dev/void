@@ -1,3 +1,5 @@
+import { isRecord } from '@void/deploy-core';
+
 export function proxyCapabilityEnabled(value: string | undefined, capability: string): boolean {
   if (!value) {
     return true;
@@ -9,4 +11,3 @@ export function proxyCapabilityEnabled(value: string | undefined, capability: st
     return false;
   }
 }
-import { isRecord } from '@void/deploy-core';

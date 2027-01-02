@@ -11,7 +11,6 @@ import {
   previewSecurityProviderKey,
 } from '../security/byok.ts';
 import { pokeSecurityScanScheduler } from '../security/enqueue.ts';
-import { SecurityApiError } from '../security/errors.ts';
 import {
   changeSecurityBudgets,
   listOperatorBypasses,
@@ -60,28 +59,10 @@ import { checkBypassable, parseBypassReason, publicRequestView } from '../securi
 import { readOperatorSecurityScan } from '../security/scan-detail.ts';
 import { previewSecurityBackfill, queueSecurityBackfill } from '../security/sweeps.ts';
 import { securityWebhookView, setSecurityWebhook } from '../security/webhook.ts';
-import { ZeroTrustUnavailableError } from '../zero-trust/errors.ts';
 import { operatorProjectZeroTrustState } from '../zero-trust/state.ts';
 import { dryRun, OperatorError, pagination, preview, readBody } from './common.ts';
 
 export const securityOperatorRoutes = new Hono<ApiEnv>();
-
-/** Map a refused security request to the operator error shape. */
-export function securityOperatorError<T>(error: T): T | OperatorError {
-  if (error instanceof SecurityApiError) {
-    return new OperatorError(error.status, error.message, error.code, error.details);
-  }
-  if (error instanceof ZeroTrustUnavailableError) {
-    // Today's reply for a Zero Trust change that cannot run now; nothing was recorded.
-    return new OperatorError(409, error.message, 'zero_trust_not_ready');
-  }
-  return error;
-}
-
-// Set before `operatorApi.route()` mounts these routes: the parent renders the OperatorError.
-securityOperatorRoutes.onError((error) => {
-  throw securityOperatorError(error);
-});
 
 const capability = capabilityMiddleware('securityAudits');
 
@@ -155,6 +136,7 @@ securityOperatorRoutes.post('/security/policy', capability, async (context) => {
   const body = await readBody(context);
   const db = context.get('db');
   const result = await changeSecurityPolicy(db, body, {
+    env: context.env,
     userId: context.get('user').id,
     preview: dryRun(body),
     // Leaving `disabled` re-runs the probe (and provisions the scanner) first.
@@ -542,7 +524,7 @@ securityOperatorRoutes.post('/projects/:id/security/public-request/bypass', asyn
   const reason = parseBypassReason(body.reason);
   if (dryRun(body)) {
     // The same refusal rules as the real bypass, including Zero Trust readiness.
-    const { open } = await checkBypassable(db, context.env, {
+    const { open } = await checkBypassable(db, {
       projectId,
       slug: project.slug,
       requestId: null,

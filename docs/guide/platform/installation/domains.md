@@ -78,10 +78,10 @@ A platform administrator does these steps once, in this order. `example.app` sta
 3. **Add a proxied DNS record for `cname.example.app`**, for example an `AAAA` record that points to `100::`. Every custom domain points to this hostname.
 4. **Set the fallback origin.** Back in **Custom Hostnames**, enter `cname.example.app` and wait until it's active.
 5. **Update the CLI** of everyone who manages the platform, and of every CI job that does. On a platform installed without `--dedicated-zone`, [older CLIs can't manage it](./maintenance.md#custom-domains) after the next step.
-6. **Turn on custom domains.** The command first checks the token, and fails without changing anything if a permission is missing. For SSL and Certificates, it can't tell Read from Edit.
+6. **Turn on custom domains.** The command first checks the token, and fails without changing anything if a permission is missing or Cloudflare for SaaS is off. For SSL and Certificates, it can't tell Read from Edit.
 
    ```sh
-   void platform upgrade <installation-id> --custom-domains
+   void platform feature custom-domains on
    ```
 
 To turn on custom domains during installation, pass `--custom-domains` to `void platform install`. Its link for creating the runtime token includes both permissions. Do steps 2 to 4 before anyone adds a domain.

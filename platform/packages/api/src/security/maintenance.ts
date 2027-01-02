@@ -1,20 +1,20 @@
 /**
- * Hourly security audit jobs (spec §6.1, §6.2, §14, §15.3), with the `securityAudits`
- * capability on. Each job is isolated: a failure is logged and the others still run.
+ * Hourly security audit jobs (spec §6.1, §6.2, §14, §15.3). Each job is isolated: a failure is
+ * logged and the others still run. Earlier scans are cleaned up while `securityAudits` is off too.
  *
- *   always                                  policy not Off
- *   ─ reaper, stranded reserves             ─ re-poke stale pending_input, 24 h backlog skip
+ *   always                                  `securityAudits` on, policy not Off
+ *   ─ reaper, stranded reserves             ─ re-poke stale pending_input
  *   ─ runtime copies (M30), gateway cost    ─ exposure catch-up, scheduled sweeps, fallback
- *   ─ notification poke                     ─ streak emails, weekly digest, daily probe
- *   ─ raw output sweep (30 d), local checks (M32), scan + request retention
+ *   ─ notification poke (audits on)         ─ streak emails, weekly digest, daily probe
+ *   ─ 24 h backlog skip, raw output sweep (30 d), local checks (M32), scan + request retention
  */
 import { SECURITY_ENTITLEMENT_MAX_AGE_MS } from '@void/platform/security-policy';
 import type { SecurityPolicy } from '@void/platform/security-policy';
 import { and, asc, lt, sql } from 'drizzle-orm';
 import { paginatedR2Delete } from '../assets.ts';
-import { getPlatformCapabilities } from '../capabilities.ts';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
+import { isFeatureOnInRecord } from '../installation-record.ts';
 import { deriveSecurityScanTag } from '../proxy-token.ts';
 import { queueSecurityDigest, queueSecurityStreakNotifications } from './alerts.ts';
 import { pokeSecurityScanScheduler, securityBestEffort, securityScheduler } from './enqueue.ts';
@@ -39,7 +39,10 @@ import { SECURITY_PUBLIC_REQUEST_OPEN_STATES_SQL, securityScans } from './schema
 import { queueSecuritySweeps } from './sweeps.ts';
 
 const DAY_MS = 24 * 60 * 60_000;
-/** Raw scan output is kept 30 days (D28), swept 50 scans a run from a ROUTING cursor. */
+/**
+ * Raw scan output is kept 30 days (D28), swept 50 scans a run from a ROUTING cursor. The CLI repeats
+ * this in `FEATURE_LEFTOVERS` (platform-installer-database.ts), so change both.
+ */
 const RAW_OUTPUT_RETENTION_MS = 30 * DAY_MS;
 const RAW_SWEEP_LIMIT = 50;
 const RAW_SWEEP_CURSOR_KEY = 'security-audits:raw-output-sweep';
@@ -133,10 +136,8 @@ export async function runSecurityMaintenance(
   db: Db,
   now: number,
   deps: SecurityMaintenanceDeps = realDeps(env, db),
-): Promise<SecurityMaintenanceReport | null> {
-  if (!getPlatformCapabilities(env).securityAudits) {
-    return null;
-  }
+): Promise<SecurityMaintenanceReport> {
+  const auditsOn = await isFeatureOnInRecord(db, env, 'securityAudits');
   const policy = await readSecurityPolicyLenient(db);
   const reaped = await step('reaper', 0, async () => {
     const scans = await reapExpiredSecurityScans(db, now);
@@ -165,20 +166,22 @@ export async function runSecurityMaintenance(
   // Email rows wait for the alarm whatever the policy says: a lost poke is retried here.
   const notificationPoke = () =>
     step('notification poke', undefined, async () => {
-      if (await hasPendingSecurityNotifications(db)) {
+      // The scheduler does nothing while audits are off.
+      if (auditsOn && (await hasPendingSecurityNotifications(db))) {
         await deps.poke();
       }
     });
   await notificationPoke();
+  // Before the local checks below, which delete the source of a check that has ended. With audits
+  // off no scan starts, so this is what ends the ones that wait.
+  const backlogged = await step('backlog', 0, () => skipBackloggedSecurityScans(db, now));
   let repoked = 0;
-  let backlogged = 0;
   let sweepsQueued = 0;
   let fallbacksQueued = 0;
   let alertsQueued = 0;
   let probed = false;
-  if (policy.mode !== 'disabled') {
+  if (auditsOn && policy.mode !== 'disabled') {
     repoked = await step('re-poke', 0, () => queueStalePendingSecurityScans(db, now));
-    backlogged = await step('backlog', 0, () => skipBackloggedSecurityScans(db, now));
     if (policy.mode === 'public') {
       await step('exposure catch-up', 0, () => queueExposureCatchUpScans(env, db));
     }
