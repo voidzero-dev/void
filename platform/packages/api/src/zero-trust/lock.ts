@@ -44,6 +44,8 @@ class RecordedProjectError {
   constructor(readonly error: unknown) {}
 }
 
+/** Rolls the transaction back from inside `recordErrors` without marking the project failed. */
+export class UnrecordedRollback extends Error {}
 /** Runs a step whose failure is recorded on the project row and committed. */
 export type RecordProjectErrors = <T>(step: () => Promise<T>) => Promise<T>;
 
@@ -66,6 +68,9 @@ export async function withProjectZeroTrustLock<T>(
       try {
         return await step();
       } catch (error) {
+        if (error instanceof UnrecordedRollback) {
+          throw error;
+        }
         await markProjectError(tx, projectId, error);
         // oxlint-disable-next-line typescript/only-throw-error -- This private sentinel carries the already-recorded rejection through the transaction.
         throw new RecordedProjectError(error);

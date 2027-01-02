@@ -30,13 +30,14 @@ export async function subdomainsDomainLimitMessage(
   db: Db,
   project: Pick<Project, 'id' | 'slug'>,
 ): Promise<string | null> {
-  if (!(await getProjectZeroTrustState(db, project.id))?.desired_protected) {
+  const zeroTrust = await getProjectZeroTrustState(db, project.id);
+  if (!zeroTrust?.desired_protected) {
     return null;
   }
-  const limit = projectCustomDomainLimit(true);
+  const limit = projectCustomDomainLimit(true, zeroTrust.managed_oauth);
   const count = (await getDomainsByProjectId(db, project.id)).length;
   return count > limit
-    ? `A protected project with routing.subdomains can have at most ${limit} custom domains, and ${project.slug} has ${count}. Remove one first.`
+    ? `A protected project with routing.subdomains${zeroTrust.managed_oauth ? ' and Managed OAuth' : ''} can have at most ${limit} custom domains, and ${project.slug} has ${count}. Remove one first.`
     : null;
 }
 

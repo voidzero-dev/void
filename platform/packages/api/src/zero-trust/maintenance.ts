@@ -2,6 +2,7 @@ import { and, eq, isNull, or, sql } from 'drizzle-orm';
 import type { Db } from '../db.ts';
 import { getProject } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
+import { recordProjectAuditEvent, SYSTEM_ACTOR } from '../project-audit.ts';
 import { projects, projectZeroTrust } from '../schema.ts';
 import { candidateQuery } from './candidates.ts';
 import type { ZeroTrustCloudflareClient } from './cloudflare.ts';
@@ -42,8 +43,16 @@ async function retireDisabledProjectZeroTrust(
       return;
     }
     await recordErrors(async () => {
+      if (row.managed_oauth) {
+        await recordProjectAuditEvent(lockedDb, {
+          projectId,
+          actor: SYSTEM_ACTOR,
+          action: 'managed_oauth_off',
+        });
+      }
       await putProjectState(lockedDb, projectId, {
         desired_protected: false,
+        managed_oauth: false,
         status: 'reconciling',
         ...(row.desired_protected ? { routing_cursor: null } : {}),
       });
@@ -63,6 +72,8 @@ async function retireDisabledProjectZeroTrust(
         protected_application_id: null,
         protected_application_name: null,
         protected_application_audience: null,
+        protected_application_platform_hostnames: null,
+        protected_application_platform_pending: false,
         bypass_application_id: null,
         bypass_application_name: null,
         last_error: null,

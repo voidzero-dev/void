@@ -941,6 +941,7 @@ export async function installPlatform(
         projectLimits: runtime.projectLimits,
         sandboxSnapshotLimits: runtime.sandboxSnapshotLimits,
         sandboxSizeLimit: runtime.sandboxSizeLimit,
+        managedOAuth: runtime.managedOAuth,
         schemaVersion: runtime.managedWorkflows === 1 ? 2 : 1,
         platformVersion: version,
         runtime: runtimeProvenance,

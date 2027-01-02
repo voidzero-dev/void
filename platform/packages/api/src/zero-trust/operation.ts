@@ -4,6 +4,7 @@ import type { Db, DbOrTx } from '../db.ts';
 import { getProject } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { setPlatformSetting } from '../platform-settings.ts';
+import { recordProjectAuditEvent, SYSTEM_ACTOR } from '../project-audit.ts';
 import { projectZeroTrust } from '../schema.ts';
 import { assertPublicGateOff } from '../security/public-gate.ts';
 import {
@@ -603,8 +604,16 @@ async function disableProjectZeroTrust(
       // provider failures commit this checkpoint, so later metadata writes cannot
       // restore protection behind the cleanup cursor. Unvisited projects retain
       // their existing protection until their own disable batch starts.
+      if (row?.managed_oauth) {
+        await recordProjectAuditEvent(lockedDb, {
+          projectId,
+          actor: SYSTEM_ACTOR,
+          action: 'managed_oauth_off',
+        });
+      }
       await putProjectState(lockedDb, projectId, {
         desired_protected: false,
+        managed_oauth: false,
         status: 'reconciling',
         // Replay older partial checkpoints that still recorded protected intent;
         // readers may have restored protection to keys before their saved cursor.
@@ -631,6 +640,8 @@ async function disableProjectZeroTrust(
         protected_application_id: null,
         protected_application_name: null,
         protected_application_audience: null,
+        protected_application_platform_hostnames: null,
+        protected_application_platform_pending: false,
         last_error: null,
       });
     });

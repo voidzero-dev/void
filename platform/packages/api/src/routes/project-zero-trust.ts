@@ -33,7 +33,11 @@ import {
   zeroTrustConfigurationStatus,
 } from '../zero-trust/configuration.ts';
 import { zeroTrustNotReadyMessage, ZeroTrustUnavailableError } from '../zero-trust/errors.ts';
-import { reconcileProjectZeroTrust, setProjectZeroTrustProtection } from '../zero-trust/project.ts';
+import {
+  reconcileProjectZeroTrust,
+  setProjectZeroTrustManagedOAuth,
+  setProjectZeroTrustProtection,
+} from '../zero-trust/project.ts';
 import {
   getProjectZeroTrustState,
   projectZeroTrustAvailable,
@@ -199,6 +203,40 @@ const app = new Hono<ApiEnv>()
       });
     } catch (error) {
       return zeroTrustErrorResponse(context, error, 'project update failed', projectId);
+    }
+  })
+  .put('/:id/zero-trust/managed-oauth', projectAccess('settings'), async (context) => {
+    const projectId = context.get('projectAccess').project.id;
+    let body: unknown;
+    try {
+      body = await context.req.json();
+    } catch {
+      return apiError(context, 400, 'invalid_json', 'Send a JSON body such as {"enabled":true}.');
+    }
+    const enabled =
+      body && typeof body === 'object' && !Array.isArray(body)
+        ? (body as Record<string, unknown>).enabled
+        : undefined;
+    if (typeof enabled !== 'boolean') {
+      return apiError(context, 400, 'invalid_request', 'Set "enabled" to true or false.');
+    }
+    try {
+      return context.json({
+        ok: true,
+        project: publicProjectZeroTrustState(
+          await setProjectZeroTrustManagedOAuth(
+            context.env,
+            context.get('db'),
+            projectId,
+            enabled,
+            {
+              actorUserId: context.get('user').id,
+            },
+          ),
+        ),
+      });
+    } catch (error) {
+      return zeroTrustErrorResponse(context, error, 'managed OAuth update failed', projectId);
     }
   })
   .post('/:id/zero-trust/public-request/bypass', projectAccess('settings'), async (context) => {

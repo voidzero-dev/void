@@ -1,6 +1,6 @@
 {
-  "id": "bd3b872d-0862-4239-aa19-f66b57a96521",
-  "prevId": "d23c6ae3-9b37-4100-bf77-00aa46ed91b3",
+  "id": "5106f583-299d-4265-90e7-fb6ef184e6fd",
+  "prevId": "bd3b872d-0862-4239-aa19-f66b57a96521",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -5668,6 +5668,26 @@
           "type": "text",
           "primaryKey": false,
           "notNull": false
+        },
+        "managed_oauth": {
+          "name": "managed_oauth",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "protected_application_platform_hostnames": {
+          "name": "protected_application_platform_hostnames",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "protected_application_platform_pending": {
+          "name": "protected_application_platform_pending",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
         },
         "routing_cursor": {
           "name": "routing_cursor",

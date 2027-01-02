@@ -30,6 +30,7 @@ import { reconcilePendingProjectZeroTrust } from '../../src/zero-trust/maintenan
 import {
   initializeNewProjectZeroTrust,
   reconcileProjectZeroTrust,
+  setProjectZeroTrustManagedOAuth,
   setProjectZeroTrustProtection,
 } from '../../src/zero-trust/project.ts';
 import {
@@ -98,7 +99,7 @@ type Audiences = { audiences: ReadonlyArray<{ hostname: string; audience: string
  */
 async function platform(
   options: {
-    certificate?: () => Response;
+    certificate?: () => Response | Promise<Response>;
     zeroTrust?: boolean;
     bindings?: object;
     /** Deploy a Worker app instead of a static site. */
@@ -1374,6 +1375,39 @@ describe('the names of a protected project', () => {
       })),
     );
 
+  it.each([false, true])(
+    'refuse a deploy while the Managed OAuth application is missing, and recover (Worker: %s)',
+    async (worker) => {
+      const fixture = await platform({ worker });
+      await fixture.deploy(false);
+      await fixture.protect(true);
+      await fixture.deploy(true);
+      const enabled = await setProjectZeroTrustManagedOAuth(
+        fixture.bindings,
+        env.db,
+        fixture.project.id,
+        true,
+      );
+      fixture.applications.delete(enabled.protected_application_id!);
+
+      const changed = fixture.deployBody(true);
+      const response = await fixture.send('/deploy', {
+        ...changed,
+        manifest: { ...changed.manifest, assetConfig: { not_found_handling: 'none' } },
+      });
+      const last = (await readAllEvents(response)).at(-1) as { event: string; message?: string };
+      expect(last).toMatchObject({
+        event: 'error',
+        message: expect.stringContaining('The Managed OAuth application is missing'),
+      });
+
+      await reconcileProjectZeroTrust(fixture.bindings, env.db, fixture.project.id);
+      await fixture.deploy(false);
+      await fixture.deploy(true);
+      expect(await fixture.protection()).toEqual(PROTECTED);
+    },
+  );
+
   it('leave room for 99 custom domains', async () => {
     const fixture = await protectedPlatform();
     await addDomains(fixture, 100);
@@ -1385,6 +1419,26 @@ describe('the names of a protected project', () => {
       error: 'subdomains_unavailable',
       message: expect.stringContaining('at most 99 custom domains'),
     });
+  });
+
+  it('refuse a deploy when Managed OAuth turned on after it was admitted leaves no room', async () => {
+    const fixture: Fixture = await platform({
+      certificate: async () => {
+        await setProjectZeroTrustManagedOAuth(fixture.bindings, env.db, fixture.project.id, true);
+        return Response.json({
+          success: true,
+          result: [{ certificates: [{ status: 'active', hosts: [NAMES], expires_on: FUTURE }] }],
+        });
+      },
+    });
+    await fixture.deploy(false);
+    await fixture.protect(true);
+    await addDomains(fixture, 98);
+
+    await expect(fixture.deploy(true)).rejects.toThrow(
+      'A protected project with routing.subdomains and Managed OAuth can have at most 97 custom domains',
+    );
+    expect(fixture.atAccess(NAMES)).toBe('none');
   });
 
   const changes: ReadonlyArray<{

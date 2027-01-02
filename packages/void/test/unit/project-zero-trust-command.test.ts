@@ -86,6 +86,44 @@ describe('project Zero Trust command', () => {
     expect(output.join('')).not.toContain('linked-app is public');
     expect(output.join('')).not.toContain('✓');
   });
+  it('reports the Managed OAuth setting the platform returned', async () => {
+    const root = await linkedProject();
+    vi.stubEnv('VOID_TOKEN', 'test-token');
+    vi.stubEnv('VOID_API_URL', 'https://api.example.test');
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        Response.json({
+          ok: true,
+          project: {
+            project_id: 'project_1',
+            desired_protected: true,
+            effective_protected: true,
+            managed_oauth: false,
+            state: 'protected',
+            last_error: null,
+            updated_at: '2026-12-25T00:00:00Z',
+          },
+        }),
+      ),
+    );
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const output: Array<string> = [];
+    vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+      output.push(String(chunk));
+      return true;
+    });
+    await runProjectCommand(root, {
+      subcommand: 'zero-trust',
+      action: 'enable-oauth',
+      projectSlug: '',
+      json: false,
+    });
+    expect(output.join('')).toContain('Managed OAuth is off for linked-app');
+    expect(output.join('')).toContain('Another change replaced');
+    expect(output.join('')).not.toContain('Managed OAuth is on');
+  });
+
   it('reports an errored protection change without a success checkmark', async () => {
     const root = await linkedProject();
     vi.stubEnv('VOID_TOKEN', 'test-token');

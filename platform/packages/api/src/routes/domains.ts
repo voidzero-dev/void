@@ -79,13 +79,8 @@ function hostnameInUse(context: Context) {
   );
 }
 
-function domainLimitReached(context: Context, limit: number) {
-  return apiError(
-    context,
-    409,
-    'domain_limit_reached',
-    `Protected projects${limit < projectCustomDomainLimit(false) ? ' with routing.subdomains' : ''} support at most ${limit} custom domains.`,
-  );
+function domainLimitReached(context: Context, message: string) {
+  return apiError(context, 409, 'domain_limit_reached', message);
 }
 
 function domainNotFound(context: Context) {
@@ -106,15 +101,22 @@ function customHostnameRejected(
   return apiError(context, status, 'custom_hostname_create_failed', error.message);
 }
 
-/** The custom domain limit of a protected project that has reached it, or null. */
-async function reachedProtectedDomainLimit(db: Db, projectId: string): Promise<number | null> {
+/** Why a protected project that has reached its custom domain limit can't add one, or null. */
+async function reachedProtectedDomainLimit(db: Db, projectId: string): Promise<string | null> {
   const zeroTrust = await getProjectZeroTrustState(db, projectId);
   if (!zeroTrust?.desired_protected) {
     return null;
   }
   const project = await getProject(db, projectId);
-  const limit = projectCustomDomainLimit(!!project && (await mayServeSubdomains(db, project)));
-  return (await getDomainsByProjectId(db, projectId)).length >= limit ? limit : null;
+  const subdomains = !!project && (await mayServeSubdomains(db, project));
+  const limit = projectCustomDomainLimit(subdomains, zeroTrust.managed_oauth);
+  if ((await getDomainsByProjectId(db, projectId)).length < limit) {
+    return null;
+  }
+  const features = [subdomains && 'routing.subdomains', zeroTrust.managed_oauth && 'Managed OAuth']
+    .filter(Boolean)
+    .join(' and ');
+  return `Protected projects${features ? ` with ${features}` : ''} support at most ${limit} custom domains.`;
 }
 
 const app = new Hono<ApiEnv>()
@@ -150,9 +152,9 @@ const app = new Hono<ApiEnv>()
     if (existing) {
       return hostnameInUse(context);
     }
-    const domainLimit = await reachedProtectedDomainLimit(context.get('db'), projectId);
-    if (domainLimit !== null) {
-      return domainLimitReached(context, domainLimit);
+    const domainLimitMessage = await reachedProtectedDomainLimit(context.get('db'), projectId);
+    if (domainLimitMessage) {
+      return domainLimitReached(context, domainLimitMessage);
     }
 
     // In a verified zone, ownership is proven before Cloudflare sees the hostname.
@@ -296,9 +298,9 @@ const app = new Hono<ApiEnv>()
         if (lockedExisting) {
           return hostnameInUse(context);
         }
-        const domainLimit = await reachedProtectedDomainLimit(tx, projectId);
-        if (domainLimit !== null) {
-          return domainLimitReached(context, domainLimit);
+        const domainLimitMessage = await reachedProtectedDomainLimit(tx, projectId);
+        if (domainLimitMessage) {
+          return domainLimitReached(context, domainLimitMessage);
         }
 
         // Under HTTP-DCV the certificate is validated at CF's edge once the

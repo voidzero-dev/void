@@ -76,6 +76,24 @@ Deploys and rollbacks wait until a project's protection change is finished. If o
 
 A project with [`routing.subdomains`](../../edge/subdomains.md) also answers names one level below its own, with the same protection. When you protect it, they ask for a sign-in before its own address does. When you make it public, they close for a moment and then open. In a protected project they use one of the 100 places, so it can have up to 99 custom domains.
 
+### Managed OAuth {#managed-oauth}
+
+A browser can follow the Access login redirect, but an MCP client or CLI cannot. To let those clients sign in, the owner or a project administrator turns on Cloudflare Access [Managed OAuth](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/managed-oauth/):
+
+```sh
+void project zero-trust enable-oauth
+void project zero-trust disable-oauth
+```
+
+Only a protected project can turn it on. Making the project public turns it off once the change is approved, and protecting it again leaves it off. Both changes are recorded in the project's audit log.
+
+- The project gets its own Access application, with the platform's identity providers and policies, covering its `<slug>.<your domain>`, `workers.dev` testing URL and managed custom domains. It can have up to 98 custom domains, or 97 with `routing.subdomains`, and the `void-platform-health` project cannot use it.
+- Clients on localhost or loopback redirect URIs can register. Their tokens last 15 minutes and refresh for 14 days.
+- A client without a token gets a 401 that starts the OAuth flow, instead of a sign-in page. Cloudflare Access answers `/.well-known/oauth-authorization-server` on these hostnames, so don't turn it on for an app that serves its own OAuth metadata.
+- The app receives the same identity headers, but `Void-Access-Audience` changes to the project application's AUD. Apps that use the [`cloudflareAccess()` plugin](/guide/auth#cloudflare-access) must set `audience` to it instead of the shared and custom domain AUDs.
+
+Deploys wait while the switch is in progress. Installation administrators have no separate command for it. While any project uses Managed OAuth, or is still turning it off, Void refuses a [rollback](../installation/maintenance.md#upgrade-the-platform) to a runtime from before it.
+
 ## Approve Public Projects
 
 With public approval set to `admin`, only installation administrators can make a protected project public. When a project owner or project administrator runs `void project zero-trust public`, Void saves a public request and the project stays protected. Use this on installations where anyone in your company can sign in and publish.
@@ -146,7 +164,7 @@ Protection applies to the whole hostname. There are no path exceptions. `/api/*`
 
 #### Webhooks and Other Non-Browser Clients
 
-Project protection requires a person’s identity. Webhooks, CI jobs, uptime checks, and unauthenticated `curl` calls receive the sign-in page or a 403.
+Project protection requires a person’s identity. Webhooks, CI jobs, uptime checks, and unauthenticated `curl` calls receive the sign-in page or a 403, or a 401 with [Managed OAuth](#managed-oauth).
 
 If a project must accept such requests:
 
@@ -208,6 +226,7 @@ Void creates and owns these self-hosted applications in your Zero Trust organiza
 | Public app management check | A reserved, unused dispatch check path                                                                                                                                                 | Deny Everyone; verifies management permissions without opening hostnames | Once, instead of the shared wildcard in public-only mode                                               |
 | Public exception            | One public project's `<slug>.<your domain>` and `workers.dev` testing URL, and `*.<slug>.<your domain>` while its live deployment has [`routing.subdomains`](../../edge/subdomains.md) | A Bypass policy for Everyone, named `Void project is public`             | One for each public project                                                                            |
 | Custom domain application   | All managed custom domains of one project, and `*.<slug>.<your domain>` for a protected project whose live deployment has [`routing.subdomains`](../../edge/subdomains.md)             | Company policies for protected projects; Bypass for public ones          | One for each project with managed custom domains, and each protected project with `routing.subdomains` |
+| Managed OAuth application   | One protected project's hostnames, including its custom domains                                                                                                                        | Your selected policies and identity providers, with Managed OAuth        | One for each project with Managed OAuth, in place of its custom domain application                     |
 
 Installations configured through the installer also manage public custom-domain
 rules. Their custom-domain application changes policy when a project switches
@@ -231,7 +250,7 @@ working after you disable project Zero Trust. Count these applications as well. 
 The number of applications Void needs is:
 
 ```text
-1 + public projects + projects with managed custom domains
+1 + public projects + projects with managed custom domains or Managed OAuth
   + other protected projects with routing.subdomains
 ```
 

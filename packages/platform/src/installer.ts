@@ -55,6 +55,7 @@ export type PlatformRuntimeProtocol =
   | 'projectLimits'
   | 'sandboxSnapshotLimits'
   | 'sandboxSizeLimit'
+  | 'managedOAuth'
   | 'runtimeLogs'
   | 'storageLocationHint'
   | 'securityAudits'
@@ -90,6 +91,8 @@ export const PLATFORM_RUNTIME_PROTOCOLS: Readonly<
   sandboxSnapshotLimits: { label: 'Sandbox snapshot limit protocol' },
   /** The API applies a plan's `sandboxMaxInstanceType`. */
   sandboxSizeLimit: { label: 'Sandbox size limit protocol' },
+  /** Routing reads the platform hostnames of a project's Managed OAuth application. */
+  managedOAuth: { label: 'Managed OAuth protocol' },
   /** The runtime honours `runtimeLogs: minimal` (PLATFORM_RUNTIME_LOGS). */
   runtimeLogs: { label: 'runtime logs protocol' },
   storageLocationHint: { label: 'storage location hint protocol' },

@@ -257,6 +257,26 @@ it('refuses a rollback past Sandbox size limits while a plan has one', async () 
   }
 });
 
+it('refuses a rollback past Managed OAuth while a project uses it or is still leaving it', async () => {
+  await database.exec(
+    'CREATE TABLE project_zero_trust (managed_oauth boolean, protected_application_platform_pending boolean, protected_application_platform_hostnames jsonb)',
+  );
+  const check = () =>
+    assertRollbackSafe({ query: (text) => database.query(text) }, ['managedOAuth']);
+  await database.exec('INSERT INTO project_zero_trust VALUES (false, false, NULL)');
+  await check();
+  for (const row of [
+    'true, false, NULL',
+    'false, true, NULL',
+    `false, false, '["a.example.com"]'`,
+  ]) {
+    await database.exec(
+      `DELETE FROM project_zero_trust; INSERT INTO project_zero_trust VALUES (${row})`,
+    );
+    await expect(check()).rejects.toThrow('Projects on this installation use Managed OAuth');
+  }
+});
+
 it('refuses a rollback past Sandbox snapshot limits only while the catalog saves one', async () => {
   await database.exec('CREATE TABLE platform_settings (key text, value jsonb)');
   const check = (flags: Parameters<typeof assertRollbackSafe>[1]) =>
