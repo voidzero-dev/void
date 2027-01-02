@@ -32,8 +32,12 @@ const NOW_SECONDS = Math.floor(NOW.getTime() / 1000);
 const TEAM_KEY = await generateKeyPair('RS256', { extractable: true });
 const OTHER_KEY = await generateKeyPair('RS256');
 const TEAM_PRIVATE_JWK = await exportJWK(TEAM_KEY.privateKey);
+const PQ_KEY = await generateKeyPair('ML-DSA-44', { extractable: true });
 const KEYS = createLocalJWKSet({
-  keys: [{ ...(await exportJWK(TEAM_KEY.publicKey)), kid: 'test-key', use: 'sig' }],
+  keys: [
+    { ...(await exportJWK(TEAM_KEY.publicKey)), kid: 'test-key', use: 'sig' },
+    { ...(await exportJWK(PQ_KEY.publicKey)), kid: 'pq-key', use: 'sig' },
+  ],
 });
 
 function claims(overrides: JWTPayload = {}): JWTPayload {
@@ -73,6 +77,13 @@ describe('verifyAccessJwt', () => {
       status: 'verified',
       identity: { email: 'person@example.com', name: 'Person Example' },
     });
+  });
+
+  it('accepts an ML-DSA-44 token from a key set that also holds RSA keys', async () => {
+    const token = await new SignJWT(claims())
+      .setProtectedHeader({ alg: 'ML-DSA-44', kid: 'pq-key' })
+      .sign(PQ_KEY.privateKey);
+    expect(await verify(token)).toMatchObject({ status: 'verified' });
   });
 
   it('takes the name from custom claims when the token has none', async () => {

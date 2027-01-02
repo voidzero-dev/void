@@ -19,13 +19,15 @@ const DEV_EMAIL = 'dev@example.test';
 
 const teamKey = await generateKeyPair('RS256', { extractable: true });
 const publicJwk = { ...(await exportJWK(teamKey.publicKey)), kid: 'team-key', use: 'sig' };
+const pqKey = await generateKeyPair('ML-DSA-44', { extractable: true });
+const pqJwk = { ...(await exportJWK(pqKey.publicKey)), kid: 'pq-key', use: 'sig' };
 
-/** Serves a team's certs, or fails like an unreachable Access when `up` is false. */
+/** Serves a team's signing keys, or fails like an unreachable Access when `up` is false. */
 async function certsServer(up: boolean) {
   const server = createServer((request, response) => {
-    if (up && request.url === '/cdn-cgi/access/certs') {
+    if (up && request.url === '/cdn-cgi/access/keys') {
       response.writeHead(200, { 'content-type': 'application/json' });
-      response.end(JSON.stringify({ keys: [publicJwk] }));
+      response.end(JSON.stringify({ keys: [publicJwk, pqJwk] }));
       return;
     }
     response.writeHead(503).end();
@@ -86,13 +88,31 @@ function sign(claims: JWTPayload = {}): Promise<string> {
     .sign(teamKey.privateKey);
 }
 
+function signPostQuantum(): Promise<string> {
+  const now = Math.floor(Date.now() / 1000);
+  return new SignJWT({
+    iss: team,
+    aud: [AUDIENCE],
+    email: 'Person@Example.test',
+    name: 'Person Example',
+    type: 'app',
+    iat: now - 60,
+    exp: now + 3600,
+  })
+    .setProtectedHeader({ alg: 'ML-DSA-44', kid: 'pq-key' })
+    .sign(pqKey.privateKey);
+}
+
 /**
  * A Void app whose `auth.ts` signs people in with `cloudflareAccess()`. `platform` adds the
  * binding that Void platform dispatch deploys with Workers it sets Access identity headers for.
  */
 const VOID_DEV_ACCESS_EMAIL = 'developer@example.test';
 
-async function createApp({ platform = false }: { platform?: boolean } = {}): Promise<string> {
+async function createApp({
+  platform = false,
+  compatibilityFlags = [],
+}: { platform?: boolean; compatibilityFlags?: Array<string> } = {}): Promise<string> {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'void-cloudflare-access-')));
   const write = async (path: string, source: string) => {
     const file = join(root, path);
@@ -114,7 +134,7 @@ async function createApp({ platform = false }: { platform?: boolean } = {}): Pro
     `export default ${JSON.stringify({
       worker: {
         compatibility_date: '2026-02-24',
-        compatibility_flags: ['nodejs_compat'],
+        compatibility_flags: ['nodejs_compat', ...compatibilityFlags],
         vars: {
           ACCESS_TEAM_DOMAIN: team,
           ACCESS_OUTAGE_TEAM_DOMAIN: outage.team,
@@ -413,6 +433,14 @@ function describeApp(mode: 'dev' | 'production') {
       const { body } = await me(jar, { token: await sign({ aud: ['another-app'] }) });
       expect(body.email).toBeNull();
       expect(jar.sessionToken()).toBeUndefined();
+    });
+
+    it('signs out an ML-DSA-44 request without webcrypto_modern_algorithms, keeping the session', async () => {
+      const jar = await signIn();
+      const session = jar.sessionToken();
+      const { body } = await me(jar, { token: await signPostQuantum() });
+      expect(body.email).toBeNull();
+      expect(jar.sessionToken()).toBe(session);
     });
 
     it('ends the session when a request carries no token, even with the email header', async () => {
@@ -813,6 +841,49 @@ function describeApp(mode: 'dev' | 'production') {
 
 describeApp('dev');
 describeApp('production');
+
+describe('cloudflareAccess() with webcrypto_modern_algorithms', () => {
+  let root: string;
+  let server: StartedServer;
+
+  beforeAll(async () => {
+    root = await createApp({ compatibilityFlags: ['webcrypto_modern_algorithms'] });
+    await run(root, cli, ['db', 'push']);
+    await run(root, vp, ['build'], { NODE_ENV: 'production' });
+    server = await startServer(
+      (port) =>
+        spawnTestServer(
+          process.execPath,
+          [vp, 'preview', '--host', '127.0.0.1', '--port', String(port), '--strictPort'],
+          { cwd: root, env: { ...process.env, VOID_INSPECTOR_PORT: 'false' } },
+        ),
+      60_000,
+      { expectStatus: 200 },
+    );
+  }, 150_000);
+
+  afterAll(async () => {
+    if (server) {
+      await killChild(server.child);
+    }
+    if (root) {
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    }
+  });
+
+  it.each([
+    ['ML-DSA-44', signPostQuantum],
+    ['RS256', () => sign()],
+  ])('signs a visitor in from an %s token', async (_alg, token) => {
+    const response = await fetch(`${server.base}/me`, {
+      headers: { 'cf-access-jwt-assertion': await token() },
+    });
+    expect(await response.json()).toEqual({
+      email: 'person@example.test',
+      name: 'Person Example',
+    });
+  });
+});
 
 describe('a production build behind Void platform dispatch', () => {
   let root: string;

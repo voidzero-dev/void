@@ -110,14 +110,15 @@ function normalizeAudiences(value: unknown): Array<string> {
 const certsByTeam = new Map<string, JWTVerifyGetKey>();
 
 /**
- * The team's signing keys from `/cdn-cgi/access/certs`, matched by `kid`.
+ * The team's signing keys from `/cdn-cgi/access/keys`, matched by `kid`.
+ * `/cdn-cgi/access/certs` leaves out ML-DSA-44 keys.
  * One key set per team per isolate, so requests reuse fetched keys. jose
  * refetches them after `CERTS_MAX_AGE_MS` or for an unknown `kid`.
  */
 function accessCerts(teamDomain: string): JWTVerifyGetKey {
   let keys = certsByTeam.get(teamDomain);
   if (!keys) {
-    keys = createRemoteJWKSet(new URL(`${teamDomain}/cdn-cgi/access/certs`), {
+    keys = createRemoteJWKSet(new URL(`${teamDomain}/cdn-cgi/access/keys`), {
       timeoutDuration: CERTS_TIMEOUT_MS,
       cacheMaxAge: CERTS_MAX_AGE_MS,
     });
@@ -141,7 +142,7 @@ function identityFromClaims(payload: JWTPayload): CloudflareAccessIdentity | nul
 }
 
 /**
- * Verifies an Access application token: RS256 with one of the team's keys,
+ * Verifies an Access application token: RS256 or ML-DSA-44 with one of the team's keys,
  * issued by the team, for one of the audiences, unexpired, not issued in the
  * future, and `type: "app"`. The identity comes only from the verified claims.
  */
@@ -158,7 +159,7 @@ export async function verifyAccessJwt(
     const { payload } = await jwtVerify(token, keys, {
       issuer: config.teamDomain,
       audience: config.audiences,
-      algorithms: ['RS256'],
+      algorithms: ['RS256', 'ML-DSA-44'],
       requiredClaims: ['iss', 'aud', 'exp', 'iat', 'type'],
       // Access tokens carry `nbf`, which jose checks before the `iat` check below.
       clockTolerance: MAX_IAT_SKEW_SECONDS,

@@ -418,6 +418,21 @@ Put the whole app behind the Access application. A request that reaches it witho
 
 On each request, Void verifies the signed token that Access adds in the `Cf-Access-Jwt-Assertion` header. It checks the token against your team's signing keys, its issuer, its audience and its expiry. The first time someone visits, Void creates their user from the token's email and name, or signs them in to the existing account with that email. After that, `getUser()` and `requireAuth(c)` work as they do with any other sign-in method.
 
+Void accepts tokens signed with `RS256`, the Access default, or [`ML-DSA-44`](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/#post-quantum-jwt-signing), and reads your team's keys from `/cdn-cgi/access/keys`. Before you switch an Access application to `ML-DSA-44`, add the `webcrypto_modern_algorithms` compatibility flag to your app and deploy it. Without the flag, the Worker can't verify those tokens, so their requests are signed out.
+
+```ts
+// void.config.ts
+import { defineConfig } from 'void/config';
+
+export default defineConfig({
+  worker: {
+    compatibility_flags: ['nodejs_compat', 'webcrypto_modern_algorithms'],
+  },
+});
+```
+
+On a Void platform, the platform's own token checks still accept only `RS256`, so keep the Access applications it verifies on `RS256`. Where the platform verifies a request, an `ML-DSA-44` token gets a `403` response, even with the compatibility flag on your app.
+
 - A session lasts only while the requests carry a valid token for the same person. A request without one ends the session. A token for someone else replaces it.
 - If Access's signing keys can't be fetched, the request is signed out but the session is kept.
 - Void reads only the `Cf-Access-Jwt-Assertion` header. It ignores the unsigned `Cf-Access-Authenticated-User-Email` header and the `CF_Authorization` cookie. If you keep the plugin on a Void platform, it uses the identity the platform verified, and the AUD the platform verified must still be in `audience`. Ask your platform operator for it. Each request also carries it as [`Void-Access-Audience`](./platform/administration/zero-trust.md#what-your-app-receives).
