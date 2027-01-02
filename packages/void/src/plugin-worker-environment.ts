@@ -146,6 +146,34 @@ export function createBareVoidRedirectPlugin(): Plugin {
 }
 
 /**
+ * Prepare every Worker for `waitUntil()` and `env`, and each one whose entry the app wrote for
+ * `beginRequest()`: the main Worker of an app with `cloudflare.main`, and every auxiliary Worker. The
+ * entry that Void generates for `generatedEntry` begins requests itself.
+ *
+ * Cloudflare's plugin starts each Worker at this module, before the app's entry, so it doesn't
+ * matter how or when the helpers get into the Worker, such as with a `require()` in a dependency. A
+ * request needs `AsyncLocalStorage`. The same plugin lists `node:async_hooks` as a builtin of a Worker
+ * that has it, from the final flags and compatibility date.
+ */
+export function createWorkerRequestSupportPlugin(generatedEntry?: string): Plugin {
+  return {
+    name: 'void:worker-request-support',
+    transform: {
+      filter: { id: /^\0virtual:cloudflare\/worker-entry$/ },
+      handler(code) {
+        const { name, config } = this.environment;
+        const support = [import.meta.resolve('#self/runtime/cloudflare-module')];
+        if (name !== generatedEntry && config.resolve.builtins.includes('node:async_hooks')) {
+          support.push(import.meta.resolve('#self/runtime/request-support'));
+        }
+        const imports = support.map((url) => `import ${JSON.stringify(fileURLToPath(url))};\n`);
+        return { code: imports.join('') + code, map: null };
+      },
+    },
+  };
+}
+
+/**
  * Make Hono's compress() do nothing in workerd. The runtime compresses each response by its
  * Content-Encoding header, so a body that compress() already compressed would be compressed
  * twice, and Cloudflare compresses responses for clients that accept it.

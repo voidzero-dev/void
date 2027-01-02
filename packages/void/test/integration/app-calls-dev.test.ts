@@ -241,6 +241,10 @@ export const GET = defineHandler(async (c) => {
   }
 });
 `,
+    'routes/begin.ts': `import { beginRequest, defineHandler } from 'void';
+import { callApp } from 'void/apps';
+export const GET = defineHandler(async () => beginRequest(() => callApp('inbox', '/api/notifications')));
+`,
     'routes/asked.ts': `import { defineHandler } from 'void';
 import { asked } from '../src/ask';
 export const GET = defineHandler((c) => c.json(asked));
@@ -339,6 +343,16 @@ describe('app calls between two void dev servers', () => {
     await fetch(`${dashboard.base}/late`, { method: 'POST' });
     const response = await fetch(`${dashboard.base}/late?after=${after}`);
     expect(await response.json(), dashboard.output().slice(-3000)).toEqual({ person });
+  });
+
+  it('calls for the same user from beginRequest()', async () => {
+    const response = await fetch(`${dashboard.base}/begin`);
+    expect(await response.json(), dashboard.output().slice(-3000)).toEqual({
+      caller: { app: 'dashboard' },
+      person: { email: CALLER_DEV_EMAIL, name: null, sub: null },
+      user: CALLER_DEV_EMAIL,
+      depth: null,
+    });
   });
 
   it('keeps the original person and deadline when the server pulls the response body', async () => {

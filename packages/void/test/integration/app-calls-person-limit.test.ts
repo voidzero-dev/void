@@ -145,6 +145,27 @@ export const GET = defineHandler(() => {
   })()));
 });
 `,
+  // Who the user is, and who a call is for, at each point of what `beginRequest()` returns.
+  'routes/begin.ts': `import { beginRequest, defineHandler } from 'void';
+import { getUser } from 'void/auth';
+import { whoIsAsking } from '../src/ask';
+const encoder = new TextEncoder();
+const ask = async () => JSON.stringify([getUser()?.email ?? null, await whoIsAsking()]);
+const send = async (controller) => {
+  controller.enqueue(encoder.encode(await ask()));
+  controller.close();
+};
+const answers = {
+  fn: async () => new Response(await ask()),
+  start: () => new Response(new ReadableStream({ start: send })),
+  pull: () => new Response(new ReadableStream({ pull: send })),
+  'pull without a queue': () => new Response(new ReadableStream({ pull: send }, { highWaterMark: 0 })),
+  'an async generator': () => new Response(ReadableStream.from((async function* () {
+    yield encoder.encode(await ask());
+  })())),
+};
+export const GET = defineHandler((c) => beginRequest(() => answers[c.req.query('from')]()));
+`,
   // Pass on what the file Worker, or the inbox, answers.
   'routes/partial.ts': `import { defineHandler } from 'void';
 export const GET = defineHandler((c) => c.env.FILES.fetch(c.req.url));
@@ -409,6 +430,15 @@ describe('a call for a person on a native deploy', () => {
     const response = await dashboard(`/call?after=${after}`, await signedIn());
     expect(await response.json()).toEqual({ person });
   });
+
+  it.each(['fn', 'start', 'pull', 'pull without a queue', 'an async generator'])(
+    'is for the signed-in user in beginRequest(), from %s',
+    async (from) => {
+      await stopClock();
+      const response = await dashboard(`/begin?from=${encodeURIComponent(from)}`, await signedIn());
+      expect(await response.json()).toEqual([PERSON, PERSON]);
+    },
+  );
 
   it('counts from when the request entered, not from when the person was verified', async () => {
     const late = async () => ({ headers: { 'x-late-token': await accessToken() } });

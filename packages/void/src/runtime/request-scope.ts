@@ -2,14 +2,20 @@
  * The request scope, on the server only.
  *
  * One scope exists per invocation: an HTTP request, cron run, queue batch, email,
- * WebSocket message or Durable Object call. Void's entry points open it through
+ * WebSocket route event, Durable State call or workflow step. Void's entry points open it through
  * `withRuntimeEnv`, framework wrappers through `withFrameworkRequest`, and nested calls
  * (rewrites, fallbacks) reuse it. Request locals and `waitUntil()` from `request-local.ts`
  * read the same store through `globalThis`, so that module never imports this one.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { onWorkerd, REQUEST_SCOPE_SYMBOL } from './request-local.ts';
-import type { RequestLocal, RequestScopeView } from './request-local.ts';
+import {
+  keepWork,
+  onWorkerd,
+  REQUEST_SCOPE_SYMBOL,
+  REQUEST_SERVER_API_SYMBOL,
+  requireCloudflareWaitUntil,
+} from './request-local.ts';
+import type { RequestLocal, RequestScopeView, RequestServerApi } from './request-local.ts';
 import { isPrerender } from './routing/prerender-context.ts';
 
 /**
@@ -37,33 +43,25 @@ export type RuntimeRequestScope = RequestScopeView & {
 
 // Every copy of this module and of `request-local.ts` shares one store, under the key
 // `request-local.ts` documents.
-const shared = globalThis as { [REQUEST_SCOPE_SYMBOL]?: AsyncLocalStorage<RuntimeRequestScope> };
+const shared = globalThis as {
+  [REQUEST_SCOPE_SYMBOL]?: AsyncLocalStorage<RuntimeRequestScope>;
+  [REQUEST_SERVER_API_SYMBOL]?: RequestServerApi;
+};
 shared[REQUEST_SCOPE_SYMBOL] ??= new AsyncLocalStorage<RuntimeRequestScope>();
 const requestScopeStorage: AsyncLocalStorage<RuntimeRequestScope> = shared[REQUEST_SCOPE_SYMBOL];
 
 function trackBackgroundWork(scope: RuntimeRequestScope, promise: Promise<unknown>): void {
-  // workerd cancels a request's work once the response ends unless its own `waitUntil` holds
-  // it, so every entry point there passes one. Node targets have none: the server process
-  // keeps the work running.
-  if (!scope.host && onWorkerd()) {
-    throw new Error(
-      "waitUntil() can't keep this invocation alive: the entry point that opened the request " +
-        "passed Void no execution context. This is a bug in Void's integration; please report it.",
-    );
-  }
-  const work: Promise<void> = Promise.resolve(promise).then(
-    () => {},
-    (error: unknown) => {
-      if (scope.onBackgroundError) {
-        scope.onBackgroundError(error);
-        return;
-      }
-      console.error('[void] waitUntil() work failed:', error);
-    },
-  );
+  const { host } = scope;
+  // workerd cancels a request's work once the response ends unless a `waitUntil` holds it. At
+  // module scope there is none. Node targets need none: the server process keeps the work running.
+  const keep = host
+    ? (kept: Promise<void>) => host.waitUntil(kept)
+    : onWorkerd()
+      ? requireCloudflareWaitUntil()
+      : () => {};
+  const work = keepWork(keep, promise, scope.onBackgroundError);
   scope.background.add(work);
   void work.then(() => scope.background.delete(work));
-  scope.host?.waitUntil(work);
 }
 
 /** @internal Read a local without throwing outside a request. */
@@ -88,6 +86,17 @@ function createScope(
     waitUntil: (promise) => trackBackgroundWork(scope, promise),
   };
   return scope;
+}
+
+const serverApi: RequestServerApi = (shared[REQUEST_SERVER_API_SYMBOL] ??= {});
+
+/**
+ * @internal Lets every copy of Void begin requests with `beginRequest()`. Only the app's version may
+ * call it, because the `void/db` it brings has to treat `startedByApp` requests as its docs say.
+ */
+export function allowBeginRequest(): void {
+  serverApi.begin = (fn) =>
+    requestScopeStorage.run({ ...createScope(false, undefined), startedByApp: true }, fn);
 }
 
 async function settleBackground(scope: RuntimeRequestScope): Promise<void> {

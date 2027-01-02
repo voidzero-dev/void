@@ -27,8 +27,10 @@
   ],
   "type": "module",
   "imports": {
-    "#self/_env": "./dist/runtime/env/runtime.mjs",
+    "#self/_env": "./dist/runtime/env/host.mjs",
     "#self/ai-search-local": "./dist/runtime/ai-search/local-worker.mjs",
+    "#self/runtime/request-support": "./dist/runtime/request-support.mjs",
+    "#self/runtime/cloudflare-module": "./dist/runtime/cloudflare-module.mjs",
     "#self/runtime/db-session": "./dist/runtime/db/session.mjs",
     "#self/email": "./dist/runtime/email/index.mjs",
     "#self/env": "./dist/runtime/env/public.mjs",
@@ -378,9 +380,9 @@
       }
     },
     "./_env": {
-      "types": "./dist/runtime/env/runtime.d.mts",
-      "import": "./dist/runtime/env/runtime.mjs",
-      "require": "./dist/runtime/env/runtime.mjs"
+      "types": "./dist/runtime/env/host.d.mts",
+      "import": "./dist/runtime/env/host.mjs",
+      "require": "./dist/runtime/env/host.mjs"
     },
     "./_pages-render": {
       "types": "./dist/pages/render-imports.d.mts",

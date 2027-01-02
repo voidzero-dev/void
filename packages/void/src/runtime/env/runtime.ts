@@ -1,8 +1,8 @@
-import { readRequestResource } from '../request-local.ts';
+import { onWorkerd, readRequestResource } from '../request-local.ts';
 import { getRequestScope, openRequest, runRequestToCompletion } from '../request-scope.ts';
 import type { WaitUntilHost } from '../request-scope.ts';
 /**
- * Public runtime env API — exposed via "void/_env".
+ * Public runtime env API — exposed via "void/_env", through `host.ts`.
  *
  * All exports from this module are accessible to user code.
  * Internal platform bindings (__VOID_*, __PROJECT_*) are filtered
@@ -19,18 +19,25 @@ import {
 import type { RuntimeEnv } from './raw.ts';
 
 export type { RuntimeEnv };
+/** @internal SvelteKit's generated hooks ask it. */
+export { onWorkerd };
 
-/** @internal Reuse a resource only within the current runtime request. */
+/**
+ * @internal Reuse a resource only within the current runtime request. Database clients pass
+ * `outsideScope`. It also applies in a request that `beginRequest()` started, whose code may enter a
+ * Durable Object's critical section: a query there on a connection opened before it never gets its
+ * answer.
+ */
 export function getRuntimeRequestResource<T>(
   key: object,
   initialize: () => T,
   outsideScope?: () => T,
 ): T {
   const scope = getRequestScope();
+  if (outsideScope && (!scope || scope.startedByApp)) {
+    return outsideScope();
+  }
   if (!scope) {
-    if (outsideScope) {
-      return outsideScope();
-    }
     throw new Error('env: Request-scoped resource is unavailable outside a runtime handler.');
   }
   return readRequestResource(scope.resources, key, initialize);

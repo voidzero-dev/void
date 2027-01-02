@@ -70,7 +70,9 @@ Choose the relevant page under that docs root.
 - Import Cloudflare types such as `KVNamespace` with `import type` from `void/cloudflare`. They are
   not global. See `guide/type-safety.md#cloudflare-types`, also for `HTMLRewriter`.
 - For per-request state, read `guide/request-state.md`. Use `requestLocal()` from `void`, not
-  `authContext` or a new `AsyncLocalStorage`.
+  `authContext` or a new `AsyncLocalStorage`. In a native Durable Object class, wrap the work in
+  `beginRequest()` first. In a route, `beginRequest()` keeps the route's request and signed-in
+  user. See `guide/durable-state.md#native-requests`.
 - Global middleware and routes don't run for cron jobs or queue batches. Put their logging or
   timing in the handler. See `guide/jobs.md#logging-and-timing`.
 - For work a response shouldn't wait for, use `waitUntil()` from `void`, which works on every

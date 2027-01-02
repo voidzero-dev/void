@@ -1,10 +1,15 @@
 import { readFileSync } from 'node:fs';
-import { matchesGlob, relative } from 'pathslash';
+import { fileURLToPath } from 'node:url';
+import { join, matchesGlob, relative } from 'pathslash';
 import type { Plugin } from 'vite';
+import { isPathInside } from './path-inside.ts';
 import { cloudflare } from './plugin-cloudflare.ts';
 import type { WorkerConfig } from './plugin-cloudflare.ts';
 import { DEFAULT_WORKER_ENVIRONMENT_NAME } from './plugin-worker-environment.ts';
 import { workerModuleEmitter } from './plugin-worker-module-emitter.ts';
+
+// Void's own built files are always code. A rule of the app such as `**/*.mjs` matches them too.
+const voidDist = join(fileURLToPath(import.meta.resolve('#self/_env')), '../../..');
 
 export function cloudflareWithModuleRules(
   root: string,
@@ -32,7 +37,12 @@ export function cloudflareWithModuleRules(
           return;
         }
         const result = await this.resolve(source, importer, { skipSelf: true });
-        if (!result || result.external || result.id.includes('?')) {
+        if (
+          !result ||
+          result.external ||
+          result.id.includes('?') ||
+          isPathInside(voidDist, result.id)
+        ) {
           return;
         }
         const path = relative(root, result.id);

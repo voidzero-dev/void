@@ -3,8 +3,8 @@ import {
   withFrameworkRequest,
   withRuntimeEnv,
   withRuntimeRequest,
-} from '../../src/runtime/env/runtime.ts';
-import { waitUntil } from '../../src/runtime/handler/index.ts';
+} from '../../src/runtime/env/host.ts';
+import { beginRequest, waitUntil } from '../../src/runtime/handler/index.ts';
 import { withPrerender } from '../../src/runtime/routing/prerender-context.ts';
 
 function fakeHost() {
@@ -82,12 +82,41 @@ describe('waitUntil', () => {
     await vi.waitFor(() => expect(events).toEqual(['done']));
   });
 
-  it('throws on workerd when the entry point passed no waitUntil', () => {
-    // workerd would cancel the work once the response ends, so a missing hand-off fails loudly.
-    vi.stubGlobal('navigator', { userAgent: 'Cloudflare-Workers' });
-    expect(() => withRuntimeEnv({}, () => waitUntil(Promise.resolve()))).toThrow(
-      "waitUntil() can't keep this invocation alive",
-    );
+  it('throws on workerd where nothing can keep the work alive, such as at module scope', () => {
+    vi.stubGlobal('Cloudflare', { compatibilityFlags: {} });
+    const start = () => waitUntil(Promise.resolve());
+    for (const run of [start, () => beginRequest(start), () => withRuntimeEnv({}, start)]) {
+      expect(run).toThrow('waitUntil() ran outside a request.');
+    }
+  });
+
+  it('leaves work alone that nothing can keep alive, so the caller can still run it', async () => {
+    const failing = {
+      waitUntil() {
+        throw new Error('This context has no invocation.');
+      },
+    };
+    const cases: Array<[run: (start: () => void) => void, message: string]> = [
+      [(start) => start(), 'ran outside a request.'],
+      [(start) => withRuntimeEnv({}, start, failing), 'no invocation'],
+      [
+        (start) => {
+          vi.stubGlobal('Cloudflare', { compatibilityFlags: {} });
+          beginRequest(start);
+        },
+        'ran outside a request.',
+      ],
+    ];
+    for (const [run, message] of cases) {
+      const insert = vi.fn(() => Promise.resolve('row'));
+      // A query runs each time something calls its `then()`.
+      const query = { then: (...on: Parameters<Promise<string>['then']>) => insert().then(...on) };
+      expect(() => run(() => waitUntil(query as Promise<string>))).toThrow(message);
+      await later('settled');
+      expect(insert).not.toHaveBeenCalled();
+      expect(await query).toBe('row');
+      expect(insert).toHaveBeenCalledTimes(1);
+    }
   });
 
   it('throws outside a request', () => {

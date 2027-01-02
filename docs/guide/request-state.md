@@ -93,23 +93,30 @@ For state your own code keeps, prefer `requestLocal()`. It also covers cron runs
 
 One request is one invocation of your Worker:
 
-| Entry point                                    | Scope                                                      |
-| ---------------------------------------------- | ---------------------------------------------------------- |
-| HTTP: middleware, route handlers, page loaders | One per incoming request. Rewrites and fallbacks share it. |
-| Page rendering and `defer()` streaming         | Its page request, while chunks stream.                     |
-| [WebSocket rooms](./websockets.md)             | The upgrade, and each message and close, on their own.     |
-| [Cron jobs](./jobs.md)                         | One per run.                                               |
-| [Queue consumers](./queues.md)                 | One per batch.                                             |
-| [Inbound email](./email/receiving.md)          | One per message.                                           |
-| [`testEnv.run()`](./testing.md#request-state)  | One per `run()`.                                           |
+| Entry point                                                      | Scope                                                      |
+| ---------------------------------------------------------------- | ---------------------------------------------------------- |
+| HTTP: middleware, route handlers, page loaders                   | One per incoming request. Rewrites and fallbacks share it. |
+| Page rendering and `defer()` streaming                           | Its page request, while chunks stream.                     |
+| [WebSocket rooms](./websockets.md)                               | The upgrade, and each message and close, on their own.     |
+| [Durable State](./durable-state.md)                              | One per method call, `fetch` and alarm.                    |
+| [Workflows](./workflows.md)                                      | The run, and each attempt of a step, on their own.         |
+| [Cron jobs](./jobs.md)                                           | One per run.                                               |
+| [Queue consumers](./queues.md)                                   | One per batch.                                             |
+| [Inbound email](./email/receiving.md)                            | One per message.                                           |
+| [`testEnv.run()`](./testing.md#request-state)                    | One per `run()`.                                           |
+| [`beginRequest()`](../reference/api/handlers.md#beginrequest-fn) | One per call, where Void started none.                     |
 
 ## Outside a request {#outside-a-request}
 
 `.get()` and `.set()` throw when no request is running, such as at module top level, in `void.config.ts` or in a build script:
 
 ```txt
-Error: requestLocal.get() ran outside a request. Requests begin when Void receives an HTTP request, cron run, queue batch, email, WebSocket message or Durable Object call. In tests, call it inside testEnv.run().
+Error: requestLocal.get() ran outside a request. Void begins one for an HTTP request, cron run, queue batch, email, WebSocket route event, Durable State call or workflow step, but not for a native Durable Object class. Begin one there with beginRequest() from void. In tests, call it inside testEnv.run().
 ```
+
+A [native Durable Object class](./durable-state.md#native-requests) runs outside a request too. Pass its work to `beginRequest()` from `void`.
+
+A timer belongs to the request that created it. One that you create in a route keeps that route's request locals and signed-in user, also when it calls `beginRequest()`. On Cloudflare, a listener on a WebSocket runs outside a request, also when a route added it. A listener on your own `EventTarget` or `AbortController` runs in the request that dispatches the event, which can be another user's.
 
 An error at the line that's wrong is easier to fix than a value that's quietly missing. `getUser()` and `getSession()` from `void/auth` still return `null` outside a request.
 

@@ -1,5 +1,9 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { currentRequestResources, requestLocal } from '../runtime/request-local.ts';
+import {
+  currentRequestResources,
+  requestLocal,
+  sharedRequestLocal,
+} from '../runtime/request-local.ts';
 import type { RequestLocal } from '../runtime/request-local.ts';
 
 /**
@@ -39,8 +43,10 @@ renderImportsGlobal[RENDER_MODULES_SYMBOL] ??= requestLocal<RenderModules | unde
   () => undefined,
 );
 renderImportsGlobal[IMPORTED_MODULES_SYMBOL] ??= { loaded: new Set(), inFlight: new Map() };
-const renderModulesLocal: RequestLocal<RenderModules | undefined> =
-  renderImportsGlobal[RENDER_MODULES_SYMBOL];
+const renderModulesLocal = sharedRequestLocal(
+  renderImportsGlobal[RENDER_MODULES_SYMBOL],
+  () => undefined,
+);
 const importedModules: ImportedModules = renderImportsGlobal[IMPORTED_MODULES_SYMBOL];
 
 /**

@@ -307,9 +307,56 @@ interface RequestLocal<T> {
 }
 ```
 
+## `beginRequest(fn)` {#beginrequest-fn}
+
+Runs `fn` in a [request](../../guide/request-state.md) and returns what it returns. If that is a database query, `beginRequest()` runs it in the request and returns a promise of its result. Use it where Void starts no request, such as in a native Durable Object class, so that `requestLocal()` works. See [Background work and request state](../../guide/durable-state.md#native-requests).
+
+| Where you call it                                                                                                   | What it does                 |
+| ------------------------------------------------------------------------------------------------------------------- | ---------------------------- |
+| In a request that Void started, such as a route, page, middleware, cron job, queue consumer or Durable State method | Runs `fn` in that request.   |
+| Outside a request, such as in a `defineDurableObject()` class                                                       | Starts a new, empty request. |
+| Inside a request that another `beginRequest()` started                                                              | Starts a new, empty request. |
+
+In an empty request, `getUser()` returns `null` and `requestLocal()` values start with their `init`.
+
+In a request that Void started, nothing changes for `fn`. `beginRequest()` doesn't sign the user out: `getUser()` returns the same user, and [`callApp()`](../../guide/calling-another-app.md) calls for that user.
+
+A package you install can bundle its own copy of Void and call `beginRequest()` from it. With void 1.22 or older in your app, it throws before it runs `fn`:
+
+```txt
+Error: beginRequest() needs Void's server runtime, which isn't loaded here. A Worker with its own entry needs the nodejs_als or nodejs_compat flag. In tests, call it inside testEnv.run(). If a dependency calls it, the app may need a newer version of void.
+```
+
+With void 1.17 to 1.22, it still works inside a request that Void started, such as a route. Update `void` in your app to use it anywhere else. The `void/db` of an older version keeps one PostgreSQL or MySQL connection for the whole request, and a query on it inside `ctx.blockConcurrencyWhile()` would wait until that call ends.
+
+A timer that you create in a route keeps that route's request, with its signed-in user, also when it calls `beginRequest()`.
+
+A WebSocket listener doesn't, on Cloudflare. It runs outside a request, also when a route added it, so `beginRequest()` starts an empty one there, without a user. On other targets, such as Node.js, it can still run in the route's request.
+
+A listener on your own `EventTarget` or `AbortController` runs in the request that dispatches the event. That can be another user's request, and then `getUser()` returns that other user. If a listener needs the user of the route that added it, read the user in the route and pass it on.
+
+```ts
+import { beginRequest } from 'void';
+import { sendReminders } from '../src/reminders';
+
+export async function onTimer() {
+  await beginRequest(() => sendReminders());
+}
+```
+
+**Signature:**
+
+```ts
+function beginRequest<T>(
+  fn: () => T,
+): T extends { then: (...args: never) => unknown } ? Promise<Awaited<T>> : T;
+```
+
 ## `waitUntil(promise)` {#waituntil-promise}
 
-Keeps the current invocation alive until `promise` settles, without delaying the response. Works in any code that runs during a request, including cron jobs, queue consumers, WebSocket hooks and Durable Object methods. A rejection is logged, not thrown. Throws outside a request. See [Background work](../../guide/server-routing.md#background-work).
+Keeps the current invocation alive until `promise` settles, without delaying the response. Works in any code that runs during a request, including cron jobs, queue consumers and WebSocket hooks. On Cloudflare it also works outside one, such as in a native Durable Object class; on other targets it throws there. A rejection is logged, not thrown. See [Background work](../../guide/server-routing.md#background-work).
+
+If it throws, a database query that you passed to it hasn't run, so you can catch the error and await the query instead.
 
 ```ts
 import { defineHandler, waitUntil } from 'void';

@@ -661,7 +661,8 @@ export function createWebSocketDurableObject(
     async __voidRoomAction(request: RoomActionRequest): Promise<unknown> {
       return withRuntimeEnv(
         this.env,
-        () => {
+        // Await inside the request: an action can return a query, which runs once it's awaited.
+        async () => {
           const actions = definition.__kind === 'room' ? definition.actions : undefined;
           const action =
             actions && Object.hasOwn(actions, request.name) ? actions[request.name] : undefined;

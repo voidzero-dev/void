@@ -258,3 +258,39 @@ export default Workspace;
 ```
 
 Call `Workspace.get('project-id')` from a server handler to obtain its typed stub. Keep the resource name and instance name stable across deployments to retain storage.
+
+### Background work and request state {#native-requests}
+
+[`waitUntil()`](./server-routing.md#background-work) from `void` works anywhere in the class: in its methods, `alarm()`, a timer, or a listener on a WebSocket the object opened.
+
+Void doesn't begin a [request](./request-state.md) when Cloudflare calls the class, so `requestLocal()` throws there. Begin one yourself with `beginRequest()` around the work that uses it:
+
+```ts
+// durable-objects/workspace.ts
+import { DurableObject } from 'cloudflare:workers';
+import { beginRequest, waitUntil } from 'void';
+import { defineDurableObject } from 'void/durable';
+import { handleMessage, sendReminders } from '../src/workspace';
+
+class WorkspaceObject extends DurableObject {
+  async alarm() {
+    await beginRequest(() => sendReminders());
+  }
+
+  async follow(url: string) {
+    const { webSocket } = await fetch(url, { headers: { Upgrade: 'websocket' } });
+    if (!webSocket) throw new Error('The server refused the WebSocket.');
+    webSocket.accept();
+    webSocket.addEventListener('message', ({ data }) => {
+      waitUntil(beginRequest(() => handleMessage(String(data))));
+    });
+  }
+}
+
+export const Workspace = defineDurableObject({ name: 'workspace', class: WorkspaceObject });
+export default Workspace;
+```
+
+In the class, each `beginRequest()` starts a new, empty request, also inside another one. What one message kept in a request local is gone for the next, and no user is signed in. In a route, `beginRequest()` [uses the route's request](../reference/api/handlers.md#beginrequest-fn) instead.
+
+Queries through `db` from `void/db` work with or without a request. In the class, each opens its own PostgreSQL or MySQL connection and closes it right after the query, or reads D1 from the primary. Queries inside `db.transaction()` share one connection.

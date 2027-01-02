@@ -1,7 +1,11 @@
 import { parseSync } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { getRawRuntimeEnv } from '../../src/runtime/env/raw.ts';
-import { getRuntimeRequestResource, withFrameworkRequest } from '../../src/runtime/env/runtime.ts';
+import {
+  getRuntimeRequestResource,
+  onWorkerd,
+  withFrameworkRequest,
+} from '../../src/runtime/env/runtime.ts';
 import {
   injectSvelteKitBuildHooks,
   injectSvelteKitHooks,
@@ -92,7 +96,7 @@ export async function get_hooks ( ) {
       ['Kit 3 prerendering in Node', { platform: false, workerd: false, scoped: true }],
     ])('runs requests of %s in the request scope it can reach', async (_name, kit) => {
       if (kit.workerd) {
-        vi.stubGlobal('navigator', { userAgent: 'Cloudflare-Workers' });
+        vi.stubGlobal('Cloudflare', { compatibilityFlags: {} });
       }
       const env = { name: 'bindings' };
       // void/db keeps its pool in a request resource like this one.
@@ -109,7 +113,7 @@ export async function get_hooks ( ) {
       });
       const load = vi.fn(async (id: string) => {
         if (id === '/void/env.mjs') {
-          return { withFrameworkRequest };
+          return { onWorkerd, withFrameworkRequest };
         }
         if (id === 'cloudflare:workers') {
           return { env };

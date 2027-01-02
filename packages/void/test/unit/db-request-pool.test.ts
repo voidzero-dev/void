@@ -1,14 +1,15 @@
 import { once } from 'node:events';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import type { AddressInfo } from 'node:net';
+import type { AddressInfo, Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { PGlite } from '@electric-sql/pglite';
 import { createServer } from 'pglite-server';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vite-plus/test';
 import { drizzlePlugin } from '../../src/plugin-drizzle.ts';
-import { withRuntimeEnv } from '../../src/runtime/env/runtime.ts';
+import { withRuntimeEnv } from '../../src/runtime/env/host.ts';
+import { beginRequest } from '../../src/runtime/request-local.ts';
 import { startFakeMySqlServer } from '../helpers/fake-mysql-server.ts';
 import type { FakeMySqlServer } from '../helpers/fake-mysql-server.ts';
 import { loadVirtualModule } from '../helpers/vite-hooks.ts';
@@ -63,7 +64,7 @@ export const users = mysqlTable('users', { id: int('id').primaryKey(), name: var
   );
 
   const plugin = drizzlePlugin(root, false, dialect);
-  const envUrl = new URL('../../src/runtime/env/runtime.ts', import.meta.url).href;
+  const envUrl = new URL('../../src/runtime/env/host.ts', import.meta.url).href;
   const stateKey = `__void_db_request_pools_${crypto.randomUUID().replaceAll('-', '')}`;
   const state = { pools: [] as Array<Pool>, checkouts: 0 };
   (globalThis as Record<string, unknown>)[stateKey] = state;
@@ -130,6 +131,8 @@ describe.each(['postgresql', 'mysql'] as const)('void/db %s across requests', (d
   let pglite: PGlite | undefined;
   let pgServer: ReturnType<typeof createServer> | undefined;
   let mysqlServer: FakeMySqlServer | undefined;
+  const pgSockets = new Set<Socket>();
+  const openConnections = () => mysqlServer?.openConnections() ?? pgSockets.size;
 
   beforeAll(
     async () => {
@@ -141,6 +144,10 @@ describe.each(['postgresql', 'mysql'] as const)('void/db %s across requests', (d
         await pglite.exec('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL);');
         await pglite.exec("INSERT INTO users VALUES (1, 'Ada'), (2, 'Linus');");
         pgServer = createServer(pglite);
+        pgServer.on('connection', (socket: Socket) => {
+          pgSockets.add(socket);
+          socket.once('close', () => pgSockets.delete(socket));
+        });
         pgServer.listen(0, '127.0.0.1');
         await once(pgServer, 'listening');
         url = `postgresql://postgres@127.0.0.1:${(pgServer.address() as AddressInfo).port}/postgres`;
@@ -191,6 +198,25 @@ describe.each(['postgresql', 'mysql'] as const)('void/db %s across requests', (d
     // One checkout holds the connection for the whole transaction; drizzle only does that for
     // a pool, so a stand-in client must still look like one.
     expect(state.checkouts).toBe(1);
+  });
+
+  // Each query there has a pool of its own, which nothing uses again. PostgreSQL allows 100
+  // connections by default, so a loop must not hold one per query.
+  it('closes the connection of each query in beginRequest() after it', async () => {
+    const { db, users, request } = await loadDb(dialect, url);
+
+    const rows = await beginRequest(() =>
+      request(async () => {
+        for (let query = 0; query < 20; query++) {
+          await db.select().from(users);
+          // The server sees the connection close a moment later. An idle one stays for a second.
+          await vi.waitFor(() => expect(openConnections()).toBe(0), { timeout: 400, interval: 5 });
+        }
+        return db.transaction(async (tx) => tx.select().from(users));
+      }),
+    );
+
+    expect(rows).toEqual(USERS);
   });
 
   it('builds one pool for a transaction outside a request scope', async () => {

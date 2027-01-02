@@ -20,7 +20,7 @@ import { recordAppCallScope } from '../runtime/app-call/state.ts';
 import type { AuthState, AuthUser } from '../runtime/auth/index.ts';
 import { withAuthState } from '../runtime/auth/state.ts';
 import type { MigrationEntry } from '../runtime/db/migrations/d1-handler.ts';
-import { withRuntimeRequest } from '../runtime/env/runtime.ts';
+import { withRuntimeRequest } from '../runtime/env/host.ts';
 import type { ActionHandle } from '../runtime/ws/action-handle.ts';
 import { DEFAULT_WORKER_COMPAT_DATE } from '../shared/browser-compat.ts';
 import { publicRoutePattern } from '../shared/route-segment.ts';

@@ -878,6 +878,7 @@ export function voidPlugin(options?: {
   if (standalone) {
     return [
       createCloudflareBuiltinsExternalPlugin(),
+      createBareVoidRedirectPlugin(),
       createDefaultWorkerEnvironmentPlugin(),
       envPlugin,
       envSchemaPlugin(root, { onSchema: applyEnvSchema }),
@@ -901,7 +902,6 @@ export function voidPlugin(options?: {
       framework,
       root,
       devTriggerToken,
-      dialect,
       config.routing?.notFound,
       config.cloudflare?.main,
     );
@@ -947,7 +947,6 @@ export function voidPlugin(options?: {
               framework,
               root,
               devTriggerToken,
-              dialect,
               config.routing?.notFound,
               config.cloudflare?.main,
               startPackage,
@@ -974,7 +973,6 @@ export function voidPlugin(options?: {
           framework,
           getOriginalFrameworkEntry(framework, root, config.cloudflare?.main, startPackage),
           true,
-          dialect,
           resolved.build.assetsDir,
           config.routing?.notFound,
         );

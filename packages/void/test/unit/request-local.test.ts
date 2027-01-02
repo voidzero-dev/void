@@ -1,6 +1,7 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { describe, expect, it, vi } from 'vite-plus/test';
-import { withRuntimeEnv, withRuntimeRequest } from '../../src/runtime/env/runtime.ts';
-import { requestLocal } from '../../src/runtime/request-local.ts';
+import { withRuntimeEnv, withRuntimeRequest } from '../../src/runtime/env/host.ts';
+import { beginRequest, requestLocal, waitUntil } from '../../src/runtime/request-local.ts';
 
 describe('requestLocal', () => {
   it('creates a value lazily, once per request', async () => {
@@ -47,6 +48,132 @@ describe('requestLocal', () => {
       /requestLocal\.get\(\) ran outside a request\. .*In tests, call it inside testEnv\.run\(\)\./,
     );
     expect(() => local.set(2)).toThrow(/requestLocal\.set\(\) ran outside a request/);
+  });
+});
+
+describe('beginRequest', () => {
+  const id = requestLocal(() => crypto.randomUUID());
+
+  it('begins a request where none is running, and returns what the function returns', () => {
+    const [first, again] = beginRequest(() => [id.get(), id.get()]);
+    expect(again).toBe(first);
+    expect(beginRequest(() => id.get())).not.toBe(first);
+    expect(() => id.get()).toThrow('Begin one there with beginRequest() from void.');
+  });
+
+  it('begins a new one inside another beginRequest(), which keeps its own values', () => {
+    beginRequest(() => {
+      const outer = id.get();
+      expect(beginRequest(() => id.get())).not.toBe(outer);
+      expect(id.get()).toBe(outer);
+    });
+  });
+
+  it('uses the request that Void started, also when nested', () => {
+    withRuntimeEnv({}, () => {
+      const outer = id.get();
+      expect(beginRequest(() => id.get())).toBe(outer);
+      expect(beginRequest(() => beginRequest(() => id.get()))).toBe(outer);
+    });
+  });
+
+  it('begins one in code that runs outside the request around it', () => {
+    const outside = AsyncLocalStorage.snapshot();
+    withRuntimeEnv({}, () => {
+      const outer = id.get();
+      expect(outside(() => beginRequest(() => id.get()))).not.toBe(outer);
+    });
+  });
+
+  describe('with a query that runs once something awaits it', () => {
+    /** Like a Drizzle query with `$defaultFn(() => id.get())`. */
+    const insert = (fails = false) => {
+      const run = vi.fn(async () => {
+        const row = id.get();
+        await Promise.resolve();
+        if (fails) {
+          throw new Error('duplicate key');
+        }
+        return [row, id.get()];
+      });
+      const query: PromiseLike<Array<string>> = { then: (...on) => run().then(...on) };
+      return Object.assign(query, { run });
+    };
+
+    it('runs it in the new request, once', async () => {
+      const query = insert();
+      const answer = beginRequest(() => query);
+      expect(answer).toBeInstanceOf(Promise);
+      const [first, later] = await answer;
+      expect(later).toBe(first);
+      await answer;
+      expect(query.run).toHaveBeenCalledTimes(1);
+    });
+
+    it('starts work that a `then` getter starts once', async () => {
+      // A valid thenable, whose getter is what starts its work.
+      const lazy = () => {
+        const run = vi.fn(() => Promise.resolve(id.get()));
+        const query = {
+          name: 'insert',
+          get then() {
+            const row = run();
+            return function (this: { name: string }, resolve: (value: string) => void) {
+              void row.then((value) => resolve(`${this.name} ${value}`));
+            };
+          },
+        };
+        return { run, query: query as unknown as PromiseLike<string> };
+      };
+      const fresh = lazy();
+      expect(await beginRequest(() => fresh.query)).toMatch(/^insert ./);
+      expect(fresh.run).toHaveBeenCalledTimes(1);
+
+      const existing = lazy();
+      const [outer, started] = withRuntimeEnv({}, () => [
+        id.get(),
+        beginRequest(() => existing.query),
+      ]);
+      expect(await started).toBe(`insert ${outer}`);
+      expect(existing.run).toHaveBeenCalledTimes(1);
+    });
+
+    it("runs it in the new request inside another, not in that one's", async () => {
+      await beginRequest(async () => {
+        const outer = id.get();
+        const [row] = await beginRequest(() => insert());
+        expect(row).not.toBe(outer);
+      });
+    });
+
+    it('runs it in the request that Void started', async () => {
+      const [outer, started] = withRuntimeEnv({}, () => [id.get(), beginRequest(() => insert())]);
+      expect(await started).toEqual([outer, outer]);
+    });
+
+    it('rejects when it fails', async () => {
+      await expect(beginRequest(() => insert(true))).rejects.toThrow('duplicate key');
+    });
+
+    it('returns anything else as it is', () => {
+      const error = new Error('at once');
+      expect(() =>
+        beginRequest(() => {
+          throw error;
+        }),
+      ).toThrow(error);
+      const steps = { first: 'read', then: 'write' };
+      expect(beginRequest(() => steps)).toBe(steps);
+      expect(beginRequest(() => null)).toBeNull();
+    });
+  });
+
+  it('leaves its background work to the test run around it', async () => {
+    await expect(
+      withRuntimeRequest({}, () =>
+        beginRequest(() => waitUntil(Promise.reject(new Error('publish failed')))),
+      ),
+    ).rejects.toThrow('publish failed');
   });
 });
 
